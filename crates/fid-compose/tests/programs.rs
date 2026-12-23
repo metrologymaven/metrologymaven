@@ -3628,6 +3628,81 @@ fn a_run_on_the_recorded_values_says_what_it_was_given() {
     assert!((shown.find(said).unwrap() > fixed) && (fixed > typed || shown.find(said).unwrap() < typed), "{shown}");
 }
 
+/// Two pieces in one run with one characteristic, from two files or from one: the good value of the second hides
+/// nothing of the first. The results have both, the report begins with the one outside its limits, and whoever asks
+/// for a decision on the characteristic is told that there are two. Two rows of a batch keep each their own.
+#[test]
+fn a_piece_outside_its_limits_is_not_hidden_by_the_next() {
+    let base = two_parts("programs-two-pieces");
+    let mut t = open(&base, true);
+    for (name, values) in [("bad", vec!["10,500"]), ("good", vec!["10,000"]), ("both", vec!["10,500", "10,000"])] {
+        let value = |(i, v): (usize, &&str)| format!("K0001/1/{0} {v}\nK0014/1/{0} P{0}\n", i + 1);
+        let values: String = values.iter().enumerate().map(value).collect();
+        let limits = "K2001/1 D1\nK2110/1 9,900\nK2111/1 10,100\nK2142/1 mm\n";
+        let rows = format!("K0100 1\nK1900 source_software=C 1\n{limits}{values}");
+        std::fs::write(base.join(format!("in/{name}.dfq")), rows).unwrap();
+    }
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let import = |n: u32, from: &str| {
+        let args = format!(r#""create_missing":{{"literal":true}},"source":{{"expr":"{from}"}}"#);
+        step(n, "import.results_aqdef", &args)
+    };
+    let table = r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#;
+    let page = r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b5.report_id"},"root":{"literal":"root:work"}"#;
+    let report = [step(5, "report.apply_template", table), step(6, "report.export_html", page)].join(",");
+    let decide = step(7, "decide.evaluate_rule", r#""result":{"literal":"D1"}"#);
+    let param = |n: &str| format!(r#"{{"name":"{n}","required":true,"type":"data_handle"}}"#);
+    let handle = |file: &str| s(&format!("root:in/{file}.dfq"));
+    let mut before = None;
+    let mut draft = |t: &mut Track, params: &[&str], main: String| {
+        let params = params.iter().map(|p| param(p)).collect::<Vec<_>>().join(",");
+        let doc = format!(r#""meta":{{}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+        std::fs::write(base.join("in/prog.json"), file).unwrap();
+        let known = before.take().map(|d: String| ("expected_digest", s(&d)));
+        let ask: Vec<_> = known.into_iter().chain([("source", s("root:in/prog.json"))]).collect();
+        let digest = text(&go(t, "program.import_draft@1", &ask).1, "draft_digest");
+        before = Some(digest.clone());
+        digest
+    };
+    let values = |t: &mut Track, run: &str| {
+        let shown = done(send(t, "program.show_results@1", obj(&[("run", s(run))])));
+        let Some(CValue::Arr(rows)) = field(&shown, "results") else { panic!("{shown:?}") };
+        rows.iter().map(|r| text(r, "value")).collect::<Vec<_>>()
+    };
+    let two = (vec!["a", "b"], format!("{},{}", import(1, "a"), import(2, "b")), vec![("a", "bad"), ("b", "good")]);
+    let one = (vec!["a"], import(1, "a"), vec![("a", "both")]);
+    for (params, imports, files) in [two, one] {
+        let inputs: Vec<_> = files.iter().map(|(p, f)| (*p, handle(f))).collect();
+        let inputs = [("inputs", obj(&inputs))];
+        let digest = draft(&mut t, &params, format!("{imports},{report}"));
+        let ran = done(try_out(&mut t, &digest, &inputs));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let run = text(&ran, "run_id");
+        assert_eq!(values(&mut t, &run), ["10.500", "10.000"], "{files:?}");
+        let shown = words_of(&std::fs::read(base.join(format!("r-{run}.html"))).unwrap());
+        let first = shown.find("1 of 2 values is outside its limits").unwrap_or_else(|| panic!("{shown}"));
+        assert!(first < shown.find("10.000 mm").unwrap() && shown.contains("10.500 mm"), "{shown}");
+        let digest = draft(&mut t, &params, format!("{imports},{decide}"));
+        let ran = done(try_out(&mut t, &digest, &inputs));
+        assert_eq!(text(&ran, "outcome"), "failed", "one of two is no answer: {ran:?}");
+        assert!(text_at(&ran, &["error", "text"]).unwrap().starts_with("result_ambiguous"), "{ran:?}");
+    }
+    let digest = draft(&mut t, &["a"], format!("{},{report}", import(1, "a")));
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let rows = ["bad", "good"].map(|f| obj(&[("inputs", obj(&[("a", handle(f))]))]));
+    let ask = obj(&[("bindings", CValue::Arr(rows.to_vec())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask));
+    let runs = text_in(&ran, "runs", "run_id");
+    assert_eq!([values(&mut t, &runs[0]), values(&mut t, &runs[1])], [["10.500"], ["10.000"]]);
+}
+
 /// A batch whose process ended in its first row: every command says the same of that row, with the reason.
 #[test]
 fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
