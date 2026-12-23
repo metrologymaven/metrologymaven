@@ -66,8 +66,8 @@ Interprets the entities of an IGES file and gives bodies of the same kind that t
 - **AC-3** Given `fixtures/io/cad/iges/ent/transformed_point.igs`, then the point is at the transformed place and the 124 is listed with it.
 - **AC-4** Given `fixtures/io/cad/iges/ent/mixed_unsupported.igs` (two 184, one 212 and one 308), then the counts and each entry with its number.
 - **AC-5** (error path) Given `fixtures/io/cad/iges/ent/cyclic_124.igs`, or one that shears, then its cause. Given a solid under a matrix that mirrors, then the mirrored solid with its material inside.
-- **AC-6** Given the parts of `fixtures/io/cad/iges/occt/`, which an independent program wrote as loose faces and as solids, then each is one solid with the volume, area and extent of the same part in STEP, to 1e-6 of its size or as far as the digits of the file go.
-- **AC-7** Given a cube of six loose faces of which one is missing, then a surface model with four open edges and no solid; given a gap of 0.1 mm at one face, then the same; given one of 5 micrometres, then a solid and the gap.
+- **AC-6** Given the parts of `fixtures/io/cad/iges/occt/`, which an independent program wrote as loose faces and as solids, then each is one solid with the volume, area and extent of the same part in STEP, to 1e-6 of its size or as far as the digits of the file go. `torus_part` and `torus_cut`, whose faces `GEO.CAD.TOPO.TRIM` cannot decide, are held to 1 % by the integral of the mapper; `cylinder_oblique`, whose file is wrong, gives no solid and a word.
+- **AC-7** Given a cube of six loose faces of which one is missing, then a surface model with four open edges and no solid; given a gap of 0.1 mm at one face, then a surface model with eight; given one of 5 micrometres, then a solid and the gap.
 - **AC-8** Given a cube whose one side is split into two faces where its neighbour has one edge, then a solid.
 - **AC-9** Given a cube of 10 mm of real size, written with a scale of 0.5 (as 5) or of 2 (as 20), then 10 mm and the warning; given the flag of inches beside the name `MM`, a coordinate of 30 beside a stated largest one of 1, or a cube of 10 micrometres, then the warning of each.
 - **AC-10** Given a solid with a void as loose faces, then one solid with two shells and the difference of the volumes.
@@ -84,6 +84,10 @@ Interprets the entities of an IGES file and gives bodies of the same kind that t
 - **Boundary:** the curve in space (`CPTR` of 142) is used. If there is only the one in the parameter plane, and the surface is a 128, it is mapped into space to a tenth of the tolerance; on another surface the face is left out with `no_curve_in_space`.
 - **Joining tolerance:** the resolution of the global section between 1e-6 m and 1e-5 m; if faces stay open with it, 1e-5 m is tried and kept where it closes more.
 - **Conventions** (`interpretation: provisional`): the meaning of parameters and flags was written from knowledge of IGES 5.3 and compared with files of an independent program [unverified: against the text of the standard].
+- **Causes** in `left_out`: `unsupported`, `malformed`, `dangling`, `transform_invalid`, `geometry_refused`, `no_boundary`, `no_curve_in_space`, `loop_open`, `not_built`, `owner_left_out`, `in_subfigure`, `in_assembly`, `parameter_curve`, `not_reached`.
+- **Warnings:** `model_space_scale`, `scale_invalid`, `unit_contradicted`, `larger_than_stated`, `size_unusual`, `transform_mirrors`, `direction_from_file`, `material_side_unknown`, `edge_shared_by_many`, `solid_inside_out`, `solid_rejoined`, `edges_off_surface` (an edge lies off its face or a loop does not close, so the body is no solid).
+- **Groups** (402) of faces are joined first, each by itself, then what is left open; faces of parts that touch cannot be told apart without them (`edge_shared_by_many`).
+- **Seams:** the zero of the angle of a cylinder, a cone or a sphere is put at the seam that the file has, as STEP wants it. A sphere that the file gives with holes and no outer edge gets a seam that keeps away from them.
 - **Errors:** `limit_exceeded`, `cancelled`. Everything else is an entry of `left_out`.
 - **Determinism:** D0.
 - **Performance budget:** 10^5 entities in < 5 s [unverified until measured].
@@ -104,6 +108,9 @@ Hand-written files under `fixtures/io/cad/iges/ent/` (CC-BY-4.0) from `make_case
 - 2026-12-23: this replaces the first form of the leaf, which made single GEO elements, kept transformations as frames and only counted solids. A body has one frame, so the matrix has to be applied (D-132); solids are the only IGES entities that say on which side the material is.
 - Subfigures (308, 408) place copies of what they hold. Their content is left out rather than shown at the wrong place. If shops send such files, they are the next thing to read.
 - Whether 13, the model space scale, is applied by the programs that write a value other than 1 is not known. The result says it.
+
+- Faces that this leaf builds and that `GEO.CAD.TESS` cannot mesh, seen 2026-12-23, the same as from STEP files with such faces: a whole sphere or torus (`NoLoops`), a torus with a ring or a seam (`DoublyPeriodicSeam`), a single circle round a cone or a sphere without a seam (`WindingLoop`), a cone to its apex (`OrientationMismatch`), a face whose edges lie more than 1e-6 m off it after a gap was closed (`PcurveFailed`; `cube_gap_small.igs`). A view has to say that such a face is missing.
+- `GEO.CAD.TOPO.VALID` takes up to seconds for one face that crosses its own axis (a line askew to the axis of a 120, as in a damaged file), and the token to stop is not looked at meanwhile.
 
 ## Children
 
