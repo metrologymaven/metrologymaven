@@ -31,7 +31,7 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 
 **In:**
 - Per-triangle error estimate: maximum distance between the flat triangle and the surface at a fixed sample pattern (centroid and three edge-midpoints in uv, plus seven interior barycentric points) and maximum angle between the triangle normal and the surface normals at its vertices
-- On a B-spline surface also probes in every knot span of the face, each measured against the triangle that it lies in: the pattern alone misses a detail that is smaller than a triangle
+- On a B-spline surface a bound from the control points instead of the pattern, which misses a detail that is smaller than a triangle
 - Refinement by inserting the uv point of the worst sample into the constrained Delaunay mesh
 - A priority order (error descending, then triangle creation index ascending) that is independent of threads
 - Limits: maximum triangles per face and per body
@@ -48,7 +48,7 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 - **REQ-GEO.CAD.TESS.REFINE-003** Inserted vertices shall be exact surface evaluations, and no boundary segment shall be split.
 - **REQ-GEO.CAD.TESS.REFINE-004** If a face needs more than 2 × 10⁶ triangles [unverified] or a boundary-adjacent triangle cannot meet t without splitting a boundary segment, then the system shall stop refining that face and report `FaceTolerance { face, achieved_chordal_m, achieved_angular_rad }`.
 - **REQ-GEO.CAD.TESS.REFINE-005** Refinement shall be deterministic class D0: the insertion order is fully determined by the error values and creation indices.
-- **REQ-GEO.CAD.TESS.REFINE-006** When a face lies on a B-spline surface, the chordal deviation shall also be measured in every non-empty knot span of the face.
+- **REQ-GEO.CAD.TESS.REFINE-006** When a face lies on a B-spline surface, the chordal deviation of a triangle shall be a bound over every knot span that its part of the chart reaches, not a sample.
 - **REQ-GEO.CAD.TESS.REFINE-007** While a triangle is within the chordal tolerance, the refinement shall not make a triangle beside a boundary segment that is above the angular tolerance and turned more than the one it replaces.
 
 ## Acceptance criteria
@@ -64,7 +64,7 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 
 - **Registry command(s):** none; library leaf.
 - **Data structures:** `RefineParams { chordal_m, angular_rad, max_tris_face }`; a binary heap keyed by (error bits descending, creation index ascending), implemented over `Vec` with a total-order comparison.
-- **Algorithm:** lay the probes of the knot spans (as many in each span and direction as the degree, at most three; fewer, but never less than one, on a surface with very many spans) and give each to the triangle that it lies in; evaluate the sample pattern and the probes per triangle; pop the worst; insert its worst sample's uv point (Delaunay insertion with flips, constrained edges preserved); re-evaluate affected triangles; stop when the heap's worst is within tolerance or limits are hit.
+- **Algorithm:** evaluate the sample pattern per triangle, and on a B-spline surface the bound from the control points (`tess::hull`, shared with GEO.CAD.TESS.FACE) with the highest place that it met; pop the worst; insert its worst point (Delaunay insertion with flips, constrained edges preserved); re-evaluate affected triangles; stop when the heap's worst is within tolerance or limits are hit.
 - **Errors:** `FaceTolerance` (reported per face).
 - **Determinism:** D0.
 - **Performance budget:** a 10⁶-triangle body at t = 1e-5 m under 5 s on 8 threads, combined with GEO.CAD.TESS.BODY [unverified].
@@ -76,12 +76,12 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 
 ## Build prompt
 
-> In crate `fid-geo-cad` (L0, no I/O, KNP-1, wasm32-buildable), add module `tess::refine` with `refine_face(&mut FaceMesh, &Body, RefineParams) -> Result<RefineReport, FaceTolerance>`. Read `docs/spikes/geo-cad-tess-base.md` first. Estimate each triangle's chordal error at a fixed sample pattern (centroid, three uv edge-midpoints, seven barycentric points) and, on a B-spline surface, at probes in every non-empty knot span of the face (REQ-006: the pattern alone misses details smaller than a triangle), and the angle between its normal and the surface normals at its vertices; repeatedly take the worst triangle (error descending, creation index ascending, total-order compare) and insert its worst sample point using `tess::face` Delaunay insertion without splitting constrained boundary segments; inserted vertices are exact surface evaluations. Stop at tolerance or report `FaceTolerance` (over 2 × 10⁶ triangles, or unreachable without splitting boundaries). Acceptance: AC-1 dense check; AC-2 triangle growth with tighter t; AC-3 boundary-limited face reported; AC-4 bit-identical on three OSes; AC-5 a detail of one knot span is found; AC-6 no face is turned more than before. Constraints: CONSTITUTION §8, KNP-1 (no FMA, no HashMap, `fid-num` sqrt and acos). Files: `crates/fid-geo-cad/src/tess/refine.rs`, `tests/tess_refine.rs`.
+> In crate `fid-geo-cad` (L0, no I/O, KNP-1, wasm32-buildable), add module `tess::refine` with `refine_face(&mut FaceMesh, &Body, RefineParams) -> Result<RefineReport, FaceTolerance>`. Read `docs/spikes/geo-cad-tess-base.md` first. Estimate each triangle's chordal error at a fixed sample pattern (centroid, three uv edge-midpoints, seven barycentric points) and, on a B-spline surface, as a bound from the control points over every knot span that the triangle reaches (REQ-006: the pattern alone misses details smaller than a triangle), and the angle between its normal and the surface normals at its vertices; repeatedly take the worst triangle (error descending, creation index ascending, total-order compare) and insert its worst sample point using `tess::face` Delaunay insertion without splitting constrained boundary segments; inserted vertices are exact surface evaluations. Stop at tolerance or report `FaceTolerance` (over 2 × 10⁶ triangles, or unreachable without splitting boundaries). Acceptance: AC-1 dense check; AC-2 triangle growth with tighter t; AC-3 boundary-limited face reported; AC-4 bit-identical on three OSes; AC-5 a detail of one knot span is found; AC-6 no face is turned more than before. Constraints: CONSTITUTION §8, KNP-1 (no FMA, no HashMap, `fid-num` sqrt and acos). Files: `crates/fid-geo-cad/src/tess/refine.rs`, `tests/tess_refine.rs`.
 
 ## Open questions
 
-- **State.** The code is `tess::refine` in `fid-geo-cad`. AC-1 to AC-3 pass on Linux. AC-4 is a pinned hash of the results and has to run on the other systems before `built_in` is set. The torus and the plate of `analytic_set` are not in AC-1, because GEO.CAD.TESS.FACE does not mesh them yet.
-- The sample pattern and the probes bound the chordal error only approximately. A detail smaller than the distance of the probes, a third of a knot span on a cubic surface, is not found. A curvature-based a priori bound could replace them [unverified].
+- **State.** The code is `tess::refine` in `fid-geo-cad`. AC-1 to AC-3 pass on Linux. AC-4 is a pinned hash of the results and has to run on the other systems before `built_in` is set. The torus and the plate of `analytic_set` are not in its AC-1 test yet, although GEO.CAD.TESS.FACE meshes them now. `tests/tess_body_cut.rs` holds balls, cones, pins and cylinders at three placements to both tolerances, except a face whose boundary limits it.
+- On a B-spline surface the chordal error is a bound, at most 1/16 above a distance that the surface reaches unless the search ends at its depth limit. On an analytic surface, which has no details, it is sampled at the eleven points of the pattern.
 - **Near a pole.** The chart is compressed there, and the seam is a boundary. Of the balls of 1 to 60 mm in steps of 1 mm, 4 at t = 1e-5 m and a = 0.2 rad are reported with up to 0.233 rad, and 29 of 60 at a = 0.1 rad with up to 2.4 times that; the chordal tolerance is met by all. A split of the seam would help, and that belongs to GEO.CAD.TESS.EDGE.
 - **Long narrow faces.** Triangles are about as long as they are wide, so a thin pin can need as many as the limit allows. A metric that follows the curvature would need far fewer.
 

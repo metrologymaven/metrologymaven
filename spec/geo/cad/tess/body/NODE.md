@@ -82,7 +82,7 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 ## Open questions
 
 - **State.** The code is `tess::body` in `fid-geo-cad`. AC-1 to AC-4 pass on Linux, with pinned digests for AC-2. AC-2 on the other systems and AC-5 (a STEP sample, which needs IO.CAD.STEP.BREP) are open, so `built_in` is not set. The edges get half of the chordal tolerance.
-- **Limits of GEO.CAD.TESS.FACE** that show here as missing faces: a large cylinder cut obliquely and a thin pin at t = 1e-6 m reach the bound on work, because every triangle is checked against all trim segments; a nearly flat dome or lens reaches the bound on the buckets of its seeds.
+- **Limits of GEO.CAD.TESS.FACE** show here as missing faces, with the reason. Its node lists them. The two sides of a cut are joined, so a ball without a seam is one closed mesh.
 - **Stopping.** The derivation of the trim curves, the sampling of the edges and the first mesh of a face cannot be stopped inside.
 - The STEP sample in AC-5 depends on IO.CORP publishing a corpus and on IO.CAD.STEP building bodies; until then AC-5 uses a body description committed by hand.
 
