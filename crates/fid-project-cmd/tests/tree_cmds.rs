@@ -467,8 +467,8 @@ fn registry_definitions_and_bus_registration() {
         assert_eq!(o.get("exposure"), Some(&CValue::Arr(vec![text("cli"), text("mcp")])));
     }
     let all = fid_project_cmd::command_defs().unwrap();
-    // 16 of the containers, stages, tree and values, 5 of the lifecycle and the list of templates.
-    assert_eq!(all.len(), 22);
+    // 17 of the containers, stages, tree, values and metadata, 5 of the lifecycle and the list of templates.
+    assert_eq!(all.len(), 23);
     let decls: Vec<CommandDecl> = all.iter().map(CommandDecl::from_def).collect();
     assert_eq!(validate(&decls), vec![]);
 

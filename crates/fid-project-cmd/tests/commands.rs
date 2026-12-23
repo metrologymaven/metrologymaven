@@ -241,9 +241,9 @@ fn created_by_comes_from_the_principal() {
 #[test]
 fn command_definitions() {
     let defs = container_defs().unwrap();
-    // The full list: containers 4, stages 5, tree 4 + 2, value 1, lifecycle 5, templates 1.
+    // The full list: containers 4, stages 5, tree 4 + 2, value 1, metadata 1, lifecycle 5, templates 1.
     let all: Vec<String> = command_defs().unwrap().iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(all.len(), 22);
+    assert_eq!(all.len(), 23);
     assert!(all.iter().zip(&defs).all(|(a, d)| *a == format!("{}@{}", d.id, d.major)));
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
     assert_eq!(
@@ -293,7 +293,7 @@ fn handlers_register_on_the_bus() {
     // approved folders of the program: those of `lifecycle` and the list of the templates.
     let mut all = HandlerSet::new();
     register(&mut all, NAMESPACE, &source).unwrap();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 17);
     let mut of_the_program = fid_project_cmd::lifecycle::command_defs().unwrap();
     of_the_program.extend(fid_project_cmd::template_pkg::command_defs().unwrap());
     assert_eq!(of_the_program.len(), 6);
