@@ -135,7 +135,7 @@ fn a_lock_left_by_another_computer_is_explained() {
         for (project, args, code) in attempts.clone() {
             let (refused, message) = pc.refused(project, args);
             assert_eq!(refused, code, "{message}");
-            for part in expected.iter().chain(&["the project is locked", "deletes the file `lock`"]) {
+            for part in expected.iter().chain(&["the project is locked", "delete the file `lock`"]) {
                 assert!(message.contains(part), "{part}: {message}");
             }
             assert!(!message.contains("is open for writing"), "{message}");
