@@ -313,6 +313,19 @@ pub(super) fn only_exports(def: &CommandDef) -> bool {
     def.side_effect == fid_types::SideEffect::W1 && def.fs_effect == FsEffect::WriteRoot
 }
 
+const NOT_ALLOWED: &str = "not_allowed";
+
+/// What an event of a scan command calls the form of its reports.
+fn scan_reports_of(body: &CValue) -> Option<String> {
+    match body {
+        CValue::Obj(o) if o.get("domain") == Some(&text(crate::scan::DOMAIN)) => match o.get("reports") {
+            Some(CValue::Str(form)) => Some(form.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 const CANCELLED: &str = "the replay was cancelled";
 
 fn cannot(why: impl fmt::Display) -> BusStepError {
@@ -631,7 +644,7 @@ impl<'a> Replay<'a> {
                 let same = entry.header().manifests.registry == self.composition.manifests.registry
                     && record.context.get(POLICY) == Some(&policy_rules());
                 Err(if same {
-                    differs("not_allowed", why)
+                    differs(NOT_ALLOWED, why)
                 } else {
                     cannot(format!("{why}, by the rules of this program"))
                 })
@@ -745,14 +758,36 @@ impl<'a> Replay<'a> {
             }
         }
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
-        let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, version };
+        let reports = events.iter().find_map(|e| scan_reports_of(e.body()));
+        let roots = self.roots(steps, def, &ctx.call.args)?;
+        let outside = Outside { files, roots, version, reports, ..Outside::default() };
+        // Where the program and the entry cannot be compared, a difference is no finding.
+        let unread = Arc::clone(&outside.unread);
+        let other = outside.reports.clone().filter(|form| form != crate::scan::REPORTS);
+        let excuse = || match &other {
+            Some(form) => Some(format!(
+                "a version of the program recorded it whose scan reports have another form ({form:?}), so a difference \
+                 says nothing about the entry"
+            )),
+            None => unread.lock().ok()?.clone(),
+        };
+        // Who may give a command does not depend on either.
+        let excused = |e: BusStepError| match excuse() {
+            Some(why) if e.code != BusStepError::NOT_REPLAYABLE && e.code != NOT_ALLOWED => {
+                cannot(format!("{why}: {}", e.message))
+            }
+            _ => e,
+        };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
         let on = self.made_on(entry.header())?.or_else(|| promoted_by_agent(&entry));
         let run = || self.run.command(&entry, on.as_ref(), self.cancel);
-        let made = self.again(steps, &entry, &record, outside, writes, run)?;
+        let made = self.again(steps, &entry, &record, outside, writes, run).map_err(excused)?;
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
+        if let (false, Some(why)) = (same, excuse()) {
+            return Err(cannot(format!("{why}: the events, outputs or decisions are not the same")));
+        }
         // With other events, outputs or decisions the loop has the finding. All of them are in the member
         // `command` of the header or in none, so any other member is a finding of its own.
         if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {

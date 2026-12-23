@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What a list of the history of a damaged project says of itself, for a caller that sees no warning.
-const INCOMPLETE: &str =
+pub(super) const INCOMPLETE: &str =
     "The project is damaged, and entries may be missing here. journal.verify_chain@1 names the damage.";
 
 /// The history of a project of which nothing else can be read.

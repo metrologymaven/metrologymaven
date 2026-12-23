@@ -187,6 +187,11 @@ impl ExportName {
         Ok(self)
     }
 
+    /// Whether this is the name of a file that was there already, composed in another way than the one asked for.
+    pub fn is_of_the_folder(&self) -> bool {
+        !self.0.nfc().eq(self.0.chars())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

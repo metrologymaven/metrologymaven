@@ -151,7 +151,7 @@ impl Ground<'_, '_> {
         let record = ReplayRecord::from_value(record).map_err(|e| Stop::Failed(e.to_string()))?;
         let roots = self.bus.roots(&self.steps, def, &args).map_err(stop)?;
         // It is a new entry of this program, so a text that names a version names this one.
-        let outside = Outside { files: self.files(&record)?, roots, version: None };
+        let outside = Outside { files: self.files(&record)?, roots, ..Outside::default() };
 
         let head = self.bus.then.branch_head(WORKING_BRANCH).map_err(|e| Stop::Failed(e.to_string()))?;
         let agent = header.principal.kind == fid_types::PrincipalKind::Agent;

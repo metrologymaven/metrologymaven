@@ -173,6 +173,20 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
+        let all = self.snapshot_for_some(view, cancel)?;
+        if let Some(why) = all.unread.values().next() {
+            crate::observe::cannot_read(why);
+        }
+        Ok(all)
+    }
+
+    /// The same for a caller that uses some of it only, and says [itself](crate::observe::cannot_read) if one of
+    /// those cannot be read.
+    pub(crate) fn snapshot_for_some(
+        &self,
+        view: &dyn StateView,
+        cancel: &CancelToken,
+    ) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel, None)?;
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
@@ -314,7 +328,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.20";
+pub(crate) const REPORTS: &str = "2026-12-23.20";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -674,6 +688,7 @@ impl Projection<'_> {
             let stops = |i: &Uuid| wanted.contains(i) && !call.replaces.contains(i);
             let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
+                crate::observe::cannot_read(why);
                 return Err(refused(why));
             }
         }
@@ -983,7 +998,7 @@ fn output_rows(result: &V) -> V {
 /// The results of the scan commands of a project, for a list of its elements. To know whether one can be read all
 /// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
 pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
-    let unread = if check { Some(host.snapshot(view, stop)?.unread) } else { None };
+    let unread = if check { Some(host.snapshot_for_some(view, stop)?.unread) } else { None };
     let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
     let mut order: Vec<Uuid> = Vec::new();
     for (_, event) in view.project_events() {
@@ -1284,7 +1299,7 @@ impl Command {
                 ("params", params.clone()),
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
-                ("reports", text(REPORTS)),
+                ("reports", text(&crate::observe::scan_reports(REPORTS))),
                 ("result_digest", digest(&result)?),
             ]);
             if let (Some((event, outputs)), V::Obj(o)) = (kept, &mut body) {
@@ -1420,7 +1435,7 @@ mod tests {
                 ("domain", text(DOMAIN)),
                 ("params", params.clone()),
                 ("project_outputs", output_rows(&result)),
-                ("reports", text(REPORTS)),
+                ("reports", text(&crate::observe::scan_reports(REPORTS))),
                 ("result_digest", digest),
             ]);
             (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)))

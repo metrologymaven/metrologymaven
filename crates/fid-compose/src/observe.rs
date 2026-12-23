@@ -58,6 +58,8 @@ pub const HOST_GEOMETRY: &str = "host.geometry";
 pub const HOST_SCAN: &str = "host.scan";
 /// Gap: other projects, read for the user's catalog.
 pub const OTHER_PROJECTS: &str = "host.projects";
+/// Gap: the export folder has the file under a name that is composed in another way, and the export took that name.
+pub const EXPORT_SPELLING: &str = "export_folder.spelling";
 /// Gap: a file too large to keep as one blob.
 pub const FILE_SIZE: &str = "external_file.size";
 /// Gap: viewports that the host supplied when it opened the project.
@@ -100,17 +102,40 @@ pub(crate) struct Outside {
     pub(crate) roots: BTreeMap<String, PathBuf>,
     /// The version of the program that recorded the entry, if its session names one.
     pub(crate) version: Option<String>,
+    /// What the recorded events of a scan command call the form of its reports.
+    pub(crate) reports: Option<String>,
+    /// Why the command could not use a result that this program computes in another way ([`cannot_read`]).
+    pub(crate) unread: Arc<Mutex<Option<String>>>,
 }
 
 /// The version of the program that a text of the running command names: `own`, and in a replay the one that
 /// recorded the entry. So another version alone is no difference; the report says that it is another
 /// (`CORE.RPL.EXEC.REPORT` REQ-023).
 pub(crate) fn program_version(own: &str) -> String {
-    let recorded = match current() {
-        Some(Call::Recorded(call)) => call.lock().ok().and_then(|c| c.outside.as_ref()?.version.clone()),
+    of_replay(|outside| outside.version.clone()).unwrap_or_else(|| own.to_string())
+}
+
+/// The form of the scan reports that the running command names: `own`, and in a replay the recorded one, for the
+/// same reason.
+pub(crate) fn scan_reports(own: &str) -> String {
+    of_replay(|outside| outside.reports.clone()).unwrap_or_else(|| own.to_string())
+}
+
+/// The running command refuses, or leaves out, what depends on a result that this program computes in another way
+/// than the project recorded. In a replay a difference then says nothing against its entry.
+pub(crate) fn cannot_read(why: &str) {
+    of_replay(|outside| {
+        outside.unread.lock().ok()?.get_or_insert_with(|| why.to_string());
+        Some(())
+    });
+}
+
+/// What `read` finds in what the replay that runs now has in place of the outside.
+fn of_replay<T>(read: impl FnOnce(&Outside) -> Option<T>) -> Option<T> {
+    match current() {
+        Some(Call::Recorded(call)) => read(call.lock().ok()?.outside.as_ref()?),
         _ => None,
-    };
-    recorded.unwrap_or_else(|| own.to_string())
+    }
 }
 
 impl Recorded {

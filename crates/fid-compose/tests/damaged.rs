@@ -402,6 +402,19 @@ fn a_list_of_a_damaged_history_does_not_look_whole() {
         // An agent sees no warning, so the answer says it as well.
         assert!(text(listed.result.as_ref().unwrap(), &["incomplete"]).contains("may be missing"), "{name}");
     }
+    // Also where somebody asked for what is left, on every page and on one of a branch or of a command.
+    let of_a_command = obj(&[("command", s("fit.ls_circle3@1"))]);
+    let asked = [
+        ("gap", obj(&[("to_seq", s("2"))])),
+        ("end", obj(&[])),
+        ("end", obj(&[("branch", s("main"))])),
+        ("end", of_a_command),
+    ];
+    for (name, params) in asked {
+        let listed = send(&mut rest(&lab.base, name).0, "journal.list_entries@1", params);
+        assert_eq!(listed.outcome, Outcome::Computed, "{name}: {listed:?}");
+        assert!(text(listed.result.as_ref().unwrap(), &["incomplete"]).contains("may be missing"), "{name}");
+    }
     let (whole, warned) = list("p", obj(&[]));
     assert_eq!(warned, "");
     assert!(!matches!(whole.result, Some(CValue::Obj(o)) if o.contains_key("incomplete")));

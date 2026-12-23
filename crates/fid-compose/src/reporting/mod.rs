@@ -387,7 +387,7 @@ impl Host {
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
-        let local: BTreeSet<RootId> = match again {
+        let local: BTreeSet<RootId> = match &again {
             Some(folders) => folders.keys().filter_map(|id| RootId::new(id)).collect(),
             None => self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect(),
         };
@@ -408,6 +408,10 @@ impl Host {
         });
         let earlier = exports.flat_map(|export| csv::files_of(export, &root)).collect();
         let written = self.write(&request, &sink, who(ctx), dry, earlier)?;
+        // The events hold the name that was found there, and no entry holds what was in the folder.
+        if again.is_none() && written.files.iter().any(|file| file.name.is_of_the_folder()) {
+            ctx.record().gap(crate::observe::EXPORT_SPELLING)?;
+        }
         let result = self.result(&report, &written, dry)?;
         let journaled = |content, export| {
             let report = Str(report.digest.as_str().to_owned());
