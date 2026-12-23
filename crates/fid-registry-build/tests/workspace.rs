@@ -125,6 +125,7 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
             "/result_schema/properties/dimensions/items/properties/worst_case_part/x-quantity",
         ),
         unknown("unc.compute_stack", "/result_schema/properties/outside/x-quantity"),
+        unknown("unc.compute_stack", "/result_schema/properties/outside_at_least/x-quantity"),
         unknown("unc.compute_stack", "/result_schema/properties/outside_at_most/x-quantity"),
         unknown("unc.compute_stack", "/result_schema/properties/outside_u/x-quantity"),
         unknown("unc.derive_angle_model", "/params_schema/properties/correlation/x-quantity"),

@@ -49,13 +49,20 @@ impl Unit {
         }
     }
 
-    /// Decimals that show three digits of the smallest tolerance, at least three and at most twelve.
-    fn decimals(&self, chain: &[Dimension]) -> usize {
+    /// Decimals that show three digits of the smallest tolerance and every digit that was `written`, at least three and at
+    /// most twelve.
+    fn decimals(&self, chain: &[Dimension], written: usize) -> usize {
         let halves = chain.iter().map(|d| d.half() / self.times * self.over);
         let places = halves.filter_map(|h| format!("{h:.2e}").split_once('e').and_then(|(_, e)| e.parse::<i32>().ok()));
         let least = places.min().unwrap_or(0);
-        usize::try_from((2 - least).clamp(3, 12)).unwrap_or(3)
+        usize::try_from(2 - least).unwrap_or(0).max(written).clamp(3, 12)
     }
+}
+
+/// The largest number of decimals of the numbers in a text.
+fn written_decimals(s: &str) -> usize {
+    let numbers = s.split([' ', '\t', '\n', '\r', ';', '+', '-', '\u{b1}']).filter(|w| decimal(w).is_some());
+    numbers.filter_map(|w| w.split_once('.')).map(|(_, d)| d.len()).max().unwrap_or(0)
 }
 
 /// A decimal with an optional sign, without exponent or comma.
@@ -133,9 +140,11 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
 
     let written = said("chain")?.ok_or_else(|| schema("chain must be given"))?;
     let (mut names, mut chain): (Vec<String>, Vec<Dimension>) = (Vec::new(), Vec::new());
-    // Empty lines count, so that a number is that of the line in a file.
-    let lines = written.split(['\n', ';']).map(str::trim).enumerate().filter(|(_, l)| !l.is_empty());
-    for (i, l) in lines {
+    // With several lines the number in a refusal is that of the line, as in a file, and else that of the dimension.
+    let in_lines = written.trim_end().contains('\n');
+    let pieces = written.split('\n').enumerate().flat_map(|(i, l)| l.split(';').map(move |d| (i, d.trim())));
+    for (n, (i, l)) in pieces.filter(|(_, l)| !l.is_empty()).enumerate() {
+        let i = if in_lines { i } else { n };
         if chain.len() == MAX_DIMENSIONS {
             return Err(schema(&format!("too_many: a chain has at most {MAX_DIMENSIONS} dimensions")).into());
         }
@@ -178,12 +187,21 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
 
     let ways =
         [("worst_case", "worst case", s.worst), ("rss", "root sum of squares", s.rss), ("trials", "trials", spread)];
-    let places = unit.decimals(&chain);
+    let limits = [("lower", lower), ("upper", upper)];
+    let mut digits = written_decimals(written);
+    for (key, _) in limits {
+        digits = digits.max(said(key)?.map_or(0, written_decimals));
+    }
+    let places = unit.decimals(&chain, digits);
     let show = |x| unit.show(x, places);
     let mut table = vec![
         format!("nominal {} {}, middle of the tolerances {}", show(s.nominal), unit.name, show(s.middle)),
         format!("{:<20} {:>12} {:>12}", unit.name, "lowest", "highest"),
     ];
+    if limited {
+        let [low, high] = limits.map(|(_, x)| x.map_or("none".to_owned(), show));
+        table.push(format!("{:<20} {low:>12} {high:>12}", "limits"));
+    }
     let mut out = std::collections::BTreeMap::new();
     for (key, name, [low, high]) in ways {
         let mut row = std::collections::BTreeMap::from([("high".to_owned(), num(high)), ("low".to_owned(), num(low))]);
@@ -209,6 +227,15 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
             out.insert("outside_at_most".to_owned(), num(bound));
             // Rounded up.
             format!("none of {count} trials is outside the limits: at most {:.2e} of the sums (95 %)", bound * 1.005)
+        } else if bad == count as usize {
+            // The same bound from the other side.
+            let bound = 1.0 - 3.0 / count as f64;
+            out.insert("outside".to_owned(), num(1.0));
+            out.insert("outside_at_least".to_owned(), num(bound));
+            format!(
+                "all of {count} trials are outside the limits: at least {:.2} % of the sums (95 %)",
+                bound * 100.0 - 0.0049
+            )
         } else {
             let part = bad as f64 / count as f64;
             out.insert("outside".to_owned(), num(part));
@@ -305,6 +332,14 @@ mod tests {
         assert!(member(&rare, &["outside"]).is_some() && !said.contains(" 0.000 %"), "{said}");
         let none = printed(&ask("+ a 1 +-0.1", &[("upper", text("2")), ("trials", num(21e3))]).unwrap());
         assert!(none.contains("at most 1.44e-4"), "{none}");
+        let all = ask("+ a 10 +-0.1", &[("upper", text("5"))]).unwrap();
+        assert!(printed(&all).contains("at least 99.97 %"), "{}", printed(&all));
+        assert!(member(&all, &["outside_at_least"]).is_some() && member(&all, &["outside_u"]).is_none());
+        // What decides stands in the table, with the limit beside it.
+        let more = [("lower", text("9.6234")), ("upper", text("10.6234"))];
+        let near = printed(&ask("+ a 10.12345 +-0.5", &more).unwrap());
+        assert!(near.contains("10.62340") && near.contains("10.62345  beyond"), "{near}");
+        assert_eq!(written_decimals("+ a.b 10.12 +-0.125; - c 1 +0.2 -0"), 3);
     }
 
     #[test]
@@ -323,6 +358,10 @@ mod tests {
             ("+ a 1,5 +-0.1", "bad_line 1"),
             ("+ a 1 +-0.1; + b 2", "bad_line 2"),
             ("+ a 1 +-0.1\n\n+ b 2", "bad_line 3"),
+            ("+ a 1 +-0.1;\n- b 5 +-0.1;\n+ c 2,5 +-0.1;\n", "bad_line 3"),
+            ("+ a 1 +-0.1; - b 5 +-0.1\n+ c 2,5 +-0.1", "bad_line 2"),
+            ("+ a 1 +-0.1; + b 2;\n", "bad_line 2"),
+            ("+ a 1 +-0.1;;; + b 2", "bad_line 2"),
             ("+ a 1 +0.1 +0.2", "bad_line 1"),
             ("+ a 1 0.2 0.1", "bad_line 1"),
             ("+ a 1 +-0", "bad_line 1"),

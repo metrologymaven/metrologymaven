@@ -258,6 +258,10 @@ fn stack_result() -> CValue {
                 "outside_at_most",
                 saying(ratio(), "If no trial is outside: the bound that their number allows, at 95 %."),
             ),
+            (
+                "outside_at_least",
+                saying(ratio(), "If every trial is outside: the bound that their number allows, at 95 %."),
+            ),
             ("outside_u", saying(ratio(), "The standard uncertainty of that part, from the number of trials.")),
             ("printout", list("The answer as a table in the unit of the call.")),
             ("rss", range("By root sum of squares.")),
