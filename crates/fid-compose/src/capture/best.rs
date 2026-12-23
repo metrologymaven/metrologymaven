@@ -497,12 +497,16 @@ mod tests {
         for count in [3_000, 100_000, 1_000_000] {
             // Two plates, one half a part's width above the other.
             let plate = |z: f64, seed| scattered(count, seed).map(move |[x, y, _]| [x, y, z]);
-            // A loose point stands before the second place, and hides nothing alone.
-            let two = cloud(plate(0., 1).chain(plate(0.5, 2)).chain([[1.3, 1.3, 0.4]]));
+            let mut two = cloud(plate(0., 1).chain(plate(0.5, 2)));
             let points: Vec<_> = two.points[0].1.iter().map(|s| s.position).collect();
             let c = &mut view.camera;
             (c.eye_m, c.target_m, c.up) = ([1., 1., 1.], [0.; 3], Z);
             *c = fit_camera(c, BoundingSphere::from_points(&points).unwrap(), view.viewport);
+            // A loose point stands exactly before the second place, and hides nothing alone.
+            let (at, eye_m) = ([0.9, 0.9, 0.], view.camera.eye_m);
+            let position = std::array::from_fn(|k| at[k] + 0.3 * (eye_m[k] - at[k]));
+            let loose = Sprite { id: [2, 2 * count], position, colour: [0.5; 3], size_px: 5 };
+            two.points[0].1.push(loose);
             let eye = Eye::new(&view, &two);
             let sight = |at| eye.sight(&Place { at, outward: Some(Z) });
             // The line of sight from the first one goes through the upper plate, from the second beside it.
