@@ -266,10 +266,8 @@ fn fit_schema(cylinder: bool) -> CValue {
     };
     let mut props = vec![
         ("candidates", typed("integer")),
-        (
-            "certificate",
-            if cylinder { digest.clone() } else { obj([("anyOf", CValue::Arr(vec![digest.clone(), typed("null")]))]) },
-        ),
+        // An oval shaft has none: its smallest cylinder touches fewer points than a certificate needs.
+        ("certificate", obj([("anyOf", CValue::Arr(vec![digest.clone(), typed("null")]))])),
         ("contacts", obj([("type", text("array")), ("items", typed("integer"))])),
         ("local_optimum_only", obj([("type", text("boolean")), ("enum", CValue::Arr(vec![CValue::Bool(false)]))])),
         ("max_violation", hex_pattern()),
