@@ -145,10 +145,11 @@ pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>
     tree.tree_order().iter().filter_map(kind).collect()
 }
 
-/// A line for each kind of `all`, the missing values first. With `values` only those lines, and only the first names
-/// of each. What a person should look at first is always named.
+/// A line for each kind of `all`, the missing values first. With `values` only those lines and the kinds of
+/// which something is outside its limits, and only the first names of each. What a person should look at first is always named.
 pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
-    let mut all: Vec<&LeftOut> = all.iter().filter(|l| l.why.value() || !values).collect();
+    let look: BTreeSet<Why> = all.iter().filter(|l| l.bad.is_some()).map(|l| l.why).collect();
+    let mut all: Vec<&LeftOut> = all.iter().filter(|l| l.why.value() || look.contains(&l.why) || !values).collect();
     // The names of a kind stay in the order of the project, those with a reason to look first.
     all.sort_by_key(|l| (l.why, l.bad.is_none()));
     let kinds = all.chunk_by(|a, b| a.why == b.why);
@@ -200,6 +201,17 @@ mod tests {
             ]
         );
         assert!(lines(&[], false).is_empty());
+    }
+
+    /// A kind that holds no value is on the first page too when one of it is outside its limits.
+    #[test]
+    fn what_is_outside_is_on_the_first_page_whatever_it_is() {
+        let mut all: Vec<LeftOut> = (1..=7).map(|n| LeftOut::new(Why::ScanDetail, format!("label {n}"))).collect();
+        assert!(lines(&all, true).is_empty());
+        all[6].bad = Some("outside its limits".to_owned());
+        let first = "7 things made from scans are not in this report: label 7 (outside its limits), label 1, label 2, \
+                     label 3, label 4 and 2 more.";
+        assert_eq!(lines(&all, true), [first]);
     }
 
     /// On the first page five names are enough, unless a value needs a look. The list under "Not in this report" has

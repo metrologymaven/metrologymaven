@@ -1004,15 +1004,57 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
     made(&pc, &["cloud", "subsample-grid", "--cloud", &scan, "--spacing", "0.1mm"]);
     let missing = missing(&pc);
     let expected = [
-        "2 other scan results are not in this report: section comparison, wall thickness.",
+        "3 other scan results are not in this report: section comparison, statistics of a wall thickness, wall thickness.",
         "1 point set is not in this report: spare.",
         "1 scan or model is not in this report because no scan comparison used it: points calculated in this project (",
-        "9 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of this kind), \
-         section, slice, statistics of a wall thickness.",
+        "8 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of this kind), \
+         section, slice.",
     ];
     assert_eq!(missing.len(), expected.len(), "{missing:#?}");
     assert!(missing.iter().zip(expected).all(|(line, start)| line.starts_with(start)), "{missing:#?}");
     assert!(missing[2].ends_with(")."), "{missing:#?}");
+}
+
+/// A report does not show the statistics of a wall thickness, but its first page says how much of the wall is not between
+/// the limits.
+#[test]
+fn a_wall_outside_its_limits_is_on_the_first_page() {
+    let pc = Computer::new("thin-wall");
+    let scan = wedge(&pc);
+    let CValue::Obj(list) = pc.done(&["project", "list-elements"]) else { panic!() };
+    let CValue::Arr(all) = &list["elements"] else { panic!() };
+    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let fine = made(&pc, &["mesh", "refine", "--mesh", &mesh, "--max-edge", "10mm"]);
+    let wall = made(&pc, &["compare", "thickness-wall", "--source", &fine, "--max-thickness", "200mm"]);
+    let stats = |min: &str, max: &str| {
+        let CValue::Obj(told) = pc.done(&["compare", "thickness-stats", "--field", &wall, "--min", min, "--max", max])
+        else {
+            panic!()
+        };
+        let of = |v: &CValue| if let CValue::Obj(o) = v { o.clone() } else { panic!("{v:?}") };
+        let told = told.get("report").map_or(told.clone(), of);
+        let CValue::Arr(regions) = &told["regions"] else { panic!() };
+        ["below", "above"].map(|side| if let CValue::Num(n) = of(&regions[0])[side] { n } else { panic!() })
+    };
+    let id = new_report(&pc);
+    let first = |name: &str| {
+        let file = format!("{name}.pdf");
+        pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", &file]);
+        pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap()).swap_remove(0)
+    };
+    // Every point is within these limits.
+    assert_eq!(stats("0.1mm", "200mm"), [0., 0.]);
+    let shown = first("good");
+    assert!(shown.contains("statistics of a wall thickness") && !shown.contains("outside its limits"), "{shown}");
+    let [below, above] = stats("40mm", "60mm");
+    assert!(below > 1. && above > 1., "{below} {above}");
+    let told = format!(
+        "statistics of a wall thickness (2 of this kind, outside its limits: {below} points are below 40.0000 mm and \
+         {above} points are above 60.0000 mm)"
+    );
+    let shown = first("bad");
+    let at = shown.find(&told);
+    assert!(at.is_some(), "{told}: {shown}");
 }
 
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.

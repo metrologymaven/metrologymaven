@@ -5,10 +5,10 @@ use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
 use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
-use fid_canon::CValue::{Arr, Obj, Str};
+use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
-use fid_scan_cmd::{Element, POINT_RESULT};
+use fid_scan_cmd::{Element, Record, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -222,31 +222,67 @@ fn kind_of_record(kind: &str) -> Option<(Why, &'static str)> {
         POINT_RESULT => (Why::ScanResult, "comparison point"),
         "edge_comparison" => (Why::ScanResult, "edge comparison"),
         "slice_fit" => (Why::ScanResult, "fit to a slice"),
-        "thickness_stats" => (Why::ScanDetail, "statistics of a wall thickness"),
+        // It compares the wall thickness with limits.
+        "thickness_stats" => (Why::ScanResult, "statistics of a wall thickness"),
         "extremes" => (Why::ScanDetail, "largest deviations"),
         "label" => (Why::ScanDetail, "label"),
         _ => (Why::ScanDetail, "scan result of a kind that this version does not know"),
     })
 }
 
+/// Whether a member at any depth says that something is not between its limits, for a record of any kind: `inside` is
+/// false, points are counted in `below` or `above`, or it is decided that it does not conform.
+fn outside(value: &CValue) -> bool {
+    match value {
+        Obj(members) => members.iter().any(|(key, value)| match (key.as_str(), value) {
+            ("inside", CValue::Bool(inside)) => !inside,
+            ("below" | "above", CValue::Num(points)) => *points > 0.,
+            ("decision" | "outcome", Str(decided)) => decided == "NONCONFORMS",
+            (_, value) => outside(value),
+        }),
+        Arr(all) => all.iter().any(outside),
+        _ => false,
+    }
+}
+
+/// What a record says of the limits that something in it is outside of.
+fn limits_broken(record: &Record) -> Result<Option<String>, BusError> {
+    if !outside(&record.value) {
+        return Ok(None);
+    }
+    let general = "outside its limits".to_owned();
+    // The first region is the whole wall, and each other one a part of it.
+    let (Some(Arr(limits)), Some(Arr(regions))) = (record.get("limits"), record.get("regions")) else {
+        return Ok(Some(general));
+    };
+    let ([CValue::Num(min), CValue::Num(max)], Some(Obj(whole))) = (limits.as_slice(), regions.first()) else {
+        return Ok(Some(general));
+    };
+    let mut said = vec![];
+    for (side, limit) in [("below", min), ("above", max)] {
+        if let Some(CValue::Num(points)) = whole.get(side).filter(|points| **points != CValue::Num(0.)) {
+            let are = if *points == 1. { "point is" } else { "points are" };
+            said.push(format!("{points} {are} {side} {}", length(*limit)?));
+        }
+    }
+    Ok(Some(if said.is_empty() { general } else { format!("outside its limits: {}", said.join(" and ")) }))
+}
+
 /// What the report leaves out of an element that no comparison used.
-fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Option<LeftOut> {
-    let (why, what) = kind(element)?;
+fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Result<Option<LeftOut>, BusError> {
+    let Some((why, what)) = kind(element) else { return Ok(None) };
     if why == Why::Scan {
-        return Some(LeftOut::new(why, name(tree, id, Some(element))));
+        return Ok(Some(LeftOut::new(why, name(tree, id, Some(element)))));
     }
     let named = tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
     let mut left = LeftOut::new(why, named.map_or_else(|| what.to_owned(), |name| format!("{what} {name}")));
     if let Element::Record(record) = element {
-        // A comparison point has limits of its own.
-        if record.get("inside") == Some(&fid_canon::CValue::Bool(false)) {
-            left.bad = Some("outside its limits".to_owned());
-        }
+        left.bad = limits_broken(record)?;
         if let Some(Str(characteristic)) = record.get("char") {
             left.name = format!("{what} {characteristic}");
         }
     }
-    Some(left)
+    Ok(Some(left))
 }
 
 /// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
@@ -378,7 +414,7 @@ pub(super) fn read(
             continue;
         }
         if !used.contains(id) {
-            not_shown.extend(unused(tree, id, element));
+            not_shown.extend(unused(tree, id, element)?);
         }
     }
     // Their IDs have no order that a person sees.
@@ -442,13 +478,87 @@ mod tests {
             (POINT_RESULT, true, "comparison point"),
             ("edge_comparison", true, "edge comparison"),
             ("slice_fit", true, "fit to a slice"),
-            ("thickness_stats", false, "statistics of a wall thickness"),
+            ("thickness_stats", true, "statistics of a wall thickness"),
             ("extremes", false, "largest deviations"),
             ("label", false, "label"),
             ("new", false, "scan result of a kind that this version does not know"),
         ] {
             assert_eq!(of(kind), Some((value, what)), "{kind}");
         }
+    }
+
+    /// Whatever member of a record says so, and however deep it is.
+    #[test]
+    fn limits_that_are_not_met_are_found_in_every_form() {
+        let of = |text: &str| outside(&fid_canon::parse(text.as_bytes()).unwrap());
+        for bad in [
+            r#"{"inside":false}"#,
+            r#"{"regions":[{"below":0,"above":0},{"below":0,"above":2}]}"#,
+            r#"{"regions":[{"below":1,"above":0}]}"#,
+            r#"{"decision":"NONCONFORMS"}"#,
+            r#"{"result":{"outcome":"NONCONFORMS"}}"#,
+        ] {
+            assert!(of(bad), "{bad}");
+        }
+        for good in [
+            r#"{"inside":true,"decision":"NOT_DECIDABLE"}"#,
+            r#"{"regions":[{"below":0,"above":0,"within":5}]}"#,
+            r#"{"side":"below","above":null}"#,
+        ] {
+            assert!(!of(good), "{good}");
+        }
+    }
+
+    /// Every command that writes a result and takes limits, and where the first page finds what is outside of them. A
+    /// new one has to be added here, and to the report.
+    #[test]
+    fn every_command_with_limits_is_known() {
+        const LIMITS: [&str; 14] = [
+            "min",
+            "max",
+            "lower",
+            "upper",
+            "lower_limit",
+            "upper_limit",
+            "lower_deviation",
+            "upper_deviation",
+            "limits",
+            "tolerance",
+            "tol",
+            "usl",
+            "lsl",
+            "zone",
+        ];
+        let defs = fid_registry_build::declarations(&fid_registry_build::SOURCES).unwrap();
+        let takes = |of: &CValue| {
+            let Obj(schema) = of else { return false };
+            let Some(Obj(of)) = schema.get("properties") else { return false };
+            of.keys().any(|key| LIMITS.contains(&key.as_str()))
+        };
+        let writer = |def: &CValue| {
+            let Obj(def) = def else { return None };
+            let writes = def.get("side_effect") == Some(&Str("W2".to_owned()));
+            let Some(Str(id)) = def.get("id").filter(|_| writes && def.get("params_schema").is_some_and(takes)) else {
+                return None;
+            };
+            Some(id.clone())
+        };
+        let found: BTreeSet<String> = defs.iter().filter_map(|decl| writer(&decl.0)).collect();
+        let known = [
+            // `limits_broken` above.
+            "compare.thickness_stats",
+            // `measured` and `data`: a value of its own in the table.
+            "construct.relate_elements",
+            // How closely a feature follows its model. No result is compared with it.
+            "geo.extract_nominal",
+            // The corners of a box, and what is selected.
+            "mesh.clip_box",
+            "mesh.select_curvature",
+            // What a balloon of a drawing asks for. Its value is a result of its own.
+            "report.add_balloon",
+            "report.add_char_balloon",
+        ];
+        assert_eq!(found, known.map(str::to_owned).into());
     }
 
     #[test]
