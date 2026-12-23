@@ -262,7 +262,7 @@ fn seeds_and_constraints_are_checked_first() {
         }
         taken.push(format!("{id} {row}"));
         let near = takes_near(f.fit(), &good, f.method());
-        assert_eq!(near, id.feature == "cylinder" && id.method != "mz", "{id}");
+        assert_eq!(near, id.feature == "cylinder", "{id}");
     }
     // Sets of constraints: none, axis, radius, both, plane, plane and axis, plane and radius, all.
     let want = [

@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, V3};
-use fid_fit::ls_cyl::CylinderLs;
+use fid_fit::ls_cyl::{cylinders_through, CylinderLs};
 use fid_fit::mcc_cyl::MccCylinderFit;
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::MicCylinderFit;
+use fid_fit::mz_cyl::CylinderMz;
 use fid_fit::proof::{NOT_PROVEN, PROVEN_NEAR};
 
 struct Rng(u64);
@@ -313,5 +314,102 @@ fn envelopes_near_a_direction() {
         assert!(d[2] > 0.99 && (r - 0.05).abs() < 1e-5, "{d:?} {r}");
         params.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
         assert_eq!(fit.fit(&pts, &params, Some(1)).unwrap_err().code(), "invalid_params");
+    }
+}
+
+/// Holes and shafts of six sizes, probed at two heights with three or four points, form in whole micrometres up to six.
+/// With a direction that is up to 5 degrees off, every fit gives the right diameter and axis or says what is missing.
+/// Without one the least-squares and the minimum-zone fit never give another diameter.
+#[test]
+fn two_rings_of_a_few_points() {
+    let sizes = [(100.0, 2.5), (100.0, 10.0), (40.0, 5.0), (20.0, 10.0), (20.0, 20.0), (20.0, 60.0)];
+    let inscribed = MicCylinderFit { mic: MicParams::new(0.2, 1e-9) };
+    let fits: [(&str, &dyn Fit, Method, usize); 4] = [
+        ("ls", &CylinderLs, Method::LeastSquares, 300),
+        ("mz", &CylinderMz, Method::MinimumZone, 2),
+        ("mc", &MccCylinderFit, Method::MinimumCircumscribed, 2),
+        ("mi", &inscribed, Method::MaximumInscribed, 2),
+    ];
+    let mut u = Rng(88_172_645_463_325_252);
+    let mut free = [0, 0, 0];
+    for (name, fit, method, count) in fits {
+        for (d, length) in sizes {
+            for n in [3, 4] {
+                let (mut made, mut refused) = ([0; 3], std::collections::BTreeMap::new());
+                for _ in 0..count {
+                    let mut xyz = Vec::new();
+                    for i in 0..2 * n {
+                        let t = core::f64::consts::TAU * (i % n) as f64 / n as f64;
+                        let rho = 0.5e-3 * d + 1e-6 * (7.0 * u.next()).floor();
+                        xyz.extend([rho * t.cos(), rho * t.sin(), 1e-3 * length * (i / n) as f64]);
+                    }
+                    let pts = PointsView::new(&xyz, None).unwrap();
+                    let right = |r: &fid_fit::contract::FitResult| {
+                        let FittedFeature::Cylinder { d: axis, r, .. } = r.feature else { panic!() };
+                        let lean = axis[0].hypot(axis[1]) / axis[2].abs();
+                        assert!((r - 0.5e-3 * d).abs() < 1.5e-5, "{name} D{d}x{length} 2x{n}: {r}");
+                        assert!(lean < 5.0 * 6e-3 / length, "{name} D{d}x{length} 2x{n}: {lean}");
+                    };
+                    for (k, off) in [0.0_f64, 2.0, 5.0].into_iter().enumerate() {
+                        let mut params = FitParams::new(method);
+                        let off = off.to_radians();
+                        params.constraints.push(Constraint::NearAxisDirection([
+                            off.sin() * 0.6,
+                            off.sin() * 0.8,
+                            off.cos(),
+                        ]));
+                        match fit.fit_judged(&pts, &params, Some(0)) {
+                            Ok((r, _)) => {
+                                right(&r);
+                                made[k] += 1;
+                            }
+                            Err(e) => *refused.entry(e.code()).or_insert(0) += 1,
+                        }
+                    }
+                    if name == "ls" || name == "mz" {
+                        match fit.fit(&pts, &FitParams::new(method), Some(0)) {
+                            Ok(r) => {
+                                right(&r);
+                                free[0] += 1;
+                            }
+                            Err(FitError::AxisAmbiguous { .. }) => free[1] += 1,
+                            Err(_) => free[2] += 1,
+                        }
+                    }
+                }
+                println!("{name} D{d}x{length} 2x{n}: {made:?} of {count}, {refused:?}");
+                if name == "ls" {
+                    assert_eq!(made, [count; 3], "{refused:?}");
+                }
+            }
+        }
+    }
+    println!("without a direction: {free:?}");
+}
+
+/// The question whether another cylinder fits as well, for a feature that was fitted before such points were refused.
+#[test]
+fn the_cylinders_through_points() {
+    let rings = |n: usize, heights: &[f64]| -> Vec<f64> {
+        let at = |z: f64| {
+            (0..n).flat_map(move |i| {
+                let t = core::f64::consts::TAU * i as f64 / n as f64;
+                let r = 0.01 + 1e-6 * ((7 * i + (z * 1e3) as usize) % 5) as f64;
+                [r * t.cos(), r * t.sin(), z]
+            })
+        };
+        heights.iter().flat_map(|z| at(*z)).collect()
+    };
+    let xyz = rings(4, &[0.0, 0.01]);
+    let found = cylinders_through(&PointsView::new(&xyz, None).unwrap()).unwrap();
+    assert_eq!(found.len(), 3, "{found:?}");
+    let good: Vec<_> = found.iter().filter(|c| (c.radius - 0.01).abs() < 1e-5).collect();
+    assert!(good.len() == 1 && good[0].direction[2] > 0.99 && good[0].form < 1e-5, "{found:?}");
+    assert!(good[0].point[0].hypot(good[0].point[1]) < 1e-5, "{found:?}");
+    // The one that was shown as a diameter of 17.32 mm.
+    assert_eq!(found.iter().filter(|c| (2e3 * c.radius - 17.32).abs() < 0.02 && c.form < 1e-5).count(), 2, "{found:?}");
+    for xyz in [rings(4, &[0.0, 0.004, 0.01]), rings(8, &[0.0, 0.01]), rings(40, &[0.0, 0.005, 0.01])] {
+        let found = cylinders_through(&PointsView::new(&xyz, None).unwrap()).unwrap();
+        assert!(found.len() == 1 && (found[0].radius - 0.01).abs() < 1e-5, "{found:?}");
     }
 }

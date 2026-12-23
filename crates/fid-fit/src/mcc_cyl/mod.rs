@@ -364,7 +364,7 @@ fn ls_frame(
     lp.thresholds = params.thresholds;
     let ls = match near.or(params.near_axis_direction()) {
         Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
-        None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
+        None => ls_cyl::fit_any_cylinder(pts, &lp, Some(seed))?,
     };
     let (p, d) = match ls.result.feature {
         FittedFeature::Cylinder { p, d, .. } => (p, d),

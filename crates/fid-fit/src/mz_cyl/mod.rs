@@ -47,9 +47,9 @@ use fid_solv::seq::{self, SeqConfig};
 use fid_types::Determinism;
 
 use crate::contract::{
-    self, algorithm_id, check_points, unit_direction, Centred, CommandRow, Field, Fit, FitDiagnostics, FitError,
-    FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats, StopReason, ValueType, Weights,
-    V3,
+    self, algorithm_id, check_points, unit_direction, Centred, CommandRow, Constraint, Field, Fit, FitDiagnostics,
+    FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats, StopReason, ValueType,
+    Weights, V3,
 };
 use crate::{init, ls_cyl};
 use problem::{distances, Frame, MzCyl, NP};
@@ -405,7 +405,7 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams) -> Result<(), FitError
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if !params.constraints.is_empty() {
+    if !params.constraints.iter().all(|c| matches!(c, Constraint::NearAxisDirection(_))) {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     Ok(())
@@ -415,6 +415,8 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams) -> Result<(), FitError
 fn start(pts: &PointsView<'_>, params: &FitParams, c: &Centred, seed: Option<u64>) -> Result<Axis, FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
+    // About where the axis points, if the caller knows it: few points can lie on several cylinders.
+    lp.constraints.clone_from(&params.constraints);
     let ls = ls_cyl::fit_cylinder(pts, &lp, Some(seed.unwrap_or(ls_cyl::DEFAULT_SEED)))?;
     match ls.result.feature {
         FittedFeature::Cylinder { p, d, .. } => Axis::new(c.xyz(), c.map().forward(p)?, d),
@@ -513,7 +515,7 @@ fn fit_within(
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let (mut subset, mut restarts, mut iterations) = (Vec::new(), 0, 0_u32);
-    let mut check = global::Check::new()?;
+    let mut check = global::Check::within(params.near_axis_direction().map(unit_direction).transpose()?)?;
     loop {
         pts.go_on()?;
         let mut local = solve_local(q, &axis, &cell, &mut subset, cfg)?;

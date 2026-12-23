@@ -123,7 +123,10 @@ impl FitCommand {
     /// `near` is a parameter: about where the axis points.
     pub fn near(&self) -> bool {
         self.primitive == Primitive::Cylinder
-            && matches!(self.method, Method::LeastSquares | Method::MinimumCircumscribed | Method::MaximumInscribed)
+            && matches!(
+                self.method,
+                Method::LeastSquares | Method::MinimumCircumscribed | Method::MaximumInscribed | Method::MinimumZone
+            )
     }
 }
 
@@ -277,9 +280,7 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
     }
     if let Some(near) = vector(o, "near")? {
         if !c.near() {
-            return Err(schema(
-                "near is only for the axis of a cylinder that is fitted by least squares, circumscribed or inscribed",
-            ));
+            return Err(schema("near is only for a cylinder, and not for a tangential one"));
         }
         if c.direction && !matches!(o.get("direction"), None | Some(CValue::Null)) {
             return Err(schema("direction holds the axis, so near must not be given with it"));

@@ -318,8 +318,8 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
         }
         assert!(ls.value_si >= mz.value_si);
     }
-    // Eight points on two rings (review of the search): the fit still ends at another cylinder, and the
-    // check of REQ-006 says so.
+    // Eight points on two rings (review of the search): they lie on another cylinder too, where the fit ended with a value
+    // above 0.1 mm and a flag. Now both evaluations say that the points do not show which one it is.
     let third = [
         [0.00177095847840284, -0.02113312672280766, -0.010559330971490935],
         [0.0024506329040085003, -0.02314071015982493, -0.007324459004930502],
@@ -330,10 +330,9 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
         [0.018437499312806166, -0.014607846020218947, 0.01608938110679793],
         [0.0043531340543468576, -0.02512527932259906, 0.00042253762116349055],
     ];
-    let (p, mz) = (ls(&third).unwrap(), evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap());
-    assert!(mz.value_si < 4e-6, "{:e} {:?}", mz.value_si, mz.flags);
-    // If the fit ever finds the right one, this needs another set.
-    assert!(p.value_si > 1e-4 && p.flags.contains(&FormFlag::LocalOptimumOnly), "{:e} {:?}", p.value_si, p.flags);
+    let refused = FormError::FitRefused { code: "axis_ambiguous" };
+    assert_eq!(ls(&third).unwrap_err(), refused);
+    assert_eq!(evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap_err(), refused);
     // A block is no cylinder, and the fit says that its axis means nothing.
     let block: Vec<[f64; 3]> = (0..27_i32)
         .filter(|i| *i != 13)

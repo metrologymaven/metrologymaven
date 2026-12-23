@@ -66,7 +66,7 @@ use super::{
 };
 use crate::dmt::{AlgId, Operator, OperatorKind};
 use crate::drf::cyl_sim::{lean_from, MAX_AXIS_LEAN};
-use fid_fit::contract::{Fit, FitError, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cone::{fit_cone, ConeLs, ConeOptions};
 use fid_fit::ls_cyl::{check_one_axis, fit_cylinder, CylinderLs};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, MccCylinderFit, Optimality as MccOptimality};
@@ -225,9 +225,13 @@ pub fn associate(call: &DeriveCall<'_>) -> Result<AxialFit, ImplError> {
     }
     let view = PointsView::new(&xyz, None).map_err(fit_failed)?;
     let seed = Some(FIT_SEED);
+    // Few points can lie on several cylinders: the nominal direction says which one is meant.
+    let near = call.request.nominal_direction.map(Constraint::NearAxisDirection);
     match method {
         AxialMethod::CylinderLs => {
-            let f = fit_cylinder(&view, &FitParams::new(Method::LeastSquares), seed).map_err(fit_failed)?;
+            let mut params = FitParams::new(Method::LeastSquares);
+            params.constraints.extend(near);
+            let f = fit_cylinder(&view, &params, seed).map_err(fit_failed)?;
             if f.suspect_axis {
                 return Err(failed());
             }
@@ -243,7 +247,8 @@ pub fn associate(call: &DeriveCall<'_>) -> Result<AxialFit, ImplError> {
             Ok(AxialFit::uncertified(alg.clone(), f.point, f.axis, f.local_optimum_only))
         }
         AxialMethod::CylinderMc => {
-            let params = FitParams::new(Method::MinimumCircumscribed);
+            let mut params = FitParams::new(Method::MinimumCircumscribed);
+            params.constraints.extend(near);
             let m = fit_mcc_cylinder(&view, &params, seed).map_err(fit_failed)?;
             if m.suspect_axis {
                 return Err(failed());

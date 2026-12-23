@@ -11,7 +11,9 @@
 
 use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::init::{AxialStart, AxisFrame, AGREEMENT_TOL};
-use fid_fit::ls_cyl::{cylinder_command_row, fit_cylinder, fit_cylinder_from, CylinderFit, CylinderLs};
+use fid_fit::ls_cyl::{
+    cylinder_command_row, fit_any_cylinder, fit_cylinder, fit_cylinder_from, CylinderFit, CylinderLs,
+};
 use fid_kci::{check, parse_card, InputArity};
 use fid_solv::mstart::{StartSpec, StartSummary};
 use fid_testkit::Sha256Hasher;
@@ -501,7 +503,8 @@ fn not_worse_than_from_truth(xyz: &[f64], frame: AxisFrame, most: f64, what: &st
         // With few points on a short arc a plane can be better than every cylinder.
         let Ok(from_truth) = fit_cylinder_from(&pts, &params, &start) else { continue };
         let from_truth = from_truth.result.stats.rms;
-        let fit = fit_cylinder(&pts, &params, Some(SEED)).unwrap();
+        // Some of these points lie on two cylinders. What is tested is that the lowest one is found.
+        let fit = fit_any_cylinder(&pts, &params, Some(SEED)).unwrap();
         let rms = fit.result.stats.rms;
         assert!(rms <= from_truth * (1.0 + 1e-6) && rms < most, "{what} {fixed:?}: {rms:e} {from_truth:e}");
         assert_eq!(fit.starts.len(), 8);
@@ -625,7 +628,7 @@ fn six_points_of_a_short_arc() {
     ];
     let xyz = bits.map(f64::from_bits);
     let pts = PointsView::new(&xyz, None).unwrap();
-    let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(SEED)).unwrap();
+    let fit = fit_any_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(SEED)).unwrap();
     assert!((fit.result.stats.rms - 6.097_787_72e-6).abs() < 1e-13, "{:e}", fit.result.stats.rms);
 }
 

@@ -182,7 +182,7 @@ fn params_schema(c: &FitCommand) -> CValue {
     if c.direction {
         let d = match c.primitive {
             Primitive::Plane => "Fixed normal [x, y, z]; only the offset is fitted.",
-            _ => "Fixed direction [x, y, z]; only the position is fitted.",
+            _ => "Fixed direction [x, y, z]: the axis is held exactly there, and only its position is fitted.",
         };
         p.push(("direction", three(limited(ratio()), &format!("{d} {SIGN}: see the result."))));
     }

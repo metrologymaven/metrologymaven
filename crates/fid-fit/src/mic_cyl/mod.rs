@@ -433,7 +433,7 @@ fn free(
     lp.nlls = params.nlls;
     let ls = match near.or(params.near_axis_direction()) {
         Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
-        None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
+        None => ls_cyl::fit_any_cylinder(pts, &lp, Some(seed))?,
     };
     let ls_flagged = ls.local_optimum_only || ls.suspect_axis;
     let FittedFeature::Cylinder { p, d, r } = ls.result.feature else { return Err(num("start_feature")) };

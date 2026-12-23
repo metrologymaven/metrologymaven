@@ -48,6 +48,8 @@ pub struct Claim<'a> {
     pub width: f64,
     /// The direction of the axis was given.
     pub held: bool,
+    /// About where the axis points was given, and nothing farther away was looked at.
+    pub near: bool,
 }
 
 /// The words for an answer.
@@ -67,7 +69,7 @@ pub fn words(c: &Claim<'_>) -> &'static str {
     };
     let near = match c.method {
         "mi" => true,
-        "mz" => c.feature == "sphere",
+        "mz" => c.feature == "sphere" || c.near,
         "mc" => c.feature == "cylinder" && !c.held,
         _ => tangential && c.feature == "cylinder" && c.held,
     };
@@ -89,6 +91,7 @@ pub fn of(r: &FitResult, params: &FitParams, local_optimum_only: bool, strict_lo
         spread: r.stats.max - r.stats.min,
         width: r.stats.zone_width(r.feature.primitive()),
         held: params.fixed_axis_direction().is_some(),
+        near: params.near_axis_direction().is_some(),
     })
 }
 
@@ -98,7 +101,17 @@ mod tests {
 
     fn claim<'a>(feature: &'a str, method: &'a str) -> Claim<'a> {
         let (gap, spread) = (None, 2e-5);
-        Claim { feature, method, local_optimum_only: false, strict_local: false, gap, spread, width: 2e-5, held: false }
+        Claim {
+            feature,
+            method,
+            local_optimum_only: false,
+            strict_local: false,
+            gap,
+            spread,
+            width: 2e-5,
+            held: false,
+            near: false,
+        }
     }
 
     #[test]

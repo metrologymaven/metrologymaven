@@ -110,6 +110,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_cone.rs::fit_cone_from", "LS cone fit from given start values"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder", "LS cylinder fit"),
     ("fid-fit/src/ls_cyl.rs::check_one_axis", "refuses points that lie as well on another cylinder; removes no point"),
+    ("fid-fit/src/ls_cyl.rs::cylinders_through", "the LS cylinders that the points lie on equally well"),
+    ("fid-fit/src/ls_cyl.rs::fit_any_cylinder", "LS cylinder fit without a look at other cylinders"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_near", "LS cylinder fit from a direction"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_from", "LS cylinder fit from given start values"),
     (

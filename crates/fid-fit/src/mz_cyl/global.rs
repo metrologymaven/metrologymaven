@@ -82,6 +82,8 @@ const PASS_WORK: u64 = 2;
 /// the size. `vor` reaches to about 1e16 sizes, where that is far below the rounding; the allowance
 /// is for what rounding could hide there.
 const VOR_STRIP: f64 = 1e-9;
+/// The chord of 30 degrees.
+const NEAR_CHORD: f64 = 0.517_638_090_205_041_5;
 /// Furthest axis that counts as one, in sizes of the part.
 const MAX_OFFSET: f64 = 8192.0;
 
@@ -420,6 +422,8 @@ pub(crate) fn slabs(q: &[f64], sector: &[usize], along: &[f64], shortest: f64) -
 #[derive(Debug)]
 pub(crate) struct Check {
     limits: Limits,
+    /// Only axes within 30 degrees of this unit direction are looked at.
+    near: Option<V3>,
     heap: BinaryHeap<Cap>,
     seq: u64,
     /// The lowest target so far: the caps that are done have at least this bound.
@@ -437,9 +441,23 @@ impl Check {
         Check::with(LIMITS)
     }
 
+    /// A search among the axes within 30 degrees of a unit direction. Its proof is about those only.
+    pub(crate) fn within(near: Option<V3>) -> Result<Check, FitError> {
+        Ok(Check { near, ..Check::new()? })
+    }
+
+    /// How far the direction `c` is from the ones that are looked at, as a chord; 0 for one of them.
+    fn outside(&self, c: V3) -> Result<f64, FitError> {
+        let Some(n) = self.near else { return Ok(0.0) };
+        let chord = |s: f64| [0, 1, 2].map(|k| c[k] - s * n[k]);
+        let (a, b) = (chord(1.0), chord(-1.0));
+        total_max(0.0, total_min(sqrt(dot(a, a))?, sqrt(dot(b, b))?)? - NEAR_CHORD).map_err(FitError::from)
+    }
+
     fn with(limits: Limits) -> Result<Check, FitError> {
         let mut check = Check {
             limits,
+            near: None,
             heap: BinaryHeap::new(),
             seq: 0,
             target: f64::INFINITY,
@@ -494,6 +512,10 @@ impl Check {
                 return Ok(out);
             }
             let (c, h) = centre_and_chord(&t)?;
+            let outside = self.outside(c)?;
+            if outside > h + 1e-12 {
+                continue;
+            }
             let (e1, e2) = init::basis(c)?;
             // A part cannot have a lower minimum than the whole.
             let mut bound = key;
@@ -523,6 +545,10 @@ impl Check {
                     return Ok(out);
                 }
                 let (width, ends) = pts.measure(z.kind, e1, e2)?;
+                if width < target && outside > 0.0 {
+                    // One that is not looked for. A part of the cap can still hold others.
+                    break;
+                }
                 if width < target {
                     // The rest of this cap is still to be searched.
                     self.push(bound, t, depth);
