@@ -26,6 +26,9 @@ pub(super) fn events<'a>(
 ) -> (Vec<bool>, BTreeSet<Uuid>) {
     let mut wanted = BTreeSet::new();
     ids(params, &mut wanted);
+    // Points of which nothing older asks for the result: a newer evaluation has made it. An evaluation names its
+    // points for what they are defined as, everything else for their result.
+    let mut evaluated = replaces.clone();
     let mut out: Vec<bool> = events
         .rev()
         .map(|body| {
@@ -37,12 +40,20 @@ pub(super) fn events<'a>(
             if let Some(V::Arr(rows)) = member(body, "project_outputs") {
                 made.extend(rows.iter().filter_map(|row| id(row, "element").ok()));
             }
-            if string(body, "command").is_ok_and(points::evaluates) {
-                made.retain(|i| !replaces.contains(i));
+            let evaluates = string(body, "command").is_ok_and(points::evaluates);
+            if evaluates {
+                made.retain(|i| !evaluated.contains(i));
             }
             let needed = !made.is_disjoint(&wanted);
             if needed {
-                ["params", "bindings"].iter().filter_map(|k| member(body, k)).for_each(|v| ids(v, &mut wanted));
+                let mut named = BTreeSet::new();
+                ["params", "bindings"].iter().filter_map(|k| member(body, k)).for_each(|v| ids(v, &mut named));
+                if evaluates {
+                    evaluated.append(&mut made);
+                } else {
+                    evaluated.retain(|i| !named.contains(i));
+                }
+                wanted.append(&mut named);
             }
             needed
         })
