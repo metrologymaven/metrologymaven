@@ -64,7 +64,7 @@ use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
 use fid_types::{CommandId, Digest};
 use fid_view::{
-    draw::{dot, sub, unit, Point, Scene},
+    draw::{dot, opacity, sub, unit, Point, Scene},
     named::Store,
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, ViewState},
@@ -281,16 +281,8 @@ impl Subject {
             self.about.insert("covered_by_text".into(), text(&said));
         }
         for view in views.iter().step_by(every) {
-            let panel = match (&self.legend, &self.notes) {
-                (Some((legend, pen)), _) => legend::Layout::new(legend, pen, view)?.rect(view),
-                (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.rect(view),
-                _ => return Ok(()),
-            };
-            // What is behind the near plane or cut away is not drawn, however large the triangle is.
-            let c = &view.camera;
-            let ahead = unit(sub(c.target_m, c.eye_m));
-            let near = (ahead, dot(c.eye_m, ahead) + c.near_m);
-            let planes: Vec<_> = view.clips.iter().map(|c| (c.normal, c.offset_m)).chain([near]).collect();
+            let Some(panel) = self.panel(view)? else { return Ok(()) };
+            let planes = planes(view);
             let covers = |shape: &[Point]| {
                 let kept = framing::cut(shape, &planes);
                 let at: Vec<_> = kept.iter().filter_map(|p| project(view, *p)).collect();
@@ -307,6 +299,68 @@ impl Subject {
             }
         }
         Ok(())
+    }
+
+    /// Refuses pictures without anything to see, and names the first of several `views`. Where the legend stands on
+    /// all that is shown there is nothing to see either. In a film `first` is the number of the first view.
+    fn has_to_be_seen(&self, views: &[ViewState], first: Option<usize>) -> Result<(), Refusal> {
+        for (i, view) in views.iter().enumerate() {
+            let Some(why) = self.unseen(view)? else { continue };
+            let place = first.map_or(String::new(), |first| format!(" in frame {}", first + i));
+            return Err(Refusal(missing(&format!("nothing to show{place}: {why}"))));
+        }
+        Ok(())
+    }
+    fn unseen(&self, view: &ViewState) -> Result<Option<&'static str>, Refusal> {
+        /// Less than this many pixels across is no picture of a part.
+        const LEAST_PX: f64 = 2.;
+        let is_shown = |id| opacity(view, id) > 0.;
+        let meshes = self.scene.meshes.iter().filter(|m| is_shown(m.entity) && !m.triangles.is_empty());
+        let points = self.scene.points.iter().filter(|p| is_shown(p.0) && !p.1.is_empty());
+        if meshes.clone().next().is_none() && points.clone().next().is_none() {
+            return Ok(Some(HIDDEN));
+        }
+        let planes = planes(view);
+        let picture = [0., 0., f64::from(view.viewport.width_px), f64::from(view.viewport.height_px)];
+        let panel = self.panel(view)?;
+        let mut seen: Option<[f64; 4]> = None;
+        let mut is_covered = false;
+        // The part of a shape that is in the picture; true when enough was seen.
+        let mut look = |shape: &[Point], room: f64| {
+            let at: Vec<_> = framing::cut(shape, &planes).iter().filter_map(|p| project(view, *p)).collect();
+            let inside = framing::within(picture, &at);
+            for [x, y] in inside {
+                if panel.is_some_and(|[l, t, w, h]| (l..=l + w).contains(&x) && (t..=t + h).contains(&y)) {
+                    is_covered = true;
+                    continue;
+                }
+                let [a, b, c, d] = seen.unwrap_or([x, y, x, y]);
+                seen = Some([a.min(x - room), b.min(y - room), c.max(x + room), d.max(y + room)]);
+            }
+            seen.is_some_and(|[a, b, c, d]| (c - a).max(d - b) >= LEAST_PX)
+        };
+        let mut triangles = meshes.flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t)));
+        if triangles.any(|t| look(&t.map(|v| v.position), 0.)) {
+            return Ok(None);
+        }
+        // A point is a square in the picture, however far away it is.
+        let mut points = points.flat_map(|(_, all)| all);
+        if points.any(|p| look(&[p.position], f64::from(p.size_px) / 2.)) {
+            return Ok(None);
+        }
+        Ok(Some(match (seen, is_covered) {
+            (Some(_), _) => SMALL,
+            (None, true) => COVERED,
+            (None, false) => OUTSIDE,
+        }))
+    }
+    /// The place of the legend or of the notes in the picture.
+    fn panel(&self, view: &ViewState) -> Result<Option<[f64; 4]>, Refusal> {
+        Ok(match (&self.legend, &self.notes) {
+            (Some((legend, pen)), _) => Some(legend::Layout::new(legend, pen, view)?.rect(view)),
+            (None, Some(Notes { said, facts, pen })) => Some(NotePanel::new(said, facts, pen, view)?.rect(view)),
+            _ => None,
+        })
     }
 
     /// Pixels on the left that the legend or the notes take.
@@ -612,6 +666,23 @@ fn notes_of<'a>(parts: impl IntoIterator<Item = &'a Subject>) -> V {
     V::Arr(all.into_iter().map(|n| text(n)).collect())
 }
 
+const NOTHING: &str = "the project has nothing that a picture can show; import a scan or a part, or make one visible";
+const HIDDEN: &str = "the view hides everything; make something visible or use a view that begins with fit:";
+const OUTSIDE: &str = "everything is outside of this view or cut away; move the view or use one that begins with fit:";
+const SMALL: &str =
+    "everything is smaller than two pixels in this view; move closer or use a view that begins with fit:";
+const COVERED: &str =
+    "the text covers all that is in this view; make the picture larger or use a view that begins with fit:";
+
+/// What a view leaves of a shape: the sides of its clips, and what lies between the near and the far plane.
+fn planes(view: &ViewState) -> Vec<(Point, f64)> {
+    let c = &view.camera;
+    let ahead = unit(sub(c.target_m, c.eye_m));
+    let at = dot(c.eye_m, ahead);
+    let ends = [(ahead, at + c.near_m), (ahead.map(|x| -x), -(at + c.far_m))];
+    view.clips.iter().map(|c| (c.normal, c.offset_m)).chain(ends).collect()
+}
+
 /// What the manifest says about the light of a picture in the realistic look.
 fn lit(still: &shot::Still) -> Vec<(String, V)> {
     let Some(light) = still.light else { return Vec::new() };
@@ -725,6 +796,11 @@ impl Shared {
             return Err(bad("labels need field: they are drawn on the comparison that they were read from").into());
         }
         let (targets, colours) = self.viewer.pictured(state, ctx, views)?;
+        if targets.is_empty() {
+            let all = self.viewer.pictured(state, ctx, &[default_view_state(1, 1)])?.0;
+            let why = if all.is_empty() { NOTHING } else { HIDDEN };
+            return Err(missing(&format!("nothing to show: {why}")).into());
+        }
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
         let mut about = BTreeMap::new();
         // What the colours are drawn on: a field measured on other samples than these is not shown.
@@ -803,7 +879,7 @@ impl Shared {
         size: [u32; 2],
         loose: bool,
     ) -> Result<ViewState, BusError> {
-        let subject = parts.first().ok_or_else(|| missing("nothing to show"))?;
+        let subject = parts.first().ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
         let mut view = if let Some(which) = name.strip_prefix("fit:") {
             let which = StdView::ALL.into_iter().find(|v| v.as_str() == which).ok_or_else(|| bad("UnknownView"))?;
             let mut view = default_view_state(size[0], size[1]);
@@ -812,7 +888,8 @@ impl Shared {
             view.camera.target_m = [0.; 3];
             view.camera.up = up;
             let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
-            let sphere = BoundingSphere::from_points(&points).ok_or_else(|| missing("nothing to show"))?;
+            let sphere =
+                BoundingSphere::from_points(&points).ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
             let c = &mut view.camera;
             *c = fit_camera(c, sphere, view.viewport);
             let seen = [*c];
@@ -969,6 +1046,10 @@ impl Animation {
                 let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
                 part.look_behind_panel(cameras.get(begin(i)..end).unwrap_or_default())?;
             }
+        }
+        for (i, part) in parts.iter().enumerate() {
+            let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
+            part.has_to_be_seen(cameras.get(begin(i)..end).unwrap_or_default(), Some(begin(i)))?;
         }
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
             format.supersample = format.supersample.max(part.supersample(view, format.look)?);
