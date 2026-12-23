@@ -105,7 +105,7 @@ fn ac1_the_workbook_has_the_recorded_bytes() {
         let CValue::Obj(event) = prepared.event() else { panic!() };
         assert_eq!(event["files"], CValue::Arr(vec![dry.to_value()]));
         assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
-        let renderer = [("id", "xlsx"), ("version", "1.1.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+        let renderer = [("id", "xlsx"), ("version", "1.3.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
         assert_eq!(event["renderer"], CValue::Obj(renderer.into()));
         assert_eq!(event["type"], CValue::Str("report.export_spreadsheet@1".into()));
         assert_eq!(event["overwrite"], CValue::Bool(overwrite));
@@ -313,5 +313,42 @@ fn the_last_sheet_is_the_metadata_record() {
     let record = parse(json.as_bytes()).unwrap();
     assert_eq!(to_canonical_bytes(&record).unwrap(), json.as_bytes());
     let CValue::Obj(record) = record else { panic!() };
-    assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.1.0"}"#);
+    assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.3.0"}"#);
+}
+
+/// The notes that a table can have for each row change nothing for a table that has none. The digest was that
+/// of the file before there were such notes. Since then only the version of the renderer in the sheet of the metadata
+/// has changed, to 1.3.0.
+#[test]
+fn a_table_without_notes_of_its_rows_stays_as_it_was() {
+    let mut report = bracket();
+    let block = report.pages.iter_mut().flat_map(|p| &mut p.blocks).find(|b| b.kind.as_str() == "table").unwrap();
+    // A value that has labels, one without any and a missing one.
+    let plain = r#"{"schema":"resolved_table@1","header":["Name","Measured",""],"rows":[
+        [{"kind":"text","text":"Bore"},{"kind":"value","value":{"canonical":"8.031","display":"8.031","formatter":"fmt.length@1","labels":["interpretation: provisional"],"markers":[],"side":"above","unit":"mm"}},{"kind":"missing","text":"not provided"}],
+        [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;
+    block.payload = parse(plain.as_bytes()).unwrap();
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false).unwrap()).0);
+    assert_eq!(digest.as_str(), "sha256:ca158b24106a2e305ba6e112d032848f06285189049d57b2f725fc05a14f06ac");
+}
+
+/// What the report does not show is on a sheet with that name, not on one more numbered sheet.
+#[test]
+fn what_is_missing_is_on_a_sheet_that_says_so() {
+    let mut report = bracket();
+    let mut block = report.pages[0].blocks[0].clone();
+    block.kind = fid_report::doc::BlockKindId::new("text").unwrap();
+    let text = |t: &str| CValue::Str(t.to_owned());
+    let payload = [
+        ("schema", text("resolved_text@1")),
+        ("key", text(ResolvedReport::LEFT_OUT_KEY)),
+        ("text", text("1 mesh is not in this report: Scan.")),
+    ];
+    block.payload = CValue::Obj(payload.map(|(k, v)| (k.to_owned(), v)).into());
+    report.pages[0].blocks.push(block);
+    let book = workbook(&report, false).unwrap();
+    let names = part(&book, "xl/workbook.xml");
+    let sheets: Vec<&str> = names.split("<sheet name=\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
+    assert_eq!(sheets, ["T01", "T02", "Not in this report", "meta"]);
+    assert!(part(&book, "xl/worksheets/sheet3.xml").contains("1 mesh is not in this report: Scan."));
 }

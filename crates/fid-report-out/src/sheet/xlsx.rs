@@ -5,9 +5,9 @@
 //! fixed order and time, so the same report gives the same bytes everywhere.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{tables, valid_number, Cell, SheetError, SheetTable};
+use crate::sheet::cell::{tables, valid_number, Cell, SheetError, SheetTable, LEFT_OUT_TABLE};
 use crate::sheet::{event, SheetExportError};
-use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
@@ -17,8 +17,10 @@ use std::fmt::Write as _;
 
 /// The command of this export.
 pub const EXPORT_SPREADSHEET: &str = "report.export_spreadsheet@1";
+/// The name of the sheet that says what the report does not show.
+const LEFT_OUT_SHEET: &str = "Not in this report";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("xlsx", "1.1.0");
+const RENDERER: (&str, &str) = ("xlsx", "1.3.0");
 /// Most rows of a sheet, the header included.
 pub const MAX_ROWS: usize = 1_048_576;
 /// Most columns of a sheet.
@@ -74,7 +76,10 @@ pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> 
             .map_err(|reason| SheetError::UnsupportedBlock { block: Some(table.block.clone()), reason })?;
     }
     let decimals: Vec<usize> = decimals.into_iter().collect();
-    let mut names: Vec<String> = (1..=tables.len()).map(|n| format!("T{n:02}")).collect();
+    let mut names: Vec<String> = (1_usize..)
+        .zip(tables)
+        .map(|(n, table)| if table.name == LEFT_OUT_TABLE { LEFT_OUT_SHEET.to_owned() } else { format!("T{n:02}") })
+        .collect();
     names.push("meta".to_owned());
     let mut parts = vec![
         ("[Content_Types].xml".to_owned(), content_types(names.len())),
@@ -357,9 +362,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 fn bytes(request: &XlsxRequest<'_>) -> Result<Vec<u8>, SheetExportError> {
     // Programs refuse a workbook with another ending.
-    if !request.name.ends_with(".xlsx") {
-        return Err(ExportError::NameInvalid.into());
-    }
+    ExportName::ending(request.name, ".xlsx")?;
     workbook(request.report, request.si)
 }
 

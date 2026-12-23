@@ -191,7 +191,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
     let mut opts = global::Params::default();
     opts.gauge = if a.string("gauge") == Ok("group_frame") {
         if a.has("fixed_scan") {
-            return Err(bad());
+            return Err(wrong("--fixed-scan does not go with --gauge group_frame"));
         }
         global::Gauge::GroupFrame
     } else {
@@ -225,11 +225,40 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
         outputs,
         report: obj([
             ("group_id", text(&result.report.group_id_string())),
+            ("fit", fit(&result.report)),
             ("registration", report),
             ("gauge", text(a.string("gauge").unwrap_or("fixed_scan"))),
         ]),
         effect: None,
     })
+}
+/// How well the scans fit, for people. The registration itself has its numbers as bit patterns, so that
+/// its digest does not depend on how a number is written.
+pub(super) fn fit(r: &fid_scan_cloud::RegistrationReport) -> CValue {
+    let index = |i: u32| CValue::Num(f64::from(i));
+    let scans = r.scans().iter().map(|s| {
+        obj([
+            ("scan", index(s.scan())),
+            ("origin_moved", CValue::Num(s.translation_m())),
+            ("turned", CValue::Num(s.rotation_rad())),
+        ])
+    });
+    let pairs = r.pairs().iter().map(|p| {
+        let left = p.residuals();
+        obj([
+            ("scan", index(p.a())),
+            ("against", index(p.b())),
+            ("overlap", CValue::Num(p.overlap())),
+            ("rms", CValue::Num(left.rms_m)),
+            ("max", CValue::Num(left.max_m)),
+        ])
+    });
+    obj([
+        ("rms", CValue::Num(r.global_rms_m())),
+        ("status", text(r.status().as_str())),
+        ("scans", CValue::Arr(scans.collect())),
+        ("pairs", CValue::Arr(pairs.collect())),
+    ])
 }
 /// The new version of `source` with its partial normals turned along.
 pub(super) fn registered(
@@ -299,7 +328,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             let hood = match (a.has("k"), a.has("radius")) {
                 (true, false) => Neighbourhood::K(a.size("k")?),
                 (false, true) => Neighbourhood::Radius(a.num("radius")?),
-                _ => return Err(bad()),
+                _ => return Err(wrong("give either --k or --radius")),
             };
             normals::estimate_into(c, q, hood, a.num("rank_threshold").unwrap_or(1e-6), mask, cloud.sparse.as_deref())?
         } else {
@@ -315,7 +344,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             } else {
                 Orientation::Sensor {
                     origin: if a.has("origin") {
-                        Some(a.numbers("origin")?.try_into().map_err(|_| bad())?)
+                        Some(a.numbers("origin")?.try_into().map_err(|_| wrong("--origin needs three numbers"))?)
                     } else {
                         None
                     },
@@ -352,7 +381,11 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             "radius" if !a.has("k") && !a.has("multiplier") => {
                 Filter::Radius { radius: a.num("radius")?, min_count: a.size("min_count")? }
             }
-            _ => return Err(bad()),
+            _ => {
+                return Err(wrong(
+                    "--method statistical goes with --k and --multiplier, radius with --radius and --min-count",
+                ))
+            }
         };
         process::remove_outliers(c, q, f, mask)?
     } else {
@@ -364,7 +397,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 target: match (a.has("target"), a.has("fraction")) {
                     (true, false) => Target::Count(a.int("target")?),
                     (false, true) => Target::Fraction(a.num("fraction")?),
-                    _ => return Err(bad()),
+                    _ => return Err(wrong("give either --target or --fraction")),
                 },
             },
             "cloud.subsample_curvature" => Method::Curvature {

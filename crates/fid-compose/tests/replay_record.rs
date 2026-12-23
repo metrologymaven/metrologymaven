@@ -1030,7 +1030,7 @@ fn commands_that_change_meshes_and_measure_them_replay_from_their_entries() {
     l.run("compare.point_add_labels_extremes@1", &[("extremes", ends)]);
     l.run("compare.point_add_label@1", &[("source", field), ("at", at([0.5, 0.5, 1.0]))]);
     let cut = ("definition", s("single:z=0.5mm"));
-    let section = [("actual", fine), ("nominal", cube), cut.clone()];
+    let section = [("actual", fine), ("nominal", cube), cut.clone(), ("alignment", s("none"))];
     let section = first(l.run("compare.section_create@1", &section));
     l.run("compare.section_compare@1", &[("section", section), ("spacing", mm(0.1)), ("max_distance", mm(0.5))]);
 
@@ -1257,7 +1257,11 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("script.register@1", NO_SCRIPTS),
     ("script.release@1", NEVER_AGAIN),
     ("script.unregister@1", NO_SCRIPTS),
+    ("compare.edge_create_points@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
+    ("compare.point_create@1", NOBODY_LOOKED),
+    ("compare.point_evaluate@1", NOBODY_LOOKED),
+    ("compare.thickness_create_points@1", NOBODY_LOOKED),
     ("request.file_request@1", "the bus files it itself, and a replay runs only what a handler makes"),
     ("capture.attach_segment@1", NOBODY_LOOKED),
     ("capture.attach_track_segment@1", NOBODY_LOOKED),

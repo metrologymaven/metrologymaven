@@ -475,7 +475,10 @@ fn corner(path: &Path, side: usize, lift: impl Fn(f64, f64) -> f64, moved: [f64;
     patch(side, side, &|u, v| [0.04 * u, 0.04 * v, lift(0.04 * u, 0.04 * v)]);
     patch(side, 5, &|u, v| [0.04 * u, 0., 0.01 * (v - 1.)]);
     patch(5, side, &|u, v| [0., 0.04 * v, 0.01 * (u - 1.)]);
-    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), &points, &faces).unwrap();
+    save(path, &points, &faces);
+}
+fn save(path: &Path, points: &[[f64; 3]], faces: &[[u64; 3]]) {
+    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), points, faces).unwrap();
     // Through the project's own writer and reader.
     let seed =
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf")).unwrap();
@@ -876,6 +879,156 @@ fn a_picture_leaves_out_what_its_view_hides() {
     assert!(format!("{reply:?}").contains("the views hide different elements"), "{reply:?}");
     std::fs::remove_dir_all(base).unwrap();
 }
+/// A picture without anything to see is refused with the reason, for a view of the project as for a `fit:` view, and
+/// nothing is stored. One test for each cause; all of them are known in a dry run.
+#[test]
+fn an_empty_picture_is_never_a_success() {
+    let refused = |base: &Path, command: &str, params: V, why: &str| {
+        for dry_run in [true, false] {
+            let entries = journal_headers(&base.join("p")).len();
+            let call = BusCall { command: CommandId::parse(command).unwrap(), params: params.clone(), dry_run };
+            let said = format!("{:?}", files_host(base).into_port().call(&call));
+            assert!(said.contains("nothing to show") && said.contains(why), "{why}: {said}");
+            assert_eq!(journal_headers(&base.join("p")).len(), entries, "{why}");
+        }
+    };
+    let shot = |more: &[(&str, V)]| {
+        let mut all = picture(None, false);
+        let V::Obj(p) = &mut all else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        all
+    };
+    let main = ("view", text("main"));
+    let from_main = ("start_view", text("main"));
+    // A project with a part and its comparison, moved by metres. The camera of `main` is at 2, -3, 2 and looks at 0.
+    let project = |name: &str, moved: [f64; 3]| {
+        let base = temp_dir(name);
+        new_project(&base);
+        std::fs::create_dir(base.join("in")).unwrap();
+        corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., moved);
+        corner(&base.join("in/scan.3mf"), 11, |_, _| 0.0002, moved);
+        let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+        let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+        (base, [nominal, scan], ("field", text(&field)))
+    };
+
+    let base = temp_dir("capture-empty");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    let nothing = "import a scan or a part";
+    for view in [&main, &("view", text("fit:top"))] {
+        refused(&base, SHOT, shot(std::slice::from_ref(view)), nothing);
+    }
+    refused(&base, RENDER, turntable(3., std::slice::from_ref(&from_main)), nothing);
+    refused(&base, RENDER, turntable(3., &[]), nothing);
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, _, field) = project("capture-empty-outside", [30., 0., 0.]);
+    let outside = "outside of this view";
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), outside);
+    refused(&base, SHOT, shot(&[main.clone(), field.clone()]), outside);
+    refused(&base, SHOT, shot(&[main.clone(), field.clone(), ("look", text("realistic"))]), outside);
+    refused(&base, RENDER, turntable(3., &[from_main.clone(), field]), "nothing to show in frame 0: ");
+    // A film that ends where nothing is.
+    let views = V::Arr(vec![text("fit:top"), text("main")]);
+    let film = [("views", views), ("frames_per_segment", n(3.)), ("width", n(320.)), ("height", n(240.))];
+    refused(&base, RENDER, obj(&film), "nothing to show in frame ");
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, _, field) = project("capture-empty-small", [-20., 30., -20.]);
+    refused(&base, SHOT, shot(&[main.clone(), field]), "smaller than two pixels");
+    std::fs::remove_dir_all(base).unwrap();
+
+    // On the left of the picture, where the legend stands.
+    let (base, _, field) = project("capture-empty-covered", [-1.66, -1.11, 0.]);
+    let with_legend = |on| shot(&[main.clone(), field.clone(), ("overlays", obj(&[("legend", V::Bool(on))]))]);
+    refused(&base, SHOT, with_legend(true), "the text covers all");
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, both, _) = project("capture-empty-hidden", [0.; 3]);
+    let fine =
+        BusCall { command: CommandId::parse(SHOT).unwrap(), params: shot(std::slice::from_ref(&main)), dry_run: true };
+    assert!(format!("{:?}", files_host(&base).into_port().call(&fine)).contains("DryRun"));
+    let plane = [("viewport", text("main")), ("op", text("add")), ("shape", text("plane"))];
+    let plane = [&plane[..], &[("point", text("1,0,0")), ("normal", text("1,0,0"))]].concat();
+    done(&base, "view.set_clip@1", obj(&plane));
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), "or cut away");
+    done(&base, "view.set_clip@1", obj(&[("viewport", text("main")), ("op", text("clear"))]));
+    let all = V::Arr(both.iter().map(|id| text(id)).collect());
+    let hidden = "the view hides everything";
+    let faint = obj(&[("viewport", text("main")), ("entities", all.clone()), ("opacity", text("0"))]);
+    done(&base, "view.set_transparency@1", faint);
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), hidden);
+    let hide = obj(&[("viewport", text("main")), ("op", text("hide")), ("entities", all)]);
+    done(&base, "view.set_visibility@1", hide);
+    refused(&base, SHOT, shot(&[main]), hidden);
+    refused(&base, RENDER, turntable(3., &[from_main]), hidden);
+    std::fs::remove_dir_all(base).unwrap();
+}
+/// What is only seen from its edge has no pixel. That is known when it is drawn, and then nothing is stored. In a film
+/// such a frame is said.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_flat_part_seen_from_its_edge_is_no_picture() {
+    let base = temp_dir("capture-edge");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    sheet(&base.join("in/nominal.3mf"), 0.04);
+    sheet(&base.join("in/scan.3mf"), 0.039);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let shot = |view: &str, look: &str| {
+        let mut all = picture(Some(&field), true);
+        let V::Obj(p) = &mut all else { panic!() };
+        p.extend([("view".to_owned(), text(view)), ("look".to_owned(), text(look))]);
+        send(&mut files(&base), SHOT, all)
+    };
+    let entries = journal_headers(&dir).len();
+    for look in ["measuring", "realistic"] {
+        let said = format!("{:?}", shot("fit:front", look));
+        assert!(said.contains("nothing to show: everything is seen from its edge"), "{said}");
+    }
+    assert_eq!(journal_headers(&dir).len(), entries);
+    assert_eq!(shot("fit:top", "measuring").outcome, Outcome::Committed);
+    // Half a turn about the x axis, from above: the second of these frames sees the edge.
+    let turn = [("axis", text("0.02,0.02,0:1,0,0")), ("angle", text("360")), ("start_view", text("fit:top"))];
+    let turn = [&turn[..], &[("field", text(&field))]].concat();
+    let mut film = turntable(4., &turn);
+    let e = send(&mut files(&base), RENDER, film.clone());
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let said = format!("{:?}", e.result);
+    assert!(said.contains("2 of 4 frames show nothing, the first is frame 1"), "{said}");
+    assert_eq!(manifest(&dir, &e)["empty_frames"], V::Arr(vec![n(1.), n(3.)]));
+    // A part that is almost transparent can be seen, though a click goes through it.
+    let faint = [("viewport", text("main")), ("entities", V::Arr(vec![text(&nominal), text(&scan)]))];
+    done(&base, "view.set_transparency@1", obj(&[&faint[..], &[("opacity", text("0.05"))]].concat()));
+    let mut all = picture(Some(&field), false);
+    let V::Obj(p) = &mut all else { panic!() };
+    p.insert("view".to_owned(), text("main"));
+    let e = send(&mut files(&base), SHOT, all);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    let middle: std::collections::BTreeSet<_> =
+        (150..210).flat_map(|y| (300..340).map(move |x| (y * 640 + x) * 4)).map(|i| rgba[i..i + 3].to_vec()).collect();
+    assert!(middle.len() > 1, "the part is in the middle of the picture: {middle:?}");
+    // A film that sees nothing else is refused.
+    let V::Obj(p) = &mut film else { panic!() };
+    p.extend([("axis".to_owned(), text("0.02,0.02,0:0,0,1")), ("start_view".to_owned(), text("fit:front"))]);
+    let said = format!("{:?}", send(&mut files(&base), RENDER, film));
+    assert!(said.contains("nothing to show: everything is seen from its edge"), "{said}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+/// A flat square with a corner at the origin.
+fn sheet(path: &Path, side: f64) {
+    let points: Vec<[f64; 3]> =
+        (0..121).map(|i| [f64::from(i % 11) * side / 10., f64::from(i / 11) * side / 10., 0.]).collect();
+    let cells = (0..10u64).flat_map(|j| (0..10u64).map(move |i| j * 11 + i));
+    let faces: Vec<_> = cells.flat_map(|a| [[a, a + 1, a + 12], [a, a + 12, a + 11]]).collect();
+    save(path, &points, &faces);
+}
 /// What the help shows as a first call of a picture command is one that this build accepts as it stands.
 #[test]
 fn the_example_pictures_can_be_made() {
@@ -1018,6 +1171,157 @@ fn the_part_has_exactly_the_colours_of_the_legend() {
             assert!(on_part > 200, "{view}: {hex} covers {on_part} pixels of the part");
         }
     }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// `VIZ.RENDER.SHADE.REAL.PICT`: metal within the middle band, every other colour as in the key, and a picture and
+/// a manifest that say so. Without a look, the picture is the one that it always was.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_realistic_look_keeps_the_colours_and_names_itself() {
+    let base = temp_dir("capture-realistic");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let strips = [-0.0008, -0.0003, 0., 0.0003, 0.0008, 0.0015];
+    corner(&base.join("in/scan.3mf"), 25, |x, _| strips[((x / 0.04 * 6.) as usize).min(5)], [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let shot = |more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), true);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        // The colours of the part, right of the legend.
+        let mut seen = BTreeMap::new();
+        for (_, p) in rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 640 > 300) {
+            *seen.entry(format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2])).or_insert(0) += 1;
+        }
+        (m, seen, rgba)
+    };
+    let real = ("look", text("realistic"));
+    let (plain, _, first) = shot(&[]);
+    let (named, _, again) = shot(&[("look", text("measuring"))]);
+    assert!(first == again && !plain.contains_key("look") && !named.contains_key("look"));
+    let (m, seen, _) = shot(std::slice::from_ref(&real));
+    let (_, all, _) = shot(&[real.clone(), ("all_colours", V::Bool(true))]);
+    let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
+    for row in &rows {
+        let colour = text_at(row, &["colour"]).unwrap();
+        let is_metal = text_at(row, &["shown_as"]).is_some();
+        let count = |seen: &BTreeMap<String, i32>| seen.get(&colour).copied().unwrap_or(0);
+        assert!(count(&all) > 200, "{colour}: {}", count(&all));
+        assert_eq!(count(&seen) > 200, !is_metal, "{colour}: {}", count(&seen));
+    }
+    assert_eq!(rows.iter().filter(|r| text_at(r, &["shown_as"]).is_some()).count(), 1);
+    // The chequer of what has no value stays.
+    assert!(["#000000", "#606060"].iter().all(|c| seen.get(*c).is_some_and(|n| *n > 200)), "{seen:?}");
+    assert_eq!((&m["look"], &m["light_level"]), (&text("realistic"), &text("low")));
+    let V::Obj(material) = &m["material"] else { panic!() };
+    assert_eq!(material["measured"], V::Bool(false));
+    assert!(matches!(m["light_directions"], V::Num(x) if x >= 64.));
+    let V::Obj(legend) = &m["legend"] else { panic!() };
+    let said = words(&legend["remarks"]);
+    let has = |what: &str| said.iter().any(|w| w.contains(what));
+    assert!(has("shown as metal") && has("Realistic view") && has("not lit"), "{said:?}");
+
+    assert!(has("darker in hollows") && !has("below the part"), "{said:?}");
+    // The shadow is said where it is, and only there.
+    for (view, there) in [("fit:isometric", true), ("fit:bottom", false)] {
+        let (m, ..) = shot(&[real.clone(), ("contact_shadow", V::Bool(true)), ("view", text(view))]);
+        let V::Obj(legend) = &m["legend"] else { panic!() };
+        assert_eq!(words(&legend["remarks"]).iter().any(|w| w.contains("below the part")), there, "{view}");
+        let bytes = fid_canon::to_canonical_bytes(&m["legend"]).unwrap();
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        assert_eq!(m["legend_digest"], text(digest.as_str()));
+    }
+
+    // A film: each frame is the same bytes again, and its manifest says the look.
+    let film = || {
+        let e = send(&mut files(&base), RENDER, turntable(8., &[real.clone(), ("field", text(&field))]));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        manifest(&dir, &e)
+    };
+    let (one, two) = (film(), film());
+    assert_eq!((&one["frames"], &one["look"]), (&two["frames"], &text("realistic")));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// What cannot be is refused before anything is drawn.
+#[test]
+fn a_realistic_picture_has_to_have_room_for_its_words() {
+    let base = temp_dir("capture-realistic-room");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let ask = |more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), false);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let call = BusCall { command: CommandId::parse(SHOT).unwrap(), params, dry_run: true };
+        format!("{:?}", files_host(&base).into_port().call(&call))
+    };
+    let real = ("look", text("realistic"));
+    assert!(ask(std::slice::from_ref(&real)).contains("DryRun"));
+    let small = [("width", n(64.)), ("height", n(64.))];
+    let refused = ask(&[&small[..], std::slice::from_ref(&real)].concat());
+    assert!(refused.contains("make it larger"), "{refused}");
+    assert!(ask(&[("all_colours", V::Bool(true))]).contains("look realistic"));
+    assert!(ask(&[("look", text("shiny"))]).contains("Failed"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// `PICT` AC-7: what the realistic look cannot draw is refused with the reason. A picture in the other look with
+/// the words and the key of this one would mislead.
+#[test]
+fn a_transparent_part_has_no_realistic_picture() {
+    let base = temp_dir("capture-realistic-transparent");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let faint = obj(&[("viewport", text("main")), ("entities", V::Arr(vec![text(&scan)])), ("opacity", text("0.5"))]);
+    let e = send(&mut files(&base), "view.set_transparency@1", faint);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let entries = journal_headers(&dir).len();
+    let real = ("look", text("realistic"));
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.extend([("view".to_owned(), text("main")), ("look".to_owned(), text("realistic"))]);
+    for (command, params) in [
+        (SHOT, shot),
+        (RENDER, turntable(3., &[real.clone(), ("start_view", text("main"))])),
+        (RENDER, turntable(3., &[real, ("start_view", text("main")), ("field", text(&field))])),
+    ] {
+        let refused = send(&mut files(&base), command, params);
+        let said = format!("{refused:?}");
+        assert!(refused.outcome == Outcome::Failed && said.contains("a part is transparent"), "{said}");
+        assert!(said.contains("use the measuring look"), "{said}");
+    }
+    // One such view in a film is enough, and it is known before anything is drawn.
+    let views = V::Arr(vec![text("fit:isometric"), text("main")]);
+    let film = [("views", views), ("frames_per_segment", n(3.)), ("width", n(320.)), ("height", n(240.))];
+    let film = obj(&[&film[..], &[("look", text("realistic"))]].concat());
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.extend([("view".to_owned(), text("main")), ("look".to_owned(), text("realistic"))]);
+    for (command, params) in [(SHOT, shot), (RENDER, film)] {
+        let call = BusCall { command: CommandId::parse(command).unwrap(), params, dry_run: true };
+        let said = format!("{:?}", files_host(&base).into_port().call(&call));
+        assert!(said.contains("a part is transparent"), "{said}");
+    }
+    assert_eq!(journal_headers(&dir).len(), entries, "nothing is journalled");
     std::fs::remove_dir_all(base).unwrap();
 }
 
