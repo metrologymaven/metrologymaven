@@ -31,8 +31,10 @@
 //! [`Store::create_into`] end when the project is in place, so what they report is also what is on
 //! the disk; [`Store::copy_to`] opens the copy as well.
 
+#[cfg(unix)]
+use super::acquire;
 use super::{
-    acquire, acquire_on_local_disk, format_text, new_uuid, sys, FolderId, HexName, Locked, OpenMode, ProjectLocation,
+    acquire_on_local_disk, format_text, new_uuid, sys, FolderId, HexName, Locked, OpenMode, ProjectLocation,
     ReadOnlyCause, StoreError, StoreWarning, BLOBS_DIR, DB_FILE, FORMAT_FILE, KERNELS_DIR, LAYOUT_VERSION, LOCK_FILE,
     TMP_DIR,
 };
