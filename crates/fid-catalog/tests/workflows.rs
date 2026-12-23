@@ -347,7 +347,11 @@ fn historical_map_preserves_source_and_reuses_keys() {
 fn the_same_id_in_two_plans_is_two_characteristics() {
     let dir = Dir::new();
     let mut catalog = dir.open();
-    seeded(&mut catalog, &Projects::new(), 0);
+    let sources = Projects::new();
+    seeded(&mut catalog, &sources, 0);
+    let mut settings = UserSettings::default();
+    let mut api = Commands { catalog: &mut catalog, sources: &sources, settings: &mut settings };
+    api.register(Principal::Script, "root://projects/p2").unwrap();
     let ids: Vec<Uuid> = catalog.projects().unwrap().iter().map(|p| p.project_id).collect();
     // Project, plan, characteristic and part of each entry.
     let rows = [
