@@ -22,7 +22,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-A user can take a wrong or superfluous element out of the current state of a project. The history keeps it, one undo brings it back, and nothing current loses what it rests on. [D-114](../../../../decisions/D-114-what-deleting-an-element-means.md) has the rules; its numbers are cited here.
+A user can take a wrong or superfluous element out of the current state of a project. The history keeps it, one undo brings it back, and nothing current loses what it rests on. [D-114](../../../../decisions/D-114-delete-an-element.md) has the rules; its numbers are cited here.
 
 ## Scope
 
@@ -54,7 +54,10 @@ A user can take a wrong or superfluous element out of the current state of a pro
 
 - Rule 12 of D-114 (data sets and dashboards): the program has neither yet. The leaf that stores them adds itself to the list of `USES`.
 - Rule 6 (signed and released results): the program has no signed or released record yet. An exported report does not change, because it is stored whole.
-- Rule 8: an import that makes a deleted ID anew works; that its answer says so needs a member in the results of `import.*`.
+- Rule 8: an import that makes a deleted ID anew works; that its answer says so needs a member in the results of `import.*`. An import is whole or not at all, so a file of which only some results were deleted is refused with `id_collision`; the way back is an undo.
+- A characteristic with a rule, a model or a declared uncertainty keeps its last result, and no command takes such a binding back. A result under a wrong characteristic that has a rule can only be undone.
+- A group of alignments keeps at least one member and has no command that deletes it, so its last member cannot be deleted.
+- A branch that is no fast-forward is not promoted at all, so work on something that was deleted meanwhile is refused too, without the list of rule 3. Whoever adds a rebase has to check it.
 
 ## Children
 

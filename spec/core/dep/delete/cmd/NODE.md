@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid project delete-element]
 mcp: [project_delete_element]
 journal: [project.delete_element@1]
-updated: 2026-12-22
+built_in: [fid-project-cmd, fid-compose]
+updated: 2026-12-23
 ---
 
 # CORE.DEP.DELETE.CMD: The command, its refusals and its dry run

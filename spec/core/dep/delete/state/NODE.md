@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-22
+built_in: [fid-project, fid-geo-cmd, fid-compose]
+updated: 2026-12-23
 ---
 
 # CORE.DEP.DELETE.STATE: The event and what it takes out of the state
@@ -50,7 +51,7 @@ One event takes elements out of everything that is folded from the journal, and 
 - **AC-2** Given an alignment that ran on a feature that is deleted later, then `align.list_alignments@1` and every other command of alignments still answer.
 - **AC-3** Given a scan result that is deleted and then made again by the same command, then it is there; given one that was made from a deleted cloud before, then the project opens and an older state shows both.
 - **AC-4** Given an element that was moved into a frame, when it is deleted, then the frame can be deleted; after two undos both are back.
-- **AC-5** (error path) Given an event with an unknown ID, then the project does not open, and the refusal names the entry.
+- **AC-5** (error path) Given an event with an unknown ID, then the project does not open, and the refusal names the ID.
 - **AC-6** Given a deleted import, when the same file is imported again into the same stage, then the elements are there with the same IDs.
 
 ## Design

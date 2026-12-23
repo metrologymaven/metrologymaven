@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-114: What deleting an element means
 
-**Status: ACCEPTED with two additions, 2026-12-22. Nothing is built yet.**
+**Status: ACCEPTED with two additions, 2026-12-22. Built but for the statistics of rule 11 and rule 12; see `CORE.DEP.DELETE`.**
 
 ## Question
 
