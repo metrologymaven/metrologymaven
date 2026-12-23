@@ -43,7 +43,7 @@ Somebody approves the work of a branch, but its target has moved on. The command
    - A command that was undone on the branch and that the target still has stays there: a promotion adds and does not undo. The result lists it as `kept`.
    Only undos on the two branches themselves count, not those on others that they were started from.
 13. **What the person is shown, in words**: the steps with another result (5), those that were undone on the target (12) or chosen after a reading of the branch (10), what stays behind (2), what is taken over already (11) and what the target keeps (12). `RebaseResult::to_show` says whether there is any of it. Without it the person may just as well think that the target gets what the branch shows.
-    - **Both have changed the same element** (added 2026-12-23): a step that writes an element which an entry of the target has written since the ancestor names these entries (`over`). Its own result can be the same as on the branch, as with a new name, and what the target had is gone all the same.
+    - **Both have changed the same element** (added 2026-12-23): a step that writes an element which an entry of the target has written since the ancestor names the last such entry for each element (`over`). Its own result can be the same as on the branch, as with a new name, and what the target had is gone all the same.
 14. **Limits.** 10,000 steps, and 256 MiB for all drafts together, since they are in memory until they are written. The steps that were taken over before count as well, because the ancestor does not move: a branch that has given its target 10,000 commands is at its end, and the next work belongs on a new one.
 
 ## What this changes in D-107

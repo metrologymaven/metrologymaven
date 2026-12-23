@@ -50,6 +50,7 @@ Fixes where a project's bytes live on disk and how they are protected. A project
 - **REQ-CORE.STO.LAYOUT-014** (D-134) If a program can write anything into a project that the program before it cannot read, as an entry header of a new version, then its layout version shall be higher than that program's.
 - **REQ-CORE.STO.LAYOUT-015** (D-134) When the first entry is appended to a project of an older layout version, the store shall first replace `format` by one with the running build's version and the same UUID, in one step that leaves either the old or the new file after a crash; opening alone shall not change `format`.
 - **REQ-CORE.STO.LAYOUT-013** If a project copy fails at any step, including a crash, then no folder shall appear at the target name, the temporary folder shall be removed (at once on an error, or by the next copy into the same parent folder after a crash), and the source project shall be unchanged.
+- **REQ-CORE.STO.LAYOUT-016** (D-134) When a project is opened and the index of the write-ahead log (`project.db-shm`) says that the log had commits which are neither in it nor in `project.db`, the store shall open the project and report that the last commits are lost.
 
 ## Acceptance criteria
 
@@ -65,6 +66,7 @@ Fixes where a project's bytes live on disk and how they are protected. A project
 - **AC-8** Given a project with 20 entities and 50 blobs, two of them chunked, open for writing in another thread that keeps committing, when it is copied, then the copy opens, its `project.db` passes `PRAGMA integrity_check`, its entries are a prefix-consistent snapshot of the source (every entry up to one sequence number, none after), and every object, manifest and chunk re-hashes to its name.
 - **AC-9** (crash) Given a copy killed by the crash harness of `CORE.STO.SQL.CRASH` at 50 points (seed 11) spread over database backup, blob copy, fsync, handle close and rename, when the parent folder is listed and the next copy runs, then no folder exists at the target name unless the rename completed, in which case it is a complete project that passes AC-8's checks. No temporary folder survives the next copy, and the source passes `journal.verify_chain@1` unchanged.
 - **AC-10** (error path) Given a target name that exists, or a blob whose content no longer matches its name, then the copy fails (`not_empty` or `blob_corrupt`), nothing appears at the target and no temporary folder remains; given a folder swapped after the identity check but before `project.db` is opened, or after it, then `outside_root`.
+- **AC-13** (REQ-016) Given the files of a project as they are while a program has it open after a commit, when they are copied without `project.db-wal` or with half of it, then the copy opens without that commit and says so, once; when they are copied with it, or without the index, then the commit is there and nothing is said.
 
 ## Design
 
