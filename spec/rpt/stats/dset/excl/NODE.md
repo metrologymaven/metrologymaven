@@ -41,13 +41,14 @@ Owns the closed list of exclusion reasons and the rule that decides, for each ca
 
 ## Requirements
 
-- **REQ-RPT.STATS.DSET.EXCL-001** The system shall define the exclusion reasons `NOT_DECIDABLE`, `VOIDED`, `STALE`, `UNAVAILABLE`, `NO_VALUE`, `UNIT_MISMATCH`, `MISSING_ORDER_KEY` and `USER`, and no other.
-- **REQ-RPT.STATS.DSET.EXCL-002** When a candidate record has decision outcome `NOT_DECIDABLE`, is a voided reading, comes from a catalog entry with status `STALE` or `UNAVAILABLE`, has no numeric value, has a unit different from the characteristic's unit, or lacks the value of the chosen ordering key, the predicate shall return the matching reason.
-- **REQ-RPT.STATS.DSET.EXCL-003** If a candidate matches more than one automatic reason, then the predicate shall return only the first in the order `UNAVAILABLE`, `STALE`, `VOIDED`, `NO_VALUE`, `UNIT_MISMATCH`, `NOT_DECIDABLE`, `MISSING_ORDER_KEY`.
+- **REQ-RPT.STATS.DSET.EXCL-001** The system shall define the exclusion reasons `NOT_DECIDABLE`, `VOIDED`, `STALE`, `UNAVAILABLE`, `NO_VALUE`, `UNIT_MISMATCH`, `LIMITS_NOT_COMPARABLE`, `MISSING_ORDER_KEY` and `USER`, and no other.
+- **REQ-RPT.STATS.DSET.EXCL-002** When a candidate record has decision outcome `NOT_DECIDABLE`, is a voided reading, comes from a catalog entry with status `STALE` or `UNAVAILABLE`, has no numeric value, has a unit different from the characteristic's unit, is a value that cannot be compared with the limits of its source (REQ-IO.RES.TRANS.MODEL-015), or lacks the value of the chosen ordering key, the predicate shall return the matching reason.
+- **REQ-RPT.STATS.DSET.EXCL-003** If a candidate matches more than one automatic reason, then the predicate shall return only the first in the order `UNAVAILABLE`, `STALE`, `VOIDED`, `NO_VALUE`, `UNIT_MISMATCH`, `LIMITS_NOT_COMPARABLE`, `NOT_DECIDABLE`, `MISSING_ORDER_KEY`.
 - **REQ-RPT.STATS.DSET.EXCL-004** When `stats.exclude_dataset@1` runs with a data-set ID, a record ID and a non-empty reason text, the system shall add a `USER` exclusion with that text and the principal to the definition as a journaled W2 command, and shall not change the record.
 - **REQ-RPT.STATS.DSET.EXCL-005** If the reason text is empty, only whitespace or longer than 500 characters, then `stats.exclude_dataset@1` shall fail with `stats.exclusion_reason_required` and nothing shall be journaled.
 - **REQ-RPT.STATS.DSET.EXCL-006** When `stats.reinclude_dataset@1` runs for a record with a `USER` exclusion, the system shall remove that exclusion as a journaled W2 command; if the record has no `USER` exclusion, the command shall fail with `stats.not_excluded`.
 - **REQ-RPT.STATS.DSET.EXCL-007** A user shall not be able to reinclude a record that is excluded for an automatic reason; such a request shall fail with `stats.auto_excluded` naming the reason.
+- **REQ-RPT.STATS.DSET.EXCL-008** While a data set has a value that is excluded as `LIMITS_NOT_COMPARABLE` and that no user has excluded, the system shall give the status `LIMITS_NOT_COMPARABLE` in place of every index, chart and control limit of its characteristic.
 
 ## Acceptance criteria
 
@@ -57,13 +58,14 @@ Owns the closed list of exclusion reasons and the rule that decides, for each ca
 - **AC-4** (error path) Given an empty reason, when the exclude command runs, then it fails with `stats.exclusion_reason_required` and journals nothing.
 - **AC-5** (error path) Given a record excluded as `VOIDED`, when the reinclude command runs, then it fails with `stats.auto_excluded` naming `VOIDED`.
 - **AC-6** (replay) Given the journal from AC-2 and AC-3, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-7** Given 30 sizes with their limits and one deviation beside the same limits, when the capability is computed, then its status is `LIMITS_NOT_COMPARABLE`; when a user has excluded the deviation with a reason, then the index of the 30 is there.
 
 ## Design
 
 - **Registry commands:**
   - `stats.exclude_dataset@1(dataset: DataSetId, record: RecordId, reason: UntrustedText) -> DataSetRef`, W2.
   - `stats.reinclude_dataset@1(dataset: DataSetId, record: RecordId) -> DataSetRef`, W2.
-- **Data structures:** `enum ExclusionReason { Unavailable, Stale, Voided, NoValue, UnitMismatch, NotDecidable, MissingOrderKey, User }` serialised in SCREAMING_SNAKE_CASE; `Candidate { record: RecordId, decision: Option<Outcome>, voided: bool, catalog_status: Option<CatalogStatus>, value: Option<f64>, unit: Unit, char_unit: Unit, order_key: Option<OrderValue> }`.
+- **Data structures:** `enum ExclusionReason { Unavailable, Stale, Voided, NoValue, UnitMismatch, LimitsNotComparable, NotDecidable, MissingOrderKey, User }` serialised in SCREAMING_SNAKE_CASE; `Candidate { record: RecordId, decision: Option<Outcome>, voided: bool, catalog_status: Option<CatalogStatus>, value: Option<f64>, unit: Unit, char_unit: Unit, order_key: Option<OrderValue> }`.
 - **Algorithm:** check reasons in the fixed precedence order of REQ-003 and return the first that matches. Unit equality is exact unit identity (no conversion; see Open questions). Voided status comes from `RPT.BALLOON.ENTRY`; catalog status from `RPT.CATALOG.CHECK`; decision from the ResultRecord (`GDT.CHAR.RECORD`).
 - **Errors:** `stats.exclusion_reason_required`, `stats.not_excluded`, `stats.auto_excluded{reason}`, `stats.dataset_not_found`, `stats.record_not_in_dataset`.
 - **Determinism:** D0; the predicate is pure and has no arithmetic.

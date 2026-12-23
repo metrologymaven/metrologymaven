@@ -47,6 +47,7 @@ Stores the transcribed results of one imported file as one table instead of one 
 - **REQ-IO.RES.TRANS.TABLE-009** The uncertainty statement of the results shall stand in the table as it was written at the import, and the outcome, its reason and the side of the limits shall be stored and not computed again, so that a later version of the program gives back the same bytes.
 - **REQ-IO.RES.TRANS.TABLE-007** Reading one row shall not need the others to be built.
 - **REQ-IO.RES.TRANS.TABLE-008** The table of 100 000 results with a characteristic, a part, a value of six digits, a unit and a line, over 8 characteristics and 12 500 parts, shall have at most 4 MiB in canonical form.
+- **REQ-IO.RES.TRANS.TABLE-010** Where a result has deviations of its source or a statement of what its limits are, the table shall have a member for each of these, and otherwise none.
 
 ## Acceptance criteria
 

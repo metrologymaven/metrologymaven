@@ -59,7 +59,7 @@ A column map says which column of a results table holds which field (characteris
 ## Design
 
 - **Registry commands:** none (library; maps are journaled by the commands that use them).
-- **Data structures:** `ColumnMap { id, version, dialect: Dialect, columns: Vec<Column { header?, index?, field: Field, required }> }`; `Field` enum (characteristic_id, characteristic_name, nominal, actual, deviation, lower_limit, upper_limit, unit, status, evaluation_basis, uec, decision_rule, record_status, source_software, source_version, part_id, timestamp_text, comment).
+- **Data structures:** `ColumnMap { id, version, dialect: Dialect, limits_are?: sizes | deviations, columns: Vec<Column { header?, index?, field: Field, required }> }`; `Field` enum (characteristic_id, characteristic_name, nominal, actual, deviation, lower_limit, upper_limit, lower_deviation, upper_deviation, limits_are, unit, status, evaluation_basis, uec, decision_rule, record_status, source_software, source_version, part_id, timestamp_text, comment).
 - **Algorithm:** bounded JSON parse → validation → canonicalise with `fid-canon` → digest.
 - **Errors:** `colmap_invalid{reason}`, `limit_exceeded`.
 - **Determinism:** D0.
