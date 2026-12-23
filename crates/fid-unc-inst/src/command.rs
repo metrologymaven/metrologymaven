@@ -124,7 +124,9 @@ pub struct ImportParams {
     #[fid(
         description = "Import handle of the instrument-model/v1 document, from an approved import root (never a raw path).",
         min_length = 1,
-        max_length = MAX_HANDLE_BYTES
+        max_length = MAX_HANDLE_BYTES,
+        path_like,
+        extensions = ["json"]
     )]
     pub file: String,
     #[fid(description = DRY_RUN_DOC)]

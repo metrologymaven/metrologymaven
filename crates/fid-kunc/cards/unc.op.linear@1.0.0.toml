@@ -2,7 +2,7 @@
 id = "unc.op.linear@1.0.0"
 title = "Weighted sum of the values of a budget"
 method = "y = c_1 * x_1 + ... + c_n * x_n for 1 to 64 terms in the order of the parameters. Every product is rounded once, and the products are added by the fixed compensated rule of fid-num red::dot, without FMA. The parameters give for each term the input port, the unit of x_i and the factor c_i, which carries the unit of y over that unit, and the unit of y. The partial derivatives are the factors."
-applicability = "Joins a measured value and the deviations of a budget into the reported quantity. Whether terms go together is said by the correlation groups of the model and not by this operator. Where terms cancel, the relative error of y is not bounded; the bound is relative to the sum of the sizes of the terms."
+applicability = "Joins a measured value and the deviations of a budget into the reported quantity. Whether terms go together is said by the correlation groups of the model and not by this operator. A factor is a fixed number: if the size of the part is in it, such as an expansion per kelvin, the model is for that size only, and no mark says so. Where terms cancel, the relative error of y is not bounded; the bound is relative to the sum of the sizes of the terms."
 references = [
   "JCGM 100:2008, clause 5.1 (functional relationship, uncorrelated inputs) [unverified: clause numbering]",
   "JCGM 100:2008, clause 5.2 (correlated inputs) [unverified: clause numbering]",

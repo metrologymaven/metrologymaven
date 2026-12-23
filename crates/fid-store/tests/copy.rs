@@ -879,7 +879,8 @@ fn cleanup_leaves_the_folders_of_others() {
     }
     let held = name("dead-", 99);
     folder(&held, "lock");
-    let lock = std::fs::File::open(held.join("lock")).unwrap();
+    // Open for writing, as the store holds it: that is what is noticed on Windows.
+    let lock = std::fs::File::options().read(true).write(true).open(held.join("lock")).unwrap();
     lock.lock().unwrap();
     kept.push(held.clone());
     let before: Vec<_> = kept.iter().map(|k| std::fs::read_dir(k).unwrap().count()).collect();

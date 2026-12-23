@@ -9,7 +9,7 @@ use fid_compose::app::{control_handler, AppSessions};
 use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
 use fid_ctrl::discovery::Discovery;
-use fid_ctrl::{Config, ExecHandler, ExecHost, ExecSession, MemoryLog, Server, Target};
+use fid_ctrl::{Config, ExecHost, ExecSession, MemoryLog, Server, Target};
 use fid_mcp::modes::bridge::CONNECT_TIMEOUT;
 use fid_mcp::modes::select::AppClosedAction;
 use fid_store::settings::{FileStore, Scope, Sources};
@@ -22,7 +22,7 @@ use fid_types::PrincipalKind;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -99,9 +99,12 @@ fn ac1_the_program_acts_in_the_running_app() {
     }
 }
 
-/// An app whose commands never end by themselves. It tells of every command and of every cancellation.
+/// An app whose commands never end by themselves. It tells of every command and of every cancellation. The test
+/// that uses it is for Unix.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct Endless(Sender<Purpose>);
 
+#[cfg_attr(not(unix), allow(dead_code))]
 struct EndlessSession {
     told: Sender<Purpose>,
     job: Option<(fid_surface::jobs::Uuid, fid_surface::jobs::Uuid)>,
@@ -153,8 +156,8 @@ fn a_job_ends_when_the_client_no_longer_reads() {
     let base = temp_dir("bridge-unread");
     let catalogue = fid_registry_build::workspace_catalogue().unwrap();
     let manifest = fid_registry_build::build_workspace(&catalogue).unwrap().bytes;
-    let (tell, told) = channel();
-    let handler = ExecHandler::new(Arc::new(Endless(tell)), fid_surface::project(&manifest).unwrap());
+    let (tell, told) = std::sync::mpsc::channel();
+    let handler = fid_ctrl::ExecHandler::new(Arc::new(Endless(tell)), fid_surface::project(&manifest).unwrap());
     let config = Config::new("127.0.0.1", &base.join("run"), &base.join("profile").join("ctrl.token"));
     let server = Server::start(config, Arc::new(handler), Arc::new(MemoryLog::default())).unwrap();
 

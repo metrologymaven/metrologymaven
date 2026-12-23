@@ -1,11 +1,9 @@
-//! Which Uncertainty Model evaluates which characteristic, and who answers for a model
+//! Which Uncertainty Model evaluates which characteristic, and who accepted a model
 //! (`UNC.MODEL.BIND`).
 //!
 //! - `unc.bind_model@1` (W2) binds a stored model to characteristics. A stored model was validated
 //!   when it was created, and its bytes are verified again here.
-//! - `unc.adopt_model@1` (W2) adopts one exact digest. A model that an agent or a script
-//!   made is a proposal, and [`ModelBindings::releasable`] says no until somebody adopts it. A person, an agent or a
-//!   script may (D-072), and the event says which.
+//! - `unc.adopt_model@1` (W2) records that somebody accepts one exact digest. Nothing waits for it (D-072).
 //!
 //! **The map** says where each input of the model gets its value, and leaves none out
 //! (`input_unmapped`):
@@ -28,8 +26,6 @@
 //!
 //! - **No uncertainty is attached to a result yet.** `unc.propagate_lpu@1` shows what a binding gives, and
 //!   compares the units again; `UNC.PROP.SELECT` will attach it.
-//! - **Who answers for the map.** Adoption is of a model. A binding by an agent or a script is a proposal of
-//!   its own; whoever binds the same with `adopt` (a person: without it) answers for the map.
 //! - **Agents.** They write to their agent branch, and the host does not hold the state of such a
 //!   branch or bring one to the working branch yet. So AC-3 is met by these functions and not through
 //!   the program.
@@ -77,7 +73,7 @@ pub enum BindError {
     OutputUnclear { characteristic: String },
     /// The characteristics have exactly this binding already.
     BindingUnchanged,
-    /// The model needs no adoption: a person made it or somebody has adopted it.
+    /// The model needs no adoption: a person made it, or somebody adopted it.
     NotAProposal,
     /// The journal did not take the event.
     Journal(String),

@@ -108,6 +108,7 @@ impl Workspace {
         let marks = [
             (crate::runs::COARSE_WARNING, self.is_coarse(ka) || self.is_coarse(kb)),
             (crate::runs::POOR_FIT, self.is_poor_fit(ka) || self.is_poor_fit(kb)),
+            (crate::OLD_321_ORIGIN, self.has_old_origin(ka) || self.has_old_origin(kb)),
         ];
         let warnings = marks.into_iter().filter(|m| m.1).map(|m| text(m.0)).collect();
         let point = |v: [f64; 3]| V::Arr(v.into_iter().map(V::Num).collect());

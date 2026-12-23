@@ -115,7 +115,7 @@ const INLINE_DOC: &str = "The model document (uncertainty-model/v1) as JSON text
 /// Parameters of `unc.create_model@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateModelParams {
-    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES)]
+    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES, path_like, extensions = ["json"])]
     pub file: Option<String>,
     #[fid(description = INLINE_DOC, min_length = 1, max_length = MAX_INPUT_BYTES, untrusted = true)]
     pub inline: Option<String>,
@@ -126,7 +126,7 @@ pub struct CreateModelParams {
 /// Parameters of `unc.validate_model@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ValidateModelParams {
-    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES)]
+    #[fid(description = FILE_DOC, min_length = 1, max_length = MAX_HANDLE_BYTES, path_like, extensions = ["json"])]
     pub file: Option<String>,
     #[fid(description = INLINE_DOC, min_length = 1, max_length = MAX_INPUT_BYTES, untrusted = true)]
     pub inline: Option<String>,
@@ -290,13 +290,14 @@ fn authorise_write(principal: &Principal, branch: &str, def: &CommandDef) -> Res
     Ok(kind)
 }
 
-/// The branch of an agent is the agent's: a person or a script does not write there. Where an agent may write is
-/// the matter of the bus router (CONSTITUTION §3, W2), which lets it into another branch when that was allowed.
+/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
+/// W2). It is the rule of the bus router, checked again here.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), StoreError> {
-    if kind != AuthorKind::Agent && is_agent_branch(branch) {
-        return Err(StoreError::PolicyRefused { reason: "agent_branch" });
+    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
+        (false, true) => Err(StoreError::PolicyRefused { reason: "agent_branch" }),
+        (true, false) => Err(StoreError::PolicyRefused { reason: "not_agent_branch" }),
+        (true, true) | (false, false) => Ok(()),
     }
-    Ok(())
 }
 
 fn read_input(files: &dyn ModelFiles, file: Option<&str>, inline: Option<&str>) -> Result<Vec<u8>, StoreError> {

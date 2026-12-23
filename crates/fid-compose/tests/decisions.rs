@@ -165,7 +165,7 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
 
     for id in ["C01", "C02"] {
         let r = p.done(true, "unc.declare_uncertainty@1", &declare(id, "0.004", "mm"));
-        assert!(!flag(&r, "proposal"));
+        assert_eq!(text(&r, "author_kind"), "human");
     }
     let statement = p.done(false, "unc.show_statement@1", &[("result", s("C01"))]);
     assert_eq!((text(&statement, "class"), text(&statement, "method")), ("UEC-1".into(), "DECLARED".into()));
@@ -201,30 +201,26 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
     assert_eq!(text(&p.decide("C01"), "reason"), "label_only");
 }
 
+/// D-072: a rule and an uncertainty by a script are enough for a decision that can be released, and it names the script.
 #[test]
-fn what_a_script_chooses_waits_until_somebody_answers_for_it() {
+fn what_a_script_chooses_counts_and_names_it() {
     let p = Project::new("decide-script");
-    assert!(flag(&p.done(false, "unc.declare_uncertainty@1", &declare("C01", "4", "um")), "proposal"));
+    let declared = p.done(false, "unc.declare_uncertainty@1", &declare("C01", "4", "um"));
+    assert_eq!(text(&declared, "author_kind"), "script");
     let r = p.done(false, "decide.change_rule@1", &change(&["C01"], Some("nightly")));
-    assert!(flag(&r, "proposal"));
+    assert_eq!(text(&r, "author_kind"), "script");
     let CValue::Obj(o) = &r else { panic!() };
     let CValue::Arr(bindings) = &o["bindings"] else { panic!() };
     let binding = text(&bindings[0], "binding");
     let d = p.decide("C01");
-    assert_eq!(text(&d, "outcome"), "CONFORMS");
-    assert!(!flag(&d, "releasable"));
-    let adopt = [("binding", s(&binding))];
-    // The script itself, and the record says that it was one (D-072).
-    assert_eq!(text(&p.done(false, "decide.adopt_rule@1", &adopt), "adopted_by_kind"), "script");
-    // The uncertainty is still a proposal of the script.
-    assert!(!flag(&p.decide("C01"), "releasable"));
-    let with = [&declare("C01", "4", "um")[..], &[("adopt", CValue::Bool(true))]].concat();
-    let again = p.done(false, "unc.declare_uncertainty@1", &with);
-    assert!(!text(&again, "supersedes").is_empty() && !text(&again, "adopted_by").is_empty());
-    assert!(flag(&p.decide("C01"), "releasable"));
-    // And the default of all plans, which is of the class A0.
-    let default = p.done(false, "decide.set_default_rule@1", &[("rule", s(GUARD)), ("reason", s("nightly"))]);
-    assert_eq!(text(&default, "rule"), GUARD);
+    assert_eq!((text(&d, "outcome"), text(&d, "rule_author_kind")), ("CONFORMS".into(), "script".into()));
+    assert!(flag(&d, "releasable"));
+    // Adopting it is a record that nothing waits for.
+    p.done(false, "decide.adopt_rule@1", &[("binding", s(&binding))]);
+    let again = p.done(true, "unc.declare_uncertainty@1", &declare("C01", "1", "um"));
+    assert_eq!(text(&again, "supersedes"), text(&declared, "statement_digest"));
+    let CValue::Obj(d) = p.decide("C01") else { panic!() };
+    assert_eq!((text(&d["replaced"], "author_kind"), text(&d["replaced"], "U")), ("script".into(), "4e-6".into()));
 }
 
 /// The first thing an agent does in a project may be this: its branch comes with the entry.
@@ -244,12 +240,9 @@ fn an_agent_begins_with_an_uncertainty() {
         assert_eq!(e.error, None, "{command}");
         e.result.unwrap()
     };
-    let with = [&declare("C01", "4", "um")[..], &[("adopt", CValue::Bool(true))]].concat();
-    assert_eq!(text(&ask("unc.declare_uncertainty@1", &with), "adopted_by"), "claude");
+    assert_eq!(text(&ask("unc.declare_uncertainty@1", &declare("C01", "4", "um")), "author_kind"), "agent");
     let CValue::Obj(changed) = ask("decide.change_rule@1", &change(&["C01"], Some("nightly"))) else { panic!() };
-    let CValue::Arr(bindings) = &changed["bindings"] else { panic!() };
-    let binding = text(&bindings[0], "binding");
-    assert_eq!(text(&ask("decide.adopt_rule@1", &[("binding", s(&binding))]), "adopted_by_kind"), "agent");
+    assert_eq!(text(&CValue::Obj(changed), "author_kind"), "agent");
     assert!(flag(&ask("decide.evaluate_rule@1", &[("result", s("C01"))]), "releasable"));
 }
 
@@ -278,9 +271,10 @@ fn a_wrong_call_changes_nothing_and_says_why() {
     assert!(why.contains("result_ambiguous"), "{why}");
 }
 
-/// `UNC.DEC.BIND` AC-6: an agent learns of every command for rules; none is for people only (D-072).
+/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain but the one that sets the default, whose class the
+/// bus keeps from it.
 #[test]
-fn an_agent_is_told_of_every_command_for_rules() {
+fn what_an_agent_is_told_of() {
     let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
     let listed = send(&mut tracker(transport), "registry.list_commands@1", obj(&[("domain", s("decide"))]));
     let CValue::Obj(o) = listed.result.unwrap() else { panic!() };
@@ -288,7 +282,7 @@ fn an_agent_is_told_of_every_command_for_rules() {
     let names: Vec<String> = rows.iter().map(|r| text(r, "id")).collect();
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
-    assert!(has("decide.adopt_rule") && has("decide.set_default_rule"), "{names:?}");
+    assert!(has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
 }
 
 /// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends
@@ -480,7 +474,45 @@ fn a_file_imported_again_keeps_the_mark_of_a_changed_rule() {
     activate("C");
     std::fs::write(p.0.join("in/map.json"), open.replace("example.results", "example.open")).unwrap();
     p.import();
-    assert_eq!((decided().0, decided().2), (id, 2));
+    assert_eq!((decided().0, decided().2), (id.clone(), 2));
+    let same_value = || {
+        let CValue::Obj(e) = p.done(false, "unc.explain_result@1", &[("result", s("C02"))]) else { panic!() };
+        e["same_value_from"].clone()
+    };
+    assert_eq!(same_value(), CValue::Arr(vec![]));
+    // Another word for the status makes another file and another result. The explanation says that the value was there before.
+    activate("D");
+    std::fs::write(p.0.join("in/results.csv"), csv.replace("OK", "ok")).unwrap();
+    p.import();
+    assert!(decided().0 != id && decided().2 == 0);
+    let before = fid_kci::kci::sha256_digest(csv.as_bytes());
+    assert_eq!(same_value(), CValue::Arr(vec![s(before.as_str())]));
+    // Whatever its ID is, the change stands at the characteristic: twice after one result.
+    let of_characteristic = || {
+        let CValue::Obj(d) = p.done(false, "decide.explain_decision@1", &[("result", s("C02"))]) else { panic!() };
+        let CValue::Obj(d) = &d["decision"] else { panic!() };
+        let CValue::Arr(all) = &d["characteristic_changes"] else { panic!() };
+        let CValue::Arr(flags) = &d["flags"] else { panic!() };
+        assert_eq!(flags.contains(&s("rule_changed_after_results")), !all.is_empty());
+        all.iter()
+            .map(|c| {
+                let CValue::Obj(row) = c else { panic!() };
+                (text(c, "new_rule"), row["results"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = [GUARD, SIMPLE].map(|r| (r.to_owned(), CValue::Num(1.0))).to_vec();
+    assert_eq!(of_characteristic(), both);
+    // The unchanged file with a map that takes a column for the part has another ID again.
+    let part = map.replace(r#""columns":["#, r#""columns":[{"field":"part_id","header":"status","required":true},"#);
+    let part = part.replace(",\n{\"field\":\"status\",\"header\":\"status\",\"required\":false}", "");
+    assert!(part.contains("part_id") && !part.contains(r#""field":"status""#));
+    activate("E");
+    std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+    std::fs::write(p.0.join("in/map.json"), part.replace("example.results", "example.part")).unwrap();
+    p.import();
+    assert!(decided().0 != id && decided().2 == 0);
+    assert_eq!(of_characteristic(), both);
 }
 
 /// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says
@@ -736,4 +768,67 @@ fn a_missing_limit_is_another_limit() {
     assert!(differ(&first) && !flag(&decide(&first), "releasable"));
     // A decision with limits says what they were not compared with, whether they differ or not.
     assert_eq!(text(&decide(&first), "limits_checked"), "result_files_only");
+}
+
+/// A second small uncertainty after a small one does not hide the large one before it, nor does a way in small steps,
+/// and what the decision rests on has a name.
+#[test]
+fn the_largest_earlier_uncertainty_stays_in_sight() {
+    let p = Project::new("decide-largest");
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "10", "um"));
+    for (step, u) in ["5.1", "2.6", "1.4", "0.8", "0.8"].into_iter().enumerate() {
+        let mut params = declare("C01", u, "um");
+        params[3].1 = s(&format!("source {step}"));
+        let done = p.done(false, "unc.declare_uncertainty@1", &params);
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(GUARD))]);
+        for answer in [&done, &d, &p.done(false, "unc.explain_result@1", &[("result", s("C01"))])] {
+            let CValue::Obj(o) = answer else { panic!() };
+            assert_eq!(
+                (text(&o["replaced"], "U"), text(&o["replaced"], "author_kind")),
+                ("1e-5".into(), "human".into())
+            );
+            let CValue::Arr(warnings) = &o["warnings"] else { panic!() };
+            assert_eq!(warnings.len(), usize::from(step > 0), "{u}");
+        }
+    }
+    let d = p.decide("C01");
+    assert_eq!(text(&d, "uncertainty_author_kind"), "script");
+    assert!(!text(&d, "uncertainty_by").is_empty());
+}
+
+/// A rule that is changed while a stage is removed leaves the same trace as one that is changed before: the results
+/// can come back with the file.
+#[test]
+fn a_rule_changed_while_the_results_were_removed_is_marked() {
+    let p = Project::empty("decide-removed");
+    std::fs::write(p.0.join("in/map.json"), MAP).unwrap();
+    std::fs::write(p.0.join("in/results.csv"), CSV).unwrap();
+    let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
+    let part = make("project.create_part@1", &[("label", s("P"))], "part");
+    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let add = |label: &str| {
+        let stage = make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
+        p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+        stage
+    };
+    let of_plan = |rule: &str| vec![("plan_default", CValue::Bool(true)), ("rule", s(rule))];
+    let first = add("A");
+    p.done(true, "decide.bind_rule@1", &of_plan(GUARD));
+    p.import();
+    assert_eq!(text(&p.decide("C01"), "rule"), GUARD);
+    add("B");
+    p.done(true, "project.remove_stage@1", &[("stage", s(&first))]);
+    let (_, why) = refused(p.call(true, "decide.bind_rule@1", &of_plan(SIMPLE)));
+    assert!(why.contains("results_exist_use_change_rule") && why.contains("removed"), "{why}");
+    let reason = [of_plan(SIMPLE), vec![("reason", s("too strict"))]].concat();
+    p.done(true, "decide.change_rule@1", &reason);
+    p.import();
+    let d = p.decide("C01");
+    let CValue::Obj(o) = &d else { panic!() };
+    let count = |key: &str| if let CValue::Arr(a) = &o[key] { a.len() } else { panic!() };
+    assert_eq!((text(&d, "rule"), count("rule_changes"), count("characteristic_changes")), (SIMPLE.into(), 1, 1));
+    assert_eq!(text(&d, "rule_author_kind"), "human");
+    assert!(!text(&d, "rule_by").is_empty());
 }

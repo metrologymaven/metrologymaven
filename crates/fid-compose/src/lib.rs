@@ -26,6 +26,7 @@
 
 pub mod app;
 mod audited;
+mod capture;
 mod cli;
 mod compose;
 mod control;

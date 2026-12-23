@@ -208,7 +208,7 @@ wire_enum! {
     PrincipalKind {
         /// A person.
         Human => "human",
-        /// An agent. Its statements are proposals (CONSTITUTION C5).
+        /// An agent. Its statements have `proposal` set, which holds nothing back (D-072).
         Agent => "agent",
         /// A script, or a command line that no person confirmed. Its statements are proposals:
         /// nobody has answered for them yet.
@@ -228,6 +228,8 @@ wire_enum! {
         /// An input comes from repeated readings, and nobody says how many: with few of them the uncertainty is
         /// too small.
         DofUnknown => "dof_unknown",
+        /// The result of an operator depends on the form of the part, and the model starts from a perfect one.
+        FormNotInModel => "form_not_in_model",
         /// A program that has not been released calculated it (D-108).
         KernelUnreleased => "kernel_unreleased",
         /// An operator of the model is made for one size (rule 6).
@@ -355,9 +357,9 @@ pub struct Provenance {
     pub principal: Option<String>,
     /// Kind of that principal; set exactly when `principal` is set.
     pub principal_kind: Option<PrincipalKind>,
-    /// True when an agent or a script made the statement: a proposal until somebody adopts it.
+    /// True when no person stated it. It is a fact about the author and holds nothing back (D-072).
     pub proposal: bool,
-    /// Who adopted a proposal.
+    /// Who adopted it.
     pub adopted_by: Option<String>,
     /// Digest of the statement this one supersedes.
     pub supersedes: Option<Digest>,

@@ -10,6 +10,8 @@
 //! - `text`: the answer to the command before it. Every command needs one. `…` stands for any text within a
 //!   line. `<name>` stands for an ID: the first time it takes the ID that is there, later it has to be the
 //!   same one. A command may use the names of the answers before it.
+//!   The answer may have more lines than the page shows; they are printed. A warning or an error among them
+//!   is an error of the page.
 //! - `json <file>`, `csv <file>`: a file that the user saves in `incoming` of the folder.
 //! - `json settings`: the settings file of the computer. Only `--settings` writes it (as administrator, and
 //!   only if there is none), to the path that the table of the page names for this system.
@@ -193,18 +195,32 @@ fn is_id(s: &str) -> bool {
     })
 }
 
-/// Whether the whole answer is the one on the page.
-fn check_answer(page: &str, answer: &str, ids: &mut BTreeMap<String, String>) -> Result<(), String> {
-    let (want, got): (Vec<&str>, Vec<&str>) = (page.lines().collect(), answer.lines().collect());
-    for (i, w) in want.iter().enumerate() {
-        let g = got.get(i).copied().unwrap_or("(nothing)");
-        if !matches(w, g, ids) {
-            return Err(format!("the page says\n  {w}\nbut the answer is\n  {g}"));
+/// Whether every line of the page is in the answer, in the same order. Gives the lines that the answer has
+/// besides: a program may say more than the page shows. A warning or an error has to be on the page.
+pub fn check_answer<'a>(
+    page: &str,
+    answer: &'a str,
+    ids: &mut BTreeMap<String, String>,
+) -> Result<Vec<&'a str>, String> {
+    let (mut got, mut more) = (answer.lines(), Vec::new());
+    for want in page.lines() {
+        let before = more.len();
+        loop {
+            match got.next() {
+                Some(line) if matches(want, line, ids) => break,
+                Some(line) => more.push(line),
+                None => {
+                    let line = more.get(before).copied().unwrap_or("(nothing)");
+                    return Err(format!("the page says\n  {want}\nbut the answer is\n  {line}"));
+                }
+            }
         }
     }
-    match got.get(want.len()) {
-        Some(more) => Err(format!("the answer has a line that is not on the page:\n  {more}")),
-        None => Ok(()),
+    more.extend(got);
+    let bad = |l: &&&str| ["warning", "error"].iter().any(|w| l.trim_start().to_ascii_lowercase().starts_with(w));
+    match more.iter().find(bad) {
+        Some(line) => Err(format!("the answer has a line that is not on the page:\n  {line}")),
+        None => Ok(more),
     }
 }
 
@@ -246,8 +262,11 @@ fn run(steps: &[Step], folder: &Path, windows_shell: &str) -> Result<usize, Stri
                 if !o.status.success() {
                     return Err(at(format!("{}\n{out}{err}", o.status)));
                 }
-                check_answer(answer, &out, &mut ids).map_err(at)?;
+                let more = check_answer(answer, &out, &mut ids).map_err(at)?;
                 println!("ok: {command}");
+                for line in more {
+                    println!("  not on the page: {line}");
+                }
                 count += 1;
             }
         }
@@ -272,11 +291,7 @@ fn write_settings(page: &str, steps: &[Step], folder: &Path) -> Result<PathBuf, 
         "macos" => "macOS",
         _ => "Linux",
     };
-    let mut path = settings_path(page, system).ok_or("the page names no settings file for this system")?;
-    if let Some(rest) = path.strip_prefix('%') {
-        let (name, rest) = rest.split_once('%').ok_or("the path of the settings file is not one")?;
-        path = format!("{}{rest}", std::env::var(name).map_err(|_| format!("%{name}% is not set"))?);
-    }
+    let path = settings_path(page, system).ok_or("the page names no settings file for this system")?;
     let text = steps.iter().find_map(|s| if let Step::Settings { text } = s { Some(text) } else { None });
     let text = fill(text.ok_or("the page has no settings")?, &BTreeMap::from([("folder".into(), slashes(folder))]))?;
     let path = PathBuf::from(path);

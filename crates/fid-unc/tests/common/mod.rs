@@ -49,7 +49,7 @@ pub fn normal(mean: f64, u: f64, unit: UnitCode) -> Distribution {
     Distribution::normal(q(mean), q(u)).unwrap()
 }
 
-fn at(node: &str, port: &str) -> Endpoint {
+pub fn at(node: &str, port: &str) -> Endpoint {
     Endpoint { node: node.into(), port: port.into() }
 }
 
@@ -312,6 +312,7 @@ impl Results for Project {
             known_as: vec![],
             part: String::new(),
             measurement: String::new(),
+            earlier: Vec::new(),
             uncertainty_reported: false,
             characteristic: self.characteristic("C-1")?,
             value: Ok(Si { nearest: decimal.to_f64().unwrap(), decimal }),
@@ -411,7 +412,6 @@ impl World {
             bindings: vec![("C-1".into(), "binding-1".into())],
             model: model.model_ref(),
             map: model.inputs().iter().map(|i| (i.id.clone(), path(&i.id))).collect(),
-            adopted: false,
             author_kind: AuthorKind::Human,
             by: "alice".into(),
             branch: "main".into(),

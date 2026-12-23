@@ -4,6 +4,7 @@ use crate::store::Rules;
 use crate::DecError;
 use fid_kdec::rule::{DecError as RuleError, DecisionRule, RuleParams, RuleRef};
 use fid_kdec::Catalog;
+use fid_unc::model_store::AuthorKind;
 use fid_unc::results::{Basis, Characteristic, Dialect, ResultFacts};
 
 /// The tag of the dialect defaults.
@@ -95,8 +96,8 @@ impl RuleBook {
 pub struct Resolution {
     /// The rule, with the level that gave it. `None`: the result cannot be decided.
     pub rule: Option<(RuleRef, Level)>,
-    /// The rule was chosen by an agent or a script, and nobody has adopted it.
-    pub proposal: bool,
+    /// Who chose it for the characteristic, the plan or the tenant, by kind and name.
+    pub author: Option<(AuthorKind, String)>,
 }
 
 /// The rule for `result`.
@@ -111,12 +112,13 @@ pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: 
         (rules.plan_default(&characteristic.id), Level::PlanDefault),
     ] {
         if let Some(b) = binding {
-            return Ok(Resolution { rule: Some((b.rule.clone(), level)), proposal: b.is_proposal() });
+            return Ok(Resolution { rule: Some((b.rule.clone(), level)), author: Some((b.author_kind, b.by.clone())) });
         }
     }
-    let chosen = |rule: RuleRef, level| Resolution { rule: Some((rule, level)), proposal: false };
+    let chosen = |rule: RuleRef, level| Resolution { rule: Some((rule, level)), author: None };
     if let Some(rule) = rules.tenant_default() {
-        return Ok(chosen(rule.clone(), Level::TenantDefault));
+        let author = rules.tenant_author().cloned();
+        return Ok(Resolution { author, ..chosen(rule.clone(), Level::TenantDefault) });
     }
     let fixed = match (transcribed, characteristic.dialect) {
         (true, _) => Some((AS_REPORTED, Level::Transcription)),
@@ -125,6 +127,6 @@ pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: 
     };
     Ok(match fixed {
         Some((rule, level)) => chosen(RuleRef::parse(rule)?, level),
-        None => Resolution { rule: None, proposal: false },
+        None => Resolution { rule: None, author: None },
     })
 }

@@ -1884,6 +1884,7 @@ fn fix2_broken_pipe_stdout_write_failure_still_cancels_active_jobs() {
         let bus = FakeSessionBus::new(BusMode::Normal);
         let (mut client_to_srv, srv_stdin) = mem_pipe();
         let (srv_to_client, srv_stdout) = std::io::pipe().unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
         #[cfg(unix)]
         if watch {

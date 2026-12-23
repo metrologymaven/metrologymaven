@@ -30,13 +30,18 @@ fn name(d: &CommandDef) -> String {
 
 const PROGRAMS: &str = "of the programs, whose own work opens it";
 const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
+const RECORDING: &str = "it records the session of the person at the computer: an agent asks for it";
+const RELEASE: &str = "an agent asks for a release of reference data; a script and a person make one";
 
 /// The commands whose definition still says that they are for a person, or that an agent only asks for them.
 const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
+    ("capture.start_recording@1", RECORDING),
+    ("capture.stop_recording@1", RECORDING),
     ("program.adopt_steps@1", PROGRAMS),
     ("program.answer_step@1", PROGRAMS),
     ("program.deprecate@1", PROGRAMS),
     ("program.release@1", PROGRAMS),
+    ("rdl.freeze_release@1", RELEASE),
     ("report.enter_reading@1", NOT_WIRED),
     ("report.enter_series_reading@1", NOT_WIRED),
     ("report.void_reading@1", NOT_WIRED),
@@ -121,6 +126,9 @@ const KEPT_BY_HANDLER: &[(&str, &str)] = &[
 /// work on a catalogue outside of any project (`fid-registry-build/tests/surface_projection.rs` has the reasons). A
 /// script has them.
 const NOT_ON_MCP: &[&str] = &[
+    "capture.attach_segment@1",
+    "capture.attach_track_segment@1",
+    "decide.set_default_rule@1",
     "program.resume_batch@1",
     "program.run@1",
     "program.run_batch@1",
@@ -320,6 +328,7 @@ const PATH: &str = "a path outside of the approved folders; anybody names a file
 const SERVICE: &str = "refuses a service, a device and the system, and nobody else";
 const BRANCH: &str = "an agent works on a branch of its own, and nobody else on it";
 const NAMES: &str = "to name who it was";
+const NAMED: &str = "the record names the kind of an author who is no person; nothing waits for anybody";
 const SCREEN: &str = "buttons of the app, whose session is that of the person in front of it; the commands are open";
 const OF_PROGRAMS: &str = "programs and runs, which their own work opens";
 const NOT_REACHED: &str = "no command of `fid` gets there yet: whoever wires it has to open it";
@@ -343,6 +352,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-bus/src/validate/mod.rs", 1, "what an agent is told of a parameter that is wrong"),
     ("fid-catalog/src/register.rs", 1, PATH),
     ("fid-cli/src/dispatch.rs", 1, "the settings of the administrator are not shown to a script"),
+    ("fid-compose/src/capture/session.rs", 1, "what is recorded is the session of a person: a call of anybody else runs without a segment"),
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
     ("fid-compose/src/host.rs", 3, PATH),
@@ -352,8 +362,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-compose/src/reads.rs", 1, "which commands a list is for: an agent sees those with a tool"),
     ("fid-compose/src/uncertainty.rs", 2, "to pass on a refusal of the bus, and the branch of an agent"),
     ("fid-ctrl/src/exec.rs", 1, "the port of the control channel has to be that of an agent"),
-    ("fid-dec/src/command.rs", 2, STATE),
-    ("fid-dec/src/store.rs", 3, STATE),
+    ("fid-dec/src/command.rs", 1, BRANCH),
+    ("fid-dec/src/store.rs", 4, NAMED),
     ("fid-gdt/src/chars/dprof/store.rs", 1, NOT_REACHED),
     ("fid-gdt/src/chars/interp.rs", 1, NOT_REACHED),
     ("fid-gdt/src/chars/spec/state.rs", 2, NOT_REACHED),
@@ -402,13 +412,11 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-store/src/settings/commands.rs", 3, "the reserved commands, and settings, which no command of `fid` reaches yet"),
     ("fid-surface/src/roots.rs", 2, "a path outside of the approved folders, and the two reserved commands"),
     ("fid-unc-inst/src/command.rs", 1, BRANCH),
-    ("fid-unc/src/model_bind/command.rs", 2, STATE),
-    ("fid-unc/src/model_bind/event.rs", 4, STATE),
+    ("fid-unc/src/model_bind/event.rs", 2, NAMED),
     ("fid-unc/src/model_store/command.rs", 1, BRANCH),
     ("fid-unc/src/model_store/mod.rs", 1, NAMES),
-    ("fid-unc/src/propagate/attach.rs", 4, STATE),
-    ("fid-unc/src/uec/command.rs", 1, STATE),
-    ("fid-unc/src/uec/declare.rs", 2, STATE),
+    ("fid-unc/src/propagate/attach.rs", 1, NAMED),
+    ("fid-unc/src/uec/declare.rs", 1, NAMED),
     ("fid-view/src/camera.rs", 3, "whose camera follows"),
     ("fid-view/src/hilite.rs", 1, NAMES),
 ];

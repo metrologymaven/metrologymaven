@@ -11,6 +11,7 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
+use fid_capture_video::encode::EncodeError;
 use fid_compose::{process_os_user, Composition, HostTransport, InProcessHost, SystemUpgradeClock};
 use fid_journal::{list_store, ConfirmMethod, ListQuery};
 use fid_store::{OpenMode, Store};
@@ -324,4 +325,24 @@ pub fn worker(project: &Path, scratch: &Path, more: &[(&str, CValue)]) -> Option
     let ended = child.wait().unwrap();
     drop(stdin);
     ended.success().then(|| parse_with_limits(&out, 1 << 24, MAX_DEPTH).unwrap())
+}
+
+/// Writes the times of its frames as the file. No encoder is part of this workspace (D-073).
+#[derive(Default)]
+pub struct Times(Vec<u64>);
+impl fid_capture_video::encode::SegmentEncoder for Times {
+    fn begin(&mut self, _: fid_capture_video::encode::EncodeParams) -> Result<(), EncodeError> {
+        self.0.clear();
+        Ok(())
+    }
+    fn push(&mut self, frame: &fid_capture_video::encode::TimedFrame) -> Result<(), EncodeError> {
+        self.0.push(frame.mono_ns);
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<fid_capture_video::encode::EncodedSegment, EncodeError> {
+        let webm = self.0.iter().flat_map(|t| t.to_le_bytes()).collect();
+        let (first_mono_ns, last_mono_ns) = (self.0[0], self.0[self.0.len() - 1]);
+        let (frame_count, encoder_id) = (self.0.len() as u32, "times".into());
+        Ok(fid_capture_video::encode::EncodedSegment { webm, frame_count, first_mono_ns, last_mono_ns, encoder_id })
+    }
 }

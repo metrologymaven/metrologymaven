@@ -5,19 +5,26 @@
 //! two minutes. So the reader looks at a flag itself, every [`LOOK`].
 
 use std::io::{self, ErrorKind, Read};
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How often a waiting reader looks whether its connection is over.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// The end of a connection that can be waited for. Its one implementation, over a socket, is in [`crate::server`]: this
+/// module opens none and names none (D-059).
+pub(crate) trait Waits: Read {
+    /// Waits at most `up_to` for something to read and takes nothing of it. `Ok(0)`: the other side has closed.
+    /// `WouldBlock` or `TimedOut`: there was nothing.
+    fn wait(&self, up_to: Duration) -> io::Result<usize>;
+}
+
 /// Reads into `buf` as soon as there is something. `TimedOut` after `deadline`, `ConnectionAborted` once `over` is set.
 ///
-/// It waits with `peek`, so a wait that is given up takes no bytes with it. Windows does not promise what a socket does
+/// The wait only peeks, so a wait that is given up takes no bytes with it. Windows does not promise what a socket does
 /// after a receive that timed out, and may take half a second for a short one; the tests below are what is known of it.
 pub(crate) fn read(
-    stream: &mut TcpStream,
+    stream: &mut impl Waits,
     buf: &mut [u8],
     deadline: Option<Instant>,
     over: &AtomicBool,
@@ -30,8 +37,7 @@ pub(crate) fn read(
         if left.is_zero() {
             return Err(ErrorKind::TimedOut.into());
         }
-        stream.set_read_timeout(Some(left.clamp(Duration::from_millis(1), LOOK)))?;
-        match stream.peek(&mut [0]) {
+        match stream.wait(left.clamp(Duration::from_millis(1), LOOK)) {
             Ok(0) => return Ok(0),
             Ok(_) => return stream.read(buf),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
@@ -45,7 +51,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use std::io::Write;
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::thread;
 
     fn pair() -> (TcpStream, TcpStream) {

@@ -460,6 +460,13 @@ fn discard_briefly(stream: &mut TcpStream) {
     let _ = stream.set_nonblocking(false);
 }
 
+impl wake::Waits for TcpStream {
+    fn wait(&self, up_to: Duration) -> io::Result<usize> {
+        self.set_read_timeout(Some(up_to))?;
+        self.peek(&mut [0])
+    }
+}
+
 /// A socket reader with a deadline: `idle` until the first byte of a line, then `line`,
 /// never later than `cap` (the authentication deadline, while unauthenticated).
 struct Deadline {
