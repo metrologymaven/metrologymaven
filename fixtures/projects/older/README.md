@@ -9,6 +9,7 @@ them, computes all of their scan results again, makes a report and works on.
 | `c2fbdc2a5`, `aae53b91f`, `f450c4d70` | the shared version of that commit | two meshes, a smoothed one, a comparison, one label, two extremes on each side with their labels, a colour map |
 | `468a48c95` | the shared version of that commit | the same and two comparison places, evaluated, with a label on one |
 | `f30d3f38c` | that commit, whose scan part went into the shared version after `468a48c95` | the same, with places |
+| `d25c6b9c6` | the shared version of that commit | the same with places, and a comparison with `block_inside_out` of `fixtures/io/mesh/tmf`, whose signs are the opposite |
 
 The parts are synthetic: a flat block of 40 mm and a wavy copy of it with a bump of 0.25 mm. The first four in this list have no
 comparison places, because those versions could not make any in a project.
