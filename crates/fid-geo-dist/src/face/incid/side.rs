@@ -1,12 +1,15 @@
 //! The side of a point whose foot is on an edge or a vertex that may lie off its faces (module docs of `incid`,
 //! *Edges off their faces*).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
-use super::{cross3, dot3, norm3, scale3, sub3, unit3, FaceIx, Incident, DEFAULT_TOL_M, MAP_TOL_M, V3};
+use super::{add3, cross3, dot3, norm3, scale3, sub3, unit3, FaceIx, Incident, DEFAULT_TOL_M, MAP_TOL_M, V3};
 
 /// Two faces meet in an edge or a knife when the sine of the angle between them is less than this.
-const FLAT: f64 = 1e-3;
+pub(super) const FLAT: f64 = 1e-3;
+
+/// The sum of the normals at a vertex tells a direction when it is more than this part of what is added up.
+const TELLS: f64 = 1e-6;
 
 /// A side read off the tangent cone of a vertex counts only this many gaps away from the cone.
 const CLEAR: f64 = 16.0;
@@ -30,6 +33,19 @@ pub(super) struct Joint {
     pub along: V3,
     /// Whether that leads away from the vertex.
     pub leaves: bool,
+    /// Set where the two faces are a knife there.
+    pub knife: Option<Knife>,
+}
+
+/// Two faces that leave their edge in the same direction, so that their normals there cancel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Knife {
+    /// The material runs out between them.
+    Material,
+    /// The space between them does: a slit.
+    Slit,
+    /// A step away from the edge does not tell which.
+    Unsure,
 }
 
 /// What lies around a foot.
@@ -53,6 +69,8 @@ pub(super) enum Judge {
     All,
     /// This one alone.
     One(usize),
+    /// A knife is at the foot. The point is outside or not, and the normals there do not say it.
+    Told(bool),
     /// None: the side cannot be told.
     Unclear,
 }
@@ -73,12 +91,25 @@ impl Around {
         self.list.get(i).map(|x| x.normal)
     }
 
+    pub fn has_knife(&self) -> bool {
+        self.joints.iter().any(|j| j.knife.is_some())
+    }
+
     fn shape(&self) -> Shape {
         if !self.complete {
             return Shape::Unknown;
         }
         let (mut convex, mut concave) = (false, false);
         for j in &self.joints {
+            match j.knife {
+                Some(Knife::Material) => convex = true,
+                Some(Knife::Slit) => concave = true,
+                Some(Knife::Unsure) => return Shape::Unknown,
+                None => {}
+            }
+            if j.knife.is_some() {
+                continue;
+            }
             let (Some(a), Some(b), Some(t)) = (self.normal(j.faces[0]), self.normal(j.faces[1]), unit3(j.along)) else {
                 return Shape::Unknown;
             };
@@ -172,6 +203,9 @@ impl Around {
         if v == [0.0; 3] || self.list.len() < 2 {
             return Judge::All;
         }
+        if self.has_knife() {
+            return self.past_a_knife(v);
+        }
         let gap = self.gap();
         // Edges on their faces to rounding: the foot is the nearest point, and all normals together are right.
         let unclear = if gap > DEFAULT_TOL_M { Judge::Unclear } else { Judge::All };
@@ -190,6 +224,41 @@ impl Around {
         self.nearest(p, foot, outside, false).map_or(unclear, Judge::One)
     }
 
+    /// The side where a knife is at the foot. Material that runs out there is thinner than any distance, so its
+    /// edge is the nearest place of outer points only, and a slit's edge of inner points.
+    fn past_a_knife(&self, v: V3) -> Judge {
+        let gap = self.gap();
+        if norm3(v).is_none_or(|d| d <= CLEAR * gap + DEFAULT_TOL_M) {
+            return Judge::Unclear;
+        }
+        match self.shape() {
+            Shape::Convex => Judge::Told(true),
+            Shape::Concave => Judge::Told(false),
+            Shape::Mixed => self.of_the_cone(v, gap).map_or(Judge::Unclear, Judge::Told),
+            Shape::Unknown => Judge::Unclear,
+        }
+    }
+
+    /// The list where [`Judge::Told`] is the side. At a vertex the normals together can still tell a direction;
+    /// where they cancel it is that in which they do so more and more as the angle becomes 0: ahead of the knife.
+    pub fn at_the_knife(&self) -> Vec<Incident> {
+        if !cancel(&self.list, TELLS) {
+            return self.list.clone();
+        }
+        let ahead = self.joints.iter().filter_map(|j| {
+            let into = cross3(self.normal(j.faces[0])?, unit3(j.along)?);
+            match j.knife? {
+                Knife::Material => Some(scale3(into, -1.0)),
+                Knife::Slit => Some(into),
+                Knife::Unsure => None,
+            }
+        });
+        match unit3(ahead.fold([0.0; 3], add3)) {
+            Some(normal) => vec![Incident { normal, angle: PI, fallback: false, gap_m: self.gap() }],
+            None => self.list.clone(),
+        }
+    }
+
     /// Whether `v` from the foot leads to a place over the face of entry `k`, not beside it.
     fn is_over(&self, k: usize, v: V3) -> bool {
         let Some(n) = self.normal(k) else { return false };
@@ -203,7 +272,8 @@ impl Around {
     /// Whether `v` leads out of the tangent cone of the vertex: the side at its nearest place on the cone's faces
     /// and edges. `None` nearer to the cone than [`CLEAR`] times `gap`.
     fn of_the_cone(&self, v: V3, gap: f64) -> Option<bool> {
-        let mut best = (norm3(v)?, self.weighted(v));
+        let (r, w) = (norm3(v)?, self.weighted(v));
+        let mut best = (r, if self.has_knife() && w.abs() <= TELLS * r { 0.0 } else { w });
         for c in &self.corners {
             let (n, angle) = (self.normal(c.face)?, c.angle?);
             let s = dot3(v, n);
@@ -217,11 +287,29 @@ impl Around {
             let m = dot3(v, ray);
             let d = norm3(sub3(v, scale3(ray, m)))?;
             if m > 0.0 && d < best.0 {
-                best = (d, dot3(v, self.normal(j.faces[0])?) + dot3(v, self.normal(j.faces[1])?));
+                let side = match j.knife {
+                    None => dot3(v, self.normal(j.faces[0])?) + dot3(v, self.normal(j.faces[1])?),
+                    Some(Knife::Material) => d,
+                    Some(Knife::Slit) => 0.0 - d,
+                    Some(Knife::Unsure) => 0.0,
+                };
+                best = (d, side);
             }
         }
         (best.0 > CLEAR * gap && best.1 != 0.0).then_some(best.1 > 0.0)
     }
+}
+
+/// Whether two faces with the outward normals `a` and `b` at their edge are a knife there.
+pub(super) fn opposed(a: V3, b: V3) -> bool {
+    dot3(a, b) < 0.0 && norm3(cross3(a, b)).is_some_and(|s| s <= FLAT)
+}
+
+/// Whether the angle-weighted normals add up to no more than the part `rel` of their sizes.
+pub(super) fn cancel(list: &[Incident], rel: f64) -> bool {
+    let sum = list.iter().fold([0.0; 3], |s, i| add3(s, scale3(i.normal, i.angle)));
+    let all = list.iter().fold(0.0, |s, i| s + i.angle);
+    norm3(sum).is_none_or(|x| x <= rel * all)
 }
 
 /// Above zero where the angle-weighted normal of `list` says that `v` leads outside.
