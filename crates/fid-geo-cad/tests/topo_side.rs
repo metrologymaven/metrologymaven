@@ -357,7 +357,7 @@ fn sampled(body: &Body, n: usize) -> (f64, f64) {
 fn bodies_of_an_independent_program() {
     let cases = common::load("sides.json");
     let cases = cases.get("bodies").arr();
-    assert!(cases.len() >= 24, "{}", cases.len());
+    assert!(cases.len() >= 40, "{}", cases.len());
     for (i, case) in cases.iter().enumerate() {
         let name = case.get("name").str();
         let (area, volume) = (case.get("area_m2").f(), case.get("volume_m3").f());

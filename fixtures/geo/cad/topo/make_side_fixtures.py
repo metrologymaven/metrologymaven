@@ -15,6 +15,7 @@ The file is not rebuilt in CI: the digits of the curves are those of the version
 import json
 import math
 import sys
+from itertools import chain
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -88,6 +89,17 @@ def shapes():
     yield "cone_less_tip", cut(cone, box((0, 0, 20), (30, 30, 60)))
     yield "rod_2_holes", cut(rod, *cross)
     yield "rod_less_corner", cut(rod, box((0, 0, 20), (30, 30, 60)))
+
+
+def tori():
+    """The seven tori of tools/real-parts/tori, which someone else made: read from their STEP files."""
+    from OCP.STEPControl import STEPControl_Reader
+
+    for path in sorted((HERE / "../../../../tools/real-parts/tori").resolve().glob("*.stp")):
+        r = STEPControl_Reader()
+        r.ReadFile(str(path))
+        r.TransferRoots()
+        yield f"tori_{path.stem}", r.OneShape()
 
 
 def script(shape):
@@ -212,7 +224,7 @@ def build():
     from OCP.GProp import GProp_GProps
 
     bodies = []
-    for name, shape in shapes():
+    for name, shape in chain(shapes(), tori()):
         assert BRepCheck_Analyzer(shape).IsValid(), name
         volume, area = GProp_GProps(), GProp_GProps()
         BRepGProp.VolumeProperties_s(shape, volume, 1e-9)
