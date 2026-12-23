@@ -180,7 +180,7 @@ pub enum InputsError {
     OneSidedMapped { input: String },
     /// The value has an uncertainty of its own, and the model does not say what to do with it.
     ValueUncertaintyUnresolved { input: String, characteristic: String },
-    /// The value is negative, and the input is a length without a sign ([`UNSIGNED_LENGTH`]).
+    /// The value or its lower limit is negative, and the input is a length without a sign ([`UNSIGNED_LENGTH`]).
     ValueNegative { input: String },
     /// The value is in another unit than the input.
     UnitDiffers { input: String, characteristic: String },
@@ -224,7 +224,7 @@ impl fmt::Display for InputsError {
             }
             InputsError::ValueNegative { input } => write!(
                 f,
-                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value is negative, such as a coordinate, and the model is not for it"
+                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value or its lower limit is negative, so it is a coordinate or the deviation from a nominal length and not the length itself"
             ),
             InputsError::UnitDiffers { input, characteristic } => write!(f, "{code}: {input} and {characteristic}"),
             InputsError::Result { characteristic, error: ResultsError::ResultNotFound } => write!(
@@ -301,7 +301,9 @@ pub fn inputs_for(
                 let value = facts.value.clone();
                 let value =
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
-                if input.quantity_kind == UNSIGNED_LENGTH && value.nearest < 0.0 {
+                // Limits below zero are those of a deviation from the nominal length, or of a coordinate.
+                let below = || matches!(&facts.limits, Ok((Some(lower), _)) if lower.nearest < 0.0);
+                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || below()) {
                     return Err(InputsError::ValueNegative { input: input.id.clone() });
                 }
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;

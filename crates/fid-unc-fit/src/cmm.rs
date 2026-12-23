@@ -45,6 +45,7 @@ const CLAIM: &str = "The limits are those of the datasheet and the machine is ta
 const EVEN: &str =
     "An error is taken to lie anywhere within its limit alike (rectangular). No expert has reviewed this assumption.";
 const LEFT_OUT: &str = "The temperature and the expansion of the part, the form of the part between the points, stylus offsets, extensions and probe changes are not in this model.";
+const WHOLE: &str = "The measured value has to be the whole length or diameter. For a deviation from the nominal length the limit would be that of a very short length, and too small.";
 const REPEATED: &str = "The repeatability is added although the length error of the datasheet contains one, seen on an ideal length. On a real part it can be larger, so this is on the safe side.";
 const TWICE: &str = "The size error of the probe is added to the length error although a part of it is in there already, which is on the safe side.";
 
@@ -261,7 +262,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     }
     let mut map = vec![format!("{INDICATION}:value"), format!("{LENGTH_ERROR}:model")];
     map.extend(size.map(|_| format!("{SIZE_ERROR}:model")));
-    let mut assumptions = vec![CLAIM, EVEN, LEFT_OUT, REPEATED];
+    let mut assumptions = vec![CLAIM, WHOLE, EVEN, LEFT_OUT, REPEATED];
     assumptions.extend(size.map(|_| TWICE));
     Ok((Answer { model, map, assumptions, doubts: Vec::new(), numbers }, terms))
 }
