@@ -29,8 +29,7 @@ on:
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
   push:
-    # The second one for one check; to be taken back.
-    branches: [main, claude/mm-release]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 permissions:
