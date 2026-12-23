@@ -1,0 +1,15 @@
+[package]
+name = "h"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+fid-io-iges = { path = "/home/user/mm-review-iges/crates/fid-io-iges" }
+fid-io-reg = { path = "/home/user/mm-review-iges/crates/fid-io-reg" }
+fid-geo-cad = { path = "/home/user/mm-review-iges/crates/fid-geo-cad" }
+fid-geo-nurbs = { path = "/home/user/mm-review-iges/crates/fid-geo-nurbs" }
+fid-io-step = { path = "/home/user/mm-review-iges/crates/fid-io-step" }
+fid-geo-dist = { path = "/home/user/mm-review-iges/crates/fid-geo-dist" }
+fid-geo-types = { path = "/home/user/mm-review-iges/crates/fid-geo-types" }
+[profile.dev]
+opt-level = 2
