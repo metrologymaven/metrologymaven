@@ -35,7 +35,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 ## Requirements
 
 - **REQ-CORE.JRN.UNDO.MOVE-001** When `journal.undo@1` runs on a branch, the journal shall append a `head_move` entry from the current head to its logical parent and remove no entry.
-- **REQ-CORE.JRN.UNDO.MOVE-002** When `journal.redo@1` runs, the journal shall append a `head_move` entry to a child state of the current head: the named child if given, otherwise the child that this branch came to last.
+- **REQ-CORE.JRN.UNDO.MOVE-002** When `journal.redo@1` runs, the journal shall append a `head_move` entry to a child state of the current head: the named child if given, otherwise the child that this branch came to last, by a commit or as the end of a move; a state that a move of several steps passes does not count.
 - **REQ-CORE.JRN.UNDO.MOVE-003** If redo is invoked on a head with no child state, then the journal shall return `precondition` with reason `nothing_to_redo`.
 - **REQ-CORE.JRN.UNDO.MOVE-004** When a command commits after an undo, the journal shall set its logical parent to the current head, making it a sibling of the undone state.
 - **REQ-CORE.JRN.UNDO.MOVE-005** If an undo would move the head across an entry of a W3 command, then the journal shall return `precondition` with reason `released_record` and commit nothing.

@@ -76,7 +76,7 @@ The user-facing end of exact and verifier replay: the two R1 commands `journal.r
 - **AC-14** Given a project with sessions without a profile and one under the profile `lean`, when it is replayed by a program that knows no profile, one under `lean` and one under another, then each report lists `lean` once and is IDENTICAL, only the last two name the profile in use, and only the last one has the note. A replay of only the last entry of the session under `lean` lists `lean`, and one of only the entries before it lists nothing.
 - **AC-15** (error path) Given a project whose last entry a newer version of the program wrote, when it is replayed exactly and verified, then no entry is IDENTICAL, the state of the journal is `not_checked`, the reason names the newer version, and the word `damage` is nowhere in the report.
 - **AC-16** Given projects in which people, scripts and agents worked in turn, each in a session of its own, with confirmations that no work followed, promotions, undos and redos in any order, when each branch of each project is replayed, then there is a report, in which every entry except promotions is `IDENTICAL`; after every step `main` holds what a model of undo, redo and promotion says.
-- **AC-17** (REQ-023) Given a project in which another version of the program exported a report that names it, when it is replayed, then every entry is `IDENTICAL`, and the report lists both versions and says that they differ.
+- **AC-17** (REQ-023) Given a project in which another version of the program exported a report and a STEP file that name it, when it is replayed, then every entry is `IDENTICAL`, and the report lists both versions and says that they differ.
 
 ## Design
 
