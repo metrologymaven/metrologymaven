@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report enter-reading, fid report void-reading, fid report list-reading]
 mcp: [report_enter_reading, report_void_reading, report_list_reading]
 journal: [report.enter_reading@1, report.void_reading@1, report.list_reading@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.ENTRY.RECORD: Single manual reading entry, voiding and listing
@@ -101,6 +101,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 
 ## Open questions
 
+- **A characteristic that an agent adopted:** `report.propose_balloons@1` writes what an agent adopts into the layer of that agent, and this command looks a characteristic up in the layer of the project. Once both have handlers, a reading for such a balloon would be refused with `not_found`. Both have to use the same layer before that; under D-072 there is no reason for two.
 - Resolved: `GDT.CHAR.RECORD` has a form for direct readings, which have no DMT row (REQ-008), and a voided reading makes room for another one (REQ-009).
 - What UNC says reaches the handler through the trait `ReadingUnc` (statement, rule, decision) and the gauges through `GaugeRegister`; nothing implements either yet, so the commands have no handler in `fid-compose`.
 - No list of runs exists yet: any well-formed run ID is accepted. Whether the operator may measure in that run is not checked.
