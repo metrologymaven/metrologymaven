@@ -26,8 +26,9 @@
 //!    candidate over its whole range (ascending edge ID), and every pole is a point
 //!    candidate: the vertex of a pole edge, and the image of a degenerate boundary line of
 //!    the parameter domain (all its control points equal within `2^-40` of the largest
-//!    coordinate) that a trimming segment ends on. On analytic faces the closed forms below
-//!    already cover seams and poles.
+//!    coordinate) that a trimming segment ends on. A seam ends at its vertices, where its line or circle
+//!    goes on; an end that is a vertex of a boundary edge is left to the boundary. On analytic
+//!    faces the closed forms below already cover seams and poles.
 //! 4. **Interior stationary points** that could still win (lower distance, or a tie the
 //!    interior wins), kept when the face contains them (REQ-002, see *Trim test*). Analytic
 //!    surfaces in closed form, in the surface's placement with `rho = hypot(x, y)`,
@@ -132,6 +133,8 @@ const RING: usize = 16;
 /// The part of a cone face past the apex, relative to the rest, up to which it is taken for a rim that a file has
 /// a little too far \[unverified\]: a chosen limit.
 const STUB_REL: f64 = 0.01;
+/// An arc this close to a whole turn, relative to it, is a circle.
+const TURN_REL: f64 = 1e-12;
 
 // ---------------------------------------------------------------- public types
 
@@ -362,7 +365,8 @@ struct BEdge<'a> {
     id: TopologyId,
     geom: Geom<'a>,
     range: [f64; 2],
-    closed: bool,
+    /// Whether a foot at the start and at the end is this edge's own. Otherwise a corner or another edge has it.
+    keeps: [bool; 2],
     lip: f64,
 }
 
@@ -630,6 +634,8 @@ impl<'a> FaceProjector<'a> {
         let mut corner_ix: Vec<VertexIx> = Vec::new();
         let nurbs = matches!(surf, SurfRef::Nurbs(_));
         let mut seams: Vec<BEdge<'a>> = Vec::new();
+        let mut seam_ends: Vec<[VertexIx; 2]> = Vec::new();
+        let mut at_edge: Vec<VertexIx> = Vec::new();
         let mut poles: Vec<Pole> = Vec::new();
         for &(ex, count, pc) in &uses {
             let e = body.edge(ex).ok_or(FaceError::UnknownFace)?;
@@ -678,7 +684,8 @@ impl<'a> FaceProjector<'a> {
                 // A seam: crossed, not boundary; on a NURBS face (which may be only C0 there)
                 // a curve candidate over its whole range.
                 if nurbs {
-                    seams.push(BEdge { id, geom, range, closed: true, lip });
+                    seams.push(BEdge { id, geom, range, keeps: [true; 2], lip });
+                    seam_ends.push([e.start(), e.end()]);
                 }
                 continue;
             }
@@ -689,7 +696,12 @@ impl<'a> FaceProjector<'a> {
                     }
                 }
             }
-            edges.push(BEdge { id, geom, range, closed, lip });
+            at_edge.extend([e.start(), e.end()]);
+            edges.push(BEdge { id, geom, range, keeps: [closed; 2], lip });
+        }
+        // Where a seam ends on the boundary the foot is the boundary's.
+        for (seam, ends) in seams.iter_mut().zip(&seam_ends) {
+            seam.keeps = ends.map(|v| !at_edge.contains(&v));
         }
         seams.sort_by(|a, b| a.id.cmp(&b.id));
         if let SurfRef::Nurbs(n) = surf {
@@ -795,13 +807,21 @@ impl<'a> FaceProjector<'a> {
     /// Closest point on a boundary edge; `None` at an end of an open edge.
     fn edge_foot(&self, e: &BEdge<'a>, q: [f64; 3]) -> Result<Option<EdgeFoot>, FaceError> {
         let [t0, t1] = e.range;
-        let at_end = |t: f64| !e.closed && (t <= t0 || t >= t1);
+        let at_end = |t: f64| (t <= t0 && !e.keeps[0]) || (t >= t1 && !e.keeps[1]);
         let (foot, t, uv) = match e.geom {
             Geom::Line(l) => {
                 let t = l.placement().to_local(q).map_err(|_| FaceError::NonFinite)?[0];
                 if at_end(t) {
                     return Ok(None);
                 }
+                // A seam ends where the face does, its line goes on.
+                let t = if t < t0 {
+                    t0
+                } else if t > t1 {
+                    t1
+                } else {
+                    t
+                };
                 (l.eval(t, 0).map_err(|_| FaceError::NonFinite)?.p, t, None)
             }
             Geom::Circle(c) => {
@@ -812,12 +832,14 @@ impl<'a> FaceProjector<'a> {
                 if t < t0 {
                     t += TAU;
                 }
-                if t > t1 {
-                    if e.closed {
-                        t = t1;
-                    } else {
+                if t > t1 && t1 - t0 < TAU * (1.0 - TURN_REL) {
+                    // Past an arc: its nearer end.
+                    let t = if t - t1 <= t0 + TAU - t { t1 } else { t0 };
+                    if at_end(t) {
                         return Ok(None);
                     }
+                    let foot = c.eval(t, 0).map_err(|_| FaceError::NonFinite)?.p;
+                    return Ok(Some(EdgeFoot { foot, t, uv: None }));
                 }
                 if at_end(t) {
                     return Ok(None);
