@@ -339,7 +339,11 @@ impl McpBus for PolProjBus {
                 let ctx = RecordContext {
                     stream: "record".into(),
                     branch: "main".into(),
-                    manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) },
+                    manifests: Manifests {
+                        registry: Digest([0x11; 32]),
+                        kernel: Digest([0x22; 32]),
+                        kernel_state: None,
+                    },
                 };
                 let time = EntryTime { utc: "2026-11-20T10:00:00Z".into(), mono_ns: 1_000, sync: "ntp".into() };
                 match f.commit(rid(self.filed), &view, time, &ctx, &mut self.journal) {

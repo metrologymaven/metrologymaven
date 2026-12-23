@@ -365,7 +365,7 @@ impl Composition {
         .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs: BTreeMap<String, CommandDef> =
             defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
-        let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
+        let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST, kernel_state: None };
         let path_params = |(id, def): (&String, &CommandDef)| (id.clone(), fid_bus::policy::fs::path_like_params(def));
         let life = LifeParts {
             manifests: Some(manifests),
@@ -2541,7 +2541,11 @@ mod tests {
                 time: fid_journal::EntryTime { utc: "2026-12-22T00:00:00Z".into(), mono_ns: 1, sync: "s".into() },
                 principal: PrincipalDraft { kind, identity: CValue::Str("x".into()), on_behalf_of: None },
                 ai_assistance: AiAssistance::None,
-                manifests: fid_journal::Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]) },
+                manifests: fid_journal::Manifests {
+                    registry: Digest([1; 32]),
+                    kernel: Digest([2; 32]),
+                    kernel_state: None,
+                },
                 reason: None,
                 human_assertion: None,
                 agent_coedited: kind == PrincipalKind::Agent,

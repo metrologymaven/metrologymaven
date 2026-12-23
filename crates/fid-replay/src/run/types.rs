@@ -689,7 +689,7 @@ fn convert(entry: &ReplayEntry, ask_for_record: bool) -> Result<RecordedStep, Ru
                     entry.header.seq, cmd.id, cmd.major, e
                 ))
             })?;
-            (Some(id), Some(Digest::from_bytes(entry.header.manifests.kernel.0)))
+            (Some(id), Some(Digest::from_bytes(entry.header.manifests.attested_or_none().0)))
         }
         HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) | HeaderBody::HeadMove(_) => (None, None),
     };

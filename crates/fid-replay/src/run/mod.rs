@@ -31,7 +31,7 @@ use fid_canon::CValue;
 use fid_journal::promote::{PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH};
 use fid_journal::{
     commitment, same_attested_kernel, validate_header_value, verify_commitment, EntryHeader, EntryPayload, Field,
-    HeaderBody, FIRST_SEQ, GENESIS_PREV,
+    HeaderBody, Manifests, FIRST_SEQ, GENESIS_PREV,
 };
 use fid_types::{CommandId, CommandName, Determinism, Digest};
 
@@ -783,8 +783,13 @@ where
     let recorded_command = CommandId::new(&cmd_name, cmd.major)
         .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: invalid command id {}@{}: {e}", cmd.id, cmd.major)))?;
 
-    let replay_kernel_canon = fid_canon::Digest(config.replay_kernel.to_bytes());
-    let same_kernel = same_attested_kernel(&entry.header.manifests.kernel, &replay_kernel_canon);
+    let recorded = entry.header.manifests;
+    let replaying = Manifests {
+        registry: recorded.registry,
+        kernel: fid_canon::Digest(config.replay_kernel.to_bytes()),
+        kernel_state: None,
+    };
+    let same_kernel = same_attested_kernel(&recorded, &replaying);
     let same_platform = config.same_platform_class;
     let class = cmd.determinism;
     let limits = &config.limits;

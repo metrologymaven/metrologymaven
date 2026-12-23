@@ -35,7 +35,7 @@
 //!   4. header bytes not exactly their RFC 8785 form: `hash/non_canonical`;
 //!   5. not an object, or `hash` missing or not a digest: `hash/schema`;
 //!   6. SHA-256 of the canonical header without `hash` != `hash`: `hash/hash_mismatch`;
-//!   7. `schema_version` is not the number 1, 2, 3, 4 or 5: `hash/unknown_version`. A higher one is
+//!   7. `schema_version` is not the number 1, 2, 3, 4, 5 or 6: `hash/unknown_version`. A higher one is
 //!      damage all the same where the entry does not follow from the one before it, or the one after
 //!      it not from the entry (`link/broken`), or its `hash` column is another (`hash/column_mismatch`);
 //!   8. the entry schema ([`crate::validate_header_value`]) fails: `hash/schema`;
@@ -113,7 +113,7 @@ pub use store::{
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
     commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, ReplayRecord, Salt, FIRST_SEQ,
-    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5,
+    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
@@ -766,11 +766,13 @@ fn check_header(bytes: &[u8], len: u64) -> Result<(Obj, Digest), Found> {
     }
     match o.get("schema_version") {
         Some(CValue::Num(v))
-            if [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5].iter().any(|k| *v == f64::from(*k)) => {}
+            if [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6]
+                .iter()
+                .any(|k| *v == f64::from(*k)) => {}
         _ => {
             let why = match o.get("schema_version").map(|v| crate::entry::known_version(v, "header")) {
                 Some(Err(e @ crate::EntryError::Newer(_))) => e.to_string(),
-                _ => "schema_version is not 1, 2, 3, 4 or 5".to_string(),
+                _ => "schema_version is not 1, 2, 3, 4, 5 or 6".to_string(),
             };
             return Err(found(FailureKind::Hash, "unknown_version", why));
         }

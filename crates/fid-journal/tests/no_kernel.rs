@@ -119,9 +119,9 @@ fn the_reserved_digest_is_the_sha256_of_nothing() {
     let real = digest_bytes(b"some kernel manifest");
     assert_eq!(KernelAttestation::of(&real), KernelAttestation::Attested(real));
     assert!(KernelAttestation::of(&real).is_attested());
-    let m = Manifests { registry: real, kernel: NO_KERNEL_MANIFEST };
+    let m = Manifests { registry: real, kernel: NO_KERNEL_MANIFEST, kernel_state: None };
     assert_eq!(m.attested_kernel(), None);
-    assert_eq!(Manifests { registry: real, kernel: real }.attested_kernel(), Some(real));
+    assert_eq!(Manifests { registry: real, kernel: real, kernel_state: None }.attested_kernel(), Some(real));
 }
 
 #[test]
@@ -227,11 +227,12 @@ fn an_unattested_kernel_is_never_the_same_kernel() {
     let f = fixture();
     let pairs = arr(&f, "same_attested_kernel");
     assert_eq!(pairs.len(), 16);
+    let of = |kernel| Manifests { registry: digest_bytes(b"r"), kernel, kernel_state: None };
     for p in pairs {
         let p = as_obj(p);
         let (a, b) = (digest(st(p, "recorded")), digest(st(p, "replayed")));
         let want = matches!(p.get("same"), Some(CValue::Bool(true)));
-        assert_eq!(same_attested_kernel(&a, &b), want, "{a} vs {b}");
+        assert_eq!(same_attested_kernel(&of(a), &of(b)), want, "{a} vs {b}");
     }
-    assert!(!same_attested_kernel(&NO_KERNEL_MANIFEST, &NO_KERNEL_MANIFEST));
+    assert!(!same_attested_kernel(&of(NO_KERNEL_MANIFEST), &of(NO_KERNEL_MANIFEST)));
 }

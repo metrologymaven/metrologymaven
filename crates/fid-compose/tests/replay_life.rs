@@ -533,7 +533,7 @@ fn append_as(dir: &Path, header: &CValue, how: As, branch: &str, seq: usize, pre
     let CValue::Obj(o) = &mut header else { panic!() };
     o.remove("hash").unwrap();
     if matches!(how, As::Newer | As::NewerEvent) {
-        o.insert("schema_version".to_string(), CValue::Num(6.0));
+        o.insert("schema_version".to_string(), CValue::Num(7.0));
         o.insert("new".to_string(), s("x"));
     }
     o.insert("prev".to_string(), s(prev));
@@ -543,7 +543,7 @@ fn append_as(dir: &Path, header: &CValue, how: As, branch: &str, seq: usize, pre
     let kind = at(&header, &["kind"]);
     let CValue::Obj(o) = &mut header else { panic!() };
     if how == As::VersionChanged {
-        o.insert("schema_version".to_string(), CValue::Num(6.0));
+        o.insert("schema_version".to_string(), CValue::Num(7.0));
     }
     o.insert("hash".to_string(), s(&hash));
     let mut txn = store.transaction();

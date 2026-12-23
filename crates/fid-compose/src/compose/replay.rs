@@ -989,12 +989,12 @@ fn incomplete(entry: &ReplayEntry) -> Option<String> {
 
 impl Findings {
     /// The entries of a window before they are replayed.
-    fn note(&mut self, entries: &[ReplayEntry], kernel: &Digest) {
+    fn note(&mut self, entries: &[ReplayEntry], own: &Manifests) {
         for e in entries {
             let m = &e.header.manifests;
             self.registries.insert(m.registry.to_string());
             self.kernels.insert(m.kernel.to_string());
-            self.attested &= fid_journal::same_attested_kernel(&m.kernel, kernel);
+            self.attested &= fid_journal::same_attested_kernel(m, own);
             self.any = true;
             let session = self.sessions.range(..=e.header.seq).next_back();
             if let Some((_, Some(profile))) = session {
@@ -1426,7 +1426,7 @@ impl Replayer {
             for (seq, why) in found.proof.lost.range(from..=to) {
                 damaged.entry(*seq).or_insert_with(|| why.clone());
             }
-            found.note(&entries, &composition.manifests.kernel);
+            found.note(&entries, &composition.manifests);
             let headers = headers(&entries);
             let lacking: BTreeMap<u64, String> =
                 entries.iter().filter_map(|e| Some((e.header.seq, incomplete(e)?))).collect();
@@ -1445,7 +1445,7 @@ impl Replayer {
                 &mut ScratchSink::default(),
                 &Cancelled(cancel),
                 ReplayConfig {
-                    replay_kernel: fid_types::Digest::from_bytes(composition.manifests.kernel.0),
+                    replay_kernel: fid_types::Digest::from_bytes(composition.manifests.attested_or_none().0),
                     // The journal does not say on which platform it was written, so nothing is excused.
                     same_platform_class: true,
                     limits: ReplayLimits::default(),
@@ -1582,7 +1582,7 @@ impl Replayer {
                     break;
                 }
             };
-            found.note(&entries, &self.composition.manifests.kernel);
+            found.note(&entries, &self.composition.manifests);
             let headers = headers(&entries);
             for (seq, entry, command, change) in &headers {
                 if *change {

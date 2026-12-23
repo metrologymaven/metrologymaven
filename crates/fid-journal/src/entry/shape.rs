@@ -46,7 +46,7 @@ pub const HEADER_SHAPE: ObjectShape = ObjectShape {
         "head_move",
     ],
     props: &[
-        ("schema_version", r##"{"enum":[1,2,3,4,5]}"##),
+        ("schema_version", r##"{"enum":[1,2,3,4,5,6]}"##),
         ("kind", r##"{"enum":["command","session_header","principal_upgrade","head_move"]}"##),
         ("stream", r##"{"$ref":"#/$defs/ident"}"##),
         ("seq", r##"{"$ref":"#/$defs/seq"}"##),
@@ -110,8 +110,12 @@ pub const PRINCIPAL_SHAPE: ObjectShape = ObjectShape {
 pub const MANIFESTS_SHAPE: ObjectShape = ObjectShape {
     pointer: "/properties/manifests",
     required: &["registry", "kernel"],
-    optional: &[],
-    props: &[("registry", r##"{"$ref":"#/$defs/digest"}"##), ("kernel", r##"{"$ref":"#/$defs/digest"}"##)],
+    optional: &["kernel_state"],
+    props: &[
+        ("registry", r##"{"$ref":"#/$defs/digest"}"##),
+        ("kernel", r##"{"$ref":"#/$defs/digest"}"##),
+        ("kernel_state", r##"{"const":"development"}"##),
+    ],
     extra: r##"{}"##,
 };
 

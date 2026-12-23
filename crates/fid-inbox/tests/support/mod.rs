@@ -99,7 +99,11 @@ impl Record {
                 on_behalf_of: None,
             },
             ai_assistance: if agent { AiAssistance::Authored } else { AiAssistance::None },
-            manifests: Manifests { registry: fid_canon::Digest([1; 32]), kernel: fid_journal::NO_KERNEL_MANIFEST },
+            manifests: Manifests {
+                registry: fid_canon::Digest([1; 32]),
+                kernel: fid_journal::NO_KERNEL_MANIFEST,
+                kernel_state: None,
+            },
             reason: None,
             human_assertion: None,
             agent_coedited: false,

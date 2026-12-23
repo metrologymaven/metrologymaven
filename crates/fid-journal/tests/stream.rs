@@ -52,7 +52,7 @@ impl Drop for TempDir {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]) }
+    Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]), kernel_state: None }
 }
 
 /// A completed call of `class` by a local human; `n` varies the arguments.

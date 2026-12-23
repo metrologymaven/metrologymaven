@@ -122,7 +122,7 @@ impl<'a> Places<'a> {
                     stage: stage.to_owned(),
                     digest: digest.to_owned(),
                     points,
-                    kernel: own(h.manifests.kernel),
+                    kernel: own(h.manifests.attested_or_none()),
                 });
             }
         }

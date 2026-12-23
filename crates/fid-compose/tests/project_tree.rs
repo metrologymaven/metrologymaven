@@ -184,7 +184,7 @@ fn append(dir: &Path, body: DraftBody) -> Digest {
         time: host_time(),
         principal: PrincipalDraft { kind: PrincipalKind::Script, identity: s("test"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: Digest([1; 32]), kernel: fid_journal::NO_KERNEL_MANIFEST },
+        manifests: Manifests { registry: Digest([1; 32]), kernel: fid_journal::NO_KERNEL_MANIFEST, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

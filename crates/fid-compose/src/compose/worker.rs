@@ -370,7 +370,7 @@ mod tests {
                 on_behalf_of: None,
             },
             ai_assistance: fid_journal::AiAssistance::None,
-            manifests: Manifests { registry: Digest([1; 32]), kernel: NO_KERNEL_MANIFEST },
+            manifests: Manifests { registry: Digest([1; 32]), kernel: NO_KERNEL_MANIFEST, kernel_state: None },
             reason: None,
             human_assertion: None,
             agent_coedited: false,

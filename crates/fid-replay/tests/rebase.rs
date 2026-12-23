@@ -87,7 +87,11 @@ fn draft(branch: &str, parent: Option<Digest>, body: DraftBody) -> EntryDraft {
             on_behalf_of: Some(text("somebody")),
         },
         ai_assistance: AiAssistance::Executed,
-        manifests: Manifests { registry: fid_canon::Digest([3; 32]), kernel: fid_canon::Digest([4; 32]) },
+        manifests: Manifests {
+            registry: fid_canon::Digest([3; 32]),
+            kernel: fid_canon::Digest([4; 32]),
+            kernel_state: None,
+        },
         reason: Some("because".to_string()),
         human_assertion: None,
         agent_coedited: false,

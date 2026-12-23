@@ -310,7 +310,7 @@ fn ac3_human_only_restricts_no_script_and_upgrade_still_signs() {
     let ctx = UpgradeContext {
         stream: "record".into(),
         branch: "main".into(),
-        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) },
+        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None },
     };
     let mut upgrade_journal = CountingJournal::default();
     ch.grant = Some(table.commit_upgrade(confirmed, &mut upgrade_journal, &ctx).unwrap());

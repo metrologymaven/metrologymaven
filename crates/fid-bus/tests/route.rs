@@ -74,7 +74,7 @@ fn bname(s: &str) -> BranchName {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([2; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([2; 32]), kernel_state: None }
 }
 
 fn assert_err<T: std::fmt::Debug>(r: Result<T, BusError>, code: &str, reason: &str) -> BusError {

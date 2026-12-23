@@ -15,7 +15,7 @@ pub struct RecordedCall {
     pub seed: u64,
     /// The registry manifest in force then.
     pub registry: Digest,
-    /// The kernel manifest in force then.
+    /// The kernel manifest in force then, [`crate::NO_KERNEL_MANIFEST`] if none was attested.
     pub kernel: Digest,
     /// Whether this is the whole call. It is not if a path of the computer was shortened or the
     /// arguments were kept in another form (D-110), if the entry has another gap, or if it has no
@@ -76,7 +76,7 @@ impl RecordedCall {
             params,
             seed: command.seed,
             registry: header.manifests.registry,
-            kernel: header.manifests.kernel,
+            kernel: header.manifests.attested_or_none(),
             whole: complete && !shortened,
         })
     }

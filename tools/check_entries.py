@@ -2,8 +2,8 @@
 """Validate journal entry headers against schema/entry.schema.json
 (CORE.JRN.ENTRY REQ-011, AC-1): every header in fixtures/core/jrn/entry/vectors.json
 must pass, every case in fixtures/core/jrn/entry/invalid_headers.json must fail; the same for
-the `vectors` and `invalid_headers` of replay_record.json (AC-12, AC-13), profile_digest.json (AC-14) and
-promoted.json (AC-16) beside them.
+the `vectors` and `invalid_headers` of replay_record.json (AC-12, AC-13), profile_digest.json (AC-14),
+promoted.json (AC-16) and development.json (AC-17) beside them.
 
 Needs: pip install jsonschema
 Usage: python tools/check_entries.py
@@ -26,7 +26,7 @@ def main() -> int:
     bad = 0
     vectors = json.loads((FIX / "vectors.json").read_text(encoding="utf-8"))
     invalid = json.loads((FIX / "invalid_headers.json").read_text(encoding="utf-8"))
-    for name in ("replay_record", "profile_digest", "promoted"):
+    for name in ("replay_record", "profile_digest", "promoted", "development"):
         fixture = json.loads((FIX / f"{name}.json").read_text(encoding="utf-8"))
         vectors += fixture["vectors"]
         invalid += fixture["invalid_headers"]

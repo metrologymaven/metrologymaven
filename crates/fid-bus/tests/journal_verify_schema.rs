@@ -65,7 +65,7 @@ fn draft(seq: u64) -> EntryDraft {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: m, kernel: m },
+        manifests: Manifests { registry: m, kernel: m, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

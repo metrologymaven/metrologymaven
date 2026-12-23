@@ -118,7 +118,7 @@ pub const NO_KERNEL_MANIFEST: Digest = Digest::from_bytes([
 ]);
 /// Schema versions of an entry that are read, and the members of its header, its manifests and its command, in byte
 /// order. A test compares them with `schema/entry.schema.json`: this crate does not link the journal.
-pub const ENTRY_VERSIONS: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+pub const ENTRY_VERSIONS: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
 pub const HEADER_MEMBERS: [&str; 21] = [
     "agent_coedited",
     "ai_assistance",
@@ -142,7 +142,7 @@ pub const HEADER_MEMBERS: [&str; 21] = [
     "time",
     "upgrade",
 ];
-pub const MANIFESTS_MEMBERS: [&str; 2] = ["kernel", "registry"];
+pub const MANIFESTS_MEMBERS: [&str; 3] = ["kernel", "kernel_state", "registry"];
 pub const COMMAND_MEMBERS: [&str; 12] = [
     "algorithms",
     "args_commit",
@@ -901,7 +901,14 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     let h = as_obj(m, get(m, &o, "header", "shape")?, "header")?;
     let manifests = as_obj(m, get(m, h, "manifests", "shape")?, "manifests")?;
     known(index, "manifests.", manifests, &MANIFESTS_MEMBERS)?;
-    let kernel = get_digest(m, manifests, "kernel", "shape")?;
+    let named = get_digest(m, manifests, "kernel", "shape")?;
+    // A kernel in development is not released, so nothing calculated with it is checked against one: it counts
+    // as none here (CORE.JRN.ENTRY REQ-027).
+    let kernel = match manifests.get("kernel_state") {
+        None => named,
+        Some(CValue::Str(state)) if state == "development" => NO_KERNEL_MANIFEST,
+        Some(_) => return Err(bad(m, "shape", format!("line {index}: kernel_state"))),
+    };
     let kind = get_str(m, h, "kind", "shape")?;
     let command = match kind {
         "session_header" | "principal_upgrade" | "head_move" => None,
@@ -1354,7 +1361,7 @@ mod tests {
         for version in ENTRY_VERSIONS {
             assert!(parse_entry(0, &line(version)).is_ok(), "{version}");
         }
-        for version in [0.0, 1.5, 6.0] {
+        for version in [0.0, 1.5, 7.0] {
             assert!(parse_entry(0, &line(version)).is_err(), "{version}");
         }
     }

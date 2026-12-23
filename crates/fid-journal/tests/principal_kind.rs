@@ -31,7 +31,7 @@ fn header_for(kind: PrincipalKind) -> EntryHeader {
         EntryTime { utc: "2026-11-25T08:00:00Z".into(), mono_ns: 1, sync: "synced".into() },
         PrincipalDraft { kind, identity: CValue::Str("op-1".into()), on_behalf_of: None },
         AiAssistance::None,
-        Manifests { registry: TOMBSTONE, kernel: TOMBSTONE },
+        Manifests { registry: TOMBSTONE, kernel: TOMBSTONE, kernel_state: None },
         SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into(), profile_digest: None },
     );
     build(&draft, FIRST_SEQ, GENESIS_PREV, &mut OsSalts).unwrap().header
