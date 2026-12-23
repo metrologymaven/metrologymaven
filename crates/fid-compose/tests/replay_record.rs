@@ -418,7 +418,7 @@ fn geometry_files_replay_from_their_copies() {
     lab.run("export.cloud_e57@1", &[("source", Arr(vec![cloud.clone()])), to("points.e57")]);
     lab.run("export.cloud_las@1", &[("source", cloud), to("points.las")]);
     lab.run("import.cloud_e57@1", &[source("two_scans.e57")]);
-    lab.run("import.cloud_ptx@1", &[source("two_scans.ptx")]);
+    lab.run("import.cloud_ptx@1", &[source("two_scans.ptx"), mm.clone()]);
     lab.run("import.cloud_las@1", &[source("small_mm.las")]);
     lab.run("import.cad_step@1", &[source("block.stp")]);
     // The same file in another unit is another part.
@@ -1423,6 +1423,54 @@ fn an_import_without_its_file_is_named() {
     let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
     assert_eq!(outcomes, ["NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
     assert!(text_at(&items[0], &["reason"]).unwrap().contains(&digest.to_string()), "{report:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The geometry of an import is an object in the store. Without it, or with a damaged one, neither the import
+/// nor what was made from it passes for checked, and the report names the object.
+#[test]
+fn an_import_without_its_geometry_is_named() {
+    let mut lab = Lab::new("replay-lost-mesh");
+    let corner = "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+    fs::write(lab.base.join("in/corner.obj"), corner).unwrap();
+    lab.run("import.mesh_obj@1", &[("source", s("root:src/corner.obj")), ("unit", s("mm"))]);
+    let mesh = imported(&lab, "geo.mesh");
+    lab.run("mesh.remove_noise@1", &[("mesh", mesh), ("min_triangles", Num(1.0))]);
+    let project = lab.base.join("p");
+    let first = entries(&project).remove(1);
+    let Arr(events) = &first.payload().values[&Field::Events] else { panic!() };
+    let Obj(event) = &events[0] else { panic!() };
+    let Obj(body) = &event["body"] else { panic!() };
+    let Arr(payloads) = &body["payloads"] else { panic!("{body:?}") };
+    let Str(address) = &payloads[0] else { panic!("{payloads:?}") };
+    let digest = fid_types::Digest::parse(address).unwrap();
+    let store = Store::open(&project, OpenMode::Read).unwrap();
+    let file = store.blobs().path_of(&digest);
+    drop(store);
+    let mut damaged = fs::read(&file).unwrap();
+    damaged[20] ^= 1;
+    for bytes in [Some(damaged), None] {
+        match &bytes {
+            Some(bytes) => {
+                let mut open = fs::metadata(&file).unwrap().permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                open.set_readonly(false);
+                fs::set_permissions(&file, open).unwrap();
+                fs::write(&file, bytes).unwrap();
+            }
+            None => fs::remove_file(&file).unwrap(),
+        }
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+        let Obj(fields) = &report else { panic!() };
+        let Arr(items) = &fields["entries"] else { panic!() };
+        for item in items {
+            assert_eq!(text_at(item, &["outcome"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+            assert!(text_at(item, &["reason"]).unwrap().contains(address.as_str()), "{report:?}");
+        }
+    }
     fs::remove_dir_all(&lab.base).unwrap();
 }
 

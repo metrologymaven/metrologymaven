@@ -9,7 +9,7 @@ use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::spec::PlanId;
 use fid_gdt::dmt_flow::status::{JournalExtract, JOURNAL_SCHEMA};
 use fid_io_reg::Principal;
-use fid_project::{ContainerKind, SystemSource};
+use fid_project::ContainerKind;
 use fid_replay::ReplayOutcome;
 use fid_scan_cpt::{Env, Point, Source, State, DEFAULT_PLAN, EVALUATE};
 
@@ -137,7 +137,7 @@ impl Projection<'_> {
         let tool = command.strip_suffix("@1").ok_or_else(invalid)?.replace('.', "_");
         let raw = encoded(params)?;
         let (result, event) = self.with_points(alignment, plan, |state, env| {
-            let result = state.invoke_mcp(env, &mut SystemSource, who, &tool, &raw);
+            let result = state.invoke_mcp(env, &mut crate::observe::ids(), who, &tool, &raw);
             let result = result.map_err(|e| refused(&e.to_string()))?;
             let event = state.journal.pop().ok_or_else(mismatch)?;
             Ok((result, parsed(&event)?))
