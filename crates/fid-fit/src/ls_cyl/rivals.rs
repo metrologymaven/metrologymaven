@@ -46,6 +46,8 @@ const PLACES: usize = 25;
 /// within it: a wire is rounder.
 const FORM: f64 = 7e-6;
 const FORM_PART: f64 = 0.01;
+/// Metres: but no less than this, because a chip shows no radius of its own.
+const FORM_LEAST: f64 = 2e-6;
 /// For a cylinder across the answer, no less than this many times the lowest RMS.
 const ROUGH: f64 = 3.0;
 /// Metres.
@@ -578,7 +580,8 @@ pub(super) fn others(
             widest = f::total_max(widest, 1.0 / c.k.abs())?;
         }
     }
-    cloud.form = f::total_min(cloud.form, FORM_PART * widest)?;
+    let least = cloud.form * (FORM_LEAST / FORM);
+    cloud.form = f::total_min(cloud.form, f::total_max(FORM_PART * widest, least)?)?;
     let cloud = cloud;
     let points = &cloud.points[..];
     // Score, cylinder, and the sum of its squares over so many points, without one place or not.

@@ -264,12 +264,13 @@ fn the_flag_of_the_least_squares_fit_is_kept() {
     let fit = chain(vec![assoc("fit.cylinder.ls@1.0.0")]);
     let mut flagged = 0;
     for seed in 0..8_u32 {
-        let part =
-            |i: u32, k: u32| f64::from((i * 7919 + seed * 4099 + k * 16_411) % 65_521 * 48_271 % 65_521) / 65_521.0;
+        // Spread evenly by three irrational steps.
+        let part = |i: u32, step: f64| (f64::from(i) * step + 0.1 * f64::from(seed)).fract();
         let points: Vec<[f64; 3]> = (0..100)
             .map(|i| {
-                let (a, r) = (part(i, 0) * std::f64::consts::FRAC_PI_6, 0.02 + (part(i, 1) - 0.5) * 3e-4);
-                [r * a.cos(), r * a.sin(), part(i, 2) * 0.004]
+                let arc = (30.0 + 10.0 * f64::from(seed)).to_radians();
+                let (a, r) = (part(i, 0.618_034) * arc, 0.02 + (part(i, 0.732_051) - 0.5) * 1e-5);
+                [r * a.cos(), r * a.sin(), part(i, 0.414_214) * 0.03]
             })
             .collect();
         let flat = points.concat();
@@ -283,7 +284,8 @@ fn the_flag_of_the_least_squares_fit_is_kept() {
         assert_eq!(p.flags.contains(&FormFlag::LocalOptimumOnly), open, "{seed}");
         flagged += u32::from(open);
     }
-    assert!(flagged > 0);
+    // The short arcs, and not the long ones.
+    assert!((1..8).contains(&flagged), "{flagged}");
 }
 
 /// With few scattered points the least-squares fit needs the search of `KRN.LSQ.AXIS.CYL`: before it
