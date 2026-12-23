@@ -978,7 +978,7 @@ fn junctioned_area_is_refused() {
     std::fs::write(outside.join("ab"), b"outside").unwrap();
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
-    std::fs::remove_dir(root.join("blobs")).unwrap();
+    std::fs::remove_dir_all(root.join("blobs")).unwrap();
     junction(&root.join("blobs"), &outside);
     let err = lock.write_file(Area::Blobs, &[], &hex("cd"), b"x").unwrap_err();
     assert_eq!(err.code(), "symlink_refused", "{err:?}");

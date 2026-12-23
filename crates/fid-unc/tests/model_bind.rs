@@ -209,10 +209,6 @@ fn text<'a>(v: &'a CValue, key: &str) -> &'a str {
     s
 }
 
-fn yes(v: &CValue, key: &str) -> bool {
-    matches!(v, CValue::Obj(o) if o[key] == CValue::Bool(true))
-}
-
 #[test]
 fn ac1_a_model_is_bound_with_its_digest_in_one_event() {
     let mut w = World::new();
@@ -221,7 +217,7 @@ fn ac1_a_model_is_bound_with_its_digest_in_one_event() {
         (text(&r, "model"), text(&r, "model_digest")),
         ("um:bore-ls@1.0.0", model("1.0.0", false).digest().as_str())
     );
-    assert!(yes(&r, "model_releasable") && !yes(&r, "proposal"));
+    assert_eq!((text(&r, "by"), text(&r, "author_kind"), text(&r, "model_author_kind")), ("alice", "human", "human"));
     let CValue::Obj(o) = &r else { panic!() };
     assert_eq!(o["units_unchecked"], CValue::Arr(vec![]));
     let bound = w.bindings.get("DIM-1").unwrap();
@@ -236,10 +232,10 @@ fn ac1_a_model_is_bound_with_its_digest_in_one_event() {
 
     // One event for several characteristics, in an order that is not that of the call.
     let r = w.on(PrincipalKind::Script, "main", BIND_MODEL, &bind("2.0.0", "\"X-1\",\"C-2\"", "value")).unwrap();
-    // Nobody says what X-1 is, and nobody who can answer for it connected the inputs.
+    // Nobody says what X-1 is. The record names the script that connected the inputs.
     let CValue::Obj(o) = &r else { panic!() };
     assert_eq!(o["units_unchecked"], CValue::Arr(vec![CValue::Str("X-1".into())]));
-    assert!(yes(&r, "proposal") && w.bindings.get("X-1").unwrap().is_proposal());
+    assert_eq!((text(&r, "author_kind"), w.bindings.get("X-1").unwrap().author_kind), ("script", AuthorKind::Script));
     assert_eq!(w.journal.entries.len(), 2);
     assert_eq!(
         (w.bindings.get("C-2").unwrap().id.as_str(), w.bindings.get("X-1").unwrap().id.as_str()),
@@ -247,49 +243,24 @@ fn ac1_a_model_is_bound_with_its_digest_in_one_event() {
     );
 }
 
-/// A person's model that a script connected is not released: the map may be wrong.
+/// REQ-UNC.DEC.DEFAULT-007: an evaluated uncertainty counts if its model is in the project and a binding connected it to
+/// the characteristic. Who made either does not matter (D-072).
 #[test]
-fn a_release_needs_a_person_for_the_model_and_for_the_map() {
+fn a_model_counts_if_the_project_connects_it() {
     let mut w = World::new();
-    let params = bind("1.0.0", "\"DIM-1\"", "value");
-    w.on(PrincipalKind::Script, "main", BIND_MODEL, &params).unwrap();
     let digest = model("1.0.0", false).digest();
-    assert!(w.bindings.releasable(&w.models, &digest));
-    assert!(!w.bindings.binding_releasable(&w.models, "DIM-1"));
+    let any = |w: &World, c: &str| w.bindings.connects(&w.models, c, &digest, None);
+    let named = |w: &World, id: &str| w.bindings.connects(&w.models, "DIM-1", &digest, Some(id));
+    assert!(!any(&w, "DIM-1"), "never bound");
+    w.on(PrincipalKind::Script, "main", BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "C-2.value")).unwrap();
+    assert!(any(&w, "DIM-1") && !any(&w, "C-2"));
     w.person(BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
-    assert!(w.bindings.binding_releasable(&w.models, "DIM-1"));
-    assert!(!w.bindings.binding_releasable(&w.models, "C-2"));
-}
-
-/// REQ-UNC.DEC.DEFAULT-007: a stored statement does not name its binding, so a map that only a script chose
-/// could be behind it, also when a person chose another one before or after. It counts again when a person
-/// has chosen that map as well.
-#[test]
-fn people_answer_for_every_map_that_could_be_behind_a_statement() {
-    let mut w = World::new();
-    let digest = model("1.0.0", false).digest();
-    let answered = |w: &World| w.bindings.answers_for(&w.models, "DIM-1", &digest, None);
-    let (good, other) = (bind("1.0.0", "\"DIM-1\"", "DIM-1.value"), bind("1.0.0", "\"DIM-1\"", "C-2.value"));
-    assert!(!answered(&w), "never bound");
-    w.person(BIND_MODEL, &good).unwrap();
-    assert!(answered(&w) && !w.bindings.answers_for(&w.models, "C-2", &digest, None));
-    w.on(PrincipalKind::Script, "main", BIND_MODEL, &other).unwrap();
-    assert!(!answered(&w));
-    w.person(BIND_MODEL, &good).unwrap();
-    assert!(!answered(&w), "the map of the script was in force once");
-    w.person(BIND_MODEL, &other).unwrap();
-    assert!(answered(&w));
-    // A statement that names its binding is asked for that one only.
-    let named = |w: &World, id: &str| w.bindings.answers_for(&w.models, "DIM-1", &digest, Some(id));
+    // Also the binding that another one replaced: a statement names its own.
     let ids: Vec<String> = w.bindings.history("DIM-1").iter().map(|b| b.id.clone()).collect();
-    assert!(ids.len() == 4 && ids.iter().all(|id| named(&w, id)) && !named(&w, "unknown"));
-    let third = bind("1.0.0", "\"DIM-1\"", "model");
-    w.on(PrincipalKind::Script, "main", BIND_MODEL, &third).unwrap();
-    let last = w.bindings.get("DIM-1").unwrap().id.clone();
-    assert!(!answered(&w) && !named(&w, &last) && ids.iter().all(|id| named(&w, id)));
-    // The model of an agent needs its own answer.
-    w.person(BIND_MODEL, &bind("1.1.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
-    assert!(!w.bindings.answers_for(&w.models, "DIM-1", &model("1.1.0", false).digest(), None));
+    assert!(ids.len() == 2 && ids.iter().all(|id| named(&w, id)) && !named(&w, "unknown"));
+    // Another model has no binding, and one that is not stored is not known.
+    assert!(!w.bindings.connects(&w.models, "DIM-1", &model("1.1.0", false).digest(), None));
+    assert!(!w.bindings.connects(&w.models, "DIM-1", &Digest::from_bytes([3; 32]), None));
 }
 
 #[test]
@@ -338,36 +309,42 @@ fn ac2_what_does_not_fit_commits_nothing() {
     assert_eq!(w.bindings, ModelBindings::default());
 }
 
+/// D-072: whoever may call one command may call them all, and the record names the true actor.
 #[test]
-fn ac3_ac4_a_proposal_waits_for_a_person_and_exactly_its_digest() {
-    let mut w = World::new();
+fn ac3_ac4_anybody_adopts_exactly_one_digest_and_is_named() {
     let digest = |v: &str, free| model(v, free).digest();
     let adopt = |v: &str, d: Digest| format!(r#"{{"model":"um:bore-ls@{v}#{d}"}}"#);
-    for (semver, free, chars) in [("1.1.0", false, "\"DIM-1\""), ("2.0.0", true, "\"C-2\"")] {
-        let d = digest(semver, free);
-        assert!(!w.bindings.releasable(&w.models, &d));
-        assert!(!yes(&w.person(BIND_MODEL, &bind(semver, chars, "value")).unwrap(), "model_releasable"));
-        for (kind, branch) in [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Script, "main")] {
-            let e = w.on(kind, branch, ADOPT_MODEL, &adopt(semver, d)).unwrap_err();
-            assert_eq!(e.code(), "principal_not_human");
-        }
+    let (kinds, d) = ([PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Script], digest("1.1.0", false));
+    for kind in kinds {
+        let mut w = World::new();
+        let branch = if kind == PrincipalKind::Agent { AGENT_BRANCH } else { "main" };
         // Without the digest nobody knows what was read, and another one is another model.
-        let bare = format!(r#"{{"model":"um:bore-ls@{semver}"}}"#);
-        assert_eq!(w.person(ADOPT_MODEL, &bare).unwrap_err().code(), "bad_params");
-        let other = adopt(semver, digest("1.0.0", false));
-        assert_eq!(w.person(ADOPT_MODEL, &other).unwrap_err().code(), "digest_mismatch");
-        assert!(!w.bindings.releasable(&w.models, &d));
-        assert_eq!(text(&w.person(ADOPT_MODEL, &adopt(semver, d)).unwrap(), "adopted_by"), "alice");
-        assert!(w.bindings.releasable(&w.models, &d));
-        assert_eq!(w.person(ADOPT_MODEL, &adopt(semver, d)).unwrap_err().code(), "not_a_proposal");
+        let bare = r#"{"model":"um:bore-ls@1.1.0"}"#;
+        assert_eq!(w.on(kind, branch, ADOPT_MODEL, bare).unwrap_err().code(), "bad_params");
+        let other = adopt("1.1.0", digest("1.0.0", false));
+        assert_eq!(w.on(kind, branch, ADOPT_MODEL, &other).unwrap_err().code(), "digest_mismatch");
+        let r = w.on(kind, branch, ADOPT_MODEL, &adopt("1.1.0", d)).unwrap();
+        assert_eq!(w.bindings.adopted_by(&d), Some(text(&r, "adopted_by")));
+        let entry = &w.journal.entries[0];
+        let event = String::from_utf8(entry.event.clone()).unwrap();
+        // An event without it is one of a person, as before.
+        let named = format!(r#""author_kind":"{}""#, kind.as_str());
+        assert_eq!(event.contains(&named), kind != PrincipalKind::Human, "{event}");
+        assert_eq!(event.contains("author_kind"), kind != PrincipalKind::Human);
+        let start = ModelBindings::default();
+        let replayed = |entry: &RecordedEntry| replay(&start, &w.models, &w.blobs, std::slice::from_ref(entry)).0;
+        assert_eq!(replayed(entry), ReplayOutcome::Identical);
+        // One that leaves out that it was no person, or says so of itself, does not hold together.
+        let another = PrincipalKind::Human;
+        let forged = RecordedEntry { principal_kind: another, ..entry.clone() };
+        assert_eq!(replayed(&forged) == ReplayOutcome::Identical, kind == another);
+        assert_eq!(w.on(kind, branch, ADOPT_MODEL, &adopt("1.1.0", d)).unwrap_err().code(), "not_a_proposal");
     }
+    let mut w = World::new();
     let person = digest("1.0.0", false);
-    assert!(w.bindings.releasable(&w.models, &person));
     assert_eq!(w.person(ADOPT_MODEL, &adopt("1.0.0", person)).unwrap_err().code(), "not_a_proposal");
-    assert!(!w.bindings.releasable(&w.models, &Digest::from_bytes([3; 32])));
     for def in command_defs() {
-        assert_eq!(def.mcp_projection == Projection::Never, def.id == "unc.adopt_model", "{}", def.id);
-        assert_eq!(def.human_only, def.id == "unc.adopt_model");
+        assert!(def.mcp_projection == Projection::Exposed && !def.human_only, "{}", def.id);
     }
 }
 

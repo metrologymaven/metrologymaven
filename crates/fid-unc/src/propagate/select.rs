@@ -1,7 +1,7 @@
 //! `unc.propagate_auto@1` and `unc.compare_methods@1`: linear propagation or Monte Carlo, and the uncertainty
 //! statement of what came out. Spec node `UNC.PROP.SELECT`.
 //!
-//! **The rule `unc-select@1`.** Linear propagation, unless one of these holds ([`Selection::why`]):
+//! **The rule `unc-select@2`.** Linear propagation, unless one of these holds ([`Selection::why`]):
 //!
 //! - `nonsmooth_operator`: an operator on the way to the output matches [`NONSMOOTH_OPS`];
 //! - the code of the engine, such as `no_derivative`: it cannot say how the output changes with the inputs;
@@ -20,7 +20,7 @@
 //! **The policy `est-policy@1`.** The value of a result is that of the model at the measured values and never the
 //! mean of the trials. The bias is disclosed and corrects nothing.
 //!
-//! **The statement** names no principal, so that a person can attach what an agent calculated
+//! **The statement** names no principal, so that one can attach what another one calculated
 //! ([`super::attach`]). The sources that a model names are claims, and a project has no records that confirm them,
 //! so the class is UEC-1 and every source is marked as unverified. A run that has not converged makes no statement.
 //!
@@ -37,6 +37,7 @@ use fid_kunc::dist::coverage_factor;
 use fid_kunc::model::{InputSourceKind, UncertaintyModel};
 use fid_kunc::prop::estimates::NON_NEGATIVE_KINDS;
 use fid_kunc::prop::lpu::comb::{CombError, LpuOutput, LpuResult, PROFILE_VERSION};
+use fid_kunc::prop::lpu::tan::TanError;
 use fid_kunc::prop::mcm::adapt::{tolerance, DEFAULT_N_DIG};
 use fid_kunc::prop::nlin::NlinOutcome;
 use fid_kunc::prop::propagate::LpuError;
@@ -54,13 +55,13 @@ pub const PROPAGATE_AUTO: &str = "unc.propagate_auto@1";
 /// `unc.compare_methods@1`.
 pub const COMPARE_METHODS: &str = "unc.compare_methods@1";
 /// The rule that chooses the method.
-pub const SELECTION_RULE: &str = "unc-select@1";
+pub const SELECTION_RULE: &str = "unc-select@2";
 /// The rule for the reported value.
 pub const ESTIMATE_POLICY: &str = "est-policy@1";
 /// The version of [`NONSMOOTH_OPS`].
-pub const NONSMOOTH_VERSION: &str = "nonsmooth-ops@1";
+pub const NONSMOOTH_VERSION: &str = "nonsmooth-ops@2";
 /// The algorithms whose value has kinks.
-pub const NONSMOOTH_OPS: &str = include_str!("../../data/nonsmooth-ops-1.txt");
+pub const NONSMOOTH_OPS: &str = include_str!("../../data/nonsmooth-ops-2.txt");
 /// How many standard uncertainties a value has to be above zero without a disclosed bias [unverified].
 const CLEAR_OF_ZERO: f64 = 3.0;
 /// Most trials. The least stable case is a standard uncertainty just below a power of ten, such as 0.99: half a unit
@@ -188,7 +189,13 @@ fn no_line(e: &PropagateError) -> Option<&'static str> {
     match e {
         PropagateError::Engine(LpuError::Comb(
             c @ (CombError::Tangent { .. } | CombError::Num(_) | CombError::TooLarge),
-        )) => Some(c.code()),
+        )) => Some(match c {
+            // The operator says that it has none. Its other errors are faults and no reason of this kind.
+            CombError::Tangent { error: TanError::Provider { error, .. }, .. } if error.code == "no_derivative" => {
+                error.code
+            }
+            c => c.code(),
+        }),
         _ => None,
     }
 }
@@ -518,7 +525,7 @@ pub struct SelectResult {
     #[fid(description = "The uncertainty that the result has now.")]
     pub in_force: Option<InForceRow>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "The seed.")]
