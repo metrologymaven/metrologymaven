@@ -49,6 +49,8 @@ Compares one measured data set against another (for example a part scan against 
 - **REQ-SCAN.CMP.ACT-004** If a cloud reference has valid normals for less than a stated fraction of points (default 0.95), then the command shall fail with a typed error and create no field.
 - **REQ-SCAN.CMP.ACT-005** The command shall record `nominal_kind: actual` and the sign rule used in the field's provenance.
 - **REQ-SCAN.CMP.ACT-006** The command shall be determinism class D0.
+- **REQ-SCAN.CMP.ACT-007** For method `normal`, a point whose foot lies on the rim of a mesh reference shall have a deviation only where it is right above the rim (within 1e-8 m beside it), and a point over a cloud reference only where it is no further beside its nearest reference point than that one is from its own fourth neighbour [unverified on real scans]; every other point beyond the edge or over a hole shall have none, whatever the maximum distance.
+- **REQ-SCAN.CMP.ACT-008** The report of a comparison shall give the number of points that have no deviation because they lie beyond the edge of what they are compared with, on its own and not among the points further away than the maximum distance.
 
 ## Acceptance criteria
 
@@ -57,6 +59,7 @@ Compares one measured data set against another (for example a part scan against 
 - **AC-3** Given a reference cloud with 50 % invalid normals, the command fails with `scan.cmp.reference_normals_missing` and journals nothing.
 - **AC-4** Given AC-1, the `DeviationField` element type and canonical schema equal those produced by `compare.surface_cad@1` (same schema ID).
 - **AC-5** (replay) Exact replay of AC-1 yields `IDENTICAL`.
+- **AC-6** Given a flat scan 11.8 mm wide, 0.05 mm above a flat reference 10 mm wide, with and without a hole of 4 mm, as drawn and turned: with a mesh exactly the points over it have a deviation, all of 0.05 mm, and all others are counted as beyond the edge; with a cloud no point further beside it than 0.4 mm has one, twice the distance of its points (`crates/fid-scan-cmd/tests/beyond_edge.rs`). `shortest` keeps the distance to the rim with the sign of the winding (`crates/fid-scan-cmp/tests/dev_prim.rs`).
 
 ## Design
 

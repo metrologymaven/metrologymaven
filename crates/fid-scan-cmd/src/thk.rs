@@ -77,6 +77,38 @@ fn decimal(name: &'static str, v: f64) -> Result<(&'static str, String)> {
     Ok((name, String::from_utf8(bytes).map_err(|_| ThkError::BadParameter(name))?))
 }
 
+/// Says what the smallest, largest and mean thickness stand for. Beside an edge the ball rests on the neighbouring face
+/// (D-095): the wall there is at least as thick as the value, and it can still be the thinnest one, so whoever looks for
+/// that has to be told of these points.
+fn told_of(report: CValue, s: &RegionStats) -> CValue {
+    let valid = s.below + s.within + s.above;
+    let CValue::Obj(mut all) = report else { return report };
+    let of = valid + s.edge_limited + s.no_match;
+    let mut said = Vec::new();
+    if valid == 0 && s.edge_limited + s.no_match > 0 {
+        said.push(format!("no smallest, largest or mean value, because none of the {of} points has one that counts"));
+    } else if valid < of {
+        said.push(format!("the smallest, largest and mean value are of {valid} of {of} points"));
+    }
+    if s.edge_limited > 0 {
+        let with = s.min_with_edges.map_or_else(String::new, |least| {
+            format!(", but not thinner than {} mm, the smallest of their values", sect::rounded_down(least * 1e3))
+        });
+        said.push(format!(
+            "{} lie beside an edge, where the ball rests on the next face, and are left out: the thinnest place of the \
+             wall can be there{with}; --method ray measures straight across",
+            s.edge_limited
+        ));
+    }
+    if s.no_match > 0 {
+        said.push(format!("{} have no value, and a smaller or larger one can be among them", s.no_match));
+    }
+    if !said.is_empty() {
+        all.insert("statistics_of".into(), text(&said.join(". ")));
+    }
+    CValue::Obj(all)
+}
+
 fn publish(source: Uuid, inputs: Vec<Uuid>, out: ThicknessFieldBuilder) -> Result<Pending> {
     let field = out.finish()?;
     let all = stats(&field, &Limits::new(0., f64::MAX)?, None)?;
@@ -91,7 +123,7 @@ fn publish(source: Uuid, inputs: Vec<Uuid>, out: ThicknessFieldBuilder) -> Resul
         ("max", sect::optional(all.max)),
         ("mean", sect::optional(all.mean)),
     ]);
-    let report = sect::told_of(report, all.within, all.no_match);
+    let report = told_of(report, &all);
     Ok(Pending { inputs, outputs: vec![Element::Thickness { source, field: Box::new(field) }], report, effect: None })
 }
 
@@ -238,8 +270,7 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
     // The first row is always the whole field.
     let all = stats(field, &limits, None)?;
     let mut rows = vec![region(CValue::Null, &all)];
-    let judged = |s: &RegionStats| (s.below + s.within + s.above, s.no_match);
-    let mut counts = vec![judged(&all)];
+    let mut counts = vec![all];
     for key in if a.has("regions") { a.ids("regions")? } else { Vec::new() } {
         let (target, digest, mask) = p.chosen(key, Rows::Points).ok_or_else(|| Error::new(STALE))?;
         if target != *source || p.elements.get(source).is_none_or(|e| e.digest() != digest) {
@@ -247,7 +278,7 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
         }
         let found = stats(field, &limits, Some(mask))?;
         rows.push(region(text(&key.to_string()), &found));
-        counts.push(judged(&found));
+        counts.push(found);
         if !inputs.contains(&key) {
             inputs.push(key);
         }
@@ -259,7 +290,7 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
     ]);
     let mut report = value.clone();
     if let CValue::Obj(all) = &mut report {
-        let told = rows.into_iter().zip(counts).map(|(row, (valid, without))| sect::told_of(row, valid, without));
+        let told = rows.into_iter().zip(counts).map(|(row, counted)| told_of(row, &counted));
         all.insert("regions".into(), CValue::Arr(told.collect()));
     }
     Ok(Pending { inputs, outputs: vec![Record::element("thickness_stats", id, value)?], report, effect: None })

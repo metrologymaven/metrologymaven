@@ -167,7 +167,7 @@ pub(super) struct Comparisons {
     /// The numbers of the comparisons whose reference faces into what it encloses.
     pub reversed: Vec<usize>,
     /// Results that cannot be read; each has a section of its own among `all`.
-    pub unread: Vec<Uuid>,
+    pub unread: Vec<String>,
 }
 
 impl Comparisons {
@@ -175,7 +175,7 @@ impl Comparisons {
     pub fn first(&self) -> Vec<String> {
         /// More names say nothing more.
         const NAMES: usize = 5;
-        let named: Vec<String> = self.unread.iter().take(NAMES).map(Uuid::to_string).collect();
+        let named: Vec<String> = self.unread.iter().take(NAMES).cloned().collect();
         let more = self.unread.len().saturating_sub(NAMES);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         let missing = match self.unread.len() {
@@ -472,6 +472,14 @@ fn unsure(field: &DeviationField) -> Result<Vec<(&'static str, String)>, BusErro
         );
         out.push(("Points not judged", said));
     }
+    let beyond = field.beyond_edge();
+    if beyond > 0 {
+        let said = format!(
+            "{beyond} of the points without a match. They lie beyond the edge of the reference or over a hole in it, \
+             where there is nothing to compare with."
+        );
+        out.push(("Points beyond the edge", said));
+    }
     let loose = field.at_loose_edges();
     if let Some(most) = loose.iter().map(|x| x.1).max_by(f64::total_cmp) {
         let said = format!(
@@ -605,9 +613,11 @@ pub(super) fn read(
     out.left_out.extend(not_shown);
     // What could not be read is named, so that nobody takes the report for complete.
     for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
-        out.unread.push(*id);
+        // A place by the name that a person gave it.
+        let name = state.called.get(id).cloned().unwrap_or_else(|| id.to_string());
+        out.unread.push(name.clone());
         out.elements.insert(*id);
-        out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
+        out.all.push(vec![("Result".to_owned(), name), ("Not shown".to_owned(), format!("{why}."))]);
     }
     Ok(out)
 }

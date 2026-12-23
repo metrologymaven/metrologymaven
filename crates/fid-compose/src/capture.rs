@@ -1667,6 +1667,7 @@ mod tests {
                 reversed: Default::default(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
+                called: BTreeMap::new(),
             },
             field,
         )
@@ -1780,6 +1781,7 @@ mod tests {
                 reversed: Default::default(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
+                called: BTreeMap::new(),
             },
             field,
         )

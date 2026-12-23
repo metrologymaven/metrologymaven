@@ -47,6 +47,7 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 - **REQ-SCAN.THK.SPHERE-004** Nearest-point queries shall exclude the start point's incident triangles within ε of p and all synthesized triangles.
 - **REQ-SCAN.THK.SPHERE-005** The method shall be determinism class D0 and shall record definition ID `thk.sphere.v1` with the field.
 - **REQ-SCAN.THK.SPHERE-007** Where no ball fits, because the point lies on a sharp edge, or where a ball that rests on a side is no larger than the local mesh pitch, the point shall be `NO_MATCH`; where the last contact of the ball lies less than 110 degrees from the outward normal of the point, seen from the centre of the ball, the point shall keep its value and be marked `edge_limited` ([D-095](../../../../decisions/D-095-edge-limited-ball-thickness.md)).
+- **REQ-SCAN.THK.SPHERE-008** Where points were left out of the smallest, largest and mean thickness because they lie beside an edge (D-095), the report shall say how many, that the thinnest place of the wall can be there, and the smallest of their values as the least that it can be.
 - **REQ-SCAN.THK.SPHERE-006** On the stepped-plate fixture the method shall report the known thicknesses within 1 µm at points at least 3 mm from a step [unverified tolerance].
 
 ## Acceptance criteria
@@ -58,6 +59,7 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 - **AC-5** Given the same input on 1 and 16 threads, field digests are identical.
 - **AC-6** Given a block gridded with 1, 0.5 and 0.2 mm cells on all faces, straight and rotated, then every vertex on an edge is `NO_MATCH`, every value equals the smaller of the wall and twice the distance to the nearest side within 1e-9 m, and exactly the points limited by a side are marked `edge_limited`.
 - **AC-7** Given a 10 mm plate with a 30 degree notch, a 60 degree notch and a 0.3 mm slot that each leave 2 mm, then the bottom under the notch reads 2 mm and is not marked `edge_limited`; given a block as a cloud, straight and turned, the values and marks beside its edges are the same.
+- **AC-8** Given a stepped plate measured with balls, the report of the measurement and the table by regions say of how many points their values are, how many lie beside an edge, and the smallest value of these, rounded down (`crates/fid-scan-cmd/tests/thickness.rs`).
 
 ## Design
 
