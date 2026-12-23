@@ -417,8 +417,8 @@ fn knuth_step(s: &mut f64, c: &mut f64, x: f64) {
     *s = t;
 }
 
-/// FastTwoSum step when `*s >= x >= 0.0` is mathematically guaranteed: bit-identical to Neumaier
-/// with 4 FP ops instead of 7.
+/// FastTwoSum step when `|*s| >= |x|` is mathematically guaranteed (regardless of sign):
+/// bit-identical to Neumaier with 4 FP ops instead of 7.
 #[inline]
 fn fast_two_sum(s: &mut f64, c: &mut f64, x: f64) {
     let t = *s + x;
@@ -761,9 +761,7 @@ fn has_tiny_q_tile(a: &[[f64; 4]; BLOCK]) -> bool {
 }
 
 /// Vectorized max-abs fused with branchless `min` filter for `0.0 < |q| < Q_TINY_THRESH` over an
-/// L1-resident `[[f64; 4]; BLOCK]` transposed tile. Lane-aligned `[m0, m1]` / `[lo0, lo1]`
-/// reductions keep `[a0, a1]` and `[a2, a3]` in-place (zero shuffles, paired `maxpd`/`minpd`),
-/// and the cold exact-zero disambiguation scan runs only when `min < Q_TINY_THRESH && max > 0`.
+/// L1-resident `[[f64; 4]; BLOCK]` transposed tile (zero spills, paired `maxpd`/`minpd`).
 #[inline]
 fn max_abs_and_tiny_tr(a: &[[f64; 4]; BLOCK]) -> (f64, bool) {
     let mut m0 = [0.0_f64; 2];
@@ -810,6 +808,21 @@ fn max_abs_and_tiny_tr(a: &[[f64; 4]; BLOCK]) -> (f64, bool) {
     (mx, tiny)
 }
 
+#[cold]
+#[inline(never)]
+fn has_tiny_r_tile(r: &[[f64; 4]; BLOCK]) -> bool {
+    for rk in r {
+        if (rk[0].abs() < R_TINY_THRESH && rk[0] != 0.0)
+            || (rk[1].abs() < R_TINY_THRESH && rk[1] != 0.0)
+            || (rk[2].abs() < R_TINY_THRESH && rk[2] != 0.0)
+            || (rk[3].abs() < R_TINY_THRESH && rk[3] != 0.0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[inline]
 fn sq4_tr_fast(a: &[[f64; 4]; BLOCK], m2: f64) -> [Pair; 4] {
     let a0 = a[0];
@@ -841,21 +854,47 @@ fn sq4_tr_fast(a: &[[f64; 4]; BLOCK], m2: f64) -> [Pair; 4] {
     pairs4(s0, c0, s1, c1)
 }
 
-#[inline]
-fn dot4_tr(a: &[[f64; 4]; BLOCK], b: &[[f64; 4]; BLOCK]) -> [Pair; 4] {
+/// Signed `FastTwoSum`-accelerated 4-block dot product over L1-resident tiles.
+/// Every product `p = a[k][b] * b[k][b]` satisfies `|p| <= m_ab`, so whenever all 4 lanes satisfy
+/// `|s_b| >= (CHUNK + 1) * m_ab` (finite), every step of the next `CHUNK` iterations is
+/// mathematically guaranteed to satisfy `|s_b| >= |p|`, where `fast_two_sum` is bit-identical to
+/// `neumaier_step` / `knuth_step` (regardless of sign) at half the FP add count.
+#[inline(never)]
+fn dot4_tr_fast(a: &[[f64; 4]; BLOCK], b: &[[f64; 4]; BLOCK], m_ab: f64) -> [Pair; 4] {
+    const CHUNK: usize = 8;
     let a0 = a[0];
     let b0 = b[0];
     let mut s0 = [a0[0] * b0[0], a0[1] * b0[1]];
     let mut c0 = [0.0_f64; 2];
     let mut s1 = [a0[2] * b0[2], a0[3] * b0[3]];
     let mut c1 = [0.0_f64; 2];
-    for k in 1..BLOCK {
-        let ak = a[k];
-        let bk = b[k];
-        knuth_step(&mut s0[0], &mut c0[0], ak[0] * bk[0]);
-        knuth_step(&mut s0[1], &mut c0[1], ak[1] * bk[1]);
-        knuth_step(&mut s1[0], &mut c1[0], ak[2] * bk[2]);
-        knuth_step(&mut s1[1], &mut c1[1], ak[3] * bk[3]);
+    let thresh = ((CHUNK + 1) as f64) * m_ab;
+    let thresh_ok = thresh.is_finite();
+    let mut k = 1usize;
+    while k < BLOCK {
+        let end = (k + CHUNK).min(BLOCK);
+        if thresh_ok && s0[0].abs() >= thresh && s0[1].abs() >= thresh && s1[0].abs() >= thresh && s1[1].abs() >= thresh
+        {
+            while k < end {
+                let ak = a[k];
+                let bk = b[k];
+                fast_two_sum(&mut s0[0], &mut c0[0], ak[0] * bk[0]);
+                fast_two_sum(&mut s0[1], &mut c0[1], ak[1] * bk[1]);
+                fast_two_sum(&mut s1[0], &mut c1[0], ak[2] * bk[2]);
+                fast_two_sum(&mut s1[1], &mut c1[1], ak[3] * bk[3]);
+                k += 1;
+            }
+        } else {
+            while k < end {
+                let ak = a[k];
+                let bk = b[k];
+                knuth_step(&mut s0[0], &mut c0[0], ak[0] * bk[0]);
+                knuth_step(&mut s0[1], &mut c0[1], ak[1] * bk[1]);
+                knuth_step(&mut s1[0], &mut c1[0], ak[2] * bk[2]);
+                knuth_step(&mut s1[1], &mut c1[1], ak[3] * bk[3]);
+                k += 1;
+            }
+        }
     }
     pairs4(s0, c0, s1, c1)
 }
@@ -879,7 +918,9 @@ fn gdot4_tr(r: &[[f64; 4]; BLOCK], q: &[[f64; 4]; BLOCK], nk: f64) -> [Pair; 4] 
     pairs4(s0, c0, s1, c1)
 }
 
-/// Sterbenz-accelerated exact `dot3` over L1-resident `tile.{qx,qy,qz}` -> `tile.r`.
+/// Sterbenz-accelerated exact `dot3` over flat contiguous `1024`-element views of
+/// `tile.{qx,qy,qz}` -> `tile.r` so LLVM emits contiguous `movupd` vector loads and stores
+/// (zero strided `movsd`/`movhpd` gathers, zero stack spills).
 /// Whenever `|t2| < 0.25 * |x2|` for all 1024 points in the tile, Sterbenz's Lemma proves
 /// `t2 = t1 + x2` is exact (`e2 == +0.0`, `t2 != -0.0`), cutting `dot3` from 14 to 8 adds; any
 /// tile with a point failing Sterbenz falls back to exact full `dot3_exact`.
@@ -888,71 +929,59 @@ fn dot3_tile_4(tile: &mut Tile4, n_dir: V3) {
     let nx = n_dir[0];
     let ny = n_dir[1];
     let nz = n_dir[2];
+    let qx = tile.qx.as_flattened();
+    let qy = tile.qy.as_flattened();
+    let qz = tile.qz.as_flattened();
+    let rr = tile.r.as_flattened_mut();
     let mut bad_sterbenz = false;
-    for k in 0..BLOCK {
-        let vx = tile.qx[k];
-        let vy = tile.qy[k];
-        let vz = tile.qz[k];
-        let mut rk = [0.0_f64; 4];
-        for b in 0..4 {
-            let x0 = vx[b] * nx;
-            let x1 = vy[b] * ny;
-            let x2 = vz[b] * nz;
-            let t1 = x0 + x1;
-            let v1 = t1 - x0;
-            let e1 = (x0 - (t1 - v1)) + (x1 - v1);
-            let t2 = t1 + x2;
-            bad_sterbenz |= t2.abs() >= 0.25 * x2.abs();
-            rk[b] = t2 + e1;
-        }
-        tile.r[k] = rk;
+    for i in 0..4 * BLOCK {
+        let x0 = qx[i] * nx;
+        let x1 = qy[i] * ny;
+        let x2 = qz[i] * nz;
+        let t1 = x0 + x1;
+        let v1 = t1 - x0;
+        let e1 = (x0 - (t1 - v1)) + (x1 - v1);
+        let t2 = t1 + x2;
+        let sterbenz_ok = t2.abs() < 0.25 * x2.abs();
+        bad_sterbenz |= !sterbenz_ok;
+        rr[i] = t2 + e1;
     }
     if bad_sterbenz {
-        for k in 0..BLOCK {
-            let vx = tile.qx[k];
-            let vy = tile.qy[k];
-            let vz = tile.qz[k];
-            let mut rk = [0.0_f64; 4];
-            for b in 0..4 {
-                rk[b] = dot3_exact(vx[b], vy[b], vz[b], n_dir);
-            }
-            tile.r[k] = rk;
+        for i in 0..4 * BLOCK {
+            rr[i] = dot3_exact(qx[i], qy[i], qz[i], n_dir);
         }
     }
 }
 
-/// Fuses `g[0]`, scaled residual staging in `tile.out`, `min/max`, tiny-residual check, and
-/// contiguous `res.extend_from_slice` appends (zero `res.resize` double-write).
+/// Fuses `g[0]`, scaled residual staging in `tile.out`, `min/max`, branchless tiny-residual
+/// filter, and contiguous `res.extend_from_slice` appends. Splits `g0` and staging/extrema into
+/// two L1-hot passes over the 8 KiB `tile.r` slice so every accumulator stays in XMM registers
+/// with zero stack spills and zero per-point branches.
 #[inline(never)]
 fn flush_res_g0_4(tile: &mut Tile4, res: &mut Vec<f64>, s: f64) -> ([Pair; 4], f64, f64, bool) {
+    // Pass A: pure 4-block `g0` Knuth reduction over 8 KiB L1-resident `tile.r` (zero spills).
     let rk0 = tile.r[0];
     let mut s0 = [rk0[0], rk0[1]];
     let mut c0 = [0.0_f64; 2];
     let mut s1 = [rk0[2], rk0[3]];
     let mut c1 = [0.0_f64; 2];
-    let m00 = rk0[0] * s;
-    let m01 = rk0[1] * s;
-    let m02 = rk0[2] * s;
-    let m03 = rk0[3] * s;
-    tile.out[0][0] = m00;
-    tile.out[1][0] = m01;
-    tile.out[2][0] = m02;
-    tile.out[3][0] = m03;
-    let mut mn0 = [m00, m01];
-    let mut mn1 = [m02, m03];
-    let mut mx0 = [m00, m01];
-    let mut mx1 = [m02, m03];
-    let mut any_tiny_r = (rk0[0].abs() < R_TINY_THRESH && rk0[0] != 0.0)
-        || (rk0[1].abs() < R_TINY_THRESH && rk0[1] != 0.0)
-        || (rk0[2].abs() < R_TINY_THRESH && rk0[2] != 0.0)
-        || (rk0[3].abs() < R_TINY_THRESH && rk0[3] != 0.0);
-
     for k in 1..BLOCK {
         let rk = tile.r[k];
         knuth_step(&mut s0[0], &mut c0[0], rk[0]);
         knuth_step(&mut s0[1], &mut c0[1], rk[1]);
         knuth_step(&mut s1[0], &mut c1[0], rk[2]);
         knuth_step(&mut s1[1], &mut c1[1], rk[3]);
+    }
+
+    // Pass B: scale `r * s` -> `tile.out`, track min/max and branchless `min |r|` (zero branches).
+    let mut mn0 = [rk0[0] * s, rk0[1] * s];
+    let mut mn1 = [rk0[2] * s, rk0[3] * s];
+    let mut mx0 = mn0;
+    let mut mx1 = mn1;
+    let mut lo0 = [R_TINY_THRESH; 2];
+    let mut lo1 = [R_TINY_THRESH; 2];
+    for k in 0..BLOCK {
+        let rk = tile.r[k];
         let m0 = rk[0] * s;
         let m1 = rk[1] * s;
         let m2 = rk[2] * s;
@@ -985,12 +1014,21 @@ fn flush_res_g0_4(tile: &mut Tile4, res: &mut Vec<f64>, s: f64) -> ([Pair; 4], f
         if m3 > mx1[1] {
             mx1[1] = m3;
         }
-        if (rk[0].abs() < R_TINY_THRESH && rk[0] != 0.0)
-            || (rk[1].abs() < R_TINY_THRESH && rk[1] != 0.0)
-            || (rk[2].abs() < R_TINY_THRESH && rk[2] != 0.0)
-            || (rk[3].abs() < R_TINY_THRESH && rk[3] != 0.0)
-        {
-            any_tiny_r = true;
+        let a0 = rk[0].abs();
+        let a1 = rk[1].abs();
+        let a2 = rk[2].abs();
+        let a3 = rk[3].abs();
+        if a0 < lo0[0] {
+            lo0[0] = a0;
+        }
+        if a1 < lo0[1] {
+            lo0[1] = a1;
+        }
+        if a2 < lo1[0] {
+            lo1[0] = a2;
+        }
+        if a3 < lo1[1] {
+            lo1[1] = a3;
         }
     }
 
@@ -1001,6 +1039,10 @@ fn flush_res_g0_4(tile: &mut Tile4, res: &mut Vec<f64>, s: f64) -> ([Pair; 4], f
     let mnb = if mn1[0] < mn1[1] { mn1[0] } else { mn1[1] };
     let mxa = if mx0[0] > mx0[1] { mx0[0] } else { mx0[1] };
     let mxb = if mx1[0] > mx1[1] { mx1[0] } else { mx1[1] };
+    let loa = if lo0[0] < lo0[1] { lo0[0] } else { lo0[1] };
+    let lob = if lo1[0] < lo1[1] { lo1[0] } else { lo1[1] };
+    let min_abs_r = if loa < lob { loa } else { lob };
+    let any_tiny_r = if min_abs_r < R_TINY_THRESH { has_tiny_r_tile(&tile.r) } else { false };
     (pairs4(s0, c0, s1, c1), if mna < mnb { mna } else { mnb }, if mxa > mxb { mxa } else { mxb }, any_tiny_r)
 }
 
@@ -1046,10 +1088,10 @@ fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> ([Pair; 6], bool) {
     )
 }
 
-/// Pass 2 four-block L1-transposed 6-way scatter (`24 KiB` in `tile.{qx,qy,qz}`): uses FastTwoSum
-/// on non-negative diagonals (`sxx, syy, szz`) once `s >= max(|q|)^2` and Knuth TwoSum on
-/// off-diagonals (`sxy, sxz, syz`), returning `[entry][block]` individual pairs for `TreeReducer`,
-/// the tile's `max |q|` across all 3 coordinates, and whether any `0.0 < |q| < Q_TINY_THRESH`.
+/// Pass 2 four-block L1-transposed 6-way scatter (`24 KiB` in `tile.{qx,qy,qz}`): uses `FastTwoSum`
+/// on non-negative diagonals once `s >= max(|q|)^2` and chunked signed `FastTwoSum` on
+/// off-diagonals once `|s| >= 9 * m_ab`, returning `[entry][block]` individual pairs for
+/// `TreeReducer`, the tile's `max |q|`, and whether any `0.0 < |q| < Q_TINY_THRESH`.
 #[inline(never)]
 fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([[Pair; 4]; 6], f64, bool) {
     deint_scale_4(xyz, lo_pt, c, inv_s, tile);
@@ -1062,9 +1104,9 @@ fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile
         sq4_tr_fast(&tile.qx, mxv * mxv),
         sq4_tr_fast(&tile.qy, myv * myv),
         sq4_tr_fast(&tile.qz, mzv * mzv),
-        dot4_tr(&tile.qx, &tile.qy),
-        dot4_tr(&tile.qx, &tile.qz),
-        dot4_tr(&tile.qy, &tile.qz),
+        dot4_tr_fast(&tile.qx, &tile.qy, mxv * myv),
+        dot4_tr_fast(&tile.qx, &tile.qz, mxv * mzv),
+        dot4_tr_fast(&tile.qy, &tile.qz, myv * mzv),
     ];
     (pairs, tile_max, tx | ty | tz)
 }
@@ -2061,5 +2103,63 @@ mod tests {
         tail_pts.extend_from_slice(&[0.0, 0.0, just_below]);
         let (_, _, tail_tiny) = reduce_scatter(&tail_pts, 1025, [0.0, 0.0, 0.0], 1.0, &mut tile);
         assert!(tail_tiny, "tail point in block_scatter_1 must trigger any_tiny_q");
+    }
+
+    #[test]
+    fn dot4_tr_fast_and_flush_res_tiny_r_bit_exact_parity() {
+        // Construct a 4-block tile whose products grow past `(CHUNK + 1) * m_ab`, reverse sign
+        // to cross back below `thresh`, and cross back into negative `FastTwoSum` territory.
+        let mut a = [[0.0_f64; 4]; BLOCK];
+        let mut b = [[0.0_f64; 4]; BLOCK];
+        for k in 0..BLOCK {
+            for lane in 0..4 {
+                let phase = if k < 64 {
+                    1.0
+                } else if k < 160 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let scale = 1.0 + ((k * 17 + lane * 31) % 29) as f64 * 0.03125;
+                let sign_a = if (k + lane) % 3 == 0 { -1.0 } else { 1.0 };
+                a[k][lane] = sign_a * scale;
+                b[k][lane] = sign_a * phase * (1.0 + ((k * 13 + lane * 7) % 19) as f64 * 0.0625);
+            }
+        }
+        let m_ab = max_abs_tr(&a) * max_abs_tr(&b);
+        let fast = dot4_tr_fast(&a, &b, m_ab);
+        let inf_guard = dot4_tr_fast(&a, &b, f64::INFINITY);
+        for lane in 0..4 {
+            let mut s = a[0][lane] * b[0][lane];
+            let mut c = 0.0_f64;
+            for k in 1..BLOCK {
+                knuth_step(&mut s, &mut c, a[k][lane] * b[k][lane]);
+            }
+            assert_eq!(fast[lane].s.to_bits(), s.to_bits(), "lane={lane} s mismatch");
+            assert_eq!(fast[lane].c.to_bits(), c.to_bits(), "lane={lane} c mismatch");
+            assert_eq!(inf_guard[lane].s.to_bits(), s.to_bits(), "lane={lane} inf_guard s mismatch");
+            assert_eq!(inf_guard[lane].c.to_bits(), c.to_bits(), "lane={lane} inf_guard c mismatch");
+        }
+
+        // Verify `flush_res_g0_4` catches a single tiny non-zero residual (`< R_TINY_THRESH`)
+        // while staying false on exact zeros, and matches `plane_ls_reference` bit-for-bit.
+        let mut tile = Tile4::new();
+        tile.r[123][2] = f64::from_bits(R_TINY_THRESH.to_bits() - 1);
+        let mut out = Vec::with_capacity(4 * BLOCK);
+        let (_, _, _, tiny) = flush_res_g0_4(&mut tile, &mut out, 1.0);
+        assert!(tiny, "non-zero residual below R_TINY_THRESH must trigger has_tiny_r_tile");
+
+        let mut zero_tile = Tile4::new();
+        zero_tile.r[0][0] = -0.0;
+        let mut out_zero = Vec::with_capacity(4 * BLOCK);
+        let (_, _, _, tiny_zero) = flush_res_g0_4(&mut zero_tile, &mut out_zero, 1.0);
+        assert!(!tiny_zero, "exact ±0.0 residuals must not trigger has_tiny_r_tile");
+
+        // End-to-end tilted plane with tiny residual scale (matches `plane_ls_reference` bit-for-bit).
+        let params = FitParams::new(Method::LeastSquares);
+        let tiny_res = synth_plane(2048, 0xCAFE_0001, [0.042, -0.017, 0.115], 0.25, 1e-220);
+        check_plane_case("tiny_res_2048", &tiny_res, &params);
+        let thick_noisy = synth_plane(2048, 0xCAFE_0002, [-0.5, 0.25, 0.75], 0.5, 0.08);
+        check_plane_case("thick_noisy_2048", &thick_noisy, &params);
     }
 }
