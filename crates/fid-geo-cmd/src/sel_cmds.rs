@@ -884,7 +884,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ]),
                 ),
                 ("domain", domain_schema()),
-                ("lasso", obj([("type", text("object")), ("description", text("Screen-space closed polygon."))])),
+                (
+                    "lasso",
+                    obj([
+                        ("type", text("object")),
+                        ("description", text("Closed polygon on the screen, its corners x, y in pixels.")),
+                    ]),
+                ),
                 ("mode", obj([("type", text("string")), ("enum", strs(&["through", "visible"]))])),
                 (
                     "pick",

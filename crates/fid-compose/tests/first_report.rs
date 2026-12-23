@@ -838,7 +838,10 @@ fn the_guide_to_the_first_program_works_as_written() {
         let (code, envelope) = pc.fid(&args);
         let said = envelope.error.as_ref().map(|e| e.message.clone()).unwrap_or_default();
         if args.contains(&"--confirm-human") {
-            assert!(code != 0 && format!("{envelope:?}").contains("no_presence_provider"), "{args:?}: {envelope:?}");
+            assert!(
+                code != 0 && said.contains("cannot ask a person at the command line yet"),
+                "{args:?}: {envelope:?}"
+            );
             refused += 1;
         } else if ["run", "run-batch", "show-results", "show-batch"].contains(&args[1]) {
             assert!(

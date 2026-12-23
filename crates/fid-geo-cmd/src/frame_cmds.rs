@@ -1018,7 +1018,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("type", text("object")),
         ("description", text(
             "The rotation, by its member kind: identity; matrix with rows; quaternion with w x y z; axis_angle with axis \
-             and angle_rad; euler with seq and angles_rad, or with angles as text such as ZYX:0,0,90deg.",
+             and angle_rad; euler with seq and angles_rad, or with angles as text such as ZYX:0,0,90deg. Plain numbers of an \
+             angle are radians.",
         )),
     ]);
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);

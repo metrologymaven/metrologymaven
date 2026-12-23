@@ -473,7 +473,7 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
     let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
     let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("confirmation of a person"), "{message}");
+    assert!(code == ErrorCode::PolicyRefused && message.contains("a person has to confirm"), "{message}");
     assert!(message.contains(GUIDE), "{message}");
 
     // As the guide says it, it works, and nothing is said of a missing project.
