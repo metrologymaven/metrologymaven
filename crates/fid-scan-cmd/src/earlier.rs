@@ -16,6 +16,21 @@ fn first_label(r: &Record) -> Option<Element> {
     Record::element("label", r.source, value).ok()
 }
 
+impl Element {
+    /// This element, which was computed now, in the form in which an earlier version `recorded` it; `None` where it is
+    /// not that one.
+    pub(super) fn as_recorded(&self, recorded: Digest) -> Option<Element> {
+        let earlier = match self {
+            Element::Record(r) if r.kind == "label" => first_label(r),
+            Element::Field { actual, field } => {
+                field.as_recorded(recorded).map(|f| Element::Field { actual: *actual, field: Box::new(f) })
+            }
+            _ => None,
+        };
+        earlier.filter(|e| e.digest() == recorded)
+    }
+}
+
 impl Project {
     /// Takes the element `id`, which was computed again, back to the form in which an earlier version `recorded` it.
     /// Whether it is that one now; nothing is changed otherwise.
@@ -24,18 +39,47 @@ impl Project {
         if now.digest() == recorded {
             return true;
         }
-        let earlier = match now {
-            Element::Record(r) if r.kind == "label" => first_label(r),
-            Element::Field { actual, field } => {
-                field.as_recorded(recorded).map(|f| Element::Field { actual: *actual, field: Box::new(f) })
-            }
-            _ => None,
-        };
-        let Some(earlier) = earlier.filter(|e| e.digest() == recorded) else { return false };
+        let Some(earlier) = now.as_recorded(recorded) else { return false };
         self.elements.insert(id, earlier);
         for (_, digest) in self.journal.iter_mut().flat_map(|e| &mut e.outputs).filter(|o| o.0 == id) {
             *digest = recorded;
         }
         true
+    }
+
+    /// Makes room for the element `id`, which is computed again under its ID and will be `recorded` as another version
+    /// wrote it than the one that is here. Nothing
+    /// happens where it is that one already.
+    pub fn replaced_by(&mut self, id: Uuid, recorded: Digest) {
+        let other = |now: &Element| {
+            // Only of these there are earlier forms.
+            let kind = matches!(now, Element::Field { .. }) || matches!(now, Element::Record(r) if r.kind == "label");
+            kind && now.digest() != recorded
+        };
+        if self.elements.get(&id).is_some_and(other) {
+            self.elements.remove(&id);
+            self.effects.remove(&id);
+            self.journal.retain(|e| e.outputs.iter().all(|o| o.0 != id));
+        }
+    }
+
+    /// Whether `entry` with its new `outputs` repeats a derivation whose elements are all here, possibly as an earlier
+    /// version recorded them. Then that derivation, which stands: what was made from its elements names them by their
+    /// digests.
+    pub(super) fn repeated(
+        &self,
+        prior: &JournalEntry,
+        entry: &JournalEntry,
+        outputs: &[Element],
+    ) -> Option<JournalEntry> {
+        let same = |((id, now), output): ((&Uuid, Digest), &Element)| {
+            let old = self.elements.get(id)?;
+            let digest = old.digest();
+            let earlier = if digest == now { None } else { Some(output.as_recorded(digest)?) };
+            old.same_output(earlier.as_ref().unwrap_or(output), digest).then_some((*id, digest))
+        };
+        let stands = entry.outputs.iter().map(|(id, d)| (id, *d)).zip(outputs).map(same).collect::<Option<Vec<_>>>()?;
+        let stands = JournalEntry { outputs: stands, ..entry.clone() };
+        (*prior == stands).then_some(stands)
     }
 }
