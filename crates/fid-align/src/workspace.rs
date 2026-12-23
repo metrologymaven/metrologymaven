@@ -804,6 +804,8 @@ impl Workspace {
                 }
                 self.replace_dependency(d, Some(key), parent.filter(|_| moved.contains(&d)).map(|x| x.id))?;
             }
+            // As every other result that was evaluated in it.
+            self.released.values_mut().filter(|(on, _)| *on == key).for_each(|r| r.1 = ElementState::Outdated);
             // A moved alignment is outdated, and so is all that was evaluated or placed in it.
             for d in moved.iter().copied().filter(|d| self.model.get(d).is_some()).collect::<Vec<_>>() {
                 self.states.insert(d, ElementState::Outdated);
