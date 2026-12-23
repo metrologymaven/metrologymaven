@@ -217,6 +217,9 @@ const HERE: f64 = 2.5;
 /// How far beside the face of the place a point that faces as it does may be, as a part of how far it is above or
 /// below that face, and still be one of the wall beside it [unverified: provisional].
 const BESIDE: f64 = 0.1;
+/// How far beside a place a point whose normal has a guessed side may give its value, in spacings [unverified:
+/// provisional].
+const GUESSED: f64 = 1.5;
 /// How many times the noise what is behind the part must be further from a point than its face is, for the
 /// point to be one of the face [unverified: provisional].
 const CLEAR: f64 = 6.;
@@ -606,6 +609,72 @@ impl Project {
             }
         }
         Ok(out)
+    }
+
+    /// What [`Project::read_probes`] finds, but in a cloud whose normals have a guessed side and without that
+    /// side: a turned normal has the right line all the same. Only a point of the face of the place counts
+    /// (REQ-014), the one nearest to the line, and no further beside it than [`GUESSED`] spacings. The vector goes
+    /// from the place along its direction to the plane of that point. `None` where nobody guessed.
+    pub fn read_guessed(
+        &self,
+        actual: Uuid,
+        alignment: Option<Uuid>,
+        nominal: Uuid,
+        probes: &[(Probe, Allowed)],
+    ) -> Result<Vec<Option<V3>>> {
+        let none = || probes.iter().map(|_| None).collect();
+        let Some(Element::Cloud(cloud)) = self.elements.get(&actual) else { return Ok(none()) };
+        if !self.side_guessed(actual) || !cloud.has_normals() {
+            return Ok(none());
+        }
+        let to = Transform::Rigid(match alignment.map(|id| self.elements.get(&id)) {
+            None => Rigid::IDENTITY,
+            Some(Some(Element::Alignment { pose, .. })) => *pose,
+            Some(_) => return Err(invalid()),
+        });
+        let back = to.inverse().map_err(turn)?;
+        let points = cloud.data.buffer();
+        let own = |i: u64| cloud.normal_at(i);
+        let source = Source {
+            project: self,
+            points,
+            index: self.index(actual)?,
+            span: span(points),
+            to,
+            back,
+            own: &own,
+            edge: None,
+            later: &[],
+        };
+        let spacing = source.spacing((0..points.len()).step_by(step_of(points.len())))?;
+        let most = GUESSED * spacing;
+        compare::run_target(self, nominal, None, false, compare::MIN_NORMALS, |surface| {
+            let read = |(probe, allowed): &(Probe, Allowed)| {
+                let site = Site::new(surface, probe)?;
+                let centre = source.back.apply_point(&probe.position).map_err(turn)?;
+                let facing = source.back.apply_dir(&probe.direction).map_err(turn)?;
+                let mut best: Option<(f64, f64)> = None;
+                for i in in_line(&source.index, points, &source.span, centre, facing, most)? {
+                    let at = source.place(i)?;
+                    let Some(n) = cloud.normal_at(i) else { continue };
+                    let n = source.to.apply_dir(&n).map_err(turn)?;
+                    let across = dot(n, probe.direction);
+                    if across.abs() < site.least
+                        || !matches!(site.of(at, Some((n, true)), allowed.near())?.1, Of::Face(_))
+                    {
+                        continue;
+                    }
+                    let ([u, v], _) = site.seen(at);
+                    let beside = u * u + v * v;
+                    let offset = [0, 1, 2].map(|k| at[k] - probe.position[k]);
+                    if best.is_none_or(|b| beside < b.0) {
+                        best = Some((beside, dot(offset, n) / across));
+                    }
+                }
+                Ok(best.map(|(_, up)| probe.direction.map(|x| up * x)))
+            };
+            probes.iter().map(read).collect()
+        })
     }
 
     /// What was measured around every probe (module documentation). Fails when an exclusion names no measured

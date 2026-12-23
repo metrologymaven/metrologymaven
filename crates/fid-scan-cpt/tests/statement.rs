@@ -665,3 +665,55 @@ fn what_lies_under_a_sheet_is_not_the_sheet() {
         assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
     }
 }
+
+/// AC-41: a sheet scanned from both sides without normals. The program guesses the sides, and the underside, a patch
+/// of its own, comes out turned; the value is read all the same. With the nominal the patch is turned back, and a
+/// table under it is not touched.
+#[test]
+fn a_side_that_was_guessed_wrong_costs_no_value() {
+    for put in [same, turned] {
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.003));
+        let (mut points, _, _) = wall(put, 0.003, |_, _| 0.);
+        let one_side = points.len() / 2;
+        // The underside is 0.02 mm lower than it should be.
+        for q in &mut points[one_side..] {
+            let down = put([0., 0., -0.00002]);
+            *q = std::array::from_fn(|k| q[k] + down[k]);
+        }
+        let table = (0..400).map(|i| put([f64::from(i % 20) * STEP, f64::from(i / 20) * STEP, -0.02]));
+        points.extend(table);
+        p.elements.insert(id(2), cloud(&points));
+        let raw = cli(&mut p, &format!("cloud estimate-normals --cloud {} --k 12", id(2))).unwrap().0[0];
+        let up = put([0., 0., 1.]);
+        let axis = (0..3).max_by(|a, b| up[*a].abs().total_cmp(&up[*b].abs())).unwrap();
+        let axis = ["x", "y", "z"][axis];
+        let line = format!("cloud orient-normals --cloud {raw} --mode propagate --axis {axis}");
+        let guessed = cli(&mut p, &line).unwrap().0[0];
+        let (voted, report) = cli(&mut p, &format!("{line} --nominal {}", id(1))).unwrap();
+        let vote = field(&report, "nominal_vote");
+        let n = |k: &str| num(field(vote, k));
+        assert_eq!((n("side_not_known"), n("not_near_the_nominal")), (0., 1.), "{vote:?}");
+        let facing = |p: &Project, c: Uuid, i: usize| {
+            let v = p.cloud(c).unwrap().data.attributes().normal_at(i as u64).unwrap();
+            (0..3).map(|k| v[k] * up[k]).sum::<f64>()
+        };
+        assert!(facing(&p, voted[0], 40) > 0.9 && facing(&p, voted[0], one_side + 40) < -0.9);
+        let at = [2 * one_side + 10].map(|i| facing(&p, voted[0], i) == facing(&p, guessed, i));
+        assert_eq!(at, [true], "the table was turned");
+        let mut w = World::new(p);
+        let under = place(put([0.0001, 0.0001, -0.003]), put([0., 0., -1.]));
+        let point = w.create(&format!("{under} --upper 0.05mm --lower -0.05mm --search-radius 1mm")).remove(0);
+        for actual in [guessed, voted[0]] {
+            let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
+            let value = num(field(row(&report, &point), "value"));
+            assert!((value - 0.00002).abs() < 1e-9, "{value}");
+        }
+        // A measured normal keeps its sign: a surface that faces the other way is not this one.
+        let all: Vec<V3> = points.clone();
+        let wrong = vec![up; all.len()];
+        w.state.project.elements.insert(id(5), oriented(&all, &wrong));
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(5))).unwrap();
+        assert_eq!(verdict(&report, &point), said("NONE", "no_match"));
+    }
+}

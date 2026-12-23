@@ -273,6 +273,8 @@ fn chain(id: &CharId, characteristic: &str) -> Result<CharacteristicRef> {
     CharacteristicRef::parse(&canonical(&doc)?).map_err(Error::Chain)
 }
 
+/// A place to look from and what is allowed there.
+type Look = (fid_scan_cmd::Probe, Allowed);
 /// A place on the surface, by its index among the points asked for, and the direction of its value.
 type Probed = (usize, fid_scan_cmd::Probe, [f64; 3]);
 /// A value with its algorithm and what it was read from.
@@ -395,7 +397,23 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     }
     for (frame, group) in probes {
         let list: Vec<_> = group.iter().map(|g| g.1).collect();
-        let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
+        let mut found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
+        // Where the side of a normal was guessed wrong, the point is read without it.
+        let mut again: BTreeMap<Uuid, Vec<(usize, Look)>> = BTreeMap::new();
+        for (slot, (i, probe, along)) in group.iter().enumerate().filter(|(slot, _)| found.get(*slot) == Some(&None)) {
+            let Some(q) = asked.get(*i) else { continue };
+            let Source::Surface { nominal: (nominal, _), .. } = &q.point.source else { continue };
+            let allowed = Allowed { lower: q.point.lower, upper: q.point.upper, along: *along };
+            again.entry(*nominal).or_default().push((slot, (*probe, allowed)));
+        }
+        for (nominal, places) in again {
+            let list: Vec<_> = places.iter().map(|p| p.1).collect();
+            for ((slot, _), v) in places.iter().zip(p.read_guessed(actual, alignment, nominal, &list)?) {
+                if let Some(slot) = found.get_mut(*slot) {
+                    *slot = v;
+                }
+            }
+        }
         let displaced = p.displaced_at_probes(actual, alignment, &list, &found)?;
         for (((i, _, along), v), displaced) in group.into_iter().zip(found).zip(displaced) {
             if let Some(slot) = out.get_mut(i) {
