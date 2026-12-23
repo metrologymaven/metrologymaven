@@ -301,7 +301,14 @@ fn said_as_written(v: &CValue, kind: &str, say: &Say<'_>) -> Result<CValue, Stri
     let text = match (v, member(v, "value"), member(v, "unit")) {
         (CValue::Str(s), ..) => s.clone(),
         (CValue::Num(x), ..) if *x == 0.0 => format!("0{}", if kind == "angle" { "deg" } else { "mm" }),
-        (CValue::Num(_), ..) => return say(v, kind, None),
+        // In a file such a parameter takes no plain number either.
+        (CValue::Num(_), ..) => {
+            let file = format!(
+                "in a file too, as {{\"text\": \"10\", \"unit\": \"{}\"}}",
+                if kind == "angle" { "deg" } else { "mm" }
+            );
+            return say(v, kind, None).map_err(|why| why.replace(crate::written::FILE, &file));
+        }
         (_, Some(CValue::Num(x)), Some(CValue::Str(unit))) => {
             format!("{}{unit}", fid_canon::format_number(*x).unwrap_or_default())
         }

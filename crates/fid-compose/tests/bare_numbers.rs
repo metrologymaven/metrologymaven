@@ -394,7 +394,10 @@ fn a_length_in_typed_json_has_its_unit() {
     assert!(right.contains(r#""min":[{"text":"0","unit":"mm"}"#), "{right}");
     assert!(right.contains(r#""half_angle":{"text":"5","unit":"deg"}"#), "{right}");
     assert_eq!(query(r#"{"text":"10","unit":"mm"}"#, r#"{"unit":"deg","value":5}"#).unwrap(), right);
-    assert!(query("10", "\"5deg\"").unwrap_err().contains("\"10mm\" or \"10in\""));
+    let why = query("10", "\"5deg\"").unwrap_err();
+    // A file takes no plain number there either.
+    assert!(why.contains("\"10mm\" or \"10in\"") && why.contains("in a file too"), "{why}");
+    assert!(!why.contains("metres"), "{why}");
     assert!(query("\"10\"", "\"5deg\"").unwrap_err().contains("has no unit"));
     assert!(query("\"10mm\"", "5").unwrap_err().contains("\"5deg\" or \"5rad\""));
     // A step of a program, where the command says what a number is, or the name of the argument.
@@ -425,6 +428,37 @@ fn a_length_in_typed_json_has_its_unit() {
             assert!(why.contains("Say the unit") && why.contains(&format!("in the step of {command}")), "{why}");
         }
     }
+    // One text as an expression is that text.
+    let expr = |name: &str, v: &str| format!(r#""{name}":{{"expr":{v}}}"#);
+    for two in [r#""\"2\"""#, r#""(\"2\")""#, r#"" \"\\u{32}\" ""#] {
+        let why = one("mesh.remove_noise", &expr("min_area", two)).unwrap_err();
+        assert!(why.contains("2mm2 or 2m2"), "{two}: {why}");
+    }
+    assert!(one("compare.section_create", &expr("definition", r#""\"single:z=5\"""#)).is_err());
+    assert!(one("compare.section_create", &literal("definition", r#""single:Z=5""#)).is_err());
+    let area = one("mesh.remove_noise", &expr("min_area", r#""\"2mm2\"""#)).unwrap();
+    assert!(area.contains(r#""min_area":{"literal":"2e-6"}"#), "{area}");
+    for other in [r#""a""#, r#""\"2\" + a""#, r#""\"a\" + \"b\"""#] {
+        let sent = one("mesh.remove_noise", &expr("min_area", other)).unwrap();
+        assert!(sent.contains(&expr("min_area", other)), "{sent}");
+    }
+    // Only the run knows what this relation measures.
+    for zero in ["\"0\"", "0", "\"5\"", "5"] {
+        let args = format!(r#""variant":{{"expr":"v"}},{}"#, literal("nominal", zero));
+        let why = one("construct.relate_elements", &args).unwrap_err();
+        assert!(why.contains("mm or ") && why.contains("deg"), "{zero}: {why}");
+    }
+    let args = format!(r#""variant":{{"expr":"v"}},{}"#, literal("nominal", "\"5deg\""));
+    assert!(one("construct.relate_elements", &args).unwrap().contains(r#""literal":"5deg""#));
+    // A call has no command, only names.
+    let call = |args: &str| {
+        let json = format!(r#"{{"args":{{{args}}},"kind":"call","subroutine":"clean"}}"#);
+        edit("edit-insert-steps", "--steps", &json)
+    };
+    assert!(call(&literal("min_area", "\"2\"")).unwrap_err().contains("2mm2 or 2m2"));
+    assert!(call(&expr("min_area", r#""\"2\"""#)).unwrap_err().contains("2mm2 or 2m2"));
+    assert!(call(&literal("min_area", "\"2mm2\"")).unwrap().contains(r#""literal":"2e-6""#));
+    assert!(call(&literal("mesh", "\"5\"")).unwrap().contains(r#""literal":"5""#));
     let point = r#"[{"measured":[0,0,6],"name":"a","nominal":[0,0,5],"normal":[0,0,1]}]"#;
     let why = one("align.run_rps_vector", &literal("points", point)).unwrap_err();
     assert!(why.contains(r#"Say the unit: "unit": {"literal": "mm"} beside it"#), "{why}");

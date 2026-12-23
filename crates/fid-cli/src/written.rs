@@ -88,6 +88,16 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
     }
     let angle = matches!(values.get("variant"), Some(CValue::Str(v)) if v.contains("angle"));
     for (_, name, kind) in WRITTEN.iter().filter(|(c, name, _)| *c == cmd && typed.contains(*name)) {
+        if *kind == "value" && values.get("variant").is_some_and(|v| !matches!(v, CValue::Str(_))) {
+            if let Some(x) = values.get(*name).and_then(number_alone) {
+                return Err(format!(
+                    "parameter `{name}`: `{0}` has no unit, and only the run knows whether it is a length or an \
+                     angle. Say the unit: {0}mm or {0}deg",
+                    escaped(&x, 60)
+                ));
+            }
+            continue;
+        }
         let text = match values.get_mut(*name) {
             Some(CValue::Str(text)) => text,
             // In JSON; the command would take it as metres or refuse it without a word about the unit.
@@ -117,6 +127,15 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
         *text = checked.map_err(|why| format!("parameter `{name}`: {why}"))?;
     }
     Ok(())
+}
+
+/// The decimal that `v` is without a unit, zero too.
+fn number_alone(v: &CValue) -> Option<String> {
+    match v {
+        CValue::Num(x) => fid_canon::format_number(*x).ok(),
+        CValue::Str(s) => s.trim().parse::<f64>().is_ok().then(|| s.trim().to_string()),
+        _ => None,
+    }
 }
 
 /// Parameters whose schema does not say what is inside, with the parameter that has the unit of the numbers.
@@ -219,7 +238,7 @@ pub(crate) fn typed(
     Ok(())
 }
 
-const FILE: &str = "in a file for --params they are in metres and radians";
+pub(crate) const FILE: &str = "in a file for --params they are in metres and radians";
 
 /// What to send for a typed `v` of a kind inside of the parameter `name`.
 fn say(name: &str, v: &CValue, kind: &str, unit: Option<&str>) -> Result<CValue, String> {
@@ -271,6 +290,7 @@ pub(crate) fn steps(
             steps(x, None, schemas, depth + 1)?;
             continue;
         }
+        constants(own.as_deref(), args, schemas);
         match own.as_deref() {
             Some(own) if schemas.contains_key(own) => step(own, args, schemas)?,
             Some(own) => unknown(own, args)?,
@@ -278,6 +298,51 @@ pub(crate) fn steps(
         }
     }
     Ok(())
+}
+
+/// An expression that is one text, `{"expr": "\"2mm2\""}`, is a literal by another name. Where such a text can be
+/// a length it is read as one, so that its unit is asked for too.
+fn constants(cmd: Option<&str>, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValue>) {
+    let cmd = cmd.filter(|cmd| schemas.contains_key(*cmd));
+    let known = |name: &str| WRITTEN.iter().any(|(c, n, _)| *n == name && cmd.is_none_or(|cmd| cmd == *c));
+    for (name, given) in args.iter_mut() {
+        let CValue::Obj(o) = &given else { continue };
+        let (Some(CValue::Str(source)), 1) = (o.get("expr"), o.len()) else { continue };
+        let Some(text) = one_text(source).filter(|text| known(name) || bare(&CValue::Str(text.clone()))) else {
+            continue;
+        };
+        if known(name) || cmd.is_none() {
+            *given = CValue::Obj(BTreeMap::from([("literal".to_string(), CValue::Str(text))]));
+        }
+    }
+}
+
+/// The text that the expression `source` is, if it is nothing but one.
+fn one_text(source: &str) -> Option<String> {
+    let mut source = source.trim();
+    while let Some(inner) = source.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        source = inner.trim();
+    }
+    let mut rest = source.strip_prefix('"')?.strip_suffix('"')?.chars();
+    let mut out = String::new();
+    while let Some(c) = rest.next() {
+        out.push(match c {
+            '"' => return None,
+            '\\' => match rest.next()? {
+                c @ ('"' | '\\') => c,
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'u' => {
+                    let digits: String = rest.by_ref().skip_while(|c| *c == '{').take_while(|c| *c != '}').collect();
+                    u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32)?
+                }
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
 }
 
 /// The literal of an argument, if it has one.
@@ -403,14 +468,16 @@ fn unnamed(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValu
                 Err(_) => other = true,
             }
         }
-        // Commands whose parameter is a text take it as it was typed.
-        let written = WRITTEN.iter().filter(|(_, name, _)| name == arg);
-        for (cmd, name, _) in written {
+        // Commands whose parameter is a text take it as it was typed, but an area, which they take in square metres.
+        let mut taken = None;
+        for (cmd, name, kind) in WRITTEN.iter().filter(|(_, name, _)| name == arg) {
             let mut one = BTreeMap::from([(name.to_string(), value.clone())]);
-            check(cmd, &BTreeSet::from([name.to_string()]), &mut one).or_else(|why| match value {
-                CValue::Num(_) => Err(why),
-                _ => Ok(()),
-            })?;
+            check(cmd, &BTreeSet::from([name.to_string()]), &mut one)?;
+            taken = one.remove(*name).filter(|_| *kind == "area").or(taken);
+        }
+        if let Some(taken) = taken {
+            *value = taken;
+            continue;
         }
         match (said.as_slice(), other) {
             ([one], false) => *value = one.clone(),
@@ -533,9 +600,9 @@ fn planes(raw: &str) -> Result<String, String> {
     let mut all = Vec::new();
     for item in keys.split(',') {
         let (key, value) = item.split_once('=').unwrap_or((item, ""));
-        let quantity = match key.trim() {
+        let quantity = match key.trim().to_ascii_lowercase().as_str() {
             "sweep" => "angle",
-            "step" if kind.trim() == "radial" => "angle",
+            "step" if kind.trim().eq_ignore_ascii_case("radial") => "angle",
             "extent" | "point" | "step" | "x" | "x0" | "y" | "y0" | "z" | "z0" => "length",
             _ => {
                 all.push(item.to_string());
