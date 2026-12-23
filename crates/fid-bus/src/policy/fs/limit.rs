@@ -12,7 +12,7 @@
 //! wrote has to name the place itself. An access list of macOS is not looked at, as with the machine settings
 //! themselves; one of Linux shows in the rights of the group.
 
-use super::own::{plain, same};
+use super::own::{plain, same, settled};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -24,8 +24,9 @@ const MAX_LINKS: usize = 40;
 pub(super) struct Seen {
     /// Where it leads, if it is a link.
     pub link: Option<PathBuf>,
-    /// None but an administrator can change what is there: of a link where it leads, of a folder what is in it.
-    pub kept: bool,
+    /// Who besides an administrator can change what is there, in words: of a link where it leads, of a folder
+    /// what is in it.
+    pub others: Option<String>,
 }
 
 /// What the system says about `path`.
@@ -35,22 +36,27 @@ pub(super) fn look(path: &Path) -> io::Result<Seen> {
     let is_link = meta.file_type().is_symlink();
     let link = if is_link { Some(std::fs::read_link(path)?) } else { None };
     #[cfg(unix)]
-    let kept = {
+    let others = {
         use std::os::unix::fs::MetadataExt as _;
-        // The rights of a link mean nothing.
-        meta.uid() == 0 && (is_link || meta.mode() & 0o022 == 0)
+        match (meta.uid(), meta.mode()) {
+            (0, mode) if !is_link && mode & 0o002 != 0 => Some("everybody".to_owned()),
+            // The rights of a link mean nothing.
+            (0, mode) if !is_link && mode & 0o020 != 0 => Some(format!("the group with ID {}", meta.gid())),
+            (0, _) => None,
+            (user, _) => Some(format!("the user with ID {user}")),
+        }
     };
     #[cfg(not(unix))]
-    let kept = false;
-    Ok(Seen { link, kept })
+    let others = Some("a user".to_owned());
+    Ok(Seen { link, others })
 }
 
 /// The place that the administrator's `written` path stands for, or why it stands for none.
 pub(super) fn place(written: &Path, look: &dyn Fn(&Path) -> io::Result<Seen>) -> Result<PathBuf, String> {
     let mut rest = written.to_path_buf();
     let mut at = PathBuf::new();
-    // Every folder down to `at` is the administrator's.
-    let mut kept = false;
+    // The first folder down to `at` that others can change, and who. Of a Windows path all count as such.
+    let mut open = Some((PathBuf::new(), String::new()));
     let mut links = 0;
     // From the first name on that is not there nothing can be a link. A user can make it, but then it is
     // seen at the next look.
@@ -63,7 +69,10 @@ pub(super) fn place(written: &Path, look: &dyn Fn(&Path) -> io::Result<Seen>) ->
             Component::Prefix(_) => at.push(part.as_os_str()),
             Component::RootDir => {
                 at.push(part.as_os_str());
-                kept = look(&at).is_ok_and(|seen| seen.link.is_none() && seen.kept);
+                open = match look(&at) {
+                    Ok(Seen { link: None, others }) => others.map(|who| (at.clone(), who)),
+                    _ => Some((at.clone(), "somebody".to_owned())),
+                };
             }
             Component::CurDir => {}
             Component::ParentDir => {
@@ -72,15 +81,22 @@ pub(super) fn place(written: &Path, look: &dyn Fn(&Path) -> io::Result<Seen>) ->
             Component::Normal(name) => {
                 let next = at.join(name);
                 match if is_there { look(&next) } else { Err(io::ErrorKind::NotFound.into()) } {
-                    Ok(Seen { link: Some(target), kept: own }) => {
-                        if !(kept && own) {
-                            return Err(match cfg!(windows) {
-                                true => format!("{} is a link", next.display()),
-                                false => format!(
-                                    "{} is a link that people who are no administrators can change",
-                                    next.display()
-                                ),
-                            });
+                    Ok(Seen { link: Some(target), others }) => {
+                        let link = format!("{} is a link", next.display());
+                        match (others, open.as_ref()) {
+                            _ if cfg!(windows) => return Err(link),
+                            (Some(who), _) => {
+                                return Err(format!(
+                                    "{link} that belongs to {who}, so it can lead somewhere else tomorrow"
+                                ))
+                            }
+                            (None, Some((folder, who))) => {
+                                return Err(format!(
+                                    "{link} that {who} can replace, because they can change the folder {}",
+                                    folder.display()
+                                ))
+                            }
+                            (None, None) => {}
                         }
                         links += 1;
                         if links > MAX_LINKS {
@@ -89,10 +105,11 @@ pub(super) fn place(written: &Path, look: &dyn Fn(&Path) -> io::Result<Seen>) ->
                         rest = target.join(after);
                         continue;
                     }
-                    Ok(Seen { link: None, kept: own }) => kept = kept && own,
+                    Ok(Seen { link: None, others }) => {
+                        open = open.or_else(|| others.map(|who| (next.clone(), who)));
+                    }
                     Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                         is_there = false;
-                        kept = false;
                     }
                     Err(e) => return Err(format!("{} cannot be looked at: {e}", next.display())),
                 }
@@ -103,8 +120,16 @@ pub(super) fn place(written: &Path, look: &dyn Fn(&Path) -> io::Result<Seen>) ->
     }
 }
 
-/// [`place`] on this computer, with the letters that the system itself uses for it.
+/// [`place`] on this computer, with the letters that the system itself uses for it. A refusal says what to
+/// write instead.
 pub(super) fn place_here(written: &Path) -> Result<PathBuf, String> {
+    settled_here(written).map_err(|why| match settled(written) {
+        Ok(now) => format!("{why}. Write the place itself: {}, if that is the one that is meant", now.display()),
+        Err(_) => format!("{why}. Write the place itself"),
+    })
+}
+
+fn settled_here(written: &Path) -> Result<PathBuf, String> {
     let place = place(written, &look)?;
     let Ok(named) = std::fs::canonicalize(&place).map(plain) else { return Ok(place) };
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
@@ -130,7 +155,8 @@ mod tests {
             .iter()
             .map(|(path, link, kept)| {
                 let link = (!link.is_empty()).then(|| PathBuf::from(link));
-                (PathBuf::from(path), Seen { link, kept: *kept })
+                let others = (!kept).then(|| "somebody else".to_owned());
+                (PathBuf::from(path), Seen { link, others })
             })
             .collect();
         move |path| there.get(path).cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
@@ -185,10 +211,14 @@ mod tests {
             ("/home/u/work", "outside", OURS),
         ];
         let why = changed(&home, "/home/u/metrology");
-        assert_eq!(why, "/home/u/metrology is a link that people who are no administrators can change");
+        assert!(why.starts_with("/home/u/metrology is a link that belongs to somebody else"), "{why}");
         assert!(changed(&home, "/home/u/metrology/parts/a").starts_with("/home/u/metrology is a link"));
         // The administrator's own link in a folder where somebody else can put another.
-        assert!(changed(&home, "/home/u/work").starts_with("/home/u/work is a link"));
+        let why = changed(&home, "/home/u/work");
+        assert_eq!(
+            why,
+            "/home/u/work is a link that somebody else can replace, because they can change the folder /home/u"
+        );
         // A folder of the administrator's in one of a user's is no better, nor behind a link that is followed.
         let below = [
             ("/", "", OURS),
@@ -212,7 +242,7 @@ mod tests {
         let circle = [("/", "", OURS), ("/a", "/b", OURS), ("/b", "/a", OURS)];
         assert!(at(&circle, "/a").unwrap_err().contains("too many links"));
         let denied = |path: &Path| match path.to_str() {
-            Some("/") => Ok(Seen { link: None, kept: true }),
+            Some("/") => Ok(Seen { link: None, others: None }),
             _ => Err(io::ErrorKind::PermissionDenied.into()),
         };
         assert!(place(Path::new("/a/b"), &denied).unwrap_err().starts_with("/a cannot be looked at"));
@@ -232,7 +262,7 @@ mod tests {
     fn this_computer() {
         for name in ["/bin", "/tmp", "/etc"] {
             let real = std::fs::canonicalize(name).unwrap();
-            let kept = look(Path::new("/")).unwrap().kept;
+            let kept = look(Path::new("/")).unwrap().others.is_none();
             if kept || real == Path::new(name) {
                 assert_eq!(place_here(Path::new(name)), Ok(real), "{name}");
             }
@@ -246,6 +276,8 @@ mod tests {
         assert_eq!(place_here(&base.join("folder/new")), Ok(base.join("folder/new")));
         let through = place_here(&base.join("link/new"));
         std::fs::remove_dir_all(&base).unwrap();
-        assert!(through.unwrap_err().contains("is a link that people"));
+        let why = through.unwrap_err();
+        assert!(why.contains("/link is a link that "), "{why}");
+        assert!(why.contains(&format!("Write the place itself: {}, if", base.join("folder/new").display())), "{why}");
     }
 }

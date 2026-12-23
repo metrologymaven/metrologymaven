@@ -316,10 +316,13 @@ fn a_link_does_not_move_the_administrators_limit() {
         let away = moved.with_extension("old");
         std::fs::rename(&moved, &away).unwrap();
         std::os::unix::fs::symlink(&to, &moved).unwrap();
-        let link = format!("{} is a link that people who are no administrators can change", moved.display());
+        let link = format!("{} is a link that ", moved.display());
         for path in [&outside, &outside.join("metrology"), &limit, &limit.join("parts"), &limit.join("new")] {
             let message = refused(path);
             assert!(message.contains(&link) && message.contains("bus.folder_limit"), "{message}");
+            // Whose doing it can be, and what the administrator writes instead.
+            assert!(message.contains(" ID ") || message.contains("everybody"), "{message}");
+            assert!(message.contains(&format!("Write the place itself: {}", to.display())), "{message}");
         }
         for args in [&create("root:parts/q"), &create("root:projects/q")] {
             pc.refused(None, &args.each_ref().map(String::as_str));

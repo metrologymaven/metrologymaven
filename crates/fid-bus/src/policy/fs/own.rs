@@ -162,7 +162,7 @@ fn of_programs(os: &str, below_home: &[String]) -> bool {
 }
 
 /// The path that the system gives for `path` after following every link, as far as there is something.
-fn settled(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn settled(path: &Path) -> io::Result<PathBuf> {
     let mut missing = Vec::new();
     let mut there = path;
     let canon = loop {
@@ -253,10 +253,7 @@ impl Places {
             Limit::Within(folders) => {
                 for bound in folders {
                     if let Err(why) = &bound.place {
-                        more.push_str(&format!(
-                            ". {} allows nothing: {why}; the setting has to name the place itself",
-                            bound.written.display()
-                        ));
+                        more.push_str(&format!(". {} allows nothing: {why}", bound.written.display()));
                     }
                 }
                 let folders: Vec<String> = folders.iter().map(|f| f.written.display().to_string()).collect();
@@ -580,7 +577,7 @@ fn keep_in_place(admin: &mut Snapshot) {
                 admin.roots.insert(id, root);
             }
             Err(why) => {
-                let why = format!("{why}; the setting {ROOTS_KEY} has to name the place itself");
+                let why = format!("the setting {ROOTS_KEY} names no lasting place: {why}");
                 admin.unused.insert(id, (root, why));
             }
         }
@@ -1091,7 +1088,7 @@ mod tests {
         let before = ada.folders("", &both).unwrap().roots();
 
         let refused = |link: &Path, told: &str| {
-            let told = format!("{} is a link that people who are no administrators can change", ada.at(told).display());
+            let told = format!("{} is a link that ", ada.at(told).display());
             for path in [outside.clone(), limit.join("parts"), ada.at("elsewhere/metrology"), link.to_path_buf()] {
                 let e = why(add(&path));
                 assert!(e.contains(&told) && e.contains("allows nothing"), "{}: {e}", path.display());
