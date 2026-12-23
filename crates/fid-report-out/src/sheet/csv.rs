@@ -31,7 +31,7 @@ pub const MAX_TABLES: usize = 200;
 /// It has no number, so that the next export with the same base replaces it.
 pub const LEFT_OUT_FILE: &str = "-not-in-report.csv";
 /// What comes after the base in the name of the metadata record.
-const META_FILE: &str = "-meta.json";
+pub const META_FILE: &str = "-meta.json";
 /// Most bytes of a metadata record that an export looks into: far more than one with [`MAX_TABLES`] files has.
 const MAX_META_BYTES: u64 = 1 << 20;
 /// What comes after the base in the name of the file of the table `n`.

@@ -45,7 +45,7 @@ mod needed;
 pub(crate) mod points;
 
 pub(crate) const DOMAIN: &str = "scan@1";
-const OPERATION: &str = "ProjectOperation";
+pub(crate) const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
 /// The points stay where they were measured.
@@ -325,10 +325,7 @@ fn named(params: &V) -> Vec<&V> {
     out
 }
 
-/// Names the members that the reports of the scan commands have. Before the first release it changes
-/// whenever a member is added or changed; from then on such a change needs a new major of the command or
-/// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-pub(crate) const REPORTS: &str = "2026-12-23.20";
+pub(crate) use fid_scan_cmd::REPORTS;
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -1380,6 +1377,37 @@ mod tests {
         }
     }
 
+    /// `CORE.RPL.EXEC.REPORT` REQ-024: with another form of the reports the registry has another digest, without anybody
+    /// having to think of it.
+    #[test]
+    fn the_digest_of_the_registry_holds_the_form_of_the_reports() {
+        fn renamed(v: &mut V) -> usize {
+            match v {
+                V::Str(s) if s.contains(REPORTS) => {
+                    *s = s.replace(REPORTS, "2030-01-01.1");
+                    1
+                }
+                V::Arr(items) => items.iter_mut().map(renamed).sum(),
+                V::Obj(o) => o.values_mut().map(renamed).sum(),
+                _ => 0,
+            }
+        }
+        let digest = |defs: Vec<_>| {
+            let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+            let sources = crate::HANDLER_SOURCES.to_vec();
+            crate::Composition::new(defs, catalogue, sources, crate::sources::unwired_list())
+                .unwrap()
+                .manifests()
+                .registry
+        };
+        let mut defs = crate::workspace_defs().unwrap();
+        let now = digest(defs.clone());
+        assert_eq!(now, crate::Composition::workspace().unwrap().manifests().registry);
+        let found: usize = defs.iter_mut().map(|def| renamed(&mut def.result_schema)).sum();
+        assert_eq!(found, 1);
+        assert_ne!(digest(defs), now);
+    }
+
     struct Journal(Vec<(fid_canon::Digest, Arc<Event>)>);
     impl StateView for Journal {
         fn project_events(&self) -> &[(fid_canon::Digest, Arc<Event>)] {
@@ -1435,7 +1463,7 @@ mod tests {
                 ("domain", text(DOMAIN)),
                 ("params", params.clone()),
                 ("project_outputs", output_rows(&result)),
-                ("reports", text(&crate::observe::scan_reports(REPORTS))),
+                ("reports", text(REPORTS)),
                 ("result_digest", digest),
             ]);
             (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)))

@@ -61,7 +61,7 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
     });
     match read {
         Ok(Ok(())) => {}
-        Err(JournalError::AppendFailed(e)) => return Err(VerifyError::Storage(e)),
+        Err(JournalError::AppendFailed(e) | JournalError::NotSaved(e)) => return Err(VerifyError::Storage(e)),
         Err(_) => {
             return Ok(row([("chain", text("chain_invalid")), ("segments", V::Arr(vec![])), ("gaps", V::Arr(vec![]))]))
         }

@@ -227,8 +227,11 @@ pub fn idempotency_no_result_digest() -> Digest {
 /// Typed errors with stable codes ([`JournalError::code`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalError {
-    /// A storage step failed (or a fault was injected); nothing of the entry is visible.
+    /// A storage step failed (or a fault was injected). Whether the entry is there is not said.
     AppendFailed(String),
+    /// The same, and it is known that nothing of the entry is there: it was refused before the COMMIT. The journal
+    /// goes on. Its code is that of [`JournalError::AppendFailed`].
+    NotSaved(String),
     /// A referenced blob (or a chunk of it) is not in the blob store.
     MissingBlob(Digest),
     /// The draft or the request is invalid (entry schema, wrong stream, duplicate blob).
@@ -258,7 +261,7 @@ impl JournalError {
     /// Stable machine-readable error code.
     pub fn code(&self) -> &'static str {
         match self {
-            JournalError::AppendFailed(_) => "append_failed",
+            JournalError::AppendFailed(_) | JournalError::NotSaved(_) => "append_failed",
             JournalError::MissingBlob(_) => "missing_blob",
             JournalError::Schema(_) => "schema",
             JournalError::HeadMoved { .. } => "head_moved",
@@ -277,7 +280,7 @@ impl JournalError {
 impl fmt::Display for JournalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            JournalError::AppendFailed(m) => write!(f, "append_failed: {m}"),
+            JournalError::AppendFailed(m) | JournalError::NotSaved(m) => write!(f, "append_failed: {m}"),
             JournalError::MissingBlob(d) => write!(f, "missing_blob: {d}"),
             JournalError::Schema(m) => write!(f, "schema: {m}"),
             JournalError::HeadMoved { expected, found } => {
@@ -330,7 +333,7 @@ pub(crate) const MAKE_ROOM: &str = "If the disk is full, make room on it";
 /// A write that failed with nothing of the step in the journal. The words of the storage come last, as
 /// detail: nobody reads out of them what became of the step.
 pub(crate) fn not_saved(what: &str, e: impl fmt::Display) -> JournalError {
-    JournalError::AppendFailed(format!(
+    JournalError::NotSaved(format!(
         "this step was not saved; every step saved before it is still there. {MAKE_ROOM}, then send the step again ({what}: {e})"
     ))
 }
@@ -1107,8 +1110,8 @@ impl Core<'_> {
     pub(crate) fn check_poison(&self) -> Result<(), JournalError> {
         if self.poisoned.load(AtomicOrdering::SeqCst) {
             return Err(JournalError::AppendFailed(format!(
-                "journal poisoned: this step was not saved, because it is not certain whether an earlier one was. \
-                 {MAKE_ROOM}, open the project again and look at its last entries"
+                "journal poisoned: it is not certain whether an earlier step was saved, and nothing more is read or saved \
+                 until the project is opened again. {MAKE_ROOM}, open the project again and look at its last entries"
             )));
         }
         Ok(())

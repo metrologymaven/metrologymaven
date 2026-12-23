@@ -276,3 +276,29 @@ fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
     drop(t);
     assert_eq!(checkpoints().iter().map(|c| c.seq).collect::<Vec<_>>(), [3, 260]);
 }
+
+/// `CORE.JRN.CHAIN.APPEND`, a write that the disk refuses: the session goes on, and what its answer says can be done.
+#[test]
+fn a_step_that_the_disk_refused_can_be_sent_again() {
+    let base = temp_dir("history-no-room");
+    new_project(&base);
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let group = |t: &mut Track, name: &str| send(t, "project.create_group@1", obj(&[("name", s(name))]));
+    let made = group(&mut t, "before");
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let (blobs, away) = (base.join("p/blobs/sha256"), base.join("p/blobs/away"));
+    std::fs::rename(&blobs, &away).unwrap();
+    std::fs::write(&blobs, "in the way").unwrap();
+    let refused = group(&mut t, "again");
+    let said = refused.error.as_ref().unwrap_or_else(|| panic!("{refused:?}")).message.clone();
+    assert!(said.contains("this step was not saved") && said.contains("send the step again"), "{said}");
+    let read = send(&mut t, LIST, obj(&[]));
+    assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
+    std::fs::remove_file(&blobs).unwrap();
+    std::fs::rename(&away, &blobs).unwrap();
+    let again = group(&mut t, "again");
+    assert_eq!(again.outcome, Outcome::Committed, "{again:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}

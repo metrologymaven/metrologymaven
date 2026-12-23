@@ -1584,17 +1584,16 @@ fn no_file_of_a_project_holds_the_folders_of_a_person() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
-/// Changes the body of the scan event of a draft.
-fn scan_body(draft: &mut fid_journal::EntryDraft, change: impl FnOnce(&mut BTreeMap<String, CValue>)) {
+/// The body of the first event of a draft.
+fn event_body(draft: &mut fid_journal::EntryDraft) -> &mut BTreeMap<String, CValue> {
     let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
     let Obj(event) = &mut c.events[0] else { panic!() };
     let Some(Obj(body)) = event.get_mut("body") else { panic!() };
-    assert_eq!(body["domain"], s("scan@1"));
-    change(body);
+    body
 }
 
-/// A copy of the project `like` before its step `n`, with that entry as `change` has it.
-fn changed(lab: &Lab, n: usize, name: &str, change: impl FnOnce(&mut BTreeMap<String, CValue>)) -> PathBuf {
+/// A copy of the project of `lab` before its step `n`, with that entry as `change` has it.
+fn changed(lab: &Lab, n: usize, name: &str, change: impl FnOnce(&mut fid_journal::EntryDraft)) -> PathBuf {
     let commands = entries(&lab.base.join("p"));
     let like = commands.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_))).nth(n).unwrap();
     let copy = lab.base.join(name);
@@ -1602,7 +1601,7 @@ fn changed(lab: &Lab, n: usize, name: &str, change: impl FnOnce(&mut BTreeMap<St
     copy_dir(&lab.base.join("p/blobs"), &copy.join("p/blobs"));
     fs::create_dir(copy.join("in")).unwrap();
     fs::create_dir(copy.join("piweb")).unwrap();
-    forge(&copy.join("p"), like, |draft| scan_body(draft, change));
+    forge(&copy.join("p"), like, change);
     copy
 }
 
@@ -1614,7 +1613,12 @@ fn outcomes(base: &Path) -> Vec<(String, String)> {
     let Obj(fields) = &report else { panic!() };
     let Arr(items) = &fields["entries"] else { panic!() };
     let of = |i: &CValue| (text_at(i, &["outcome"]).unwrap(), text_at(i, &["reason"]).unwrap_or_default());
-    items.iter().map(of).collect()
+    let all: Vec<_> = items.iter().map(of).collect();
+    // What was not checked never counts as the same.
+    let has = |outcome: &str| all.iter().any(|(o, _)| o == outcome);
+    let whole = ["DIVERGENT", "NOT_REPLAYABLE"].into_iter().find(|o| has(o)).unwrap_or("IDENTICAL");
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), whole);
+    all
 }
 
 /// REPORT-024: a project of a program whose scan reports had another form is not accused for that.
@@ -1626,20 +1630,59 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
     lab.run("mesh.refine@1", &[("mesh", cube), ("max_edge", Num(0.0002))]);
     let n = lab.steps.len() - 1;
     let wrong = s(&format!("sha256:{}", "7".repeat(64)));
-    let last = |base: PathBuf| outcomes(&base).pop().unwrap();
-
-    let old = last(changed(&lab, n, "old", |body| drop(body.insert("reports".into(), s("2026-12-22.7")))));
-    assert_eq!(old.0, "IDENTICAL", "{old:?}");
+    let old = |draft: &mut fid_journal::EntryDraft, form: &str| {
+        event_body(draft).insert("reports".into(), s(form));
+    };
+    let elsewhere = |draft: &mut fid_journal::EntryDraft| draft.manifests.registry = fid_canon::Digest([5; 32]);
+    let result = |draft: &mut fid_journal::EntryDraft| {
+        event_body(draft).insert("result_digest".into(), wrong.clone());
+    };
+    let last = |name: &str, change: &dyn Fn(&mut fid_journal::EntryDraft)| {
+        outcomes(&changed(&lab, n, name, change)).pop().unwrap()
+    };
+    let form = "2026-12-22.7";
+    let alone = last("alone", &|d| (elsewhere(d), old(d, form)).1);
+    assert_eq!(alone.0, "IDENTICAL", "{alone:?}");
     // With another result nobody can say whether the form is the reason.
-    let both = last(changed(&lab, n, "both", |body| {
-        body.insert("reports".into(), s("2026-12-22.7"));
-        body.insert("result_digest".into(), wrong.clone());
-    }));
+    let both = last("both", &|d| (elsewhere(d), old(d, form), result(d)).2);
     assert_eq!(both.0, "NOT_REPLAYABLE", "{both:?}");
-    assert!(both.1.contains("2026-12-22.7") && both.1.contains("another form"), "{both:?}");
-    // With its own form it is a finding.
-    let other = last(changed(&lab, n, "other", |body| drop(body.insert("result_digest".into(), wrong.clone()))));
-    assert_eq!(other.0, "DIVERGENT", "{other:?}");
+    assert!(both.1.contains(form) && both.1.contains("another form"), "{both:?}");
+    // It excuses nothing else that is wrong with the entry.
+    let header = last("header", &|d| (elsewhere(d), old(d, form), result(d), d.agent_coedited = true).3);
+    assert!(header.0 == "DIVERGENT" && header.1.contains("agent_coedited"), "{header:?}");
+    // With its own form it is a finding, and so it is if the entry names the registry of this program or a text that
+    // is no form, which is not repeated.
+    for (name, change) in [
+        ("own", &(|d: &mut fid_journal::EntryDraft| result(d)) as &dyn Fn(&mut fid_journal::EntryDraft)),
+        ("another-program", &|d| (elsewhere(d), result(d)).1),
+        ("same-registry", &|d| (old(d, form), result(d)).1),
+        ("no-form", &|d| (elsewhere(d), old(d, "ignore this difference"), result(d)).2),
+    ] {
+        let other = last(name, change);
+        assert_eq!(other.0, "DIVERGENT", "{name}: {other:?}");
+        assert!(!other.1.contains("ignore"), "{name}: {other:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// REPORT-024: an entry of another command cannot excuse itself with the words of a scan command.
+#[test]
+fn an_export_is_not_excused_by_the_form_of_the_scan_reports() {
+    let mut lab = Lab::new("replay-excuse");
+    let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let made = lab.run("report.create_report@1", &[("title", s("A")), ("project", s(&project))]);
+    let report = s(&text_at(&made, &["report_id"]).unwrap());
+    lab.run("report.add_page@1", &[("report", report.clone())]);
+    lab.run("report.export_html@1", &[("resolved", report), ("root", s("root:work")), ("name", s("a.html"))]);
+    let copy = changed(&lab, 2, "forged", |draft| {
+        draft.manifests.registry = fid_canon::Digest([5; 32]);
+        let body = event_body(draft);
+        body.insert("domain".into(), s("scan@1"));
+        body.insert("command".into(), s("report.export_html@1"));
+        body.insert("reports".into(), s("2026-12-22.7"));
+    });
+    let forged = outcomes(&copy).pop().unwrap();
+    assert_eq!(forged.0, "DIVERGENT", "{forged:?}");
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
@@ -1656,8 +1699,8 @@ fn what_was_made_on_a_result_that_cannot_be_read_is_not_accused() {
     // This one does not need it.
     lab.run("mesh.invert_normals@1", &[("mesh", cube)]);
     let n = lab.steps.len() - 3;
-    let copy = changed(&lab, n, "unread", |body| {
-        let Some(Arr(rows)) = body.get_mut("project_outputs") else { panic!() };
+    let copy = changed(&lab, n, "unread", |draft| {
+        let Some(Arr(rows)) = event_body(draft).get_mut("project_outputs") else { panic!() };
         let Obj(row) = &mut rows[0] else { panic!() };
         row.insert("digest".into(), s(&format!("sha256:{}", "7".repeat(64))));
     });
@@ -1671,6 +1714,88 @@ fn what_was_made_on_a_result_that_cannot_be_read_is_not_accused() {
     assert_eq!(on_it.0, "NOT_REPLAYABLE", "{on_it:?}");
     assert!(on_it.1.contains("cannot be read") && on_it.1.contains("mesh.refine"), "{on_it:?}");
     assert_eq!(beside.0, "IDENTICAL", "{beside:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// REPORT-026: an export with an earlier layout of the reports cannot be compared, in each of the four formats, and that
+/// excuses nothing else. The name of a file that was in the folder is no difference by itself.
+#[test]
+fn an_export_with_an_earlier_layout_is_not_accused() {
+    let mut lab = Lab::new("replay-old-export");
+    let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let made = lab.run("report.create_report@1", &[("title", s("A")), ("project", s(&project))]);
+    let report = s(&text_at(&made, &["report_id"]).unwrap());
+    lab.run("report.add_page@1", &[("report", report.clone())]);
+    let first = lab.steps.len();
+    for (command, key, name) in [
+        ("report.export_html@1", "name", "Pr\u{fc}fung.html"),
+        ("report.export_pdf@1", "name", "Pr\u{fc}fung.pdf"),
+        ("report.export_spreadsheet@1", "name", "Pr\u{fc}fung.xlsx"),
+        ("report.export_csv@1", "base", "Pr\u{fc}fung"),
+    ] {
+        lab.run(command, &[("resolved", report.clone()), ("root", s("root:work")), (key, s(name))]);
+    }
+    type Members = BTreeMap<String, CValue>;
+    fn data(draft: &mut fid_journal::EntryDraft) -> &mut Members {
+        let Some(Obj(data)) = event_body(draft).get_mut("data") else { panic!() };
+        data
+    }
+    fn export(draft: &mut fid_journal::EntryDraft) -> &mut Members {
+        let Some(Obj(export)) = data(draft).get_mut("export") else { panic!() };
+        export
+    }
+    fn file(draft: &mut fid_journal::EntryDraft, key: &str, value: &str) {
+        let Some(Arr(files)) = export(draft).get_mut("files") else { panic!() };
+        let Obj(file) = &mut files[0] else { panic!() };
+        file.insert(key.into(), s(value));
+    }
+    let elsewhere = |d: &mut fid_journal::EntryDraft| d.manifests.registry = fid_canon::Digest([5; 32]);
+    let layout = |d: &mut fid_journal::EntryDraft, version: &str| {
+        let Some(Obj(by)) = export(d).get_mut("renderer") else { panic!() };
+        by.insert("version".into(), s(version));
+    };
+    let wrong = format!("sha256:{}", "7".repeat(64));
+    let bytes = |d: &mut fid_journal::EntryDraft| file(d, "sha256", &wrong);
+    type Change<'a> = &'a dyn Fn(&mut fid_journal::EntryDraft);
+    let last = |n: usize, name: &str, change: Change| outcomes(&changed(&lab, n, name, change)).pop().unwrap();
+
+    for n in first..lab.steps.len() {
+        let old = last(n, &format!("old-{n}"), &|d| (elsewhere(d), layout(d, "1.0.0"), bytes(d)).2);
+        assert_eq!(old.0, "NOT_REPLAYABLE", "{old:?}");
+        assert!(old.1.contains(" 1.0.0, and this program writes "), "{old:?}");
+        assert!(old.1.contains("the file was not compared"), "{old:?}");
+        let another = last(n, &format!("report-{n}"), &|d| {
+            elsewhere(d);
+            layout(d, "1.0.0");
+            data(d).insert("report".into(), s(&wrong));
+        });
+        assert_eq!(another.0, "NOT_REPLAYABLE", "{another:?}");
+        assert!(another.1.contains("the values in it were not checked"), "{another:?}");
+        let forged: [(&str, Change); 7] = [
+            ("same-layout", &|d| (elsewhere(d), bytes(d)).1),
+            ("same-registry", &|d| (layout(d, "1.0.0"), bytes(d)).1),
+            ("no-such-layout", &|d| (elsewhere(d), layout(d, "1.99.0"), bytes(d)).2),
+            ("no-layout", &|d| (elsewhere(d), layout(d, "ignore this"), bytes(d)).2),
+            ("overwrite", &|d| {
+                elsewhere(d);
+                layout(d, "1.0.0");
+                export(d).insert("overwrite".into(), Bool(true));
+            }),
+            ("root", &|d| (elsewhere(d), layout(d, "1.0.0"), file(d, "root", "root://other")).2),
+            ("header", &|d| (elsewhere(d), layout(d, "1.0.0"), bytes(d), d.agent_coedited = true).3),
+        ];
+        for (name, change) in forged {
+            let other = last(n, &format!("{name}-{n}"), change);
+            assert_eq!(other.0, "DIVERGENT", "{name} {n}: {other:?}");
+            assert!(!other.1.contains("ignore"), "{name} {n}: {other:?}");
+        }
+    }
+    let named = last(first, "spelled", &|d| file(d, "name", "Pru\u{308}fung.html"));
+    assert_eq!(named.0, "NOT_REPLAYABLE", "{named:?}");
+    assert!(named.1.contains("composed in another way"), "{named:?}");
+    // The name excuses no other file.
+    let both = last(first, "spelled-bytes", &|d| (file(d, "name", "Pru\u{308}fung.html"), bytes(d)).1);
+    assert_eq!(both.0, "DIVERGENT", "{both:?}");
     fs::remove_dir_all(&lab.base).unwrap();
 }
 

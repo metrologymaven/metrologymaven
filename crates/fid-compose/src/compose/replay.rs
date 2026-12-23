@@ -50,6 +50,7 @@ use fid_store::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+mod exports;
 // Its callers come with the interface of `fid_journal::promote` (D-126), and until then only its tests are some.
 #[cfg_attr(not(test), allow(dead_code))]
 mod rebase;
@@ -315,15 +316,27 @@ pub(super) fn only_exports(def: &CommandDef) -> bool {
 
 const NOT_ALLOWED: &str = "not_allowed";
 
-/// What an event of a scan command calls the form of its reports.
-fn scan_reports_of(body: &CValue) -> Option<String> {
-    match body {
-        CValue::Obj(o) if o.get("domain") == Some(&text(crate::scan::DOMAIN)) => match o.get("reports") {
-            Some(CValue::Str(form)) => Some(form.clone()),
-            _ => None,
-        },
+/// What the scan command `command` called the form of its reports in `event`, if that is another one than here. A text
+/// that is no such name stays a difference, and none of it gets into the report.
+fn other_scan_reports(event: &Event, command: &str) -> Option<String> {
+    let CValue::Obj(body) = event.body() else { return None };
+    let is = |key: &str, value: &str| matches!(body.get(key), Some(CValue::Str(s)) if s == value);
+    let of_a_scan = event.type_id().as_str() == crate::scan::OPERATION
+        && is("domain", crate::scan::DOMAIN)
+        && is("command", command);
+    match body.get("reports") {
+        Some(CValue::Str(form)) if of_a_scan && form != crate::scan::REPORTS && names_a_form(form) => {
+            Some(form.clone())
+        }
         _ => None,
     }
+}
+
+/// Whether `form` is a date and a number, as `2026-12-22.7`.
+fn names_a_form(form: &str) -> bool {
+    let digits = |s: &str, most: usize| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((date, number)) = form.split_once('.') else { return false };
+    date.len() == 10 && date.split('-').count() == 3 && date.split('-').all(|part| digits(part, 4)) && digits(number, 4)
 }
 
 const CANCELLED: &str = "the replay was cancelled";
@@ -758,16 +771,18 @@ impl<'a> Replay<'a> {
             }
         }
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
-        let reports = events.iter().find_map(|e| scan_reports_of(e.body()));
+        // An entry that names the registry of this program has the form of this program.
+        let elsewhere = entry.header().manifests.registry != self.composition.manifests.registry;
+        let reports = events.iter().find_map(|e| other_scan_reports(e, command.as_str())).filter(|_| elsewhere);
         let roots = self.roots(steps, def, &ctx.call.args)?;
         let outside = Outside { files, roots, version, reports, ..Outside::default() };
         // Where the program and the entry cannot be compared, a difference is no finding.
         let unread = Arc::clone(&outside.unread);
-        let other = outside.reports.clone().filter(|form| form != crate::scan::REPORTS);
+        let other = outside.reports.clone();
         let excuse = || match &other {
             Some(form) => Some(format!(
-                "a version of the program recorded it whose scan reports have another form ({form:?}), so a difference \
-                 says nothing about the entry"
+                "the entry names another registry of commands and another form of the scan reports ({form}), so a \
+                 difference says nothing about it"
             )),
             None => unread.lock().ok()?.clone(),
         };
@@ -785,13 +800,21 @@ impl<'a> Replay<'a> {
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
-        if let (false, Some(why)) = (same, excuse()) {
-            return Err(cannot(format!("{why}: the events, outputs or decisions are not the same")));
-        }
         // With other events, outputs or decisions the loop has the finding. All of them are in the member
         // `command` of the header or in none, so any other member is a finding of its own.
         if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
             return Err(header_differs(&made.differs));
+        }
+        if !same {
+            if let Some(why) = excuse() {
+                return Err(cannot(format!("{why}: the events, outputs or decisions are not the same")));
+            }
+            let recorded = entry.payload().values.get(&Field::Events);
+            let layout =
+                || elsewhere.then(|| exports::other_layout(command.as_str(), recorded, &made.events)).flatten();
+            if let Some(why) = exports::respelled(command.as_str(), recorded, &made.events).or_else(layout) {
+                return Err(cannot(why));
+            }
         }
         if made.differs.is_empty() {
             steps.whole.insert(seq);

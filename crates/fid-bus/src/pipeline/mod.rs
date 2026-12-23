@@ -503,7 +503,7 @@ impl AppendFailure {
     }
 }
 
-/// Whether nothing was appended when `Journal::append` returned `e`. Only `append_failed` (a
+/// Whether nothing was appended when `Journal::append` returned `e`. Only [`JournalError::AppendFailed`] (a
 /// write or COMMIT that failed, including after the COMMIT, and every append of a journal
 /// poisoned by one) and `chain_invalid` have an unknown outcome; every other error is a
 /// refusal checked before anything is written.
@@ -517,6 +517,7 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
+        | JournalError::NotSaved(_)
         | JournalError::Newer(_)
         | JournalError::ReadOnly(_)
         | JournalError::NotOpened { .. } => AppendOutcome::NotAppended,
@@ -546,6 +547,7 @@ pub fn journal_error(e: &JournalError) -> BusError {
         JournalError::ReadOnly(_) => BusError::Precondition(PreconditionReason::ProjectLocked, d),
         JournalError::Newer(_) => BusError::Precondition(PreconditionReason::False, d),
         JournalError::AppendFailed(_)
+        | JournalError::NotSaved(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)
         | JournalError::EmptyStream(_)

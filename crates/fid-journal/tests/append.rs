@@ -541,7 +541,9 @@ fn failed_commit_poisons_until_reopen() {
     let later = j.append(request(&fx[2])).unwrap_err();
     assert_eq!(later.code(), "append_failed");
     assert!(later.to_string().contains("poisoned"), "{later}");
-    assert!(later.to_string().contains("this step was not saved"), "{later}");
+    // The same text goes to who only reads, and to the end of the session of the step that is in doubt.
+    assert!(later.to_string().contains("not certain whether an earlier step was saved"), "{later}");
+    assert!(!later.to_string().contains("was not saved"), "{later}");
     assert_eq!(j.tail().unwrap_err().code(), "append_failed");
     drop(j);
     // The reopen re-reads the durable tail; the caller resolves the outcome from it (here
@@ -554,6 +556,28 @@ fn failed_commit_poisons_until_reopen() {
     next.expected_prev = Some(t.hash);
     assert_eq!(j.append(next).unwrap().to_string(), st(&fx[2], "hash"));
     assert_eq!(verify_chain(&root).len(), 3);
+}
+
+/// A payload that the disk refuses leaves nothing behind: the journal goes on, and the same step can be sent again.
+#[test]
+fn a_refused_payload_is_known_not_to_be_saved() {
+    let (_t, root, j) = new_journal("payload");
+    let fx = chain_fixture();
+    append_fixture(&j, &fx[0]);
+    put_blobs(&j, &fx[1]);
+    let (blobs, away) = (root.join("blobs/sha256"), root.join("blobs/away"));
+    std::fs::rename(&blobs, &away).unwrap();
+    std::fs::write(&blobs, "in the way").unwrap();
+    let mut req = request(&fx[1]);
+    // Only the payload has to be written.
+    req.blobs = Vec::new();
+    let err = j.append(req).unwrap_err();
+    assert!(matches!(&err, JournalError::NotSaved(why) if why.contains("this step was not saved")), "{err:?}");
+    assert!(!j.is_poisoned());
+    std::fs::remove_file(&blobs).unwrap();
+    std::fs::rename(&away, &blobs).unwrap();
+    assert_eq!(j.append(request(&fx[1])).unwrap().to_string(), st(&fx[1], "hash"));
+    assert_eq!(verify_chain(&root).len(), 2);
 }
 
 #[test]
@@ -974,6 +998,7 @@ fn error_codes_are_stable() {
     let d = GENESIS_PREV;
     let all = [
         (JournalError::AppendFailed(String::new()), "append_failed"),
+        (JournalError::NotSaved(String::new()), "append_failed"),
         (JournalError::MissingBlob(d), "missing_blob"),
         (JournalError::Schema(String::new()), "schema"),
         (JournalError::HeadMoved { expected: d, found: d }, "head_moved"),

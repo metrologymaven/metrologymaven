@@ -23,6 +23,7 @@ mod point;
 pub use overlap_view::ChunkedScan;
 mod poly;
 mod quantities;
+pub use quantities::REPORTS;
 mod recompute;
 mod record;
 mod refusals;

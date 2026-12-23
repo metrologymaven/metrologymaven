@@ -69,6 +69,7 @@ struct Fitted {
 /// Where things are in the journal. The entries are read again when the package is made.
 struct Places<'a> {
     store: &'a Store,
+    cancel: &'a CancelToken,
     at: BTreeMap<Digest, EntryPosition>,
     sessions: Vec<u64>,
     fitted: BTreeMap<String, Vec<Fitted>>,
@@ -78,11 +79,12 @@ struct Places<'a> {
 }
 
 impl<'a> Places<'a> {
-    fn new(store: &'a Store, cancel: &CancelToken) -> Result<Places<'a>, BusError> {
+    fn new(store: &'a Store, cancel: &'a CancelToken) -> Result<Places<'a>, BusError> {
         let newest = crate::compose::newest_state(store)?;
         crate::observe::journal_read(|| Ok(newest.clone()))?;
         let mut p = Places {
             store,
+            cancel,
             at: BTreeMap::new(),
             sessions: Vec::new(),
             fitted: BTreeMap::new(),
@@ -163,8 +165,20 @@ impl JournalRead for Places<'_> {
         last: u64,
         each: &mut dyn FnMut(SourceEntry) -> Result<(), PkgError>,
     ) -> Result<(), PkgError> {
+        /// Why the reading ends before the end of the journal.
+        enum End {
+            Last,
+            Refused(PkgError),
+        }
         let read = Journal::visit_verified_store(self.store, stream, |e| {
-            if !(first..=last).contains(&e.header().seq) {
+            if self.cancel.is_cancelled() {
+                return Err(End::Refused(PkgError::Io(CANCELLED.to_owned())));
+            }
+            let seq = e.header().seq;
+            if seq > last {
+                return Err(End::Last);
+            }
+            if seq < first {
                 return Ok(());
             }
             let withheld = e.payload().values.keys().filter(|f| **f != Field::Events);
@@ -173,10 +187,16 @@ impl JournalRead for Places<'_> {
                 header: e.header().to_value(),
                 payload: Some(e.payload().to_value()),
             })
+            .map_err(End::Refused)
         });
-        read.map_err(|e| PkgError::Io(e.to_string()))?
+        match read.map_err(|e| PkgError::Io(e.to_string()))? {
+            Ok(()) | Err(End::Last) => Ok(()),
+            Err(End::Refused(why)) => Err(why),
+        }
     }
 }
+
+const CANCELLED: &str = "cancelled while the journal was read";
 
 /// A refusal of the package in the words of a person.
 fn package_refused(e: &PkgError) -> BusError {
@@ -328,7 +348,9 @@ impl Handler for Host {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Host::run(self, view, ctx, fields(params.value())?, caps.dry_run()).map_err(HandlerError::Refused)
+        let cancelled =
+            |e| if ctx.cancel().is_cancelled() { HandlerError::Cancelled } else { HandlerError::Refused(e) };
+        Host::run(self, view, ctx, fields(params.value())?, caps.dry_run()).map_err(cancelled)
     }
 }
 

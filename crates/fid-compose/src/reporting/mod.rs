@@ -49,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// `inspection` member of the events of an export.
-const OUTPUT: &str = "report_output";
+pub(crate) const OUTPUT: &str = "report_output";
 /// Most bytes of a filled-in report in the journal, below the 16 MiB of a command payload.
 const MAX_REPORT_BYTES: usize = 12 << 20;
 
