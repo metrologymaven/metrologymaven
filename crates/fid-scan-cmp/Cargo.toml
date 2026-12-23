@@ -24,6 +24,8 @@ fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 
 [dev-dependencies]
+# The project-authored solids of fid-geo-cad's tests.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # Test-support only: the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
 

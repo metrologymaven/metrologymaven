@@ -40,6 +40,8 @@ tempfile = "3"
 [dev-dependencies]
 # Every doubt that an alignment can have needs a sentence here.
 fid-align = { path = "../fid-align" }
+# The project-authored solids of fid-geo-cad's tests.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 
 [lints]
 workspace = true

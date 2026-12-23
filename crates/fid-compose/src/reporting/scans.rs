@@ -7,6 +7,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
+use fid_overlay::legend::Unjudged;
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::{Element, Record, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
@@ -125,12 +126,70 @@ impl Open {
     }
 }
 
+/// Measured points of a comparison that have no reference within the search distance. The worst place of the part can be
+/// among them, and no deviation of the report shows it.
+struct Far {
+    /// The number of the comparison, counted from 1.
+    of: usize,
+    points: u64,
+    /// The distance of the farthest, with "at least" where the distance of some is not known. `None` where that says no
+    /// more than the search distance.
+    farthest: Option<String>,
+    searched: String,
+}
+
+impl Far {
+    fn of(of: usize, points: &Unjudged) -> Result<Option<Self>, BusError> {
+        if points.far == 0 {
+            return Ok(None);
+        }
+        let searched = length(points.radius_m)?;
+        let farthest = Some(points.least_m).filter(|m| *m > points.radius_m).map(length).transpose()?;
+        let farthest = farthest.filter(|far| *far != searched).map(|far| match points.farthest_m {
+            Some(_) => far,
+            None => format!("at least {far}"),
+        });
+        Ok(Some(Self { of, points: points.far, farthest, searched }))
+    }
+
+    /// The sentence for the first page.
+    fn said(&self) -> String {
+        let Self { of, points, farthest, searched } = self;
+        let [points_are, were, the_farthest] = match points {
+            1 => ["point of scan comparison", "was", "it"],
+            _ => ["points of scan comparison", "were", "the farthest"],
+        };
+        let away = farthest.as_ref().map_or_else(String::new, |far| format!(": {the_farthest} is {far} away"));
+        format!(
+            "{points} measured {points_are} {of} {were} not judged, because the reference is more than {searched} \
+             away{away}. The deviations of this comparison do not show this. Compare again with a larger search distance."
+        )
+    }
+}
+
+/// The sentence for the first page about `points` of the comparison `of` for which no nearest point of the reference was
+/// found. They are not too far away, or nobody knows it, so a larger search distance does not help.
+fn unanswered(&(of, points): &(usize, usize)) -> String {
+    let [points_are, were, them, they_are] = match points {
+        1 => ["point of scan comparison", "was", "it", "it is"],
+        _ => ["points of scan comparison", "were", "them", "they are"],
+    };
+    format!(
+        "{points} measured {points_are} {of} {were} not judged, because no nearest point of the reference was found for \
+         {them}. No deviation is known there, and {they_are} within no limits."
+    )
+}
+
 /// The comparisons of a project.
 #[derive(Default)]
 pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// Those with points that are too far away to be judged.
+    far: Vec<Far>,
+    /// Those with points that have no answer, and how many.
+    unanswered: Vec<(usize, usize)>,
     /// All scans and models, and what was made from them.
     pub elements: BTreeSet<Uuid>,
     /// What the project has of scans and the report does not show.
@@ -157,7 +216,16 @@ impl Comparisons {
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
         let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
-        missing.into_iter().chain(open).collect()
+        let more = |all: usize| {
+            let more = all.checked_sub(NAMES).filter(|n| *n > 0);
+            more.map(|n| {
+                let comparisons = if n == 1 { "comparison" } else { "comparisons" };
+                format!("The same is true of points of {n} more scan {comparisons}.")
+            })
+        };
+        let far = self.far.iter().take(NAMES).map(Far::said).chain(more(self.far.len()));
+        let lost = self.unanswered.iter().take(NAMES).map(unanswered).chain(more(self.unanswered.len()));
+        missing.into_iter().chain(open).chain(far).chain(lost).collect()
     }
 }
 
@@ -400,10 +468,17 @@ fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Result<Option<LeftOut>, 
     Ok(Some(left))
 }
 
-/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
-fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+/// In which stages the scans of the result `id` were measured.
+enum MeasuredIn {
+    Live(BTreeSet<Uuid>),
+    /// One of them is in no stage any more but this removed one, by its label.
+    Removed(Option<String>),
+}
+
+fn measured_in(view: &dyn StateView, tree: &Tree, id: &Uuid) -> MeasuredIn {
     let live = tree.live_stages();
-    crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
+    let mut found = BTreeSet::new();
+    let removed = crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
         let of: Vec<Uuid> = tree
             .element(&scan)?
             .slots()
@@ -411,9 +486,20 @@ fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String
             .filter(|(_, slot)| slot.digest == Some(digest))
             .map(|(stage, _)| *stage)
             .collect();
-        let gone = of.first().filter(|_| !of.iter().any(|stage| live.contains(stage)))?;
+        let is_live = |stage: &&Uuid| live.contains(*stage);
+        found.extend(of.iter().filter(is_live));
+        let gone = of.first().filter(|_| !of.iter().any(|stage| is_live(&stage)))?;
         Some(super::data::label(tree, gone))
-    })
+    });
+    removed.map_or(MeasuredIn::Live(found), MeasuredIn::Removed)
+}
+
+/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
+fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+    match measured_in(view, tree, id) {
+        MeasuredIn::Live(_) => None,
+        MeasuredIn::Removed(label) => Some(label),
+    }
 }
 
 /// What the project knows about the alignment of a comparison.
@@ -437,7 +523,7 @@ fn facts(
         .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
     let made_from: Vec<String> = made_from.map(|id| name(tree, id, elements.get(id))).collect();
-    let what = [
+    let mut what = vec![
         ("Scan", name(tree, actual, elements.get(actual))),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
@@ -451,7 +537,33 @@ fn facts(
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
+    // Said only where it is so, right below the points that they are among.
+    let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
+    what.splice(below..below, unsure(field)?);
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
+}
+
+/// What a person must know of points without an answer, and of deviations that the reference itself makes uncertain.
+fn unsure(field: &DeviationField) -> Result<Vec<(&'static str, String)>, BusError> {
+    let mut out = Vec::new();
+    let lost = field.not_judged().len();
+    if lost > 0 {
+        let said = format!(
+            "{lost} of the points without a match. No nearest point of the reference was found for them, so no \
+             deviation is known there, and they are within no limits."
+        );
+        out.push(("Points not judged", said));
+    }
+    let loose = field.at_loose_edges();
+    if let Some(most) = loose.iter().map(|x| x.1).max_by(f64::total_cmp) {
+        let said = format!(
+            "{}, measured to edges of the reference that lie off their faces. They are uncertain by up to {}.",
+            loose.len(),
+            millimetres(Some(most))?
+        );
+        out.push(("Uncertain deviations", said));
+    }
+    Ok(out)
 }
 
 /// What the report of a run says of a scan.
@@ -480,7 +592,7 @@ pub(super) fn read(
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
-    points.fill(&state.project, *only);
+    points.fill(&state.project, &crate::scan::points::created(view), *only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -534,19 +646,35 @@ pub(super) fn read(
         ];
         let found = found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open);
         out.open.extend(open.into_iter().chain(found).map(|open| (open, out.all.len())));
-    }
-    // The table of the places has no column for the stage either.
-    let places = points.ids();
-    for id in &places {
-        if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
-            out.left_out.extend(points.leave_out(id, stage));
+        if let Some(points) = state.unjudged.get(id) {
+            out.far.extend(Far::of(out.all.len(), points)?);
         }
+        let lost = field.not_judged().len();
+        out.unanswered.extend((lost > 0).then_some((out.all.len(), lost)));
+    }
+    let places = points.ids();
+    // A run has one stage.
+    if only.is_none() {
+        let mut stages = BTreeMap::new();
+        for id in &places {
+            match measured_in(view, tree, id) {
+                MeasuredIn::Removed(stage) => out.left_out.extend(points.leave_out(id, stage)),
+                MeasuredIn::Live(of) => {
+                    let labels = of.iter().filter_map(|stage| super::data::label(tree, stage));
+                    stages.insert(*id, labels.collect::<Vec<_>>().join(", "));
+                }
+            }
+        }
+        // A project with one stage has nothing to tell apart.
+        points.stages = (tree.live_stages().len() > 1).then_some(stages);
     }
     let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
     let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
     // What a scan was made from is behind the comparison too.
-    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(crate::scan::points::nominals(view, &places));
-    let used = crate::scan::with_sources(view, used.chain(places).collect());
+    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(places);
+    let mut used = crate::scan::with_sources(view, used.collect());
+    used.extend(crate::scan::points::nominals(view, &used));
+    let used = crate::scan::with_sources(view, used);
     let mut not_shown = vec![];
     for (id, element) in elements {
         if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {
@@ -734,6 +862,55 @@ mod tests {
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
+    }
+
+    /// The first page says so of each, with the distance if it is known.
+    #[test]
+    fn points_too_far_away_to_be_judged_are_on_the_first_page() {
+        let far = |of, far, farthest_m, least_m| {
+            let points = Unjudged { far, farthest_m, least_m, radius_m: 0.0002, unmatched: 7, no_answer: 2 };
+            Far::of(of, &points).unwrap()
+        };
+        assert!(far(1, 0, Some(0.), 0.).is_none());
+        let first = |far: Vec<Far>| Comparisons { far, ..Default::default() }.first();
+        let known = far(1, 105, Some(0.0004), 0.0004).unwrap();
+        assert_eq!(
+            first(vec![known]),
+            ["105 measured points of scan comparison 1 were not judged, because the reference is more than 0.2000 mm \
+              away: the farthest is 0.4000 mm away. The deviations of this comparison do not show this. \
+              Compare again with a larger search distance."]
+        );
+        let some_unknown = first(vec![far(1, 105, None, 0.0004).unwrap()]).remove(0);
+        assert!(some_unknown.contains("away: the farthest is at least 0.4000 mm away."), "{some_unknown}");
+        // A distance that is not known, or that reads like the search distance, says nothing more.
+        for unknown in [far(2, 1, None, 0.0002), far(2, 1, Some(0.000_200_01), 0.000_200_01)] {
+            assert_eq!(
+                first(vec![unknown.unwrap()]),
+                ["1 measured point of scan comparison 2 was not judged, because the reference is more than 0.2000 mm \
+                  away. The deviations of this comparison do not show this. Compare again with a larger search distance."]
+            );
+        }
+        let many = (1..=7).map(|of| far(of, 3, Some(0.0004), 0.0004).unwrap()).collect();
+        let said = first(many);
+        assert_eq!(said.len(), 6);
+        assert_eq!(said[5], "The same is true of points of 2 more scan comparisons.");
+    }
+
+    /// Points without an answer are not said to be too far away, and nothing says that a larger search distance helps.
+    #[test]
+    fn points_without_an_answer_are_on_the_first_page() {
+        let first = |unanswered| Comparisons { unanswered, ..Default::default() }.first();
+        assert_eq!(
+            first(vec![(1, 1), (3, 2)]),
+            [
+                "1 measured point of scan comparison 1 was not judged, because no nearest point of the reference was \
+                 found for it. No deviation is known there, and it is within no limits.",
+                "2 measured points of scan comparison 3 were not judged, because no nearest point of the reference was \
+                 found for them. No deviation is known there, and they are within no limits."
+            ]
+        );
+        let said = first((1..=6).map(|of| (of, 1)).collect());
+        assert_eq!((said.len(), said[5].as_str()), (6, "The same is true of points of 1 more scan comparison."));
     }
 
     #[test]
