@@ -1245,7 +1245,7 @@ impl<'a> FaceProjector<'a> {
 /// micrometres beyond the apex, and the edges to it then cross over. A face with material on both
 /// nappes has an edge on each of them that does not cross over (or meets the apex); without one, the
 /// face lies on the nappe that its edges reach farther into.
-pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
+pub fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
     let reach = NappeReach::of(trim, r0, half_angle)?;
     if reach.whole == [true; 2] {
         return None;

@@ -460,6 +460,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), body.get("id").cloned().unwrap_or(CValue::Null));
+    crate::shape::warn(&mut out);
     Ok(CValue::Obj(out))
 }
 
@@ -562,6 +563,7 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest_schema("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "`first` or `second`.")),
         ],
     );
@@ -579,6 +581,7 @@ fn result_schema() -> CValue {
             ),
             ("length", saying(length(), "The distance, for the variants that give one. From a sphere and from the wall of a cylinder it is positive outside and negative inside; for point_plane and deviation_along it is positive toward `toward`; anything else is never negative.")),
             ("output_digest", digest_schema("The digest of the exact value.")),
+            fid_fit_cmd::proof::warnings_schema(),
         ],
     )
 }

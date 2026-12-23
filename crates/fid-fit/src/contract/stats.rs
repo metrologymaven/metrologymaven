@@ -581,10 +581,17 @@ fn finish_stats_from_summary(r: &[f64], sum_pair: Pair, mut min: f64, mut max: f
 
 impl ResidualStats {
     /// The width of the zone of a minimum-zone fit of `p`, from its residuals: their range, or for a 3D
-    /// line, whose residuals are distances from the axis, the diameter `2 max` of the cylinder.
+    /// line, whose residuals are distances from the axis, the diameter `2 max` of the cylinder. The zone of
+    /// a cone, an ellipse, a slot, a rectangle and a given curve (a polyline) lies evenly about the feature: twice the largest residual
+    /// without its sign.
     pub fn zone_width(&self, p: Primitive) -> f64 {
         if p == Primitive::Line3 {
             2.0 * self.max
+        } else if matches!(
+            p,
+            Primitive::Cone | Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle | Primitive::Polyline
+        ) {
+            2.0 * if self.max > -self.min { self.max } else { -self.min }
         } else {
             self.max - self.min
         }

@@ -25,7 +25,7 @@ use fid_solv::cert::{CertError, RowLabel};
 use fid_solv::conic::{Cone, ConicProblem, ConicProblemBuilder, Csc};
 use fid_solv::seq::LinearisableProblem;
 
-use crate::contract::V3;
+use crate::contract::{Stop, V3};
 
 /// Exact-penalty factor of the merit: above the point rows' multiplier sum, which is 1
 /// (stationarity in `r`). Every LP step is feasible (module note), so the penalty only meets
@@ -75,6 +75,7 @@ pub(crate) struct Mic<'a> {
     pub data_scale: f64,
     /// The primary start, used by `start_from_set` when the closed form has no solution.
     pub start: Vec<f64>,
+    pub stop: Stop<'a>,
 }
 
 impl Mic<'_> {
@@ -323,6 +324,10 @@ impl ActiveSetProblem for Mic<'_> {
 
     fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
         let (c, r) = self.split(p)?;
+        // The caller of the solver asks again and says so.
+        if self.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         let mut out = Vec::new();
         out.try_reserve_exact(self.n_pts() + self.a.len()).map_err(|_| cb("allocation"))?;
         for row in self.all_rows() {
@@ -401,6 +406,9 @@ impl LinearisableProblem for Mic<'_> {
     /// point and `a_k . dc <= b_k - a_k . c` for every facet (all rows of the nonnegative
     /// cone), `m0 = -r`.
     fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+        if self.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         let (c, r) = self.split(p)?;
         let m = self.n_pts() + self.a.len();
         let np = self.np();
@@ -476,6 +484,7 @@ mod tests {
             len_scale: 0.5,
             data_scale: 1.1,
             start: vec![0.0, 0.0, 0.5],
+            stop: Stop::NEVER,
         };
         let l = |point, side| RowLabel { point, side };
         let s = p.start_from_set(&[l(0, 0), l(1, 0), l(2, 0)]).unwrap();
@@ -506,6 +515,7 @@ mod tests {
             len_scale: 0.5,
             data_scale: 1.0,
             start: vec![0.0, 0.0, 0.5],
+            stop: Stop::NEVER,
         };
         assert_eq!(p.objective(&[0.0, 0.0, 0.5]).unwrap(), -0.5);
         // Infeasible radius: penalised.

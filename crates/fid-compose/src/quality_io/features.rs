@@ -34,14 +34,14 @@ fn lift(f: F, body: &Fields) -> Result<F, BusError> {
     let o = vector::<3>(plane, "origin").map_err(bad)?;
     let u = vector::<3>(plane, "u").map_err(bad)?;
     let v = vector::<3>(plane, "v").map_err(bad)?;
+    // A value of before the rules of the heights has its plane through the origin wherever the points are.
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let height = fid_fit_cmd::rules::height(body);
+    let o: [f64; 3] = std::array::from_fn(|i| o[i] + height * n[i]);
     let project = |[x, y]: [f64; 2], origin: [f64; 3]| std::array::from_fn(|i| origin[i] + u[i] * x + v[i] * y);
     Ok(match f {
         F::Line2 { p, d } => F::Line3 { p: project(p, o), d: project(d, [0.; 3]) },
-        F::Circle2 { c, r } => F::Circle3 {
-            c: project(c, o),
-            r,
-            n: [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]],
-        },
+        F::Circle2 { c, r } => F::Circle3 { c: project(c, o), r, n },
         other => other,
     })
 }
@@ -78,7 +78,7 @@ pub(super) fn plan(
     let Obj(args) = value else { return Err(bad("bad_params")) };
     let Some(Arr(ids)) = args.get("elements") else { return Err(bad("missing elements")) };
     let mut seen = BTreeSet::new();
-    let mut data = vec![];
+    let (mut data, mut remarks) = (vec![], vec![]);
     let geometry_state = host.geometry.snapshot(view)?;
     for id in ids {
         let Str(id) = id else { return Err(bad("bad ID")) };
@@ -97,6 +97,7 @@ pub(super) fn plan(
         let geom = if e.type_id().starts_with("feature.") {
             let (_, v) = fid_geo_cmd::valued::current_value(view, &id, e.type_id(), &tree.active_stage())?;
             let Obj(body) = v else { return Err(bad("invalid feature")) };
+            remarks.extend(said(body).into_iter().map(|text| (id, text)));
             let feature = fid_fit_cmd::shape::feature_of(body.get("feature")).map_err(bad)?;
             let g = geometry(lift(feature, body)?)?;
             if g.as_ref().is_some_and(|g| g.kind().extent_kind().is_some()) {
@@ -125,8 +126,56 @@ pub(super) fn plan(
     // The export event journals this exact UTC with its writer options. The
     // bus independently timestamps the later append under its commit lock.
     let now = crate::observe::utc_now()?;
-    stepw::export_plan(&geometry_state.frames, &available, &now, &host.version(), value).map_err(|e| match e.element {
+    let made = stepw::export_plan(&geometry_state.frames, &available, &now, &host.version(), value);
+    let (params, mut doc) = made.map_err(|e| match e.element {
         Some(id) => bad(format!("{} {id}", e.code)),
         None => bad(e.code),
-    })
+    })?;
+    doc.remarks = remarks;
+    Ok((params, doc))
+}
+
+/// What whoever gets the file must know of a feature in it: that it is not where it was recorded, and what is said of
+/// its value everywhere else.
+fn said(body: &Fields) -> Vec<String> {
+    let height = fid_fit_cmd::rules::height(body);
+    let moved = (height != 0.0).then(|| {
+        format!(
+            "is exported {:.4} mm along the normal of its plane from where it was recorded, at the height of its points",
+            1000.0 * height
+        )
+    });
+    moved.into_iter().chain(fid_fit_cmd::warnings(body)).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// A circle and a line of before the heights were looked at: their plane is that through the origin, and the points
+    /// are 20 mm above it.
+    #[test]
+    fn an_older_value_is_lifted_to_its_points() {
+        let body = |rules: &str, point: &str| {
+            let v = format!(
+                r#"{{"frame":{{"origin":{point},"u":[0,0,1],"v":[1,0,0]}},"off_plane":{{"max":0.02,"min":0.02}},
+                "params":{{"constraints":{{"plane":{{"normal":[0,1,0],"point":{point}}}}}}}{rules}}}"#
+            );
+            let Obj(body) = fid_canon::parse(v.as_bytes()).unwrap() else { panic!() };
+            body
+        };
+        let height = |f: F, body: &Fields| match lift(f, body).unwrap() {
+            F::Circle3 { c, .. } => c[1],
+            F::Line3 { p, .. } => p[1],
+            _ => panic!(),
+        };
+        let new = r#","rules":{"plane_point":"given","version":2}"#;
+        for f in [F::Circle2 { c: [0.001, 0.002], r: 0.01 }, F::Line2 { p: [0.0, 0.001], d: [1.0, 0.0] }] {
+            assert_eq!(height(f.clone(), &body("", "[0,0,0]")), 0.02);
+            // Of a plane that the call named, then or now, the feature lies in that plane.
+            assert_eq!(height(f.clone(), &body("", "[0,0.01,0]")), 0.01);
+            assert_eq!(height(f, &body(new, "[0,0,0]")), 0.0);
+        }
+    }
 }

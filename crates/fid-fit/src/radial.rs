@@ -36,7 +36,7 @@ use fid_num::la::{svd, Mat};
 use fid_num::{red, NumError};
 use fid_solv::conic::{solve_lp, Cone, ConicProblemBuilder, Csc};
 
-use crate::contract::{FitError, V3};
+use crate::contract::{FitError, Stop, V3};
 use crate::mic_tr::{DIRS2, DIRS3};
 
 const OP: &str = "fit.radial";
@@ -84,9 +84,11 @@ impl Foot {
 /// Points in the frame of a start axis: `z` along it, `z = -h` and `z = h` the planes through the first
 /// and the last point. An axis `x = (x1, y1, x2, y2)` crosses them at `(x1, y1)` and `(x2, y2)`.
 #[derive(Debug, Clone)]
-pub(crate) struct Cloud {
+pub(crate) struct Cloud<'a> {
     pub l: Vec<f64>,
     pub h: f64,
+    /// Asked by whoever searches in the cloud.
+    pub stop: Stop<'a>,
 }
 
 /// The frame of a [`Cloud`].
@@ -105,9 +107,14 @@ impl AxisFrame {
     }
 }
 
-impl Cloud {
+impl<'a> Cloud<'a> {
     /// The points `q` about the axis through `p0` along `a`, with `e1`, `e2` normal to it.
-    pub fn about(q: &[f64], (p0, a): (V3, V3), (e1, e2): (V3, V3)) -> Result<(AxisFrame, Cloud), FitError> {
+    pub fn about(
+        q: &[f64],
+        (p0, a): (V3, V3),
+        (e1, e2): (V3, V3),
+        stop: Stop<'a>,
+    ) -> Result<(AxisFrame, Cloud<'a>), FitError> {
         let mut l = Vec::new();
         l.try_reserve_exact(q.len()).map_err(|_| num("allocation_failed"))?;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -121,7 +128,7 @@ impl Cloud {
         let z0 = lo + 0.5 * (hi - lo);
         l.chunks_exact_mut(3).for_each(|x| x[2] -= z0);
         let mid = [0, 1, 2].map(|k| p0[k] + z0 * a[k]);
-        Ok((AxisFrame { mid, a, e1, e2 }, Cloud { l, h: 0.5 * (hi - lo) }))
+        Ok((AxisFrame { mid, a, e1, e2 }, Cloud { l, h: 0.5 * (hi - lo), stop }))
     }
 
     pub fn n(&self) -> usize {
@@ -160,7 +167,7 @@ pub(crate) enum Shape<'a> {
         q: &'a [f64],
         dim: usize,
     },
-    Axis(&'a Cloud),
+    Axis(&'a Cloud<'a>),
 }
 
 /// What is minimised: the zone, the circumscribed radius, or minus the inscribed one.
@@ -184,6 +191,7 @@ pub(crate) struct Radial<'a> {
     pub shape: Shape<'a>,
     pub goal: Goal,
     pub region: Option<Region>,
+    pub stop: Stop<'a>,
 }
 
 /// The largest and the smallest distance.
@@ -320,6 +328,7 @@ impl Radial<'_> {
             if side < BOX_MIN || s.hi - s.lo <= rounding {
                 break;
             }
+            self.stop.go_on()?;
             self.near(&d, &mut rows)?;
             let Some((step, act)) = self.program(&x, &d, s, &rows, k, side)? else {
                 side /= 4.0;
@@ -558,7 +567,7 @@ impl Radial<'_> {
                 let own: Vec<f64> = set.iter().zip(&l).filter(|(r, _)| r.1 == *side).map(|(_, v)| *v).collect();
                 *bj = if *side { 1.0 } else { -1.0 } - red::sum(&own)?;
             }
-            let step = pseudo_solve(&a, &b)?;
+            let Some(step) = pseudo_solve(&a, &b)? else { return Ok(None) };
             let mut size = 0.0;
             for (x, s) in x.iter_mut().zip(step.iter().take(m)) {
                 *x += k * s;
@@ -624,9 +633,13 @@ fn power_of_two(x: f64) -> f64 {
     }
 }
 
-/// The shortest `v` that comes closest to `a v = b`: the pseudo-inverse of a square matrix.
-fn pseudo_solve(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
-    let dec = svd(&Mat::from_rows(a)?, RCOND)?;
+/// The shortest `v` that comes closest to `a v = b`: the pseudo-inverse of a square matrix. `None` if the
+/// decomposition does not converge.
+fn pseudo_solve(a: &[Vec<f64>], b: &[f64]) -> Result<Option<Vec<f64>>, FitError> {
+    let dec = match svd(&Mat::from_rows(a)?, RCOND) {
+        Err(NumError::NoConvergence { .. }) => return Ok(None),
+        dec => dec?,
+    };
     let cut = RCOND * dec.sigma().first().copied().unwrap_or(0.0);
     let mut out = vec![0.0; b.len()];
     for (j, &s) in dec.sigma().iter().enumerate().filter(|(_, s)| **s > cut) {
@@ -635,7 +648,7 @@ fn pseudo_solve(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, FitError> {
             *o += t * v;
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]
@@ -653,7 +666,7 @@ mod tests {
     }
 
     fn ball(q: &[f64], goal: Goal) -> Radial<'_> {
-        Radial { shape: Shape::Ball { q, dim: 2 }, goal, region: None }
+        Radial { shape: Shape::Ball { q, dim: 2 }, goal, region: None, stop: Stop::NEVER }
     }
 
     /// Two opposite points hold the smallest circle, whatever the scale of the form.

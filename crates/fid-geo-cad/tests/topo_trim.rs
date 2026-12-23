@@ -494,20 +494,28 @@ fn nurbs_surface_and_nurbs_pcurves() {
     assert!(matches!(classify_uv(&idx, 0.5, -0.01, tol), Err(TrimError::OutsideDomain { .. })));
 }
 
-/// A face with no loops is the whole surface.
+/// A face with no loops is the whole surface, whether that repeats in no, one or two directions.
 #[test]
 fn no_loops_is_whole_surface() {
-    let s = SurfaceDef::analytic(fid_geo_cad::SurfaceParams::Plane {
-        frame: fid_geo_cad::Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] },
-    })
-    .unwrap();
-    let mut bb = BodyBuilder::new([9; 16]);
-    let f = bb.add_face(s, Sense::Same, vec![], None);
-    bb.add_shell(vec![f], false);
-    let body = bb.build().unwrap();
-    let fx = first_face(&body);
-    let idx = index(&body, fx);
-    assert_eq!(classify_uv(&idx, 123.0, -4.0, 1e-7), Ok(TrimClass::Inside));
+    use fid_geo_cad::SurfaceParams as P;
+    let frame = fid_geo_cad::Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] };
+    for (s, u, v) in [
+        (P::Plane { frame }, 123.0, -4.0),
+        (P::Cylinder { frame, radius: 2.0 }, 3.0, -4.0),
+        (P::Cone { frame, radius: 2.0, half_angle: 0.5 }, 3.0, -4.0),
+        (P::Sphere { frame, radius: 2.0 }, 3.0, -1.5),
+        (P::Torus { frame, major_radius: 2.0, minor_radius: 0.5 }, 3.0, 6.0),
+    ] {
+        for sense in [Sense::Same, Sense::Reversed] {
+            let mut bb = BodyBuilder::new([9; 16]);
+            let f = bb.add_face(SurfaceDef::analytic(s).unwrap(), sense, vec![], None);
+            bb.add_shell(vec![f], false);
+            let body = bb.build().unwrap();
+            let idx = index(&body, first_face(&body));
+            assert_eq!(classify_uv(&idx, u, v, 1e-7), Ok(TrimClass::Inside), "{s:?}");
+            assert!(matches!(classify_uv(&idx, f64::NAN, v, 1e-7), Err(TrimError::OutsideDomain { .. })));
+        }
+    }
 }
 
 fn first_face(body: &Body) -> FaceIx {

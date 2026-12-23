@@ -365,6 +365,104 @@ fn step_lifts_projected_features_and_uses_the_host_frame_tree() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// A circle at 20 mm whose call names the normal only is exported at 20 mm. One whose plane the call puts somewhere else
+/// stays there, and whoever shows it hears how far it is from its points.
+#[test]
+fn a_projected_circle_is_exported_at_the_height_of_its_points() {
+    let base = start("step-height");
+    let points = fid_canon::parse(b"[[0.01,0.02,0],[0,0.02,0.01],[-0.01,0.02,0],[0,0.02,-0.01]]").unwrap();
+    let made =
+        send(&mut project(&base), "geo.create_point_set@1", obj(&[("name", s("Round points")), ("points", points)]));
+    let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+    let export = |given: Option<&str>, file: &str| {
+        let mut call =
+            vec![("element", s(&id)), ("name", s(file)), ("plane_normal", fid_canon::parse(b"[0,1,0]").unwrap())];
+        call.extend(given.map(|p| ("plane_point", fid_canon::parse(p.as_bytes()).unwrap())));
+        let fit = send(&mut project(&base), "fit.ls_circle2@1", obj(&call));
+        assert_eq!(fit.outcome, Outcome::Committed, "{fit:?}");
+        let element = text_at(&fit.result.unwrap(), &["element"]).unwrap();
+        let shown = send(&mut project(&base), "project.show_value@1", obj(&[("id", s(&element))]));
+        assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+        let Obj(shown) = shown.result.unwrap() else { panic!() };
+        let target = format!("root:work/{file}.step");
+        let params = obj(&[("elements", Arr(vec![s(&element)])), ("target", s(&target)), ("unit", s("mm"))]);
+        let out = send(&mut project(&base), "export.cad_step@1", params);
+        assert_eq!(out.outcome, Outcome::Committed, "{out:?}");
+        let doc = fs::read_to_string(base.join(format!("{file}.step"))).unwrap();
+        let at = |y: &str| doc.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(y));
+        ([at(",20."), at(",5.")], shown.get("warnings").cloned())
+    };
+    assert_eq!(export(None, "own"), ([true, false], None));
+    let ([own, given], said) = export(Some("[0,0.005,0]"), "given");
+    assert!(given && !own);
+    assert!(format!("{said:?}").contains("the points are 15 to 15 mm from it"), "{said:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// Circle, line, ellipse, slot and rectangle in a plane that is none of the axes', the call naming the normal only: each
+/// is exported where its points are, or refused by its kind, and never lands in the plane through the origin.
+#[test]
+fn features_in_a_leaning_plane_are_exported_where_they_are() {
+    let base = start("step-leaning");
+    // Two unit vectors and the normal, and a place that is far from the origin along it.
+    let (u, v, n) = ([0.6, 0.0, -0.8], [0.0, 1.0, 0.0], [0.8, 0.0, 0.6]);
+    let at = [0.05, 0.02, 0.07];
+    let place = |[x, y]: [f64; 2]| CValue::Arr((0..3).map(|j| CValue::Num(at[j] + x * u[j] + y * v[j])).collect());
+    let turn = |i: usize, count: usize| (core::f64::consts::TAU * i as f64 / count as f64).sin_cos();
+    let round = |a: f64, b: f64| (0..24).map(|i| turn(i, 24)).map(|(s, c)| [a * c, b * s]).collect::<Vec<_>>();
+    let mut slot: Vec<[f64; 2]> =
+        (0..9).flat_map(|i| [-1.0, 1.0].map(|s| [-0.02 + 0.005 * f64::from(i), s * 0.01])).collect();
+    slot.extend(round(0.01, 0.01).into_iter().map(|[x, y]| [x + if x > 0.0 { 0.02 } else { -0.02 }, y]));
+    let mut frame: Vec<[f64; 2]> =
+        (0..9).flat_map(|i| [-1.0, 1.0].map(|s| [-0.02 + 0.005 * f64::from(i), s * 0.01])).collect();
+    frame.extend((0..5).flat_map(|i| [-1.0, 1.0].map(|s| [s * 0.025, -0.008 + 0.004 * f64::from(i)])));
+    let kinds = [
+        ("fit.ls_circle2@1", round(0.01, 0.01), vec![]),
+        ("fit.ls_line2@1", vec![[-0.01, 0.0], [0.0, 0.0], [0.01, 0.0]], vec![]),
+        ("fit.ls_ellipse@1", round(0.02, 0.01), vec![]),
+        ("fit.ls_slot@1", slot, vec![]),
+        ("fit.ls_rectangle@1", frame, vec![("corner", s("sharp"))]),
+    ];
+    let mut exported = 0;
+    for (k, (command, flat, more)) in kinds.into_iter().enumerate() {
+        let points = CValue::Arr(flat.into_iter().map(place).collect());
+        let set = obj(&[("name", s(&format!("points {k}"))), ("points", points)]);
+        let made = send(&mut project(&base), "geo.create_point_set@1", set);
+        let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+        let mut call =
+            vec![("element", s(&id)), ("name", s(command)), ("plane_normal", CValue::Arr(n.map(CValue::Num).to_vec()))];
+        call.extend(more);
+        let fit = send(&mut project(&base), command, obj(&call));
+        assert_eq!(fit.outcome, Outcome::Committed, "{command}: {fit:?}");
+        let element = text_at(&fit.result.unwrap(), &["element"]).unwrap();
+        let target = format!("root:work/leaning{k}.step");
+        let params = obj(&[("elements", Arr(vec![s(&element)])), ("target", s(&target)), ("unit", s("mm"))]);
+        let out = send(&mut project(&base), "export.cad_step@1", params);
+        if out.outcome != Outcome::Committed {
+            let says = format!("{out:?}");
+            assert!(k > 1 && says.contains("unsupported") && says.contains(&element), "{command}: {says}");
+            continue;
+        }
+        exported += 1;
+        // Every point of the file that is not the origin of the world is in the plane of the points.
+        let doc = fs::read_to_string(base.join(format!("leaning{k}.step"))).unwrap();
+        let mut seen = 0;
+        for line in doc.lines().filter(|l| l.contains("CARTESIAN_POINT(")) {
+            let inside = line.rsplit_once('(').unwrap().1.split(')').next().unwrap();
+            let p: Vec<f64> = inside.split(',').map(|x| x.trim().parse().unwrap()).collect();
+            if p.iter().all(|x| *x == 0.0) {
+                continue;
+            }
+            let height: f64 = (0..3).map(|j| (p[j] - 1000.0 * at[j]) * n[j]).sum();
+            assert!(height.abs() < 1e-6, "{command}: {line}");
+            seen += 1;
+        }
+        assert!(seen > 0, "{command}: {doc}");
+    }
+    assert!(exported >= 2);
+    fs::remove_dir_all(base).unwrap();
+}
+
 /// Import, clean, compare: every step on the bus of `fid`, in sessions of their own.
 #[test]
 fn an_imported_mesh_can_be_cleaned_and_compared() {

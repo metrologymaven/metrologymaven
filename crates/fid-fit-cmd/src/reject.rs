@@ -43,9 +43,10 @@ pub const COMMAND: &str = "fit.reject_outliers";
 /// The policies that a call can name.
 pub const POLICIES: [PolicyKind; 3] = [PolicyKind::NSigma, PolicyKind::RobustScale, PolicyKind::Ransac];
 
-/// The fits that can run under a policy: those without options of their own.
+/// The fits that can run under a policy: those with the parameters of the contract, other options at their
+/// defaults. `fid-filter` has no distance from a torus or a paraboloid.
 pub fn fits() -> impl Iterator<Item = &'static FitCommand> {
-    commands().filter(|c| matches!(c.fit, Runner::Plain(_)))
+    commands().filter(|c| matches!(c.fit, Runner::Plain(_)) && !c.torus() && !c.dish())
 }
 
 /// The algorithm IDs of the policies.
@@ -138,6 +139,7 @@ pub(crate) fn read(o: &BTreeMap<String, CValue>) -> Result<(&'static FitCommand,
     let c = fits().find(|c| name_of(c) == name).ok_or_else(|| schema("fit must be the name of a fit"))?;
     for (key, takes) in [
         ("direction", c.direction),
+        ("near", c.near()),
         ("plane_normal", c.plane),
         ("plane_point", c.plane),
         ("radius", c.radius),
@@ -196,6 +198,7 @@ impl Rejection {
         let settings = (&self.spec, self.max_iterations);
         let o = match reject_outliers(fit, pts, (params, extra.seed), settings, None, cancelled) {
             Err(RunError::Cancelled) => return Ok(None),
+            Err(RunError::Fit(e) | RunError::NoFirstFit(e)) if e.code() == "cancelled" => return Ok(None),
             r => r.map_err(|e| run_error(&e))?,
         };
         let run = (self.max_iterations, o.iterations, o.stop);
@@ -209,7 +212,7 @@ impl Rejection {
             let words = warning(&name_at(c), r);
             r.insert("warning".to_string(), words);
         }
-        let found = Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None, axis: None };
+        let found = Found { flag: o.local_optimum_only, ..Found::of(o.fit) };
         Ok(Some((found, rejection)))
     }
 }
@@ -470,8 +473,9 @@ fn params_schema(common: Vec<(&str, CValue)>) -> CValue {
         ("min_inliers", count("For `ransac`: the call is refused when fewer points agree.", 1.0, MAX_POINTS)),
         ("seed", count("Seed of the samples of `ransac`, for which it must be given, and of the random starts of a fit that has them. The same seed gives the same result.", 0.0, MAX_SEED)),
         ("direction", three(limited(ratio()), "Fixed direction or normal, for a fit that takes one.")),
+        ("near", three(limited(ratio()), "About where the axis points, for example [0, 0, 1], for a cylinder whose axis is fitted.")),
         ("plane_normal", three(limited(ratio()), "Normal of the projection plane, for a fit in a plane, which needs it.")),
-        ("plane_point", three(limited(length()), "A point of the projection plane; the world origin if omitted.")),
+        ("plane_point", three(limited(length()), "A point of the projection plane; if omitted, the plane is at the height of the points, half way between the lowest and the highest along the normal.")),
         ("radius", saying(limited(length()), "Fixed radius, for a fit that takes one.")),
         ("min_coverage", saying(within(angle(), 0.0, core::f64::consts::TAU), "Least coverage, for a fit that takes one.")),
     ]);
@@ -615,9 +619,16 @@ fn result_schema() -> CValue {
             ("element", defs::id("The new feature's ID.")),
             ("feature", feature_schema()),
             ("frame", saying(frame, "The coordinates of a fit in a plane.")),
-            ("local_optimum_only", described("boolean", "A better fit could not be ruled out.")),
+            (
+                "local_optimum_only",
+                described(
+                    "boolean",
+                    "Some starts of the search ended at another result: doubt this one. False is no proof.",
+                ),
+            ),
             ("off_plane", saying(off, "How far all points of the input lie from the projection plane.")),
             crate::proof::schema(),
+            crate::proof::warnings_schema(),
             ("output_digest", digest("The digest of the exact result of the kernel.")),
             ("rejection", rejection_schema()),
             ("stats", stats),

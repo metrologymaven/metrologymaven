@@ -65,7 +65,12 @@ Fits a polyline with a caller-given number of vertices to points ordered along a
 
 ## Open questions
 
-- None.
+- **Built, not flagged (2026-12-22).** `fid-fit` module `ls_poly` with the command `fit.ls_polyline@1`. AC-1 to AC-3 have tests (`tests/ls_poly.rs`, `fid-compose/tests/fit_more.rs`) against a reference made in 60-digit Decimal; of AC-4 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **Other starts and another solver than the Design names.** Runs of equal length alone fail for segments of different lengths. The cuts with the least sum about the lines of the runs are searched, over all of them for up to 512 points and beyond that between some short runs; runs made by joining neighbours are a second start. The solver is a Levenberg-Marquardt of its own with block tridiagonal equations: `fid_solv::nlls` is dense, and its time grows with the square of the vertices for each point. There is no cap of 20 reassignment rounds, only `max_iter`.
+- **Free ends.** The sum of squares does not tell where an end lies along its segment. It is put to the foot of the outermost point.
+- **Order (REQ-003)** is judged on the result and, where the solver fails, on its start: on a rough start good points can seem out of order. A point must not fall behind the farthest one before it, which is stricter than the requirement's consecutive points: many small steps back are one long one. Where a tenth of the points falls behind on the start nothing is solved. Each point is taken to its nearest segment, so a curve that crosses itself at a point is refused too. The default `order_tol` of 0.1 mm is a choice of this project [unverified]. A closed outline whose last point comes back to the first segment is refused as `not_ordered`.
+- A bend that is too slight for the noise does not hold its vertex and is refused (`ill_conditioned`, measure `vertex`); the leaf does not name this case. The limit, a quarter of the shorter segment, is a choice of this project [unverified].
+- Measured on x86-64: 100 000 points and 100 vertices 0.67 s, a million points 1.1 s, 100 000 points and 1 024 vertices 0.86 s; the budget of 0.3 s is missed since the best cuts are searched, without which uneven profiles came out wrong. A cloud without any order takes minutes with a very large `order_tol`; the fit asks at every step whether it is still wanted.
 
 ## Children
 

@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.DERIV.EDGE). Cite designators and clause numbers only; never paste standards text.
+id = "construct.extract_edge.brep_edge@1.0.0"
+title = "Edge of a CAD body as a polyline"
+method = "Halves the parameter range until an upper bound on the distance between curve and chord is within the tolerance: the height of the arc for a circle, the bound by the second derivative for an ellipse, the control points of the piece for a NURBS curve. The ends are the vertices of the edge."
+applicability = "One edge with a curve in space."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.EDGE.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "An edge that the body does not have fails with unknown_edge, one without a curve in space with no_curve.",
+  "A vertex farther from the curve than the tolerance fails as an end_vertex mismatch.",
+  "A tolerance that 30 halvings do not reach fails as ill-conditioned, chord_depth.",
+]
+validation = "A plate with straight, circular, elliptic and NURBS edges, checked at 10 times the sampling for tolerances from 0.1 mm to 1 nm."

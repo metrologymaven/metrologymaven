@@ -265,3 +265,17 @@ fn all_rows_have_cards() {
         assert_eq!(r.dry_run().as_str(), "R1");
     }
 }
+
+#[test]
+fn the_rows_on_nominal_geometry_have_cards() {
+    let rows = fid_construct::nominal::command_rows().unwrap();
+    let names: Vec<_> = rows.iter().map(|r| r.command().to_string()).collect();
+    assert_eq!(names, ["construct.sample_surface_points@1", "construct.extract_edge@1"]);
+    for r in &rows {
+        assert_eq!((r.side_effect().as_str(), r.dry_run().as_str(), r.algorithms().len()), ("W2", "R1", 3));
+        for a in r.algorithms() {
+            let card = std::fs::read_to_string(format!("{}/cards/{a}.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            assert!(card.contains(&format!("id = \"{a}\"")));
+        }
+    }
+}

@@ -415,8 +415,8 @@ fn ac6_command_rows_declare_quantity_and_unit() {
             }
         }
     }
-    // ls 16, mz 15, mi 3 (circle2, sphere, cylinder: KRN.ENV.MIC.TR), mc 4, tan 3.
-    assert_eq!(count, 16 + 15 + 3 + 4 + 3);
+    // ls 16, mz 10 (KRN.MZ.EXT.UNDEF), mi 3 (circle2, sphere, cylinder: KRN.ENV.MIC.TR), mc 4, tan 3.
+    assert_eq!(count, 16 + 10 + 3 + 4 + 3);
 }
 
 fn tamper(f: impl Fn(&mut CommandRow)) -> Result<(), RowError> {
@@ -450,13 +450,20 @@ fn ac6_row_validation_errors() {
 
 #[test]
 fn algorithm_ids_and_undefined_methods() {
-    let id = algorithm_id(Primitive::Circle3, Method::MinimumZone, (1, 0, 2)).unwrap();
-    assert_eq!(id.to_string(), "fit.circle3.mz@1.0.2");
+    let id = algorithm_id(Primitive::Circle3, Method::LeastSquares, (1, 0, 2)).unwrap();
+    assert_eq!(id.to_string(), "fit.circle3.ls@1.0.2");
     assert_eq!(AlgorithmId::parse(&id.to_string()).unwrap(), id);
     assert_eq!(
         algorithm_id(Primitive::Plane, Method::MaximumInscribed, (1, 0, 0)).unwrap_err(),
         FitError::MethodUndefined { primitive: Primitive::Plane, method: Method::MaximumInscribed }
     );
+    // KRN.MZ.EXT.UNDEF REQ-002.
+    for p in [Primitive::Point, Primitive::Circle3, Primitive::Torus, Primitive::Paraboloid, Primitive::Spline] {
+        assert_eq!(
+            algorithm_id(p, Method::MinimumZone, (1, 0, 0)).unwrap_err(),
+            FitError::MethodUndefined { primitive: p, method: Method::MinimumZone }
+        );
+    }
     for &p in Primitive::ALL {
         assert_eq!(Primitive::parse(p.slug()), Some(p));
         assert!(p.requirement().min_points >= 1 && p.requirement().rank <= 3);

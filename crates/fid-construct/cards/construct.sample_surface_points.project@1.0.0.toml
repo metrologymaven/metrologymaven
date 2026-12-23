@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.DERIV.SPT). Cite designators and clause numbers only; never paste standards text.
+id = "construct.sample_surface_points.project@1.0.0"
+title = "Surface points by perpendicular projection"
+method = "Finds the closest point of the trimmed face or of the body, and gives it when it is the foot of a perpendicular, with the outward normal there."
+applicability = "One face or a whole body, and up to 10000 locations in the coordinates of the body."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.SPT.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A foot outside the trimmed region gives outside_trim, nothing within the maximum distance no_projection, and several equally close points not_unique (equal up to 64 roundings of the largest coordinate), each for that location only.",
+  "A location on a sharp edge has two normals and gives no_normal.",
+  "Two equally close points within one NURBS face are not looked for.",
+]
+validation = "1000 seeded locations at a trimmed biquadratic face with a hole against its closed form, and hand-labelled points of a box."

@@ -15,6 +15,12 @@ use std::time::Duration;
 /// modules included. Absolute, so it also resolves under the wasm32 test runner.
 pub const WORKSPACE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
+/// The text of a file of the workspace, named from its root: for a test that stands in the sources of a kernel crate,
+/// which name no function of `std::fs` (`KNP1-IO-FS`).
+pub fn workspace_text(path: &str) -> std::io::Result<String> {
+    std::fs::read_to_string(format!("{WORKSPACE_ROOT}/{path}"))
+}
+
 /// Incremental SHA-256 that prints as `sha256:<64 lowercase hex>`.
 #[derive(Default, Clone)]
 pub struct Sha256Hasher(Sha256);

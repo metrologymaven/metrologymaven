@@ -91,6 +91,17 @@
 //! 13. **Tolerance of the cross-check.** First `CROSS_TOL * R` plus the certificate's bound; when that is
 //!     inconclusive, [`FORM_TOL`] of the zone about the fitted axis. `gap` is the one that passed.
 //!
+//! 14. **Round the feature.** A short part also fits into a smaller cylinder that lies across it, and rule 11 finds that
+//!     one. It says nothing of the part's size. [`Fit::fit_flagged`], which gives an answer with its words, then looks
+//!     for a smaller cylinder among the axes that still go through the feature: those that lean from the least-squares
+//!     axis by at most the angle whose tangent is the length over the diameter. Leaning so far a perfect shaft is at
+//!     its widest; farther on the cylinder lies across it. A better one found there is the next start, at most
+//!     [`MAX_RESTARTS`] times. The result is flagged if that proof fails, or if the axis is at the end of the
+//!     region. A fit with `suspect_axis` is refused here too: its axis is not that of the surface.
+//! 15. **One axis.** With few points another cylinder can lie across the feature and fit them as well. A free fit of
+//!     such points is refused by the trait and by [`fit_round_the_feature`] without a direction to go by
+//!     ([`FitError::AxisAmbiguous`]).
+//!
 //! # Determinism
 //!
 //! D0 for a given seed: single thread, no FMA, no `f64::min`/`max`, every sum, dot product and
@@ -116,11 +127,12 @@ use crate::basin;
 use crate::contract::{
     self, algorithm_id, check_points, command_row, data_shape, foot_of_perpendicular, normalize_direction,
     unit_direction, Centred, CommandRow, Constraint, Fit, FitDiagnostics, FitError, FitParams, FitResult,
-    FittedFeature, Method, PointsView, Primitive, StopReason, Weights, V3,
+    FittedFeature, Method, PointsView, Primitive, Stop, StopReason, Weights, V3,
 };
 use crate::init;
 use crate::ls_cyl;
 use crate::mcc_cvx;
+use crate::proof;
 use crate::radial::{Cloud, Goal, Radial, Shape};
 use problem::{Frame, Mcc};
 
@@ -132,6 +144,10 @@ pub const DEFAULT_SEED: u64 = 0;
 pub const DEFAULT_COUNT: u32 = 8;
 /// `fid_num::rng` stream of the starts (INIT uses 1 to 3).
 pub const STREAM: u64 = 4;
+/// Cap tests of the coarse proof of rule 14: a pilot of 100 mm and 2.5 mm long needs 1.4 million, in 3 s.
+const ROUND_CAPS: u32 = 1 << 21;
+/// Most restarts from a better axis that still goes through the feature (rule 14).
+pub const MAX_RESTARTS: u32 = 8;
 /// Agreement tolerance of the certified starts: tangents, and times `R0` for lengths
 /// \[unverified\].
 pub const AGREE_TOL: f64 = 1e-9;
@@ -233,8 +249,8 @@ pub struct MccCylinder {
     /// start was certified (rule 12).
     pub certificate: Option<Certificate>,
     /// How far the radius can be from the smallest one, metres: the tolerance of the cross-check that
-    /// passed, or the certificate's bound, and `max_violation`, by which a point stands out of the radius of
-    /// the contacts.
+    /// passed, or the duality gap of a fixed direction, and `max_violation`, by which a point stands out of the
+    /// radius of the contacts. Without a proof it is the radius.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree (`mstart`'s agreement).
@@ -246,6 +262,8 @@ pub struct MccCylinder {
     /// (true for a fixed direction, whose certified minimum is global).
     pub cross_check: Option<CrossCheck>,
     pub cross_check_passed: bool,
+    /// The cross-check that passed looked at every direction, and not only at those round the feature (rule 14).
+    pub everywhere: bool,
     /// Axis weakly determined or wrong (rule 9).
     pub suspect_axis: bool,
     /// `R0` (metres) and `w / w0` (rule 9).
@@ -326,17 +344,34 @@ fn constraints(pts: &PointsView<'_>, params: &FitParams) -> Result<Option<V3>, F
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if params.constraints.iter().any(|c| !matches!(c, Constraint::FixedAxisDirection(_))) {
+    if params
+        .constraints
+        .iter()
+        .any(|c| !matches!(c, Constraint::FixedAxisDirection(_) | Constraint::NearAxisDirection(_)))
+    {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     Ok(params.fixed_axis_direction())
 }
 
 /// The frame from the least-squares fit (rule 4) and whether that fit was flagged.
-fn ls_frame(pts: &PointsView<'_>, params: &FitParams, c: &Centred, seed: u64) -> Result<(Frame, bool), FitError> {
+fn ls_frame(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    c: &Centred,
+    near: Option<V3>,
+    seed: u64,
+) -> Result<(Frame, bool), FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
-    let ls = ls_cyl::fit_cylinder(pts, &lp, Some(seed))?;
+    let any = ls_cyl::fit_any_cylinder(pts, &lp, Some(seed));
+    let ls = match near.or(params.near_axis_direction()) {
+        // The best of all is taken as it is where it is the one that is meant.
+        Some(d) if !any.as_ref().is_ok_and(|ls| ls_cyl::is_near(ls, d)) => {
+            ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?
+        }
+        _ => any?,
+    };
     let (p, d) = match ls.result.feature {
         FittedFeature::Cylinder { p, d, .. } => (p, d),
         _ => return Err(FitError::InvalidParams { field: "start" }),
@@ -354,6 +389,16 @@ fn ls_frame(pts: &PointsView<'_>, params: &FitParams, c: &Centred, seed: u64) ->
 /// least-squares fit's errors, [`FitError::SeqFailed`] when no start certifies,
 /// [`FitError::SideViolation`] and [`FitError::ImplausibleFit`] (rules 7 and 9).
 pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<MccCylinder, FitError> {
+    near_mcc(pts, params, None, seed)
+}
+
+/// [`fit_mcc_cylinder`] about the least-squares axis near a direction.
+fn near_mcc(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: Option<V3>,
+    seed: Option<u64>,
+) -> Result<MccCylinder, FitError> {
     let fixed = constraints(pts, params)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     disc_test(&c)?;
@@ -364,16 +409,29 @@ pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u
             let (e1, e2) = init::basis(a)?;
             (Frame { p0: [0.0; 3], a, e1, e2 }, false)
         }
-        None => ls_frame(pts, params, &c, seed)?,
+        None => ls_frame(pts, params, &c, near, seed)?,
     };
     if fixed.is_some() {
-        return run(&c, fr, false, ls_flagged, seed);
+        return run((&c, pts.stop()), fr, false, ls_flagged, seed);
     }
-    free(&c, fr, ls_flagged, seed)
+    free((&c, pts.stop()), fr, ls_flagged, seed)
 }
 
 /// Rules 11 to 13 about [`run`] for a free direction.
-fn free(c: &Centred, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
+fn free(c: Asked<'_>, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
+    let m = checked(c, fr, ls_flagged, seed)?;
+    if m.certificate.is_none() && !m.cross_check_passed {
+        let cause = m.per_start.first().map_or("no_starts", |s| match s {
+            StartSummary::Failed(e) => seq_cause(e),
+            StartSummary::Converged { .. } => "side_violation",
+        });
+        return Err(FitError::SeqFailed { cause, starts: DEFAULT_COUNT });
+    }
+    Ok(m)
+}
+
+/// [`free`] without the refusal of a fit that has neither a certificate nor a proof.
+fn checked(c: Asked<'_>, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
     let mut m = run(c, fr, true, ls_flagged, seed)?;
     cross_check(c, &mut m)?;
     let better = m.cross_check.filter(|x| x.outcome == CrossOutcome::Better).and_then(|x| x.better);
@@ -389,16 +447,206 @@ fn free(c: &Centred, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCylind
                     m = n;
                 }
             }
+            c.1.go_on()?;
         }
     }
-    if m.certificate.is_none() && !m.cross_check_passed {
-        let cause = m.per_start.first().map_or("no_starts", |s| match s {
-            StartSummary::Failed(e) => seq_cause(e),
-            StartSummary::Converged { .. } => "side_violation",
-        });
-        return Err(FitError::SeqFailed { cause, starts: DEFAULT_COUNT });
-    }
     Ok(m)
+}
+
+/// The fit for whoever takes an answer with its words, and whether it is proven to be the smallest cylinder that goes
+/// round the feature (rule 14). Of a proof that is about the region only, `cross_check` is the one in the region,
+/// there is no certificate, and `local_optimum_only` is false. Without a proof that flag is set and `gap` is the radius.
+///
+/// `near` is the direction of the feature, where it is known, for example from the CAD model. The least-squares axis at
+/// the middle of the region is then the one near it. With few points another cylinder can lie across the feature and
+/// fit as well. Whoever gives `near` looks at how far the axis is from it.
+///
+/// # Errors
+///
+/// As [`fit_mcc_cylinder`], but not for want of a certified start, and without `near`
+/// [`FitError::AxisAmbiguous`]. The caller looks at `suspect_axis`.
+pub fn fit_round_the_feature(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: Option<V3>,
+    seed: Option<u64>,
+) -> Result<(MccCylinder, bool), FitError> {
+    let ((mut m, proven), doubt) = match near {
+        Some(_) => (round(pts, params, near, false, seed)?, None),
+        // Whoever knows no direction hears that the points do not show one.
+        None => ls_cyl::of_one_axis(
+            pts,
+            params,
+            |(m, _): &(MccCylinder, bool)| &m.feature,
+            |near| round(pts, params, near, false, seed),
+        )?,
+    };
+    flagged(&mut m, proven);
+    m.local_optimum_only |= doubt.is_some();
+    Ok((m, proven))
+}
+
+/// The smallest cylinder round a feature whose direction is about `near`, proven to a hundredth of the form at least,
+/// and whether that proof is about every axis or only about those that go through the feature (rule 14); `None` without
+/// one. For a datum, which is taken with such a proof: a finer one is not looked for, and nothing is searched twice.
+///
+/// # Errors
+///
+/// As [`fit_mcc_cylinder`], but not for want of a certified start. The caller looks at `suspect_axis` and at how far the
+/// axis is from `near`.
+pub fn fit_datum_cylinder(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: V3,
+    seed: Option<u64>,
+) -> Result<(MccCylinder, Option<bool>), FitError> {
+    let (mut m, proven) = round(pts, params, Some(near), true, seed)?;
+    let everywhere = m.everywhere;
+    flagged(&mut m, proven);
+    Ok((m, proven.then_some(everywhere)))
+}
+
+fn flagged(m: &mut MccCylinder, proven: bool) {
+    if !proven {
+        // Nothing is known then of how small it can be.
+        (m.gap, m.local_optimum_only) = (radius(m), true);
+    } else if m.local_optimum_only && m.cross_check_passed {
+        // The flag was about the starts. The search has looked at every axis in the region.
+        (m.local_optimum_only, m.certificate) = (false, None);
+    }
+}
+
+fn axis(m: &MccCylinder) -> Option<V3> {
+    match m.feature {
+        FittedFeature::Cylinder { d, .. } => Some(d),
+        _ => None,
+    }
+}
+
+fn round(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: Option<V3>,
+    coarse: bool,
+    seed: Option<u64>,
+) -> Result<(MccCylinder, bool), FitError> {
+    if constraints(pts, params)?.is_some() {
+        return fit_mcc_cylinder(pts, params, seed).map(|m| (m, true));
+    }
+    let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
+    disc_test(&c)?;
+    let c = (&c, pts.stop());
+    let seed = seed.unwrap_or(DEFAULT_SEED);
+    let (fr, ls_flagged) = ls_frame(pts, params, c.0, near, seed)?;
+    let mut m = checked(c, fr, ls_flagged, seed)?;
+    let off = near.is_some_and(|near| !axis(&m).is_some_and(|d| ls_cyl::near_axis(d, near)));
+    if m.cross_check_passed && coarse && !off {
+        return Ok((m, true));
+    }
+    if off {
+        // The start of what follows is the axis of the feature, not that of a cylinder across it.
+        let failed = Failed { cause: "better_axis", starts: m.starts.clone(), per_start: m.per_start.clone() };
+        m = uncertified(c, fr, true, ls_flagged, m.start_radius, failed)?;
+    }
+    if m.cross_check_passed && m.gap <= f::total_max(proof::ABS, proof::REL * m.stats_span())? {
+        return Ok((m, true));
+    }
+    let q = c.0.xyz();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for x in q.chunks_exact(3) {
+        let t = red::dot(x, &fr.a)?;
+        lo = f::total_min(lo, t)?;
+        hi = f::total_max(hi, t)?;
+    }
+    let map = *c.0.map();
+    // The chord of the tilt whose tangent is the length over the diameter.
+    let r0 = map.forward_length(m.start_radius)?;
+    let (x, y) = (2.0 * r0, hi - lo);
+    let cos = x / red::norm2(&[x, y])?;
+    let reach = f::sqrt(2.0 * (1.0 - cos))?;
+    for _ in 0..=MAX_RESTARTS {
+        let FittedFeature::Cylinder { p, d, r } = m.feature else {
+            return Err(FitError::InvalidParams { field: "feature" });
+        };
+        let (p, r) = (map.forward(p)?, map.forward_length(r)?);
+        let chord = |s: f64| red::norm2(&[d[0] - s * fr.a[0], d[1] - s * fr.a[1], d[2] - s * fr.a[2]]);
+        // At the end of the region a smaller one goes on beyond it.
+        if f::total_min(chord(1.0)?, chord(-1.0)?)? > 0.99 * reach {
+            return Ok((m, false));
+        }
+        let (tight, wide) = tolerances(&m, r, &map)?;
+        let near = basin::circumscribed(q, (p, d), r, &m.contacts)?;
+        let mut found = None;
+        // Between the two what a user takes for proven: half of `proof::REL`, for the rest of the gap.
+        let fine = f::total_max(tight, 0.5 * (proof::REL / FORM_TOL) * wide)?;
+        for (tol, caps) in [(tight, FIRST_CAPS), (fine, global::MAX_CAPS), (wide, ROUND_CAPS)] {
+            if coarse && caps == global::MAX_CAPS {
+                continue;
+            }
+            let limits = (caps, global::MAX_FULL);
+            let s = global::search_region((q, c.1), &m.contacts, r, tol, limits, (d, near), Some((fr.a, reach)))?;
+            let open = s.outcome == CrossOutcome::Inconclusive;
+            found = Some((s, tol));
+            if !open {
+                break;
+            }
+        }
+        let Some((s, tol)) = found else { return Ok((m, false)) };
+        if s.outcome == CrossOutcome::Passed {
+            m.gap = map.inverse_length(tol)? + m.max_violation;
+            if !m.cross_check_passed {
+                let (caps, full_tests, depth) = (s.caps, s.full, s.depth);
+                m.cross_check = Some(CrossCheck { outcome: s.outcome, caps, full_tests, depth, better: None });
+                (m.cross_check_passed, m.local_optimum_only, m.certificate) = (true, false, None);
+                m.everywhere = false;
+            }
+            return Ok((m, true));
+        }
+        // A coarser proof than this one may be there already.
+        let Some((better, _)) = s.better else {
+            let coarse = m.cross_check_passed;
+            return Ok((m, coarse));
+        };
+        let a = normalize_direction(better)?;
+        let (e1, e2) = init::basis(a)?;
+        let failed = Failed { cause: "better_axis", starts: m.starts.clone(), per_start: m.per_start.clone() };
+        let n = uncertified(c, Frame { p0: fr.p0, a, e1, e2 }, true, ls_flagged, m.start_radius, failed);
+        c.1.go_on()?;
+        match n {
+            Ok(n) if radius(&n) < radius(&m) => m = n,
+            _ => return Ok((m, false)),
+        }
+    }
+    Ok((m, false))
+}
+
+impl MccCylinder {
+    /// The spread of the residuals.
+    fn stats_span(&self) -> f64 {
+        let (lo, hi) = self.residuals.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), r| {
+            (if *r < lo { *r } else { lo }, if *r > hi { *r } else { hi })
+        });
+        hi - lo
+    }
+}
+
+fn radius(m: &MccCylinder) -> f64 {
+    if let FittedFeature::Cylinder { r, .. } = m.feature {
+        r
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Rule 13: the tolerance that is tried first, and the one that is enough; scaled units.
+fn tolerances(m: &MccCylinder, r: f64, map: &contract::Normalisation) -> Result<(f64, f64), FitError> {
+    let tight = CROSS_TOL * r + m.certificate.as_ref().map_or(0.0, Certificate::value_bound);
+    // The zone about the axis: the residuals reach from minus it to 0.
+    let mut zone = 0.0;
+    for x in &m.residuals {
+        zone = f::total_max(zone, -x)?;
+    }
+    Ok((tight, f::total_max(tight, FORM_TOL * map.forward_length(zone)?)?))
 }
 
 /// The fit from a caller-supplied frame (SI metres: a point on the start axis and its
@@ -423,30 +671,24 @@ pub fn fit_mcc_cylinder_from(
     let (e1, e2) = init::basis(a)?;
     let fr = Frame { p0: c.map().forward(point)?, a, e1, e2 };
     let seed = seed.unwrap_or(DEFAULT_SEED);
-    free(&c, fr, false, seed)
+    free((&c, pts.stop()), fr, false, seed)
 }
 
 /// Rule 11: the global cross-check of a free-direction fit `m`. Sets `m.cross_check`,
 /// `m.cross_check_passed` and, when it did not pass, `local_optimum_only` (on the record and
 /// the certificate).
-fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
+fn cross_check((c, stop): Asked<'_>, m: &mut MccCylinder) -> Result<(), FitError> {
     let map = *c.map();
     let (p, d, r) = match m.feature {
         FittedFeature::Cylinder { p, d, r } => (map.forward(p)?, d, map.forward_length(r)?),
         _ => return Err(FitError::InvalidParams { field: "feature" }),
     };
-    let tight = CROSS_TOL * r + m.certificate.as_ref().map_or(0.0, Certificate::value_bound);
-    // The zone about the axis: the residuals reach from minus it to 0.
-    let mut zone = 0.0;
-    for x in &m.residuals {
-        zone = f::total_max(zone, -x)?;
-    }
-    let wide = f::total_max(tight, FORM_TOL * map.forward_length(zone)?)?;
+    let (tight, wide) = tolerances(m, r, &map)?;
     let near = basin::circumscribed(c.xyz(), (p, d), r, &m.contacts)?;
-    let mut s = global::search_about(c.xyz(), &m.contacts, r, tight, (d, near), FIRST_CAPS)?;
+    let mut s = global::search_about((c.xyz(), stop), &m.contacts, r, tight, (d, near), FIRST_CAPS)?;
     let mut tol = tight;
     if s.outcome == CrossOutcome::Inconclusive {
-        s = global::search_about(c.xyz(), &m.contacts, r, wide, (d, near), global::MAX_CAPS)?;
+        s = global::search_about((c.xyz(), stop), &m.contacts, r, wide, (d, near), global::MAX_CAPS)?;
         tol = wide;
     }
     let better = match s.better {
@@ -459,6 +701,8 @@ fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
     if passed {
         m.gap = map.inverse_length(tol)? + m.max_violation;
     } else {
+        // Nothing is known then of how small it can be.
+        m.gap = radius(m);
         m.local_optimum_only = true;
         if let Some(cert) = m.certificate.as_mut().filter(|c| !c.flags().local_optimum_only) {
             cert.set_local_optimum_only()
@@ -468,13 +712,16 @@ fn cross_check(c: &Centred, m: &mut MccCylinder) -> Result<(), FitError> {
     Ok(())
 }
 
-fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
+/// The points, and the question whether the fit is still wanted.
+type Asked<'a> = (&'a Centred, Stop<'a>);
+
+fn run((c, stop): Asked<'_>, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result<MccCylinder, FitError> {
     let map = *c.map();
     let mut data_scale = 0.0_f64;
     for &x in c.xyz() {
         data_scale = f::total_max(data_scale, x.abs())?;
     }
-    let mut prob = Mcc { q: c.xyz(), fr, dir, len_scale: 1.0, data_scale, r0: 1.0 };
+    let mut prob = Mcc { q: c.xyz(), fr, dir, len_scale: 1.0, data_scale, r0: 1.0, stop };
     let zero: Vec<f64> = if dir { vec![0.0; 5] } else { vec![0.0; 3] };
     let (r0, lo0) = prob.extremes(&zero).map_err(cert_err)?;
     let w0 = r0 - lo0;
@@ -530,13 +777,15 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
     }) {
         Ok(o) => o,
         Err(MultiStartError::AllFailed(errs)) => {
+            stop.go_on()?;
             let cause = errs.first().map_or("no_starts", seq_cause);
             let per_start = errs.into_iter().map(StartSummary::Failed).collect();
             let failed = Failed { cause, starts, per_start };
-            return uncertified(c, fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
+            return uncertified((c, stop), fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
         }
         Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
     };
+    stop.go_on()?;
     // As `seq::solve_multi`: a start that met its stop rule but did not certify found a point
     // the run cannot vouch for, so it never counts as agreeing.
     let converged_but_failed =
@@ -565,7 +814,7 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
     }
     if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
         let failed = Failed { cause: "side_violation", starts: out.starts, per_start: out.per_start };
-        return uncertified(c, fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
+        return uncertified((c, stop), fr, dir, ls_flagged, map.inverse_length(r0)?, failed);
     }
     let r_si = map.inverse_length(r)?;
     let r0_si = map.inverse_length(r0)?;
@@ -597,6 +846,7 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
         cross_check: None,
         // A fixed direction is global (rule 8); a free one is set by rule 11.
         cross_check_passed: !dir,
+        everywhere: true,
         suspect_axis: suspect,
         start_radius: r0_si,
         zone_ratio,
@@ -616,7 +866,7 @@ struct Failed {
 
 /// Rule 12: the fit without a certificate from the frame axis.
 fn uncertified(
-    c: &Centred,
+    (c, stop): Asked<'_>,
     fr: Frame,
     dir: bool,
     ls_flagged: bool,
@@ -625,12 +875,12 @@ fn uncertified(
 ) -> Result<MccCylinder, FitError> {
     let map = *c.map();
     let refuse = || FitError::SeqFailed { cause: failed.cause, starts: if dir { DEFAULT_COUNT } else { 1 } };
-    let (frame, cloud) = Cloud::about(c.xyz(), (fr.p0, fr.a), (fr.e1, fr.e2))?;
+    let (frame, cloud) = Cloud::about(c.xyz(), (fr.p0, fr.a), (fr.e1, fr.e2), stop)?;
     let (x, contacts, gap) = if dir {
         if cloud.h <= 0.0 {
             return Err(refuse());
         }
-        let fit = Radial { shape: Shape::Axis(&cloud), goal: Goal::Outer, region: None };
+        let fit = Radial { shape: Shape::Axis(&cloud), goal: Goal::Outer, region: None, stop };
         let b = fit.best(&[0.0; 4])?;
         let x = <[f64; 4]>::try_from(b.x.as_slice()).map_err(|_| refuse())?;
         (x, b.outer, 0.0)
@@ -669,6 +919,7 @@ fn uncertified(
         local_optimum_only: dir && ls_flagged,
         cross_check: None,
         cross_check_passed: !dir,
+        everywhere: true,
         suspect_axis: f::total_cmp(zone_ratio, SUSPECT_ZONE_RATIO)? == Ordering::Greater,
         start_radius,
         zone_ratio,
@@ -686,8 +937,21 @@ impl Fit for MccCylinderFit {
 
     /// Rule 10: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        let m = fit_mcc_cylinder(pts, params, seed)?;
-        to_fit_result(m)
+        match ls_cyl::of_one_axis(pts, params, |m: &MccCylinder| &m.feature, |near| near_mcc(pts, params, near, seed))?
+        {
+            (_, Some(doubt)) => Err(doubt),
+            (m, None) => to_fit_result(m),
+        }
+    }
+
+    /// Rule 14: an answer without a proof is given with its flag.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        fit_round_the_feature(pts, params, None, seed).and_then(|(m, _)| with_flag(m))
     }
 }
 
@@ -711,6 +975,23 @@ pub fn to_fit_result(m: MccCylinder) -> Result<FitResult, FitError> {
             rms_ratio: m.zone_ratio,
         });
     }
+    assemble(m)
+}
+
+/// The contract summary of `m` with its flag `local_optimum_only`; one whose axis is not that of the surface is refused.
+///
+/// # Errors
+///
+/// [`FitError::FlaggedFit`] for `suspect_axis`, and the contract's assembly errors.
+pub fn with_flag(m: MccCylinder) -> Result<(FitResult, bool), FitError> {
+    if m.suspect_axis {
+        return to_fit_result(m).map(|r| (r, false));
+    }
+    let flag = m.local_optimum_only;
+    assemble(m).map(|r| (r, flag))
+}
+
+fn assemble(m: MccCylinder) -> Result<FitResult, FitError> {
     let diagnostics = FitDiagnostics {
         grad_norm: 0.0,
         rank: if m.optimality == Optimality::Global { 3 } else { 5 },

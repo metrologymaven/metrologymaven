@@ -175,9 +175,12 @@ pub struct TanCylinderResult {
     pub optimality: Optimality,
     /// The optimum is not proven.
     pub local_optimum_only: bool,
-    /// Every start that gave a cylinder gave this one, to the relative tolerance `rock_tol` of the objective.
+    /// Every start gave this cylinder, to the relative tolerance `rock_tol` of the objective. False when one gave
+    /// none.
     pub agreement: bool,
     pub starts: u32,
+    /// Starts that gave a cylinder.
+    pub ended: u32,
     pub rock: RockReport,
 }
 
@@ -238,6 +241,19 @@ impl Fit for TanCylinder {
         let flag = r.local_optimum_only;
         r.summary(params).map(|r| (r, flag))
     }
+
+    fn fit_judged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, &'static str), FitError> {
+        let r = fit_tan_cylinder(pts, params, &self.params, seed)?;
+        let (flag, strict) = (r.local_optimum_only, r.optimality == Optimality::StrictLocal);
+        let r = r.summary(params)?;
+        let words = crate::proof::of(&r, params, flag, strict);
+        Ok((r, words))
+    }
 }
 
 impl TanCylinderResult {
@@ -279,7 +295,11 @@ fn check_params(
     if params.weights != Weights::Uniform {
         return bad("weights");
     }
-    if params.constraints.iter().any(|c| matches!(c, Constraint::ProjectionPlane { .. })) {
+    if params
+        .constraints
+        .iter()
+        .any(|c| matches!(c, Constraint::ProjectionPlane { .. } | Constraint::NearAxisDirection(_)))
+    {
         return bad("constraints");
     }
     if !(tp.side_tol.is_finite() && tp.side_tol >= 0.0) {
@@ -295,35 +315,38 @@ fn check_params(
 }
 
 /// The points about the start axis.
-struct Set {
+struct Set<'a> {
     c: Centred,
     fr: AxisFrame,
-    cloud: Cloud,
+    cloud: Cloud<'a>,
     /// Whether the direction is given.
     held: bool,
     /// The radius of the start, scaled.
     r: f64,
+    /// The points do not show that radius well ([`ls_cyl::CylinderFit::doubt`]).
+    doubt: bool,
 }
 
-impl Set {
-    fn new(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<Set, FitError> {
+impl<'a> Set<'a> {
+    fn new(pts: &PointsView<'a>, params: &FitParams, seed: Option<u64>) -> Result<Set<'a>, FitError> {
         let mut lp = FitParams::new(Method::LeastSquares);
         lp.thresholds = params.thresholds;
         lp.nlls = params.nlls;
         lp.constraints.extend(params.fixed_axis_direction().map(Constraint::FixedAxisDirection));
-        let FittedFeature::Cylinder { p, d, r } = ls_cyl::fit_cylinder(pts, &lp, seed)?.result.feature else {
+        let ls = ls_cyl::fit_cylinder(pts, &lp, seed)?;
+        let FittedFeature::Cylinder { p, d, r } = ls.result.feature else {
             return Err(num("start"));
         };
         let c = Centred::new(pts)?;
         let (e1, e2) = init::basis(d)?;
-        let (fr, mut cloud) = Cloud::about(c.xyz(), (c.map().forward(p)?, d), (e1, e2))?;
+        let (fr, mut cloud) = Cloud::about(c.xyz(), (c.map().forward(p)?, d), (e1, e2), pts.stop())?;
         let r = c.map().forward_length(r)?;
         let held = params.fixed_axis_direction().is_some();
         if held {
             // One section has no length; across a fixed direction the planes can be anywhere.
             cloud.h = total_max(cloud.h, r)?;
         }
-        Ok(Set { c, fr, cloud, held, r })
+        Ok(Set { c, fr, cloud, held, r, doubt: ls.doubt.is_some() })
     }
 
     /// The crossings of a fitted cylinder; `None` when it lies across the start axis.
@@ -436,11 +459,13 @@ pub fn fit_tan_cylinder(
                 Side::Inner => (Goal::Inner, Some(Region { centre: [0.0; 3], inradius: K2 * reach })),
                 Side::Outer => (Goal::Outer, None),
             };
-            if let Ok(f) = (Radial { shape: Shape::Axis(&set.cloud), goal, region }).best(&zero) {
+            if let Ok(f) = (Radial { shape: Shape::Axis(&set.cloud), goal, region, stop: pts.stop() }).best(&zero) {
                 starts.push(f.x);
             }
         }
     }
+    // What failed above may have failed because nobody wants it any more.
+    pts.go_on()?;
     let free_minimax = variant == TanVariant::ExternalMinimax && radius.is_none() && !set.held;
     let mut lower_bound = None;
     if free_minimax {
@@ -450,6 +475,7 @@ pub fn fit_tan_cylinder(
             starts.extend(set.crossings(&z.feature)?);
             lower_bound = Some(z.lower_bound);
         }
+        pts.go_on()?;
     }
 
     let side_tol = map.forward_length(tp.side_tol)?;
@@ -482,7 +508,10 @@ pub fn fit_tan_cylinder(
     };
     for x in &starts {
         take(x, &mut found)?;
+        pts.go_on()?;
     }
+    // Starts that gave no cylinder do not agree with one.
+    let ended = found.len();
     let best = |found: &[(f64, Axis)]| -> Option<usize> {
         // The first of equals.
         let mut at: Option<usize> = None;
@@ -588,9 +617,10 @@ pub fn fit_tan_cylinder(
         contacts,
         max_violation: map.inverse_length(axis.out)?,
         optimality: if proven { Optimality::Global } else { Optimality::StrictLocal },
-        local_optimum_only: !proven,
-        agreement: found.iter().all(|(v, _)| v - value <= tp.rock_tol * value + nothing),
+        local_optimum_only: !proven || set.doubt,
+        agreement: ended == starts.len() && found.iter().all(|(v, _)| v - value <= tp.rock_tol * value + nothing),
         starts: starts.len() as u32,
+        ended: ended as u32,
         rock,
     })
 }

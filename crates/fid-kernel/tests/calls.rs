@@ -6,9 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::contract::{encode, Constraint, FitParams, Method, PointsView, Weights};
+use fid_fit::proof::NOT_PROVEN;
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{evaluate, AlgorithmId, Digest, KernelCall, KernelError};
 use fid_kernel::fits::{call, FITS};
+use fid_kernel::settings::{self, Settings, SETTINGS_FITS};
 use fid_kernel::{params, points, table};
 use fid_solv::nlls;
 
@@ -87,6 +89,20 @@ fn golden() {
     assert_eq!(out.len(), want.len());
 }
 
+/// Whether a fit takes about where the axis points. One that does not refuses it, and none passes over it.
+fn takes_near(fit: &dyn fid_fit::contract::Fit, c: &KernelCall, method: Method) -> bool {
+    let pts = points::decode(&c.inputs[0].0).unwrap();
+    let mut p = FitParams::new(method);
+    p.constraints.push(Constraint::NearAxisDirection([0.0, 0.0, 1.0]));
+    match fit.fit(&pts.view().unwrap(), &p, c.seed) {
+        Err(fid_fit::contract::FitError::InvalidParams { field }) => {
+            assert_eq!(field, "constraints", "{}", c.algorithm);
+            false
+        }
+        _ => true,
+    }
+}
+
 /// Every registered fit is in the fixture, and its call gives the bytes of a direct call.
 #[test]
 fn a_call_gives_what_the_function_gives() {
@@ -97,9 +113,107 @@ fn a_call_gives_what_the_function_gives() {
         let pts = points::decode(&c.inputs[0].0).unwrap();
         let p = params::decode(&c.params, f.method()).unwrap();
         let direct = f.fit().fit(&pts.view().unwrap(), &p, c.seed).unwrap();
-        assert_eq!(evaluate(&table, &c).unwrap().output(), encode(&direct).unwrap(), "{id}");
+        let answer = evaluate(&table, &c).unwrap();
+        assert!(answer.optimum().is_some(), "{id}");
+        assert_eq!(answer.output(), encode(&direct).unwrap(), "{id}");
         // And the typed way to a call gives the same call as the fixture's encoder.
         assert_eq!(call(&id, &pts.view().unwrap(), &p, c.seed).unwrap(), c, "{id}");
+    }
+}
+
+/// The same for the fits with settings; settings of another kind, a seed too many or none are refused, and so is
+/// every other way to write the bytes.
+#[test]
+fn a_fit_with_settings() {
+    use fid_kci::KernelAlgorithm;
+    let table = table().unwrap();
+    for f in &SETTINGS_FITS {
+        let id = f.id();
+        let c = case_of(&id);
+        let pts = points::decode(&c.inputs[0].0).unwrap();
+        let view = pts.view().unwrap();
+        let (p, s) = settings::decode(&c.params, f.method()).unwrap();
+        let (direct, flag) = f.with(&s).unwrap().fit_flagged(&view, &p, c.seed).unwrap();
+        assert_eq!(direct.algorithm, id);
+        let answer = evaluate(&table, &c).unwrap();
+        assert_eq!(answer.output(), encode(&direct).unwrap(), "{id}");
+        let (_, words) = f.with(&s).unwrap().fit_judged(&view, &p, c.seed).unwrap();
+        assert_eq!(answer.optimum(), Some(words), "{id}");
+        assert!(!flag || words == NOT_PROVEN, "{id}");
+        assert_eq!(settings::call(&id, &view, &p, &s, c.seed).unwrap(), c, "{id}");
+        assert_eq!(call(&id, &view, &p, c.seed).unwrap_err(), KernelError::UnknownAlgorithm(id.clone()));
+
+        let seed = if f.seeded() { None } else { Some(0) };
+        let want = invalid(if f.seeded() { "seed_required" } else { "seed_not_accepted" });
+        assert_eq!(evaluate(&table, &KernelCall { seed, ..c.clone() }).unwrap_err(), want, "{id}");
+        assert_eq!(settings::call(&id, &view, &p, &s, seed).unwrap_err(), want, "{id}");
+        let other = match s {
+            Settings::Trust { .. } => Settings::Outward { outward: [0.0, 0.0, 1.0], side_tol: 1e-12, rock_tol: 1e-9 },
+            _ => Settings::Trust { tr_fraction: 0.2, boundary_tol: 1e-9 },
+        };
+        assert_eq!(settings::call(&id, &view, &p, &other, c.seed).unwrap_err(), invalid("settings"), "{id}");
+        assert_eq!(
+            takes_near(&*f.with(&s).unwrap(), &c, f.method()),
+            id.to_string() == "fit.cylinder.mi@1.0.0",
+            "{id}"
+        );
+        // The parameters alone are not a call of this fit, and no bytes less, more or changed are the same call.
+        let plain = params::encode(&p).unwrap();
+        assert_eq!(settings::decode(&plain, f.method()).unwrap_err(), invalid("malformed_params"), "{id}");
+        for i in 0..c.params.len() {
+            assert!(settings::decode(&c.params[..i], f.method()).is_err(), "{id} {i}");
+            let (before, after) = c.params.split_at(i);
+            let byte = after[0];
+            for middle in [vec![byte ^ 1], vec![byte ^ 0x20], vec![], vec![byte, byte]] {
+                let bytes = [before, &middle, &after[1..]].concat();
+                // Refused, or what the encoder writes for the value that was read.
+                if let Ok((p, s)) = settings::decode(&bytes, f.method()) {
+                    assert_eq!(settings::encode(&p, &s).unwrap(), bytes, "{id} {i}");
+                }
+            }
+        }
+        let more = [&c.params[..], b"}"].concat();
+        assert_eq!(settings::decode(&more, f.method()).unwrap_err(), invalid("malformed_params"), "{id}");
+    }
+}
+
+/// What the settings hold is checked before the points are looked at.
+#[test]
+fn wrong_settings_are_named() {
+    let bad = |id: &str, change: fn(&mut Settings), want: &'static str| {
+        let c = case_of(&AlgorithmId::parse(id).unwrap());
+        let method = SETTINGS_FITS.iter().find(|f| fid_kci::KernelAlgorithm::id(*f) == c.algorithm).unwrap().method();
+        let (p, mut s) = settings::decode(&c.params, method).unwrap();
+        change(&mut s);
+        let mut c = c;
+        c.params = settings::encode(&p, &s).unwrap();
+        c.inputs[0].0.push(0);
+        c.inputs[0].1 = sha256_digest(&c.inputs[0].0);
+        assert_eq!(reason(evaluate(&table().unwrap(), &c).unwrap_err()), want, "{id} {s:?}");
+    };
+    let away = |s: &mut Settings| {
+        if let Settings::Outward { outward, .. } = s {
+            *outward = [0.0; 3];
+        }
+    };
+    let below = |s: &mut Settings| {
+        if let Settings::Outward { side_tol, .. } | Settings::Round { side_tol, .. } = s {
+            *side_tol = -1e-12;
+        }
+    };
+    let region = |s: &mut Settings| {
+        if let Settings::Trust { tr_fraction, .. } = s {
+            *tr_fraction = f64::NAN;
+        }
+    };
+    for id in ["fit.circle2.mi@1.0.0", "fit.sphere.mi@1.0.0", "fit.cylinder.mi@1.0.0"] {
+        bad(id, region, "tr_fraction");
+    }
+    for id in ["fit.line2.tan_l2@1.0.0", "fit.plane.tan_l1@1.0.0", "fit.cylinder.tan_minimax@1.0.0"] {
+        bad(id, below, "side_tol");
+    }
+    for id in ["fit.line2.tan_minimax@1.0.0", "fit.plane.tan_minimax@1.0.0"] {
+        bad(id, away, "invalid_direction");
     }
 }
 
@@ -147,6 +261,8 @@ fn seeds_and_constraints_are_checked_first() {
             assert_eq!(call(&id, &pts.view().unwrap(), &p, good.seed).is_ok(), takes, "{id} {set}");
         }
         taken.push(format!("{id} {row}"));
+        let near = takes_near(f.fit(), &good, f.method());
+        assert_eq!(near, id.feature == "cylinder", "{id}");
     }
     // Sets of constraints: none, axis, radius, both, plane, plane and axis, plane and radius, all.
     let want = [
@@ -171,6 +287,12 @@ fn seeds_and_constraints_are_checked_first() {
         "fit.sphere.mz@1.0.0 10000000",
         "fit.slot.ls@1.0.0 10001000",
         "fit.rectangle.ls@1.0.0 10001000",
+        "fit.cone.mz@1.0.0 10000000",
+        "fit.ellipse.mz@1.0.0 10001000",
+        "fit.slot.mz@1.0.0 10001000",
+        "fit.torus.ls@1.0.0 10000000",
+        "fit.paraboloid.ls@1.0.0 10000000",
+        "fit.rectangle.mz@1.0.0 10001000",
     ];
     assert_eq!(taken, want);
 }
@@ -195,11 +317,16 @@ fn parameters_round_trip() {
     let all = [
         Constraint::FixedAxisDirection([0.0, -0.6, 0.8]),
         Constraint::FixedRadius(0.0125),
+        Constraint::NearAxisDirection([0.0, 0.5, 0.75]),
         Constraint::ProjectionPlane { p: [1.0, 2.0, -3.0], n: [0.0, 0.0, 1.0] },
     ];
-    for set in 0..8 {
+    for set in 0..16 {
+        // An axis that is held and one that is only near do not go together.
+        if set & 5 == 5 {
+            continue;
+        }
         let mut p = FitParams::new(Method::MinimumZone);
-        p.constraints = (0..3).filter(|i| (set >> i) & 1 == 1).map(|i| all[i]).collect();
+        p.constraints = (0..4).filter(|i| (set >> i) & 1 == 1).map(|i| all[i]).collect();
         p.nlls.method = nlls::Method::GaussNewton;
         (p.nlls.max_iter, p.nlls.tol_grad, p.nlls.tol_step, p.nlls.tol_cost) = (0, 1e-3, 2e-3, 3e-3);
         (p.nlls.cond_limit, p.nlls.rank_tol, p.nlls.lm_tau) = (4e3, 5e-3, 6e-3);

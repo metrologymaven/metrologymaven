@@ -6,7 +6,7 @@
 //!
 //! Everything is on fixed-size stack arrays (degree at most [`MAX_DEGREE`]); nothing allocates.
 
-use crate::data::MAX_DEGREE;
+use crate::data::{Dir, KnotVector, MAX_DEGREE};
 use crate::eval::EvalError;
 
 /// Basis functions per order: at most degree + 1 are non-zero on a span.
@@ -17,7 +17,33 @@ pub const MAX_ORDER: usize = 2;
 
 /// Basis values and derivatives on one span: `[d][j]` is the `d`-th derivative of
 /// `N_{s-p+j,p}` for `d <= order`, `j <= p`; other entries are zero.
-pub(crate) type BasisTable = [[f64; W]; MAX_ORDER + 1];
+pub type BasisTable = [[f64; W]; MAX_ORDER + 1];
+
+impl KnotVector {
+    /// The basis functions at `t` in the domain and their derivatives up to `order`: the number of the first
+    /// control point that counts there, and the table for it and the `degree` that follow. The same
+    /// functions as those of `NurbsCurve::eval`.
+    ///
+    /// # Errors
+    ///
+    /// `NotANumber`, `OutsideDomain` (without a margin), `NonFinite`, and `OrderTooHigh` above [`MAX_ORDER`].
+    pub fn basis_at(&self, t: f64, order: usize) -> Result<(usize, BasisTable), EvalError> {
+        let (lo, hi) = self.domain();
+        if !(t >= lo && t <= hi) {
+            return Err(if t.is_nan() {
+                EvalError::NotANumber { dir: Dir::Curve }
+            } else {
+                EvalError::OutsideDomain { dir: Dir::Curve, t, lo, hi }
+            });
+        }
+        if order > MAX_ORDER {
+            return Err(EvalError::OrderTooHigh { order });
+        }
+        let p = self.degree();
+        let s = find_span(self.as_slice(), p, self.n_ctrl(), t).ok_or(EvalError::Inconsistent)?;
+        Ok((s - p, basis(self.as_slice(), p, s, t, order)?.table))
+    }
+}
 
 /// The basis functions of one span with the size of what their first derivatives are made of.
 #[derive(Debug, Clone, Copy, PartialEq)]

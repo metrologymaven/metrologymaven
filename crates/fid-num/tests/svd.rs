@@ -7,7 +7,7 @@
 //! pass everywhere shows the factors (and their digest) are identical on every target (AC-5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_num::la::{mat_mul, svd, svd_with_sweep_limit, LaError, Mat, Svd, MAX_SWEEPS};
+use fid_num::la::{mat_mul, svd, svd_with_sweep_limit, LaError, Mat, Svd, LATE_SWEEP, MAX_SWEEPS};
 use fid_num::{red, NumError};
 use fid_testkit::{sha256_hex, Sha256Hasher};
 
@@ -385,4 +385,28 @@ fn allocation_exact() {
         let (_, sigma, _) = s.into_parts();
         assert_eq!(sigma.capacity(), 3);
     }
+}
+
+/// About one random matrix of two columns in 7000 has a pair whose test stays above `2 u` for ever.
+#[test]
+fn two_columns_always_converge() {
+    let mut x = 88_172_645_463_325_252_u64;
+    let mut u = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    };
+    let mut late = 0;
+    for k in 0..200_000 {
+        let a = Mat::new(2, 2, vec![u(), u(), u(), u()]).unwrap();
+        let s = svd(&a, 1e-12).unwrap_or_else(|e| panic!("{k}: {e}"));
+        if s.sweeps() > LATE_SWEEP {
+            late += 1;
+            assert_orth(&s, 2, "late");
+            let (off, size) = reconstruction(&a, &s);
+            assert!(off <= 20.0 * f64::EPSILON / 2.0 * size, "{k}: {off} {size}");
+        }
+    }
+    assert!(late > 5, "{late}");
 }

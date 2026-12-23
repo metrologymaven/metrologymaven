@@ -135,6 +135,7 @@ impl ArtifactRunner for KnowsTheAnswers {
         let mut answer = BTreeMap::from([
             ("algorithm".to_string(), member(&call, "algorithm").clone()),
             ("input_digests".to_string(), CValue::Arr(vec![member(&inputs[0], "sha256").clone()])),
+            ("kernel".to_string(), string("unreleased")),
             ("params_digest".to_string(), string(digest(&params).as_str())),
             ("output".to_string(), string(&hex(&output))),
             ("output_digest".to_string(), string(digest(&output).as_str())),

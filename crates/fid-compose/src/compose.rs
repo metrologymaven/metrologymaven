@@ -49,7 +49,7 @@ use fid_bus::route::{branch_session_id, BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_bus_api::BusCall;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
-use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
+use fid_fit_cmd::{select::SELECT as POINTS_SELECTED, FEATURE_FITTED, FEATURE_VALUE_KIND};
 use fid_geo_cmd::document;
 use fid_geo_cmd::geometry::bus::{is_geometry_event, GeometryHost, GeometryState};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
@@ -185,12 +185,13 @@ fn in_project(kind: &str) -> bool {
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
-const TREE_EVENTS: [&str; 11] = [
+const TREE_EVENTS: [&str; 12] = [
     ACTIVE_STAGE_SET,
     ELEMENTS_MOVED,
     FEATURE_FITTED,
     GROUP_CREATED,
     POINT_SET_CREATED,
+    POINTS_SELECTED,
     RENAMED,
     RUN_STAGE_OPENED,
     STAGES_REORDERED,
@@ -210,7 +211,7 @@ fn in_tree(kind: &str) -> bool {
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED, document::APPLY_TRANSFORM].contains(&kind)
+    [POINT_SET_CREATED, POINTS_SELECTED, FEATURE_FITTED, document::APPLY_TRANSFORM].contains(&kind)
         || fid_construct_cmd::EVENTS.contains(&kind)
         || crate::interop::IMPORTS.contains(&kind)
 }
@@ -1580,6 +1581,9 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
     }
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
+        POINTS_SELECTED => {
+            fid_fit_cmd::select::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND))
+        }
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
         document::APPLY_TRANSFORM => document::value_of(body),
         _ => match fid_construct_cmd::value_of_event(kind, body) {

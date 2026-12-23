@@ -107,12 +107,18 @@ pub(crate) const SHAREABLE: &[&str] = &[
     "feature.ellipse",
     "feature.line2",
     "feature.line3",
+    "feature.paraboloid",
     "feature.plane",
     "feature.point",
+    "feature.polyline",
     "feature.rectangle",
     "feature.slot",
     "feature.sphere",
+    "feature.spline",
+    "feature.torus",
     "geo.mesh",
+    "nominal.edge_curves",
+    "nominal.surface_points",
 ];
 
 /// The program run whose branch a state is on, and the stage where its results are.

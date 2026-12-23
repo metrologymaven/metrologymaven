@@ -153,10 +153,12 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
 }
 
 /// `fid-construct-cmd`: the six construction operations (`KRN.CONS.OPS.CMD`), the lengths and angles
-/// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`) and the five builds by
-/// definition (`KRN.CONS.ELEM.PRIM`), all W2.
+/// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`), the builds by
+/// definition (`KRN.CONS.ELEM.PRIM`), and the points and edges of nominal geometry (`KRN.CONS.DERIV.SPT`,
+/// `KRN.CONS.DERIV.EDGE`), all W2.
 fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_construct_cmd::register(set, parts.namespace, &parts.ids)?;
+    crate::nominal::register(set, parts)?;
     crate::inspection::compound(set, parts)
 }
 
@@ -183,7 +185,14 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     let scans = parts.scan.clone().map(|host| -> fid_project_cmd::query::ScanResults {
         Arc::new(move |view, check, ctx| crate::scan::list(&host, view, check, ctx.cancel()))
     });
-    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans, Some(origin))?;
+    fid_project_cmd::register_with(
+        set,
+        parts.namespace,
+        &parts.ids,
+        scans,
+        Some(origin),
+        Some(fid_construct_cmd::shape::remarks),
+    )?;
     crate::delete::register(set, parts)?;
     crate::lifecycle::project(set, parts)
 }

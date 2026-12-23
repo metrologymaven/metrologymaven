@@ -188,6 +188,31 @@ fn classify_accepts_results_and_kernel_errors() {
     }
 }
 
+/// The next release answers with another digest of its own, and the same result: that is no difference. What the
+/// algorithm says of its answer is one.
+#[test]
+fn the_kernel_that_answers_is_not_compared() {
+    let set = call_set();
+    let first = String::from_utf8(faithful(&set.calls[0].bytes).stdout).unwrap();
+    let digest = |from: &str, to: &str| {
+        assert_eq!(first.matches(from).count(), 1, "{from}");
+        let answer = Answer { exit: Some(0), stdout: first.replace(from, to).into_bytes(), stderr: Vec::new() };
+        run_call_set(&set, &mut Faulty { at: 0, seen: 0, answer }, meta(Kind::Wasm))
+            .unwrap()
+            .rows
+            .remove(0)
+            .result_digest
+    };
+    let unreleased = "\"kernel\":\"unreleased\",";
+    let same = digest(unreleased, unreleased);
+    for k in ["1", "2"] {
+        assert_eq!(digest(unreleased, &format!("\"kernel\":\"sha256:{}\",", k.repeat(64))), same);
+    }
+    assert_ne!(digest(unreleased, &format!("{unreleased}\"optimum\":\"proven\",")), same);
+    fails_at(0, Some(0), first.replace(unreleased, "").as_bytes(), b"");
+    fails_at(0, Some(0), first.replace("unreleased", "sha256:12").as_bytes(), b"");
+}
+
 #[test]
 fn labels_are_checked() {
     let set = call_set();

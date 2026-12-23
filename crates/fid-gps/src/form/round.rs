@@ -18,7 +18,7 @@ use super::steps::{check_fit, check_steps, Step};
 use super::{evaluate_form, flatten_3d, FitProvider, FormAssociation, FormElement, FormError, FormFlag, FormPayload};
 use crate::dmt::{Operator, OperatorChain, OperatorKind, Param};
 use fid_canon::CValue;
-use fid_fit::contract::{FitParams, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cyl;
 use fid_num::f::sqrt;
 use std::borrow::Cow;
@@ -479,8 +479,18 @@ fn reference_axis(points: &[[f64; 3]], spec: SectionSpec) -> Result<(SectionAxis
     let refused = |code| RoundError::Form(FormError::FitRefused { code });
     let flat = flatten_3d(points);
     let view = PointsView::new(&flat, None).map_err(|e| refused(e.code()))?;
-    let fit = ls_cyl::fit_cylinder(&view, &FitParams::new(Method::LeastSquares), Some(ls_cyl::DEFAULT_SEED))
-        .map_err(|e| refused(e.code()))?;
+    let mut params = FitParams::new(Method::LeastSquares);
+    let fit = match ls_cyl::fit_cylinder(&view, &params, Some(ls_cyl::DEFAULT_SEED)) {
+        // The positions say which of the cylinders is meant.
+        Err(FitError::AxisAmbiguous { .. }) => {
+            let mut near = [0.0; 3];
+            near[spec.along.index()] = 1.0;
+            params.constraints.push(Constraint::NearAxisDirection(near));
+            ls_cyl::fit_cylinder(&view, &params, Some(ls_cyl::DEFAULT_SEED))
+        }
+        fit => fit,
+    }
+    .map_err(|e| refused(e.code()))?;
     let FittedFeature::Cylinder { p, mut d, .. } = fit.result.feature else {
         return Err(refused("unexpected_feature"));
     };

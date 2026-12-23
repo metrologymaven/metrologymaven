@@ -12,11 +12,48 @@ pub const UNIT_NORMAL_TOL: f64 = 1e-6;
 
 /// A borrowed, validated view over contiguous `f64` xyz triples in SI metres, with optional
 /// unit normals in the same layout. The fields are private so every value went through
-/// [`PointsView::new`].
+/// [`PointsView::new`]. It also carries the question whether the caller still wants the fit
+/// ([`PointsView::asking`]), which is no part of the points: two views of the same points are equal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointsView<'a> {
     xyz: &'a [f64],
     normals: Option<&'a [f64]>,
+    stop: Stop<'a>,
+}
+
+/// The question of [`PointsView::asking`], for the parts of a fit that do not have the view.
+#[derive(Clone, Copy)]
+pub(crate) struct Stop<'a>(Option<&'a (dyn Fn() -> bool + Sync)>);
+
+impl Stop<'_> {
+    #[cfg(test)]
+    pub const NEVER: Stop<'static> = Stop(None);
+
+    /// Whether the caller no longer wants the fit.
+    pub fn asked(&self) -> bool {
+        self.0.is_some_and(|cancelled| cancelled())
+    }
+
+    /// [`FitError::Cancelled`] then.
+    pub fn go_on(&self) -> Result<(), FitError> {
+        if self.asked() {
+            Err(FitError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl PartialEq for Stop<'_> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl core::fmt::Debug for Stop<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(if self.0.is_some() { "asked" } else { "never" })
+    }
 }
 
 impl<'a> PointsView<'a> {
@@ -67,7 +104,28 @@ impl<'a> PointsView<'a> {
                 }
             }
         }
-        Ok(PointsView { xyz, normals })
+        Ok(PointsView { xyz, normals, stop: Stop(None) })
+    }
+
+    /// The same points, for a fit that ends with [`FitError::Cancelled`] soon after `cancelled` says yes. It
+    /// has to go on saying so. The fits that search ask between the parts of their work, about once a second or more
+    /// often for 200,000 points; the others are quick and do not ask.
+    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + Sync)) -> PointsView<'a> {
+        PointsView { stop: Stop(Some(cancelled)), ..self }
+    }
+
+    /// [`FitError::Cancelled`] once the caller of the fit no longer wants it.
+    pub fn go_on(&self) -> Result<(), FitError> {
+        self.stop.go_on()
+    }
+
+    pub(crate) fn stop(&self) -> Stop<'a> {
+        self.stop
+    }
+
+    /// The same points with the question of another view: for points that a fit made from those of its caller.
+    pub(crate) fn asking_as(self, of: &PointsView<'a>) -> PointsView<'a> {
+        PointsView { stop: of.stop, ..self }
     }
 
     /// Number of points.

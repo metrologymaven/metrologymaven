@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid construct sample-surface-points]
 mcp: [construct_sample_surface_points]
 journal: [construct.sample_surface_points@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # KRN.CONS.DERIV.SPT: Surface points with nominal normals
@@ -68,6 +68,11 @@ Creates nominal surface points: a location on a nominal face with its outward no
 ## Open questions
 
 - `KRN.LSQ.TRAIT`'s `FittedFeature` has no point-with-direction variant. This leaf needs one (`VectorPoint{c, n}`) or a `ConstructedElement` variant in `KRN.CONS.DECL`; raised for those owners. Until then the leaf returns `SurfacePoint` inside its own result type.
+- Built so far (`fid-construct::deriv_spt`, `fid-construct-cmd::nominal`): the three variants and the command, on CAD bodies that the host loads and on meshes imported into the project. Not flagged built: exact replay (AC-4) is open, and the `fid` program itself loads no CAD body yet, so from the command line only the mesh variant can run.
+- Three outcomes were added to those of REQ-003, because a point would be misleading there: `not_unique` (a location on the axis of a cylinder, or halfway between two faces), `no_normal` (a sharp edge, a non-manifold mesh edge) and `not_computed` with the step that failed. Distances count as equal up to 64 roundings of the largest coordinate. Two equally close points within one NURBS face, or on a mesh, are not looked for.
+- A location beyond a convex edge of a body has no perpendicular foot nearby and is `outside_trim`; on a mesh the same location gets the pseudo-normal of the edge (AC-3).
+- `face` is the topology ID, a label or a UUID, not 16 bytes: imported faces have labels.
+- Measured on x86-64: 10 000 points onto a box of 6 planes take 0.15 s, over the budget of 0.1 s; onto a trimmed NURBS face about 5 ms for each point. A call has at most 10 000 queries and can be cancelled between two.
 
 ## Children
 

@@ -3,8 +3,11 @@
 use crate::{
     auto_face::{NominalFaceView, Report},
     contract::*,
+    deriv_edge::Curves,
+    deriv_spt::Points,
     deriv_sys::{Frame, SystemElement},
     formula::Quantity,
+    nominal::Nominal,
 };
 use fid_types::{CommandId, Determinism};
 use std::fmt::Write as _;
@@ -17,6 +20,9 @@ pub enum Kind {
     Faces,
     Report,
     Quantity,
+    Nominal,
+    SurfacePoints,
+    EdgeCurves,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -27,6 +33,9 @@ impl Kind {
             Self::Faces => "faces",
             Self::Report => "auto_face",
             Self::Quantity => "quantity",
+            Self::Nominal => "nominal",
+            Self::SurfacePoints => "surface_points",
+            Self::EdgeCurves => "edge_curves",
         }
     }
 }
@@ -38,6 +47,10 @@ pub enum Geometry {
     Faces(Vec<NominalFaceView>),
     Report(Report),
     Quantity(Quantity),
+    /// A CAD body, one face or edge of it, or a nominal mesh.
+    Nominal(Nominal),
+    SurfacePoints(Points),
+    EdgeCurves(Curves),
 }
 impl Geometry {
     pub fn kind(&self) -> Kind {
@@ -48,6 +61,9 @@ impl Geometry {
             Self::Faces(_) => Kind::Faces,
             Self::Report(_) => Kind::Report,
             Self::Quantity(_) => Kind::Quantity,
+            Self::Nominal(_) => Kind::Nominal,
+            Self::SurfacePoints(_) => Kind::SurfacePoints,
+            Self::EdgeCurves(_) => Kind::EdgeCurves,
         }
     }
     pub fn input(self) -> ElementGeom<'static> {
@@ -76,6 +92,9 @@ impl Geometry {
                 }
                 numbers(&mut out, &[q.si])
             }
+            Self::Nominal(n) => n.encode(&mut out),
+            Self::SurfacePoints(p) => p.encode(&mut out),
+            Self::EdgeCurves(c) => c.encode(&mut out),
         }
         out
     }

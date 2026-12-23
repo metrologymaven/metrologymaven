@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-num]
 satisfies: [REQ-KRN.NUM.PRED-001, REQ-KRN.NUM.PRED-002]
 covers: []
 depends_on: [KRN.NUM.ERR, KRN.NUM.PRED.EXPAN]
@@ -108,7 +109,7 @@ Implements the degree-4 `incircle` and degree-5 `insphere` adaptive exact geomet
 
 ## Open questions
 
-- None.
+- **Built (2026-12-22).** `fid-num` module `pred::sphere`. AC-1 to AC-4 and the constants of AC-5 have tests in `tests/pred_sphere.rs`; that the lint finds nothing in `src/pred` is a test of `fid-knp1-lint` (`the_predicates_are_clean`).
 
 ## Children
 

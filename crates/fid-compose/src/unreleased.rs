@@ -121,7 +121,8 @@ impl ReleaseManifestSource for Own {
 }
 
 #[cfg(test)]
-#[path = "../build/dependencies.rs"]
+#[allow(dead_code)]
+#[path = "../../fid-kernel-dev/build/dependencies.rs"]
 mod dependencies;
 
 #[cfg(test)]
@@ -168,53 +169,5 @@ mod tests {
             "[dependencies]\na = { path = \"../a\" }\n[target.'cfg(windows)'.dependencies]\nb = { path = \"../b\" }\n\
                     [dev-dependencies]\nc = { path = \"../c\" }\n[build-dependencies]\nd = { path = \"../d\" }\n";
         assert_eq!(dependencies::anywhere(text), ["../a", "../b"]);
-    }
-
-    /// Whatever way a dependency is written in, it is found or stops the build.
-    #[test]
-    fn no_dependency_is_passed_over() {
-        let read = |text: &str| dependencies::paths(text);
-        let normal = "[package]\nname = \"x\"\n[dependencies]\na = { path = \"../a\" }\nb = \"1\"\n[dev-dependencies]\nc = { path = \"../c\" }\n";
-        assert_eq!(read(normal), Ok(vec!["../a".to_owned()]));
-        assert_eq!(read("[dependencies.a]\npath = \"../a\"\n"), Ok(vec!["../a".to_owned()]));
-        for refused in [
-            "[ dependencies ]\na = { path = \"../a\" }",
-            "[\"dependencies\"]\na = { path = \"../a\" }",
-            "['dependencies'.a]\npath = \"../a\"",
-            "[target.x.dependencies]\na = { path = \"../a\" }",
-            "dependencies.a.path = \"../a\"",
-            "\"dependencies\" . a = { path = \"../a\" }",
-            "dependencies = { a = { path = \"../a\" } }",
-            "[dependencies]\na = { path= \"../a\" }",
-            "[dependencies]\na.workspace = true",
-        ] {
-            assert!(read(refused).is_err(), "{refused}");
-        }
-    }
-
-    /// The build script reads the manifests by itself. It has to find the crates that cargo builds in.
-    #[test]
-    fn the_digest_covers_every_crate_that_cargo_builds_the_kernel_from() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let root = root.canonicalize().unwrap();
-        let out = std::process::Command::new(env!("CARGO"))
-            .args(["tree", "--offline", "-p", "fid-kernel", "-e", "normal", "--target", "all", "--prefix", "none"])
-            .args(["--format", "{p}"])
-            .current_dir(&root)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let text = String::from_utf8(out.stdout).unwrap();
-        // `name v1.2.3 (/path)`, and no path for a crate that is not of this repository.
-        let path = |line: &str| Some(line.split_once('(')?.1.split_once(')')?.0.to_owned());
-        let mut cargo: Vec<String> = text
-            .lines()
-            .map(|line| path(line).ok_or_else(|| format!("a crate from elsewhere is in the kernel: {line}")).unwrap())
-            .map(|p| std::path::Path::new(&p).canonicalize().unwrap())
-            .map(|p| p.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/"))
-            .collect();
-        cargo.sort();
-        cargo.dedup();
-        assert_eq!(env!("FID_KERNEL_CRATES").split(' ').collect::<Vec<_>>(), cargo);
     }
 }

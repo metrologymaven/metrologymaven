@@ -48,7 +48,7 @@ use fid_num::f::{total_max, total_min};
 use fid_num::{red, NumError};
 
 use super::CrossOutcome;
-use crate::contract::{FitError, V3};
+use crate::contract::{FitError, Stop, V3};
 
 /// Most cells examined.
 pub const MAX_CELLS: u32 = 1 << 20;
@@ -56,6 +56,8 @@ pub const MAX_CELLS: u32 = 1 << 20;
 pub const MAX_WORK: u64 = 1 << 30;
 /// Deepest cell level.
 pub const MAX_DEPTH: u32 = 64;
+/// The search asks whether to go on once in so many cells.
+const ASK: u32 = 8;
 
 const OP: &str = "fit.mic_cirsph.global";
 // sqrt(2) and sqrt(3), correctly rounded; the half-diagonal is widened by `WIDEN` anyway.
@@ -83,6 +85,7 @@ pub(crate) struct Region<'a> {
     pub centre: V3,
     /// The region's circumradius (scaled).
     pub radius: f64,
+    pub stop: Stop<'a>,
 }
 
 struct Node {
@@ -166,6 +169,9 @@ pub(crate) fn search(reg: &Region<'_>, r: f64, tol: f64) -> Result<Search, FitEr
     let children = 1usize << dim;
 
     while let Some(node) = stack.pop() {
+        if out.cells.is_multiple_of(ASK) {
+            reg.stop.go_on()?;
+        }
         out.cells += 1;
         out.depth = out.depth.max(node.depth);
         if out.cells > MAX_CELLS {
@@ -251,7 +257,7 @@ mod tests {
         let s = 0.75_f64.sqrt();
         let q = [1.0, 0.0, 0.0, -0.5, s, 0.0, -0.5, -s, 0.0];
         let (a, b) = square();
-        let reg = Region { q: &q, dim: 2, a: &a, b: &b, centre: [0.0; 3], radius: 0.25 * SQRT2 };
+        let reg = Region { q: &q, dim: 2, a: &a, b: &b, centre: [0.0; 3], radius: 0.25 * SQRT2, stop: Stop::NEVER };
         let ok = search(&reg, 1.0, 1e-9).unwrap();
         assert_eq!(ok.outcome, CrossOutcome::Passed);
         // A claimed radius below the optimum is beaten.

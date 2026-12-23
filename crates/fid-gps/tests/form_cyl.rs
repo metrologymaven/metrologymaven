@@ -4,7 +4,7 @@
 use fid_canon::{parse, CValue};
 use fid_fit::contract::{FitParams, FittedFeature, Method, PointsView};
 use fid_gps::dmt::{AlgId, Operator, OperatorChain, OperatorKind, Param};
-use fid_gps::form::cyl::evaluate_cylindricity;
+use fid_gps::form::cyl::{evaluate_cylindricity, evaluate_cylindricity_near};
 use fid_gps::form::{FitOutcome, FitProvider, FormAssociation, FormElement, FormError, FormFlag, KrnFitProvider};
 use std::collections::BTreeMap;
 
@@ -190,7 +190,9 @@ fn ac3_too_few_points() {
         let e = evaluate_cylindricity(&c.points[..given], &chain(steps), &KrnFitProvider).unwrap_err();
         assert_eq!(e, FormError::TooFewPoints { required, given });
     }
-    evaluate_cylindricity(&c.points[..6], &chain(vec![assoc("fit.cylinder.ls@1.0.0")]), &KrnFitProvider).unwrap();
+    // Six are enough, and here they lie on several cylinders.
+    let six = evaluate_cylindricity(&c.points[..6], &chain(vec![assoc("fit.cylinder.ls@1.0.0")]), &KrnFitProvider);
+    assert!(matches!(six, Err(FormError::OtherCylinders(_))), "{six:?}");
 }
 
 /// REQ-004: a chain is carried out as written or refused.
@@ -255,19 +257,20 @@ fn degenerate_and_exact_sets() {
     assert_eq!(code(&bad), "nan_input");
 }
 
-/// What the least-squares fit says about itself is kept: on short noisy arcs its starts end at several
-/// cylinders. They have more points than the check of REQ-006 takes.
+/// What the least-squares fit says about itself is kept: on short noisy arcs the points allow other
+/// diameters.
 #[test]
 fn the_flag_of_the_least_squares_fit_is_kept() {
     let fit = chain(vec![assoc("fit.cylinder.ls@1.0.0")]);
     let mut flagged = 0;
     for seed in 0..8_u32 {
-        let part =
-            |i: u32, k: u32| f64::from((i * 7919 + seed * 4099 + k * 16_411) % 65_521 * 48_271 % 65_521) / 65_521.0;
+        // Spread evenly by three irrational steps.
+        let part = |i: u32, step: f64| (f64::from(i) * step + 0.1 * f64::from(seed)).fract();
         let points: Vec<[f64; 3]> = (0..100)
             .map(|i| {
-                let (a, r) = (part(i, 0) * std::f64::consts::FRAC_PI_6, 0.02 + (part(i, 1) - 0.5) * 3e-4);
-                [r * a.cos(), r * a.sin(), part(i, 2) * 0.004]
+                let arc = (30.0 + 10.0 * f64::from(seed)).to_radians();
+                let (a, r) = (part(i, 0.618_034) * arc, 0.02 + (part(i, 0.732_051) - 0.5) * 1e-5);
+                [r * a.cos(), r * a.sin(), part(i, 0.414_214) * 0.03]
             })
             .collect();
         let flat = points.concat();
@@ -277,10 +280,12 @@ fn the_flag_of_the_least_squares_fit_is_kept() {
             continue;
         }
         let p = evaluate_cylindricity(&points, &fit, &KrnFitProvider).unwrap();
-        assert_eq!(p.flags.contains(&FormFlag::LocalOptimumOnly), of_fit.local_optimum_only, "{seed}");
-        flagged += u32::from(of_fit.local_optimum_only);
+        let open = of_fit.local_optimum_only || of_fit.doubt.is_some();
+        assert_eq!(p.flags.contains(&FormFlag::LocalOptimumOnly), open, "{seed}");
+        flagged += u32::from(open);
     }
-    assert!((1..8).contains(&flagged));
+    // The short arcs, and not the long ones.
+    assert!((1..8).contains(&flagged), "{flagged}");
 }
 
 /// With few scattered points the least-squares fit needs the search of `KRN.LSQ.AXIS.CYL`: before it
@@ -318,8 +323,8 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
         }
         assert!(ls.value_si >= mz.value_si);
     }
-    // Eight points on two rings (review of the search): the fit still ends at another cylinder, and the
-    // check of REQ-006 says so.
+    // Eight points on two rings (review of the search): they lie on another cylinder too, where the fit ended with a value
+    // above 0.1 mm and a flag. Now both evaluations say that the points do not show which one it is.
     let third = [
         [0.00177095847840284, -0.02113312672280766, -0.010559330971490935],
         [0.0024506329040085003, -0.02314071015982493, -0.007324459004930502],
@@ -330,10 +335,17 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
         [0.018437499312806166, -0.014607846020218947, 0.01608938110679793],
         [0.0043531340543468576, -0.02512527932259906, 0.00042253762116349055],
     ];
-    let (p, mz) = (ls(&third).unwrap(), evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap());
-    assert!(mz.value_si < 4e-6, "{:e} {:?}", mz.value_si, mz.flags);
-    // If the fit ever finds the right one, this needs another set.
-    assert!(p.value_si > 1e-4 && p.flags.contains(&FormFlag::LocalOptimumOnly), "{:e} {:?}", p.value_si, p.flags);
+    // About the direction of the part another one is still near enough, and the right one is among those named.
+    let near = [0.9, -0.2, -0.3];
+    for e in [ls(&third).unwrap_err(), evaluate_cylindricity(&third, &mz(), &KrnFitProvider).unwrap_err()] {
+        let says = e.to_string();
+        assert!(says.starts_with("fit_refused{axis_ambiguous}: ") && says.contains("diameter 39.9"), "{says}");
+        assert!(says.contains("--near 0,0,1"), "{says}");
+    }
+    for chain in [chain(vec![assoc("fit.cylinder.ls@1.0.0")]), mz()] {
+        let says = evaluate_cylindricity_near(&third, near, &chain, &KrnFitProvider).unwrap_err().to_string();
+        assert!(says.contains("near the given direction") && says.contains("diameter 39.99"), "{says}");
+    }
     // A block is no cylinder, and the fit says that its axis means nothing.
     let block: Vec<[f64; 3]> = (0..27_i32)
         .filter(|i| *i != 13)

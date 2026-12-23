@@ -173,7 +173,7 @@ fn a_reversed_normal_reverses_closed_branches() {
 fn a_miss_has_its_own_reason() {
     assert_eq!(reason(plane_misses_surface()).as_str(), "plane_misses_surface");
     let all: Vec<&str> = UndefinedReason::ALL.iter().map(|r| r.as_str()).collect();
-    let want = "parallel coincident collinear zero_length no_intersection skew not_supported not_parallel plane_misses_surface";
+    let want = "parallel coincident collinear zero_length no_intersection skew not_supported not_parallel unknown_face unknown_edge no_curve plane_misses_surface";
     assert_eq!(all.join(" "), want);
 }
 

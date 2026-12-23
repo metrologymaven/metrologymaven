@@ -184,7 +184,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let mut seen = BTreeSet::new();
     for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let i = crate::shape::one_input(i)?;
         if text_of(i, "role")? != ROLE {
             return Err(wrong("an input is not a centre"));
         }
@@ -240,6 +240,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     out.remove("params_digest");
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), body.get("id").cloned().unwrap_or(CValue::Null));
+    crate::shape::warn(&mut out);
     Ok(CValue::Obj(out))
 }
 
@@ -312,6 +313,7 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest_schema("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "What it was to the algorithm: a centre.")),
         ],
     );
@@ -324,7 +326,7 @@ fn result_schema() -> CValue {
         "{}. With few centres rms and std_dev are smaller than the scatter of the centres, because the fit follows them",
         each(residual)
     );
-    let members = vec![
+    let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics_schema(&each(cond))),
         ("digest", digest_schema("The digest of the stored value, parameters included.")),
@@ -345,6 +347,7 @@ fn result_schema() -> CValue {
         ("stats", saying(stats_schema("described with `stats`"), &spread)),
     ];
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    members.push(fid_fit_cmd::proof::warnings_schema());
     object(&required, members)
 }
 

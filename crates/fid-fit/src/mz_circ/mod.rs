@@ -589,7 +589,8 @@ impl Fit for Circle2Mz {
                     }
                 }
                 support.sort_unstable();
-                let gap = map.inverse_length(c.value_bound())?;
+                // The certificate is about the zones nearby; without a proof of all only the width itself is a bound.
+                let gap = if res.local_optimum_only { res.width } else { map.inverse_length(c.value_bound())? };
                 (c.params().len(), c.cond(), StopReason::Exchange, Some(contract::Certificate { support, gap }))
             }
             None => (3, 0.0, StopReason::ClosedForm, None),

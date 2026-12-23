@@ -390,13 +390,22 @@ fn row(e: &Made, given: bool) -> Result<[String; 5], BusError> {
         "relation.length" => "distance".to_owned(),
         kind => kind.split_once('.').map_or(kind, |(_, what)| what).replace('_', " "),
     };
-    let mut remarks: Vec<&str> = origin(e, given).into_iter().collect();
+    let mut remarks: Vec<String> = origin(e, given).map(str::to_owned).into_iter().collect();
     let shown = e.value.as_ref().filter(|_| e.current);
     if shown.is_none() {
-        remarks.insert(0, "No valid value: a step failed, or something it depends on changed.");
+        remarks.insert(0, "No valid value: a step failed, or something it depends on changed.".to_owned());
     }
+    // What project.show_value says of the value, such as that an older version did not look for other cylinders.
+    let said = shown.map(|v| fid_construct_cmd::shape::remarks(&e.kind, v)).unwrap_or_default();
+    remarks.extend(said.iter().map(|s| sentence(s)));
     let (size, position) = shown.map(numbers).transpose()?.unwrap_or_default();
     Ok([e.name.clone(), what, size, position, remarks.join(" ")])
+}
+
+fn sentence(s: &str) -> String {
+    let mut all = s.chars();
+    let first = all.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}.", all.as_str())
 }
 
 fn degrees(radians: f64) -> Result<String, BusError> {
@@ -510,6 +519,34 @@ mod tests {
         let both = [Some(NAMED.to_owned()), Some(OUTSIDE_TOO.to_owned())];
         let made = Uuid::from_u128(1);
         assert_eq!(handed_on(&both, &[made]), [(made, calculated(OUTSIDE_TOO))]);
+    }
+
+    /// The remark says what an older version did not look at, and nothing of a value of this one.
+    #[test]
+    fn a_value_in_doubt_says_so_in_its_remark() {
+        let made = |rules: &str| {
+            Made {
+            element: "0190d000-0000-7000-8000-000000000001".to_owned(),
+            name: "Bore".to_owned(),
+            kind: "feature.cylinder".to_owned(),
+            origin: Origin::Run,
+            same_outside: false,
+            number_given: false,
+            current: true,
+            value: Some(
+                fid_canon::parse(
+                    format!(
+                        r#"{{"algorithm":"fit.cylinder.ls@1.0.0","feature":{{"d":[0,0,1],"kind":"cylinder","p":[0,0,0],"r":0.00866}},"params":{{"constraints":{{}}}},"stats":{{"max":0,"min":0,"n":8}}{rules}}}"#
+                    )
+                    .as_bytes(),
+                )
+                .unwrap(),
+            ),
+        }
+        };
+        let [.., old] = row(&made(""), false).unwrap();
+        assert!(old.starts_with("Made with an older method, not checked: ") && old.ends_with("is known."), "{old}");
+        assert_eq!(row(&made(r#","rules":{"version":2}"#), false).unwrap()[4], "");
     }
 
     /// An element without a valid value comes before all others, has no number, not even an old one, and the

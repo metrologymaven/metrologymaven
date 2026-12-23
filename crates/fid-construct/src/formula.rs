@@ -26,6 +26,20 @@ impl Error {
             Self::IrTooLarge => "ir_too_large",
         }
     }
+
+    /// The cause and what to do, for a person.
+    pub const fn says(self) -> &'static str {
+        match self {
+            Self::IrInvalid => "it is not well formed; write it again",
+            Self::UnitMismatch => "it joins quantities whose units do not match; check the units of its parts",
+            Self::InputKindMismatch => "an input is of another kind than the formula takes; choose other inputs",
+            Self::DomainError => {
+                "a step is not defined for these values, such as a division by zero or the root of a negative number; check the inputs"
+            }
+            Self::NonFinite => "a value grows beyond every number; check the inputs",
+            Self::IrTooLarge => "it has too many steps; split it",
+        }
+    }
 }
 use Error::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

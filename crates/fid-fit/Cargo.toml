@@ -12,6 +12,7 @@ repository.workspace = true
 # supplies the shared algorithm ID (KRN.MAN.CARD) and fid-types the shared command ID,
 # side-effect and determinism classes (AGENTS.md rule 14). All are kernel or num layer.
 [dependencies]
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-kci = { path = "../fid-kci" }
 fid-num = { path = "../fid-num" }
 fid-solv = { path = "../fid-solv" }

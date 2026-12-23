@@ -64,9 +64,13 @@ fn unmet(m: &str) -> BusError {
     BusError::Precondition(PreconditionReason::False, Detail::new(m))
 }
 
+/// What must not be missed of a value, given its kind and the value: for the member `warnings`. This crate knows no type of
+/// element, so whoever puts the commands together brings it.
+pub type Remarks = fn(&str, &CValue) -> Vec<String>;
+
 /// Evaluates `project.show_value@1` on a state view (REQ-CORE.PRJ.TREE.VALUE-001 to -004).
 pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Result<CValue, BusError> {
-    show_value_with(view, call, namespace, None)
+    show_value_with(view, call, namespace, None, None)
 }
 
 fn show_value_with(
@@ -74,6 +78,7 @@ fn show_value_with(
     call: &CValue,
     namespace: Uuid,
     beside: Option<&dyn Beside>,
+    remarks: Option<Remarks>,
 ) -> Result<CValue, BusError> {
     let tree_error = |e: TreeError| to_bus_error(&e);
     let id = member(call, "id").cloned().unwrap_or(CValue::Null);
@@ -106,6 +111,7 @@ fn show_value_with(
         }
         None => return Err(unmet(&format!("the value {digest} is not held in the project state"))),
     };
+    let said = remarks.map(|of| of(value.kind, value.body)).unwrap_or_default();
     let state = if let CValue::Str(s) = get(slot, "state") { s } else { String::new() };
     let more = match (beside, &id) {
         (Some(beside), CValue::Str(id)) => match view.entity(&EntityId::new(id)?) {
@@ -125,6 +131,9 @@ fn show_value_with(
     if let CValue::Obj(o) = &mut shown {
         o.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
     }
+    if let (CValue::Obj(o), false) = (&mut shown, said.is_empty()) {
+        o.insert("warnings".to_string(), CValue::Arr(said.iter().map(|w| text(w)).collect()));
+    }
     Ok(shown)
 }
 
@@ -132,6 +141,7 @@ fn show_value_with(
 pub struct ShowValue {
     namespace: Uuid,
     beside: Option<Arc<dyn Beside>>,
+    remarks: Option<Remarks>,
 }
 
 impl fmt::Debug for ShowValue {
@@ -155,22 +165,28 @@ impl Handler for ShowValue {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok((Vec::new(), Some(show_value_with(view, params.value(), self.namespace, self.beside.as_deref())?)))
+        let shown = show_value_with(view, params.value(), self.namespace, self.beside.as_deref(), self.remarks)?;
+        Ok((Vec::new(), Some(shown)))
     }
 }
 
 /// Registers the handler with its definition.
 pub fn register(set: &mut HandlerSet, namespace: Uuid) -> Result<(), BusError> {
-    register_with(set, namespace, None)
+    register_with(set, namespace, None, None)
 }
 
 /// [`register`], with what the result says beside the value.
-pub fn register_with(set: &mut HandlerSet, namespace: Uuid, beside: Option<Arc<dyn Beside>>) -> Result<(), BusError> {
+pub fn register_with(
+    set: &mut HandlerSet,
+    namespace: Uuid,
+    beside: Option<Arc<dyn Beside>>,
+    remarks: Option<Remarks>,
+) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| {
         BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("value definition: {e}")))
     })?;
     for def in defs {
-        set.register(def, Box::new(ShowValue { namespace, beside: beside.clone() }))?;
+        set.register(def, Box::new(ShowValue { namespace, beside: beside.clone(), remarks }))?;
     }
     Ok(())
 }
@@ -408,6 +424,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("state", state),
             ("type", described("string", "Registered element type ID.")),
             ("value", value_schema()),
+            (
+                "warnings",
+                obj([
+                    ("type", text("array")),
+                    ("items", obj([("type", text("string"))])),
+                    (
+                        "description",
+                        text("What must not be missed of the value, in words, for example that an older version made it without a check that is made now. Only there when there is something: pass it on with the value."),
+                    ),
+                ]),
+            ),
         ]),
     );
     let call = object(

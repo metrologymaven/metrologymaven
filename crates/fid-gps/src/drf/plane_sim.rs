@@ -130,7 +130,8 @@ pub struct DatumEvidence {
     /// Planes: `strict_local` (free normal, certified), `closed_form` (fixed normal) or
     /// `closed_form_enumerated` (perpendicular to `z`, best of the hull-edge candidates).
     /// Cylinders: `strict_local_cross_checked` (free direction, certified, global cross-check
-    /// passed) or `global` (fixed direction, a convex problem). Bores: `global_in_region`, nothing
+    /// passed), `global_in_region` (free: the smallest that goes through a short shaft and not across it) or `global`
+    /// (fixed direction, a convex problem). Bores: `global_in_region`, nothing
     /// better in the trust region (`bore_sim`).
     pub optimality: &'static str,
     /// The `fid.cert@1` certificate digest (free plane normal, and every cylinder).
@@ -160,11 +161,26 @@ pub struct DatumEvidence {
     /// The multi-start seed of a cylinder fit; `None` for planes.
     pub seed: Option<u64>,
     /// How much smaller (m) another envelope could still be: what the cross-check left open, which can be a
-    /// hundredth of the form. 0 for planes, whose `optimality` says what is known.
+    /// hundredth of the form. 0 for planes, whose `optimality` says what is known. It is about the size only and
+    /// says nothing about the position of the axis: another cylinder as good can have its axis elsewhere, and
+    /// `bore_sim::simulate_bore_axis`, `simulate_shaft_axis` and `simulate_held` say how far.
     pub gap: f64,
     /// Whether that gap is too small to matter (`cyl_sim::PROVEN_REL`); for planes, whether the optimum is
-    /// more than a strict local one.
+    /// more than a strict local one. It says nothing about the position of an axis.
     pub proven: bool,
+    /// For a cylinder held square to a plane and free to turn: how far its axis may lean.
+    pub lean: AxisLean,
+}
+
+/// How far another axis, about which the points show no more form than about the reported one, may lean from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AxisLean {
+    /// A plane, or a cylinder that is not free to turn about the normal of a first plane.
+    NotAsked,
+    /// At most this, in radians.
+    UpTo(f64),
+    /// The points do not say: no bound of at most [`super::bore_sim::LEAN_MOST`].
+    Unknown,
 }
 
 /// The evidence of a simulated plane (the name before cylinders were added).
@@ -236,6 +252,14 @@ pub enum SimError {
         /// The datum.
         label: String,
     },
+    /// `flagged_fit{label}` with the reason in words: a cylinder whose axis the datums before it hold, and that
+    /// is not about its feature or not proven (`bore_sim::accept_held`).
+    HeldFit {
+        /// The datum.
+        label: String,
+        /// What is wrong, the numbers, and what helps.
+        why: String,
+    },
     /// `off_nominal{label}`: the constrained optimum lies at 90 degrees to the nominal.
     OffNominal {
         /// The datum.
@@ -277,7 +301,7 @@ impl SimError {
             SimError::ObliqueDatum { .. } => "oblique_datum_unsupported",
             SimError::Fit { .. } => "simulation_failed",
             SimError::NotCertified { .. } => "not_certified",
-            SimError::FlaggedFit { .. } => "flagged_fit",
+            SimError::FlaggedFit { .. } | SimError::HeldFit { .. } => "flagged_fit",
             SimError::OffNominal { .. } => "off_nominal",
             SimError::AxisAcross { .. } => "axis_across",
             SimError::UnsupportedDatumType { .. } => "unsupported_datum_type_p1a",
@@ -298,6 +322,7 @@ impl fmt::Display for SimError {
             | SimError::OffNominal { label: s }
             | SimError::UnsupportedDatumType { label: s }
             | SimError::OrientationUnsupported { label: s } => write!(f, "{}{{{}}}", self.code(), s.escape_debug()),
+            SimError::HeldFit { label, why } => write!(f, "{}{{{}}}: {why}", self.code(), label.escape_debug()),
             SimError::AxisAcross { label, degrees } => write!(
                 f,
                 "{}{{{}}}: the cylinder that fits the points has its axis {degrees} degrees from the nominal axis, so it \
@@ -488,6 +513,7 @@ impl Ctx<'_> {
             cross_check_work: None,
             seed: None,
             gap: 0.0,
+            lean: AxisLean::NotAsked,
             proven: optimality != "strict_local",
         };
         Ok((ev, encoded))

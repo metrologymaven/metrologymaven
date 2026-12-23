@@ -7,8 +7,9 @@
 //! reference with a material boundary modifier (`A(M)`, `A(L)`) is refused
 //! (`unsupported_material_boundary{label}`, the D-045 first-review subset is RMB only), never
 //! read as RMB. An internal cylindrical datum feature (a bore) is refused with
-//! `unsupported_datum_type_p1a{label}` (`feature_type` `internal_cylinder`): its simulator, the
-//! maximum inscribed cylinder (`KRN.ENV.MIC.CYL`), is not built, and no axis is ever made up.
+//! `unsupported_datum_type_p1a{label}` (`feature_type` `internal_cylinder`), also where the chain names its
+//! simulator, the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`): the evidence of one is not yet in the document.
+//! A shaft that lies along the first plane is a datum, held square to the plane's normal.
 //! Other feature types are refused the same way. Datums with datum targets are refused
 //! (`datum_targets_unsupported{label}`, owned by `GDT.DRF.COMMON`).
 //!
@@ -38,8 +39,7 @@
 //!    `measurement_invalid{feature:kind_mismatch}`), simulated in precedence order by
 //!    `fid_gps::drf::cyl_sim` (certified tangential planes, and minimum circumscribed cylinders
 //!    through the `Fit` trait's fail-closed gate, of `fid-fit` only; their refusals and the
-//!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or, for an oval
-//!    cross-section, `simulation_failed{B:solver}`, pass through);
+//!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or `axis_across{B}`, pass through);
 //! 7. the document ([`DRF_SCHEMA`]), its ID (the `sha256:` digest of its canonical bytes),
 //!    the store and the event.
 //!
@@ -83,7 +83,7 @@ use fid_canon::CValue;
 use fid_gps::dmt::{AlgId, DmtRow, DmtTable, OperatorKind};
 use fid_gps::drf::build::{Dof, DofSet, Precedence, SimGeometry};
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
-use fid_gps::drf::plane_sim::{DatumEvidence, SimError};
+use fid_gps::drf::plane_sim::{AxisLean, DatumEvidence, SimError};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -156,7 +156,7 @@ pub enum BuildError {
         label: String,
     },
     /// `unsupported_datum_type_p1a{label}`: the datum feature is neither planar nor an external
-    /// cylinder (an internal cylinder's simulator, `KRN.ENV.MIC.CYL`, is not built).
+    /// cylinder.
     UnsupportedDatumType {
         /// The label.
         label: String,
@@ -256,6 +256,11 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let c = self.code();
         match self {
+            BuildError::UnsupportedDatumType { label, feature_type: "internal_cylinder" } => write!(
+                f,
+                "{c}{{{}}}: it is a bore, and this command takes planes and external cylinders as datum features only",
+                label.escape_debug()
+            ),
             BuildError::BadParams { reason: r }
             | BuildError::BadDatumReference { reason: r }
             | BuildError::Event { reason: r } => write!(f, "{c}{{{r}}}"),
@@ -675,10 +680,50 @@ fn digest_or_null(d: Option<Digest>) -> CValue {
     d.map_or(CValue::Null, |d| s(d.as_str()))
 }
 
+/// What the document says of the size of a cylinder: whether another one can be smaller, where that was looked for,
+/// and where the document says how far its axis may lean.
+pub(crate) const OPTIMA: [&str; 4] = [
+    "proven to be the smallest one; how far its axis can be from one as good is not known",
+    "proven to be the smallest one within the searched region; how far its axis can be from one as good is not known",
+    "no other one is smaller by more than `gap`, which is too much to call this one the smallest; how far its axis can be from one as good is not known",
+    "proven to be the smallest one within the searched region; `axis_lean` says how far its axis may lean",
+];
+
+fn optimum(e: &DatumEvidence) -> &'static str {
+    match (e.proven, e.optimality, e.lean) {
+        (false, ..) => OPTIMA[2],
+        (true, "global_in_region", AxisLean::NotAsked) => OPTIMA[1],
+        (true, "global_in_region", _) => OPTIMA[3],
+        (true, ..) => OPTIMA[0],
+    }
+}
+
+/// What the document says when the points give no bound for the lean of an axis.
+pub(crate) const LEAN_UNKNOWN: &str = "the measured points do not show how far the axis may lean: measure more points, all around and over a longer part of the feature";
+/// The sentence with a bound, before and after the degrees.
+pub(crate) const LEAN_SAYS: [&str; 2] =
+    ["the axis may lean by up to ", " degrees: none that leans farther fits the measured points as well"];
+
+/// The member `axis_lean` of a cylinder that is free to turn about the normal of the first plane: the bound in radians,
+/// `null` if there is none, and the same in words, in degrees rounded up to hundredths.
+fn axis_lean(lean: AxisLean) -> Option<CValue> {
+    let (angle, says) = match lean {
+        AxisLean::NotAsked => return None,
+        AxisLean::Unknown => (CValue::Null, LEAN_UNKNOWN.to_owned()),
+        AxisLean::UpTo(q) => {
+            let hundredths = (q.to_degrees() * 100.0).ceil();
+            (s(&hex(q)), format!("{}{:.2}{}", LEAN_SAYS[0], hundredths / 100.0, LEAN_SAYS[1]))
+        }
+    };
+    Some(obj([("angle", angle), ("says", s(&says))]))
+}
+
 /// The `fit` object of a datum row. A cylinder's also holds `cross_check` (for a free
 /// direction `{outcome: passed, caps, full_tests, depth}`, the global cross-check and its
 /// work; `null` for a fixed one), `gap` (metres: how much smaller another envelope could be),
-/// `optimum` (the same in words) and `seed`; a plane's has none of them, so planar documents are
+/// `optimum` (the same in words, [`OPTIMA`]) and `seed`, `null` for a
+/// cylinder held square to the first datum (`about_z`), which draws none and has no certificate, and has `axis_lean`
+/// (how far its axis may lean) instead; a plane's has none of them, so planar documents are
 /// unchanged.
 fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
     let mut v = obj([
@@ -706,9 +751,11 @@ fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
             m.insert("cross_check".to_owned(), check);
             // Seeds are small integers (0 today), exact as JSON numbers.
             m.insert("gap".to_owned(), s(&hex(e.gap)));
-            let words = if e.proven { "proven" } else { "not proven" };
-            m.insert("optimum".to_owned(), s(&format!("{words} to be the smallest one")));
+            m.insert("optimum".to_owned(), s(optimum(e)));
             m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
+            if let Some(v) = axis_lean(e.lean) {
+                m.insert("axis_lean".to_owned(), v);
+            }
         }
     }
     v
@@ -859,6 +906,11 @@ pub(crate) fn build_for(
         let planar = def.feature_type() == FeatureType::Plane;
         if planar != (m.kind == MeasuredKind::Plane) {
             return Err(BuildError::MeasurementInvalid { feature: echo(feature), reason: "kind_mismatch" });
+        }
+        // Also where a chain names the inscribed cylinder: this document cannot yet say what is proven of one.
+        if m.kind == MeasuredKind::Cylinder(CylinderSide::Internal) {
+            let label = def.label().as_str().to_owned();
+            return Err(BuildError::UnsupportedDatumType { label, feature_type: "internal_cylinder" });
         }
         measured.push(m);
     }

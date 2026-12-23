@@ -64,7 +64,7 @@ fn feature(name: &str) -> Feature {
 }
 
 fn run(f: &Feature, measure: Measure, chain: &[&AlgId], gauge: Option<Gauge>) -> Result<f64, String> {
-    let inp = RadialInput { measure, feature_fit: &f.fit, association: chain, xyz: &f.xyz, gauge };
+    let inp = RadialInput { measure, feature_fit: &f.fit, association: chain, xyz: &f.xyz, gauge, near: None };
     evaluate(&inp).map(|v| v.value()).map_err(|e| e.to_string())
 }
 
@@ -93,6 +93,7 @@ fn the_value_records_the_fit_that_produced_it() {
         association: &[&f.fit],
         xyz: &f.xyz,
         gauge: None,
+        near: None,
     };
     let a = evaluate(&inp).unwrap();
     let b = evaluate(&inp).unwrap();
@@ -152,8 +153,14 @@ fn features_that_are_not_radial_or_carry_a_gauge_are_refused() {
     let f = feature("f-sphere");
     for s in ["fit.plane.ls@1.0.0", "fit.line3.ls@1.0.0", "syn.assoc.least_squares@0.1.0"] {
         let a = AlgId::parse(s).unwrap();
-        let inp =
-            RadialInput { measure: Measure::Radius, feature_fit: &a, association: &[&a], xyz: &f.xyz, gauge: None };
+        let inp = RadialInput {
+            measure: Measure::Radius,
+            feature_fit: &a,
+            association: &[&a],
+            xyz: &f.xyz,
+            gauge: None,
+            near: None,
+        };
         assert_eq!(evaluate(&inp).unwrap_err().to_string(), format!("not_radial_feature{{{s}}}"));
     }
     assert_eq!(run(&f, Measure::Radius, &[&f.fit], Some(Gauge::FromApex(0.01))).unwrap_err(), "gauge_not_applicable");
@@ -167,7 +174,8 @@ fn fit_refusals_pass_through() {
     let cyl = AlgId::parse("fit.cylinder.ls@1.0.0").unwrap();
     let flat = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.2, 0.0];
     let r = |a: &AlgId, xyz: &[f64]| {
-        let inp = RadialInput { measure: Measure::Radius, feature_fit: a, association: &[a], xyz, gauge: None };
+        let inp =
+            RadialInput { measure: Measure::Radius, feature_fit: a, association: &[a], xyz, gauge: None, near: None };
         evaluate(&inp).unwrap_err().to_string()
     };
     assert_eq!(r(&sphere, &flat[..9]), "fit_refused{too_few_points}");

@@ -66,9 +66,9 @@ use super::{
 };
 use crate::dmt::{AlgId, Operator, OperatorKind};
 use crate::drf::cyl_sim::{lean_from, MAX_AXIS_LEAN};
-use fid_fit::contract::{Fit, FitError, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cone::{fit_cone, ConeLs, ConeOptions};
-use fid_fit::ls_cyl::{fit_cylinder, CylinderLs};
+use fid_fit::ls_cyl::{check_one_axis, fit_cylinder, CylinderLs};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, MccCylinderFit, Optimality as MccOptimality};
 
 /// The reduction operator's algorithm ID this derivation is registered under.
@@ -225,9 +225,13 @@ pub fn associate(call: &DeriveCall<'_>) -> Result<AxialFit, ImplError> {
     }
     let view = PointsView::new(&xyz, None).map_err(fit_failed)?;
     let seed = Some(FIT_SEED);
+    // Few points can lie on several cylinders: the nominal direction says which one is meant.
+    let near = call.request.nominal_direction.map(Constraint::NearAxisDirection);
     match method {
         AxialMethod::CylinderLs => {
-            let f = fit_cylinder(&view, &FitParams::new(Method::LeastSquares), seed).map_err(fit_failed)?;
+            let mut params = FitParams::new(Method::LeastSquares);
+            params.constraints.extend(near);
+            let f = fit_cylinder(&view, &params, seed).map_err(fit_failed)?;
             if f.suspect_axis {
                 return Err(failed());
             }
@@ -243,7 +247,8 @@ pub fn associate(call: &DeriveCall<'_>) -> Result<AxialFit, ImplError> {
             Ok(AxialFit::uncertified(alg.clone(), f.point, f.axis, f.local_optimum_only))
         }
         AxialMethod::CylinderMc => {
-            let params = FitParams::new(Method::MinimumCircumscribed);
+            let mut params = FitParams::new(Method::MinimumCircumscribed);
+            params.constraints.extend(near);
             let m = fit_mcc_cylinder(&view, &params, seed).map_err(fit_failed)?;
             if m.suspect_axis {
                 return Err(failed());
@@ -319,10 +324,19 @@ pub fn derive_axis(call: &DeriveCall<'_>) -> Result<Produced, ImplError> {
 pub fn derive_axis_with_fit(call: &DeriveCall<'_>) -> Result<(AxialFit, Produced), ImplError> {
     let fit = associate(call)?;
     // With few points a cylinder that lies across the feature fits them as well.
-    if let Some(n) = call.request.nominal_direction {
+    let nominal = call.request.nominal_direction;
+    if let Some(n) = nominal {
         if !lean_from(fit.direction, n).is_some_and(|a| a <= MAX_AXIS_LEAN) {
             return Err(failed());
         }
+    }
+    if call.request.feature_kind == FeatureKind::Cylinder {
+        // Points that lie on two cylinders show no axis, near the nominal direction or, without one, anywhere.
+        let mut known = FitParams::new(Method::LeastSquares);
+        known.constraints.extend(nominal.map(Constraint::NearAxisDirection));
+        let xyz: Vec<f64> = call.request.points.iter().flatten().copied().collect();
+        let view = PointsView::new(&xyz, None).map_err(fit_failed)?;
+        check_one_axis(&view, &known, fit.direction).map_err(fit_failed)?;
     }
     let produced = axis_from_fit(call.request.points, call.request.nominal_direction, &fit)?;
     Ok((fit, produced))

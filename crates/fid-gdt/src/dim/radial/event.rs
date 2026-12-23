@@ -35,7 +35,7 @@
 //! `IDENTICAL`.
 
 use super::{
-    command_of, eval_for, gauge_cvalue, hex, is_id, obj, EvalError, EvalInputs, EvalRequest, Evaluated,
+    command_of, eval_for, gauge_cvalue, hex, is_id, obj, with_near, EvalError, EvalInputs, EvalRequest, Evaluated,
     EVAL_DIAMETER_COMMAND, EVAL_RADIUS_COMMAND,
 };
 use crate::chars::dprof::store::parse_principal;
@@ -85,6 +85,7 @@ pub struct RadialEvent {
     feature: String,
     variant: Option<String>,
     gauge: Option<Gauge>,
+    near: Option<[f64; 3]>,
     points_digest: Digest,
     points: u64,
     fit_algorithm: String,
@@ -130,7 +131,7 @@ fn digest(o: &BTreeMap<String, CValue>, k: &str) -> Result<Digest, EvalError> {
 }
 
 /// `0x` + 16 lowercase hex digits to the `f64` with those bits.
-fn unhex(v: &str) -> Result<f64, EvalError> {
+pub(crate) fn unhex(v: &str) -> Result<f64, EvalError> {
     let h = v.strip_prefix("0x").filter(|h| h.len() == 16).ok_or_else(|| bad("bad_float"))?;
     if !h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
         return Err(bad("bad_float"));
@@ -149,6 +150,7 @@ impl RadialEvent {
             feature: ev.feature.clone(),
             variant: ev.variant.clone(),
             gauge: ev.gauge,
+            near: ev.near,
             points_digest: ev.points_digest,
             points: ev.value.points() as u64,
             fit_algorithm: ev.value.algorithm().to_owned(),
@@ -206,7 +208,7 @@ impl RadialEvent {
 
     /// The event as a canonical-JSON value.
     pub fn to_cvalue(&self) -> CValue {
-        obj([
+        let fields = obj([
             ("branch", s(self.branch.as_str())),
             (
                 "chain",
@@ -232,7 +234,8 @@ impl RadialEvent {
             ("run", s(self.run.as_str())),
             ("value", hex(self.value)),
             ("variant", self.variant.as_deref().map_or(CValue::Null, s)),
-        ])
+        ]);
+        with_near(fields, self.near)
     }
 
     /// RFC 8785 canonical JSON bytes.
@@ -241,7 +244,7 @@ impl RadialEvent {
     }
 
     /// Reads an event back strictly: at most [`MAX_EVENT_BYTES`], no duplicate key, the
-    /// fourteen fields and no other, a known command, the branch of the principal
+    /// fourteen fields, `near` where the call had one, and no other, a known command, the branch of the principal
     /// (`branch_principal_mismatch`), valid run, characteristic and feature IDs, a variant
     /// string or null, a gauge `{from_apex}` or null, digests, `0x` floats, a canonical
     /// interpretation pin (`bad_pin`), and bytes that are the event's own canonical form
@@ -252,7 +255,12 @@ impl RadialEvent {
         }
         let v = fid_canon::parse_with_limits(bytes, MAX_EVENT_BYTES, MAX_EVENT_DEPTH).map_err(|_| bad("json"))?;
         let o = match &v {
-            CValue::Obj(o) if o.len() == FIELDS.len() && FIELDS.iter().all(|k| o.contains_key(*k)) => o,
+            CValue::Obj(o)
+                if o.len() == FIELDS.len() + usize::from(o.contains_key("near"))
+                    && FIELDS.iter().all(|k| o.contains_key(*k)) =>
+            {
+                o
+            }
             CValue::Obj(_) => return Err(bad("bad_keys")),
             _ => return Err(bad("wrong_type")),
         };
@@ -284,6 +292,14 @@ impl RadialEvent {
             }
             _ => return Err(bad("bad_gauge")),
         };
+        let near = match o.get("near") {
+            None => None,
+            Some(CValue::Arr(a)) => match a.as_slice() {
+                [CValue::Str(x), CValue::Str(y), CValue::Str(z)] => Some([unhex(x)?, unhex(y)?, unhex(z)?]),
+                _ => return Err(bad("bad_near")),
+            },
+            Some(_) => return Err(bad("bad_near")),
+        };
         let m = object(o, "measurement", &["digest", "points"])?;
         let points = match m.get("points") {
             Some(CValue::Num(n))
@@ -311,6 +327,7 @@ impl RadialEvent {
             feature: feature.to_owned(),
             variant,
             gauge,
+            near,
             points_digest: digest(m, "digest")?,
             points,
             fit_algorithm: text(fit, "algorithm")?.to_owned(),
@@ -369,6 +386,7 @@ fn step(
         feature: &e.feature,
         variant: e.variant.as_deref(),
         gauge: e.gauge,
+        near: e.near,
     };
     let Ok(derived) = eval_for(store, &pinned, entry, e.measure, &req, false, Purpose::Replay) else {
         return ReplayOutcome::Divergent;

@@ -25,7 +25,7 @@
 //! | member | what |
 //! |---|---|
 //! | `algorithm` | the algorithm ID, `construct.intersect.plane_plane@1.0.0` |
-//! | `inputs` | for each input the element, the digest of its value, and its role, in the order in which the algorithm took them |
+//! | `inputs` | for each input the element, the digest of its value, and its role, in the order in which the algorithm took them; and `optimum` for a fit that is not proven to be the best one and for a feature made from one |
 //! | `swapped` | whether that is the other order than in the call |
 //! | `params`, `params_digest` | the two thresholds, defaults too, `toward` or null, the named `values` of the call, and the digest of it all |
 //! | `reversed` | whether the stored direction that decides points away from `toward`: then the algorithm got the other sign of `distance` or the other `branch`, or the distance of a projection was given the other sign |
@@ -38,6 +38,8 @@
 pub mod build;
 pub mod centres;
 pub mod defs;
+pub mod infer;
+pub mod nominal;
 pub mod relate;
 pub mod shape;
 mod shapes;
@@ -111,8 +113,9 @@ pub fn runs(row: &SupportRow) -> bool {
     !row.kinds.iter().any(|k| matches!(k, TableKind::Is(Primitive::Line2 | Primitive::Circle2 | Primitive::Cone)))
 }
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
-/// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
-pub const EVENTS: [&str; 17] = [
+/// relationships, the fit through centres, the builds in the order of [`build::COMMANDS`], and the two on
+/// nominal geometry.
+pub const EVENTS: [&str; 19] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
@@ -130,6 +133,8 @@ pub const EVENTS: [&str; 17] = [
     build::COMMANDS[6].1,
     build::COMMANDS[7].1,
     build::COMMANDS[8].1,
+    nominal::SAMPLE,
+    nominal::EXTRACT,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -158,6 +163,9 @@ pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<B
     }
     if let Some(makes) = build::made_by(event_type) {
         return Some(build::value_of(makes, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
+    }
+    if let Some(read) = nominal::value_of(event_type, body) {
+        return Some(read.map(|(digest, value)| (digest, value, nominal::NOMINAL_VALUE_KIND)));
     }
     let op = op_of_event(event_type)?;
     Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
@@ -309,6 +317,8 @@ struct Input {
     element: Uuid,
     digest: Digest,
     feature: FittedFeature,
+    /// What has to go on with the feature ([`shape::doubt`]).
+    doubt: Option<&'static str>,
 }
 
 fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, BusError> {
@@ -328,9 +338,10 @@ fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, Bu
         return Err(schema(&m));
     }
     let (digest, value) = valued::current_value(view, element, kind, stage)?;
+    let doubt = shape::doubt(value);
     let feature = if let CValue::Obj(o) = value { o.get("feature") } else { None };
     let feature = feature_of(feature).map_err(|e| internal(&format!("{element}: {e}")))?;
-    Ok(Input { element: *element, digest, feature })
+    Ok(Input { element: *element, digest, feature, doubt })
 }
 
 /// The inputs as the kernel took them, as they stand in a value.
@@ -340,11 +351,15 @@ fn used(decl: &DependencyDecl, inputs: &[Input]) -> Result<CValue, BusError> {
     for r in decl.inputs() {
         let id = r.id().to_text();
         let of = by_id.get(&id).ok_or_else(|| internal("the operation names an input that it did not get"))?;
-        used.push(obj([
-            ("digest", text(of.digest.as_str())),
-            ("element", text(&id)),
-            ("role", text(r.role().as_str())),
-        ]));
+        let mut one = BTreeMap::from([
+            ("digest".to_string(), text(of.digest.as_str())),
+            ("element".to_string(), text(&id)),
+            ("role".to_string(), text(r.role().as_str())),
+        ]);
+        if let Some(says) = of.doubt {
+            one.insert(shape::OPTIMUM.to_string(), text(says));
+        }
+        used.push(CValue::Obj(one));
     }
     Ok(CValue::Arr(used))
 }
@@ -528,7 +543,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
     registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
     relate::register_types(registry)?;
     centres::register_types(registry)?;
-    build::register_types(registry)
+    build::register_types(registry)?;
+    nominal::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -555,6 +571,7 @@ fn result_of(op: Op, body: &CValue) -> Result<CValue, BusError> {
     out.remove("params_digest");
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), body.get("id").cloned().unwrap_or(CValue::Null));
+    crate::shape::warn(&mut out);
     Ok(CValue::Obj(out))
 }
 
@@ -579,7 +596,8 @@ impl Handler for ConstructHandler {
     }
 }
 
-/// Registers every command with its handler.
+/// Registers every command with its handler, but for those on nominal geometry: these need a host that
+/// finds it ([`nominal::register`]).
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("construction definitions: {e}")))?;
     for (op, def) in Op::ALL.into_iter().zip(defs) {
@@ -587,7 +605,8 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     }
     relate::register(set, namespace, source)?;
     centres::register(set, namespace, source)?;
-    build::register(set, namespace, source)
+    build::register(set, namespace, source)?;
+    infer::register(set, namespace)
 }
 
 #[cfg(test)]
@@ -595,6 +614,27 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
 mod tests {
     use super::*;
     use fid_construct::contract::{Agreement, Condition, InputKind, Measure, Mismatch, UndefinedReason};
+
+    /// A result says in words which of its inputs is not proven, and nothing when all of them are.
+    #[test]
+    fn a_doubt_is_a_warning() {
+        let input = |element: &str, says: Option<&str>| {
+            let mut i = BTreeMap::from([("element".to_string(), text(element))]);
+            i.extend(says.map(|t| (shape::OPTIMUM.to_string(), text(t))));
+            CValue::Obj(i)
+        };
+        let warned = |inputs: Vec<CValue>| {
+            let mut out = BTreeMap::from([("inputs".to_string(), CValue::Arr(inputs))]);
+            shape::warn(&mut out);
+            out.remove("warnings")
+        };
+        assert_eq!(warned(vec![input("a", None), input("b", None)]), None);
+        let Some(CValue::Arr(w)) = warned(vec![input("a", None), input("b", Some(shape::FROM_NOT_PROVEN))]) else {
+            panic!()
+        };
+        let [CValue::Str(says)] = &w[..] else { panic!("{w:?}") };
+        assert!(says.starts_with("the input b is made from a feature that is not proven"), "{says}");
+    }
 
     /// REQ-005: whose fault a refusal is.
     #[test]
@@ -632,7 +672,8 @@ mod tests {
         }
         assert_eq!(EVENTS[..6], Op::ALL.map(Op::command));
         assert_eq!(EVENTS[6..8], [relate::RELATE, centres::FIT_CENTRES]);
-        assert_eq!(EVENTS[8..], build::COMMANDS.map(|c| c.1));
+        assert_eq!(EVENTS[8..17], build::COMMANDS.map(|c| c.1));
+        assert_eq!(EVENTS[17..], [nominal::SAMPLE, nominal::EXTRACT]);
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

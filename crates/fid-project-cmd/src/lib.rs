@@ -183,23 +183,24 @@ impl Handler for CreateHandler {
 /// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
 /// `set` is `internal/invariant_violated`.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
-    register_with(set, namespace, source, None, None)
+    register_with(set, namespace, source, None, None, None)
 }
 
 /// [`register`] with what only the composition knows: the list of elements says as well what the scan commands made,
-/// and `project.show_value@1` what is known beside a value.
+/// and `project.show_value@1` what is known beside a value and what must not be missed of it.
 pub fn register_with(
     set: &mut HandlerSet,
     namespace: Uuid,
     source: &SharedSource,
     scans: Option<query::ScanResults>,
     beside: Option<Arc<dyn value::Beside>>,
+    remarks: Option<value::Remarks>,
 ) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
     query::register_with(set, namespace, scans)?;
-    value::register_with(set, namespace, beside)?;
+    value::register_with(set, namespace, beside, remarks)?;
     meta::register_metadata(set)
 }
 

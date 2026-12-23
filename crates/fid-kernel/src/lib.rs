@@ -30,7 +30,8 @@
 //! 3. **The seed is there exactly if the fit draws random starts** (`seed_required`,
 //!    `seed_not_accepted`).
 //! 4. **The result is that of the function.** The output is [`fid_fit::contract::encode`] of what
-//!    [`fid_fit::contract::Fit::fit`] returns, bit for bit.
+//!    [`fid_fit::contract::Fit::fit_judged`] returns, bit for bit. The member `optimum` of the answer says whether
+//!    that is proven to be the best one ([`fid_fit::proof`]).
 //!
 //! # Which kernel this is
 //!
@@ -48,6 +49,7 @@ pub mod fits;
 pub mod manifest_core_digest;
 pub mod params;
 pub mod points;
+pub mod settings;
 
 use core::fmt;
 
@@ -133,6 +135,7 @@ pub fn with_embedded_digest(table: AlgorithmTable, embedded: Option<&str>) -> Re
 pub fn table() -> Result<AlgorithmTable, AssemblyError> {
     let mut algorithms: Vec<Box<dyn KernelAlgorithm>> =
         fits::FITS.iter().map(|f| Box::new(*f) as Box<dyn KernelAlgorithm>).collect();
+    algorithms.extend(settings::SETTINGS_FITS.iter().map(|f| Box::new(*f) as Box<dyn KernelAlgorithm>));
     for operator in Operator::ALL {
         algorithms.push(Box::new(OperatorAlgorithm::new(operator).map_err(AssemblyError::Card)?));
     }

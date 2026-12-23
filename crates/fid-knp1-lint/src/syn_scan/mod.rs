@@ -544,6 +544,17 @@ impl Config {
     }
 }
 
+/// For a binding `name` whose target starts, in another module of the crate, with that name, what follows it:
+/// nothing in `super::name` and `crate::name`, and the item in `super::name::item`, with a module named like the item.
+/// `self::name` is the binding itself: a cycle.
+fn names_itself_elsewhere<'t>(target: &'t [String], name: &str) -> Option<&'t [String]> {
+    let supers = target.iter().take_while(|x| *x == "super").count();
+    let from =
+        if supers > 0 { supers } else { usize::from(target.first().is_some_and(|x| x == "crate" || x == "$crate")) };
+    let (first, after) = target.get(from..)?.split_first()?;
+    (from > 0 && first == name).then_some(after)
+}
+
 fn plain_ident(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1458,6 +1469,22 @@ impl<'a> Scan<'a> {
                         // `use a::a;`: the root of the target is the module, not the binding.
                         if n == p || t.first() == Some(root) {
                             out.push(n);
+                        } else if let Some(after) = names_itself_elsewhere(t, root) {
+                            // `use super::S;` and `use crate::S;` name the `S` of another module. Should this file
+                            // bind that one too, the other targets of `root` are what it stands for there.
+                            let rest: Vec<String> = after.iter().chain(p.iter().skip(1)).cloned().collect();
+                            for other in ts.iter().filter(|o| *o != t && !after.is_empty()) {
+                                work.push((other.iter().chain(&rest).cloned().collect(), d + 1));
+                            }
+                            // It can be a float type that another file names, which nothing here shows.
+                            overflow |= rest.last().is_some_and(|l| patterns(P::FloatMethod).any(|(_, pat)| l == pat));
+                            if n.first().is_some_and(|r| r == "super") {
+                                out.push(n);
+                            } else {
+                                let mut m = vec![self.crate_ident.clone()];
+                                m.extend(n.into_iter().skip(1));
+                                out.push(m);
+                            }
                         } else {
                             work.push((n, d + 1));
                         }
@@ -1481,7 +1508,7 @@ impl<'a> Scan<'a> {
         };
         let (rs, overflow) = self.resolve(segs, absolute);
         if overflow {
-            self.parse_hit(first, "alias chain is cyclic, too deep or too wide to resolve");
+            self.parse_hit(first, "the scan cannot tell what the name stands for: its alias chain is cyclic, too deep or too wide, or may end at a float type of another file");
         }
         let aliased = rs.len() != 1 || rs.first().map(Vec::as_slice) != Some(segs);
         let shown = segs.join("::");
@@ -1878,7 +1905,7 @@ impl<'a> Scan<'a> {
         let (rs, overflow) = self.resolve(&l.segs, l.absolute);
         let first = l.toks.first().copied().unwrap_or(star);
         if overflow {
-            self.parse_hit(first, "alias chain is cyclic, too deep or too wide to resolve");
+            self.parse_hit(first, "the scan cannot tell what the name stands for: its alias chain is cyclic, too deep or too wide, or may end at a float type of another file");
         }
         let shown = if l.segs.is_empty() { "::".to_string() } else { l.segs.join("::") };
         for (rule, pat) in patterns(P::Module) {
@@ -2147,7 +2174,13 @@ impl<'a> Scan<'a> {
                 Some(Kind::Lt) => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return self.floaty(k, gt);
+                        // `<S>::max` with an `S` of another file, which can be a float type.
+                        let elsewhere = |s: &str| {
+                            let of = self.aliases.get(s);
+                            of.is_some_and(|ts| ts.iter().any(|t| names_itself_elsewhere(t, s).is_some()))
+                        };
+                        let lone = k + 2 == gt && self.ident(k + 1).is_some_and(elsewhere);
+                        return lone || self.floaty(k, gt);
                     }
                 }
                 None => return true,

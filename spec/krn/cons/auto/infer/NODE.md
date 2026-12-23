@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid construct infer-feature-type]
 mcp: [construct_infer_feature_type]
 journal: [construct.infer_feature_type@1]
-updated: 2026-11-17
+built_in: [fid-construct]
+updated: 2026-12-22
 ---
 
 # KRN.CONS.AUTO.INFER: Feature-type inference from points (D-029)
@@ -69,6 +70,8 @@ One shared answer to "what feature did the user just probe?". Given a small poin
 
 - Whether cone, slot and torus should join the candidate set in a later version (`@1.1.0`) is for `CMM.STRAT.LEARN` and `IND.PORT.RECOG` to request; adding a candidate changes rankings, so it needs a new algorithm version.
 - Default values for `InferParams` belong to the consumers (they depend on probe or arm accuracy); the kernel requires them explicitly.
+- A line has no surface normal, so REQ-002 does not say what normals mean for it: they have to be square to it within the gate. Of a point nothing is asked. All normals have to point to the same side of a feature.
+- The command takes the normals with the call, because the points of a project have none. Without `min_points` each feature is tried from the number of points that its fit needs; with so few, any points fit exactly.
 
 ## Children
 

@@ -24,7 +24,7 @@ pub use analytic::{
     AnalyticCurve, AnalyticError, AnalyticSurface, Circle, Cone, CurveFoot, Cylinder, Ellipse, Line, Placement,
     PlacementFault, Plane, Sphere, SurfaceFoot, Torus, Uniqueness,
 };
-pub use basis::MAX_ORDER;
+pub use basis::{BasisTable, MAX_ORDER};
 pub use data::{Dir, KnotVector, NurbsCurve, NurbsCurveParts, NurbsError, NurbsSurface, NurbsSurfaceParts, MAX_DEGREE};
 pub use eval::{
     curve_geometry, surface_curvature, surface_normal, Curvature, Curve, CurveDerivs, CurveGeometry, EvalError,

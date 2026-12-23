@@ -1,0 +1,18 @@
+# Spec card (KRN.LSQ.CURVE.POLY). Cite designators and clause numbers only; never paste standards text.
+id = "fit.polyline.ls@1.0.0"
+title = "Least-squares polyline with a given number of vertices"
+method = "Minimises the sum of squared distances of points in their order along a curve from the nearest segment (ties by the lower number) by Levenberg-Marquardt over the vertices, with block tridiagonal normal equations and a new assignment at every trial step. Starts: the cuts of the points into runs with the least sum about the lines of the runs, exactly for up to 512 points or fewer than 8 for each segment and else between some short runs; runs made by joining neighbours whose common line costs least; and runs of equal length; the vertices are where neighbouring lines meet. An end that is not given is at the foot of the outermost point. The best start is the result."
+applicability = "Two to 1024 vertices, at least two points for each, in space or projected onto a plane. The points have to be in order: none may fall behind any one before it by more than order_tol (0.1 mm by default [unverified]). One or both ends can be given."
+references = [
+  "Metrology Maven spec node KRN.LSQ.CURVE.POLY.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Nothing proves that no other polyline is better. Starts that end elsewhere and nearly as well set local_optimum_only; on a smooth curve that is the rule.",
+  "Points in disorder, a closed outline whose last point comes back to the first segment, a curve that crosses itself at a point or folds back beside itself at the distance of the noise, and points closer together than their noise with a small order_tol: not_ordered.",
+  "Fewer than two points on a segment: under_sampled with the number of the segment.",
+  "A bend that is too slight for the noise does not hold its vertex, which can slide along: ill_conditioned (measure vertex, above a standard uncertainty of a quarter of the shorter segment beside it [unverified]).",
+  "The uncertainties are those of independent noise of the points, in space of the same size in every direction: points that lie in one plane give up to 1.4 times too little without a projection plane. On a curve that is no polyline they mean little.",
+]
+validation = "Zig-zags with 2 to 50 vertices of fixtures/fit/poly-v1 (make_poly_fixtures.py), in space, in a plane and with given ends, with 2 um noise, against least-squares polylines in 60-digit Decimal from differences: vertices within a millionth of their standard uncertainty. Random profiles with segments of 1 to 200 mm and 3 to 1000 points: never worse than the planted polyline (tests/ls_poly.rs). No reference data of a national institute is known [unverified]: reference basis none."

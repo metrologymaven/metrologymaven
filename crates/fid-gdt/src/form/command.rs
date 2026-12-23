@@ -5,11 +5,12 @@
 //! `fid check eval-straightness` with the same options; for roundness `--sections <P,P,...>` can take
 //! the place of `--points`. MCP parameters: `{"run": .., "char": .., "points": .., "variant": ..,
 //! "dry_run": ..}` (the last two optional), and for roundness `"sections": [..]` in place of
-//! `"points"`. Both build the same parameter object.
+//! `"points"`. Cylindricity takes `"near": [0, 0, 1]`, on the command line `--near 0,0,1`: about where the axis points. Both build the same parameter object.
 
 use super::event::section_names;
 use super::{eval_for, obj, Check, EvalError, EvalInputs, Evaluated, FormInput, FormRequest, RESULT_SCHEMA, UNIT};
 use crate::chars::record::ResultStore;
+use crate::dim::radial::{near_arg, near_of, near_result_schema, near_schema, NEAR_BAD};
 use crate::dmt_flow::status::Purpose;
 use fid_canon::{CValue, CanonError};
 use fid_gps::form::round::MAX_SECTIONS;
@@ -52,7 +53,9 @@ fn dispatch(
     o: &BTreeMap<String, CValue>,
 ) -> Result<Evaluated, EvalError> {
     let known = |k: &str| {
-        matches!(k, "run" | "char" | "points" | "variant" | "dry_run") || (check == Check::Roundness && k == "sections")
+        matches!(k, "run" | "char" | "points" | "variant" | "dry_run")
+            || (check == Check::Roundness && k == "sections")
+            || (check == Check::Cylindricity && k == "near")
     };
     if !o.keys().all(|k| known(k)) {
         return Err(bad("unknown parameter"));
@@ -74,7 +77,8 @@ fn dispatch(
         (Some(_), Some(_)) => return Err(bad("points and sections exclude each other")),
         (None, None) => return Err(bad("missing required parameter")),
     };
-    let req = FormRequest { run: required("run")?, char: required("char")?, input, variant: text("variant")? };
+    let near = near_of(o.get("near")).ok_or(bad(NEAR_BAD))?;
+    let req = FormRequest { run: required("run")?, char: required("char")?, input, variant: text("variant")?, near };
     eval_for(check, results, inp, principal, &req, dry_run, Purpose::Evaluate)
 }
 
@@ -134,6 +138,10 @@ pub fn invoke_cli(
             "--run" | "--char" | "--points" | "--variant" => {
                 let value = it.next().ok_or(bad("option needs a value"))?;
                 (arg.trim_start_matches('-'), CValue::Str((*value).to_owned()))
+            }
+            "--near" if check == Check::Cylindricity => {
+                let value = it.next().ok_or(bad("option needs a value"))?;
+                ("near", near_arg(value).ok_or(bad(NEAR_BAD))?)
             }
             "--sections" if check == Check::Roundness => {
                 let names = it.next().ok_or(bad("option needs a value"))?.split(',');
@@ -222,6 +230,10 @@ fn command_def(
     };
     let mut params =
         vec![("char", name()), ("dry_run", ty("boolean")), ("points", name()), ("run", name()), ("variant", name())];
+    let cylindricity = check == Check::Cylindricity;
+    if cylindricity {
+        params.push(("near", near_schema()));
+    }
     let mut params_schema = vec![("additionalProperties", CValue::Bool(false)), ("type", text("object"))];
     if roundness {
         params.push(("sections", sections()));
@@ -254,6 +266,9 @@ fn command_def(
     let required = strs(&names);
     if roundness {
         result.push(("sections", sections()));
+    }
+    if cylindricity {
+        result.push(("near", near_result_schema()));
     }
     let result_schema = obj([
         ("additionalProperties", CValue::Bool(false)),

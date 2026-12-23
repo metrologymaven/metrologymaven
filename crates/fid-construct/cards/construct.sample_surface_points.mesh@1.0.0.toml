@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.DERIV.SPT). Cite designators and clause numbers only; never paste standards text.
+id = "construct.sample_surface_points.mesh@1.0.0"
+title = "Closest points of a nominal mesh"
+method = "Finds the closest point of the mesh, and gives the normal of the triangle, or on an edge or a vertex the angle-weighted pseudo-normal."
+applicability = "A triangle mesh and up to 10000 locations in its coordinates."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.SPT.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A foot on the rim of an open mesh gives outside_trim.",
+  "A mesh that is not consistently wound, or an edge of more than two triangles, gives no_normal there.",
+  "Equally close points of two triangles are decided by the tie rule of the mesh projection, and not reported.",
+]
+validation = "The known pseudo-normals of a cube at faces, edges and corners."

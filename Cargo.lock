@@ -1750,7 +1750,9 @@ version = "0.0.1"
 dependencies = [
  "fid-fit",
  "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-nurbs",
  "fid-geo-types",
  "fid-kci",
@@ -1767,8 +1769,10 @@ dependencies = [
  "fid-construct",
  "fid-fit",
  "fid-fit-cmd",
+ "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-frame",
+ "fid-geo-types",
  "fid-num",
  "fid-project",
  "fid-project-cmd",
@@ -1997,6 +2001,7 @@ dependencies = [
 name = "fid-fit"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-nurbs",
  "fid-kci",
  "fid-num",
  "fid-solv",
@@ -2015,6 +2020,7 @@ dependencies = [
  "fid-geo-cmd",
  "fid-kci",
  "fid-kernel",
+ "fid-num",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
@@ -2563,6 +2569,15 @@ dependencies = [
  "fid-kci",
  "fid-kunc",
  "fid-solv",
+]
+
+[[package]]
+name = "fid-kernel-dev"
+version = "0.0.1"
+dependencies = [
+ "fid-kci",
+ "fid-kernel",
+ "fid-types",
 ]
 
 [[package]]

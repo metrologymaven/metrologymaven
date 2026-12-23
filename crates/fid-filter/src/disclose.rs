@@ -16,8 +16,8 @@
 //! 1. `params` decodes as a canonical [`PolicySpec`] ([`PolicySpec::decode`], whose errors
 //!    are [`DiscloseError::Policy`]);
 //! 2. `algorithm` is `filter.outlier.<that spec's method>@<any semver>`, else
-//!    `Policy(InvalidParameter { field: "algorithm", reason: "method_mismatch" })`. Only
-//!    outlier policies have a record today; point selection (`KRN.OUT.SEL`) is not built;
+//!    `Policy(InvalidParameter { field: "algorithm", reason: "method_mismatch" })`. The
+//!    record of a point selection is made by [`crate::select::select_points`] alone;
 //! 3. the excluded set is a valid [`ExclusionMask`] over `point_count` points (range, then
 //!    duplicates; `Policy(IndexOutOfRange)`, `Policy(DuplicateIndex)`); it is stored sorted;
 //! 4. the guards of `KRN.OUT.POL` hold for it ([`check_guards`]): a record never describes an
@@ -44,6 +44,11 @@
 //! `n >= 1` ([`DiscloseError::StatsInvalid`]). Then `after` must be the same primitive as
 //! `before` ([`DiscloseError::PrimitiveMismatch`]) with the same parameter layout (polyline
 //! vertex count; spline degree, knot and control counts: [`DiscloseError::ShapeMismatch`]).
+//!
+//! The record of a point selection (`KRN.OUT.SEL`, `filter.select.<method>`) has the parameters of the
+//! selection instead of a policy spec, the status `decided`, and no impact even though it excludes points:
+//! it is made before any fit, so there is nothing to compare. The fits on the selected points name the
+//! selected set as their input.
 //!
 //! # Differences (pinned)
 //!
@@ -435,6 +440,12 @@ impl ExclusionRecord {
         Ok(r)
     }
 
+    /// The record of a point selection: `mask` is what it leaves out ([`crate::select`]).
+    pub(crate) fn of_selection(algorithm: AlgorithmId, params: Vec<u8>, mask: ExclusionMask) -> ExclusionRecord {
+        let digest = mask.digest();
+        ExclusionRecord { algorithm, params, mask, digest, status: MethodStatus::Decided, impact: None, refused: None }
+    }
+
     /// The error code with which the fit of every point was refused, and the fit after; only from
     /// [`ExclusionRecord::without_before`], and then [`ExclusionRecord::impact`] is `None`.
     pub fn refused_before(&self) -> Option<(&str, &FitSnapshot)> {
@@ -469,7 +480,7 @@ impl ExclusionRecord {
         &self.algorithm
     }
 
-    /// The canonical encoding of the policy spec.
+    /// The canonical encoding of the policy spec, or of the parameters of a point selection.
     pub fn params(&self) -> &[u8] {
         &self.params
     }
@@ -494,7 +505,7 @@ impl ExclusionRecord {
         self.status
     }
 
-    /// The impact disclosure; `None` when nothing was excluded, and when there is no fit before the
+    /// The impact disclosure; `None` when nothing was excluded, for a point selection, and when there is no fit before the
     /// exclusion ([`ExclusionRecord::refused_before`]).
     pub fn impact(&self) -> Option<&ImpactDisclosure> {
         self.impact.as_ref()

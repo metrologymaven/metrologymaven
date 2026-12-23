@@ -172,8 +172,9 @@ write(HERE / "canon-json-v1.txt", lines)
 # test.echo.identity@1.0.0 (defined in crates/fid-kci/tests/kci.rs):
 #   validate: params must be printable ASCII (0x20..0x7e), else invalid_params
 #   run: params ++ "|" ++ (seed in decimal, or "-") ++ for each input: "|" ++ input
-# KernelResult canonical JSON: {"algorithm","input_digests":[...],"output":<hex>,"output_digest",
-#   "params_digest","seed":<decimal string, omitted when absent>}, digests as "sha256:<hex>".
+# KernelResult canonical JSON: {"algorithm","input_digests":[...],"kernel","output":<hex>,"output_digest",
+#   "params_digest","seed":<decimal string, omitted when absent>}, digests as "sha256:<hex>". No release
+#   manifest describes the kernel of a test, so "kernel" is "unreleased".
 ALG = "test.echo.identity@1.0.0"
 
 
@@ -186,7 +187,8 @@ def echo(params, seed, inputs):
 
 def result_json(params, seed, inputs):
     out = echo(params, seed, inputs)
-    obj = {"algorithm": ALG, "input_digests": ["sha256:" + sha(x) for x in inputs], "output": out.hex(),
+    obj = {"algorithm": ALG, "input_digests": ["sha256:" + sha(x) for x in inputs],
+           "kernel": "unreleased", "output": out.hex(),
            "output_digest": "sha256:" + sha(out), "params_digest": "sha256:" + sha(params)}
     if seed is not None:
         obj["seed"] = str(seed)

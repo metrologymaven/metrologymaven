@@ -3,7 +3,7 @@
 use super::left_out::{LeftOut, Why};
 use super::omit::{Omissions, Shown};
 use crate::capture::report::{Drawer, Picture, Pictures, Unpictured};
-use crate::inspection::align::{Behind, Poses};
+use crate::inspection::align::{Behind, Poses, IN_DOUBT};
 use crate::interop::bad;
 use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
@@ -322,6 +322,9 @@ fn doubt(code: &str) -> String {
         "poor_fit" => "The parts fit badly in it.".to_owned(),
         fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
+        IN_DOUBT => {
+            "A feature that it was made from is in doubt: the value of that feature in the project says why.".to_owned()
+        }
         "alignment_without_inputs" => {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
         }
@@ -374,7 +377,9 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     if behind.proposed {
         said.push_str(" An agent or a script made or changed it. It is a proposal and has not been adopted.");
     }
-    for code in doubts {
+    // An older comparison did not record it.
+    let more = (behind.in_doubt && !doubts.iter().any(|d| d == IN_DOUBT)).then_some(IN_DOUBT);
+    for code in doubts.iter().map(String::as_str).chain(more) {
         said.push(' ');
         said.push_str(&doubt(code));
     }
@@ -937,6 +942,7 @@ mod tests {
             proposed,
             current,
             deleted: false,
+            in_doubt: false,
         };
         let from = ["scan", "a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
@@ -1175,6 +1181,7 @@ mod tests {
             proposed,
             current,
             deleted,
+            in_doubt: false,
         };
         assert_eq!(Open::of("identity", None), []);
         assert_eq!(Open::of(ID, None), [Open::Unfollowed]);

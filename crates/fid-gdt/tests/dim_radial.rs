@@ -153,7 +153,7 @@ impl World {
         gauge: Option<Gauge>,
     ) -> Result<Evaluated, EvalError> {
         let variant = reference()[feature].get("variant").map(|v| st(v).to_owned());
-        let req = EvalRequest { run: "run-1", char, feature, variant: variant.as_deref(), gauge };
+        let req = EvalRequest { run: "run-1", char, feature, variant: variant.as_deref(), gauge, near: None };
         eval_radial(store, &self.inputs(), p, measure, &req, false)
     }
 }
@@ -242,6 +242,47 @@ fn ac1_mcp_and_cli_give_the_same_bytes_and_event() {
     let d = invoke_mcp(&store, &w.inputs(), H, EVAL_DIAMETER_MCP, raw).unwrap();
     assert_eq!(d.event().unwrap().command(), EVAL_DIAMETER_COMMAND);
     assert_eq!(d.value().value().to_bits(), (2.0 * mcp.value().value()).to_bits());
+}
+
+/// Eight points of a hole of 20 mm: they lie exactly on two cylinders of 17.32 mm too, and the refusal says what to type.
+#[test]
+fn a_cylinder_of_a_few_points_takes_a_direction() {
+    let mut w = world();
+    let xyz = (0..8_u32).flat_map(|i| {
+        let t = core::f64::consts::FRAC_PI_2 * f64::from(i % 4);
+        [0.01 * t.cos(), 0.01 * t.sin(), 0.01 * f64::from(i / 4)]
+    });
+    let fit = reference()["f-cylinder"]["fit"].clone();
+    w.features.insert("hole", st(&fit), xyz.collect()).unwrap();
+    let store = ResultStore::new();
+    let variant = reference()["f-cylinder"]["variant"].clone();
+    let line = [EVAL_DIAMETER_CLI, "--run", "run-1", "--char", "dia-1", "--feature", "hole", "--variant", st(&variant)];
+    let e = invoke_cli(&store, &w.inputs(), H, &line).unwrap_err().to_string();
+    for part in ["fit_refused{axis_ambiguous}: ", "diameters from 17.3", "20.000 mm", "--near 0,0,1"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    let ev = invoke_cli(&store, &w.inputs(), H, &[&line[..], &["--near", "0,0.05,1"]].concat()).unwrap();
+    assert!((ev.value().value() - 0.02).abs() < 1e-12);
+    let raw =
+        format!(r#"{{"char":"dia-1","feature":"hole","near":[0,0.05,1],"run":"run-1","variant":"{}"}}"#, st(&variant));
+    let mcp = invoke_mcp(&store, &w.inputs(), H, EVAL_DIAMETER_MCP, raw.as_bytes()).unwrap();
+    assert_eq!(ev.to_json_bytes().unwrap(), mcp.to_json_bytes().unwrap());
+    let event = ev.event().unwrap().canonical_bytes().unwrap();
+    assert_eq!(RadialEvent::from_canonical_bytes(&event).unwrap(), *ev.event().unwrap());
+    let regs = Regs::new();
+    let (sources, registers) = (regs.sources(), RegisterStore::new());
+    let registers = ReplayRegisters { store: &registers, sources: &sources };
+    let again = replay(&store, &w.inputs(), &registers, &[(H, entry(3), event)]);
+    assert_eq!(again.outcome, ReplayOutcome::Identical);
+    let e = invoke_cli(&store, &w.inputs(), H, &[&line[..], &["--near", "0,1"]].concat()).unwrap_err();
+    assert_eq!(e.code(), "bad_params");
+    let circle = invoke_cli(
+        &store,
+        &w.inputs(),
+        H,
+        &[EVAL_DIAMETER_CLI, "--run", "run-1", "--char", "dia-1", "--feature", "f-circle3", "--near", "0,0,1"],
+    );
+    assert!(circle.is_err());
 }
 
 // ------------------------------------------------------------------ the ResultRecord
@@ -405,7 +446,7 @@ fn other_refusals_pass_through() {
         "bad_params{gauge is not {from_apex: number}}"
     );
     let inputs = EvalInputs { table: None, ..w.inputs() };
-    let req = EvalRequest { run: "run-1", char: "dia-1", feature: "f-circle3", variant: None, gauge: None };
+    let req = EvalRequest { run: "run-1", char: "dia-1", feature: "f-circle3", variant: None, gauge: None, near: None };
     let e = eval_radial(&store, &inputs, H, Measure::Radius, &req, false).unwrap_err();
     assert_eq!(e.code(), "dmt_not_loaded");
     let e = invoke_cli(&store, &w.inputs(), H, &["eval-size", "--run", "r"]).unwrap_err();

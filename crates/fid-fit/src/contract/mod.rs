@@ -40,13 +40,15 @@ pub use degen::{
 };
 pub(crate) use degen::{shape_of_rows, tsqr};
 pub use encode::{encode, encode_feature};
-pub use error::{FitError, NotConvergedReason};
+pub(crate) use error::FLAT;
+pub use error::{FitError, NotConvergedReason, Seen, NO_AXIS_NEAR};
 pub(crate) use normalise::{pow2, probe_scale_exp, reduce_centroid_opt};
 pub use normalise::{Centred, Normalisation};
 pub use params::{
     Constraint, FitParams, Thresholds, Weights, DEFAULT_COND_MAX, DEFAULT_EIG_RATIO_MAX, DEFAULT_MIN_COVERAGE,
     DEFAULT_PLANARITY_RATIO_MIN, DEFAULT_RANK_TOL, TWO_PI,
 };
+pub(crate) use points::Stop;
 pub use points::{PointsView, MAX_POINTS, UNIT_NORMAL_TOL};
 pub use primitive::{
     algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, sign_turns, unit_direction,
@@ -74,10 +76,18 @@ pub struct FitResult {
     pub algorithm: AlgorithmId,
 }
 
+/// The feature segment of the algorithms that place a given curve in its plane. The curve itself, placed, is
+/// their feature: a [`Primitive::Polyline`] that nobody fitted.
+pub const CURVE2D: &str = "curve2d";
+
+fn makes(a: &AlgorithmId, p: Primitive) -> bool {
+    a.module == "fit" && (a.feature == p.slug() || a.feature == CURVE2D && p == Primitive::Polyline)
+}
+
 impl FitResult {
     /// Builds a result: canonicalises the feature and computes the residual statistics.
     /// [`FitError::InvalidParams`] (`algorithm`) when the algorithm ID's feature segment is
-    /// not the feature's primitive or its module is not `fit`; [`FitError::Num`] for an empty
+    /// not the feature's primitive ([`CURVE2D`] makes a polyline) or its module is not `fit`; [`FitError::Num`] for an empty
     /// or non-finite residual list.
     pub fn assemble(
         feature: &FittedFeature,
@@ -86,7 +96,7 @@ impl FitResult {
         certificate: Option<Certificate>,
         algorithm: AlgorithmId,
     ) -> Result<FitResult, FitError> {
-        if algorithm.module != "fit" || algorithm.feature != feature.primitive().slug() {
+        if !makes(&algorithm, feature.primitive()) {
             return Err(FitError::InvalidParams { field: "algorithm" });
         }
         let feature = feature.canonical()?;
@@ -103,7 +113,7 @@ impl FitResult {
         certificate: Option<Certificate>,
         algorithm: AlgorithmId,
     ) -> Result<FitResult, FitError> {
-        if algorithm.module != "fit" || algorithm.feature != feature.primitive().slug() {
+        if !makes(&algorithm, feature.primitive()) {
             return Err(FitError::InvalidParams { field: "algorithm" });
         }
         let feature = feature.canonical()?;
@@ -132,5 +142,17 @@ pub trait Fit {
         seed: Option<u64>,
     ) -> Result<(FitResult, bool), FitError> {
         self.fit(pts, params, seed).map(|r| (r, false))
+    }
+
+    /// [`Fit::fit_flagged`] with the words of [`crate::proof`] for the result: whether it is proven to be the best one.
+    fn fit_judged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, &'static str), FitError> {
+        let (r, flag) = self.fit_flagged(pts, params, seed)?;
+        let words = crate::proof::of(&r, params, flag, false);
+        Ok((r, words))
     }
 }

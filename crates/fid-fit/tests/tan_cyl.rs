@@ -147,6 +147,8 @@ fn nothing_beats_a_result() {
         let r = match run(&q, &p, &how(v, side)) {
             Ok(r) => r,
             Err(FitError::UnboundedEnvelope { .. }) => continue,
+            // Without one of so few points, the diameter is another one by more than their form.
+            Err(FitError::AxisAmbiguous { .. }) if n < 10 && !held => continue,
             Err(e) => panic!("{name}: {e}"),
         };
         let global = r.optimality == Optimality::Global;
@@ -154,7 +156,8 @@ fn nothing_beats_a_result() {
         open += u32::from(!global);
         assert_eq!(
             global,
-            held || v == TanVariant::ExternalMinimax && r.lower_bound.is_some() && !r.local_optimum_only
+            held || v == TanVariant::ExternalMinimax
+                && r.lower_bound.is_some_and(|low| r.objective - low <= fid_fit::tan_cyl::PROVEN * r.objective)
         );
         let FittedFeature::Cylinder { p: at, d, .. } = r.feature else { panic!() };
         let ends = [-0.02, 0.02].map(|z| [0, 1, 2].map(|j| at[j] + z * d[j]));
@@ -398,4 +401,31 @@ fn clearance_is_proven() {
         eprintln!("{clearance} {r}: {:?} {:?} {:e}", t0.elapsed(), m.optimality, m.objective);
         assert_eq!(m.optimality, Optimality::Global, "{clearance} {r}");
     }
+}
+
+/// Starts that give no cylinder do not agree with one: on few points with a given radius that hardly fits, some
+/// starts fail while the others meet.
+#[test]
+fn failed_starts_do_not_agree() {
+    let mut u = random(11);
+    let (mut all, mut some) = (0, 0);
+    for k in 0..60 {
+        let q: Vec<f64> = (0..10)
+            .flat_map(|_| {
+                let (a, z) = (TAU * u(), 0.03 * u());
+                let r = R + 2e-5 * (u() - 0.5);
+                place(r * a.cos(), r * a.sin(), z)
+            })
+            .collect();
+        let few = TanCylinderParams { starts: 10, ..how(TanVariant::ExternalMinimax, Side::Inner) };
+        let Ok(r) = run(&q, &params(None, Some(R + 1e-6 * f64::from(k % 30))), &few) else { continue };
+        assert!(r.ended <= r.starts);
+        if r.ended < r.starts {
+            some += 1;
+            assert!(!r.agreement, "{k}: {} of {} starts ended", r.ended, r.starts);
+        } else {
+            all += 1;
+        }
+    }
+    assert!(all > 0 && some > 5, "{all} {some}");
 }

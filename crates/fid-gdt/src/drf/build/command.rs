@@ -263,13 +263,13 @@ fn fit_schema(cylinder: bool) -> CValue {
         "output_digest",
     ];
     let (optimality, orientation): (&[&str], &[&str]) = if cylinder {
-        (&["global", "strict_local_cross_checked"], &["fixed", "free"])
+        (&["global", "global_in_region", "strict_local_cross_checked"], &["about_z", "fixed", "free"])
     } else {
         (&["closed_form", "closed_form_enumerated", "global", "strict_local"], &["about_z", "fixed", "free"])
     };
     let mut props = vec![
         ("candidates", typed("integer")),
-        // An oval shaft has none: its smallest cylinder touches fewer points than a certificate needs.
+        // Null for a plane by formula, and for a cylinder that stands on its search.
         ("certificate", obj([("anyOf", CValue::Arr(vec![digest.clone(), typed("null")]))])),
         ("contacts", obj([("type", text("array")), ("items", typed("integer"))])),
         ("local_optimum_only", obj([("type", text("boolean")), ("enum", CValue::Arr(vec![CValue::Bool(false)]))])),
@@ -292,10 +292,26 @@ fn fit_schema(cylinder: bool) -> CValue {
             ]),
         );
         props.push(("cross_check", obj([("anyOf", CValue::Arr(vec![check, typed("null")]))])));
+        // Only for a cylinder that is free to turn about the normal of the first datum.
+        let says = format!(
+            "^({}[0-9]{{1,2}}\\.[0-9]{{2}}{}|{})$",
+            super::LEAN_SAYS[0],
+            super::LEAN_SAYS[1],
+            super::LEAN_UNKNOWN
+        );
+        props.push((
+            "axis_lean",
+            closed(
+                &["angle", "says"],
+                obj([
+                    ("angle", obj([("anyOf", CValue::Arr(vec![hex_pattern(), typed("null")]))])),
+                    ("says", pattern(&says)),
+                ]),
+            ),
+        ));
         props.push(("gap", hex_pattern()));
-        let words = ["proven to be the smallest one", "not proven to be the smallest one"];
-        props.push(("optimum", obj([("type", text("string")), ("enum", strs(&words))])));
-        props.push(("seed", typed("integer")));
+        props.push(("optimum", obj([("type", text("string")), ("enum", strs(&super::OPTIMA))])));
+        props.push(("seed", obj([("anyOf", CValue::Arr(vec![typed("integer"), typed("null")]))])));
     }
     let props = CValue::Obj(props.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     closed(&required, props)

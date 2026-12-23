@@ -84,6 +84,7 @@
 use core::cmp::Ordering;
 
 use fid_num::la::{lstsq, sym_eig, Mat};
+use fid_num::rng::{Address, Cursor};
 use fid_num::{f, red, NumError};
 use fid_solv::mstart::StartSpec;
 
@@ -1343,6 +1344,11 @@ pub(crate) fn kasa_prepared(prep: &PreparedCylinder, d: V3) -> Result<Option<Kas
     Ok(circle_from_moments(&mut cref, soa, prep.moments.as_ref(), d, false)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
 }
 
+/// The direction that is most nearly square to all of the unit normals: the axis of a cylinder that has them.
+pub(crate) fn least_axis(normals: &[f64]) -> Result<V3, FitError> {
+    Ok(shape_of_rows(normals)?.axes[2])
+}
+
 /// The start specification about a known axis (centred, scaled units): through `p`, the foot of the
 /// centroid, along the unit direction `d`, with radius `r`. No candidate is evaluated.
 pub(crate) fn cylinder_start_on(
@@ -1677,6 +1683,26 @@ fn radial_rms_soa(c: &mut CentredRef<'_>, soa: Soa<'_>, k: &Circle, d: V3) -> Re
         Ok(radial(c.get()?, centre_point(k), d)?.2)
     }
 }
+
+/// The numbers of at most `most` of `n` points, ascending: one from each of so many equal runs, at a place that
+/// changes from run to run. An even stride would take the points of one scan line only when the lines of a
+/// scan take turns.
+pub(crate) fn some_of(n: usize, most: usize) -> Result<Vec<usize>, NumError> {
+    let run = n.div_ceil(if most > 0 { most } else { 1 });
+    if run < 2 {
+        return Ok((0..n).collect());
+    }
+    let mut cursor = Cursor::new(Address { seed: 0, stream: SOME_STREAM }, 0);
+    let mut out = Vec::with_capacity(n / run + 1);
+    for first in (0..n).step_by(run) {
+        let left = if n - first < run { n - first } else { run };
+        out.push(first + cursor.below(left as u64)? as usize);
+    }
+    Ok(out)
+}
+
+/// The stream of [`some_of`].
+const SOME_STREAM: u64 = 21;
 
 fn spec(primary: Vec<f64>, rms: f64, seed: u64, stream: u64, angle_params: &[usize]) -> Result<StartSpec, FitError> {
     let t15 = f::tan(core::f64::consts::PI / 12.0)?;

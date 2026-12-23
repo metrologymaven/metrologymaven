@@ -47,6 +47,7 @@ mod lifecycle;
 mod managed;
 pub mod mcp;
 mod newer;
+mod nominal;
 pub mod observe;
 mod package;
 mod part_names;

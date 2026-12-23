@@ -52,8 +52,11 @@ pub const MANIFEST_CORE_DIGEST_QUERY: &str = "kernel.manifest.core_digest@1.0.0"
 pub const MANIFEST_CORE_DIGEST_ARITY: InputArity = InputArity::exactly(0);
 
 /// Member keys of [`KernelResult::canonical_json`], in UTF-16 order (unit-tested in `json`).
-pub(crate) const RESULT_KEYS: [&str; 6] =
-    ["algorithm", "input_digests", "output", "output_digest", "params_digest", "seed"];
+pub(crate) const RESULT_KEYS: [&str; 8] =
+    ["algorithm", "input_digests", "kernel", "optimum", "output", "output_digest", "params_digest", "seed"];
+
+/// What an answer says in the place of a core digest when no release manifest describes the kernel (D-090).
+pub const UNRELEASED: &str = "unreleased";
 
 /// The kernel-owned result envelope (REQ-KRN.MAN.KCI-005). Only [`evaluate`] builds one,
 /// so every field is computed inside the kernel.
@@ -65,6 +68,8 @@ pub struct KernelResult {
     seed: Option<u64>,
     output: Vec<u8>,
     output_digest: Digest,
+    kernel: Option<String>,
+    optimum: Option<&'static str>,
 }
 
 impl KernelResult {
@@ -93,22 +98,35 @@ impl KernelResult {
         &self.output_digest
     }
 
-    /// Canonical JSON of the envelope: `{"algorithm","input_digests","output","output_digest",
-    /// "params_digest","seed"}` with digests as `sha256:<hex>`, the output as lowercase hex and
-    /// the seed as a decimal string (the member is omitted when there is no seed).
+    /// The kernel that gave the answer (D-090, point 6): the core digest of its release manifest, or
+    /// [`UNRELEASED`]. `None` for the kernel's own query, whose output is that digest.
+    pub fn kernel(&self) -> Option<&str> {
+        self.kernel.as_deref()
+    }
+    /// What the algorithm says of its answers ([`KernelAlgorithm::answer`]).
+    pub fn optimum(&self) -> Option<&'static str> {
+        self.optimum
+    }
+
+    /// Canonical JSON of the envelope: `{"algorithm","input_digests","kernel","optimum","output",
+    /// "output_digest","params_digest","seed"}` with digests as `sha256:<hex>`, the output as lowercase hex and
+    /// the seed as a decimal string. The members `kernel`, `optimum` and `seed` are omitted when there is nothing to
+    /// say.
     pub fn canonical_json(&self) -> Vec<u8> {
         let algorithm = self.algorithm.to_string();
         let inputs: Vec<String> = self.input_digests.iter().map(|d| d.as_str().to_string()).collect();
         let output = to_hex(&self.output);
         let seed = self.seed.map(|s| s.to_string());
-        let [k_alg, k_inputs, k_out, k_out_digest, k_params_digest, k_seed] = RESULT_KEYS;
-        let mut members = vec![
-            (k_alg, Flat::Str(&algorithm)),
-            (k_inputs, Flat::List(&inputs)),
+        let [k_alg, k_inputs, k_kernel, k_optimum, k_out, k_out_digest, k_params_digest, k_seed] = RESULT_KEYS;
+        let mut members = vec![(k_alg, Flat::Str(&algorithm)), (k_inputs, Flat::List(&inputs))];
+        for (key, said) in [(k_kernel, self.kernel()), (k_optimum, self.optimum)] {
+            members.extend(said.map(|s| (key, Flat::Str(s))));
+        }
+        members.extend([
             (k_out, Flat::Str(&output)),
             (k_out_digest, Flat::Str(self.output_digest.as_str())),
             (k_params_digest, Flat::Str(self.params_digest.as_str())),
-        ];
+        ]);
         if let Some(s) = &seed {
             members.push((k_seed, Flat::Str(s)));
         }
@@ -218,6 +236,16 @@ pub trait KernelAlgorithm {
     fn validate(&self, params: &[u8]) -> Result<(), KernelError>;
     /// Computes the canonical output bytes.
     fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError>;
+    /// [`KernelAlgorithm::run`], and for an algorithm that looks for a best answer whether this one is proven to be that,
+    /// in words. `None` where nothing is sought. [`evaluate`] calls this.
+    fn answer(
+        &self,
+        params: &[u8],
+        seed: Option<u64>,
+        inputs: &[&[u8]],
+    ) -> Result<(Vec<u8>, Option<&'static str>), KernelError> {
+        self.run(params, seed, inputs).map(|output| (output, None))
+    }
 }
 
 /// The algorithms an assembly crate registers, sorted by ID and searched by binary search,
@@ -318,7 +346,7 @@ pub fn evaluate(table: &AlgorithmTable, call: &KernelCall) -> Result<KernelResul
     }
     alg.validate(&call.params).map_err(confine)?;
     let inputs: Vec<&[u8]> = call.inputs.iter().map(|(b, _)| b.as_slice()).collect();
-    let output = alg.run(&call.params, call.seed, &inputs).map_err(confine)?;
+    let (output, optimum) = alg.answer(&call.params, call.seed, &inputs).map_err(confine)?;
     Ok(KernelResult {
         algorithm: call.algorithm.clone(),
         params_digest: sha256_digest(&call.params),
@@ -326,6 +354,8 @@ pub fn evaluate(table: &AlgorithmTable, call: &KernelCall) -> Result<KernelResul
         seed: call.seed,
         output_digest: sha256_digest(&output),
         output,
+        kernel: Some(table.manifest_core_digest.as_ref().map_or(UNRELEASED, Digest::as_str).to_string()),
+        optimum,
     })
 }
 
@@ -358,6 +388,8 @@ fn self_report(table: &AlgorithmTable, call: &KernelCall) -> Result<KernelResult
         seed: None,
         output_digest: sha256_digest(&output),
         output,
+        kernel: None,
+        optimum: None,
     })
 }
 

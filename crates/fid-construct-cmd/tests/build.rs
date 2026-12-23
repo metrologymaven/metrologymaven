@@ -579,14 +579,15 @@ fn the_definitions_follow_the_table() {
                 assert_eq!((at(&of, &["minimum"]), at(&of, &["maximum"])), (n(least), n(1e6)), "{command} {key}");
             }
         }
-        // A result has all of its members.
+        // A result has all of its members, and warnings only when there is something to say.
         let (CValue::Obj(all), CValue::Arr(must)) =
             (at(&d.result_schema, &["properties"]), at(&d.result_schema, &["required"]))
         else {
             panic!()
         };
-        assert!(must.len() == all.len() && all.keys().all(|k| must.contains(&s(k))), "{command}: {must:?}");
-        assert_eq!(all.len(), 6 + usize::from(all.contains_key("diagnostics")));
+        let always = |k: &String| k == "warnings" || must.contains(&s(k));
+        assert!(must.len() + 1 == all.len() && all.keys().all(always), "{command}: {must:?}");
+        assert_eq!(must.len(), 6 + usize::from(all.contains_key("diagnostics")));
         let kinds = at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]);
         assert_eq!(kinds, CValue::Arr(vec![s(makes.slug())]));
         assert!(of.iter().flat_map(|b| b.inputs).flat_map(|k| k.iter()).all(|k| IN_SPACE.contains(k)));

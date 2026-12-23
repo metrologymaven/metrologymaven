@@ -200,7 +200,12 @@ pub fn framed_value(frame: Uuid, points: &[[f64; 3]]) -> CValue {
     obj([("frame", text(&frame.to_string())), ("kind", text("point_set")), ("points", CValue::Arr(rows))])
 }
 
-/// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives.
+/// The member of the value of a point set that was selected from another one (`KRN.OUT.SEL`): from which,
+/// and which points. Whoever makes such a value checks it.
+pub const SELECTION: &str = "selection";
+
+/// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives, but for
+/// a [`SELECTION`], which says where the points come from and changes none.
 /// [`MAX_GIVEN_POINTS`] is a rule for calls and not checked here, so that a project opens also when a
 /// later version allows fewer.
 pub fn points_of(value: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
@@ -219,9 +224,12 @@ pub fn framed_points_of(value: &CValue) -> Result<(Uuid, Vec<[f64; 3]>), GivenEr
         Some(CValue::Str(s)) => Uuid::parse(s).ok(),
         _ => None,
     };
-    match frame {
-        Some(frame) if framed_value(frame, &points) == *value => Ok((frame, points)),
-        _ => Err(params("the value is not a point set in the world frame")),
+    let wrong = || params("the value is not a point set in the world frame");
+    let frame = frame.ok_or_else(wrong)?;
+    let CValue::Obj(plain) = framed_value(frame, &points) else { return Err(wrong()) };
+    let more = usize::from(o.contains_key(SELECTION));
+    if o.len() != plain.len() + more || plain.iter().any(|(k, v)| o.get(k) != Some(v)) {
+        return Err(wrong());
     }
 }
 
@@ -269,6 +277,9 @@ pub fn create_point_set(
 pub fn value_of(body: &CValue) -> Result<(Digest, &CValue), TreeError> {
     let (digest, value) = valued::read(POINT_SET_CREATED, body)?;
     points_of(value).map_err(|e| TreeError::Schema(e.to_string()))?;
+    if matches!(value, CValue::Obj(o) if o.contains_key(SELECTION)) {
+        return Err(TreeError::Schema("a point set that was given is no selection".to_string()));
+    }
     Ok((digest, value))
 }
 

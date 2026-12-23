@@ -68,6 +68,8 @@ pub struct Document {
     pub plan: ExportPlan,
     pub unit: Unit,
     pub skipped: Vec<ElementId>,
+    /// What the host has to say of an element, for the report; the file has no place for it.
+    pub remarks: Vec<(ElementId, String)>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -110,7 +112,7 @@ pub fn render(tree: &FrameTree, selected: &[Selected<'_>], options: &Options<'_>
     let plan = plan(tree, options.frame, &items, options.margin_m)
         .map_err(|e| Error { code: e.code(), element: e.element() })?;
     let bytes = representation::write(&plan, options, &arcs)?;
-    Ok(Document { bytes, plan, unit: options.unit, skipped })
+    Ok(Document { bytes, plan, unit: options.unit, skipped, remarks: Vec::new() })
 }
 
 pub fn register(reg: &mut Registry) -> Result<()> {
@@ -170,6 +172,9 @@ impl Writer for StepWriter {
         note("frame", &frame_name(doc.plan.frame()))?;
         for id in &doc.skipped {
             note("element_unsupported", &id.to_string())?;
+        }
+        for (id, text) in &doc.remarks {
+            note("element_remark", &format!("{id} {text}"))?;
         }
         for item in doc.plan.items() {
             if let Some(ext) = item.extent() {

@@ -37,6 +37,7 @@ pub(crate) fn paths(manifest: &str) -> Result<Vec<String>, String> {
 
 /// The paths in every table of dependencies of a manifest, those of a single platform too, but not those for tests or
 /// build scripts.
+#[allow(dead_code)] // for the build script of `fid-compose`
 pub(crate) fn anywhere(manifest: &str) -> Vec<String> {
     let (mut inside, mut out) = (false, Vec::new());
     for line in manifest.lines().map(str::trim).filter(|l| !l.starts_with('#')) {

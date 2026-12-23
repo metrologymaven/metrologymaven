@@ -1,13 +1,15 @@
 //! Spec node KRN.LSQ.CMD without a project: what a fit stores, and what its event means.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_fit::contract::{
-    encode, AlgorithmId, FitDiagnostics, FitResult, FittedFeature, Primitive, ResidualStats, StopReason,
+    encode, AlgorithmId, Constraint, FitDiagnostics, FitResult, FittedFeature, PointsView, Primitive, ResidualStats,
+    StopReason,
 };
 use fid_fit_cmd::{command_defs, run_fit, value_of, FitCommand, FEATURE_FITTED, FITS};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_TYPE, POINT_SET_VALUE_KIND};
@@ -261,7 +263,7 @@ fn the_sign_of_a_direction_does_not_count() {
     for k in ["frame", "off_plane"] {
         assert_eq!(at(&up, &[k]), at(&down, &[k]), "{k}");
     }
-    assert_eq!(at(&up, &["off_plane"]), obj(&[("max", CValue::Num(1.2e-5)), ("min", CValue::Num(0.0))]));
+    assert_eq!(at(&up, &["off_plane"]), obj(&[("max", CValue::Num(6e-6)), ("min", CValue::Num(-6e-6))]));
 }
 
 /// The constraints of a call stand in the value.
@@ -271,9 +273,10 @@ fn the_value_has_the_constraints() {
     let up = triple(0.0, 0.0, 2.0);
     let of = |body: CValue| at(&body, &["value", "params", "constraints"]);
     assert_eq!(of(fit("plane", &state, &[("direction", up.clone())]).unwrap()), obj(&[("direction", up.clone())]));
-    let xy = obj(&[("normal", triple(0.0, 0.0, 1.0)), ("point", triple(0.0, 0.0, 0.0))]);
+    // Without a point the plane is half way between the lowest and the highest corner.
+    let xy = obj(&[("normal", triple(0.0, 0.0, 1.0)), ("point", triple(0.0, 0.0, 6e-6))]);
     let flat = fit("circle2", &state, &[("plane_normal", triple(0.0, 0.0, 1.0))]).unwrap();
-    let axes = [("origin", triple(0.0, 0.0, 0.0)), ("u", triple(1.0, 0.0, 0.0)), ("v", triple(0.0, 1.0, 0.0))];
+    let axes = [("origin", triple(0.0, 0.0, 6e-6)), ("u", triple(1.0, 0.0, 0.0)), ("v", triple(0.0, 1.0, 0.0))];
     assert_eq!(at(&flat, &["value", "frame"]), obj(&axes));
     assert_eq!(of(flat), obj(&[("plane", xy)]));
     let r = ("radius", CValue::Num(0.06));
@@ -461,7 +464,7 @@ fn the_event_makes_a_feature() {
     }
     for (value, says) in [
         (point_set_value(&CORNERS), "there is no feature"),
-        (of_kind("torus"), "unknown kind"),
+        (of_kind("freeform"), "unknown kind"),
         (of_kind("sphere"), "exactly the keys"),
     ] {
         let mut bad = good.clone();
@@ -477,10 +480,11 @@ fn the_definitions_follow_the_rows() {
     let defs = command_defs().unwrap();
     let said: Vec<String> =
         defs.iter().map(|d| format!("{}@{} {} {}", d.id, d.major, d.algorithms[0], d.side_effect.as_str())).collect();
-    // The last one, `fit.reject_outliers@1`, can draw random numbers (tests/reject.rs).
-    let (last, fits) = defs.split_last().unwrap();
-    assert!(fits.iter().all(|d| at(&d.to_value(), &["determinism"]) == s("D0")));
-    assert_eq!(at(&last.to_value(), &["determinism"]), s("D2"));
+    // Only `fit.reject_outliers@1` can draw random numbers (tests/reject.rs).
+    for d in &defs {
+        let class = if d.id == "fit.reject_outliers" { "D2" } else { "D0" };
+        assert_eq!(at(&d.to_value(), &["determinism"]), s(class), "{}", d.id);
+    }
     let kinds = ["point", "line2", "line3", "plane", "circle2", "circle3", "sphere"];
     // The others are in tests/more.rs.
     assert_eq!(said[..7], kinds.map(|k| format!("fit.ls_{k}@1 fit.{k}.ls@1.0.0 W2")));
@@ -524,4 +528,115 @@ fn the_definitions_follow_the_rows() {
         assert!(["max", "min"].iter().all(|k| said(&["stats", "properties", k]).contains(residual)));
         assert_eq!(said(&["diagnostics", "properties", "cond"]).contains("Jacobian"), c.radius, "{}", d.id);
     }
+}
+
+/// H-1 of D-128 for the fit commands: a command gives the output of the kernel for the same points, parameters and
+/// seed, to the byte, for every fit of the table; it says the same words of whether that is proven, and refuses with the
+/// kernel. The points and settings are those of the reference calls of `KRN.MAN.ASM`.
+#[test]
+fn every_command_gives_the_bytes_of_the_kernel() {
+    use fid_kernel::settings::{self, Settings, SETTINGS_FITS};
+    use fid_kernel::{fits, points, table};
+    let text = include_str!("../../../fixtures/man/asm/calls-v1.txt");
+    let member = |row: &str, name: &str| {
+        let rest = row.split_once(&format!("\"{name}\":\""))?.1;
+        Some(rest.split_once('"').unwrap().0.to_owned())
+    };
+    let unhex = |h: String| -> Vec<u8> {
+        (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect()
+    };
+    let table = table().unwrap();
+    let (mut same, mut refused, mut said) = (BTreeSet::new(), 0, BTreeMap::new());
+    for row in text.lines().filter(|l| l.contains("\"algorithm\":\"fit.")) {
+        let name = row.split_once('\t').unwrap().0;
+        let id = AlgorithmId::parse(&member(row, "algorithm").unwrap()).unwrap();
+        let params = unhex(member(row, "params").unwrap());
+        // Refused calls that no command can make: a seed too many or none, another kind of settings; and normals.
+        if ["plane-seed", "cone-no-seed", "sphere-mi-other", "plane-radius", "cylinder-normals"].contains(&name) {
+            continue;
+        }
+        let blob = points::decode(&unhex(member(row, "bytes").unwrap())).unwrap();
+        let all: Vec<[f64; 3]> = blob.view().unwrap().xyz().chunks_exact(3).map(|p| p.try_into().unwrap()).collect();
+        let command = *fid_fit_cmd::commands()
+            .find(|c| c.primitive.slug() == id.feature && (id.method.split('_').next() == Some(c.method.slug())))
+            .unwrap_or_else(|| panic!("{id} has no command"));
+        let method = command.method;
+        let (mut fit, extra) = if SETTINGS_FITS.iter().any(|f| fid_kci::KernelAlgorithm::id(f) == id) {
+            let (p, s) = settings::decode(&params, method).unwrap();
+            (p, Some(s))
+        } else {
+            (fid_kernel::params::decode(&params, method).unwrap(), None)
+        };
+        // These commands ask for more of the circle than the contract does if the call does not say.
+        if ["fit.circle2.ls@1.0.0", "fit.circle3.ls@1.0.0", "fit.sphere.ls@1.0.0"].contains(&id.to_string().as_str()) {
+            fit.thresholds.min_coverage = fid_fit::ls_rnd::DEFAULT_MIN_COVERAGE;
+        }
+        let seed = command.seeded.then_some(7_u64);
+        let mut given = vec![("element", s(POINTS)), ("id", s(FEATURE)), ("name", s("f"))];
+        let three = |v: &[f64; 3]| triple(v[0], v[1], v[2]);
+        for c in &fit.constraints {
+            match c {
+                Constraint::FixedAxisDirection(d) => given.push(("direction", three(d))),
+                Constraint::FixedRadius(r) => given.push(("radius", CValue::Num(*r))),
+                Constraint::NearAxisDirection(d) => given.push(("near", three(d))),
+                Constraint::ProjectionPlane { p, n } => {
+                    given.extend([("plane_normal", three(n)), ("plane_point", three(p))]);
+                }
+            }
+        }
+        // The kernel has the rectangle with sharp corners.
+        given.extend((id.feature == "rectangle").then(|| ("corner", s("sharp"))));
+        given.extend(seed.map(|x| ("seed", CValue::Num(x as f64))));
+        if let Some(v) = id.method.strip_prefix("tan_") {
+            let v = fid_fit::tan_rock::TanVariant::ALL.iter().find(|x| x.method_segment().ends_with(v)).unwrap();
+            given.push(("variant", s(v.slug())));
+        }
+        match extra {
+            Some(Settings::Trust { tr_fraction, boundary_tol }) => {
+                given.extend([("tr_fraction", CValue::Num(tr_fraction)), ("boundary_tol", CValue::Num(boundary_tol))]);
+            }
+            Some(Settings::Outward { outward, side_tol, rock_tol }) => given.extend([
+                ("outward", three(&outward)),
+                ("side_tol", CValue::Num(side_tol)),
+                ("rock_tol", CValue::Num(rock_tol)),
+            ]),
+            Some(Settings::Round { side, side_tol, rock_tol }) => given.extend([
+                ("side", s(side.slug())),
+                ("side_tol", CValue::Num(side_tol)),
+                ("rock_tol", CValue::Num(rock_tol)),
+            ]),
+            None => {}
+        }
+        // All of the points, some, where a proof can fail, and too few.
+        for few in [all.len(), 12, 8, 6, 1].into_iter().filter(|n| *n <= all.len()) {
+            let points = &all[..few];
+            let flat = points.concat();
+            let view = PointsView::new(&flat, None).unwrap();
+            let call = match extra {
+                Some(s) => settings::call(&id, &view, &fit, &s, seed),
+                None => fits::call(&id, &view, &fit, seed),
+            };
+            let kernel = call.and_then(|c| fid_kci::evaluate(&table, &c));
+            let made = run_fit(&command, &state(points), &obj(&given), ns(), &mut source());
+            match (kernel, made) {
+                (Ok(k), Ok(made)) => {
+                    let value = at(&made.body, &["value"]);
+                    assert_eq!(at(&value, &["algorithm"]), s(&id.to_string()), "{name}");
+                    assert_eq!(at(&value, &["output_digest"]), s(k.output_digest().as_str()), "{name}");
+                    let CValue::Str(words) = at(&value, &["optimum"]) else { panic!("{name}") };
+                    assert_eq!(k.optimum(), Some(words.as_str()), "{name} {few}");
+                    said.entry(words).or_insert(BTreeSet::new()).insert(id.to_string());
+                    same.insert(id.to_string());
+                }
+                (Err(_), Err(_)) => refused += 1,
+                (k, made) => panic!("{name} {few}: {:?} {:?}", k.err(), made.err()),
+            }
+        }
+    }
+    let fits: BTreeSet<String> = table.ids().iter().filter(|i| i.module == "fit").map(ToString::to_string).collect();
+    assert_eq!(same, fits);
+    assert!(refused > 30, "{refused}");
+    // Each of the three words is said of several fits.
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said.values().all(|ids| ids.len() > 3), "{said:?}");
 }

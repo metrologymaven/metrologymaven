@@ -62,7 +62,7 @@ pub use cond::{cond_triangular, ITERATIONS as COND_ITERATIONS};
 pub use eig::{sym_eig, sym_eig_with_sweep_limit, SymEig, EIG_MAX_SWEEPS};
 pub use mat::{mat_mul, mat_t_vec, mat_vec, Mat, MAX_DIM, MAX_MAT_BYTES};
 pub use qr::{lstsq, qr, qr_pivoted, LstsqResult, Qr};
-pub use svd::{svd, svd_with_sweep_limit, Svd, MAX_SWEEPS};
+pub use svd::{svd, svd_with_sweep_limit, Svd, LATE_EXTRA, LATE_SWEEP, MAX_SWEEPS};
 pub use tri::{rank_by_rule, solve_lower, solve_upper};
 
 use crate::err::NumError;

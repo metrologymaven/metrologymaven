@@ -41,8 +41,9 @@
 //! held square to `z` only, by the held variant of the envelope that the chain names; the datum records that
 //! one's ID (`fit.cylinder.mi_held@1.0.0`, `fit.cylinder.mc_held@1.0.0`). **Its height above the plane is not held**: the features here come without a
 //! nominal location. `bore_sim::simulate_held` takes one.
-//! A free direction has to lie along the feature: more than [`MAX_AXIS_LEAN`] from the nominal axis is
-//! refused, `axis_across{label}`.
+//! A free direction has to lie along the feature. If the envelope among all directions does not, or is not
+//! proven, the one near the nominal axis is looked for (`global_in_region`); an axis more than
+//! [`MAX_AXIS_LEAN`] from the nominal one is refused, `axis_across{label}`.
 //! The simulated axis is the fit's axis through the foot of the points' centroid, its direction
 //! signed by the nominal.
 //!
@@ -51,15 +52,17 @@
 //! D0: `fid-fit`'s envelope with the pinned seed [`MCC_SEED`] (eight seeded starts for a free
 //! direction, one for a fixed one), and the planar path's own D0 rules.
 
-use super::bore_sim::{across_z, simulate_bore};
+use super::bore_sim::{accept_bore, across_z, bore, fit_bore_near};
 use super::build::{build_drf, DatumKind, Dof, DrfError, SimGeometry, SimulatedDatum, MAX_DATUMS, UNIT_TOL};
 use super::plane_sim::{
-    about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, Ctx, DatumEvidence,
-    MeasuredDrf, Orientation, SimError, V3,
+    about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, AxisLean, Ctx,
+    DatumEvidence, MeasuredDrf, Orientation, SimError, V3,
 };
 use crate::dmt::{AlgId, DmtKey};
 use fid_fit::contract::{Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
-use fid_fit::mcc_cyl::{fit_mcc_cylinder, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality};
+use fid_fit::mcc_cyl::{
+    fit_datum_cylinder, fit_mcc_cylinder, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality,
+};
 use fid_fit::tan_rock::TanVariant;
 use fid_types::Digest;
 
@@ -235,6 +238,17 @@ pub(super) fn fit_error(label: &str, e: FitError) -> SimError {
 /// unchecked or failed cross-check, or an optimality that does not match the orientation is
 /// `flagged_fit{label}`.
 pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(FitResult, DatumEvidence), SimError> {
+    accept(label, m, fixed, "strict_local_cross_checked")
+}
+
+/// [`accept_cylinder`] with the words for the optimality of a free one: its cross-check was among every axis or in a
+/// region.
+fn accept(
+    label: &str,
+    m: &MccCylinder,
+    fixed: bool,
+    checked: &'static str,
+) -> Result<(FitResult, DatumEvidence), SimError> {
     let accepted = to_fit_result(m.clone()).map_err(|e| fit_error(label, e))?;
     let flagged = || SimError::FlaggedFit { label: label.to_owned() };
     if m.local_optimum_only || m.suspect_axis || m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only) {
@@ -243,7 +257,7 @@ pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(Fit
     let (orientation, optimality, check) = match (fixed, m.optimality) {
         (false, MccOptimality::StrictLocal) => match m.cross_check {
             Some(c) if m.cross_check_passed && c.outcome == CrossOutcome::Passed => {
-                (Orientation::Free, "strict_local_cross_checked", Some(c))
+                (Orientation::Free, checked, Some(c))
             }
             _ => return Err(flagged()),
         },
@@ -281,6 +295,7 @@ pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(Fit
         cross_check_work,
         seed: Some(MCC_SEED),
         gap: m.gap,
+        lean: AxisLean::NotAsked,
         proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
     };
     Ok((accepted, ev))
@@ -352,34 +367,94 @@ pub fn cylinder_params(fixed: Option<V3>) -> FitParams {
 /// parameters and seed; pinned by a test).
 pub fn simulate_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
-    let m = fit_mcc_cylinder(&pts, &cylinder_params(fixed), Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
+    envelope(label, &pts, fixed)
+}
+
+/// One simulated cylinder: the contract result and the evidence.
+type Simulated = Result<(FitResult, DatumEvidence), SimError>;
+
+fn envelope(label: &str, pts: &PointsView<'_>, fixed: Option<V3>) -> Simulated {
+    let m = fit_mcc_cylinder(pts, &cylinder_params(fixed), Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
     accept_cylinder(label, &m, fixed.is_some())
 }
 
-fn fit_cylinder(
-    label: &str,
-    xyz: &[f64],
-    side: CylinderSide,
-    fixed: Option<V3>,
-) -> Result<(V3, V3, DatumEvidence), SimError> {
-    let (accepted, ev) = match side {
-        CylinderSide::External => simulate_cylinder(label, xyz, fixed)?,
-        CylinderSide::Internal => simulate_bore(label, xyz, fixed)?,
+/// The datum of a cylinder that no other datum holds: the envelope that goes round the feature, found from its nominal
+/// axis. For a shaft it is the smallest one of all if that lies along the feature, else the smallest one among the
+/// axes that still go through it (`mcc_cyl` rule 14); for a bore the largest one in the trust region about the
+/// least-squares axis near the nominal one.
+fn free_cylinder(label: &str, pts: &PointsView<'_>, side: CylinderSide, nominal: V3) -> Simulated {
+    let refused = |why: &str| SimError::HeldFit { label: label.to_owned(), why: why.to_owned() };
+    let told = |e: FitError| match e {
+        FitError::FlaggedFit { .. } => refused(&e.to_string()),
+        e => fit_error(label, e),
     };
-    match accepted.feature {
-        FittedFeature::Cylinder { p, d, .. } => Ok((p, d, ev)),
+    let made = if side == CylinderSide::Internal {
+        let m = fit_bore_near(pts, nominal).map_err(told)?;
+        accept_bore(label, &m, false).map_err(|e| {
+            match e {
+            SimError::FlaggedFit { .. } => refused(
+                "the search could not show that no larger cylinder fits into the feature near its axis, so this one is \
+                 no datum; measure more points, all around the feature and over its whole length",
+            ),
+            e => e,
+        }
+        })?
+    } else {
+        let (m, proven) = fit_datum_cylinder(pts, &cylinder_params(None), nominal, Some(MCC_SEED)).map_err(told)?;
+        if m.suspect_axis {
+            return Err(to_fit_result(m).map_or_else(told, |_| refused("the axis is not that of the surface")));
+        }
+        match proven {
+            Some(true) => accept(label, &m, false, "strict_local_cross_checked")?,
+            Some(false) => accept(label, &m, false, "global_in_region")?,
+            None => {
+                return Err(refused(
+                    "the search could not show that no smaller cylinder goes round the feature, so this one is no \
+                     datum; measure more points, all around the feature and over its whole length",
+                ))
+            }
+        }
+    };
+    let (_, d) = axis_of(label, &made.0)?;
+    along_the_feature(label, d, nominal).map(|()| made)
+}
+
+/// An envelope along a direction that the datums before it fix.
+fn fixed_cylinder(label: &str, pts: &PointsView<'_>, side: CylinderSide, axis: V3) -> Simulated {
+    match side {
+        CylinderSide::External => envelope(label, pts, Some(axis)),
+        CylinderSide::Internal => bore(label, pts, Some(axis)),
+    }
+}
+
+fn axis_of(label: &str, made: &FitResult) -> Result<(V3, V3), SimError> {
+    match made.feature {
+        FittedFeature::Cylinder { p, d, .. } => Ok((p, d)),
         _ => Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" }),
     }
 }
 
 /// Simulates every datum in precedence order and builds the DRF (module documentation). `sims`
 /// are the simulators of the resolved DMT row's chain and `row` its key; each datum records the
-/// simulator of its kind and the row. Pure and deterministic; every outcome is a returned
+/// simulator of its kind and the row. The evidence of a cylinder is about its size and says nothing about how far
+/// its axis can be from another one that is as good; the simulators with an axis bound do
+/// ([`super::bore_sim`]). Pure and deterministic; every outcome is a returned
 /// `Result`.
 pub fn build_measured_drf(
     features: &[MeasuredFeature<'_>],
     sims: &Simulators,
     row: &DmtKey,
+) -> Result<MeasuredDrf, SimError> {
+    build_until(features, sims, row, &|| false)
+}
+
+/// [`build_measured_drf`], which ends with `simulation_failed{label:cancelled}` soon after `cancelled` says yes. It has to
+/// go on saying so.
+pub fn build_until(
+    features: &[MeasuredFeature<'_>],
+    sims: &Simulators,
+    row: &DmtKey,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<MeasuredDrf, SimError> {
     if features.is_empty() {
         return Err(DrfError::NoDatums.into());
@@ -414,6 +489,9 @@ pub fn build_measured_drf(
     let mut pending_plane_digests: Vec<(usize, Vec<u8>)> = Vec::with_capacity(features.len());
     for (i, f) in features.iter().enumerate() {
         let nominal = nominals[i];
+        if cancelled() {
+            return Err(fit_error(f.label, FitError::Cancelled));
+        }
         let oblique = || SimError::ObliqueDatum { label: f.label.to_owned() };
         let hold = if datums.is_empty() {
             Hold::Free
@@ -453,7 +531,7 @@ pub fn build_measured_drf(
             MeasuredKind::Plane => {
                 let (alg, variant) = sims.plane.as_ref().ok_or_else(none)?;
                 let ctx = Ctx { label: f.label, variant: *variant };
-                let pts = PointsView::new(f.xyz, None).map_err(|e| ctx.fit_err(e.code()))?;
+                let pts = PointsView::new(f.xyz, None).map_err(|e| ctx.fit_err(e.code()))?.asking(cancelled);
                 let (r, ev, encoded) = match hold {
                     Hold::Free => {
                         let r = ctx.fit(&pts, None, nominal)?;
@@ -478,16 +556,15 @@ pub fn build_measured_drf(
             MeasuredKind::Cylinder(side) => {
                 let sim = if side == CylinderSide::Internal { &sims.bore } else { &sims.cylinder };
                 let alg = sim.as_ref().ok_or_else(none)?;
-                let named = |r: (V3, V3, DatumEvidence)| (r.0, r.1, r.2, alg.clone());
+                let named = |made: (FitResult, DatumEvidence)| {
+                    axis_of(f.label, &made.0).map(|(p, d)| (p, d, made.1, alg.clone()))
+                };
+                let pts = PointsView::new(f.xyz, None).map_err(|e| fit_error(f.label, e))?.asking(cancelled);
                 let (point, d, ev, alg) = match hold {
-                    Hold::Free => {
-                        let made = fit_cylinder(f.label, f.xyz, side, None)?;
-                        along_the_feature(f.label, made.1, nominal)?;
-                        named(made)
-                    }
-                    Hold::Fixed(axis) => named(fit_cylinder(f.label, f.xyz, side, Some(sign_toward(axis, nominal)))?),
+                    Hold::Free => named(free_cylinder(f.label, &pts, side, nominal)?)?,
+                    Hold::Fixed(axis) => named(fixed_cylinder(f.label, &pts, side, sign_toward(axis, nominal))?)?,
                     // The held variant of the envelope that the chain names has an ID of its own.
-                    Hold::AboutZ(z) => across_z(f.label, side, f.xyz, z, nominal)?,
+                    Hold::AboutZ(z) => across_z(f.label, side, &pts, z, nominal)?,
                 };
                 (SimGeometry::Axis { point, direction: sign_toward(d, nominal) }, ev, alg)
             }

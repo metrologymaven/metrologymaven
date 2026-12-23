@@ -86,13 +86,25 @@ pub fn three(items: CValue, d: &str) -> CValue {
     coordinates(3.0, items, d)
 }
 
-fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
+pub(crate) fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
     obj([
         ("type", text("array")),
         ("items", items),
         ("minItems", CValue::Num(len)),
         ("maxItems", CValue::Num(len)),
         ("description", text(d)),
+    ])
+}
+
+/// The name of a new element.
+pub(crate) fn name_schema() -> CValue {
+    obj([
+        ("type", text("string")),
+        ("x-untrusted", CValue::Bool(true)),
+        (
+            "description",
+            text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
+        ),
     ])
 }
 
@@ -142,6 +154,9 @@ pub fn residual(p: Primitive) -> &'static str {
         Primitive::Rectangle => "the distance of a point from the rectangle in the plane, positive outside of it",
         Primitive::Cylinder => "the distance of a point from the cylinder, positive outside of it",
         Primitive::Cone => "the distance of a point from the cone, positive outside of it",
+        Primitive::Paraboloid => "the distance of a point from the paraboloid, positive on its convex side",
+        Primitive::Torus => "the distance of a point from the torus, positive outside of the tube",
+        Primitive::Polyline => "the distance of a point from the placed curve in the plane, positive outside of a closed one and to the left of an open one (u to the right, v up)",
         _ => "the distance of a point from the sphere, positive outside of it",
     }
 }
@@ -162,17 +177,7 @@ fn common_params() -> Vec<(&'static str, CValue)> {
             ]),
         ),
         ("id", id("Imported ID of the new feature, kept unchanged; omit it to get a new UUIDv7.")),
-        (
-            "name",
-            obj([
-                ("type", text("string")),
-                ("x-untrusted", CValue::Bool(true)),
-                (
-                    "description",
-                    text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
-                ),
-            ]),
-        ),
+        ("name", name_schema()),
         ("parent", id("Parent group UUID; the root group if omitted.")),
     ]
 }
@@ -182,15 +187,19 @@ fn params_schema(c: &FitCommand) -> CValue {
     if c.direction {
         let d = match c.primitive {
             Primitive::Plane => "Fixed normal [x, y, z]; only the offset is fitted.",
-            _ => "Fixed direction [x, y, z]; only the position is fitted.",
+            _ => "Fixed direction [x, y, z]: the axis is held exactly there, and only its position is fitted.",
         };
         p.push(("direction", three(limited(ratio()), &format!("{d} {SIGN}: see the result."))));
+    }
+    if c.near() {
+        let d = "About where the axis points, for example [0, 0, 1]; the axis is still fitted and can be up to 30 degrees from it. Few points, such as two rings of four, can lie on two cylinders: then the call is refused without it. Not with `direction`.";
+        p.push(("near", three(limited(ratio()), d)));
     }
     if c.plane {
         let d = format!("Normal [x, y, z] of the projection plane. {SIGN}: see `frame` of the result.");
         p.push(("plane_normal", three(limited(ratio()), &d)));
         let d =
-            "A point [x, y, z] of the projection plane, the origin of its coordinates; the world origin if omitted.";
+            "A point [x, y, z] of the projection plane, the origin of its coordinates; the feature lies in the plane through it. If omitted, the plane is at the height of the points: half way between the lowest and the highest along the normal.";
         p.push(("plane_point", three(limited(length()), d)));
     }
     if c.radius {
@@ -212,13 +221,16 @@ fn params_schema(c: &FitCommand) -> CValue {
 fn result_schema(c: &FitCommand) -> CValue {
     let p = c.primitive;
     // These are given in space, though they are fitted in a plane.
-    let flat = c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle);
+    let flat =
+        c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle | Primitive::Polyline);
     let (n, place) = if flat { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
     let sign = "The last component of a size of at least 0.4375 is positive, whatever the side of the material.";
     let part = |key: &'static str| match key {
         "c" => coordinates(n, length(), &format!("Centre.{place}")),
         "a" | "b" => saying(length(), "Half the longer (a) or the shorter (b) axis."),
+        "apex" if p == Primitive::Paraboloid => three(length(), "The vertex."),
         "apex" => three(length(), "The apex."),
+        "focal" => saying(length(), "Distance of the focus from the vertex."),
         "half_angle" => saying(angle(), "Angle between the axis and the surface."),
         "d" if p == Primitive::Cone => three(ratio(), "Unit direction from the apex into the cone."),
         "d" if p == Primitive::Ellipse => three(ratio(), &format!("Unit direction of the longer axis. {sign}")),
@@ -232,6 +244,25 @@ fn result_schema(c: &FitCommand) -> CValue {
         "n" => three(ratio(), &format!("Unit normal. {sign}")),
         "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
         "r" => saying(length(), "Radius."),
+        "major_r" => saying(length(), "Radius of the circle of tube centres."),
+        "minor_r" => saying(length(), "Radius of the tube."),
+        "control" => saying(
+            obj([("type", text("array")), ("items", three(length(), "A control point."))]),
+            "The control points in the direction of the points; the curve begins at the first and ends at the last.",
+        ),
+        "degree" => described("integer", "Degree of the curve."),
+        "knots" => saying(
+            obj([("type", text("array")), ("items", saying(ratio(), "A knot."))]),
+            "All knots, `degree` + 1 of them at 0 and as many at 1.",
+        ),
+        "vertices" => saying(
+            obj([("type", text("array")), ("items", three(length(), "A corner."))]),
+            if c.chain() {
+                "The polyline, vertex by vertex in the direction of the points."
+            } else {
+                "The placed curve, corner by corner; a closed one ends where it begins."
+            },
+        ),
         _ => obj([("type", text("string")), ("const", text(p.slug())), ("description", text("The kind of feature."))]),
     };
     let keys = feature_keys(p);
@@ -240,7 +271,11 @@ fn result_schema(c: &FitCommand) -> CValue {
         Method::LeastSquares => diagnostics_schema(cond(p)),
         _ => diagnostics_with(CONTACT_COND, &[StopReason::ClosedForm, StopReason::Exchange]),
     };
-    let stats = stats_schema(residual(p));
+    let stats = if c.may_plane() {
+        stats_schema("the distance of a point from the nearest place of the curve, never negative")
+    } else {
+        stats_schema(residual(p))
+    };
     let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics),
@@ -250,8 +285,9 @@ fn result_schema(c: &FitCommand) -> CValue {
         ("output_digest", digest("The digest of the exact result of the kernel.")),
         ("stats", stats),
         proof::schema(),
+        proof::warnings_schema(),
     ];
-    if c.plane {
+    if c.plane || c.may_plane() {
         let frame = vec![
             ("origin", three(length(), "The point with the coordinates [0, 0].")),
             ("u", three(ratio(), "Unit vector of the first coordinate.")),
@@ -264,14 +300,32 @@ fn result_schema(c: &FitCommand) -> CValue {
     }
     members.extend(more::result(c));
     // Only when asked for.
-    let required: Vec<&str> = members.iter().map(|(k, _)| *k).filter(|k| *k != "axis_bound").collect();
+    let required: Vec<&str> = members
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| !matches!(*k, "axis_bound" | "warnings") && !(c.may_plane() && matches!(*k, "frame" | "off_plane")))
+        .collect();
     object(&required, members)
 }
 
 /// What `cond` is for a fit of `p`.
 pub fn cond(p: Primitive) -> &'static str {
     use Primitive as P;
-    if matches!(p, P::Circle2 | P::Circle3 | P::Sphere | P::Ellipse | P::Cylinder | P::Cone | P::Slot | P::Rectangle) {
+    if matches!(
+        p,
+        P::Circle2
+            | P::Circle3
+            | P::Sphere
+            | P::Ellipse
+            | P::Cylinder
+            | P::Cone
+            | P::Torus
+            | P::Paraboloid
+            | P::Polyline
+            | P::Spline
+            | P::Slot
+            | P::Rectangle
+    ) {
         "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
     } else {
         "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
@@ -376,7 +430,8 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the fit commands, in the order of [`commands`], and of `fit.reject_outliers@1`.
+/// The definitions of the fit commands, in the order of [`commands`], of `fit.reject_outliers@1`, and of
+/// `fit.select_points@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = |e: String| DefError::BadAlgorithm(e);
     let mut rows = ls_lin::command_rows().map_err(|e| bad(e.to_string()))?;
@@ -384,17 +439,18 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     rows.extend(more::rows().map_err(|e| bad(e.to_string()))?);
     let mut defs: Vec<CommandDef> = commands()
         .map(|c| {
-            let (feature, method) = (c.primitive.slug(), c.method.slug());
+            let (feature, method) = (c.feature(), c.method.slug());
             let row = rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method);
             def(c, row.ok_or_else(|| bad(format!("no row for {method} {feature}")))?)
         })
         .collect::<Result<_, _>>()?;
     let algorithm = |c: &FitCommand| {
-        let (feature, method) = (c.primitive.slug(), c.method.slug());
+        let (feature, method) = (c.feature(), c.method.slug());
         rows.iter().find(|r| r.algorithm.feature == feature && r.algorithm.method == method)
     };
     let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();
     algorithms.extend(reject::policy_algorithms());
     defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
+    defs.push(crate::select::command_def()?);
     Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

@@ -1,7 +1,7 @@
 //! The least-squares fits as commands: `fit.ls_point@1`, `fit.ls_line2@1`, `fit.ls_line3@1`,
 //! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. The cylinder, the
 //! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`], and
-//! `fit.reject_outliers@1` in [`reject`]. Spec node
+//! `fit.reject_outliers@1` in [`reject`], and `fit.select_points@1` in [`select`]. Spec node
 //! `KRN.LSQ.CMD` (CONSTITUTION C1: every number comes from the kernel, C3: the journal holds what
 //! was computed from what, §8 no panics).
 //!
@@ -41,12 +41,19 @@
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
 mod axis;
+mod chain;
+mod curve;
 pub mod defs;
+mod hold;
 pub mod more;
 mod outline;
 pub mod proof;
 pub mod reject;
+pub mod rules;
+mod search;
+pub mod select;
 pub mod shape;
+mod spline;
 mod tangent;
 
 use std::collections::BTreeMap;
@@ -106,6 +113,23 @@ enum Runner {
     Outline,
     /// A tangential plane or line, as the outline fits.
     Tangent,
+    /// A given curve that is placed.
+    Curve,
+    /// A polyline with a given number of vertices.
+    Chain,
+    /// A smooth curve.
+    Spline,
+}
+
+impl FitCommand {
+    /// `near` is a parameter: about where the axis points.
+    pub fn near(&self) -> bool {
+        self.primitive == Primitive::Cylinder
+            && matches!(
+                self.method,
+                Method::LeastSquares | Method::MinimumCircumscribed | Method::MaximumInscribed | Method::MinimumZone
+            )
+    }
 }
 
 impl fmt::Debug for FitCommand {
@@ -203,6 +227,14 @@ fn internal(m: &str) -> BusError {
 pub fn fit_error(e: &FitError) -> BusError {
     let m = format!("{}: {e}", e.code());
     match e {
+        FitError::IllConditionedMeasure { measure: "u_axis_rad", .. } => unmet(&format!(
+            "{m}: this is the standard uncertainty of the direction of the axis, above {:e} rad for a paraboloid and {:e} rad for a torus the points do not hold it; measure more of the feature, or give what is known of it",
+            fid_fit::ls_parab::DEFAULT_MAX_AXIS_U_RAD,
+            fid_fit::ls_torus::DEFAULT_MAX_AXIS_U_RAD,
+        )),
+        FitError::MultiStartFailed { .. } => {
+            unmet(&format!("{m}: check any value that was given with the call against the points"))
+        }
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
         FitError::NonFinite { .. }
         | FitError::Subnormal { .. }
@@ -214,11 +246,13 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::IllConditioned { .. }
         | FitError::IllConditionedMeasure { .. }
         | FitError::UnderSampled { .. }
+        | FitError::NotOrdered { .. }
         | FitError::IllPosedCone { .. }
         | FitError::ImplausibleFit { .. }
         | FitError::UnboundedEnvelope { .. }
         | FitError::Undefined { .. }
         | FitError::FlaggedFit { .. }
+        | FitError::AxisAmbiguous { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }
         | FitError::NotConverged { .. } => unmet(&m),
@@ -246,9 +280,24 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
     if c.direction {
         params.constraints.extend(vector(o, "direction")?.map(Constraint::FixedAxisDirection));
     }
+    if let Some(near) = vector(o, "near")? {
+        if !c.near() {
+            return Err(schema("near is only for a cylinder, and not for a tangential one"));
+        }
+        if c.direction && !matches!(o.get("direction"), None | Some(CValue::Null)) {
+            return Err(schema("direction holds the axis, so near must not be given with it"));
+        }
+        params.constraints.push(Constraint::NearAxisDirection(near));
+    }
+    if c.may_plane() {
+        if let Some(n) = vector(o, "plane_normal")? {
+            let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
+            params.constraints.push(Constraint::ProjectionPlane { p, n });
+        }
+    }
     if c.plane {
-        // A plane that nobody named would give a wrong circle without a word. The point only moves the
-        // origin of the coordinates; it stands in the value also when the call leaves it out.
+        // A plane that nobody named would give a wrong circle without a word. Without a point of it
+        // `rules::level` puts it at the height of the points.
         let n = vector(o, "plane_normal")?.ok_or_else(|| schema("plane_normal must be given"))?;
         let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
         params.constraints.push(Constraint::ProjectionPlane { p, n });
@@ -270,6 +319,7 @@ pub fn params_value(p: &FitParams) -> CValue {
         let (key, value) = match c {
             Constraint::FixedRadius(r) => ("radius", num(*r)),
             Constraint::FixedAxisDirection(d) => ("direction", nums(d)),
+            Constraint::NearAxisDirection(d) => ("near", nums(d)),
             Constraint::ProjectionPlane { p, n } => ("plane", obj([("normal", nums(n)), ("point", nums(p))])),
         };
         constraints.insert(key.to_string(), value);
@@ -355,22 +405,23 @@ fn result_value(
     c: &FitCommand,
     pts: &PointsView<'_>,
     found: &more::Found,
-    (params, extra): (&FitParams, &more::Extra),
+    (params, extra, o): (&FitParams, &more::Extra, &BTreeMap<String, CValue>),
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
+    let rules = rules::value(o, params);
     let r = &found.result;
     let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
     let mut projection = Vec::new();
-    if c.plane {
+    if params.constraints.iter().any(|c| matches!(c, Constraint::ProjectionPlane { .. })) {
         let (origin, u, v) = ls_lin::projection_frame(params).map_err(|e| fit_error(&e))?;
         projection.push(("frame", obj([("origin", nums(&origin)), ("u", nums(&u)), ("v", nums(&v))])));
         let (min, max) = ls_lin::off_plane(pts, params).map_err(|e| fit_error(&e))?;
         projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
     }
     let mut params = params_value(params);
-    extra.add_params(&mut params);
+    extra.add_params(c, &mut params);
     let mut value = obj([
         ("algorithm", text(&r.algorithm.to_string())),
         ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),
@@ -378,6 +429,7 @@ fn result_value(
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),
         ("params", params),
+        (rules::KEY, rules),
         ("seed", extra.seed_value()),
     ]);
     if let CValue::Obj(o) = &mut value {
@@ -386,6 +438,7 @@ fn result_value(
                 .into_iter()
                 .chain(fit_members(r))
                 .chain(more::members(c, found).ok_or_else(no_form)?)
+                .chain(found.hold.iter().cloned())
                 .map(|(k, v)| (k.to_string(), v)),
         );
     }
@@ -427,8 +480,9 @@ pub fn fit_points(
     let extra = more::read(c, o, &mut params).map_err(PointsError::Call)?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    rules::level(o, &mut params, &pts).map_err(PointsError::Fit)?;
     let found = c.run(&pts, &params, &extra).map_err(|e| PointsError::Fit(Box::new(e)))?;
-    result_value(c, &pts, &found, (&params, &extra), element, input).map_err(PointsError::Call)
+    result_value(c, &pts, &found, (&params, &extra, o), element, input).map_err(PointsError::Call)
 }
 
 /// Runs one fit on the state `view`: the event of the new element (REQ-KRN.LSQ.CMD-001 to -004).
@@ -439,8 +493,20 @@ pub fn run_fit(
     namespace: Uuid,
     source: &mut dyn ObservationSource,
 ) -> Result<TreeEvent, BusError> {
-    let made = run_with(c, None, view, members_of(call)?, namespace, source)?;
+    let made = run_until(c, view, call, namespace, source, &|| false)?;
     made.ok_or_else(|| internal("a fit was cancelled that nobody can cancel"))
+}
+
+/// [`run_fit`] that ends early with `None` soon after `cancelled` says so.
+pub fn run_until(
+    c: &FitCommand,
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<TreeEvent>, BusError> {
+    run_with(c, None, view, members_of(call)?, (namespace, source), cancelled)
 }
 
 /// Runs the fit that `call` names under its outlier policy ([`reject`]); `None` when `cancelled` said so.
@@ -449,11 +515,11 @@ pub fn run_rejecting(
     call: &CValue,
     namespace: Uuid,
     source: &mut dyn ObservationSource,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<TreeEvent>, BusError> {
     let o = members_of(call)?;
     let (c, rejection) = reject::read(o)?;
-    run_with(c, Some((&rejection, cancelled)), view, o, namespace, source)
+    run_with(c, Some(&rejection), view, o, (namespace, source), cancelled)
 }
 
 fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
@@ -465,35 +531,42 @@ fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
 
 fn run_with(
     c: &FitCommand,
-    rejection: Option<(&reject::Rejection, &dyn Fn() -> bool)>,
+    rejection: Option<&reject::Rejection>,
     view: &dyn StateView,
     o: &BTreeMap<String, CValue>,
-    namespace: Uuid,
-    source: &mut dyn ObservationSource,
+    (namespace, source): (Uuid, &mut dyn ObservationSource),
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<TreeEvent>, BusError> {
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
     let mut params = fit_params(c, o)?;
-    let extra = more::read(c, o, &mut params)?;
+    let mut extra = more::read(c, o, &mut params)?;
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
+    if c.curve() {
+        extra.curve = Some(curve::Profile::read(view, o, &stage)?);
+    }
     let (input, value) = valued::current_value(view, &element, POINT_SET_TYPE, &stage)?;
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
-    let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
+    let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?.asking(cancelled);
+    rules::level(o, &mut params, &pts).map_err(|e| fit_error(&e))?;
     let (found, rejected) = match rejection {
-        None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        None => match c.run(&pts, &params, &extra) {
+            Err(FitError::Cancelled) => return Ok(None),
+            made => (made.map_err(|e| fit_error(&e))?, None),
+        },
         // Under a policy the points of the last round decide, and the bound is not wired to them.
         Some(_) if extra.axis.is_some() => {
             return Err(schema("axis_bound and projected_zone are not for a fit with an outlier policy"))
         }
-        Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
+        Some(r) => match r.run(c, &pts, &params, &extra, cancelled)? {
             Some((found, v)) => (found, Some(v)),
             None => return Ok(None),
         },
     };
-    let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
+    let mut value = result_value(c, &pts, &found, (&params, &extra, o), &element, &input)?;
     if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
         all.insert("rejection".to_string(), v);
     }
@@ -523,12 +596,23 @@ fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 
 /// Registers the element types and the event with the element tree.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    let more = [Primitive::Cylinder, Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle];
+    let more = [
+        Primitive::Cylinder,
+        Primitive::Cone,
+        Primitive::Ellipse,
+        Primitive::Slot,
+        Primitive::Rectangle,
+        Primitive::Polyline,
+        Primitive::Torus,
+        Primitive::Paraboloid,
+        Primitive::Spline,
+    ];
     for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
         registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
     }
-    registry.register_event(FEATURE_FITTED, translate)
+    registry.register_event(FEATURE_FITTED, translate)?;
+    select::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -546,6 +630,13 @@ impl fmt::Debug for FitHandler {
     }
 }
 
+/// What a person must not miss in the value of a fit: that it is not proven to be the best one, that its plane does not
+/// suit the points, and that an older version made it and did not look at something.
+pub fn warnings(value: &BTreeMap<String, CValue>) -> Vec<String> {
+    let doubt = hold::range(value).or_else(|| proof::warning(value));
+    doubt.into_iter().chain(hold::remarks(value)).chain(rules::remarks(value)).collect()
+}
+
 /// The result of the command: the value without the residuals and the parameters, which can be long
 /// and stand in the project.
 fn result_of(body: &CValue) -> Result<CValue, BusError> {
@@ -556,9 +647,20 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in
-        ["axis_bound", "certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"]
-    {
+    for k in [
+        "axis_bound",
+        "certificate",
+        "chain",
+        "curve",
+        "frame",
+        "local_optimum_only",
+        "off_plane",
+        "outline",
+        "place",
+        "search",
+        "tangent",
+        "zone_width",
+    ] {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }
@@ -567,6 +669,10 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         out.insert("rejection".to_string(), reject::shown(r));
     }
     out.insert("optimum".to_string(), proof::words(value));
+    let said = warnings(value);
+    if !said.is_empty() {
+        out.insert("warnings".to_string(), CValue::Arr(said.iter().map(|w| text(w)).collect()));
+    }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
     Ok(CValue::Obj(out))
@@ -587,14 +693,12 @@ impl Handler for FitHandler {
             return Err(HandlerError::Cancelled);
         }
         let mut source = fid_project_cmd::lock_source(&self.source);
+        let cancelled = || ctx.cancel().is_cancelled();
         let made = match &self.command {
-            Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
-            None => {
-                let cancelled = || ctx.cancel().is_cancelled();
-                run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?
-                    .ok_or(HandlerError::Cancelled)?
-            }
-        };
+            Some(c) => run_until(c, view, params.value(), self.namespace, &mut *source, &cancelled)?,
+            None => run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?,
+        }
+        .ok_or(HandlerError::Cancelled)?;
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
     }
@@ -603,11 +707,11 @@ impl Handler for FitHandler {
 /// Registers every command with its handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("fit definitions: {e}")))?;
-    // The last definition is that of `fit.reject_outliers@1`.
+    // After the fits comes the definition of `fit.reject_outliers@1`, and the last one is that of [`select`].
     for (command, def) in commands().copied().map(Some).chain([None]).zip(defs) {
         set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
     }
-    Ok(())
+    select::register(set, namespace, source)
 }
 
 #[cfg(test)]
@@ -632,6 +736,7 @@ mod tests {
             (FitError::InsufficientCoverage { n: 4, coverage: 0.1, need: 0.5 }, "insufficient_coverage", "false"),
             (FitError::IllConditioned { cond: None }, "ill_conditioned", "false"),
             (FitError::UnderSampled { segment: 1, required: 3, actual: 0 }, "under_sampled", "false"),
+            (FitError::NotOrdered { index: 7 }, "not_ordered", "false"),
             (FitError::NotConverged { iterations: 200, reason, last: None }, "not_converged", "false"),
             (FitError::BadLength { len: 2 }, "bad_length", "handler_failed"),
             (FitError::SeqFailed { cause: "cert", starts: 1 }, "solver", "handler_failed"),

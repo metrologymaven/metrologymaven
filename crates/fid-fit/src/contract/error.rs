@@ -6,6 +6,7 @@ use fid_num::NumError;
 use fid_solv::nlls::{Diagnostics, NllsConfig, SolverError};
 
 use super::primitive::{Method, Primitive};
+use super::V3;
 // `TanVariant` lives in `tan_rock` because spec node KRN.ENV.TAN.ROCK owns it (with the
 // defined-pairs table); the contract's error type names it only so that an undefined
 // (primitive, variant) pair can be reported with both values (REQ-KRN.ENV.TAN.ROCK-004).
@@ -102,6 +103,9 @@ pub enum FitError {
     /// KRN.LSQ.PLAN2D): `segment` counts from 0 in the order that the fit documents. Code
     /// `under_sampled`.
     UnderSampled { segment: usize, required: usize, actual: usize },
+    /// The points do not lie in their order along the curve (`ls_poly`, KRN.LSQ.CURVE.POLY): point `index`
+    /// falls behind the one before by more than the limit. Code `not_ordered`.
+    NotOrdered { index: usize },
     /// A converged least-squares fit whose residual RMS `rms` is not below `bound` (by a
     /// relative margin), the RMS of the best plane its feature family tends to as the radius
     /// grows (both metres). The family's least-squares infimum is at most the bound's, so the fit
@@ -114,9 +118,21 @@ pub enum FitError {
     /// itself is available from the method's own entry point (`ls_cyl::fit_cylinder`). Code
     /// `flagged_fit`.
     FlaggedFit { local_optimum_only: bool, suspect_axis: bool, rms_ratio: f64 },
+    /// The points lie about as well on up to three other cylinders, whose axes are more than 30 degrees from that of the
+    /// fit, so they do not show which one the feature is (`ls_cyl::check_one_axis`). Code `axis_ambiguous`.
+    AxisAmbiguous {
+        own: Seen,
+        others: [Option<Seen>; 3],
+        /// The least and the largest radius of all of them, metres.
+        radii: [f64; 2],
+        /// A direction was given, and all of them are within 30 degrees of it.
+        near: bool,
+    },
     /// Every start of a multi-start run (`fid_solv::mstart`) failed. `starts` is the number
     /// of starts and `first` the code of the primary start's error. Code `multi_start`.
     MultiStartFailed { starts: u32, first: &'static str },
+    /// The caller no longer wants the fit (`PointsView::asking`). Code `cancelled`.
+    Cancelled,
     /// The nonlinear least-squares driver failed (rank deficiency and the other driver
     /// errors that have no dedicated variant here).
     Solver(SolverError),
@@ -125,6 +141,39 @@ pub enum FitError {
 }
 
 impl FitError {
+    /// Every [`FitError::code`].
+    pub const CODES: [&'static str; 29] = [
+        "non_finite",
+        "subnormal",
+        "non_finite_normal",
+        "non_unit_normal",
+        "bad_length",
+        "length_mismatch",
+        "too_large",
+        "too_few_points",
+        "collinear",
+        "coplanar",
+        "insufficient_coverage",
+        "ill_conditioned",
+        "under_sampled",
+        "not_ordered",
+        "not_converged",
+        "method_undefined",
+        "ambiguous_candidate",
+        "solver",
+        "not_certifiable",
+        "side_violation",
+        "invalid_params",
+        "unbounded_envelope",
+        "undefined",
+        "invalid_direction",
+        "implausible_fit",
+        "flagged_fit",
+        "multi_start",
+        "cancelled",
+        "numeric",
+    ];
+
     /// A stable machine-readable code.
     pub const fn code(&self) -> &'static str {
         match self {
@@ -143,6 +192,7 @@ impl FitError {
             | FitError::IllPosedCone { .. }
             | FitError::IllConditionedMeasure { .. } => "ill_conditioned",
             FitError::UnderSampled { .. } => "under_sampled",
+            FitError::NotOrdered { .. } => "not_ordered",
             FitError::NotConverged { .. } => "not_converged",
             FitError::MethodUndefined { .. } | FitError::TanMethodUndefined { .. } => "method_undefined",
             FitError::AmbiguousCandidate { .. } => "ambiguous_candidate",
@@ -155,7 +205,9 @@ impl FitError {
             FitError::InvalidDirection => "invalid_direction",
             FitError::ImplausibleFit { .. } => "implausible_fit",
             FitError::FlaggedFit { .. } => "flagged_fit",
+            FitError::AxisAmbiguous { .. } => "axis_ambiguous",
             FitError::MultiStartFailed { .. } => "multi_start",
+            FitError::Cancelled => "cancelled",
             FitError::Solver(_) => "solver",
             FitError::Num(_) => "numeric",
         }
@@ -198,8 +250,14 @@ impl fmt::Display for FitError {
             FitError::UnderSampled { segment, required, actual } => {
                 write!(f, "fit: segment {segment} has {actual} points of its own and needs {required}")
             }
+            FitError::NotOrdered { index } => {
+                write!(f, "fit: point {index} lies behind the point before it: the points have to be in their order along the curve")
+            }
             FitError::NotConverged { iterations, reason, .. } => {
                 write!(f, "fit: not converged after {iterations} iterations ({})", reason.as_str())
+            }
+            FitError::MethodUndefined { primitive, method: Method::MinimumZone } => {
+                write!(f, "fit: no minimum-zone fit is offered for {}", primitive.slug())
             }
             FitError::MethodUndefined { primitive, method } => {
                 write!(f, "fit: method {} undefined for {}", method.slug(), primitive.slug())
@@ -221,6 +279,14 @@ impl fmt::Display for FitError {
                 write!(f, "fit: point {index} lies {violation:e} m on the material-free side, beyond side_tol")
             }
             FitError::InvalidParams { field } => write!(f, "fit: invalid parameter {field}"),
+            FitError::Undefined { reason: reason @ "no_feasible_tangent" } => write!(
+                f,
+                "fit: undefined ({reason}): there is no such cylinder with its axis within half a radius of the least-squares one; whether there is one with an axis farther away was not looked at"
+            ),
+            FitError::Undefined { reason: reason @ NO_AXIS_NEAR } => write!(
+                f,
+                "fit: undefined ({reason}): the cylinder found from the direction in `near` has its axis more than 30 degrees from it. If that direction is right, the points do not hold the feature well enough: measure more of them, over a longer part of it"
+            ),
             FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(
                 f,
@@ -230,13 +296,40 @@ impl fmt::Display for FitError {
             FitError::ImplausibleFit { rms, bound } => {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")
             }
-            FitError::FlaggedFit { local_optimum_only, suspect_axis, rms_ratio } => write!(
+            FitError::AxisAmbiguous { own, others, radii: [least, most], near } => {
+                write!(
+                    f,
+                    "fit: not proven, because the points also lie on other cylinders{}, with diameters from {:.3} ",
+                    if *near { " near the given direction" } else { "" },
+                    2000.0 * least,
+                )?;
+                if *most > FLAT {
+                    write!(f, "mm to a plane")?;
+                } else {
+                    write!(f, "to {:.3} mm", 2000.0 * most)?;
+                }
+                write!(f, ", and do not show which one the feature is: {own}")?;
+                for other in others.iter().flatten() {
+                    write!(f, ", or {other}")?;
+                }
+                if *near {
+                    write!(f, ". Measure points at one more height, for example half way, and more around it, or give the exact direction of the axis where the call takes a `direction`")
+                } else {
+                    write!(f, ". Measure points at one more height, for example half way, or say about where the axis of the feature points: near = [0, 0, 1] if that is along z")
+                }
+            }
+            FitError::FlaggedFit { suspect_axis: true, .. } => write!(
                 f,
-                "fit: flagged fit refused (local_optimum_only {local_optimum_only}, suspect_axis {suspect_axis}, rms ratio {rms_ratio:e})"
+                "fit: refused, because the points do not show well enough where the axis is (suspect_axis): measure more points, all around the feature and over a longer part of it, or give the direction of the axis if this fit takes one"
+            ),
+            FitError::FlaggedFit { local_optimum_only, .. } => write!(
+                f,
+                "fit: refused, because a better fit is not ruled out (local_optimum_only {local_optimum_only}): measure more points, spread over the whole feature"
             ),
             FitError::MultiStartFailed { starts, first } => {
                 write!(f, "fit: all {starts} starts failed (primary start: {first})")
             }
+            FitError::Cancelled => write!(f, "fit: cancelled"),
             FitError::Solver(e) => write!(f, "fit: {e}"),
             FitError::Num(e) => write!(f, "fit: {e}"),
         }
@@ -244,6 +337,40 @@ impl fmt::Display for FitError {
 }
 
 impl core::error::Error for FitError {}
+
+/// The reason of [`FitError::Undefined`] for a cylinder whose axis is not near the given direction.
+pub const NO_AXIS_NEAR: &str = "no_axis_near";
+
+/// One of the cylinders that points lie on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen {
+    /// Metres.
+    pub radius: f64,
+    pub direction: V3,
+}
+
+/// Metres: a message calls a cylinder of a larger radius a plane.
+pub(crate) const FLAT: f64 = 5.0;
+
+/// To one decimal, without a sign for nothing.
+fn tenths(x: f64) -> f64 {
+    let t = (x * 10.0).round() / 10.0;
+    if t == 0.0 {
+        0.0
+    } else {
+        t
+    }
+}
+
+impl fmt::Display for Seen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.radius > FLAT {
+            return write!(f, "a plane");
+        }
+        let [x, y, z] = self.direction.map(tenths);
+        write!(f, "diameter {:.3} mm along [{x}, {y}, {z}]", self.radius * 2000.0)
+    }
+}
 
 impl From<NumError> for FitError {
     fn from(e: NumError) -> Self {

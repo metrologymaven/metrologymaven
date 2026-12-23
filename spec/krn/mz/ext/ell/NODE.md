@@ -64,6 +64,9 @@ The Chebyshev ellipse in a caller-given plane: the ellipse that minimises the ma
 ## Open questions
 
 - None beyond the parent's reference-basis question.
+- **Built, not flagged (2026-12-22).** `fid-fit` module `mz_ell` with the command `fit.mz_ellipse@1`. AC-1 and AC-2 have tests (`tests/mz_ext.rs`, `fid-compose/tests/fit_more.rs`): planted widths come out within 2e-15 m. Of AC-3 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **No proof of the best one.** As `KRN.MZ.EXT.CONE`: a strict local minimum is certified, and the value says "not proven to be the best one".
+- **Speed.** 50 000 points with 8 starts take 0.55 s; the budget of 0.4 s for 4 starts was not measured.
 
 ## Children
 

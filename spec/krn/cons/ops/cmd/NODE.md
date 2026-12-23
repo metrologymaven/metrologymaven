@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid construct intersect-elements, fid construct project-element, fid construct offset-element, fid construct midpoint-elements, fid construct symmetry-elements, fid construct bisect-elements]
 mcp: [construct_intersect_elements, construct_project_element, construct_offset_element, construct_midpoint_elements, construct_symmetry_elements, construct_bisect_elements]
 journal: [construct.intersect_elements@1, construct.project_element@1, construct.offset_element@1, construct.midpoint_elements@1, construct.symmetry_elements@1, construct.bisect_elements@1]
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # KRN.CONS.OPS.CMD: The construction operations as commands
@@ -78,6 +78,7 @@ updated: 2026-12-15
 - **Result:** the value without the parameters, with `element` and `digest`.
 - **Digests:** as in `KRN.LSQ.CMD`: `digest` is that of the stored value. `output_digest` is that of the canonical bytes of the kernel, which keep every bit. `params_digest` is that of `params` as it stands in the value, so that it can be checked without the kernel; the digest in `fid_construct::ConstructParams` is another one.
 - **Event:** its type is the ID of the command, as REQ-KRN.CONS.OPS-005 has it. The stage stands in the event and in the slot of the element.
+- **A doubt goes on** (2026-12-23, all commands of this crate that take features). An input whose fit is `not proven to be the best one` has these words in the member `optimum` of its entry in `inputs`; an input that was made from such a feature says `made from a feature that is not proven to be the best one`. No other input has the member, so a value without a doubt is as before. The words are those at the time of the call; `shape::doubt(value)` reads them from the value of any feature, fitted or constructed, for a report or a GD&T result. The result of the command has a line for each such input in `warnings`, which `fid` shows as `warning: ...`. Two kinds of fits count as no doubt although their own `optimum` says `not proven`: least squares, where a circle or a cylinder never has a proof, and one that is proven to a hundredth of its form [unverified limit].
 - **Check of the value** (module `shape`): the exact members, an algorithm of this operation, a feature in space with the right numbers, one to three inputs, known diagnostics with possible numbers, the digest of the parameters, and the digest of the exact result, made again from the stored feature (`ConstructedElement::restored`). It does not construct again and does not ask the table, because a later version of an algorithm must not make a project unreadable. A forger who computes the digests too can still write other numbers; a replay (`TRUST.REPLAY.RUN`) finds those.
 - **Errors:** `validation/schema` for a pair that is not in the table and for a parameter that is missing, wrong or of no use to the algorithm; `validation/bad_reference` for an element that is no feature; `precondition/false` for features that have no such result, with the gap where the kernel gives one; `internal/handler_failed` for a failure of the computation itself.
 - **Crate:** `fid-construct-cmd` (layer engine). It uses `fid-fit-cmd` for the form of a feature and for the schemas of its numbers.

@@ -120,6 +120,7 @@ pub(super) fn search(
     let good = |a: &Axis| -> Result<bool, FitError> { Ok(a.out <= side && p.value(a)? < goal) };
     let mut stack = vec![([0.0, 0.0], reach, 0u32)];
     while let Some((c, h, depth)) = stack.pop() {
+        p.cloud.stop.go_on()?;
         let n = p.n() as u64;
         if left.cells == 0 || left.work < n || depth > MAX_DEPTH {
             return Ok(Proof::Open);

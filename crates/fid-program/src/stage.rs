@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 98] = [
+const NEVER: [&str; 99] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -51,6 +51,7 @@ const NEVER: [&str; 98] = [
     "device.show_devices",
     "doctor.run_check",
     "doctor.show_report",
+    "fit.select_points",
     "gdt.adopt_rules",
     "gdt.edit_characteristic",
     "gdt.list_characteristics",
@@ -125,7 +126,7 @@ const NEVER: [&str; 98] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 30] = [
+pub const CONDITIONAL: [&str; 31] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
@@ -138,6 +139,7 @@ pub const CONDITIONAL: [&str; 30] = [
     "compare.point_evaluate@1",
     "compare.surface_cad@1",
     "compare.thickness_create_points@1",
+    "construct.infer_feature_type@1",
     "export.results_aqdef@1",
     "export.results_piweb@1",
     "gdt.get_result@1",
@@ -161,7 +163,7 @@ pub const CONDITIONAL: [&str; 30] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 243] = [
+pub const ALLOWED: [&str; 254] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -233,6 +235,7 @@ pub const ALLOWED: [&str; 243] = [
     "construct.build_slot@1",
     "construct.build_sphere@1",
     "construct.create_system_element@1",
+    "construct.extract_edge@1",
     "construct.fit_centres@1",
     "construct.intersect_elements@1",
     "construct.make_set@1",
@@ -240,6 +243,7 @@ pub const ALLOWED: [&str; 243] = [
     "construct.offset_element@1",
     "construct.project_element@1",
     "construct.relate_elements@1",
+    "construct.sample_surface_points@1",
     "construct.symmetry_elements@1",
     "decide.evaluate_rule@1",
     "decide.explain_decision@1",
@@ -255,11 +259,15 @@ pub const ALLOWED: [&str; 243] = [
     "fit.ls_ellipse@1",
     "fit.ls_line2@1",
     "fit.ls_line3@1",
+    "fit.ls_paraboloid@1",
     "fit.ls_plane@1",
     "fit.ls_point@1",
+    "fit.ls_polyline@1",
     "fit.ls_rectangle@1",
     "fit.ls_slot@1",
     "fit.ls_sphere@1",
+    "fit.ls_spline@1",
+    "fit.ls_torus@1",
     "fit.mc_circle2@1",
     "fit.mc_cylinder@1",
     "fit.mc_sphere@1",
@@ -267,10 +275,15 @@ pub const ALLOWED: [&str; 243] = [
     "fit.mi_cylinder@1",
     "fit.mi_sphere@1",
     "fit.mz_circle2@1",
+    "fit.mz_cone@1",
+    "fit.mz_curve2d@1",
     "fit.mz_cylinder@1",
+    "fit.mz_ellipse@1",
     "fit.mz_line2@1",
     "fit.mz_line3@1",
     "fit.mz_plane@1",
+    "fit.mz_rectangle@1",
+    "fit.mz_slot@1",
     "fit.mz_sphere@1",
     "fit.reject_outliers@1",
     "fit.tan_cylinder@1",
@@ -509,6 +522,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
             Some("a report in a run shows the part of the run, so head, runs and stages must not be given")
         }
         "report.save_style" | "report.set_block_style" if missing("report") => Some("report must be given"),
+        "construct.infer_feature_type" if !missing("normals") => Some(COUNTS),
         "align.run_bestfit" if COUNTED.iter().any(|p| !missing(p)) => Some(COUNTS),
         "align.run_prealign" if !missing("roi") => Some(COUNTS),
         "align.run_prealign" if !missing("candidate_index") => {
@@ -660,6 +674,7 @@ mod tests {
             ("compare.point_evaluate", "excluded", r#""A:0-3""#),
             ("compare.point_evaluate", "actual", r#""A""#),
             ("align.run_prealign", "candidate_index", "1"),
+            ("construct.infer_feature_type", "normals", "[[0,0,1]]"),
             ("align.run_pick_pairs", "pairs", r#"[{"measured":{"element":"A","index":0},"reference":[0,0,0]}]"#),
             ("align.run_point_pairs", "pairs", r#"[{"measured":{"element":"A","set":[0]},"reference":[0,0,0]}]"#),
             ("align.run_rps", "points", r#"[{"measured":{"element":"A","index":0},"nominal":[0,0,0]}]"#),
@@ -674,6 +689,7 @@ mod tests {
             ("cloud.split_cloud", "by", r#""scan""#),
             ("compare.thickness_create_points", "at", "[0,0,0]"),
             ("compare.point_evaluate", "points", r#"["P"]"#),
+            ("construct.infer_feature_type", "form_limit", "1"),
             (
                 "align.run_point_pairs",
                 "pairs",

@@ -9,7 +9,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use fid_kci::manifest::NativeGate;
+use fid_kci::KernelAlgorithm;
 use fid_kernel::fits::{CRATE, FITS};
+use fid_kernel::settings::SETTINGS_FITS;
 use fid_manifest_gen::gen::{Config, GenError};
 use toml::{Table, Value};
 
@@ -63,7 +65,8 @@ fn wanted() -> String {
         writeln!(out, "    \"{name}\",").unwrap();
     }
     out.push_str("]\n");
-    let fits: Vec<_> = FITS.iter().map(|f| f.fit().algorithm_id()).collect();
+    let fits: Vec<_> =
+        FITS.iter().map(KernelAlgorithm::id).chain(SETTINGS_FITS.iter().map(KernelAlgorithm::id)).collect();
     for id in fid_kernel::table().unwrap().ids() {
         // What is no fit is an operator of an uncertainty model.
         let krate = if fits.contains(&id) { CRATE } else { "fid-kunc" };

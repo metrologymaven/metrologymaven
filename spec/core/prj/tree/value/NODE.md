@@ -81,6 +81,7 @@ None: the points stand in the tests.
 - The result schema says only that a value is an object, because the kinds of values belong to higher layers (`GEO`, `KRN`); branches for the values this program makes give the units of their numbers. Over MCP, texts in a value are therefore marked as untrusted; numbers are not touched.
 - **Maintainer waiver of AGENTS rule 1, 2026-12-15:** this page and its code are one change, because the page records what the code does and nothing else depends on it yet. The same holds for the page of the parent, which gets REQ-CORE.PRJ.TREE-008, the row of this leaf and the names of the command.
 - A value that holds text from outside, such as a name in an imported file, has to carry the untrusted marker in it. An imported result holds such texts without a marker: they are part of the stored value, which is shown unchanged; over MCP every text in a value is marked.
+- **Warnings (2026-12-23).** The result has a member `warnings` where there is something that must not be missed of the value. This crate knows no kind of value, so the composition brings the function that says it (`value::Remarks`). It is how a value that an older version made is marked: nothing is calculated again, and the stored value stays as it is.
 
 ## Children
 

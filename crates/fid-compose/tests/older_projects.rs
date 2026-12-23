@@ -47,6 +47,59 @@ fn opened(name: &str, version: &Path) -> (Computer, PathBuf) {
     (pc, work.join("older"))
 }
 
+/// The project of 468a48c95 with fits (`fixtures/projects/older-features`). That version gave a hole of 20 mm with six
+/// points a diameter of 18.03 mm without a word, and put a circle and an ellipse that are 12 mm up into the plane through
+/// the origin. The values stay as they are. Whoever shows them, aligns or compares with them or reads a report hears of
+/// it, and the export has the circle where its points are.
+#[test]
+fn an_older_feature_is_marked() {
+    let all = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/projects/older-features/468a48c95");
+    let (pc, _) = opened("older-features", &all);
+    let results = all_readable(&pc, "468a48c95");
+    let V::Obj(list) = pc.done(PROJECT, &["project", "list-elements"]).1 else { panic!() };
+    let rows = items(&V::Obj(list), "elements").to_vec();
+    let id = |name: &str| {
+        let named = |r: &&V| common::text_at(r, &["name", "text"]).as_deref() == Some(name);
+        text(rows.iter().find(named).unwrap(), "id")
+    };
+    let shown = |name: &str| pc.done(PROJECT, &["project", "show-value", "--id", &id(name)]).1;
+    let said = |v: &V| if let V::Obj(o) = v { o.get("warnings").map(|w| format!("{w:?}")) } else { None };
+    let bore = shown("bore actual");
+    let radius = common::text_at(&bore, &["value", "algorithm"]);
+    assert_eq!(radius.as_deref(), Some("fit.cylinder.ls@1.0.0"));
+    assert!(format!("{bore:?}").contains("Num(0.009014"), "the value is changed: {bore:?}");
+    assert!(said(&bore).unwrap().contains("made with an older method, not checked"), "{bore:?}");
+    for name in ["ring in its plane", "oval"] {
+        assert!(said(&shown(name)).unwrap().contains("-12 mm along the normal"), "{name}");
+    }
+    assert_eq!(said(&shown("top actual")), None);
+
+    let to = ["--target", "root:work/ring.step", "--unit", "mm"];
+    let made = pc.done(PROJECT, &[&["export", "cad-step", "--elements", &id("ring in its plane")][..], &to].concat()).1;
+    let says = format!("{made:?}");
+    assert!(says.contains("is exported 12.0000 mm along the normal"), "{says}");
+    assert!(says.contains("made with an older method"), "{says}");
+    let step = std::fs::read_to_string(pc.base.join("work/ring.step")).unwrap();
+    assert!(step.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(",12.)")), "{step}");
+
+    // The comparison of that version recorded nothing of it. The report says it all the same.
+    let made = ["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Older"];
+    let report = text(&pc.done(PROJECT, &made).1, "report_id");
+    let to = ["--root", "root:work", "--name", "older.html"];
+    pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
+    let html = std::fs::read_to_string(pc.base.join("work/older.html")).unwrap();
+    assert_eq!(html.matches("A feature that it was made from is in doubt").count(), 1, "{html}");
+
+    // Fitted again, the points say that they do not show which hole it is, and with its direction they give 20 mm.
+    let points = id("bore actual points");
+    let fit = ["fit", "ls-cylinder", "--element", &points, "--name", "again"];
+    assert!(pc.refused(PROJECT, &fit).1.contains("axis_ambiguous"));
+    let up = ["--near", "0", "--near", "0", "--near", "1"];
+    let again = pc.done(PROJECT, &[&fit[..], &up].concat()).1;
+    assert!(format!("{again:?}").contains("Num(0.01000"), "{again:?}");
+    assert!(!results.is_empty());
+}
+
 /// Every scan result is readable, also computed again; what they are.
 fn all_readable(pc: &Computer, what: &str) -> Vec<V> {
     let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;

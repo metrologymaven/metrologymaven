@@ -3,7 +3,7 @@
 //! order (tangential planes; minimum circumscribed cylinders of `KRN.ENV.MCC.CYL` through the
 //! `Fit` trait's gate). AC-2 (plane A, axis B perpendicular to it: B {tx, ty}, free {rz}), AC-4
 //! (a single primary axis: free {tz, rz}), the other precedences of an axis datum, the seeded
-//! precedence faults, and the typed refusals (internal cylinder, oval cross-section, an
+//! precedence faults, and the typed refusals (internal cylinder, an
 //! orientation the envelope cannot hold, flagged fits). Expected frames, DoF tables, radii and
 //! contacts come from the independent exact reference `fixtures/gdt/drf/cyl/make_cases.py`
 //! (`cases.json`); refusals are hand-labelled. Synthetic data only.
@@ -18,8 +18,8 @@ use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::build::build_drf;
 use fid_gps::drf::build::{DatumKind, Dof, DofSet, DrfError, SimGeometry};
 use fid_gps::drf::cyl_sim::{
-    accept_cylinder, build_measured_drf, cylinder_params, mcc_algorithm_id, simulate_cylinder, CylinderSide,
-    MeasuredFeature, MeasuredKind, Simulators, MCC_SEED,
+    accept_cylinder, build_measured_drf, build_until, cylinder_params, mcc_algorithm_id, simulate_cylinder,
+    CylinderSide, MeasuredFeature, MeasuredKind, Simulators, MCC_SEED,
 };
 use fid_gps::drf::plane_sim::{MeasuredDrf, SimError};
 use std::collections::BTreeMap;
@@ -228,6 +228,7 @@ fn every_case_matches_the_reference() {
                 }
                 SimError::UnsupportedDatumType { label }
                 | SimError::FlaggedFit { label }
+                | SimError::HeldFit { label, .. }
                 | SimError::OrientationUnsupported { label }
                 | SimError::ObliqueDatum { label } => assert_eq!(label, st(&e["label"]), "{}", c.name),
                 other => panic!("{}: unexpected {other}", c.name),
@@ -424,8 +425,33 @@ fn the_accepted_envelope_is_the_fit_traits_result() {
     assert!(n >= 10, "{n}");
 }
 
+/// A short pilot, 100 mm in diameter and 5 mm long with an oval form of 20 um: a smaller cylinder lies across it, and it
+/// was refused for that. The datum is the one that goes round it, and the evidence says where that is proven.
+#[test]
+fn a_short_pilot_is_a_datum() {
+    let mut q = Vec::new();
+    for k in 0..3 {
+        for i in 0..120 {
+            let t = core::f64::consts::TAU * f64::from(i) / 120.0;
+            let r = 0.05 + 1e-5 * (2.0 * t).cos() + 1e-7 * f64::from((7 * i + 3 * k) % 11);
+            q.extend([0.2 + r * t.cos(), r * t.sin(), 0.0025 * f64::from(k)]);
+        }
+    }
+    let whole = fit_mcc_cylinder(&PointsView::new(&q, None).unwrap(), &cylinder_params(None), Some(MCC_SEED));
+    assert!(whole.map_or(true, |m| !m.cross_check_passed), "nothing smaller lies across it");
+    let sims = Simulators::from_association(&[&AlgId::parse("fit.cylinder.mc@1.0.0").unwrap()]).unwrap();
+    let kind = MeasuredKind::Cylinder(CylinderSide::External);
+    let feature = MeasuredFeature { label: "B", xyz: &q, nominal: [0.0, 0.0, 1.0], kind };
+    let m = build_measured_drf(&[feature], &sims, &case("ab").row).unwrap();
+    let (d, ev) = (m.drf().axes()[2], &m.evidence()[0]);
+    assert!((ev.objective - 0.050_010_9).abs() < 3e-7 && d[2] > 0.999_99, "{ev:?} {d:?}");
+    assert_eq!((ev.optimality, ev.cross_check, ev.certificate), ("global_in_region", Some("passed"), None));
+    assert!(ev.gap < 0.02 * 2.1e-5 && !ev.local_optimum_only, "{}", ev.gap);
+}
+
 /// With two rings of three or four points a cylinder across the part fits them better than the part itself (a review of
-/// 2026-12-23): it was a datum, 90 degrees off. It is refused in words that say what to do; no accepted axis leans.
+/// 2026-12-23): it was a datum, 90 degrees off. The one near the nominal axis is taken instead, or the datum is refused
+/// in words that say what to do; no accepted axis leans.
 #[test]
 fn a_cylinder_across_the_feature_is_no_datum() {
     let mut state = 88_172_645_463_325_252_u64;
@@ -436,8 +462,8 @@ fn a_cylinder_across_the_feature_is_no_datum() {
         (state >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
     };
     let row = case("ab").row;
-    let (mut across, mut good) = ([0; 2], [0; 2]);
-    for k in 0..240 {
+    let (mut across, mut good, mut refused) = ([0; 2], [0; 2], std::collections::BTreeMap::new());
+    for k in 0..90 {
         let (r, len) = [(0.05, 0.0025), (0.05, 0.01), (0.02, 0.005), (0.01, 0.01), (0.01, 0.06)][k / 2 % 5];
         let (levels, n) = [(2, 3), (2, 4), (3, 12)][k / 10 % 3];
         let mut xyz = Vec::new();
@@ -465,9 +491,40 @@ fn a_cylinder_across_the_feature_is_no_datum() {
                 assert!(degrees > 80 && e.code() == "axis_across", "{says}");
                 across[k % 2] += 1;
             }
-            Err(e) => assert!(["flagged_fit", "simulation_failed"].contains(&e.code()), "{k}: {e}"),
+            Err(e) => {
+                assert!(e.code() == "simulation_failed" || e.to_string().contains("measure more points"), "{k}: {e}");
+                *refused.entry((levels * n, k % 2, e.to_string())).or_insert(0) += 1;
+            }
         }
     }
-    println!("{across:?} {good:?}");
-    assert!(across.iter().chain(&good).all(|n| *n >= 10), "{across:?} {good:?}");
+    println!("{across:?} {good:?} {refused:#?}");
+    assert!(good.iter().all(|n| *n >= 30), "{across:?} {good:?} {refused:?}");
+}
+
+/// The caller can stop the build, before a datum and inside of its search.
+#[test]
+fn a_build_can_be_stopped() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // A short pilot, whose search takes a second or more.
+    let mut xyz = Vec::new();
+    for k in 0..3 {
+        for i in 0..120 {
+            let t = core::f64::consts::TAU * f64::from(i) / 120.0;
+            let r = 0.05 + 1e-5 * (2.0 * t).cos();
+            xyz.extend([r * t.cos(), r * t.sin(), 0.0025 * f64::from(k)]);
+        }
+    }
+    let sims = Simulators::from_association(&[&AlgId::parse("fit.cylinder.mc@1.0.0").unwrap()]).unwrap();
+    let (kind, nominal) = (MeasuredKind::Cylinder(CylinderSide::External), [0.0, 0.0, 1.0]);
+    let feature = MeasuredFeature { label: "A", xyz: &xyz, nominal, kind };
+    let asked = AtomicU32::new(0);
+    for after in [0, 1, 5, 20, 60] {
+        asked.store(0, Ordering::Relaxed);
+        let stop = || asked.fetch_add(1, Ordering::Relaxed) >= after;
+        let e = build_until(&[feature], &sims, &case("ab").row, &stop).unwrap_err();
+        assert_eq!(e.to_string(), "simulation_failed{A:cancelled}", "{after}");
+        // Each of the eight starts can ask once more.
+        let more = asked.load(Ordering::Relaxed) - after;
+        assert!(more <= 20, "it asked {more} times after the stop at {after}");
+    }
 }

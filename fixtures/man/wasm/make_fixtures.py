@@ -275,7 +275,8 @@ def call_json(alg, params, seed, inputs, claimed=None):
 
 
 def result_json(alg, params, seed, inputs, output):
-    obj = {"algorithm": alg, "input_digests": ["sha256:" + sha(b) for b in inputs], "output": output.hex(),
+    obj = {"algorithm": alg, "input_digests": ["sha256:" + sha(b) for b in inputs],
+           "kernel": "unreleased", "output": output.hex(),
            "output_digest": "sha256:" + sha(output), "params_digest": "sha256:" + sha(params)}
     if seed is not None:
         obj["seed"] = str(seed)

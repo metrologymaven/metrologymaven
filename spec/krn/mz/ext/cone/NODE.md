@@ -64,6 +64,10 @@ The Chebyshev cone: the cone whose surface minimises the maximum orthogonal devi
 
 ## Open questions
 
+- **Built, not flagged (2026-12-22).** `fid-fit` module `mz_cone` with the command `fit.mz_cone@1`. AC-1, AC-2 and AC-4 have tests (`tests/mz_ext.rs`, `fid-compose/tests/fit_more.rs`): planted widths come out within 2e-15 m. Of AC-3 the digests are pinned and the replay in exact mode is open (`TRUST.REPLAY.RUN`).
+- **No proof of the best one.** The certificate proves a strict local minimum, and starts that agree are evidence. The value says "not proven to be the best one". In 120 random cones with 0.1 to 10 um of form all 16 starts agreed every time.
+- **The solver.** `fid_solv::seq` gives no answer where the contacts are fewer than the parameters, as with evenly spaced points. The fits of `KRN.MZ.EXT` share a loop of their own (`cheb`) with the same steps, and the certificate is that of `KRN.SOLV.CERT`.
+- **Speed.** 50 000 points take 4.6 s, of which the least-squares start (`KRN.LSQ.AXIS.CONE`) is 4.1 s; the budget of 0.8 s is not met.
 - No published reference for minimum-zone cones is known [unverified]; results carry `reference_basis: none` or `fiducial-ORS` as `UNC` decides.
 
 ## Children

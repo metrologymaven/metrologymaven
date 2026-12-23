@@ -21,7 +21,7 @@ use fid_solv::cert::{CertError, RowLabel};
 use fid_solv::conic::{Cone, ConicProblem, ConicProblemBuilder, Csc};
 use fid_solv::seq::LinearisableProblem;
 
-use crate::contract::V3;
+use crate::contract::{Stop, V3};
 
 /// Step-bound scale of `R` relative to `len_scale`: large, so the radius can always absorb the
 /// violation of an infeasible iterate whatever the trust radius (otherwise a small trust region
@@ -67,6 +67,7 @@ pub(crate) struct Mcc<'a> {
     pub data_scale: f64,
     /// The start radius `R0` (scaled), used by `start_from_set`.
     pub r0: f64,
+    pub stop: Stop<'a>,
 }
 
 impl Mcc<'_> {
@@ -316,6 +317,10 @@ impl ActiveSetProblem for Mcc<'_> {
 
     fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
         let (pp, d, r) = self.axis(p)?;
+        // The caller of the solver asks again and says so.
+        if self.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         let mut out = Vec::with_capacity(self.n_pts());
         for i in 0..self.n_pts() {
             out.push(self.dist_grad(i, pp, d)?.0 - r);
@@ -402,6 +407,9 @@ impl LinearisableProblem for Mcc<'_> {
     /// Minimise `dR` subject to `grad g_i . dp <= -g_i` for every point (all rows of the
     /// nonnegative cone), `m0 = R`.
     fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+        if self.stop.asked() {
+            return Err(cb("cancelled"));
+        }
         let (pp, d, r) = self.axis(p)?;
         let m = self.n_pts();
         let np = self.np();
@@ -452,7 +460,7 @@ mod tests {
 
     fn mcc(q: &[f64]) -> Mcc<'_> {
         let fr = Frame { p0: [0.0; 3], a: [0.0, 0.0, 1.0], e1: [1.0, 0.0, 0.0], e2: [0.0, 1.0, 0.0] };
-        Mcc { q, fr, dir: true, len_scale: 1.0, data_scale: 1.0, r0: 1.0 }
+        Mcc { q, fr, dir: true, len_scale: 1.0, data_scale: 1.0, r0: 1.0, stop: Stop::NEVER }
     }
 
     /// Review of #374: `start_from_set` passes the solve's numeric errors through (here the

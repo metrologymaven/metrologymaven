@@ -1,0 +1,20 @@
+# Spec card (KRN.LSQ.CURVE.SPLINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.spline.ls@1.0.0"
+title = "Least-squares smoothing spline curve"
+method = "A B-spline curve of a given degree through ordered points that lowers the sum of squared distances plus lambda times the integral of the squared second derivative by the parameter, which runs from 0 to 1. The first parameters are the lengths along the points; the knots are even, by averaging these parameters, or given, and stay. The first curve is a banded linear least-squares solution. Each of a given number of passes moves the parameters to the feet of the points and solves again for the distances across the curve, with damping (Levenberg-Marquardt), and is taken only if it lowers the sum. The residuals are the distances from the feet."
+applicability = "Degree 1 to 5, up to 1000 knots between the ends, at least degree + 1 points in every span, in order along the curve, in space or projected onto a plane. Degree, knots, lambda and passes have no default. A corner of the contour is rounded off unless knots stand there degree times."
+references = [
+  "Dierckx, P. (1993). Curve and Surface Fitting with Splines. Oxford University Press [unverified edition].",
+  "Piegl, L. and Tiller, W. (1997). The NURBS Book, 2nd ed., section 9.4.1. Springer.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Nothing proves that no other curve with these knots is better. Where the length along the points is far from the parameter of the best curve, the passes can end in another minimum with larger residuals.",
+  "With too few passes the control points are not at rest: last_gain says by what part the last pass still lowered the sum.",
+  "Fewer points than degree + 1 in a span: under_sampled with the number of the span.",
+  "A point out of its place in the order: not_ordered. The first and the last point are not looked at before the fit.",
+  "Along a straight part the distances do not hold the control points in its direction: they stay near where the first curve has them.",
+  "With noise as large as the spacing of the points the length along them is too long and uneven.",
+]
+validation = "Ten curves of degree 2 to 5 of fixtures/fit/spline-v1 (make_spline_fixtures.py), with even, averaged and given knots, in space and in a plane, with 1 um noise and with and without smoothing, against Newton solutions in 60-digit Decimal: control points within 1e-5 of their standard uncertainty. No reference data of a national institute is known [unverified]: reference basis none."

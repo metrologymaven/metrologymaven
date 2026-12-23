@@ -173,7 +173,7 @@ fn a_cancelled_call_gives_nothing() {
     let mut table = SessionTable::new();
     let desk = Desk { session: table.open_session(SessionId::new("desk-1").unwrap()).unwrap() };
     let mut set = HandlerSet::new();
-    register(&mut set, NAMESPACE).unwrap();
+    register(&mut set, NAMESPACE, None).unwrap();
     let handler = set.get("project.show_value@1").unwrap();
     let (held, params) = (state(&["current"], Some("value.test")), ValidParams::for_tests(call()));
     let run = |token| handler.run_with_result(&held, &params, &HandlerCtx::derive(&table, &desk, 0, token).unwrap());

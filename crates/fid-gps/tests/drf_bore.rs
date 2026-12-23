@@ -5,18 +5,18 @@
 
 use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{Fit, FittedFeature, PointsView};
-use fid_fit::held_cyl::Hold;
+use fid_fit::held_cyl::{HeldCylinder, Hold};
 use fid_fit::mcc_cyl::{CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinder, MicCylinderFit};
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::bore_sim::{
-    accept_bore, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_held, simulate_shaft_axis,
-    BORE_BOUNDARY, BORE_REGION, MIC_SEED,
+    accept_bore, accept_held, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_held,
+    simulate_shaft_axis, BORE_BOUNDARY, BORE_REGION, MIC_SEED,
 };
 use fid_gps::drf::build::SimGeometry;
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
-use fid_gps::drf::plane_sim::SimError;
+use fid_gps::drf::plane_sim::{AxisLean, Orientation, SimError};
 use std::f64::consts::TAU;
 
 const R: f64 = 0.01;
@@ -121,7 +121,156 @@ fn a_cross_hole_is_held_square_to_the_first_plane() {
     let kind = MeasuredKind::Cylinder(CylinderSide::External);
     let features = [feature("A", &a, [0.0, 0.0, -1.0], MeasuredKind::Plane), feature("B", &b, [1.0, 0.0, 0.0], kind)];
     let e = build_measured_drf(&features, &sims(&chain).unwrap(), &row).unwrap_err();
-    assert_eq!(e.to_string(), "flagged_fit{B}");
+    // The refusal says why, with the numbers and what helps.
+    let said = e.to_string();
+    assert!(said.starts_with("flagged_fit{B}: ") && said.contains(" m, and ") && said.contains("check"), "{said}");
+}
+
+/// A cross hole of 20 mm that is probed at two depths with four or three points, form up to 4 um: the points alone lie on
+/// other cylinders too, and the plane and the nominal direction say which one is the datum.
+#[test]
+fn a_probed_cross_hole_is_a_datum() {
+    let a = plane();
+    let mut x = 88_172_645_463_325_252_u64;
+    let mut u = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let row = DmtKey::parse("dmt:asme/datum_frame/rmb@1").unwrap();
+    let chain = ["fit.plane.tan_minimax@1.0.0", "fit.cylinder.mi@1.0.0", "fit.cylinder.mc@1.0.0"];
+    for (n, apart) in [(4, 0.02), (4, 0.01), (3, 0.02), (4, 0.03)] {
+        for side in [CylinderSide::Internal, CylinderSide::External] {
+            for _ in 0..5 {
+                let mut b = Vec::new();
+                for i in 0..2 * n {
+                    let t = TAU * (0.1 + f64::from(i % n) / f64::from(n));
+                    let r = R + 4e-6 * (u() - 0.5);
+                    b.extend([X + apart * f64::from(i / n), Y + r * t.cos(), 0.025 + r * t.sin()]);
+                }
+                let kind = MeasuredKind::Cylinder(side);
+                let features = [
+                    MeasuredFeature { label: "A", xyz: &a, nominal: [0.0, 0.0, -1.0], kind: MeasuredKind::Plane },
+                    MeasuredFeature { label: "B", xyz: &b, nominal: [1.0, 0.0, 0.0], kind },
+                ];
+                let m = build_measured_drf(&features, &sims(&chain).unwrap(), &row);
+                let m = m.unwrap_or_else(|e| panic!("2x{n} {apart} {side:?}: {e}"));
+                let SimGeometry::Axis { point, direction } = m.datums()[1].geometry else { panic!() };
+                assert!(direction[0] > 0.999_99 && (point[2] - 0.025).abs() < 5e-6, "{point:?} {direction:?}");
+                assert!((m.evidence()[1].objective - R).abs() < 5e-6);
+            }
+        }
+    }
+}
+
+/// Each refusal of a held cylinder has its own reason.
+#[test]
+fn a_refused_held_cylinder_says_why() {
+    let (q, d) = cross_hole(0.0);
+    let hold = Hold::Across { normal: [0.0, 0.0, 1.0], near: d, height: None };
+    let (good, _, _) = simulate_held("B", CylinderSide::Internal, &q, &hold, None).unwrap();
+    type Change = fn(&mut HeldCylinder);
+    let cases: [(Change, &str); 4] = [
+        (|m| m.radius *= 1.3, "The feature is not where"),
+        (|m| m.residuals[0] = 0.5 * R, "stray points"),
+        (|m| m.gap = 1e-4, "More points"),
+        (|m| m.gap = f64::NAN, "More points"),
+    ];
+    for (change, says) in cases {
+        let mut m = good.clone();
+        change(&mut m);
+        let said = accept_held("B", &m, Orientation::AboutZ).unwrap_err();
+        assert!(said.code() == "flagged_fit" && said.to_string().contains(says), "{said}");
+    }
+}
+
+/// The oracle of the lean, by its definition: axes square to z are turned by more than `most` and moved, each to where
+/// a search finds the least form, and none has a form as small as that about the axis of `m`.
+fn no_other_axis_beyond(q: &[f64], m: &HeldCylinder, most: f64, case: usize) {
+    let form = |turn: f64, across: f64, up: f64| {
+        let a = m.direction[1].atan2(m.direction[0]) + turn;
+        let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+        for p in q.chunks_exact(3) {
+            let w = [p[0] - m.point[0], p[1] - m.point[1], p[2] - m.point[2] - up];
+            let r = (a.cos() * w[1] - a.sin() * w[0] - across).hypot(w[2]);
+            (lo, hi) = (lo.min(r), hi.max(r));
+        }
+        hi - lo
+    };
+    let own = form(0.0, 0.0, 0.0);
+    for turn in [most * 1.02, -most * 1.02, most * 1.5, -most * 1.5] {
+        let (mut best, mut at, mut step) = (form(turn, 0.0, 0.0), [0.0, 0.0], 0.004 * most);
+        while step > 1e-10 {
+            let mut better = false;
+            for (x, y) in
+                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+            {
+                let next = [at[0] + x * step, at[1] + y * step];
+                let f = form(turn, next[0], next[1]);
+                if f < best {
+                    (best, at, better) = (f, next, true);
+                }
+            }
+            if !better {
+                step /= 2.0;
+            }
+        }
+        assert!(best > own, "{case}: turned by {turn}, form {best} against {own}");
+    }
+}
+
+/// Lying shafts with few points on a short length: the smallest cylinder can turn far away from the shaft. Such a one is
+/// refused with the reason, and every accepted axis is near the planted one (the second review of 526054693).
+#[test]
+fn a_short_shaft_with_few_points() {
+    let mut x = 88_172_645_463_325_253u64;
+    let mut u = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let hold = Hold::Across { normal: [0.0, 0.0, 1.0], near: [1.0, 0.0, 0.0], height: None };
+    let (mut loose, mut dense, mut said, mut widest) = (0, 0, 0, 0.0_f64);
+    for k in 0..400 {
+        // Mostly few points; now and then 100, all of which have to do.
+        let n = if k % 40 == 0 { 100 } else { [8, 12][k % 2] };
+        let (long, part) = ([0.004, 0.008, 0.016][(k / 2) % 3], if n < 100 && k % 4 > 1 { 0.6 } else { 1.0 });
+        let mut q = Vec::new();
+        for i in 0..n {
+            let a = TAU * part * (f64::from(i) * 0.618_033_988_749).fract();
+            let r = 0.004 + 5e-6 * (u() - 0.5);
+            q.extend([long * u(), r * a.cos(), 0.03 + r * a.sin()]);
+        }
+        match simulate_held("L", CylinderSide::External, &q, &hold, None) {
+            Ok((m, ev, _)) => {
+                // Four times the form over the length, which the points do not fill, and the error of their own axis.
+                let turn = m.direction[1].abs().asin();
+                assert!(turn < 8.0 * 5e-6 / long, "{k}: {turn} rad");
+                dense += usize::from(n == 100);
+                // The planted shaft fits nearly as well, so the reported bound has to reach it.
+                match ev.lean {
+                    AxisLean::UpTo(most) => {
+                        assert!(turn <= most, "{k}: {turn} rad, said {most}");
+                        said += 1;
+                        widest = widest.max(most);
+                        if k % 8 < 2 {
+                            no_other_axis_beyond(&q, &m, most, k);
+                        }
+                    }
+                    AxisLean::Unknown => assert!(n < 100, "{k}"),
+                    AxisLean::NotAsked => panic!("{k}"),
+                }
+            }
+            Err(e) => {
+                assert_eq!(e.code(), "flagged_fit", "{k}: {e}");
+                loose += usize::from(e.to_string().contains("do not hold the direction"));
+                assert!(n < 100, "{k}: {e}");
+            }
+        }
+    }
+    assert!(loose > 0 && dense == 10 && said > 200 && widest > 0.01, "{loose} {dense} {said} {widest}");
 }
 
 /// Holds with a place: the hole of the frame at its basic distance from a parallel axis, and at its basic place.

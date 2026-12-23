@@ -60,7 +60,7 @@ use fid_types::Determinism;
 
 use crate::contract::{
     self, check_points, CommandRow, Field, Fit, FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method,
-    PointsView, Primitive, StopReason, ValueType, Weights, V3,
+    PointsView, Primitive, Stop, StopReason, ValueType, Weights, V3,
 };
 use crate::ls_rnd::SphereLs;
 use crate::mcc_cyl::CrossOutcome;
@@ -250,8 +250,8 @@ struct Zone {
 }
 
 /// Rule 9 from the centre `from`.
-fn uncertified(q: &[f64], from: V3, failed: u32) -> Result<Zone, FitError> {
-    let fit = Radial { shape: Shape::Ball { q, dim: 3 }, goal: Goal::Zone, region: None };
+fn uncertified((q, stop): (&[f64], Stop<'_>), from: V3, failed: u32) -> Result<Zone, FitError> {
+    let fit = Radial { shape: Shape::Ball { q, dim: 3 }, goal: Goal::Zone, region: None, stop };
     let b = fit.best(&from)?;
     let Span { hi, lo } = b.span;
     let (c, width) = (centre_of(&b.x)?, hi - lo);
@@ -260,7 +260,7 @@ fn uncertified(q: &[f64], from: V3, failed: u32) -> Result<Zone, FitError> {
 
 /// Rules 5 and 6.
 fn solve(
-    q: &[f64],
+    (q, stop): (&[f64], Stop<'_>),
     c0: V3,
     r_ls: f64,
     spread: (f64, f64),
@@ -293,6 +293,7 @@ fn solve(
     } else {
         idx.extend((0..n).step_by(n.div_ceil(WORKING_ALL)).map(|i| i as u32));
         for s in &centres {
+            stop.go_on()?;
             let (r, _, _) = radii(q, centre_of(s)?)?;
             worst(r.iter().copied(), f64::NEG_INFINITY, &mut idx);
             worst(r.iter().map(|x| -x), f64::NEG_INFINITY, &mut idx);
@@ -305,6 +306,7 @@ fn solve(
             break;
         }
         let prob = MzSphereProblem::new(q, idx.clone(), start0, len_scale, data_scale)?;
+        stop.go_on()?;
         let mut starts = alloc(centres.len())?;
         for s in &centres {
             starts.push(prob.lift(centre_of(s)?).map_err(cert_err)?);
@@ -315,7 +317,7 @@ fn solve(
             Ok((o.certified, value, params))
         }) {
             Ok(o) => o,
-            Err(MultiStartError::AllFailed(_)) => return uncertified(q, c0, extra.starts),
+            Err(MultiStartError::AllFailed(_)) => return uncertified((q, stop), c0, extra.starts),
             Err(MultiStartError::InvalidSpec(_)) => return Err(bad_spec()),
         };
         let before = idx.len();
@@ -323,6 +325,7 @@ fn solve(
             let inside = idx.clone();
             for s in &out.per_start {
                 let StartSummary::Converged { params, .. } = s else { continue };
+                stop.go_on()?;
                 let &[.., ro, ri] = params.as_slice() else { return Err(num("param_count")) };
                 let (r, _, _) = radii(q, centre_of(params)?)?;
                 let free = |(i, x): (usize, f64)| if inside.binary_search(&(i as u32)).is_ok() { 0.0 } else { x };
@@ -341,7 +344,7 @@ fn solve(
             outside = f::total_max(outside, f::total_max(x - ro, ri - x)?)?;
         }
         if outside > 64.0 * f64::EPSILON * ro {
-            return uncertified(q, [x, y, z], failed);
+            return uncertified((q, stop), [x, y, z], failed);
         }
         let of = |side| {
             let active = out.best.certificate().active_set();
@@ -395,7 +398,7 @@ pub fn fit_mz_sphere(
     };
     let (mut flag, mut tol) = (false, 0.0);
     if !exact {
-        zone = solve(q, c0, r_ls, (hi, lo), seed.unwrap_or(DEFAULT_SEED), extra)?;
+        zone = solve((q, pts.stop()), c0, r_ls, (hi, lo), seed.unwrap_or(DEFAULT_SEED), extra)?;
         // Rule 8, and rule 9 from every better centre.
         for _ in 0..=MAX_RESCUES {
             tol = f::total_max(GAP * zone.width, GAP_FLOOR * zone.ro)?;
@@ -408,10 +411,11 @@ pub fn fit_mz_sphere(
                 tol,
                 start: c0,
                 reach: r_ls,
+                stop: pts.stop(),
             })?;
             flag = s.outcome != CrossOutcome::Passed;
             let Some(better) = s.better else { break };
-            let next = uncertified(q, better, zone.failed)?;
+            let next = uncertified((q, pts.stop()), better, zone.failed)?;
             if next.width >= zone.width {
                 break;
             }

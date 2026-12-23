@@ -155,6 +155,14 @@ fn thresholds(op: Op) -> (String, String) {
     }
 }
 
+/// The words that an input has only when it is in doubt.
+pub(crate) fn input_optimum() -> (&'static str, CValue) {
+    let d = "Only there when it has to be passed on: the input is a fit that is not proven to be the best one, or was made from such a feature. A better answer can exist, and this result would move with it.";
+    let older = [fid_fit_cmd::rules::OLDER, fid_fit_cmd::rules::OFF_PLANE];
+    let says = [fid_fit::proof::NOT_PROVEN, crate::shape::FROM_NOT_PROVEN, older[0], older[1]];
+    (crate::shape::OPTIMUM, obj([("description", text(d)), ("enum", strs(&says)), ("type", text("string"))]))
+}
+
 /// The ID of a feature, as a parameter.
 pub(crate) fn feature_input() -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))])
@@ -272,11 +280,12 @@ fn result_schema() -> CValue {
         vec![
             ("digest", digest("The digest of the value that was used.")),
             ("element", id("The feature.")),
+            crate::defs::input_optimum(),
             ("role", described("string", "What it was to the algorithm.")),
         ],
     );
     let measured = "What was measured on the features as they were given. Only what this algorithm measures is there.";
-    let members = vec![
+    let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", saying(object(&[], diagnostics), measured)),
         ("digest", digest("The digest of the stored value, parameters included.")),
@@ -295,6 +304,7 @@ fn result_schema() -> CValue {
         ("swapped", described("boolean", "Whether that is the other order than in the call.")),
     ];
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    members.push(fid_fit_cmd::proof::warnings_schema());
     object(&required, members)
 }
 
@@ -328,10 +338,15 @@ fn def(op: Op, row: &CommandRow) -> Result<CommandDef, DefError> {
 }
 
 /// The definitions of the six operations, in the order of [`Op::ALL`], of the relationships, of the fit
-/// through centres and of the five builds.
+/// through centres, of the builds, of the two on nominal geometry, and of the inference.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = command_rows().map_err(|e| DefError::BadAlgorithm(format!("{e:?}")))?;
     let operations = Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row));
     let others = [crate::relate::command_def(), crate::centres::command_def()];
-    operations.chain(others).chain(crate::build::command_defs()?.into_iter().map(Ok)).collect()
+    operations
+        .chain(others)
+        .chain(crate::build::command_defs()?.into_iter().map(Ok))
+        .chain(crate::nominal::command_defs()?.into_iter().map(Ok))
+        .chain([crate::infer::command_def()])
+        .collect()
 }

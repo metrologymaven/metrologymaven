@@ -419,6 +419,53 @@ fn a_result_can_be_an_input() {
     assert_eq!((at(&inputs[0], &["element"]), at(&inputs[0], &["digest"])), (s(NEW), s(&digest)));
 }
 
+/// What is made from a fit without a proof says so, and what is made from that says so too. Nothing is said of others.
+#[test]
+fn a_doubt_goes_on_with_what_is_made_from_the_feature() {
+    let mut first = state(&[FLOOR, WALL]);
+    let fit = |method: &str| {
+        let stats = obj(&[("max", n(1e-5)), ("min", n(-1e-5))]);
+        [("algorithm", s(&format!("fit.plane.{method}@1.0.0"))), ("local_optimum_only", CValue::Bool(method == "mz"))]
+            .into_iter()
+            .chain([("stats", stats)])
+            .map(|(k, v)| (k.to_string(), v))
+            .collect::<Vec<_>>()
+    };
+    for (i, method) in ["mz", "ls"].into_iter().enumerate() {
+        let CValue::Obj(o) = &mut first.values[i].1 else { panic!() };
+        o.extend(fit(method));
+    }
+    let body = call(Op::Intersect, &first, &[id(0), id(1)], &[]).unwrap();
+    let says = |body: &CValue| -> Vec<Option<CValue>> {
+        let CValue::Arr(inputs) = at(body, &["value", "inputs"]) else { panic!() };
+        inputs.iter().map(|i| if let CValue::Obj(i) = i { i.get("optimum").cloned() } else { panic!() }).collect()
+    };
+    let CValue::Arr(inputs) = at(&body, &["value", "inputs"]) else { panic!() };
+    let of = |i: usize| inputs.iter().position(|x| at(x, &["element"]) == s(&id(i))).unwrap();
+    assert_eq!(says(&body)[of(0)], Some(s("not proven to be the best one")));
+    assert_eq!(says(&body)[of(1)], None, "least squares of a plane is proven");
+    value_of(Op::Intersect, &body).unwrap();
+
+    let mut tree = first.tree.tree().clone();
+    tree.apply_commit(&[TreeEvent::new(Op::Intersect.command(), body.clone())]).unwrap();
+    let CValue::Str(digest) = at(&body, &["digest"]) else { panic!() };
+    let value = (EntityId::new(&digest).unwrap(), at(&body, &["value"]));
+    let state = state_of(tree, [first.values, vec![value]].concat());
+    let ids = CValue::Arr(vec![s(NEW), s(&id(1))]);
+    let params = obj(&[("id", s(&id(5))), ("inputs", ids), ("name", s("again"))]);
+    let made = run_construct(Op::Project, &state, &params, ns(), &mut ReplaySource::new(vec![])).unwrap();
+    let from = "made from a feature that is not proven to be the best one";
+    assert_eq!(says(&made.body), [Some(s(from)), None]);
+
+    // Other words are not those of a value.
+    let CValue::Arr(mut inputs) = at(&body, &["value", "inputs"]) else { panic!() };
+    inputs[of(0)] = with(&inputs[of(0)], &["optimum"], Some(s("fine")));
+    let value = with(&at(&body, &["value"]), &["inputs"], Some(CValue::Arr(inputs)));
+    let forged = with(&with(&body, &["digest"], Some(s(&common::digest(&value)))), &["value"], Some(value));
+    let e = value_of(Op::Intersect, &forged).unwrap_err().to_string();
+    assert!(e.contains("optimum"), "{e}");
+}
+
 /// REQ-006: a value that cannot be the result of a construction is refused, though its digest is right.
 #[test]
 fn a_forged_value_is_refused() {
@@ -521,7 +568,11 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 17, "six operations, the relationships, the fit through centres and nine builds");
+    assert_eq!(
+        defs.len(),
+        20,
+        "six operations, the relationships, the fit through centres, nine builds, two on nominal geometry, one inference"
+    );
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()

@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! {"constraints":{"fixed_axis_direction":[<f>,<f>,<f>],"fixed_radius":<f>,
+//!                 "near_axis_direction":[<f>,<f>,<f>],
 //!                 "projection_plane":{"n":[<f>,<f>,<f>],"p":[<f>,<f>,<f>]}},
 //!  "nlls":{"cond_limit":<f>,"lm_tau":<f>,"max_iter":"<u64>","method":"levenberg_marquardt",
 //!          "rank_tol":<f>,"tol_cost":<f>,"tol_grad":<f>,"tol_step":<f>},
@@ -36,23 +37,23 @@ pub const NEGATIVE_ZERO: &str = "negative_zero";
 const GAUSS_NEWTON: &str = "gauss_newton";
 const LEVENBERG_MARQUARDT: &str = "levenberg_marquardt";
 
-fn invalid<T>(reason: &'static str) -> Result<T, KernelError> {
+pub(crate) fn invalid<T>(reason: &'static str) -> Result<T, KernelError> {
     Err(KernelError::InvalidParams { reason })
 }
 
-fn text(s: &str) -> Json {
+pub(crate) fn text(s: &str) -> Json {
     Json::Str(s.to_owned())
 }
 
-fn number(x: f64) -> Json {
+pub(crate) fn number(x: f64) -> Json {
     Json::Str(format!("{:016x}", (x + 0.0).to_bits()))
 }
 
-fn vector(v: &[f64; 3]) -> Json {
+pub(crate) fn vector(v: &[f64; 3]) -> Json {
     Json::Arr(v.iter().map(|x| number(*x)).collect())
 }
 
-fn object(members: Vec<(&str, Json)>) -> Json {
+pub(crate) fn object(members: Vec<(&str, Json)>) -> Json {
     Json::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -70,6 +71,7 @@ pub fn encode(params: &FitParams) -> Result<Vec<u8>, KernelError> {
         constraints.push(match c {
             Constraint::FixedAxisDirection(d) => ("fixed_axis_direction", vector(d)),
             Constraint::FixedRadius(r) => ("fixed_radius", number(*r)),
+            Constraint::NearAxisDirection(d) => ("near_axis_direction", vector(d)),
             Constraint::ProjectionPlane { p, n } => {
                 ("projection_plane", object(vec![("n", vector(n)), ("p", vector(p))]))
             }
@@ -120,10 +122,10 @@ fn check(params: &FitParams) -> Result<(), KernelError> {
 
 /// Reads the bytes from left to right. There is one way to write a value, so no general JSON
 /// reader is needed.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn eat(&mut self, literal: &str) -> bool {
+    pub(crate) fn eat(&mut self, literal: &str) -> bool {
         match self.0.strip_prefix(literal.as_bytes()) {
             Some(rest) => {
                 self.0 = rest;
@@ -133,7 +135,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn expect(&mut self, literal: &str) -> Result<(), KernelError> {
+    pub(crate) fn expect(&mut self, literal: &str) -> Result<(), KernelError> {
         if self.eat(literal) {
             Ok(())
         } else {
@@ -176,7 +178,7 @@ impl<'a> Reader<'a> {
     }
 
     /// `"name":<f>`, after `before`.
-    fn member(&mut self, before: &str, name: &str) -> Result<f64, KernelError> {
+    pub(crate) fn member(&mut self, before: &str, name: &str) -> Result<f64, KernelError> {
         self.expect(before)?;
         self.expect("\"")?;
         self.expect(name)?;
@@ -184,7 +186,7 @@ impl<'a> Reader<'a> {
         self.number()
     }
 
-    fn vector(&mut self) -> Result<[f64; 3], KernelError> {
+    pub(crate) fn vector(&mut self) -> Result<[f64; 3], KernelError> {
         self.expect("[")?;
         let x = self.number()?;
         self.expect(",")?;
@@ -211,7 +213,7 @@ impl<'a> Reader<'a> {
         if self.eat("\"fixed_axis_direction\":") {
             out.push(Constraint::FixedAxisDirection(self.vector()?));
         }
-        for name in ["\"fixed_radius\":", "\"projection_plane\":"] {
+        for name in ["\"fixed_radius\":", "\"near_axis_direction\":", "\"projection_plane\":"] {
             let rest = self.0;
             if !out.is_empty() && !self.eat(",") {
                 break;
@@ -220,6 +222,8 @@ impl<'a> Reader<'a> {
                 self.0 = rest;
             } else if name.starts_with("\"fixed") {
                 out.push(Constraint::FixedRadius(self.number()?));
+            } else if name.starts_with("\"near") {
+                out.push(Constraint::NearAxisDirection(self.vector()?));
             } else {
                 self.expect("{\"n\":")?;
                 let n = self.vector()?;

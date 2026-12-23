@@ -11,6 +11,8 @@ use fid_canon::CValue;
 use fid_construct::contract::{ConstructAlgorithmId, ConstructedElement};
 use fid_construct::ops_table::Op;
 use fid_fit::contract::Primitive;
+use fid_fit::proof::NOT_PROVEN;
+use fid_fit_cmd::rules::{self, OFF_PLANE, OLDER};
 use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong, Members};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
@@ -35,10 +37,68 @@ pub const DIAGNOSTICS: [&str; 7] =
 /// Most inputs of an operation.
 pub const MAX_INPUTS: usize = 3;
 
+/// What an input says that is itself made from a feature without a proof.
+pub(crate) const FROM_NOT_PROVEN: &str = "made from a feature that is not proven to be the best one";
+
+/// Says in the member `warnings` of a result which of its inputs are not proven to be the best ones.
+pub(crate) fn warn(out: &mut Members) {
+    let Some(CValue::Arr(inputs)) = out.get("inputs") else { return };
+    let mut warnings = Vec::new();
+    for i in inputs {
+        let CValue::Obj(i) = i else { continue };
+        if let (Some(CValue::Str(says)), Some(CValue::Str(element))) = (i.get(OPTIMUM), i.get("element")) {
+            warnings
+                .push(CValue::Str(format!("the input {element} is {says}; this result would move with a better one")));
+        }
+    }
+    if !warnings.is_empty() {
+        out.insert("warnings".to_string(), CValue::Arr(warnings));
+    }
+}
+
+/// The words that go on with a feature of the value `value`, when it is a fit that is not proven to be the best one,
+/// that an older method made without a look at what is looked at now ([`rules`]), whose plane does not suit its points, or
+/// was made from such a feature; `None` for any other.
+pub fn doubt(value: &CValue) -> Option<&'static str> {
+    let CValue::Obj(o) = value else { return None };
+    if o.get("algorithm").is_some_and(|a| matches!(a, CValue::Str(a) if a.starts_with("fit."))) {
+        return fid_fit_cmd::proof::not_proven(o).or_else(|| rules::mark(o));
+    }
+    let Some(CValue::Arr(inputs)) = o.get("inputs") else { return None };
+    let marked = |i: &CValue| matches!(i, CValue::Obj(i) if i.contains_key(OPTIMUM));
+    inputs.iter().any(marked).then_some(FROM_NOT_PROVEN)
+}
+
+/// What must not be missed of the value of a feature, for whoever shows it: the warnings of a fit, and of a construction
+/// that it was made from a feature in doubt.
+pub fn remarks(_: &str, value: &CValue) -> Vec<String> {
+    match value {
+        CValue::Obj(o) if matches!(o.get("algorithm"), Some(CValue::Str(a)) if a.starts_with("fit.")) => {
+            fid_fit_cmd::warnings(o)
+        }
+        _ => doubt(value).map(str::to_string).into_iter().collect(),
+    }
+}
+
+/// The member of an input that says so. An input without a doubt does not have it.
+pub(crate) const OPTIMUM: &str = "optimum";
+
+/// The members of one input of a value.
+pub(crate) fn one_input(i: &CValue) -> Result<&Members, TreeError> {
+    let CValue::Obj(all) = i else { return Err(wrong("an input is not an object")) };
+    if let Some(says) = all.get(OPTIMUM) {
+        if !matches!(says, CValue::Str(s) if [NOT_PROVEN, FROM_NOT_PROVEN, OLDER, OFF_PLANE].contains(&s.as_str())) {
+            return Err(wrong("an input says something unknown of its optimum"));
+        }
+        return exactly(Some(i), "an input", &["digest", "element", OPTIMUM, "role"]);
+    }
+    exactly(Some(i), "an input", &["digest", "element", "role"])
+}
+
 /// Whether these are inputs as a value names them.
 pub(crate) fn check_inputs(inputs: &[CValue]) -> Result<(), TreeError> {
     for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let i = one_input(i)?;
         digest(i, "digest")?;
         Uuid::parse(text(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
         if text(i, "role")?.is_empty() {

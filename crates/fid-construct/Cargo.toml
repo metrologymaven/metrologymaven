@@ -8,8 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The nominal geometry of KRN.CONS.DERIV: CAD bodies, meshes and the closest points on them (kernel).
 fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-fit = { path = "../fid-fit" }

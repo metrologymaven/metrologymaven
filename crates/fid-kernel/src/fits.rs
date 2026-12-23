@@ -7,8 +7,8 @@ use core::fmt;
 
 use fid_fit::contract::{encode, Fit, FitError, FitParams, Method, PointsView};
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_lin, ls_rect, ls_rnd, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3,
-    mz_sph,
+    ls_cone, ls_cyl, ls_ell, ls_lin, ls_parab, ls_rect, ls_rnd, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone,
+    mz_cyl, mz_ell, mz_flat, mz_line3, mz_plan, mz_sph,
 };
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{AlgorithmId, InputArity, KernelAlgorithm, KernelCall, KernelError};
@@ -49,8 +49,10 @@ const SLOT: ls_slot::SlotLs = ls_slot::SlotLs {
     options: ls_slot::SlotOptions { width: None, min_length_ratio: ls_slot::DEFAULT_MIN_LENGTH_RATIO },
 };
 
+const MZ_SLOT: mz_plan::SlotMz = mz_plan::SlotMz { options: SLOT.options };
+
 /// The registered fits. [`seeded`](FitAlgorithm::seeded) are those that draw random starts.
-pub const FITS: [FitAlgorithm; 21] = [
+pub const FITS: [FitAlgorithm; 27] = [
     plain(&ls_lin::PointLs, Method::LeastSquares),
     plain(&ls_lin::Line2Ls, Method::LeastSquares),
     plain(&ls_lin::Line3Ls, Method::LeastSquares),
@@ -72,6 +74,12 @@ pub const FITS: [FitAlgorithm; 21] = [
     seeded(&mz_sph::SphereMz, Method::MinimumZone),
     plain(&SLOT, Method::LeastSquares),
     plain(&ls_rect::RectangleLs { corner: ls_rect::Corner::Sharp }, Method::LeastSquares),
+    seeded(&mz_cone::ConeMz, Method::MinimumZone),
+    seeded(&mz_ell::EllipseMz, Method::MinimumZone),
+    plain(&MZ_SLOT, Method::MinimumZone),
+    seeded(&ls_torus::TorusLs, Method::LeastSquares),
+    seeded(&ls_parab::ParaboloidLs, Method::LeastSquares),
+    plain(&mz_plan::RectangleMz { corner: ls_rect::Corner::Sharp }, Method::MinimumZone),
 ];
 
 impl FitAlgorithm {
@@ -123,6 +131,16 @@ impl KernelAlgorithm for FitAlgorithm {
     }
 
     fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        self.answer(params, seed, inputs).map(|(output, _)| output)
+    }
+
+    /// Every answer says whether it is proven to be the best one ([`fid_fit::proof`]), as the fit commands do.
+    fn answer(
+        &self,
+        params: &[u8],
+        seed: Option<u64>,
+        inputs: &[&[u8]],
+    ) -> Result<(Vec<u8>, Option<&'static str>), KernelError> {
         self.check_seed(seed)?;
         let params = params::decode(params, self.method)?;
         // `evaluate` has checked the number of inputs against the card.
@@ -130,8 +148,9 @@ impl KernelAlgorithm for FitAlgorithm {
             return Err(KernelError::InputArityMismatch { expected: self.input_arity(), got: inputs.len() });
         };
         let pts = points::decode(input)?;
-        let result = self.fit.fit(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
-        encode(&result).map_err(|e| points::of_fit(&e))
+        let (result, words) = self.fit.fit_judged(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
+        let output = encode(&result).map_err(|e| points::of_fit(&e))?;
+        Ok((output, Some(words)))
     }
 }
 
