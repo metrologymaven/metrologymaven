@@ -38,6 +38,11 @@ pollster = "0.4"
 # the same pinned parser as fid-platform; duplicate keys are rejected by the parser.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
+# Hardware-accelerated FIPS 180-4 SHA-256 (BoringSSL AVX2/BMI2/SHA-NI/ARMv8 ASM) for streaming
+# SceneGraph::digest() on native targets; already in Cargo.lock (via fid-net, Apache-2.0 AND ISC).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ring = "0.17"
+
 [dev-dependencies]
 fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 fid-view = { path = "../fid-view" }

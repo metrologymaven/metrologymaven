@@ -2677,6 +2677,7 @@ dependencies = [
  "fid-view",
  "fid-view-state",
  "pollster 0.4.0",
+ "ring",
  "toml",
  "wgpu",
 ]
