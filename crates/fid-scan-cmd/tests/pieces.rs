@@ -102,5 +102,6 @@ fn a_reversed_triangle_takes_no_word_away() {
         assert_eq!(num(field(&seen, "valid")), 0., "{k}: {seen:?}");
         let said = format!("{:?}", field(&seen, "attention"));
         assert!(said.contains("12 of the 12 triangles of the nominal have no outer side"), "{said}");
+        assert!(said.contains("2 points have no value because"), "{said}");
     }
 }

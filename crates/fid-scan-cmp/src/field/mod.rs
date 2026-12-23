@@ -205,6 +205,7 @@ pub struct DeviationField {
     digest: Digest,
     not_judged: Vec<(u64, Unanswered)>,
     loose: Vec<(u64, f64)>,
+    no_side: u64,
 }
 
 /// The most points without a judgement among `compared`: a single one, or one in [`NOT_JUDGED_LIMIT`].
@@ -252,6 +253,12 @@ impl DeviationField {
     /// than [`crate::LOOSE_EDGE_M`], and by how much, ascending. Not in the layout and the digest.
     pub fn at_loose_edges(&self) -> &[(u64, f64)] {
         &self.loose
+    }
+
+    /// How many points have no value because the nominal has no certain outer side there
+    /// ([`crate::NoMatchReason::NoSide`]). Not in the layout and the digest.
+    pub fn without_side(&self) -> u64 {
+        self.no_side
     }
 
     /// The value column (`+0.0` where the point is not `VALID`).
@@ -383,6 +390,7 @@ pub(crate) struct FieldBuilder {
     seen: Vec<u8>,
     not_judged: Vec<(u64, Unanswered)>,
     loose: Vec<(u64, f64)>,
+    no_side: u64,
 }
 
 impl FieldBuilder {
@@ -414,6 +422,7 @@ impl FieldBuilder {
             seen,
             not_judged: Vec::new(),
             loose: Vec::new(),
+            no_side: 0,
         })
     }
 
@@ -444,6 +453,7 @@ impl FieldBuilder {
         if let DevResult::NoMatch(NoMatchReason::NotJudged(why)) = result {
             self.not_judged.push((index as u64, why));
         }
+        self.no_side += u64::from(matches!(result, DevResult::NoMatch(NoMatchReason::NoSide)));
         Ok(())
     }
 
@@ -485,6 +495,7 @@ impl FieldBuilder {
             digest,
             not_judged: self.not_judged,
             loose: self.loose,
+            no_side: self.no_side,
         })
     }
 }

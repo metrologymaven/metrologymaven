@@ -615,6 +615,13 @@ pub(super) fn surface_field(
         attention.push(text);
         entries.push(("loose_edges", told));
     }
+    if field.without_side() > 0 {
+        attention.push(format!(
+            "{} points have no value because the nominal has no certain outer side there, as inside the material \
+             where two bodies touch",
+            field.without_side()
+        ));
+    }
     if no_side > 0 {
         attention.push(format!(
             "{no_side} of the {triangles} triangles of the nominal have no outer side, because some of them are the \
