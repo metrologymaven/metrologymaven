@@ -398,6 +398,74 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     assert_eq!(text(&decision, "uncertainty_class"), "UEC-0");
 }
 
+/// D-125, 8: a step of a program propagates the uncertainty of the run's own result, with the model that the
+/// project has bound, and later steps use what it gives. The result of the recorded part is never it.
+#[test]
+fn a_program_propagates_the_result_of_its_own_run() {
+    let p = Project::new("lpu-program");
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let recorded = p.lpu();
+    let row = "characteristic_id;actual;unit;lsl;usl\nC01;10.007;mm;9.99;10.01\n";
+    std::fs::write(p.0.join("in/next.csv"), row).unwrap();
+    let id = |n: u32| format!("0190d000-0000-7000-8000-{n:012}");
+    let map = Digest::from_bytes(fid_canon::digest_bytes(MAP.as_bytes()).0);
+    let step = |n: u32, command: &str, args: &str, more: &str| {
+        format!(r#"{{"args":{{{args}}},{more}"command":"{command}","kind":"invoke","major":1,"step_id":"{}"}}"#, id(n))
+    };
+    let import = r#""create_missing":{"literal":true},"map":{"literal":"root:in/map.json"},"source":{"literal":"root:in/next.csv"},"source_software":{"literal":"Other CMM"},"source_version":{"literal":"1"}"#;
+    let c01 = r#""result":{"literal":"C01"}"#;
+    let monte = format!(r#""max_trials":{{"literal":40000}},{c01},"seed":{{"literal":7}}"#);
+    let steps = [
+        step(1, "import.results_csv", import, ""),
+        step(2, "unc.propagate_lpu", c01, r#""bind":"found","#),
+        step(3, "unc.propagate_mcm", &monte, r#""bind":"random","#),
+    ]
+    .join(",");
+    let group = step(4, "project.create_group", r#""name":{"literal":"own value"}"#, "");
+    let own = r#"found.value == \"0.010007\" and random.value == found.value and found.unit == \"si:m\""#;
+    let check = format!(
+        r#"{{"branches":[{{"body":[{group}],"cond":"{own}"}}],"else_body":[],"kind":"if","step_id":"{}"}}"#,
+        id(5)
+    );
+    let meta = format!(
+        r#"{{"shared_elements":["root:in/map.json"],"shared_files":{{"root:in/map.json":"{}"}}}}"#,
+        map.as_str()
+    );
+    let program = format!(
+        r#"{{"format":"fid-program","format_version":1,"main":[{steps},{check}],"meta":{meta},"params":[],"program_id":"{}","subroutines":[],"variables":[]}}"#,
+        id(9)
+    );
+    // Not every answer has the degrees of freedom, so the check refuses a step that uses them.
+    let unsure = program.replace("found.unit", "found.nu_eff").replace(&id(9), &id(8));
+    std::fs::write(p.0.join("in/prog.json"), unsure).unwrap();
+    p.done(true, "program.import_draft@1", &[("source", s("root:in/prog.json"))]);
+    let checked = format!("{:?}", p.done(false, "program.check@1", &[("program_id", s(&id(8)))]));
+    assert!(checked.contains("type_unknown") && checked.contains("nu_eff"), "{checked}");
+    std::fs::write(p.0.join("in/prog.json"), program).unwrap();
+    let made = p.done(true, "program.import_draft@1", &[("source", s("root:in/prog.json"))]);
+    let ran = p.done(
+        true,
+        "program.run@1",
+        &[
+            ("program", s(&id(9))),
+            ("program_digest", s(&text(&made, "draft_digest"))),
+            ("trial", CValue::Bool(true)),
+            ("use_recorded_inputs", CValue::Bool(true)),
+        ],
+    );
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    // The value and its unit were those of the run, or the last step would not have been sent.
+    let branch = text(&ran, "branch");
+    let sent = journal_headers(&p.0.join("p"))
+        .iter()
+        .filter(|h| text_at(h, &["branch"]).as_deref() == Some(&branch))
+        .any(|h| format!("{h:?}").contains("project.create_group"));
+    assert!(sent, "{ran:?}");
+    // The project has what it had.
+    assert_eq!(text(&recorded, "value"), "0.010004");
+    assert_eq!(p.lpu(), recorded);
+}
+
 /// The files below `dir` with their sizes.
 fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
@@ -813,12 +881,30 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
-    p.done(false, COMMIT, &attach("C01", &digest));
-    let class = |p: &Project| text(&p.done(false, "unc.explain_result@1", &[("result", s("C01"))]), "class");
+    let first = text(get(&p.done(false, COMMIT, &attach("C01", &digest)), "attached"), "statement_digest");
+    let explain = |p: &Project| p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let class = |p: &Project| text(&explain(p), "class");
     assert_eq!(class(&p), "UEC-1");
     p.stage(&run, "SN-2");
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     assert_eq!(class(&p), "UEC-0");
+    // It is the same measurement, so what was attached there stays in sight, also behind a much smaller one.
+    let shown = |v: &CValue| text(get(v, "replaced"), "statement_digest");
+    assert_eq!(shown(&explain(&p)), first);
+    p.bound(
+        false,
+        &p.store(budget("small", "C01", &[(1.0, input("a", "length", normal(0.0, 1e-9, M)))], None)),
+        &["a:value"],
+    );
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    let done = p.done(false, COMMIT, &attach("C01", &digest));
+    for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
+        assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
+    }
+    // A file with another value is another measurement.
+    p.stage(&run, "SN-3");
+    p.import("other", &[("C01", "10.003"), ("C02", "10.001")]);
+    assert!(text_at(&explain(&p), &["replaced", "U"]).is_none());
 }
 
 /// D-108: the shipped program attaches its uncertainty with the mark. Nothing is decided by it, a declared one goes

@@ -22,7 +22,7 @@ The CAD crates (`fid-geo-nurbs`, `fid-geo-cad`, `fid-geo-dist`, `fid-io-step`, `
 
 - the archive's SHA-256 is `0f6535ed4557cf2c8b8e462f786154efd3215631bab12da844f1252c1d4e2c0d`, as the crates.io index states;
 - it has no dependencies and no features;
-- it forbids `unsafe` code, and none is present;
+- its library (`src/`) forbids `unsafe` code, and none is present there; three integration tests in the archive (`tests/bspline_eval.rs`, `tests/draw_outline_allocations.rs`, `tests/mesh_allocs.rs`) use it to count allocations, and we never build them;
 - its build script reads its own `src` directory, hashes it and sets one compile-time variable. It uses no network, writes no file and starts no program.
 
 ## Options

@@ -477,7 +477,7 @@ pub fn spline_surfaces(r: &mut Report) -> Res<()> {
             } else {
                 // Only the octant's pole: S_u x S_v vanishes, the surface's normal is +z.
                 let none = o.normal(u, v).map_err(err)?;
-                r.yes("3 spline surface: no normal claimed at a pole [O4]", Who::Ours, none.is_none(), || {
+                r.yes("3 spline surface: no normal claimed at a pole", Who::Ours, none.is_none(), || {
                     format!("{}: {none:?}", here())
                 });
                 r.diff(

@@ -317,6 +317,208 @@ fn a_length_that_goes_through_other_operators_is_still_a_size() {
     }
 }
 
+/// One model written in many ways: the same function has the same mark, however its operators are cut.
+mod rewritten {
+    use super::common::{at, budget, normal, K, M, PER_K};
+    use super::{bound, inputs_for, Declarations, Mark, Project, UncertaintyModel, UnitCode};
+    use fid_kunc::contrib::linear::{self, LinearParams, Term};
+    use fid_kunc::contrib::product::{self, Power, ProductParams};
+    use fid_kunc::model::{Edge, InPort, ModelParts, OperatorNode, OutPort};
+
+    #[derive(Clone, Debug)]
+    enum E {
+        Input(&'static str),
+        Sum(Vec<(f64, E)>),
+        Product(f64, Vec<E>),
+    }
+    use E::{Input, Product, Sum};
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+        fn shuffle<T>(&mut self, all: &mut [T]) {
+            for i in (1..all.len()).rev() {
+                all.swap(i, self.below(i + 1));
+            }
+        }
+    }
+
+    impl E {
+        /// The powers of the metre and of the kelvin.
+        fn dimension(&self) -> (i32, i32) {
+            match self {
+                Input("alpha") => (0, -1),
+                Input("dt") => (0, 1),
+                Input(_) => (1, 0),
+                Sum(all) => all[0].1.dimension(),
+                Product(_, all) => all.iter().map(E::dimension).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+            }
+        }
+        fn unit(&self) -> Option<UnitCode> {
+            Some(match self.dimension() {
+                (1, 0) => M,
+                (0, 1) => K,
+                (0, -1) => PER_K,
+                (0, 0) => UnitCode::One,
+                _ => return None,
+            })
+        }
+        fn at(&self, x: &dyn Fn(&str) -> f64) -> f64 {
+            match self {
+                Input(id) => x(id),
+                Sum(all) => all.iter().map(|(f, e)| f * e.at(x)).sum(),
+                Product(f, all) => f * all.iter().map(|e| e.at(x)).product::<f64>(),
+            }
+        }
+
+        /// The same function, with one change at each node at most.
+        fn changed(self, r: &mut Rng) -> E {
+            let e = match self {
+                Input(id) => Input(id),
+                Sum(all) => Sum(all.into_iter().map(|(f, e)| (f, e.changed(r))).collect()),
+                Product(f, all) => Product(f, all.into_iter().map(|e| e.changed(r)).collect()),
+            };
+            match (r.below(6), e) {
+                (0, e) => Sum(vec![(1.0, e)]),
+                (1, e) => Sum(vec![(4.0, Product(0.25, vec![e]))]),
+                // a (b + c) = a b + a c
+                (2 | 3, Product(f, mut all)) => {
+                    let Some(i) = all.iter().position(|e| matches!(e, Sum(_))) else { return Product(f, all) };
+                    let Sum(terms) = all.remove(i) else { unreachable!() };
+                    let with = |e: E| Product(f, [&[e], &all[..]].concat());
+                    Sum(terms.into_iter().map(|(g, e)| (g, with(e))).collect())
+                }
+                // Some of the terms in an operator of their own, in another order.
+                (4 | 5, Sum(mut all)) if all.len() > 2 => {
+                    r.shuffle(&mut all);
+                    let rest = all.split_off(2);
+                    Sum([vec![(1.0, Sum(all))], rest].concat())
+                }
+                (4 | 5, Product(f, mut all)) if all.len() > 2 => {
+                    r.shuffle(&mut all);
+                    let rest = all.split_off(2);
+                    let inner = Product(2.0, all.clone());
+                    if inner.unit().is_none() {
+                        return Product(f, [all, rest].concat());
+                    }
+                    Product(f / 2.0, [vec![inner], rest].concat())
+                }
+                (_, e) => e,
+            }
+        }
+
+        /// Adds its operators to the model and gives the node and port of its value.
+        fn build(&self, parts: &mut ModelParts) -> (String, &'static str) {
+            let (ins, algorithm, factor) = match self {
+                Input(id) => return ((*id).to_owned(), "value"),
+                Sum(all) => (all.iter().map(|(_, e)| e).collect::<Vec<_>>(), linear::ALGORITHM_ID, 1.0),
+                Product(f, all) => (all.iter().collect(), product::ALGORITHM_ID, *f),
+            };
+            let from: Vec<_> = ins.iter().map(|e| e.build(parts)).collect();
+            let id = format!("op{}", parts.operators.len());
+            let unit = self.unit().unwrap();
+            let port = |i: usize| (format!("p{i}"), ins[i].unit().unwrap());
+            let ports: Vec<_> = (0..ins.len()).map(port).collect();
+            let params = match self {
+                Sum(all) => {
+                    let term = |((port, unit), (factor, _)): (&(String, UnitCode), &(f64, E))| Term {
+                        port: port.clone(),
+                        unit: *unit,
+                        factor: *factor,
+                    };
+                    LinearParams::new(ports.iter().zip(all).map(term).collect(), unit).unwrap().to_json()
+                }
+                _ => {
+                    let terms = ports.iter().map(|(port, unit)| Power { port: port.clone(), unit: *unit, power: 1 });
+                    ProductParams::new(factor, terms.collect(), unit).unwrap().to_json()
+                }
+            };
+            let (algorithm, version) = algorithm.split_once('@').unwrap();
+            let kind = || "any".to_owned();
+            for ((node, port), (to, _)) in from.iter().zip(&ports) {
+                parts.edges.push(Edge { from: at(node, port), to: at(&id, to) });
+            }
+            parts.operators.push(OperatorNode {
+                id: id.clone(),
+                algorithm_id: algorithm.into(),
+                algorithm_version: version.into(),
+                params,
+                ports_in: ports
+                    .into_iter()
+                    .map(|(name, unit)| InPort { name, quantity_kind: kind(), unit, arity: 1 })
+                    .collect(),
+                ports_out: vec![OutPort { name: "y".into(), quantity_kind: kind(), unit }],
+            });
+            (id, "y")
+        }
+    }
+
+    /// Whether the size is marked as fixed, with this mean of the length `l0` and this value of `d`.
+    fn marked(e: &E, l0: f64, d: &str) -> bool {
+        let mut parts = budget(&[
+            ("d", "any", normal(0.0, 1e-7, M)),
+            ("l0", "any", normal(l0, 1e-9, M)),
+            ("alpha", "any", normal(1.15e-5, 1e-7, PER_K)),
+            ("dt", "any", normal(0.0, 0.5, K)),
+        ]);
+        (parts.operators, parts.edges) = (vec![], vec![]);
+        parts.outputs[0].quantity_kind = "any".into();
+        let (node, port) = e.build(&mut parts);
+        parts.edges.push(Edge { from: at(&node, port), to: at("out", "value") });
+        // Only what is used, because a model has no loose ends.
+        let used: Vec<_> = parts.edges.iter().map(|e| e.from.node.clone()).collect();
+        parts.inputs.retain(|i| used.contains(&i.id));
+        let model = UncertaintyModel::new(parts).unwrap();
+        let own = if d == "model" { vec![] } else { vec![("d", d)] };
+        let found = inputs_for(&model, &bound(&model, &own), "r1", &Project, &Declarations::default()).unwrap();
+        found.marks().contains(&Mark::OperatorSizeFixed)
+    }
+
+    #[test]
+    fn a_size_stays_a_size_however_the_model_is_written() {
+        let heat = |lengths: &[&'static str]| {
+            let lengths = lengths.iter().map(|l| (1.0, Input(l))).collect();
+            Product(1.0, vec![Sum(lengths), Input("alpha"), Input("dt")])
+        };
+        // The deviation from the nominal length is measured, and the nominal length is in the model.
+        let nominal = Sum(vec![(1.0, Input("d")), (1.0, heat(&["l0", "d"]))]);
+        let alone = Sum(vec![(1.0, Input("d")), (1.0, heat(&["l0"]))]);
+        // The whole length is measured.
+        let whole = Sum(vec![(1.0, Input("d")), (1.0, heat(&["d"]))]);
+        // A length that is only added has no size in it.
+        let offset = Sum(vec![(1.0, Input("d")), (1.0, Input("l0")), (1.0, heat(&["d"]))]);
+        let mut r = Rng(1);
+        for (name, model, l0, expected) in [
+            ("nominal", &nominal, 0.025, true),
+            ("alone", &alone, 0.025, true),
+            ("whole", &whole, 0.025, false),
+            ("offset", &offset, 0.025, false),
+            ("deviation", &nominal, 0.0, false),
+        ] {
+            for d in ["value", "C-2.value"] {
+                assert_eq!(marked(model, l0, d), expected, "{name} {d}");
+                for _ in 0..60 {
+                    let mut e = model.clone();
+                    for _ in 0..1 + r.below(4) {
+                        e = e.changed(&mut r);
+                    }
+                    let x = |id: &str| match id {
+                        "d" => 0.3,
+                        "l0" => 0.7,
+                        "alpha" => 1.1,
+                        _ => 1.3,
+                    };
+                    assert!((e.at(&x) - model.at(&x)).abs() < 1e-12, "not the same function: {e:?}");
+                    assert_eq!(marked(&e, l0, d), expected, "{name} {d} {e:?}");
+                }
+            }
+        }
+    }
+}
+
 /// Rule 7: a group states the correlation, also one with zeros.
 #[test]
 fn a_correlation_group_answers_the_question() {

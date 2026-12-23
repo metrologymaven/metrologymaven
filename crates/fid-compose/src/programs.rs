@@ -26,7 +26,8 @@ use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL}
 use fid_project_cmd::SharedSource;
 use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
 use fid_run::bus::RunProject;
-use fid_run::RunRecord;
+use fid_run::play::results::RunResults;
+use fid_run::{run_branch, run_stage, RunRecord};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -52,19 +53,22 @@ pub(crate) struct Host {
     ids: SharedSource,
     namespace: Uuid,
     branch: String,
+    /// The project at any entry; only the handlers of an open project have it.
+    revisions: Option<Arc<dyn crate::RevisionSource>>,
 }
 
 impl Host {
     fn new(parts: &ProjectParts) -> Host {
         let (entries, undo) = (Arc::clone(&parts.entries), Arc::clone(&parts.undo));
-        Host::over(
+        let host = Host::over(
             (entries, undo, Arc::clone(&parts.branches)),
             parts.seen.clone(),
             &parts.free,
             Arc::clone(&parts.ids),
             parts.namespace,
             &parts.branch,
-        )
+        );
+        Host { revisions: parts.revisions.clone(), ..host }
     }
 
     /// The host of the program commands of `branch`, over the sources of one journal.
@@ -77,7 +81,18 @@ impl Host {
         branch: &str,
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
-        Host { entries, seen, undo, branches, commands, roots, ids, namespace, branch: branch.to_owned() }
+        Host {
+            entries,
+            seen,
+            undo,
+            branches,
+            commands,
+            roots,
+            ids,
+            namespace,
+            branch: branch.to_owned(),
+            revisions: None,
+        }
     }
 
     /// Every identity in the arguments and events of the commands that lead to the branch's head.
@@ -248,7 +263,7 @@ impl RunProject for Host {
     /// Opens an input of a run by the rules of a command that reads such files: the first of the
     /// manifest with a file parameter for the handle's extension. The step that reads the file is
     /// judged again by its own command.
-    fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String> {
+    fn open_input(&self, principal: &Principal, _: &str, handle: &str) -> Result<Box<dyn Read>, String> {
         if !fs::is_handle(handle) {
             return Err("an input is named by a read-root handle".to_owned());
         }
@@ -263,7 +278,7 @@ impl RunProject for Host {
         fs::resolve(principal, def, &path, handle, &self.roots)
             .and_then(|f| f.open_read())
             .map(|f| Box::new(f) as Box<dyn Read>)
-            .map_err(|e| format!("{e} ({param})"))
+            .map_err(|e| format!("{handle}: {}", e.detail().as_untrusted_str()))
     }
 
     fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String> {
@@ -283,6 +298,20 @@ impl RunProject for Host {
         shared: &BTreeSet<String>,
     ) -> Result<Event, BusError> {
         crate::run_stage::open(view, self.namespace, record, shared)
+    }
+
+    fn results(&self, run: &RunRecord) -> Result<RunResults, BusError> {
+        let revisions = self.revisions.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?;
+        let (branch, id) = (run_branch(run.run_id()), run.run_id());
+        let metas = self.metas()?;
+        let last = metas.values().filter(|m| m.branch == branch).max_by_key(|m| m.seq);
+        let last = last.ok_or_else(|| invariant("a run has no entry"))?;
+        let at = revisions.revision(last.hash)?;
+        let (tree, view) = (at.tree.tree(), at.view.as_ref());
+        let stage = Uuid::parse(&run_stage(self.namespace, id)).map_err(|_| invariant("the stage of a run"))?;
+        let own = crate::run_stage::own_run(view, self.namespace)?.ok_or_else(|| invariant("no run on its branch"))?;
+        let results = crate::interop::records::measured(tree, view, &stage)?;
+        Ok(RunResults { results, elements: crate::run_results::elements(tree, view, &own)? })
     }
 
     fn is_writable(&self) -> bool {

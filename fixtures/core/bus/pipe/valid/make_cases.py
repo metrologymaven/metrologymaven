@@ -1035,7 +1035,22 @@ SHOW_VIEW = (
 REAL = {
     "request.list_requests@1": {
         "params_schema": obj_schema([], {"state": STATES}),
-        "result_schema": obj_schema(["requests"], {"requests": {"type": "array", "items": RECORD}}),
+        "result_schema": obj_schema(
+            ["requests"],
+            {
+                "note": {
+                    "type": "string",
+                    "description": "Said if a request is pending: what this version cannot do with it.",
+                },
+                "not_shown": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many requests of others there are. Only a person whom this computer confirmed "
+                    "sees them.",
+                },
+                "requests": {"type": "array", "items": RECORD},
+            },
+        ),
     },
     "request.withdraw_request@1": {
         "params_schema": obj_schema(["request"], {"request": RID}),
@@ -1102,6 +1117,8 @@ REAL_CASES = [
     ("list_params_bad_state", "request.list_requests@1", "params", {"state": "open"}),
     ("list_params_extra", "request.list_requests@1", "params", {"state": "pending", "x": 1}),
     ("list_result_empty", "request.list_requests@1", "result", {"requests": []}),
+    ("list_result_hidden", "request.list_requests@1", "result", {"not_shown": 2, "requests": []}),
+    ("list_result_none_hidden", "request.list_requests@1", "result", {"not_shown": 0, "requests": []}),
     ("list_result_record", "request.list_requests@1", "result", {"requests": [REC]}),
     (
         "list_result_resolved",

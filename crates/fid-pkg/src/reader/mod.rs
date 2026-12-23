@@ -443,6 +443,12 @@ impl<R: Read + Seek> PackageReader<R> {
         self.entries.iter().map(|e| e.name.as_str()).collect()
     }
 
+    /// Bytes of all entries together when unpacked, as the container states them, signatures and manifest included.
+    /// An entry that gives more than it states is refused when it is read.
+    pub fn unpacked_bytes(&self) -> u64 {
+        self.entries.iter().fold(0, |n, e| n.saturating_add(e.usize))
+    }
+
     /// Number of entries under `signatures/`.
     pub fn signature_count(&self) -> usize {
         self.entries.iter().filter(|e| is_signature(&e.name)).count()

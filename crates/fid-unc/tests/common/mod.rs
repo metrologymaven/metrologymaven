@@ -49,7 +49,7 @@ pub fn normal(mean: f64, u: f64, unit: UnitCode) -> Distribution {
     Distribution::normal(q(mean), q(u)).unwrap()
 }
 
-fn at(node: &str, port: &str) -> Endpoint {
+pub fn at(node: &str, port: &str) -> Endpoint {
     Endpoint { node: node.into(), port: port.into() }
 }
 

@@ -194,7 +194,7 @@ fn project_lines(result: &CValue) -> Vec<String> {
 const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
-/// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
+/// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
 /// `warning: <text>` for each of its `warnings`, and `doubt: <text>` for each of its `doubts`.
 fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
@@ -204,7 +204,7 @@ fn notices(result: &CValue, s: &mut String) {
     };
     let outcome = text(o.get("outcome"));
     let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
-    if let Some(outcome) = outcome.filter(|o| error.is_some() || o == "cancelled") {
+    if let Some(outcome) = outcome {
         s.push_str(&format!("outcome: {outcome}\n"));
     }
     if let Some(CValue::Obj(e)) = error {
@@ -214,11 +214,25 @@ fn notices(result: &CValue, s: &mut String) {
             }
         }
     }
+    // How something stands that a read shows, such as an old run, with the reason if it did not go well.
+    if let (Some(state), Some(why)) = (text(o.get("state")), text(o.get("why"))) {
+        s.push_str(&format!("state: {state}\nreason: {why}\n"));
+        if let Some(advice) = text(o.get("advice")) {
+            s.push_str(&format!("advice: {advice}\n"));
+        }
+    }
     for (label, key) in [("warning", "warnings"), ("doubt", "doubts")] {
         let Some(CValue::Arr(all)) = o.get(key) else { continue };
         for w in all.iter().take(MAX_WARNINGS) {
             let said = match w {
-                CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
+                CValue::Obj(w) => {
+                    let detail = match w.get("detail") {
+                        Some(CValue::Obj(d)) => text(d.get("text")),
+                        d => text(d),
+                    };
+                    let coded = |d: String| text(w.get("code")).map_or(d.clone(), |c| format!("{c}: {d}"));
+                    text(w.get("message")).or_else(|| detail.map(coded)).or_else(|| text(w.get("code")))
+                }
                 w => text(Some(w)),
             };
             let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
