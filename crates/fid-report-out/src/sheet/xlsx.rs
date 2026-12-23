@@ -20,7 +20,7 @@ pub const EXPORT_SPREADSHEET: &str = "report.export_spreadsheet@1";
 /// The name of the sheet that says what the report does not show.
 const LEFT_OUT_SHEET: &str = "Not in this report";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("xlsx", "1.2.0");
+const RENDERER: (&str, &str) = ("xlsx", "1.3.0");
 /// Most rows of a sheet, the header included.
 pub const MAX_ROWS: usize = 1_048_576;
 /// Most columns of a sheet.

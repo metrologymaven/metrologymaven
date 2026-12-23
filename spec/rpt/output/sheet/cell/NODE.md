@@ -51,6 +51,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-013** When a table has the look of a form with a heading, every row shall have this heading in a first column `Table`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-014** When a table signs its texts itself, the notes of a row shall be in the notes column of this row, and a table in which one sign could have two meanings shall be refused.
 - **REQ-RPT.OUTPUT.SHEET.CELL-015** When a report with a table has the block `rpt.about.left_out`, the conversion shall add its lines as the rows of a last table `not_in_this_report`, so that a workbook has a sheet and a CSV export a file of its own for what the report does not show. Each row shall have the digest of the report and that of the state of the project, since the file can stay beside those of a later export.
+- **REQ-RPT.OUTPUT.SHEET.CELL-016** Where a table without stages has a title for a column, a cell of the kind `source_value` with a plain decimal number, alone or followed by a blank and a unit of the formatter other than `dms`, shall become a numeric cell as in REQ-001, with the digits as they stand. So a negative number of another file is a number and no text with an apostrophe.
 
 ## Acceptance criteria
 
@@ -62,6 +63,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **AC-6** Given a report with a value above its limit, then the notes of its row have "above max"; given a table without rows beside one with rows, then only the second is converted.
 - **AC-7** (CELL-012) Given the text `1.5`, U+202E, `9.8`, then the cell has U+FFFD between the two numbers.
 - **AC-8** (CELL-015) Given a report that says in two lines what it does not show, then the last CSV file and the last sheet before the metadata have these two lines, and the other tables are as without them.
+- **AC-9** (CELL-016) Given the cells `-0.012 mm`, `none` and `20.05 mm` of the kind `source_value` or `text` in the column `Deviation`, then the column is `Deviation [mm]` with the numbers -0.012 and 20.05 and the text `none`; the text `-x` still gets its apostrophe.
 
 ## Design
 

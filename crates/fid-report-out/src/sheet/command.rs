@@ -142,7 +142,7 @@ impl Resolved {
 }
 
 enum Output {
-    Csv(ExportName),
+    Csv(ExportName, csv::DecimalMark),
     Spreadsheet { name: ExportName, units: UnitOverrideMode },
 }
 
@@ -186,7 +186,15 @@ impl Request {
         let overwrite = flag(&mut p, "overwrite")?;
         let dry_run = flag(&mut p, "preview")?;
         let output = match command {
-            csv::EXPORT_CSV => Output::Csv(ExportName::base(&string(&mut p, "base")?, csv::LEFT_OUT_FILE.len())?),
+            csv::EXPORT_CSV => {
+                let base = ExportName::base(&string(&mut p, "base")?, csv::LEFT_OUT_FILE.len())?;
+                let mark = match p.remove("decimal_mark") {
+                    None => csv::DecimalMark::Point,
+                    Some(CValue::Str(s)) => csv::DecimalMark::parse(&s).ok_or_else(|| bad("decimal_mark"))?,
+                    _ => return Err(bad("decimal_mark")),
+                };
+                Output::Csv(base, mark)
+            }
             xlsx::EXPORT_SPREADSHEET => {
                 let name = ExportName::ending(&string(&mut p, "name")?, ".xlsx")?;
                 let units = match p.remove("units") {
@@ -210,15 +218,16 @@ impl Request {
         let overwrite = self.overwrite;
         let mut leftovers = None;
         let files = match self.output {
-            Output::Csv(base) => {
-                let req = csv::CsvRequest { report: &report, root: &root, base: base.as_str(), overwrite, si: false };
+            Output::Csv(base, decimal_mark) => {
+                let base = base.as_str();
+                let req = csv::CsvRequest { report: &report, root: &root, base, overwrite, si: false, decimal_mark };
                 if self.dry_run {
                     let files = csv::check(&req, &env.sink, env.principal)?;
-                    leftovers = Some(csv::leftovers(&req, &env.sink, &files)?);
+                    leftovers = Some(csv::leftovers(&req, &env.sink, &files, vec![])?);
                     files
                 } else {
                     let staged = csv::prepare(&req, &env.sink, env.principal)?;
-                    leftovers = Some(csv::leftovers(&req, &env.sink, &staged.receipts())?);
+                    leftovers = Some(csv::leftovers(&req, &env.sink, &staged.receipts(), vec![])?);
                     publish(env.journal, staged.event(), || staged.place())?
                 }
             }
@@ -323,7 +332,7 @@ pub fn invoke_mcp(tool: &str, params: &[u8], env: &mut SheetEnv<'_>) -> Result<V
 /// Full argv including `fid report`. The adapter always returns canonical JSON;
 /// the CLI host may choose a human presentation when `--json` is absent.
 pub fn invoke_cli(args: &[&str], env: &mut SheetEnv<'_>) -> Result<Vec<u8>, CommandError> {
-    if args.len() > 14 || args.iter().fold(0usize, |n, arg| n.saturating_add(arg.len())) > MAX_PARAMS_BYTES {
+    if args.len() > 16 || args.iter().fold(0usize, |n, arg| n.saturating_add(arg.len())) > MAX_PARAMS_BYTES {
         return Err(bad("arguments"));
     }
     let ["fid", "report", verb, rest @ ..] = args else { return Err(bad("command")) };
@@ -346,9 +355,9 @@ pub fn invoke_cli(args: &[&str], env: &mut SheetEnv<'_>) -> Result<Vec<u8>, Comm
             // An explicit equals sign disambiguates file names starting with "--".
             arg if arg.starts_with("--name=") => ("name", CValue::Str(arg[7..].to_owned())),
             arg if arg.starts_with("--base=") => ("base", CValue::Str(arg[7..].to_owned())),
-            "--resolved" | "--root" | "--name" | "--base" | "--units" => {
+            "--resolved" | "--root" | "--name" | "--base" | "--units" | "--decimal-mark" => {
                 let s = args.next().filter(|s| !s.starts_with("--")).ok_or_else(|| bad("missing argument"))?;
-                (&arg[2..], CValue::Str(s.to_owned()))
+                (if arg == "--decimal-mark" { "decimal_mark" } else { &arg[2..] }, CValue::Str(s.to_owned()))
             }
             _ => return Err(bad("option")),
         };

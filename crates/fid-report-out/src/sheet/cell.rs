@@ -5,6 +5,8 @@
 //! - A value with a marker becomes a text that holds the marker. What else has to be shown with a value
 //!   (its labels, such as `claimed`) goes into a notes column.
 //! - An angle in degrees, minutes and seconds is a text, because it is no decimal number.
+//! - A number that a report repeats from another file, such as `-0.012 mm`, becomes one in the same way if its column
+//!   has a title that can take the unit.
 //! - A text that a spreadsheet could take for a formula gets an apostrophe in front.
 //!
 //! The document can come from a file, so a number is one only if it is written like one, and whatever
@@ -393,7 +395,12 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
             return Err("a row with another number of cells than the header");
         }
         let mut notes = Notes::default();
-        let mut out = cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?;
+        let of_title = titles.iter().map(|column| !column.title.is_empty());
+        let mut out: Vec<Raw> = Vec::new();
+        for (c, titled) in cells.iter().zip(of_title) {
+            let repeated = if titled { repeated_number(c) } else { None };
+            out.push(repeated.map_or_else(|| cell(c, &mut notes), Ok)?);
+        }
         // A table that signs its texts itself has the notes of each row.
         for note in of_rows.get(rows.len()).unwrap_or(&no_notes) {
             notes.add(note);
@@ -417,6 +424,20 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
         rows.iter_mut().for_each(|row| row.insert(0, Raw::Text(band.text.clone())));
     }
     Ok(Grid { titles, rows })
+}
+
+/// The number of a cell that repeats a value with the digits of its source, with a unit of the formatter or without
+/// one. Nothing is lost: the digits stay as they are.
+fn repeated_number(v: &CValue) -> Option<Raw> {
+    let o = object(v).ok()?;
+    if text(o, "kind") != Ok("source_value") {
+        return None;
+    }
+    let whole = text(o, "text").ok()?;
+    let (number, symbol) = whole.split_once(' ').unwrap_or((whole, ""));
+    let unit = if symbol.is_empty() { "" } else { unit(symbol).ok().filter(|u| !u.is_empty())? };
+    // An angle in degrees, minutes and seconds is no decimal number.
+    (is_decimal(number) && unit != Unit::Dms.symbol()).then(|| Raw::Number { canonical: number.to_owned(), unit })
 }
 
 /// A cell with its `kind`.

@@ -442,3 +442,20 @@ fn a_form_keeps_its_heading_and_its_word_for_no_rows() {
     assert_eq!(of(band, "[]"), ["Table |  | Value", "Part Identity | none | "]);
     assert_eq!(of("{}", "[]"), [" | Value", "none | "]);
 }
+
+/// AC-9: a number that a report repeats from another file is a number with its unit in the title. What is no plain number
+/// stays a text, and so does everything in a table without titles, where the column can take no unit.
+#[test]
+fn ac9_a_repeated_number_is_a_number() {
+    let of = |s: &str| format!(r#"{{"kind":"source_value","text":"{s}"}}"#);
+    let cells = ["-0.012 mm", "20.050 mm", "none", "+0.1 mm", "2.5E-05 mm", "1 inch", "-x", "007 mm"];
+    let shown_ = shown(&column(&cells.map(of)).unwrap());
+    let expected =
+        ["Measured [mm]", "#-0.012/3", "#20.050/3", "none", "'+0.1 mm", "2.5E-05 mm", "1 inch", "'-x", "007 mm"];
+    assert_eq!(shown_, expected);
+    assert_eq!(shown(&column(&["3", "12"].map(of)).unwrap()), ["Measured", "#3/0", "#12/0"]);
+    // A name is no number, whatever it looks like, and an angle in degrees, minutes and seconds is none either.
+    assert_eq!(shown(&column(&[words("1.5 mm"), of("5 dms")]).unwrap()), ["Measured", "1.5 mm", "5 dms"]);
+    let bare = format!(r#"{{"header":[""],"rows":[[{}]],"schema":"resolved_table@1"}}"#, of("1.5 mm"));
+    assert_eq!(shown(&convert(&bare).unwrap()), ["", "1.5 mm"]);
+}

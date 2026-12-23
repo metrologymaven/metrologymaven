@@ -4,7 +4,9 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::{ResolvedPage, ResolvedReport};
-use fid_report_out::sheet::csv::{check, files, leftovers, prepare, CsvRequest, MAX_TABLES};
+use fid_report_out::sheet::csv::{
+    check, files, files_of, leftovers, planned_event, prepare, CsvRequest, DecimalMark, MAX_TABLES,
+};
 use fid_report_out::sheet::SheetExportError;
 use fid_report_out::{ExportError, ExportMeta, ExportReceipt, ExportSink, ExportedFile, RendererVersion};
 use fid_types::Digest;
@@ -68,7 +70,14 @@ fn bracket() -> ResolvedReport {
 }
 
 fn request(report: &ResolvedReport, overwrite: bool) -> CsvRequest<'_> {
-    CsvRequest { report, root: "root://exports", base: "bracket", overwrite, si: false }
+    CsvRequest {
+        report,
+        root: "root://exports",
+        base: "bracket",
+        overwrite,
+        si: false,
+        decimal_mark: DecimalMark::Point,
+    }
 }
 
 fn expected() -> Vec<(String, Vec<u8>)> {
@@ -92,7 +101,7 @@ fn csv_of(payload: &str) -> String {
     report.pages.truncate(1);
     report.pages[0].blocks.truncate(1);
     report.pages[0].blocks[0].payload = parse(payload.as_bytes()).unwrap();
-    String::from_utf8(files(&report, "t", false).unwrap().swap_remove(0).1).unwrap()
+    String::from_utf8(files(&report, "t", false, DecimalMark::Point).unwrap().swap_remove(0).1).unwrap()
 }
 
 /// What a program reads that splits fields at `separator` and takes quotes away only around a field.
@@ -130,7 +139,7 @@ fn ac1_the_bracket_report_gives_the_expected_files() {
     let CValue::Obj(event) = event else { panic!() };
     assert_eq!(event["files"], CValue::Arr(receipts.iter().map(ExportReceipt::to_value).collect()));
     assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
-    let renderer = [("id", "csv"), ("version", "1.3.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+    let renderer = [("id", "csv"), ("version", "1.4.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
     assert_eq!(event["renderer"], CValue::Obj(renderer.into()));
     assert_eq!(
         (&event["type"], &event["overwrite"]),
@@ -256,11 +265,11 @@ fn direct_render_cannot_use_a_number_to_bypass_text_quoting() {
             vec![number("1,2;\"\u{200b}＝1\t@2\r\n+3", 0)],
         ],
     };
-    let csv = render(&table);
+    let csv = render(&table, DecimalMark::Point);
     assert_eq!(read_by(&csv, ','), ["Value", "1.250", "'1.250", "'=1+1", "'1,2;\"\u{200b}'＝1\t'@2\r\n'+3", ""]);
     assert!(csv.starts_with("Value\r\n1.250\r\n"));
     let plus = SheetTable { rows: vec![vec![number("+0.1", 1)]], ..table };
-    assert_eq!(read_by(&render(&plus), ','), ["Value", "'+0.1", ""]);
+    assert_eq!(read_by(&render(&plus, DecimalMark::Point), ','), ["Value", "'+0.1", ""]);
 }
 
 /// AC-4: an existing file stops the export before anything is in place.
@@ -291,7 +300,7 @@ fn ac5_every_number_matches_the_corresponding_pdf_text() {
     use fid_report_pdf::text::FontSet;
 
     let report = bracket();
-    let exported = files(&report, "bracket", false).unwrap();
+    let exported = files(&report, "bracket", false, DecimalMark::Point).unwrap();
     let mut csv = Vec::new();
     for (i, (_, bytes)) in exported.iter().take(2).enumerate() {
         // The first table numbers its three stages. In the second, CSV orders
@@ -366,9 +375,10 @@ fn many_tables_have_a_name_each() {
         pages: vec![ResolvedPage { blocks: vec![block.clone(); n], ..page.clone() }],
         ..report.clone()
     };
-    let names: Vec<String> = files(&of(MAX_TABLES), "b", false).unwrap().into_iter().map(|(n, _)| n).collect();
+    let names: Vec<String> =
+        files(&of(MAX_TABLES), "b", false, DecimalMark::Point).unwrap().into_iter().map(|(n, _)| n).collect();
     assert_eq!((names[0].as_str(), names[99].as_str(), names[199].as_str()), ("b-01.csv", "b-100.csv", "b-200.csv"));
-    let e = files(&of(MAX_TABLES + 1), "b", false).unwrap_err();
+    let e = files(&of(MAX_TABLES + 1), "b", false, DecimalMark::Point).unwrap_err();
     assert_eq!(e.to_string(), "report.unsupported_block{too many tables}");
 }
 
@@ -427,7 +437,7 @@ const PLAIN: &str = r#"{"schema":"resolved_table@1","header":["Name","Measured",
 /// What the report does not show is in a file of its own after the tables, and changes none of those.
 #[test]
 fn what_is_missing_is_in_the_last_file() {
-    let before = fid_report_out::sheet::csv::files(&bracket(), "b", false).unwrap();
+    let before = fid_report_out::sheet::csv::files(&bracket(), "b", false, DecimalMark::Point).unwrap();
     let mut report = bracket();
     let mut block = report.pages[0].blocks[0].clone();
     block.kind = fid_report::doc::BlockKindId::new("text").unwrap();
@@ -439,7 +449,7 @@ fn what_is_missing_is_in_the_last_file() {
     ];
     block.payload = CValue::Obj(payload.map(|(k, v)| (k.to_owned(), v)).into());
     report.pages[0].blocks.push(block);
-    let after = fid_report_out::sheet::csv::files(&report, "b", false).unwrap();
+    let after = fid_report_out::sheet::csv::files(&report, "b", false, DecimalMark::Point).unwrap();
     let tables = before.len() - 1;
     assert_eq!(after[..tables], before[..tables]);
     assert_eq!(after.len(), before.len() + 1);
@@ -465,7 +475,7 @@ fn only_files_that_the_export_before_wrote_are_named() {
     }
     let named = || {
         let planned = check(&now, &root.sink(), Principal::Agent).unwrap();
-        leftovers(&now, &root.sink(), &planned).unwrap()
+        leftovers(&now, &root.sink(), &planned, vec![]).unwrap()
     };
     // No export has been here, and a record that is none or an old one says nothing.
     assert_eq!(named(), none);
@@ -498,10 +508,67 @@ fn only_files_that_the_export_before_wrote_are_named() {
     fs::write(root.dir.join("bracket-04.csv"), b"mine").unwrap();
     let left = ["bracket-03.csv", "bracket-not-in-report.csv"];
     let staged = prepare(&now, &root.sink(), Principal::Agent).unwrap();
-    assert_eq!(leftovers(&now, &root.sink(), &staged.receipts()).unwrap(), left);
+    assert_eq!(leftovers(&now, &root.sink(), &staged.receipts(), vec![]).unwrap(), left);
     staged.place().unwrap();
     assert_eq!(fs::read(root.dir.join("bracket-12.csv")).unwrap(), b"part,length\r\n12,20.03\r\n");
     assert_eq!(fs::read(root.dir.join("bracket-04.csv")).unwrap(), b"mine");
     // The next export finds the record of this one, which replaced all its files.
     assert_eq!(named(), none);
+    // The journal knows every export into this folder. Another one with a table of the same name is in another folder.
+    let file = |name: &str, bytes: &[u8], root: &str| {
+        let sha256 = Digest::from_bytes(fid_canon::digest_bytes(bytes).0);
+        format!(
+            r#"{{"bytes":"{}","name":"{name}","root":"root://{root}","sha256":"{}"}}"#,
+            bytes.len(),
+            sha256.as_str()
+        )
+    };
+    let event = |command: &str, files: &[String]| {
+        parse(format!(r#"{{"files":[{}],"type":"{command}"}}"#, files.join(",")).as_bytes()).unwrap()
+    };
+    let old_files = old.map(|(name, bytes)| file(name, bytes, "exports"));
+    let earlier = files_of(&event("report.export_csv@1", &old_files), "root://exports");
+    assert_eq!(earlier.len(), 3);
+    let planned = check(&now, &root.sink(), Principal::Agent).unwrap();
+    let found = leftovers(&now, &root.sink(), &planned, earlier).unwrap();
+    assert_eq!(found, left);
+    assert!(files_of(&event("report.export_html@1", &old_files), "root://exports").is_empty());
+    assert!(files_of(&event("report.export_csv@1", &old_files), "root://other").is_empty());
+    // What a real export journals can be read back, and a dry run plans the same event with the older files in it.
+    let staged = prepare(&now, &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(files_of(&staged.event(), "root://exports").len(), planned.len());
+    let CValue::Obj(mut event) = planned_event(&now, &planned, &found) else { panic!() };
+    let names = event.remove("leftovers").unwrap();
+    assert_eq!(names, CValue::Arr(left.map(|n| CValue::Str(n.to_owned())).into()));
+    assert_eq!(CValue::Obj(event), staged.event());
+}
+
+/// AC-8: a spreadsheet that is set to decimal commas splits at semicolons and reads the numbers right.
+#[test]
+fn ac8_numbers_with_decimal_commas() {
+    use fid_report_out::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
+    use fid_report_out::sheet::csv::render;
+
+    let text = |s: &str| Cell::Text(SafeText::new(s));
+    let number = |s: &str, decimals| Cell::Number { canonical: s.into(), decimals };
+    let table = SheetTable {
+        name: "table_01".into(),
+        block: "test".into(),
+        header: ["Value [mm]", "Note", "Limits", "Points"]
+            .map(|t| HeaderCell { text: SafeText::new(t), unit: None })
+            .into(),
+        rows: vec![vec![number("20.013", 3), text("a;b"), text("min 19.95 mm, max 20.05 mm"), number("1200", 0)]],
+    };
+    let csv = render(&table, DecimalMark::Comma);
+    assert_eq!(csv, "Value [mm];Note;Limits;Points\r\n20,013;\"a;b\";min 19.95 mm, max 20.05 mm;1200\r\n");
+    let first = "Value [mm],Note,Limits,Points\r\n20.013,a;b,\"min 19.95 mm, max 20.05 mm\",1200\r\n";
+    assert_eq!(render(&table, DecimalMark::Point), first);
+    // A row that starts with a negative number has its own number in front here too.
+    let table = SheetTable { header: table.header[..1].into(), rows: vec![vec![number("-0.5", 1)]], ..table };
+    assert_eq!(render(&table, DecimalMark::Comma), "Row;Value [mm]\r\n1;-0,5\r\n");
+    let report = bracket();
+    let root = Root::new("comma");
+    let comma = CsvRequest { decimal_mark: DecimalMark::Comma, ..request(&report, false) };
+    let CValue::Obj(event) = prepare(&comma, &root.sink(), Principal::Agent).unwrap().event() else { panic!() };
+    assert_eq!(event["decimal_mark"], CValue::Str("comma".into()));
 }

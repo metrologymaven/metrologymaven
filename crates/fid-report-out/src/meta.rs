@@ -46,6 +46,19 @@ pub struct ExportedFile {
     pub sha256: Digest,
 }
 
+impl ExportedFile {
+    /// A file as the metadata record names it, or as the receipt in the journal does.
+    pub fn from_value(file: &CValue) -> Option<ExportedFile> {
+        let CValue::Obj(file) = file else { return None };
+        let text = |key: &str| if let Some(CValue::Str(s)) = file.get(key) { Some(s.as_str()) } else { None };
+        let bytes = match file.get("bytes")? {
+            CValue::U64(bytes) => *bytes,
+            _ => text("bytes")?.parse().ok()?,
+        };
+        Some(ExportedFile { name: text("name")?.to_owned(), bytes, sha256: Digest::parse(text("sha256")?).ok()? })
+    }
+}
+
 /// The metadata record (`REQ-RPT.OUTPUT.META-001`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportMeta {
@@ -90,16 +103,7 @@ impl ExportMeta {
             return None;
         }
         let Some(CValue::Arr(files)) = record.get("files") else { return None };
-        let file = |file: &CValue| {
-            let CValue::Obj(file) = file else { return None };
-            let text = |key: &str| if let Some(CValue::Str(s)) = file.get(key) { Some(s.as_str()) } else { None };
-            Some(ExportedFile {
-                name: text("name")?.to_owned(),
-                bytes: text("bytes")?.parse().ok()?,
-                sha256: Digest::parse(text("sha256")?).ok()?,
-            })
-        };
-        files.iter().map(file).collect()
+        files.iter().map(ExportedFile::from_value).collect()
     }
 
     /// The record as RFC 8785 canonical JSON.

@@ -95,8 +95,19 @@ fn params(workbook: bool) -> CValue {
         let what =
             "What the names of the new files begin with, for example report: then the first one is report-01.csv.";
         fields.insert("base", name(what, MAX_EXPORT_NAME_BYTES - csv::LEFT_OUT_FILE.len()));
+        let what = "point: 20.013 with commas between the fields. comma: 20,013 with semicolons between them, for a \
+                    spreadsheet that is set to decimal commas, as in Germany. Such a program reads 20.013 as 20013.";
+        fields.insert(
+            "decimal_mark",
+            obj([
+                ("type", text("string")),
+                ("enum", strings(&csv::DecimalMark::NAMES)),
+                ("default", text("point")),
+                ("description", text(what)),
+            ]),
+        );
     }
-    closed(fields, &["overwrite", "preview", "units"])
+    closed(fields, &["decimal_mark", "overwrite", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
     let max = if workbook { 1 } else { csv::MAX_TABLES + 1 };
@@ -114,8 +125,9 @@ fn result(workbook: bool) -> CValue {
     ]);
     if !workbook {
         let said =
-            "Files that the export before with the same base wrote and this one does not replace, unchanged since. \
-                    They show an earlier report. Any other file of such a name is not named.";
+            "Files that exports before with the same base wrote and this one does not replace, unchanged since. They \
+             show an earlier report. They are named each time, as long as they are there. Any other file of such a \
+             name is not named.";
         let names = obj([
             ("type", text("array")),
             ("items", obj([("type", text("string"))])),
@@ -150,7 +162,15 @@ fn export(workbook: bool) -> Result<CommandDef, DefError> {
             "Write one worksheet per report table and a metadata sheet. SI requires a report resolved in SI units.",
         )
     } else {
-        (csv::EXPORT_CSV,"Export report tables as CSV","Write numbered CSV files and a metadata file together. A dry run checks every destination without placing files.")
+        (
+            csv::EXPORT_CSV,
+            "Export report tables as CSV",
+            "Write numbered CSV files and a metadata file together. A dry run checks every destination without placing \
+             files. A spreadsheet that is set to decimal commas, as in Germany, reads 20.013 in such a file as 20013: \
+             use decimal_mark comma for it, or export-spreadsheet, whose workbook has numbers that every setting \
+             reads right. Files of an earlier export with the same base that this one does not replace stay in the \
+             folder. The answer names them in leftovers, that of a dry run too.",
+        )
     };
     CommandDef::from_value(obj([
         ("id", text(wire_id(id))),

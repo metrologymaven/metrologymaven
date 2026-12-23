@@ -27,7 +27,7 @@ fn find(file: &[u8], part: &str) -> usize {
 fn ac1_the_bracket_report_gives_the_recorded_file() {
     let fonts = FontSet::bundled().unwrap();
     let layout = lay_out(&parse(BRACKET.as_bytes()).unwrap(), &Setup::default(), &fonts).unwrap();
-    const CSV: &str = r#""id":"csv","version":"1.3.0""#;
+    const CSV: &str = r#""id":"csv","version":"1.4.0""#;
     assert_eq!(META.matches(CSV).count(), 1);
     // Only an export of several files names them.
     let meta = format!("{{{}", &META[META.find(r#""formatters""#).unwrap()..]);
