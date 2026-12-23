@@ -136,6 +136,10 @@ pub struct ShowBudgetResult {
     pub model_digest: String,
     #[fid(description = "The budget as lines of text, as a table or as CSV.")]
     pub printout: Vec<String>,
+    #[fid(
+        description = "True for CSV: a terminal shows the lines of printout and nothing else, so that they can go into a file."
+    )]
+    pub printout_only: bool,
     #[fid(description = "provisional: no uncertainty expert has reviewed these rules.")]
     pub interpretation: String,
 }
@@ -180,7 +184,7 @@ pub fn show_budget(ctx: &mut PropagateCtx<'_>, params: ShowBudgetParams) -> Resu
     let (line, why) = select::judge(ctx, &prepared, Kind::Auto)?;
     let budget = Budget::new(&prepared, line.as_ref(), why)?;
     let printout = if csv { budget.csv() } else { budget.table() };
-    Ok(ShowBudgetResult { printout, ..budget.result })
+    Ok(ShowBudgetResult { printout, printout_only: csv, ..budget.result })
 }
 
 fid_commands![show_budget];
@@ -249,6 +253,7 @@ impl Budget {
             model: format!("{}@{}", reference.id, reference.semver),
             model_digest: digest.as_str().to_owned(),
             printout: Vec::new(),
+            printout_only: false,
             interpretation: "provisional".to_owned(),
         };
         let total = used.map(|o| [o.u_c, o.k, o.u_expanded]);
@@ -351,6 +356,17 @@ fn entries(
 fn plain(x: f64) -> String {
     let s = shortest(x);
     s.strip_suffix(".0").map_or(s.clone(), str::to_owned)
+}
+
+/// A probability in percent with up to four decimals, and never 100 for one that is less.
+fn percent(p: f64) -> String {
+    let s = format!("{:.4}", p * 100.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "100" && p < 1.0 {
+        "more than 99.9999".to_owned()
+    } else {
+        s.to_owned()
+    }
 }
 
 /// The power of ten of the first digit of `x` after it was rounded to three digits. Read from the digits, because a
@@ -523,7 +539,7 @@ impl Budget {
                 let ends = read(low).zip(read(high));
                 ends.zip(read(p)).map(|((low, high), p)| {
                     let end = |x| value_text(x, u, self.unit);
-                    format!("{} to {} with {} %", end(low), end(high), plain((p * 1e4).round() / 1e2))
+                    format!("{} to {} with {} %", end(low), end(high), percent(p))
                 })
             }
             _ => None,
@@ -648,6 +664,7 @@ impl ShowBudgetResult {
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("in_force_is_this".to_owned(), CValue::Bool(self.in_force_is_this)),
             ("printout".to_owned(), texts(&self.printout)),
+            ("printout_only".to_owned(), CValue::Bool(self.printout_only)),
             ("warnings".to_owned(), texts(&self.warnings)),
         ]);
         for (key, row) in [
@@ -699,5 +716,7 @@ mod tests {
         assert_eq!(beside(10.004, 0.0005), "10.004000");
         assert_eq!(beside(10.004, 123.0), "10");
         assert_eq!((plain(2.0), plain(2.5)), ("2".to_owned(), "2.5".to_owned()));
+        let said = [0.95, 0.9973, 0.99999, 0.999_999_99, 1.0].map(percent);
+        assert_eq!(said, ["95", "99.73", "99.999", "more than 99.9999", "100"]);
     }
 }

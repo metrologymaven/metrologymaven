@@ -125,7 +125,16 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 /// project that the result is about, and the result as canonical JSON. What a command made for a person
 /// to read follows ([`printout`]), then what nobody must miss in the result ([`notices`]), on lines of their own. Control characters in text from the bus are
 /// replaced.
+///
+/// A result that says `printout_only` is its lines and nothing else, for a file or another program.
 pub fn render_human(env: &Envelope) -> String {
+    if let (None, Some(CValue::Obj(o))) = (&env.error, &env.result) {
+        if o.get("printout_only") == Some(&CValue::Bool(true)) {
+            let mut lines = String::new();
+            printout(&CValue::Obj(o.clone()), &mut lines);
+            return lines;
+        }
+    }
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
         s.push_str(&format!("journal entry: {}\n", sanitize(h)));

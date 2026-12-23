@@ -7,7 +7,7 @@
 //! it is used ([`Foot::lever`]).
 //!
 //! What is left out: errors across the line make a distance `d` longer by about `u^2 / d`, and those across the plane of
-//! an angle do the same to it. [`clear_of_zero`] is the limit for that, and [`tilt_is_small`] the one for a plane, whose
+//! an angle do the same to it. [`follows_its_ends`] is the limit for that, and [`tilt_is_small`] the one for a plane, whose
 //! tilt `t` makes the distance shorter by about `d t^2` [limits provisional].
 //!
 //! Determinism: D0. KNP-1: no FMA, no `f64::min`/`max`.
@@ -68,6 +68,13 @@ pub fn clear_of_zero(value: f64, u: f64) -> bool {
     value >= CLEAR * u
 }
 
+/// The same between two points, or two directions, that are `loose` apart from each other without their correlation. The
+/// correlation is that along the line and need not hold across it, where errors make the value larger by up to about
+/// `loose^2 / value`. So the less is left along the line, the farther from zero the value has to be.
+pub fn follows_its_ends(value: f64, u: f64, loose: f64) -> bool {
+    clear_of_zero(value, u) && SHIFT * u * value >= loose * loose
+}
+
 /// Whether a plane at this distance follows its tilt in a straight line.
 pub fn tilt_is_small(distance: f64, tilt: f64, u: f64) -> bool {
     distance * tilt * tilt <= SHIFT * u
@@ -103,6 +110,7 @@ mod tests {
         assert!((spread(3.0, 4.0, 0.0, 12.0).unwrap() - 13.0).abs() < 1e-14);
         assert!((spread(1.0, 1.0, 1.0 - 1e-12, 0.0).unwrap() / 2e-12_f64.sqrt() - 1.0).abs() < 1e-4);
         assert!(clear_of_zero(10.0, 1.0) && !clear_of_zero(9.9, 1.0));
+        assert!(follows_its_ends(10.0, 1.0, 1.0) && !follows_its_ends(100.0, 0.1, 1.1));
         assert!(tilt_is_small(1.0, 1e-4, 1e-7) && !tilt_is_small(1.0, 1e-3, 1e-6));
     }
 }

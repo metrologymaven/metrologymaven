@@ -972,3 +972,41 @@ fn what_a_script_connected_can_be_released() {
     assert_eq!((text(&d, "uncertainty_author_kind"), text(&d, "rule_author_kind")), ("script".into(), "script".into()));
     assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
 }
+
+/// `UNC.UEC.BUDGET` AC-6 with the command itself: the characteristic of a file may be called anything, and a reader of
+/// CSV gets the name back in its field.
+#[test]
+fn any_name_survives_the_csv_of_a_budget() {
+    let p = Project::empty("budget-names");
+    let name = r#"=1+1,"x" y"#;
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    p.import("one", &[(&quoted, "10.004")]);
+    // A name in a model is of a narrower kind, so this model names none.
+    let mut parts = budget("any", "C01", &[(1.0, input("indication", "length", normal(0.0, 4e-7, M)))], None);
+    parts.outputs[0].characteristic = None;
+    let model = p.store(parts);
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+    let bind = [("model", s(&model)), ("chars", list(&[name])), ("map", list(&["indication:value"]))];
+    p.done(false, "unc.bind_model@1", &bind);
+    let got = p.done(false, BUDGET, &[("result", s(name)), ("format", s("csv"))]);
+    assert_eq!(get(&got, "printout_only"), &CValue::Bool(true));
+    let rows: Vec<Vec<String>> = texts(&got, "printout").iter().map(|l| fields(l)).collect();
+    assert!(rows.iter().all(|r| r.len() == 11), "{rows:?}");
+    let own = rows.iter().find(|r| r[1] == "indication").unwrap();
+    assert_eq!(own[7], text(&got, "characteristic"));
+    assert!(own[7].ends_with(name));
+}
+
+/// The fields of one line of RFC 4180.
+fn fields(line: &str) -> Vec<String> {
+    let (mut out, mut quoted, mut chars) = (vec![String::new()], false, line.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => out.last_mut().unwrap().push(chars.next().unwrap()),
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
+}

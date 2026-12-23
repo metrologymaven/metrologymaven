@@ -14,7 +14,7 @@ use fid_canon::CValue;
 use fid_fit::contract::{AlgorithmId, FittedFeature};
 use fid_fit_cmd::{num, obj, shape, text};
 use fid_geo_cmd::valued;
-use fid_kunc::contrib::pair::{self, clear_of_zero, spread, tilt_is_small};
+use fid_kunc::contrib::pair::{self, clear_of_zero, follows_its_ends, spread, tilt_is_small};
 use fid_kunc::dist::UnitCode;
 use fid_kunc::model::UncertaintyModel;
 use fid_num::NumError;
@@ -45,7 +45,9 @@ pub const ONLY_FEATURES: &str = "Only the errors of the two features are in this
 pub const CENTRE: &str = "The height of the plane at the centre of its points and its tilt are taken as independent, which holds for a least-squares plane whose points have independent errors of one size.";
 /// Said if a tilt was given and does not count.
 pub const NO_TILT: &str =
-    "The tilt of the plane is not in the model, because the plane is used at the centre of its points.";
+    "The tilt of the plane is not in the model, because the plane is used at the centre of its points, where a small one does not change the distance.";
+/// Two planes farther from parallel than this, in radians, have no distance that a model of it could be about.
+const PARALLEL: f64 = 1e-2;
 /// Said near a right angle.
 pub const THROUGH: &str = "The angle is close to 90 degrees. The model is for a value that passes through 90 degrees and is not folded back below it.";
 /// The contradiction of a correlation of zero.
@@ -220,7 +222,7 @@ impl Asked {
         let model = sum::model(&named, parts, unit, self.correlation)?;
         let linked = if self.correlation == 0.0 { INDEPENDENT } else { LINKED };
         let same = sides.0.points.is_some() && sides.0.points == sides.1.points;
-        let doubts = if same && self.correlation == 0.0 { vec![SAME_POINTS] } else { Vec::new() };
+        let doubts = if same && self.correlation == 0.0 { vec![SAME_POINTS.to_owned()] } else { Vec::new() };
         let map = parts.iter().map(|p| format!("{}:{}", p.id, if p.id == FIRST { "value" } else { "model" }));
         Ok(Answer { map: map.collect(), model, assumptions: vec![linked, ONLY_FEATURES], doubts, numbers: Vec::new() })
     }
@@ -236,7 +238,7 @@ pub struct Answer {
     /// What it takes for granted.
     pub assumptions: Vec<&'static str>,
     /// What speaks against what was stated.
-    pub doubts: Vec<&'static str>,
+    pub doubts: Vec<String>,
     /// The numbers of the answer by their names.
     pub numbers: Vec<(&'static str, f64)>,
 }
@@ -247,7 +249,7 @@ impl Answer {
         let list = |items: &[&str]| CValue::Arr(items.iter().map(|t| text(t)).collect());
         let mut out = obj([
             ("assumptions", list(&self.assumptions)),
-            ("doubts", list(&self.doubts)),
+            ("doubts", CValue::Arr(self.doubts.iter().map(|d| text(d)).collect())),
             ("interpretation", text("provisional")),
             ("map", CValue::Arr(self.map.iter().map(|m| text(m)).collect())),
             ("model", text(&model)),
@@ -278,6 +280,7 @@ pub fn derive_distance_model(
              least one of the two features is something else",
         )
     };
+    let mut between_planes = None;
     let foot = match ((&first, first.centre), (&second, second.centre)) {
         ((_, Some(a)), (_, Some(b))) => {
             if tilt.is_some() {
@@ -290,8 +293,16 @@ pub fn derive_distance_model(
             pair::over(a, centre, n).map_err(numeric)?
         }
         ((a, None), (b, None)) => {
-            let (from, (centre, n)) = a.plane()?.zip(b.plane()?).ok_or_else(unsupported)?;
-            pair::over(from.0, centre, n).map_err(numeric)?
+            let ((from, m), (centre, n)) = a.plane()?.zip(b.plane()?).ok_or_else(unsupported)?;
+            let apart = pair::angle(m, n).map_err(numeric)?;
+            if apart > PARALLEL {
+                return Err(unmet(&format!(
+                    "not_parallel: the planes are {apart:.2e} rad apart, so their distance is another one at every place. \
+                     Up to {PARALLEL} rad the distance is taken at the centre of the points of the first one"
+                )));
+            }
+            between_planes = Some(apart);
+            pair::over(from, centre, n).map_err(numeric)?
         }
     };
     let to_plane = first.centre.is_none() || second.centre.is_none();
@@ -310,23 +321,37 @@ pub fn derive_distance_model(
     let mut parts = vec![part(FIRST, u_first, 1.0), part(SECOND, u_second, -1.0)];
     parts.extend(used.map(|u| Part { id: TILT, u, unit: UnitCode::Radian, factor: lever }));
     let u = spread(u_first, u_second, asked.correlation, lever * used.unwrap_or(0.0)).map_err(numeric)?;
-    if !clear_of_zero(foot.distance, u) {
+    // Between points an error across the line counts once they are close. The distance from a plane has no such part.
+    let loose = if to_plane { 0.0 } else { spread(u_first, u_second, 0.0, 0.0).map_err(numeric)? };
+    if !follows_its_ends(foot.distance, u, loose) {
         return Err(unmet(&format!(
             "near_zero: the distance is {:.3e} m and its standard uncertainty would be {u:.2e} m. A distance cannot be \
-             negative, and closer to zero than {} standard uncertainties it does not follow the features in a straight \
-             line",
+             negative. This close to zero it does not follow the features in a straight line: it needs {} standard \
+             uncertainties, and more if the correlation leaves little of them, because it holds along the line between \
+             the features and not across it",
             foot.distance,
             pair::CLEAR
         )));
     }
-    if used.is_some_and(|t| !tilt_is_small(foot.distance, t, u)) {
+    if tilt.is_some_and(|t| !tilt_is_small(foot.distance, t, u)) {
         return Err(unmet("not_linear: with this tilt the distance no longer follows the plane in a straight line; check the unit of tilt"));
     }
     let mut answer = asked.answer(DERIVE_DISTANCE_MODEL, author, (&first, &second), &parts, UnitCode::Metre)?;
     if used.is_some() {
         answer.assumptions.push(CENTRE);
-    } else if tilt.is_some() {
+    } else if to_plane {
         answer.assumptions.push(NO_TILT);
+    }
+    if let Some(apart) = between_planes {
+        // Over the ten millimetres that the points of the next measurement may lie elsewhere.
+        let change = apart * 0.01;
+        if change > u {
+            answer.doubts.push(format!(
+                "The planes are {apart:.2e} rad apart, so their distance changes by {change:.1e} m over 10 mm, more than \
+                 its standard uncertainty. It is that at the centre of the points of the first plane, and other points \
+                 give another one."
+            ));
+        }
     }
     answer.numbers = vec![("distance", foot.distance), ("u_distance", u)];
     answer.numbers.extend(to_plane.then_some(("lever", foot.lever)));
@@ -351,10 +376,12 @@ pub fn derive_angle_model(
     let mixed = a_plane != b_plane;
     let angle = if mixed { FRAC_PI_2 - between } else { between };
     let square = !clear_of_zero(FRAC_PI_2 - between, u);
-    if !clear_of_zero(between, u) || (mixed && square) {
+    let loose = spread(t_first, t_second, 0.0, 0.0).map_err(numeric)?;
+    if !follows_its_ends(between, u, loose) || (mixed && square) {
         return Err(unmet(&format!(
             "near_parallel: the angle is {angle:.3e} rad and its standard uncertainty would be {u:.2e} rad. Closer than \
-             {} standard uncertainties to {} it does not follow the features in a straight line",
+             {} standard uncertainties to {}, or more if the correlation leaves little of them, it does not follow the \
+             features in a straight line",
             pair::CLEAR,
             if mixed { "0 or 90 degrees between a line and a plane" } else { "0" }
         )));

@@ -496,11 +496,18 @@ fn a_plane_away_from_its_centre_needs_its_direction() {
     near(number(&made, &["u_distance"]), 5f64.sqrt() * 1e-6, 1e-9);
     let made = p.done(false, DISTANCE, &pair(&above, &plane, &with));
     assert!(texts(&made, "assumptions").iter().any(|a| a.contains("not in the model")), "{made:?}");
-    // The centre of the one plane over another one.
+    // The centre of the one plane over another one, which is not quite parallel.
     let other = p.plane(moved(c, [0.04, 0.0, 0.05]), 1e-3);
     let made = p.done(false, DISTANCE, &pair(&other, &plane, &with));
     near(number(&made, &["distance"]), 0.05, 1e-9);
     near(number(&made, &["lever"]), 0.04, 1e-9);
+    let [doubt] = texts(&made, "doubts").try_into().unwrap();
+    assert!(doubt.contains("other points give another one"), "{doubt}");
+    let turned = p.plane(moved(c, [0.0, 0.0, 0.05]), 0.02);
+    assert!(p.refused_by(DISTANCE, &pair(&turned, &plane, &with)).contains("not_parallel"));
+    // Over the centre a small tilt does nothing, and a large one is not small.
+    let large = [&known[..], &[("tilt", 1e-2)]].concat();
+    assert!(p.refused_by(DISTANCE, &pair(&above, &plane, &large)).contains("not_linear"));
 }
 
 /// AC-3.
@@ -582,6 +589,19 @@ fn the_spread_of_features_moved_at_random() {
         near(deviation(&(0..TRIALS).map(distance).collect::<Vec<_>>()), u, within);
     }
 
+    // A correlation along the line says nothing about the errors across it. At the limit they still do little.
+    let (r, side) = (0.9, 2f64.sqrt() * 1e-6);
+    let left = side * (1.0_f64 - r).sqrt();
+    let along = 1.01 * 10.0 * side * side / left;
+    let made = [("u_first", 1e-6), ("u_second", 1e-6), ("correlation", r)];
+    let made = p.done(false, DISTANCE, &pair(&origin, &p.sphere(moved(c, [along, 0.0, 0.0])), &made));
+    let distance = |_| {
+        let ([a, b], [free_a, free_b]) = (draws.two(1e-6, 1e-6, r), draws.two(1e-6, 1e-6, 0.0));
+        let across = |k: usize| free_b[k] - free_a[k];
+        ((along + b[0] - a[0]).powi(2) + across(1).powi(2) + across(2).powi(2)).sqrt()
+    };
+    near(deviation(&(0..TRIALS).map(distance).collect::<Vec<_>>()), number(&made, &["u_distance"]), 0.02);
+
     // A plane whose height is known at its centre, and whose normal tilts about both of its axes.
     let plane = p.plane(c, 0.0);
     let over = [0.03, -0.04, 0.05];
@@ -602,7 +622,8 @@ fn the_spread_of_features_moved_at_random() {
         (out[0], out[1], out[2]) = (s + tilts[0] * c, tilts[1], c - tilts[0] * s);
         out
     };
-    for (angle, within) in [(0.3, 0.01), (11.0 * 3f64.sqrt() * 1e-4, 0.02)] {
+    // The second one is just over the limit for this correlation.
+    for (angle, within) in [(0.3, 0.01), (1.01 * 5.0 / 3f64.sqrt() * 1e-3, 0.02)] {
         let made = [("tilt_first", 1e-4), ("tilt_second", 2e-4), ("correlation", 0.5)];
         let made = p.done(false, ANGLE, &pair(&plane, &p.plane(c, angle), &made));
         let between = |_| {
@@ -636,6 +657,8 @@ fn a_pair_that_nobody_can_say_anything_about_is_refused() {
     no(&a, &line, &known(0.0), "unsupported_pair");
     no(&line, &plane, &known(0.0), "unsupported_pair");
     no(&a, &close, &known(0.0), "near_zero");
+    let near_by = p.sphere(moved(c, [5e-5, 0.0, 0.0]));
+    no(&a, &near_by, &[("u_first", 1e-5), ("u_second", 1e-5), ("correlation", 0.999)], "near_zero");
     let points = p.points(&[c, moved(c, [0.01, 0.0, 0.0]), moved(c, [0.0, 0.01, 0.0]), moved(c, [0.01, 0.01, 0.0])]);
     no(&a, &points, &known(0.0), "not_a_feature");
     let of = |made: CValue| text_at(&made, &["element"]).unwrap();
