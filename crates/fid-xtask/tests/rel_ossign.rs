@@ -182,6 +182,8 @@ fn a_nightly_build_passes_and_says_that_it_is_not_signed() {
 fn rpm_accepts_the_packaging_key_and_no_other() {
     let there = |tool: &str| Command::new(tool).arg("--version").output().is_ok();
     if !["gpg", "rpmsign", "rpmkeys"].into_iter().all(there) {
+        // Set where the tools have to be there, so that nothing is skipped unseen.
+        assert!(std::env::var_os("FID_NEEDS_RPM").is_none(), "gpg or rpm is not here");
         eprintln!("skipped: gpg or rpm is not here");
         return;
     }

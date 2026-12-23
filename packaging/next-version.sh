@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds this checkout once more as the next patch version, and its packages for this system, so that an
 # upgrade between two versions of the real programs can be tried. Cargo.toml and Cargo.lock are as
-# before when it ends.
+# before when it ends. Without the app, which takes long to build.
 #
 #   packaging/next-version.sh <folder for the packages>
 set -euo pipefail
@@ -30,5 +30,5 @@ esac
 [ "$os" != win ] || export RUSTFLAGS="-C target-feature=+crt-static"
 cargo build --release --locked -p fid-compose -p fid-verify
 unset RUSTFLAGS
-packaging/cli-plan.sh "$next" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)" >"$work/plan.json"
+packaging/cli-plan.sh "$next" "$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)" fid fid-verify >"$work/plan.json"
 "$work/fid-xtask" rel "pkg-$os" --plan "$work/plan.json" --bin target/release --out "$out"
