@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # GEO.CAD.TESS.BODY: Body tessellation driver and watertight assembly
@@ -50,6 +50,8 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 - **REQ-GEO.CAD.TESS.BODY-005** If the tolerance pair is outside the allowed ranges or the result would exceed 5 × 10⁷ triangles, then the driver shall fail with `BadTolerance` or `TooManyTriangles` before producing output [unverified limit].
 - **REQ-GEO.CAD.TESS.BODY-006** The crate shall build and pass its tests for `wasm32-unknown-unknown`, so the web viewer tessellates locally (D-024 option C).
 - **REQ-GEO.CAD.TESS.BODY-007** If two faces share two boundary points and both have a triangle edge between these inside, then the driver shall split all but one of these edges, so that no edge of the mesh has more than two triangles.
+- **REQ-GEO.CAD.TESS.BODY-009** The driver shall count the largest error of a face's edges in the surface of the face, in what it reports as achieved for the face and for the body.
+- **REQ-GEO.CAD.TESS.BODY-010** While a face failed, the result shall not report itself as closed.
 - **REQ-GEO.CAD.TESS.BODY-008** When the caller asks to stop, the driver shall stop before the next inserted point of the refinement and return `Cancelled`.
 
 ## Acceptance criteria
@@ -60,6 +62,10 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 - **AC-4** (error path) Given t = 0, then `BadTolerance`.
 - **AC-5** Given fixture `fixtures/geo/cad/tess/step_sample` (a real-world body converted from a public STEP sample from IO.CORP [unverified availability]), then tessellation completes and the dense check of GEO.CAD.TESS.REFINE AC-1 passes on non-failed faces.
 - **AC-6** Given a shallow lens (a disc of radius 10 mm under a ball cap with a rim slope of 0.02 to 0.15) at t = 1e-3 m and a = 1 rad, then the mesh reports `closed = true` and `oriented = true`.
+- **AC-7** Given a block with one side of 4 to 16 waves of 2 mm as a cubic spline, at t = 1e-5 m and 1e-4 m, then each point of the spline is within the reported error of the rim of the plane face on top, and that is at most t.
+- **AC-8** Given a block whose top is cut in two plane faces by a curve that crosses the straight line between its ends at 1/4, 1/2 and 3/4, then the areas of both faces are within the length of the curve times t of the exact ones.
+- **AC-9** Given a ring whose wall is thinner than t, down to 2e-6 m, then no face fails and the mesh is closed.
+- **AC-10** Given a block whose vertices lie up to 9e-8 m beside the ends of their curves, then no face fails; at 2e-5 m and t = 1e-5 m every face is reported, coarse or failed.
 
 ## Design
 
@@ -81,8 +87,9 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 
 ## Open questions
 
-- **State.** The code is `tess::body` in `fid-geo-cad`. AC-1 to AC-4 pass on Linux, with pinned digests for AC-2. AC-2 on the other systems and AC-5 (a STEP sample, which needs IO.CAD.STEP.BREP) are open, so `built_in` is not set. The edges get half of the chordal tolerance.
+- **State.** The code is `tess::body` in `fid-geo-cad`. AC-1 to AC-4 pass on Linux, with pinned digests for AC-2. AC-2 on the other systems and AC-5 (a STEP sample, which needs IO.CAD.STEP.BREP) are open, so `built_in` is not set. The edges get half of the chordal tolerance. A face is as far off as `sqrt(h^2 + e^2)`, with `h` of its refined triangles and `e` of its edges in its surface; above t it is refined further to what `e` leaves, and `ToleranceCause::Edge` says when only the edge is the cause. `tests/tess_body_edges.rs` and `tests/tess_body.rs` hold AC-7 to AC-10.
 - **Limits of GEO.CAD.TESS.FACE** show here as missing faces, with the reason. Its node lists them. The two sides of a cut are joined, so a ball without a seam is one closed mesh.
+- **Real files (2026-12-23).** The 33 public NIST MBE files at t = 1e-4 m and a = 0.5 rad: 32 hold bodies, and 30 of these mesh without a refused face; it was 15 before these changes. Two refuse 15 faces: `ftc_11` (AP242 e2) 14 whose edges lie off their surface by the file (`BoundaryNotConforming`), `ctc_05_rd` one (`FarFromSurface`). Faces that miss a tolerance are listed as coarse.
 - **Stopping.** The derivation of the trim curves, the sampling of the edges and the first mesh of a face cannot be stopped inside.
 - The STEP sample in AC-5 depends on IO.CORP publishing a corpus and on IO.CAD.STEP building bodies; until then AC-5 uses a body description committed by hand.
 

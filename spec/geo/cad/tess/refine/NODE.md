@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # GEO.CAD.TESS.REFINE: Tolerance-driven refinement of face meshes
@@ -49,6 +49,7 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 - **REQ-GEO.CAD.TESS.REFINE-004** If a face needs more than 2 × 10⁶ triangles [unverified] or a boundary-adjacent triangle cannot meet t without splitting a boundary segment, then the system shall stop refining that face and report `FaceTolerance { face, achieved_chordal_m, achieved_angular_rad }`.
 - **REQ-GEO.CAD.TESS.REFINE-005** Refinement shall be deterministic class D0: the insertion order is fully determined by the error values and creation indices.
 - **REQ-GEO.CAD.TESS.REFINE-006** When a face lies on a B-spline surface, the chordal deviation of a triangle shall be a bound over every knot span that its part of the chart reaches, not a sample.
+- **REQ-GEO.CAD.TESS.REFINE-008** When a face lies on a ball or a cylinder, the chordal deviation of a triangle shall be that of its deepest point.
 - **REQ-GEO.CAD.TESS.REFINE-007** While a triangle is within the chordal tolerance, the refinement shall not make a triangle beside a boundary segment that is above the angular tolerance and turned more than the one it replaces.
 
 ## Acceptance criteria
@@ -59,6 +60,7 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 - **AC-4** Given AC-1 on three OSes, then refined meshes are bit-identical.
 - **AC-5** Given a flat bicubic sheet of 40 by 40 knot spans with one control point raised by 0.05 mm, 0.2 mm or 2 mm, at t = 1e-5 m, then the top of the detail is in the mesh within 1.1 t.
 - **AC-6** Given a cylinder, a cone, a box with four round edges and a ball at t = 1e-5 m and a = 0.01 rad or 0.05 rad, then no face has a larger angular error after the refinement than before, or it is within a.
+- **AC-7** Given balls of 17 mm and 50 mm and a pin of 20 mm radius at t = 1e-3 m to 1e-5 m, then no point of a grid of 31 points along each side of every triangle is farther from the surface than the report says.
 
 ## Design
 
@@ -81,8 +83,8 @@ Refines a face's initial mesh until every triangle is within the chordal toleran
 ## Open questions
 
 - **State.** The code is `tess::refine` in `fid-geo-cad`. AC-1 to AC-3 pass on Linux. AC-4 is a pinned hash of the results and has to run on the other systems before `built_in` is set. The torus and the plate of `analytic_set` are not in its AC-1 test yet, although GEO.CAD.TESS.FACE meshes them now. `tests/tess_body_cut.rs` holds balls, cones, pins and cylinders at three placements to both tolerances, except a face whose boundary limits it.
-- On a B-spline surface the chordal error is a bound, at most 1/16 above a distance that the surface reaches unless the search ends at its depth limit. On an analytic surface, which has no details, it is sampled at the eleven points of the pattern.
-- **Near a pole.** The chart is compressed there, and the seam is a boundary. Of the balls of 1 to 60 mm in steps of 1 mm, 4 at t = 1e-5 m and a = 0.2 rad are reported with up to 0.233 rad, and 29 of 60 at a = 0.1 rad with up to 2.4 times that; the chordal tolerance is met by all. A split of the seam would help, and that belongs to GEO.CAD.TESS.EDGE.
+- On a B-spline surface the chordal error is a bound, at most 1/16 above a distance that the surface reaches unless the search ends at its depth limit. On a ball and a cylinder it is calculated at the deepest point of the triangle. On a cone and a torus it is sampled at the eleven points of the pattern; what lies between them is not seen.
+- **Near a pole.** The chart is compressed there, and the seam is a boundary. Of the balls of 1 to 60 mm in steps of 1 mm, 5 at t = 1e-5 m and a = 0.2 rad are reported with up to 0.243 rad, and 29 of 60 at a = 0.1 rad with up to 2.4 times that; the chordal tolerance is met by all. A split of the seam would help, and that belongs to GEO.CAD.TESS.EDGE.
 - **Long narrow faces.** Triangles are about as long as they are wide, so a thin pin can need as many as the limit allows. A metric that follows the curvature would need far fewer.
 
 ## Children
