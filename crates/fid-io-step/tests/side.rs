@@ -430,3 +430,20 @@ fn a_rounded_part_that_is_inside_out_is_refused_or_right() {
         assert!(refused(got) || outside && same_extent(got, want), "{name}");
     }
 }
+
+/// REQ-015: the program cuts a ball into two faces. With both senses wrong each names the rest of the ball, in
+/// which the other one lies.
+#[test]
+fn two_halves_with_a_wrong_sense_are_refused() {
+    for name in ["ball_cap", "ball_half", "cavity"] {
+        let good = records(&format!("cut/{name}.stp"));
+        let balls: Vec<u64> = good.iter().filter(|r| r.contains("SPHERICAL_SURFACE")).map(|r| number(r)).collect();
+        let on_ball = |r: &str| balls.iter().any(|n| r.contains(&format!(",#{n},")));
+        let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i]) && on_ball(&good[i])).collect();
+        assert_eq!(faces.len(), 2, "{name}");
+        let mut bad = good.clone();
+        faces.iter().for_each(|&at| turn_face(&mut bad, at, Wrong::Sense));
+        let [got] = &read(&bad)[..] else { panic!("{name}") };
+        assert!(faces.iter().all(|&at| got.turned.contains(&number(&good[at]))), "{name}: {:?}", got.turned);
+    }
+}
