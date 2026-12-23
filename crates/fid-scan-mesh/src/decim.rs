@@ -38,13 +38,14 @@ use crate::facing::{facing_from, nearest, Nearest};
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
 };
-use fid_geo_dist::mesh::closest_on_triangle;
+use fid_geo_dist::mesh::{closest_on_triangle, TriangleFoot};
 use fid_geo_dist::{MeshProjection, MeshQuery, MeshTarget};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::TriangleAttrs;
 use fid_types::{Determinism, Digest};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Most triangles a refinement may make.
 pub const MAX_TRIANGLES: usize = 200_000_000;
@@ -369,34 +370,54 @@ impl Thinner<'_, '_> {
 
     /// With a bound: the input vertices of the triangles that change and the triangle each is nearest
     /// to after the collapse. `None` when one is too far.
-    fn reassign(&self, a: usize, b: usize, to: V, d: f64) -> Result<Option<Vec<(u32, V)>>> {
+    fn reassign(&mut self, a: usize, b: usize, to: V, d: f64) -> Result<Option<Vec<(u32, V)>>> {
         let mut fan: Vec<(u32, [V; 3])> = Vec::new();
-        let mut points = vec![self.points[a], self.points[b]];
+        let mut points = vec![(self.points[a], None), (self.points[b], None)];
         for (v, other) in [(a, b), (b, a)] {
             for &i in &self.around[v] {
                 let t = self.triangles[i as usize];
                 let doomed = t.contains(&(other as u64));
                 // The two that go are met from both ends.
                 if !doomed || v == a {
-                    points.extend_from_slice(&self.lost[i as usize]);
+                    points.extend(self.lost[i as usize].iter().enumerate().map(|(k, &p)| (p, Some((i as usize, k)))));
                 }
                 if !doomed {
                     fan.push((i, t.map(|w| if w as usize == v { to } else { self.points[w as usize] })));
                 }
             }
         }
+        // Worth their cost only for many points.
+        let walls = if points.len() > 8 { fan.iter().map(|f| walls(f.1)).collect::<Result<_>>()? } else { Vec::new() };
+        let mut last = 0;
         let mut out = Vec::with_capacity(points.len());
-        for p in points {
+        for (p, at) in points {
+            // The least distance, and of equal ones the first in the fan. It is most often the triangle that
+            // the point before was nearest to.
             let mut best = (d * d, None);
-            for &(i, [x, y, z]) in &fan {
+            let mut within = d;
+            for k in std::iter::once(last).chain(0..fan.len()) {
+                let Some(&(_, [x, y, z])) = fan.get(k) else { continue };
+                if walls.get(k).is_some_and(|w| beyond(w, p, within)) {
+                    continue;
+                }
                 let foot = closest_on_triangle(p, x, y, z).map_err(|e| MeshOpError::Op { code: e.code() })?;
-                if foot.dist2 < best.0 || (foot.dist2 == best.0 && best.1.is_none()) {
-                    best = (foot.dist2, Some(i));
+                if foot.dist2 < best.0 || (foot.dist2 == best.0 && best.1.is_none_or(|b| k < b)) {
+                    best = (foot.dist2, Some(k));
+                    within = root(foot.dist2)?;
                 }
             }
             match best.1 {
-                Some(i) => out.push((i, p)),
-                None => return Ok(None),
+                Some(k) => {
+                    last = k;
+                    out.push((fan[k].0, p));
+                }
+                None => {
+                    // The order of these points changes no result. The next try begins with this one.
+                    if let Some((i, k)) = at {
+                        self.lost[i].swap(0, k);
+                    }
+                    return Ok(None);
+                }
             }
         }
         Ok(Some(out))
@@ -463,12 +484,14 @@ impl Thinner<'_, '_> {
 }
 
 /// `mesh.thin@1`: a target count, a deviation bound in metres, or both. `free` flags the vertices that
-/// may move, with the digest that names the selection.
+/// may move, with the digest that names the selection. `threads` measure the result; the collapses go one
+/// after the other. Their number changes nothing but the time.
 pub fn thin(
     input: VerifiedMeshView<'_>,
     target: Option<u64>,
     deviation: Option<f64>,
     selection: Option<(&[bool], Digest)>,
+    threads: usize,
 ) -> Result<(MeshOpOutput, ThinReport)> {
     if target.is_none() && deviation.is_none()
         || target == Some(0)
@@ -609,38 +632,13 @@ pub fn thin(
             shape.lost.raised.push((t as u64, d, d));
         }
     }
-    let followed = !input.view().shifts().is_empty();
     let mut inside = 0.;
-    let around = Target::new(&output, &made_bvh, (mesh, &bvh))?;
-    for (i, t) in mesh.triangles().enumerate() {
-        if i.is_multiple_of(256) {
-            input.poll()?;
-        }
-        let mut p = [([0.; 3], 0, 0., [0.; 3]); 3];
-        let mut at = [[0.; 3]; 3];
-        for (p, v) in at.iter_mut().zip(t) {
-            *p = mesh.vertex(v).ok_or(BAD)?;
-        }
-        let (u, v, w) = (sub(at[1], at[0]), sub(at[2], at[0]), sub(at[2], at[1]));
-        let mut side = Side { normal: cross(u, v), edge: 0. };
-        for e in [u, v, w] {
-            let e = norm(e)?;
-            side.edge = if e > side.edge { e } else { side.edge };
-        }
-        for ((p, q), v) in p.iter_mut().zip(at).zip(t) {
-            let first = to_output.get(v as usize).copied().flatten().ok_or(BAD)?;
-            *p = around.facing(q, first, side)?;
-        }
-        let mut hit = |t: u64, amount: f64, edge: f64| {
-            inside = if amount > inside { amount } else { inside };
-            if amount > 0. {
-                shape.lost.raised.push((t, amount, edge + amount));
-            }
-            if followed {
-                shape.lost.absorbed.push((i as u64, t, edge + amount));
-            }
-        };
-        surface_distance(&around, side, p, HALVINGS, &mut hit)?;
+    let near = Target::new(&output, &made_bvh, (mesh, &bvh))?;
+    let followed = !input.view().shifts().is_empty();
+    for found in distances(&input, &near, &to_output, followed, threads)? {
+        inside = if found.inside > inside { found.inside } else { inside };
+        shape.lost.raised.extend(found.lost.raised);
+        shape.lost.absorbed.extend(found.lost.absorbed);
     }
     let report = ThinReport {
         before: count as u64,
@@ -653,6 +651,103 @@ pub fn thin(
     let distance = report.surface_distance();
     let params = Params::Thin { target, deviation, selection: selection.map(|(_, d)| d), distance };
     Ok((Registered::new(ThinOp(&shape))?.run(&[input], &params)?, report))
+}
+
+/// Input triangles that a thread takes at a time in [`distances`].
+const BLOCK: usize = 512;
+
+/// What [`distances`] finds for one block of input triangles.
+#[derive(Default)]
+struct Found {
+    inside: f64,
+    lost: Lost,
+}
+
+/// [`surface_distance`] of all input triangles, by blocks in their order. Each triangle is measured by itself,
+/// so neither the number of threads nor their speed changes anything.
+fn distances(
+    input: &VerifiedMeshView<'_>,
+    target: &Target<'_, '_>,
+    first: &[Option<Nearest>],
+    followed: bool,
+    threads: usize,
+) -> Result<Vec<Found>> {
+    let triangles: Vec<Tri> = input.mesh().triangles().collect();
+    let next = AtomicUsize::new(0);
+    // Every block that this thread got, until none is left or one fails.
+    let work = || {
+        let mut out = Vec::new();
+        loop {
+            let k = next.fetch_add(1, Ordering::Relaxed);
+            let from = k.saturating_mul(BLOCK);
+            let Some(block) = triangles.get(from..).filter(|b| !b.is_empty()) else { return out };
+            let found = input.poll().and_then(|()| {
+                let mut found = Found::default();
+                for (i, t) in (from as u64..).zip(block.iter().take(BLOCK)) {
+                    distance(input.mesh(), target, first, followed, (i, *t), &mut found)?;
+                }
+                Ok(found)
+            });
+            let failed = found.is_err();
+            out.push((k, found));
+            if failed {
+                next.store(triangles.len(), Ordering::Relaxed);
+                return out;
+            }
+        }
+    };
+    let mut all: Vec<(usize, Result<Found>)> = if threads > 1 {
+        std::thread::scope(|s| {
+            // One that cannot be started leaves its blocks to the others.
+            let started: Vec<_> =
+                (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, &work).ok()).collect();
+            let mut all = work();
+            for thread in started {
+                all.extend(thread.join().map_err(|_| BAD)?);
+            }
+            Ok::<_, MeshOpError>(all)
+        })?
+    } else {
+        work()
+    };
+    all.sort_unstable_by_key(|(k, _)| *k);
+    all.into_iter().map(|(_, found)| found).collect()
+}
+
+/// [`surface_distance`] of one input triangle.
+fn distance(
+    mesh: &fid_geo_types::Mesh,
+    target: &Target<'_, '_>,
+    first: &[Option<Nearest>],
+    followed: bool,
+    (i, t): (u64, Tri),
+    found: &mut Found,
+) -> Result<()> {
+    let mut p = [([0.; 3], 0, 0., [0.; 3]); 3];
+    let mut at = [[0.; 3]; 3];
+    for (p, v) in at.iter_mut().zip(t) {
+        *p = mesh.vertex(v).ok_or(BAD)?;
+    }
+    let (u, v, w) = (sub(at[1], at[0]), sub(at[2], at[0]), sub(at[2], at[1]));
+    let mut side = Side { normal: cross(u, v), edge: 0. };
+    for e in [u, v, w] {
+        let e = norm(e)?;
+        side.edge = if e > side.edge { e } else { side.edge };
+    }
+    for ((p, q), v) in p.iter_mut().zip(at).zip(t) {
+        let first = first.get(v as usize).copied().flatten().ok_or(BAD)?;
+        *p = target.facing(q, first, side)?;
+    }
+    let mut hit = |t: u64, amount: f64, edge: f64| {
+        found.inside = if amount > found.inside { amount } else { found.inside };
+        if amount > 0. {
+            found.lost.raised.push((t, amount, edge + amount));
+        }
+        if followed {
+            found.lost.absorbed.push((i, t, edge + amount));
+        }
+    };
+    surface_distance(target, side, p, HALVINGS, None, &mut hit)
 }
 
 /// Halvings of a triangle in [`surface_distance`].
@@ -670,7 +765,11 @@ struct Target<'t, 'm> {
     surface: &'t MeshTarget<'m>,
     bvh: &'t PrimitiveBvh,
     /// By triangle the ends of such an edge and whether it has one triangle.
-    boundary: BTreeMap<u64, Vec<(V, V, bool)>>,
+    boundary: Vec<Vec<(V, V, bool)>>,
+    /// [`normal`] of every triangle.
+    normals: Vec<Option<(V, V)>>,
+    /// [`walls`] of every triangle.
+    walls: Vec<Walls>,
     input: (&'t fid_geo_types::Mesh, &'t PrimitiveBvh),
     /// No place of the input is further than this from any place of the surface.
     size: f64,
@@ -695,6 +794,61 @@ fn extent(mesh: &fid_geo_types::Mesh) -> Result<f64> {
     norm(sub(high, low))
 }
 
+/// The normal of a triangle and its first corner; `None` if it is so thin that its normal is only rounding.
+fn normal(mesh: &fid_geo_types::Mesh, t: u64) -> Result<Option<(V, V)>> {
+    let [a, b, c] = mesh.triangle(t).ok_or(BAD)?.map(|v| mesh.vertex(v).unwrap_or_default());
+    let n = cross(sub(b, a), sub(c, a));
+    let len = norm(n)?;
+    let mut long = 0.;
+    for side in [sub(b, a), sub(c, b), sub(a, c)] {
+        let side = norm(side)?;
+        long = if side > long { side } else { long };
+    }
+    Ok((len > THIN * long).then(|| (scale(n, 1. / len), a)))
+}
+
+/// Three directions of unit length in the plane of a triangle, away from it over each edge, and how far the
+/// triangle reaches in each. A place further out than that is at least as far from the triangle. This holds
+/// for any directions, however thin the triangle is.
+type Walls = [(V, f64); 3];
+fn walls([a, b, c]: [V; 3]) -> Result<Walls> {
+    let mut out = [([0.; 3], 0.); 3];
+    for (slot, [p, q, r]) in out.iter_mut().zip([[a, b, c], [b, c, a], [c, a, b]]) {
+        let (e, w) = (sub(q, p), sub(p, r));
+        let long = dot(e, e);
+        let d = if long > 0. { sub(w, scale(e, dot(w, e) / long)) } else { w };
+        let len = norm(d)?;
+        if len > 0. {
+            let d = scale(d, 1. / len);
+            let most =
+                [p, q, r].map(|v| dot(d, v)).into_iter().fold(f64::NEG_INFINITY, |m, x| if x > m { x } else { m });
+            *slot = (d, most);
+        }
+    }
+    Ok(out)
+}
+/// Whether a place is certainly further than `dist` from the triangle with these walls.
+fn beyond(walls: &Walls, q: V, dist: f64) -> bool {
+    walls.iter().any(|&(d, most)| dot(d, q) - most > dist + THIN)
+}
+/// The root as the projection takes it.
+fn root(x: f64) -> Result<f64> {
+    fid_num::f::sqrt(x).map_err(|_| BAD)
+}
+
+/// The triangles of the surface near a piece: all whose boxes are within `reach` of `at`, ascending.
+struct Around {
+    at: V,
+    reach: f64,
+    list: Vec<u64>,
+}
+impl Around {
+    /// Whether it has every triangle whose box is within `r` of `q`.
+    fn holds(&self, q: V, r: f64) -> bool {
+        norm(sub(q, self.at)).is_ok_and(|away| (away + r) * (1. + 1e-9) + THIN <= self.reach)
+    }
+}
+
 impl<'t, 'm> Target<'t, 'm> {
     fn new(
         surface: &'t MeshTarget<'m>,
@@ -702,20 +856,59 @@ impl<'t, 'm> Target<'t, 'm> {
         input: (&'t fid_geo_types::Mesh, &'t PrimitiveBvh),
     ) -> Result<Target<'t, 'm>> {
         let mesh = surface.mesh();
-        let mut boundary: BTreeMap<u64, Vec<(V, V, bool)>> = BTreeMap::new();
+        let mut boundary = vec![Vec::new(); mesh.triangle_count() as usize];
         for (e, list) in edges(mesh).iter().filter(|(_, list)| list.len() != 2) {
             let ends = (mesh.vertex(e[0]).ok_or(BAD)?, mesh.vertex(e[1]).ok_or(BAD)?, list.len() == 1);
             for t in list {
-                boundary.entry(*t as u64).or_default().push(ends);
+                boundary.get_mut(*t).ok_or(BAD)?.push(ends);
             }
         }
-        Ok(Target { surface, bvh, boundary, input, size: extent(input.0)? + extent(mesh)? })
+        let normals = (0..mesh.triangle_count()).map(|t| normal(mesh, t)).collect::<Result<_>>()?;
+        let walls =
+            mesh.triangles().map(|t| walls(t.map(|v| mesh.vertex(v).unwrap_or_default()))).collect::<Result<_>>()?;
+        Ok(Target { surface, bvh, boundary, normals, walls, input, size: extent(input.0)? + extent(mesh)? })
+    }
+
+    /// All triangles whose boxes are within `reach` of `at`, taken from `wider` if that holds them all.
+    fn near(&self, at: V, reach: f64, wider: Option<&Around>) -> Result<Around> {
+        let failed = |code| MeshOpError::Op { code };
+        let list = match wider.filter(|w| w.holds(at, reach)) {
+            Some(w) => self.bvh.sphere_among(&w.list, at, reach).map_err(|e| failed(e.code()))?.collect(),
+            None => self.bvh.sphere(at, reach).map_err(|e| failed(e.code()))?,
+        };
+        Ok(Around { at, reach, list })
+    }
+
+    /// [`nearest`], looked for in `around` first, beginning with `guess`. The nearest triangle has the least
+    /// distance and of those the lowest number, so it does not depend on the way it is found.
+    fn closest(&self, q: V, around: &Around, guess: [u64; 2]) -> Result<Nearest> {
+        let mesh = self.surface.mesh();
+        let failed = |code| MeshOpError::Op { code };
+        let mut best: Option<(TriangleFoot, u64, f64)> = None;
+        for t in guess.into_iter().chain(around.list.iter().copied()) {
+            if let Some((_, _, dist)) = best {
+                if beyond(self.walls.get(t as usize).ok_or(BAD)?, q, dist) {
+                    continue;
+                }
+            }
+            let [a, b, c] = mesh.triangle(t).ok_or(BAD)?.map(|v| mesh.vertex(v).unwrap_or_default());
+            let f = closest_on_triangle(q, a, b, c).map_err(|e| failed(e.code()))?;
+            if best.is_none_or(|(b, s, _)| f.dist2 < b.dist2 || (f.dist2 == b.dist2 && t < s)) {
+                best = Some((f, t, root(f.dist2)?));
+            }
+        }
+        match best {
+            Some((f, tri, dist)) if around.holds(q, dist) => {
+                Ok(Nearest { tri, foot: f.foot, dist, feature: f.feature, facing: true })
+            }
+            _ => nearest(self.surface, q)?.ok_or(BAD),
+        }
     }
 
     /// The nearest triangle that faces as the piece does. In a thin wall the other side may be nearer, but
     /// it is not where the place went. If there is none within sixteen times its edge, that side is gone.
-    fn nearest(&self, q: V, side: Side) -> Result<Near> {
-        self.facing(q, nearest(self.surface, q)?.ok_or(BAD)?, side)
+    fn nearest(&self, q: V, side: Side, around: &Around, guess: [u64; 2]) -> Result<Near> {
+        self.facing(q, self.closest(q, around, guess)?, side)
     }
     /// The same when the nearest triangle of all is known.
     fn facing(&self, q: V, first: Nearest, side: Side) -> Result<Near> {
@@ -732,23 +925,20 @@ impl<'t, 'm> Target<'t, 'm> {
     /// surface ends the input ends too; if the input faces within 60 degrees of `up` there as well, then no
     /// place of the piece lies beyond that end. So some place of the surface is straight above or below every
     /// place of the piece, no further than the heights of both.
-    fn flat(&self, [a, b, c]: [Near; 3], edge: f64, most: f64) -> Result<Option<f64>> {
-        // `None` for a triangle so thin that its normal is only rounding.
-        let normal = |mesh: &fid_geo_types::Mesh, t: u64| -> Result<Option<(V, V)>> {
-            let [a, b, c] = mesh.triangle(t).ok_or(BAD)?.map(|v| mesh.vertex(v).unwrap_or_default());
-            let n = cross(sub(b, a), sub(c, a));
-            let len = norm(n)?;
-            let mut long = 0.;
-            for side in [sub(b, a), sub(c, b), sub(a, c)] {
-                let side = norm(side)?;
-                long = if side > long { side } else { long };
-            }
-            Ok((len > THIN * long).then(|| (scale(n, 1. / len), a)))
-        };
-        let mesh = self.surface.mesh();
+    ///
+    /// Where it is more than `most` and `enough`, it is of no use to the caller and not looked for any further.
+    fn flat(
+        &self,
+        [a, b, c]: [Near; 3],
+        edge: f64,
+        most: f64,
+        enough: f64,
+        around: Option<&Around>,
+    ) -> Result<Option<f64>> {
+        let of = |t: u64| self.normals.get(t as usize).copied().ok_or(BAD);
         let mut up = None;
         for t in [a.1, b.1, c.1] {
-            up = if up.is_none() { normal(mesh, t)? } else { up };
+            up = if up.is_none() { of(t)? } else { up };
         }
         let Some((up, _)) = up else { return Ok(None) };
         let reach = 2. * (edge + most);
@@ -756,8 +946,20 @@ impl<'t, 'm> Target<'t, 'm> {
         let mut ends = false;
         // The heights of the surface over the foot and of the piece.
         let (mut surface, mut piece) = (0., 0.);
-        for t in self.bvh.sphere(a.3, reach).map_err(|e| failed(e.code()))? {
-            for (p, q, one) in self.boundary.get(&t).into_iter().flatten() {
+        for q in [a.0, b.0, c.0] {
+            let height = dot(sub(q, a.3), up).abs();
+            piece = if height > piece { height } else { piece };
+        }
+        let all;
+        let among = match around.filter(|w| w.holds(a.3, reach)) {
+            Some(w) => &w.list,
+            None => {
+                all = self.bvh.sphere(a.3, reach).map_err(|e| failed(e.code()))?;
+                &all
+            }
+        };
+        for t in self.bvh.sphere_among(among, a.3, reach).map_err(|e| failed(e.code()))? {
+            for (p, q, one) in self.boundary.get(t as usize).into_iter().flatten() {
                 let foot = closest_on_triangle(a.3, *p, *q, *q).map_err(|e| failed(e.code()))?;
                 if foot.dist2 <= reach * reach {
                     if !one {
@@ -767,13 +969,16 @@ impl<'t, 'm> Target<'t, 'm> {
                 }
             }
             // All of a thin triangle is as near to its neighbours as it is wide.
-            let Some((n, p)) = normal(mesh, t)? else { continue };
+            let Some((n, p)) = of(t)? else { continue };
             let cosine = dot(n, up);
             if cosine < 0.5 {
                 return Ok(None);
             }
             let height = (dot(sub(p, a.3), n).abs() + reach * norm(cross(n, up))?) / cosine;
             surface = if height > surface { height } else { surface };
+            if surface + piece + THIN - most > enough {
+                return Ok(None);
+            }
         }
         if ends {
             let (input, bvh) = self.input;
@@ -782,10 +987,6 @@ impl<'t, 'm> Target<'t, 'm> {
                     return Ok(None);
                 }
             }
-        }
-        for q in [a.0, b.0, c.0] {
-            let height = dot(sub(q, a.3), up).abs();
-            piece = if height > piece { height } else { piece };
         }
         Ok(Some(surface + piece + THIN))
     }
@@ -832,6 +1033,7 @@ fn surface_distance(
     side: Side,
     p: [Near; 3],
     halvings: u32,
+    around: Option<&Around>,
     hit: &mut dyn FnMut(u64, f64, f64),
 ) -> Result<()> {
     let [a, b, c] = p;
@@ -855,15 +1057,22 @@ fn surface_distance(
     // No place of the piece is further from a corner than its longest edge.
     let loose = if loose < edge { loose } else { edge };
     let apart = on.len() > 1 && loose >= edge;
-    let loose = match if apart { target.flat(p, edge, most)? } else { None } {
+    // Looseness beyond this is halved. Then it does not matter what the bound would have been.
+    let half = if 0.5 * most > LOOSE { 0.5 * most } else { LOOSE };
+    let halved = halvings > 0 && loose > half;
+    let enough = if halved { half } else { f64::INFINITY };
+    // What the pieces of this one look at, too: they are half as large and at most half an edge further away.
+    let own = if halved { Some(target.near(a.0, 5. * edge + 3. * most, around)?) } else { None };
+    let around = own.as_ref().or(around);
+    let loose = match if apart { target.flat(p, edge, most, enough, around)? } else { None } {
         Some(whole) if whole < most + loose => whole - most,
         _ => loose,
     };
-    if halvings > 0 && loose > LOOSE && loose > 0.5 * most {
-        let mid = |x: Near, y: Near| target.nearest(scale(add(x.0, y.0), 0.5), side);
+    if let Some(own) = own.as_ref().filter(|_| loose > half) {
+        let mid = |x: Near, y: Near| target.nearest(scale(add(x.0, y.0), 0.5), side, own, [x.1, y.1]);
         let (ab, bc, ca) = (mid(a, b)?, mid(b, c)?, mid(c, a)?);
         for piece in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            surface_distance(target, side, piece, halvings - 1, hit)?;
+            surface_distance(target, side, piece, halvings - 1, Some(own), hit)?;
         }
         return Ok(());
     }
@@ -967,4 +1176,71 @@ pub fn refine(
 
 fn sides_of([a, b, c]: Tri) -> [[u64; 2]; 3] {
     [edge(a, b), edge(b, c), edge(c, a)]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::MeshView;
+    use fid_geo_types::{FrameRef, Mesh};
+
+    /// Numbers from 0 to 1 (SplitMix64).
+    struct Dice(u64);
+    impl Dice {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) as f64 / 18_446_744_073_709_551_616.
+        }
+    }
+    /// A noisy, wavy sheet of n x n places, 0.1 mm apart.
+    fn sheet(n: u64, dice: &mut Dice) -> Mesh {
+        let z = |i: u64| 2e-4 * (i % n) as f64 / n as f64 * (i / n) as f64 / n as f64;
+        let points: Vec<V> =
+            (0..n * n).map(|i| [(i % n) as f64 * 1e-4, (i / n) as f64 * 1e-4, z(i) + 5e-6 * dice.next()]).collect();
+        let cell = |a: u64| [[a, a + 1, a + n + 1], [a, a + n + 1, a + n]];
+        let triangles: Vec<Tri> = (0..n * (n - 1)).filter(|a| a % n + 1 < n).flat_map(cell).collect();
+        Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &triangles).unwrap()
+    }
+
+    /// The short list gives the triangle, the foot and the distance that the whole surface gives, to the bit.
+    #[test]
+    fn the_nearest_triangle_does_not_depend_on_the_list() {
+        let mut dice = Dice(4);
+        let mesh = sheet(24, &mut dice);
+        let view = MeshView::unflagged(&mesh);
+        let (thinned, _) = thin(view.verified(&view.digest()).unwrap(), None, Some(1e-5), None, 1).unwrap();
+        for surface in [&mesh, thinned.mesh()] {
+            let ids: Vec<u64> = (0..surface.triangle_count()).collect();
+            let bvh = PrimitiveBvh::build(surface, &ids, 1).unwrap();
+            let on = MeshTarget::new(surface, &bvh).unwrap();
+            let target = Target::new(&on, &bvh, (&mesh, &bvh)).unwrap();
+            for _ in 0..4000 {
+                let near =
+                    target.near([0., 0., 0.].map(|x| x + 2.4e-3 * dice.next()), 1e-3 * dice.next(), None).unwrap();
+                // Places outside the list's reach too, and ones that have two triangles equally near.
+                let mut q: V = std::array::from_fn(|k| near.at[k] + 1.2 * near.reach * (dice.next() - 0.5));
+                if dice.next() < 0.3 {
+                    q = surface.vertex((dice.next() * surface.vertex_count() as f64) as u64).unwrap();
+                }
+                let guess = [0, 1].map(|_| (dice.next() * ids.len() as f64) as u64);
+                assert_eq!(target.closest(q, &near, guess).unwrap(), nearest(&on, q).unwrap().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn the_number_of_threads_changes_nothing() {
+        let mesh = sheet(60, &mut Dice(9));
+        let view = MeshView::unflagged(&mesh);
+        let run = |threads| {
+            let (out, report) = thin(view.verified(&view.digest()).unwrap(), None, Some(1e-5), None, threads).unwrap();
+            format!("{out:?} {report:?}")
+        };
+        let one = run(1);
+        assert!([2, 3, 8].into_iter().all(|threads| run(threads) == one));
+    }
 }
