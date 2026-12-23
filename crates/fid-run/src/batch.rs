@@ -56,6 +56,7 @@ pub const MAX_TABLE_BYTES: usize = 4 * 1024 * 1024;
 const ID: &str = r#""type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$""#;
 pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{
   "batch_id":{"type":"string"},
+  "going":{GOING},
   "results_table":{"type":"object","additionalProperties":false,"required":["header","rows"],"properties":{"header":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"],"description":"Why the row failed or could not start; null for a failed run of an older build, which did not note it."},"index":{"type":"integer","minimum":0},
@@ -88,7 +89,7 @@ const ROWS: [Row; 3] = [
         result: RESULT,
         event: STARTED,
         fs_effect: "read_root",
-        rest: r#""mcp_projection":"never","exposure":["cli","gui"],"web":"partial","web_note":"Listed bindings only; the web build has no file-system roots for handles.""#,
+        rest: r#""mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"partial","web_note":"Listed bindings only; the web build has no file-system roots for handles.""#,
     },
     Row {
         id: "program.resume_batch",
@@ -98,7 +99,7 @@ const ROWS: [Row; 3] = [
         result: RESULT,
         event: RESUMED,
         fs_effect: "none",
-        rest: r#""mcp_projection":"never","exposure":["cli","gui"],"web":"available""#,
+        rest: r#""mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"available""#,
     },
     Row {
         id: "project.record_batch_run",
@@ -124,7 +125,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             r.title,
             r.description,
             r.params.replace("{ID", &format!("{{{ID}")),
-            r.result,
+            crate::play::going::filled(r.result),
             r.fs_effect,
             r.event,
             r.rest,

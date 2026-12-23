@@ -91,7 +91,7 @@ updated: 2026-11-17
   - AC-2: progress reaches `RunHost`, not `job.*`. AC-5: cancellation is tested through the token, not `fid job cancel-job`.
   - AC-3: the guard is tested on the library, not on the shifted bracket scan. AC-7: `program.compare_runs@1` does not exist.
   - AC-4 and AC-6 have passing tests.
-- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. A run is therefore refused, with or without `trial`. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so this is not worked around.
+- **Runs of an agent (2026-12-23, D-072).** A run of an agent forks from the agent's own branch and goes on beside its session: see D-099, consequences.
 - A part that is imported already can be inspected again: every run has a stage of its own ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)).
 
 ## Children

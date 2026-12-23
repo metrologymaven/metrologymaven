@@ -10,7 +10,9 @@ use fid_canon::CValue;
 use fid_fit::contract::FittedFeature;
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
+use fid_run::play::answer::OPERATOR_ANSWERED;
 use fid_run::play::results::{Made, Origin};
+use fid_types::PrincipalKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most features that a report lists; it says how many there are.
@@ -28,6 +30,8 @@ pub(super) struct RunPart {
     missing: Vec<String>,
     /// What the file says against the serial of the run.
     other_part: Option<String>,
+    /// What steps of the run asked: the name of the field, and what was entered by whom.
+    answers: Vec<(String, String)>,
 }
 
 impl RunPart {
@@ -50,7 +54,8 @@ impl RunPart {
         }
         let missing = missing(tree, view, &run.stage)?;
         let other_part = crate::part_names::other_part(tree, view, &run.stage, &run.record)?;
-        Ok(RunPart { run, features: listed(features), remarks, missing, other_part })
+        let answers = answers(&run, view);
+        Ok(RunPart { run, features: listed(features), remarks, missing, other_part, answers })
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -132,7 +137,54 @@ impl RunPart {
             ),
         ]
         .map(|(what, is)| (what.to_owned(), is))
-        .into()
+        .into_iter()
+        .chain(self.answers.iter().cloned())
+        .collect()
+    }
+}
+
+/// Most answers that a report lists; the project holds them all.
+const MAX_ANSWERS: usize = 100;
+
+/// What the steps of the run asked and what was answered. No program measured that, so each says who entered it:
+/// everything on the branch of a run is of the one who started it.
+fn answers(run: &OwnRun, view: &dyn StateView) -> Vec<(String, String)> {
+    let by = run.record.principal();
+    let who = match by.kind {
+        PrincipalKind::Agent => "the assistant ",
+        PrincipalKind::Script => "a script of ",
+        _ => "",
+    };
+    let who = format!("{who}{}", super::about::claim(by.id.as_str()));
+    let own = view.project_events().get(run.before..).unwrap_or_default();
+    let given = own.iter().filter(|(_, e)| e.type_id().as_str() == OPERATOR_ANSWERED).filter_map(|(_, e)| {
+        let CValue::Obj(body) = e.body() else { return None };
+        let Some(CValue::Obj(answer)) = body.get("answer") else { return None };
+        Some(answer.iter().map(|(field, v)| (super::about::claim(field), entered(v))).collect::<Vec<_>>())
+    });
+    let mut all: Vec<_> = given.flatten().collect();
+    let more = all.len().saturating_sub(MAX_ANSWERS);
+    all.truncate(MAX_ANSWERS);
+    let mut lines: Vec<_> = all
+        .into_iter()
+        .map(|(field, v)| (format!("Entered: {field}"), format!("{v}. Entered by {who}, not measured by the program.")))
+        .collect();
+    if more > 0 {
+        lines.push(("Entered".to_owned(), format!("{more} more values, which the project holds.")));
+    }
+    lines
+}
+
+/// An answer as it was given: a number is the text that was entered.
+fn entered(v: &CValue) -> String {
+    match v {
+        CValue::Str(s) => super::about::claim(s),
+        CValue::Bool(b) => (if *b { "yes" } else { "no" }).to_owned(),
+        CValue::Obj(o) => match (o.get("value"), o.get("unit")) {
+            (Some(CValue::Str(value)), Some(CValue::Str(unit))) => super::about::claim(&format!("{value} {unit}")),
+            _ => "an answer that a report cannot show".to_owned(),
+        },
+        _ => "an answer that a report cannot show".to_owned(),
     }
 }
 
@@ -341,7 +393,14 @@ mod tests {
         ];
         let record = fid_run::RunRecord::from_value(&fid_canon::parse(record.as_bytes()).unwrap()).unwrap();
         let run = OwnRun { stage: Uuid::from_u128(1), record, before: 0 };
-        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new(), missing: vec![], other_part: None };
+        let part = RunPart {
+            run,
+            features: listed(all),
+            remarks: BTreeMap::new(),
+            missing: vec![],
+            other_part: None,
+            answers: vec![],
+        };
         let rows: Vec<_> = part.features.iter().map(|e| row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
         assert_eq!(rows[0], ["lost points", "point set", "", "", lost]);

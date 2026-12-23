@@ -70,14 +70,15 @@ fn ac1_released_program_by_binding_and_for_a_person() {
 // ------------------------------------------------------------------ AC-2
 
 #[test]
-fn ac2_registered_program_needs_a_persons_trial() {
+fn ac2_registered_program_needs_a_trial() {
     let ex = Expected::load();
     let w = World::at("registered");
-    for flags in [RunFlags::default(), TRIAL] {
-        let e = prepare(&w, identified(), b120(), &w.agent, flags).unwrap_err();
+    for p in [&w.alice, &w.agent] {
+        let e = prepare(&w, identified(), b120(), p, RunFlags::default()).unwrap_err();
         assert_eq!(e, RunError::NotReleased { state: LifeState::Registered });
     }
-    assert_eq!(prepare(&w, identified(), b120(), &w.alice, RunFlags::default()).unwrap_err().code(), "not_released");
+    // Whoever may run may try out (D-072).
+    assert!(prepare(&w, identified(), b120(), &w.agent, TRIAL).unwrap().record.trial());
     let both = RunFlags { trial: true, override_deprecated: true };
     assert_eq!(prepare(&w, identified(), b120(), &w.alice, both).unwrap_err().code(), "override_refused");
     let r = prepare(&w, identified(), b120(), &w.alice, TRIAL).unwrap().record;
@@ -86,11 +87,11 @@ fn ac2_registered_program_needs_a_persons_trial() {
 }
 
 #[test]
-fn draft_program_runs_only_as_a_persons_trial() {
+fn draft_program_runs_only_as_a_trial() {
     let w = World::at("draft");
     let p = bracket();
     assert_eq!(
-        prepare(&w, ProgramRef::Draft(&p), b120(), &w.agent, TRIAL).unwrap_err(),
+        prepare(&w, ProgramRef::Draft(&p), b120(), &w.agent, RunFlags::default()).unwrap_err(),
         RunError::NotReleased { state: LifeState::Draft }
     );
     let r = prepare(&w, ProgramRef::Draft(&p), b120(), &w.alice, TRIAL).unwrap().record;
@@ -102,16 +103,16 @@ fn draft_program_runs_only_as_a_persons_trial() {
 // ------------------------------------------------------------------ AC-3
 
 #[test]
-fn ac3_deprecated_program_needs_a_persons_override() {
+fn ac3_deprecated_program_needs_an_override() {
     let ex = Expected::load();
     let w = World::at("deprecated");
-    for flags in [RunFlags::default(), TRIAL, OVERRIDE, RunFlags { trial: true, override_deprecated: true }] {
-        let e = prepare(&w, identified(), b120(), &w.agent, flags).unwrap_err();
-        assert_eq!(e, RunError::Deprecated { version: 1 });
+    for p in [&w.alice, &w.agent] {
+        for flags in [RunFlags::default(), TRIAL] {
+            let e = prepare(&w, identified(), b120(), p, flags).unwrap_err();
+            assert_eq!(e, RunError::Deprecated { version: 1 });
+        }
     }
-    for flags in [RunFlags::default(), TRIAL] {
-        assert_eq!(prepare(&w, identified(), b120(), &w.alice, flags).unwrap_err().code(), "deprecated");
-    }
+    assert!(prepare(&w, identified(), b120(), &w.agent, OVERRIDE).unwrap().record.override_deprecated());
     let r = prepare(&w, identified(), b120(), &w.alice, OVERRIDE).unwrap().record;
     assert!(r.override_deprecated());
     assert_eq!(canonical(&r), ex.s("ac3_record"));

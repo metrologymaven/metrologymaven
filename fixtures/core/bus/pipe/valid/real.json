@@ -63,34 +63,6 @@
    "target": "result"
   },
   {
-   "case": "list_result_hidden",
-   "command": "request.list_requests@1",
-   "document": {
-    "not_shown": 2,
-    "requests": []
-   },
-   "expect": {
-    "outcome": "ok"
-   },
-   "target": "result"
-  },
-  {
-   "case": "list_result_none_hidden",
-   "command": "request.list_requests@1",
-   "document": {
-    "not_shown": 0,
-    "requests": []
-   },
-   "expect": {
-    "code": "validation",
-    "keyword": "minimum",
-    "outcome": "error",
-    "pointer": "/not_shown",
-    "reason": "schema"
-   },
-   "target": "result"
-  },
-  {
    "case": "list_result_record",
    "command": "request.list_requests@1",
    "document": {
@@ -836,15 +808,6 @@
    "result_schema": {
     "additionalProperties": false,
     "properties": {
-     "not_shown": {
-      "description": "How many requests of others there are. Only a person whom this computer confirmed sees them.",
-      "minimum": 1,
-      "type": "integer"
-     },
-     "note": {
-      "description": "Said if a request is pending: what this version cannot do with it.",
-      "type": "string"
-     },
      "requests": {
       "items": {
        "additionalProperties": false,

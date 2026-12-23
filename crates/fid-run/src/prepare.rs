@@ -10,14 +10,11 @@
 //!    bytes; a draft ([`ProgramRef::Draft`]) is the caller's in-memory program, and if its
 //!    digest identifies a registered, released or deprecated version, that version's state
 //!    applies (so a deprecated program cannot be passed off as a draft).
-//! 2. **Principal rules**, on the bus-derived [`Principal`] (no parameter names or changes
-//!    its kind): released → any principal; draft or registered → only a `human` with
-//!    [`RunFlags::trial`] (`not_released` otherwise); deprecated → only a `human` with
-//!    [`RunFlags::override_deprecated`] (`deprecated` otherwise). The override flag on a
-//!    program that is not deprecated, or from anyone but a person, is refused
-//!    (`override_refused`, or `deprecated` on a deprecated program), so no record carries an
-//!    override that was not a person's decision on a deprecated program. The trial flag only
-//!    lowers a run's standing, so any principal may set it on a released program. Both flags
+//! 2. **Lifecycle rule**, the same for whoever asks (decision D-072): released → runs; draft or
+//!    registered → only with [`RunFlags::trial`] (`not_released` otherwise); deprecated → only with
+//!    [`RunFlags::override_deprecated`] (`deprecated` otherwise). The override flag on a program that is
+//!    not deprecated is refused (`override_refused`), so no record carries an override that overrode
+//!    nothing. The trial flag only lowers a run's standing. Both flags
 //!    are recorded as requested (they are part of the `program.run@1` parameters the ledger
 //!    checks, [`crate::record::run_params`]).
 //! 3. **Binding check**: the program's family (`AUTO.PROG.FAMILY`), the variant's binding or
@@ -38,7 +35,7 @@
 //! D0 apart from the run ID: the same inputs give the same record but for `run_id`.
 
 use crate::record::{InputDigest, Outcome, RunRecord};
-use fid_bus::principal::{Principal, PrincipalKind};
+use fid_bus::principal::Principal;
 use fid_program::{Binding, BindingError, BoundValue, Family, ParamType, Program, Uuid7};
 use fid_program_rec::life::{ArtifactId, LifeState, LifeStore, RunGate};
 use fid_registry::QuantityCatalogue;
@@ -198,8 +195,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::NotReleased { state } => {
-                let how =
-                    "a person can try it out with trial, confirmed as a person; once it is released anybody can run it, but for a program that asks a person";
+                let how = "it can be tried out with trial, or released first";
                 write!(f, "not_released: the program is {}; {how}", state.as_str())
             }
             RunError::Deprecated { version } => write!(f, "deprecated: version {version} is deprecated"),
@@ -234,22 +230,16 @@ pub fn decided_lifecycle(store: &LifeStore, program_id: Uuid7, digest: &Digest) 
     }
 }
 
-/// REQ-001/002 on a principal kind and the flags as requested (and recorded).
-pub(crate) fn principal_rule(
-    state: LifeState,
-    version: Option<u32>,
-    kind: PrincipalKind,
-    flags: RunFlags,
-) -> Result<(), RunError> {
-    let person = kind == PrincipalKind::Human;
+/// REQ-001/002 on the flags as requested (and recorded). Who asks makes no difference (decision D-072).
+pub(crate) fn lifecycle_rule(state: LifeState, version: Option<u32>, flags: RunFlags) -> Result<(), RunError> {
     match state {
-        LifeState::Deprecated if person && flags.override_deprecated => Ok(()),
+        LifeState::Deprecated if flags.override_deprecated => Ok(()),
         LifeState::Deprecated => Err(RunError::Deprecated { version: version.unwrap_or(0) }),
-        // The override exists only for a person, on a deprecated program: anywhere else it is
-        // refused, so no record ever carries an override that a later preparation could apply.
+        // The override exists only for a deprecated program: anywhere else it is refused, so no record ever
+        // carries an override that a later preparation could apply.
         _ if flags.override_deprecated => Err(RunError::OverrideRefused { state }),
         LifeState::Released => Ok(()),
-        LifeState::Draft | LifeState::Registered if person && flags.trial => Ok(()),
+        LifeState::Draft | LifeState::Registered if flags.trial => Ok(()),
         LifeState::Draft | LifeState::Registered => Err(RunError::NotReleased { state }),
     }
 }
@@ -301,8 +291,8 @@ pub fn prepare_run(
     }
     let (version, state) = decided_lifecycle(ctx.lifecycle, program.program_id, &digest);
 
-    // 2. Principal rules.
-    principal_rule(state, version, principal.kind(), flags)?;
+    // 2. What the state allows.
+    lifecycle_rule(state, version, flags)?;
 
     // 3. Binding.
     let family = Family::from_program(&program, ctx.catalogue).map_err(|errors| RunError::BindingInvalid { errors })?;

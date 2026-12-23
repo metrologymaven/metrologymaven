@@ -124,10 +124,9 @@ fn a_recorded_session_is_checked_registered_and_released() {
 }
 
 /// An agent works on a branch of its own, so that is where its recordings, drafts and versions are, also
-/// when its first command of all makes the branch. A run starts from main: an agent starts none, and its
-/// try leaves main as it was.
+/// when its first command of all makes the branch. A run of it starts from there and leaves main as it was.
 #[test]
-fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
+fn an_agent_records_registers_and_runs_on_branches_of_its_own() {
     let base = temp_dir("programs-agent");
     let dir = new_project(&base);
     let mut t = open(&base, true);
@@ -163,37 +162,33 @@ fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
     assert_eq!(text(&done(life(&mut t, "register", &id, &digest)), "state"), "registered");
 
-    for (command, params) in [
-        ("program.run@1", obj(&[("program", s(&released))])),
-        ("program.run_batch@1", obj(&[("program", s(&released)), ("bindings", CValue::Arr(vec![obj(&[])]))])),
-        ("program.resume_batch@1", obj(&[("batch", s(&released))])),
-    ] {
-        // Refused like a command that does not exist, tried out or not (D-035, D-099).
-        let entries = journal_headers(&dir).len();
-        assert_eq!(refused(send(&mut t, command, params.clone())).0, "unknown_command", "{command}");
-        let wait = std::time::Duration::from_secs(60);
-        let id = t.submit_dry_run(fid_types::CommandId::parse(command).unwrap(), params, wait).unwrap();
-        t.pump(&mut ());
-        assert_eq!(refused(t.take(id).unwrap().envelope).0, "unknown_command", "{command}");
-        assert_eq!(journal_headers(&dir).len(), entries, "nothing is written");
-    }
+    // The run starts from the agent's branch and is the agent's own; so is each run of a batch.
+    let ran = done(send(&mut t, "program.run@1", obj(&[("program", s(&released))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let rows = CValue::Arr(vec![obj(&[]), obj(&[])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("program", s(&released)), ("bindings", rows)])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    // Nobody but the host writes an outcome.
+    let forged = obj(&[("outcome", s("failed")), ("run", s(&text(&ran, "run_id")))]);
+    let (reason, _) = refused(send(&mut t, "project.finalise_run@1", forged));
+    assert_eq!(reason, "unknown_command");
     drop(t);
+    let on_run = |h: &&CValue| text_at(h, &["branch"]) == Some(text(&ran, "branch"));
+    let headers = journal_headers(&dir);
+    let kinds: Vec<_> = headers.iter().filter(on_run).filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert_eq!(kinds, ["agent"; 4], "{headers:?}");
     assert_eq!(on_main(), before);
 }
 
-/// AUTO.REC.ADOPT: what a script recorded is nobody's work until a person adopts it.
+/// AUTO.REC.ADOPT: what a script recorded is not released before somebody adopts it, which the script may do.
 #[test]
-fn steps_a_script_recorded_need_a_person_before_release() {
+fn steps_a_script_recorded_need_an_adoption_before_release() {
     let base = temp_dir("programs-adopt");
     new_project(&base);
     let mut t = open(&base, false);
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    // A script writes no lifecycle state on the working branch.
-    assert!(refused(life(&mut t, "register", &id, &digest)).1.contains("not_agent_branch"));
-    drop(t);
-    let mut t = open(&base, true);
     done(life(&mut t, "register", &id, &digest));
     assert!(refused(life(&mut t, "release", &id, &digest)).1.starts_with("unadopted_steps"));
     done(life(&mut t, "unregister", &id, &digest));
@@ -1185,7 +1180,7 @@ fn a_refused_run_journals_nothing_and_a_failed_step_ends_the_run() {
 
 /// A draft runs only as a person's trial, and a session on a project open for reading runs nothing.
 #[test]
-fn a_draft_runs_only_as_a_persons_trial() {
+fn a_draft_runs_only_as_a_trial() {
     let base = temp_dir("programs-trial");
     let dir = new_project(&base);
     let mut t = open(&base, true);
@@ -1197,8 +1192,10 @@ fn a_draft_runs_only_as_a_persons_trial() {
     let ran = done(send(&mut t, "program.run@1", ask(true)));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     drop(t);
+    // A script tries it out as well (D-072).
     let mut t = open(&base, false);
-    assert!(refused(send(&mut t, "program.run@1", ask(true))).1.starts_with("not_released"));
+    assert!(refused(send(&mut t, "program.run@1", ask(false))).1.starts_with("not_released"));
+    assert_eq!(text(&done(send(&mut t, "program.run@1", ask(true))), "outcome"), "succeeded");
     drop(t);
     let count = entries(&dir).len();
     let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
@@ -1773,15 +1770,185 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     assert_eq!(text_at(&away, &["error", "code"]).unwrap(), "operator_unavailable");
     assert!(text_at(&away, &["error", "text"]).unwrap().starts_with("The step asks a person"));
     drop(t);
-    // A script's run asks nobody, though a desk is there to answer.
-    let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
+    // A script's run asks in the same way (D-072).
+    let answers = vec![gap("20.0", "right"), obj(&[])];
+    let (mut t, _) = open_desk(&base, false, Script { answers, ..Script::default() });
     assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
-    assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
-    assert_eq!(desk.lock().unwrap().answers.len(), 1);
-    // Two runs: a branch entry, a start and an outcome each.
-    assert_eq!(entries(&dir).len(), count + 6);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    // Two runs: a branch entry, a start and an outcome each, and the three steps of the second.
+    assert_eq!(entries(&dir).len(), count + 9);
     every_run_lists_its_steps(&base.join("p"));
+}
+
+/// A session of the agent `name` on the project.
+fn agent_session(base: &Path, name: &str) -> Track {
+    let composition = Composition::workspace().unwrap();
+    let mut h = InProcessHost::with_agent(plain_host(), name, both_roots(base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// D-072: a program that an agent runs asks the agent, with unit and limits, and the entry says who answered. The
+/// session answers meanwhile, and a call never waits for the end of the run.
+#[test]
+fn an_agent_follows_its_run_and_answers_it() {
+    let base = temp_dir("programs-agent-asked");
+    let dir = new_project(&base);
+    reading(&base, READING, "Reading", "[]");
+    let agent = || agent_session(&base, "robot");
+    let mut t = agent();
+    let ran = run_it(&mut t, READING);
+    let (run, question) = (text(&ran, "run_id"), text_at(&ran, &["going", "question", "prompt"]));
+    assert_eq!((question.as_deref(), field(&ran, "outcome")), (Some("Read the gap."), None), "{ran:?}");
+    let shown = format!("{ran:?}");
+    for part in [r#""unit": Str("mm")"#, r#""min": Str("18")"#, r#""max": Str("22")"#, "enter"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let of_run = |step: &str, answer: CValue| {
+        let step = format!("0190d000-0000-7000-8000-000000000{step}");
+        obj(&[("run", s(&run)), ("step_id", s(&step)), ("iteration_path", CValue::Arr(vec![])), ("answer", answer)])
+    };
+    let answer = |t: &mut Track, step: &str, a: CValue| send(t, "program.answer_step@1", of_run(step, a));
+    let state = |t: &mut Track| done(send(t, "program.get_run_state@1", obj(&[("run", s(&run))])));
+    assert_eq!(text_at(&state(&mut t), &["going", "question", "prompt"]), question);
+    // Nothing else is done in the project meanwhile.
+    let (_, busy) = refused(send(&mut t, "project.create_group@1", obj(&[("name", s("x"))])));
+    assert!(busy.starts_with("run_going"), "{busy}");
+    let too_large = refused(answer(&mut t, "101", gap("22.01", "left"))).1;
+    assert!(too_large.contains("above_max"), "{too_large}");
+    assert!(refused(answer(&mut t, "103", obj(&[]))).1.starts_with("not_waiting"));
+    let next = done(answer(&mut t, "101", gap("20.0", "left")));
+    assert_eq!(text_at(&next, &["going", "question", "prompt"]).as_deref(), Some("Unclamp the part."), "{next:?}");
+    let last = done(answer(&mut t, "103", obj(&[])));
+    let end = field(&last, "result").unwrap();
+    assert_eq!((text(&end, "outcome"), text(&end, "run_id")), ("succeeded".into(), run.clone()), "{last:?}");
+    let branch = text(&end, "branch");
+    assert!(text(&end, "whereabouts").contains(&branch), "{end:?}");
+    let ended = state(&mut t);
+    assert_eq!((text(&ended, "state"), field(&ended, "going")), ("succeeded".into(), None), "{ended:?}");
+    let headers = journal_headers(&dir);
+    let answers = headers.iter().filter(|h| text_at(h, &["branch"]).as_deref() == Some(&branch));
+    let kinds: Vec<_> = answers.filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert_eq!(kinds, ["agent"; 5]);
+
+    // Cancelled while it asks; the outcome is written, and the session goes on.
+    let ran = run_it(&mut t, READING);
+    let run = text(&ran, "run_id");
+    let cut = done(send(&mut t, "program.cancel_run@1", obj(&[("run", s(&run))])));
+    assert_eq!(text_at(&cut, &["result", "outcome"]).as_deref(), Some("cancelled"), "{cut:?}");
+    let (_, none) = refused(send(&mut t, "program.cancel_run@1", obj(&[("run", s(&run))])));
+    assert!(none.starts_with("not_running"), "{none}");
+    done(send(&mut t, "project.create_group@1", obj(&[("name", s("x"))])));
+    // The session ends while a run asks: its outcome is written before the project is closed.
+    let last = text(&run_it(&mut t, READING), "run_id");
+    drop(t);
+    let cut = done(send(&mut agent(), "program.get_run_state@1", obj(&[("run", s(&last))])));
+    assert_eq!(text(&cut, "state"), "cancelled", "{cut:?}");
+}
+
+/// D-072: the client of an agent hears how far a run is, and may stop it as long as it waits for the call. A late
+/// wish to stop an answered call touches no run that goes on.
+#[test]
+fn the_client_of_an_agent_hears_of_a_run_and_stops_it() {
+    use fid_mcp::modes::worker::RunningCall;
+    let base = temp_dir("programs-agent-stop");
+    let dir = new_project(&base);
+    let id = released(&base);
+    reading(&base, READING, "Reading", "[]");
+    let composition = Composition::workspace().unwrap();
+    let mut h = InProcessHost::with_agent(plain_host(), "robot", both_roots(&base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+    let transport = h.into_transport();
+    let control = transport.control();
+    let mut t = tracker(transport);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (to, stop) = (Arc::clone(&said), control.clone());
+    control.set_report(Box::new(move |fraction, stage| {
+        to.lock().unwrap().push((fraction, stage.to_owned()));
+        if stage.starts_with("step 2 of") {
+            stop.cancel();
+        }
+    }));
+    let whole = |t: &mut Track, command: &str, params: CValue| {
+        control.begin();
+        let answer = send(t, command, params);
+        control.end();
+        done(answer)
+    };
+    let ask = obj(&[("inputs", obj(&[("input_1", s("root:in/part2.csv"))])), ("program", s(&id))]);
+    let cut = whole(&mut t, "program.run@1", ask);
+    assert_eq!(text(&cut, "outcome"), "cancelled", "{cut:?}");
+    let told = std::mem::take(&mut *said.lock().unwrap());
+    assert!(told[0].0 == 0.0 && told[0].1.starts_with("step 1 of ") && told.len() == 2, "{told:?}");
+    assert!(told[1].0 > 0.0 && told[1].0 < 1.0, "{told:?}");
+    let last = entries(&dir).pop().unwrap();
+    assert_eq!((last.0, last.1.as_str()), (text(&cut, "branch"), "project.finalise_run"));
+
+    let ran = whole(&mut t, "program.run@1", obj(&[("program", s(READING))]));
+    assert!(!control.cancel(), "that call was answered");
+    let state = obj(&[("run", s(&text(&ran, "run_id")))]);
+    let state = whole(&mut t, "program.get_run_state@1", state);
+    assert_eq!(text(&state, "state"), "running", "{state:?}");
+    let end = whole(&mut t, "program.cancel_run@1", obj(&[("run", s(&text(&ran, "run_id")))]));
+    assert_eq!(text_at(&end, &["result", "outcome"]).as_deref(), Some("cancelled"), "{end:?}");
+    whole(&mut t, "project.create_group@1", obj(&[("name", s("x"))]));
+}
+
+/// The parameters of a promotion of `source` into main.
+fn promotion(t: &mut Track, source: &str) -> CValue {
+    let diff = done(send(t, "journal.diff_branch@1", obj(&[("source", s(source)), ("target", s("main"))])));
+    let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+    obj(&[
+        ("diff", s(&fid_canon::digest(&diff).unwrap().to_string())),
+        ("source", s(source)),
+        ("source_head", head("source")),
+        ("target", s("main")),
+        ("target_head", head("target")),
+    ])
+}
+
+/// D-072: an agent takes a run of its own into main, as `whereabouts` says, and a batch with its branch. Programs
+/// run on from there.
+#[test]
+fn an_agent_takes_its_runs_into_main() {
+    let base = temp_dir("programs-agent-promote");
+    let dir = new_project(&base);
+    let id = released(&base);
+    let inputs = || obj(&[("input_1", s("root:in/part2.csv"))]);
+    let elements = |t: &mut Track| done(send(t, "project.list_elements@1", obj(&[])));
+    let before = elements(&mut open(&base, false));
+
+    let mut t = agent_session(&base, "robot");
+    let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs()), ("program", s(&id))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let branch = text(&ran, "branch");
+    assert!(text(&ran, "whereabouts").contains("journal.promote_protected_branch"), "{ran:?}");
+    let ask = promotion(&mut t, &branch);
+    done(send(&mut t, "journal.promote_protected_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    assert_ne!(elements(&mut t), before, "main has what the run made");
+    let again = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!(text(&again, "outcome"), "succeeded", "a run starts from there: {again:?}");
+    drop(t);
+
+    let mut t = agent_session(&base, "robot");
+    let rows = CValue::Arr(vec![obj(&[input("part2")]), obj(&[input("part2")])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    let own =
+        journal_headers(&dir).iter().rev().filter_map(|h| text_at(h, &["branch"])).find(|b| b.starts_with("agent/"));
+    let ask = promotion(&mut t, &own.unwrap());
+    done(send(&mut t, "journal.promote_protected_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let shown = |t: &mut Track| send(t, "program.show_batch@1", obj(&[("batch", s(&text(&all, "batch_id")))]));
+    assert_eq!(states(&done(shown(&mut t))), ["succeeded", "succeeded"]);
+    // After a release main is protected, and nothing goes back over a promotion into it.
+    assert_eq!(refused(send(&mut t, "journal.undo@1", obj(&[]))).0, "released_record");
+    let last = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!(text(&last, "outcome"), "succeeded", "{last:?}");
 }
 
 /// Every state of the batch that a screen was told: the row that runs, and the state of each.
@@ -3757,6 +3924,44 @@ fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
     }
 }
 
+/// D-125, 11: what a person exported by hand before the batch is no file of its interrupted run, though the branch
+/// of the run has that entry in its history.
+#[test]
+fn a_file_exported_by_hand_survives_a_resume() {
+    let base = two_parts("programs-by-hand");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let main = format!("{main},{}", exporting_to(3, "root:work/{serial}-again.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s("root:work/hand.dfq"))]);
+    drop(t);
+    let was = std::fs::read(base.join("hand.dfq")).unwrap();
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+    let row = obj(&[input("part2"), ("serial", s("A"))]);
+    let ask = obj(&[("bindings", CValue::Arr(vec![row])), ("program", s(WRITTEN))]);
+    assert_eq!(states(&done(send(&mut t, "program.run_batch@1", ask))), ["cancelled"]);
+    drop(t);
+    let resumed = done(send(&mut open(&base, false), "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&resumed), ["succeeded"], "{resumed:?}");
+    assert_eq!(std::fs::read(base.join("hand.dfq")).unwrap(), was);
+    let told = text_in(&resumed, "warnings", "message").concat();
+    assert!(told.contains("A.dfq") && !told.contains("hand"), "{told}");
+    let names = std::fs::read_dir(&base).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
+    let aside: Vec<_> = names.filter(|n| n.contains("-interrupted-")).collect();
+    assert!(aside.len() == 1 && aside[0].starts_with("A-interrupted-"), "{aside:?}");
+}
+
 /// Only what the interrupted run itself wrote gets another name: no file that a link leads to, none that somebody
 /// exported before the run with the same content, and none that a later run wrote.
 #[cfg(unix)]
@@ -5017,6 +5222,39 @@ fn a_report_says_what_the_second_part_lacks() {
     // A row without its value stops the run, and there is no report.
     let ran = done(try_out(&mut t, &digest, &[input("empty"), ("serial", s("SN-4"))]));
     assert_eq!((text(&ran, "outcome").as_str(), base.join("SN-4.html").exists()), ("failed", false), "{ran:?}");
+}
+
+/// D-072: what somebody entered while the program ran stands in the report under the name of who entered it, and
+/// as what it is: no measurement of the program.
+#[test]
+fn a_report_says_who_entered_a_value() {
+    let base = two_parts("programs-report-entered");
+    let mut t = open(&base, true);
+    let digest = reporting(&mut t, &base, &[("report.export_html", r#""name":{"literal":"{serial}.html"}"#)]);
+    let gauge = format!(
+        r#""main":[{{"descriptor":{{"fields":[{{"name":"gap","quantity_kind":"length","response":"quantity","unit":"mm"}}],"format":"operator-v1","prompt":"Read the gap."}},"kind":"operator","step_id":"{}"}},"#,
+        written_step(8)
+    );
+    let file = base.join("in/prog.json");
+    let asking = std::fs::read_to_string(&file).unwrap().replace(r#""main":["#, &gauge);
+    std::fs::write(&file, asking).unwrap();
+    let import = [("source", s("root:in/prog.json")), ("expected_digest", s(&digest))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &import).1, "draft_digest");
+    drop(t);
+    let mut t = agent_session(&base, "robot");
+    let ran = done(try_out(&mut t, &digest, &[input("part2"), ("serial", s("SN-2"))]));
+    let answer = [
+        ("answer", obj(&[("gap", obj(&[("unit", s("mm")), ("value", s("20.10"))]))])),
+        ("iteration_path", CValue::Arr(vec![])),
+        ("run", s(&text(&ran, "run_id"))),
+        ("step_id", s(&written_step(8))),
+    ];
+    let end = done(send(&mut t, "program.answer_step@1", obj(&answer)));
+    assert_eq!(text_at(&end, &["result", "outcome"]).as_deref(), Some("succeeded"), "{end:?}");
+    let shown = words_of(&std::fs::read(base.join("SN-2.html")).unwrap());
+    let line = "Entered: gap|";
+    let (_, after) = shown.split_once(line).unwrap_or_else(|| panic!("{shown}"));
+    assert!(after.contains("20.10 mm. Entered by the assistant robot"), "{shown}");
 }
 
 /// D-125, 6: the tables of an earlier export are in the way before anything is measured, and an export that

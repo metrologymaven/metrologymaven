@@ -540,6 +540,11 @@ impl LocalPort {
         derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
+    /// The channel that every call on the port comes over: a host asks with it where the caller works.
+    pub fn caller(&self) -> Result<&dyn Channel, ApiError> {
+        self.chan().map(|c| c as &dyn Channel).map_err(|e| self.host.api_error(&e, ApiStage::Session))
+    }
+
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by
     /// the composition root's raw-path rule).
     pub fn has_pending_upgrade(&self) -> bool {

@@ -1,8 +1,8 @@
 //! `program.answer_step@1`: an operator's answer as an entry of the run's branch (spec node
 //! `AUTO.RUN.PLAY.ANSWER`).
 //!
-//! The command is `human_only`: a manual reading is a person's, so the bus refuses it from every
-//! other principal, and [`crate::execute_run`] asks nobody when the run is not a person's.
+//! Whoever runs the program answers, an agent too (decision D-072). The entry names who did, so nobody
+//! takes a reading that an agent entered for one that a person read off.
 //!
 //! The process that runs the program issues it, on the run's branch, while the interpreter waits at
 //! the step ([`OperatorStep::submit`]). The interpreter decides whether it waits at that step and
@@ -41,13 +41,13 @@ const DEF: &str = r#"{
   "iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0},"description":"In which pass of the loops around it the step waits: the count of each loop, the outermost first. An empty list outside loops."},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run that waits, by its run_id."},
   "step_id":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The operator step that is answered."}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["run","step_id"],"properties":{"run":{"type":"string"},"step_id":{"type":"string"}}},
- "side_effect":"W2","mcp_projection":"request_only","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "result_schema":{"type":"object","additionalProperties":false,"required":["run","step_id"],"properties":{"going":{GOING},"result":{ENDED},"run":{"type":"string"},"step_id":{"type":"string"}}},
+ "side_effect":"W2","mcp_projection":"exposed","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["OperatorAnswered"],"algorithms":[],"exposure":["cli","mcp","gui"],
- "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":true,"network":"none","web":"available","cli_bare":false}"#;
+ "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 pub(crate) fn command_def() -> Result<CommandDef, DefError> {
-    CommandDef::from_value(parse(DEF.as_bytes()).unwrap_or(CValue::Null))
+    CommandDef::from_value(parse(crate::play::going::filled(DEF).as_bytes()).unwrap_or(CValue::Null))
 }
 
 /// One line naming every field that is wrong and why (codes only: a field name is untrusted text,

@@ -5,7 +5,7 @@ status: accepted
 raised_by: AUTO.RUN.EXEC build
 blocks: []
 decide_by: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # D-099: One stage per program run
@@ -121,5 +121,6 @@ The table comes from reading the handlers of all wired commands with the same qu
 - A program that creates a layer, group or frame still stops if the working branch has one of that name: these names are unique in a project. The stop names the thing and says to rename it or to give the step another name.
 - The outputs of scan and mesh commands have IDs made from the command and its inputs, with no stage in them. The same file in two runs gives the same ID on two branches; within a branch D-080 guards them.
 - A batch names the serial of every part in its table or list ([D-082](D-082-a-batch-is-three-events-and-the-runs-outcomes.md), 5 and 6).
-- An agent starts no run and no batch in this version. The bus puts everything an agent writes on the agent's branch, and a run has a branch of its own beside the working one. `program.run`, `program.run_batch` and `program.resume_batch` are therefore not projected to agents (`mcp_projection: never`), which refuses them like a command that does not exist, before anything is written. `AUTO.RUN.EXEC.CMD` and `AUTO.RUN.BATCH` want runs that fork from the agent's branch; that stays open and needs the rule for trials ([D-100](D-100-trial-runs-without-a-confirmed-person.md)).
+- An agent starts runs and batches like everybody else ([D-072](D-072-who-counts-as-a-person.md)). Its run forks from the head of the agent's own branch, or of `main` as long as it has none, and the run's branch counts as the agent's own because the first entry there says that this agent started the run. The bus reads that entry; no parameter says it. Only the host that carries out a run makes a branch `run/<run_id>`, so nobody can take the name. A draft or registered program runs as a trial, and a withdrawn one with `override_deprecated`, whoever asks; this answers [D-100](D-100-trial-runs-without-a-confirmed-person.md).
+- A run of an agent goes on beside its session, since the agent's program gives up a call after a minute or so. `program.run@1` and the batch commands answer when the run has ended, when it asks something, or after 20 s, in the last two cases with the member `going`. `program.get_run_state@1`, `program.answer_step@1` and `program.cancel_run@1` then answer in the same way; every other command is refused (`run_going`) until the run has ended, because a project has one port. If the session ends first, the run is cancelled and its outcome is written. While the call that started a run is still open, the client hears of each step (`notifications/progress`), and its wish to stop the call ends the run; a wish that comes after the answer touches no run.
 - `Stage::run` may name a program run, which is no container. `project.list_stages`, `add_stage` and `reorder_stages` refuse such an ID as a parameter; every other reader takes it.

@@ -38,6 +38,7 @@
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::control::CallControl;
 use crate::lifecycle::Warnings;
+use crate::run_jobs::{AgentPort, Shared, PATIENCE};
 use crate::runs::{Quiet, RunDesk};
 use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
@@ -352,6 +353,9 @@ pub struct InProcessHost {
     roots: Roots,
     catalog_settings: Option<PathBuf>,
     desk: Box<dyn RunDesk>,
+    /// What the desk shares with the port, if the runs go on beside the session: those of an agent do.
+    beside: Option<Shared>,
+    patience: Duration,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -442,6 +446,7 @@ impl InProcessHost {
             None => host.open(kind, label, Arc::clone(&no_project)),
         }
         .map_err(HostError::Bus)?;
+        let beside = agent.map(|_| Shared::default());
         let os_user = OsUser::new(&port.channel().identity)
             .map_err(|e| HostError::bus(&invariant(&format!("port identity: {e:?}"))))?;
         let closed = to_api_error(&invariant(PORT_CLOSED), ApiStage::Session)
@@ -456,7 +461,9 @@ impl InProcessHost {
             composition,
             roots,
             catalog_settings: None,
-            desk: Box::new(Quiet),
+            desk: beside.clone().map_or_else(|| Box::new(Quiet) as Box<dyn RunDesk>, |shared| Box::new(shared)),
+            beside,
+            patience: PATIENCE,
         })
     }
 
@@ -464,6 +471,13 @@ impl InProcessHost {
     /// nobody, so a program stops at an operator step.
     pub fn with_run_desk(mut self, desk: Box<dyn RunDesk>) -> Self {
         self.desk = desk;
+        self.beside = None;
+        self
+    }
+
+    /// How long a call of an agent waits for a run before it is answered with how far the run is.
+    pub fn with_patience(mut self, patience: Duration) -> Self {
+        self.patience = patience;
         self
     }
 
@@ -645,11 +659,17 @@ impl InProcessHost {
     /// then the project guard.
     pub fn into_transport(self) -> HostTransport {
         let warnings = self.composition.warnings().clone();
+        let (beside, lost, patience) = (self.beside.clone(), self.closed.clone(), self.patience);
         let (port, closed, project) = self.split();
         let control = port.as_ref().map(|p| p.control.clone()).unwrap_or_default();
-        let port: Box<dyn BusPort + Send> = match port {
-            Some(port) => Box::new(port),
-            None => Box::new(closed),
+        let (port, control): (Box<dyn BusPort + Send>, _) = match (port, beside) {
+            (Some(port), Some(shared)) => {
+                let port = AgentPort::new(Box::new(port), shared, control, lost, patience);
+                let control = port.control();
+                (Box::new(port), control)
+            }
+            (Some(port), None) => (Box::new(port), control),
+            (None, _) => (Box::new(closed), control),
         };
         HostTransport {
             transport: InProcTransport::new(port, Box::new(SystemKeySource::new())),

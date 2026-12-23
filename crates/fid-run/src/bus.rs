@@ -60,11 +60,11 @@ pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
 const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
- "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any person or script; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
+ "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs as it is; a draft or registered one only as a trial. Returns when the run has ended, with its outcome. To an assistant it answers earlier if the run takes long or asks something: see going.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
-  "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
+  "override_deprecated":{"type":"boolean","description":"Run a deprecated version all the same."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program: program_id in the answer of the command that made it, or of program.list_operator_programs@1."},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
   "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
@@ -77,15 +77,17 @@ const RUN_DEF: &str = r#"{
   "program_version":{"type":["integer","null"],"description":"Its number; null for a draft."},
   "error":{"type":["object","null"],"additionalProperties":false,"required":["advice","code","detail","text"],"properties":{"advice":{"type":["string","null"],"description":"What a person can do about it."},"code":{"type":"string"},"detail":{"x-untrusted":true},"text":{"type":"string","description":"The reason in words."}}},
   "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
+  "going":{GOING},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
   "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
-  "warnings":{WARN}}},
- "side_effect":"W2","mcp_projection":"never","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
- "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui"],
+  "warnings":{WARN},
+  "whereabouts":{"type":"string","description":"Where the results are, and how they get into main."}}},
+ "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui","mcp"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 const FINALISE_DEF: &str = r#"{
@@ -113,7 +115,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
-    defs.push(crate::play::results::command_def()?);
+    defs.extend([crate::play::results::command_def()?, crate::play::going::command_def()?]);
     defs.extend(crate::play::state::command_defs()?);
     Ok(defs)
 }
@@ -121,7 +123,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
-        .map(|t| t.replace("{WARN}", crate::play::state::WARNINGS))
+        .map(|t| crate::play::going::filled(&t.replace("{WARN}", crate::play::state::WARNINGS)))
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
@@ -848,6 +850,7 @@ impl Handler for Finalise {
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
     crate::batch::register(set, project)?;
     crate::play::state::register(set, project)?;
+    crate::play::going::register(set)?;
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
     set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
     set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;

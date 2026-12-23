@@ -24,9 +24,8 @@
 //! stage becomes the run's own, an import into another one is `stage_read_only`, and `{run}` and
 //! `{serial}` are replaced in the files a command writes.
 //!
-//! **Operator steps.** Only a person answers them (D-031): the run of any other principal stops at
-//! the step with `human_required`. [`RunHost::operator`] is asked for the answer; a host without an
-//! operator stops the run with `operator_unavailable`.
+//! **Operator steps.** [`RunHost::operator`] is asked for the answer, whoever runs the program (decision
+//! D-072); a host without an operator stops the run with `operator_unavailable`.
 //!
 //! **Outcome** (REQ-007, REQ-008). `succeeded` when `main` ended and every gate's `before_end`
 //! allows it, `cancelled` when the token was set, `failed` otherwise, with the step and the code.
@@ -47,7 +46,6 @@ use crate::record::{Note, Outcome, RunRecord, SameFile};
 use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{CancelToken, Event};
-use fid_bus::principal::PrincipalKind;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
@@ -76,7 +74,7 @@ pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
 /// The stop code of an operator step on a host without an operator.
 pub const OPERATOR_UNAVAILABLE: &str = "operator_unavailable";
 
-/// The stop code of an operator step in a run that is not a person's.
+/// The stop code of an operator step in a run of an older build that was not a person's.
 pub const HUMAN_REQUIRED: &str = "human_required";
 
 /// Where a step is in the program.
@@ -614,19 +612,11 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
                 }
             }
             RunState::Waiting { key } => {
-                let person = target.principal().kind() == PrincipalKind::Human;
                 let elements = &mut port.elements;
                 let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements, cancel: &cancel };
-                let refused = if !person {
-                    Some((HUMAN_REQUIRED, "only a person answers an operator step"))
-                } else if !desk.host.operator(&mut step) {
-                    Some((OPERATOR_UNAVAILABLE, "this host has no operator to answer the step"))
-                } else {
-                    None
-                };
-                if let Some((code, text)) = refused {
-                    let stop = stop(code, message(text));
-                    run.stop_waiting(stop, &mut |e| desk.tell(e));
+                if !desk.host.operator(&mut step) {
+                    let text = message("this host has no operator to answer the step");
+                    run.stop_waiting(stop(OPERATOR_UNAVAILABLE, text), &mut |e| desk.tell(e));
                 }
             }
         }

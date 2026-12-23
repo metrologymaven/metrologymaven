@@ -101,7 +101,7 @@ updated: 2026-11-21
   - AC-3: the interruption is tested between the note of a run and its start, not by killing a job in the middle of a run.
   - AC-6 and AC-7: there is no CORE job. The batch runs in the caller's process and publishes no progress.
 - The table is read as comma-separated text with a header and a point as the decimal mark; a field cannot hold a line break.
-- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. A batch is therefore refused. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so this is not worked around.
+- **Batches of an agent (2026-12-23, D-072).** An agent runs and resumes batches on its own branch; the answer comes before the end if a row takes long or asks something (D-099, consequences).
 
 ## Children
 

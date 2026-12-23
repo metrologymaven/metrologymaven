@@ -848,9 +848,27 @@ impl OpenProject {
         self.journal.is_some()
     }
 
+    fn working(&self) -> Result<&Arc<ProjectState>, BusError> {
+        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))
+    }
+
+    /// The branch that the calls over `channel` commit to: an agent's own once it has one, else the working branch.
+    pub(crate) fn branch_of(&self, channel: &dyn Channel) -> Result<String, BusError> {
+        let own = self.working()?.sessions.as_ref().map(|s| s.agent_branch(channel)).transpose()?.flatten();
+        Ok(own.unwrap_or_else(|| WORKING_BRANCH.to_owned()))
+    }
+
+    /// The state at the head of `branch`, which [`OpenProject::branch_of`] gave.
+    pub(crate) fn view_of(&self, branch: &str) -> Result<Box<dyn StateView>, BusError> {
+        match branch {
+            WORKING_BRANCH => self.view(),
+            own => self.working()?.agent_view(own.to_owned()),
+        }
+    }
+
     /// The state at the head of the working branch.
     pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
-        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))?.view()
+        self.working()?.view()
     }
 
     /// What the program commands of `branch` read of the project.

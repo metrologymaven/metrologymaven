@@ -56,6 +56,7 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
  "result_schema":{{"type":"object","additionalProperties":false,"required":["last_committed",{RUN_KEYS}],"properties":{{
   "last_committed":{{"type":["object","null"],"additionalProperties":false,"required":["command","entry","iteration_path","step"],"properties":{{
    "command":{{"type":"string"}},"entry":{{"type":"string"}},"iteration_path":{{"type":["array","null"],"items":{{"type":"integer"}}}},"step":{{"type":["string","null"]}}}}}},
+  "going":{{GOING}},"whereabouts":{{"type":"string","description":"Where the results are, and how they get into main."}},
   {RUN}}}}},{REST}}}"#
     );
     let list = format!(
@@ -78,7 +79,8 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     [state, list, batch]
         .iter()
-        .map(|t| CommandDef::from_value(parse(t.replace("{WARN}", WARNINGS).as_bytes()).unwrap_or(CValue::Null)))
+        .map(|t| crate::play::going::filled(&t.replace("{WARN}", WARNINGS)))
+        .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
 
@@ -268,6 +270,7 @@ fn answer(project: &dyn RunProject, view: &dyn StateView, id: &str, params: &CVa
         let run = uuid("run").and_then(|r| runs.get(&r)).ok_or_else(|| not_found("run_not_found"))?;
         let mut out = describe(project, &rows, run);
         out.insert("last_committed".to_owned(), last_committed(project, run)?);
+        out.insert("whereabouts".to_owned(), CValue::Str(crate::play::going::whereabouts(run)));
         return Ok(CValue::Obj(out));
     }
     let (program, batch) = (uuid("program"), uuid("batch"));

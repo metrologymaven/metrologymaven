@@ -29,7 +29,7 @@ updated: 2026-11-17
 ## Scope
 
 **In:**
-- `program.answer_step@1` (W2, `human_only: true`)
+- `program.answer_step@1` (W2)
 - Matching the answer to the waiting step by run ID, step ID and iteration path
 - Validation with `validate(descriptor, answer)`; complete field error list
 - Hand-off of the valid answer to the interpreter's operator-input entry
@@ -41,7 +41,7 @@ updated: 2026-11-17
 
 ## Requirements
 
-- **REQ-AUTO.RUN.PLAY.ANSWER-001** `program.answer_step@1` shall be declared `human_only: true`.
+- **REQ-AUTO.RUN.PLAY.ANSWER-001** `program.answer_step@1` shall take the answer from whoever runs the program ([D-072](../../../../decisions/D-072-who-counts-as-a-person.md)), and its entry shall name who gave it.
 - **REQ-AUTO.RUN.PLAY.ANSWER-002** If the run is not waiting for an operator answer at the named step ID and iteration path, then the command shall refuse with `not_waiting` and change nothing.
 - **REQ-AUTO.RUN.PLAY.ANSWER-003** The command shall validate the answer against the waiting step's descriptor, and if validation fails, then it shall return every field error with field name and code, keep the run waiting and journal nothing.
 - **REQ-AUTO.RUN.PLAY.ANSWER-004** When the answer is valid, the command shall pass the validated answer to the interpreter, which journals it as an input of the run on the run branch before the next step starts.
@@ -54,15 +54,15 @@ updated: 2026-11-17
 - **AC-2** (error path) Given the same wait, when `22.01 °C` is sent, then the result lists `above_max` for the field, nothing is journaled, and `program.get_run_state@1` still shows the run waiting at `t1`.
 - **AC-3** (error path) Given a three-field form step and three invalid fields, then three errors in field order.
 - **AC-4** (error path) Given an answer naming step `t2` while the run waits at `t1`, then `not_waiting`.
-- **AC-5** (error path) Given an agent principal, then the bus does not execute the command (request-only); given a non-upgraded script principal, then `human_required`.
+- **AC-5** Given a run that an agent started, then the agent gets the question with the unit, the limits and the picture of each field; its answer is an entry under the agent's name, and a report says that the assistant entered it and that the program did not measure it.
 - **AC-6** Given two valid answers sent concurrently, then exactly one is journaled and the other gets `not_waiting`.
 
 ## Design
 
-- **Registry command(s):** `program.answer_step@1`, W2, `human_only: true` (MCP request-only); params `run: RunId`, `step_id: StepId`, `iteration_path: Vec<u32>`, `answer: AnswerValues` (field name → authored string plus optional unit); result `{ accepted: true, input_entry: EntryHash } | { accepted: false, errors: Vec<FieldError> }`.
+- **Registry command(s):** `program.answer_step@1`, W2; params `run: RunId`, `step_id: StepId`, `iteration_path: Vec<u32>`, `answer: AnswerValues` (field name → authored string plus optional unit); result `{ accepted: true, input_entry: EntryHash } | { accepted: false, errors: Vec<FieldError> }`.
 - **Data structures:** uses `OperatorDescriptor`, `ValidAnswer`, `FieldError` from `AUTO.PROG.OPER`; `WaitingStep { run_id, key: StepKey, descriptor }` read from the run's `waiting_operator` event.
 - **Algorithm:** look up the run's current waiting step (atomic compare on run ID and step key) → `validate` → on success, `RunHandle::submit_operator_input(key, valid_answer)` (interpreter journals it) and clear the wait; on failure return the errors.
-- **Errors:** `run_not_found`, `not_waiting`, `answer_invalid` (with field errors), `human_required` (from the bus).
+- **Errors:** `run_not_found`, `not_waiting`, `answer_invalid` (with field errors).
 - **Determinism:** D0: the accept or refuse decision and the journaled value are a pure function of the descriptor and the answer.
 - **Performance budget:** < 5 ms per answer excluding journal commit [unverified until measured].
 - **Crate:** `fid-run` (module `play::answer`)
@@ -82,7 +82,7 @@ New `fixtures/program/operator/temp-check-run.json` and a three-field form progr
   - AC-1 is tested with a gap in millimetres: the shipped unit catalogue has no `temperature` kind, so a program that asks for one is refused at release.
   - AC-3 is covered for one field here and for several in `AUTO.PROG.OPER`, not through a run.
   - AC-6: one desk answers on the thread that runs the program, so two answers cannot meet. The handler refuses a second answer to the same step.
-- A run that is not a person's stops at the step with `human_required`, and nobody is asked.
+- Whoever runs the program is asked, if the host can ask: the kiosk screen a person, the MCP server the agent (`fid_compose::run_jobs`). A `fid` process on the command line cannot, and the run stops with `operator_unavailable`.
 
 ## Children
 
