@@ -75,7 +75,7 @@ fn judges(text: &str) -> bool {
 #[test]
 fn metal_is_the_middle_band_and_the_key_says_which() {
     let (spec, shading, mut legend) = shaded(FIVE, Limits::default());
-    let metal = Metal::of(&shading);
+    let metal = Metal::of(&shading, true);
     assert_eq!(metal, Metal::Band([0xf5, 0xf5, 0xf5]));
     let mut other = part(2, &[[shading.samples[0]; 3]]);
     other.triangles[0].paint = Paint::Lit;
@@ -113,8 +113,8 @@ fn with_limits_metal_is_what_lies_within_them() {
     // From -0.4 to +0.2 mm: the low band is within, the high one is not.
     let limits = Limits { lower: Some(-0.0004), upper: Some(0.0002) };
     let (spec, shading, mut legend) = shaded(FIVE, limits);
-    let metal = Metal::of(&shading);
-    assert_eq!(metal, Metal::Limits(limits));
+    let metal = Metal::of(&shading, true);
+    assert!(matches!(metal, Metal::Limits(l, _) if l == limits));
     let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![] };
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     assert_eq!(paints(&scene.meshes[0]), [Paint::Lit, Paint::Outside, Paint::NoData, Paint::Outside, Paint::Lit]);
@@ -128,15 +128,43 @@ fn with_limits_metal_is_what_lies_within_them() {
     // Wide limits: every band that lies within them, and one that is open on a side only without a limit there.
     let has = |lower, upper| {
         let (_, shading, mut legend) = shaded(FIVE, Limits { lower, upper });
-        legend.show_metal(Metal::of(&shading)).unwrap();
+        legend.show_metal(Metal::of(&shading, true)).unwrap();
         (legend.rows.iter().map(|r| r.metal).collect::<Vec<_>>(), legend.remarks.concat())
     };
     assert_eq!(has(Some(-0.0005), Some(0.0005)).0, [false, true, true, true, false]);
     let (rows, words) = has(None, Some(0.0005));
     assert_eq!(
         (rows.as_slice(), words.as_str()),
-        ([false, true, true, true, true].as_slice(), "Within the upper limit +0.5 mm: shown as metal")
+        ([false, true, true, true, false].as_slice(), "Within the upper limit +0.5 mm and the scale: shown as metal")
     );
+}
+
+/// A value beyond the scale comes before a corner without a value. Within wide limits such a triangle must not look
+/// like metal, nor may the key say that its colour does.
+#[test]
+fn a_corner_without_a_value_is_never_hidden_under_metal() {
+    let wide = Limits { lower: Some(-0.001), upper: Some(0.001) };
+    let (_, shading, mut legend) = shaded(FIVE, wide);
+    let s = &shading.samples;
+    let mut scene = Scene { meshes: vec![part(1, &[[s[4], s[4], s[5]], [s[4]; 3], [s[1]; 3]])], points: vec![] };
+    let metal = Metal::of(&shading, true);
+    dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
+    assert_eq!(paints(&scene.meshes[0]), [Paint::Flat, Paint::Flat, Paint::Lit]);
+    legend.show_metal(metal).unwrap();
+    assert_eq!(legend.rows.iter().map(|r| r.metal).collect::<Vec<_>>(), [false, true, true, true, false]);
+    assert_eq!(legend.remarks, ["Within the limits -1 mm to +1 mm and the scale: shown as metal"]);
+    // The hatched marks beyond a continuous scale hide a corner in the same way.
+    scene.meshes[0].triangles[2].paint = Paint::Hatched;
+    dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
+    assert_eq!(paints(&scene.meshes[0])[2], Paint::Hatched);
+}
+
+/// Points have no surface that could be metal, so the key of a cloud must not say it.
+#[test]
+fn points_are_never_metal() {
+    for limits in [Limits::default(), Limits { lower: Some(-0.0002), upper: Some(0.0002) }] {
+        assert_eq!(Metal::of(&shaded(FIVE, limits).1, false), Metal::Nothing);
+    }
 }
 
 #[test]
@@ -154,7 +182,7 @@ fn all_colours_and_a_key_without_a_middle_have_no_metal() {
         band.from = band.from.map(|x| if x < 0. { x + 0.0002 } else { x });
         band.to = band.to.map(|x| if x < 0. { x + 0.0002 } else { x });
     }
-    assert_eq!(Metal::of(&shading), Metal::Nothing);
+    assert_eq!(Metal::of(&shading, true), Metal::Nothing);
     // A scene without a comparison is metal as it is.
     let mut plain = Scene { meshes: vec![part(1, &[])], points: vec![] };
     dress(&mut plain, &BTreeMap::new());

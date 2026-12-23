@@ -58,7 +58,7 @@ use fid_project_cmd::SharedSource;
 use fid_render::{
     headless::{HeadlessError, Renderer},
     scene::idtab::IdTable,
-    shade::real::{self, Look, Material},
+    shade::real::{self, Instead, Look, Material},
 };
 use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
@@ -368,13 +368,13 @@ impl Subject {
 
     /// Makes this ready for the realistic look: metal within the band, or `all` colours, and what the picture
     /// then has to say.
-    fn realistic(&mut self, all: bool, contact: bool) -> Result<(), Refusal> {
-        let mut said = real::notes(&Material::default(), self.mapped, contact);
-        said.extend(self.mapped.then(|| hollow::WORDS.to_owned()));
+    fn realistic(&mut self, all: bool) -> Result<(), Refusal> {
+        let mut said = real::notes(&Material::default(), self.mapped, false);
         if all {
             self.metal.values_mut().for_each(|m| *m = Metal::Nothing);
         }
         metal::dress(&mut self.scene, &self.metal);
+        said.extend(real::has_hollows(&self.scene, HOLLOWS).then(|| hollow::WORDS.to_owned()));
         match (&mut self.legend, &mut self.notes) {
             (Some((legend, _)), _) => {
                 if let Some(metal) = self.metal.values().next() {
@@ -393,6 +393,28 @@ impl Subject {
                     None => *notes = Some(Notes { said: Vec::new(), facts: said, pen: Pen::new()? }),
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses views that the realistic look cannot draw, and says it when a shadow under the part was asked for
+    /// and is in one of them.
+    fn realistic_in(&mut self, views: &[ViewState], format: &Format) -> Result<(), Refusal> {
+        if let Some(why) = views.iter().find_map(|v| Instead::of(&self.scene, v)) {
+            return Err(ShotError::NotRealistic(why).into());
+        }
+        let alpha = if format.background == Background::Transparent { 0. } else { 1. };
+        if !format.contact_shadow || !views.iter().any(|v| real::has_shadow(&self.scene, v, alpha)) {
+            return Ok(());
+        }
+        match (&mut self.legend, &mut self.notes) {
+            (Some((legend, _)), _) => {
+                legend.remarks.push(real::SHADOW_WORDS.to_owned());
+                self.about.insert("legend".into(), legend.to_value());
+                self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+            }
+            (None, Some(notes)) => notes.facts.push(real::SHADOW_WORDS.to_owned()),
+            (None, None) => {}
         }
         Ok(())
     }
@@ -481,7 +503,7 @@ fn field_subject(
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
-    let metal = Metal::of(&shading);
+    let metal = Metal::of(&shading, surface);
     let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
@@ -730,7 +752,7 @@ impl Shared {
                 let shown = maps::record([id, field], digest, map, &shading, &counted, &snapshot.project);
                 maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
-                let of = Metal::of(&shading);
+                let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);
                 words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
             }
@@ -896,7 +918,7 @@ impl Animation {
             .map(|f| self.0.subject(*f, &looks, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
         if format.look == Look::Realistic {
-            parts.iter_mut().try_for_each(|p| p.realistic(all_colours, format.contact_shadow))?;
+            parts.iter_mut().try_for_each(|p| p.realistic(all_colours))?;
         }
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
@@ -942,6 +964,12 @@ impl Animation {
             }
         }
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
+        if format.look == Look::Realistic {
+            for (i, part) in parts.iter_mut().enumerate() {
+                let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
+                part.realistic_in(cameras.get(begin(i)..end).unwrap_or_default(), &format)?;
+            }
+        }
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
             format.supersample = format.supersample.max(part.supersample(view, format.look)?);
         }

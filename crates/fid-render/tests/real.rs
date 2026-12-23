@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 use fid_render::{
     headless::{HeadlessError, OffscreenImage, Options, Renderer},
-    shade::real::{notes, Instead, Look, Material},
+    shade::real::{has_hollows, has_shadow, notes, Instead, Look, Material},
 };
 use fid_render_oracle::fixtures::{cube, ortho};
 use fid_uuid::Uuid;
@@ -372,10 +372,13 @@ fn a_colour_is_darker_in_a_hollow_and_nowhere_else() {
             assert!(is[k] <= was[k] && (is_line || f64::from(is[k]) >= least[k] - 1.), "pixel {i}: {is:?}");
         }
         // The plane outside is the first eight triangles.
-        if plain.ids[i][1] < 8 && !is_line {
+        let near = [i, i - 1, i + 1, i - 160, i + 160, i - 161, i + 161, i - 159, i + 159];
+        let on_plane = near.iter().all(|k| plain.ids[*k][1] < 8);
+        if on_plane && !is_line {
             // Away from the hole nothing hides the sky.
-            open += i32::from(is == was);
-        } else if !is_line {
+            assert_eq!(is, was, "pixel {i}");
+            open += 1;
+        } else if plain.ids[i][1] >= 8 && !is_line {
             hollow += i32::from(is[0] + 8 < was[0]);
         }
     }
@@ -446,6 +449,128 @@ fn nothing_is_overexposed() {
         let most = image.rgba.iter().map(|c| c[0]).max().unwrap();
         assert!((200..=250).contains(&most), "{rough}: {most}");
     }
+}
+
+/// ACCUM AC-5 and AC-8: every ID and depth, also of a part far from the origin, of triangles of many metres and of
+/// a part of many metres in small triangles that come in no order of place.
+#[test]
+fn ids_and_depth_are_those_of_the_measuring_look() {
+    let Some(mut r) = software() else { return };
+    let moved = |mut m: Mesh, by: Point, times: f64| {
+        for v in &mut m.vertices {
+            v.position = std::array::from_fn(|k| v.position[k] * times + by[k]);
+        }
+        m
+    };
+    let mut wide = moved(sphere(40), [0.; 3], 4.);
+    let count = wide.triangles.len();
+    wide.triangles = (0..count).map(|i| wide.triangles[i * 7 % count]).collect();
+    assert_eq!(count % 7, 3, "every triangle once");
+    let far = [812.3, -455.1, 97.7];
+    let mut one = cube();
+    one.cap_id = None;
+    for (part, at, size) in [
+        (one.clone(), [0.; 3], 1.),
+        (moved(one, far, 1.), far, 1.),
+        (moved(sphere(24), far, 0.9), far, 1.),
+        (square(1, 9., 0.), [0.; 3], 6.),
+        (wide, [0.; 3], 4.),
+    ] {
+        let scene = scene(vec![part]);
+        let mut view = ortho(SIZE[0], SIZE[1]);
+        view.camera.target_m = at;
+        view.camera.eye_m = std::array::from_fn(|k| at[k] + [2.1, 3.3, 4.7][k] * size);
+        view.camera.projection = Projection::Ortho { height_m: 3. * size };
+        view.camera.far_m = 100.;
+        let whole = fid_render::frame::graph::Rect { x: 0, y: 0, width: 160, height: 120 };
+        let mut seen = |opts: Options| {
+            let ids = r.render(&scene, &view, SIZE, opts).unwrap().ids;
+            assert_eq!(r.instead(), None);
+            (ids, r.graph().read_depth(r.targets().unwrap(), whole).unwrap())
+        };
+        let (ids, depth) = seen(Options { look: Look::Measuring, ..REAL });
+        let mut shadowless = None;
+        for contact_shadow in [false, true] {
+            let (real_ids, real_depth) = seen(Options { contact_shadow, ..REAL });
+            let other = ids.iter().zip(&real_ids).filter(|(a, b)| a != b).count();
+            let most = depth.iter().zip(&real_depth).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(ids.iter().filter(|id| id[0] != 0).count() > 2000);
+            // Both looks round their own way; the most that was seen is 9e-7.
+            assert!(other == 0 && most <= 1e-6, "size {size} at {at:?}: {other} IDs, {most:e}");
+            let same = *shadowless.get_or_insert_with(|| real_depth.clone()) == real_depth;
+            assert!(same, "the shadow under a part has no depth");
+        }
+    }
+}
+
+/// ACCUM, errors: a picture without room on the card is drawn in the measuring look, and what comes after is right.
+#[test]
+fn a_picture_without_room_is_not_the_realistic_one() {
+    let Some(mut r) = software() else { return };
+    let (scene, view) = (scene(vec![sphere(12)]), ortho(SIZE[0], SIZE[1]));
+    let before = r.render(&scene, &view, SIZE, REAL).unwrap();
+    let limits = r.graph().device().limits();
+    let most = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size) / 16;
+    let side = (most as f64).sqrt() as u32 + 8;
+    if side > limits.max_texture_dimension_2d {
+        return;
+    }
+    let clear = wgpu::Color::BLACK;
+    for _ in 0..2 {
+        // Whether the other look has room for it is not the question here.
+        let _ = r.draw(&scene, &ortho(side, side), [side; 2], REAL, clear);
+        assert_eq!((r.instead(), r.progress()), (Some(Instead::Room), None));
+    }
+    assert!(r.render(&scene, &view, SIZE, REAL).unwrap().rgba == before.rgba);
+    assert_eq!(r.instead(), None);
+}
+
+/// What the measuring look refuses is refused here too, and spoils no picture after it.
+#[test]
+fn what_is_no_geometry_is_refused_in_both_looks() {
+    let Some(mut r) = software() else { return };
+    let (good, view) = (scene(vec![sphere(12)]), ortho(SIZE[0], SIZE[1]));
+    let picture = r.render(&good, &view, SIZE, REAL).unwrap();
+    let mut colour = good.clone();
+    colour.meshes[0].triangles[3].colour[1] = f32::NAN;
+    let mut exaggerated = good.clone();
+    exaggerated.meshes[0].exaggeration = 0;
+    let mut point = good.clone();
+    let sprite = Sprite { id: [9, 0], position: [0.; 3], colour: [0., f32::INFINITY, 0.], size_px: 4 };
+    point.points.push((Uuid::from_u128(9), vec![sprite]));
+    for bad in [&colour, &exaggerated, &point] {
+        for look in [Look::Measuring, Look::Realistic] {
+            let refused = r.render(bad, &view, SIZE, Options { look, ..REAL });
+            assert_eq!(refused.err(), Some(HeadlessError::InvalidGeometry), "{look:?}");
+        }
+        assert!(r.render(&good, &view, SIZE, REAL).unwrap().rgba == picture.rgba);
+    }
+    exaggerated.meshes[0].exaggeration = 20;
+    assert_eq!(r.render(&exaggerated, &view, SIZE, REAL).unwrap().stats.exaggerated, Some(20));
+}
+
+/// The words are said only of what can be in the picture.
+#[test]
+fn nothing_is_said_that_is_not_there() {
+    let mut view = ortho(SIZE[0], SIZE[1]);
+    view.camera.up = [0., 0., 1.];
+    eye(&mut view, [0., -3., 1.5]);
+    let ball = scene(vec![sphere(8)]);
+    assert!(has_shadow(&ball, &view, 1.) && !has_shadow(&ball, &view, 0.));
+    let sprite = Sprite { id: [9, 0], position: [0.; 3], colour: [0.5; 3], size_px: 4 };
+    let cloud = Scene { meshes: vec![], points: vec![(Uuid::from_u128(9), vec![sprite])] };
+    assert!(!has_shadow(&cloud, &view, 1.));
+    let mut cut = view.clone();
+    cut.clips.push(ClipPlane { id: 1, normal: [1., 0., 0.], offset_m: 0. });
+    let mut below = view;
+    eye(&mut below, [0., -3., -1.5]);
+    assert!(!has_shadow(&ball, &cut, 1.) && !has_shadow(&ball, &below, 1.));
+    let hollows = &[([0xff, 0, 0], 0.5)];
+    let mut coloured = ball.clone();
+    coloured.meshes[0].triangles[5].colour = [1., 0., 0.];
+    assert!(!has_hollows(&coloured, hollows) && !has_hollows(&cloud, hollows));
+    coloured.meshes[0].triangles[5].paint = Paint::Flat;
+    assert!(has_hollows(&coloured, hollows));
 }
 
 /// ACCUM AC-1, AC-4 and AC-6: what is on the card stays there, and nothing of an older picture is left.

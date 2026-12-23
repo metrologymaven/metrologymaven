@@ -381,7 +381,7 @@ impl Legend {
         for (row, edges) in self.rows.iter_mut().zip(&self.edges_m) {
             row.metal = metal.has_band(row.colour, *edges);
         }
-        self.remarks.extend(metal_words(metal, &self.rows, self.unit)?);
+        self.remarks.extend(metal_words(metal, &self.rows, &self.edges_m, self.unit)?);
         Ok(())
     }
 
@@ -439,7 +439,12 @@ impl Legend {
 }
 
 /// "Within -0.02 to +0.02 mm: shown as metal".
-fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Result<Option<String>, Error> {
+fn metal_words(
+    metal: Metal,
+    rows: &[Row],
+    edges_m: &[[Option<f64>; 2]],
+    unit: LengthUnit,
+) -> Result<Option<String>, Error> {
     let limit = |x: Option<f64>| -> Result<_, Error> {
         let Some(metres) = x else { return Ok(None) };
         let (text, unit) = length(metres, unit)?;
@@ -447,7 +452,7 @@ fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Result<Option<St
         Ok(Some(format!("{}{short} {}", if metres > 0. { "+" } else { "" }, unit.symbol())))
     };
     let what = match metal {
-        Metal::Limits(l) => match (limit(l.lower)?, limit(l.upper)?) {
+        Metal::Limits(l, _) => match (limit(l.lower)?, limit(l.upper)?) {
             (Some(a), Some(b)) => format!("the limits {a} to {b}"),
             (Some(a), None) => format!("the lower limit {a}"),
             (None, Some(b)) => format!("the upper limit {b}"),
@@ -459,7 +464,8 @@ fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Result<Option<St
         },
         Metal::Nothing => return Ok(None),
     };
-    Ok(Some(format!("Within {what}: shown as metal")))
+    let scale = if metal.ends_with_scale(edges_m) { " and the scale" } else { "" };
+    Ok(Some(format!("Within {what}{scale}: shown as metal")))
 }
 /// The same words for a picture without a legend.
 pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Result<Option<String>, Error> {
@@ -473,7 +479,8 @@ pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Resul
         metal: false,
     };
     let rows: Vec<Row> = shading.key.iter().enumerate().map(row).collect();
-    metal_words(metal, &rows, input.display_unit)
+    let edges: Vec<_> = shading.key.iter().map(|b| [b.from, b.to]).collect();
+    metal_words(metal, &rows, &edges, input.display_unit)
 }
 
 /// The digest of what is shown: where each sample is, its value and its status, and the corners of the
