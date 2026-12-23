@@ -118,18 +118,6 @@ impl Main {
         self.go(self.states.len() - 1);
     }
 
-    /// Whether `state` is the head of main or one that follows from it.
-    fn is_before(&self, state: usize) -> bool {
-        let mut at = Some(state);
-        while let Some(state) = at {
-            if state == self.head {
-                return true;
-            }
-            at = self.states[state].before;
-        }
-        false
-    }
-
     fn after(&self) -> Option<usize> {
         let follows = (0..self.states.len()).filter(|i| self.states[*i].before == Some(self.head));
         follows.max_by_key(|i| self.states[*i].seen)
@@ -223,14 +211,14 @@ fn work(seed: u64, steps: usize) {
                 let p = &proposals[proposals.len() - 1];
                 let e = promote(&mut t, &p.branch);
                 done.push(format!("{who:?} promotes {}: {:?}", p.branch, e.outcome));
-                // Where main is on the way to what the branch began at, the promotion brings all from there on:
-                // that is what the diff shows, also if somebody has undone it on main since.
+                // Only what begins at the state of main. Where main was undone to a state before that, the promotion
+                // would bring back what somebody has undone.
                 if e.outcome == Outcome::Committed {
-                    assert!(main.is_before(p.at), "main has something that the branch lacks\n{done:#?}");
-                    let brought = main.states[p.at].names.union(&p.names).cloned().collect();
-                    main.add(&brought);
+                    assert_eq!(p.at, main.head, "main is not where the branch began\n{done:#?}");
+                    let new = p.names.clone();
+                    main.add(&new);
                 } else {
-                    assert!(!main.is_before(p.at), "{:?}\n{done:#?}", e.error);
+                    assert_ne!(p.at, main.head, "{:?}\n{done:#?}", e.error);
                 }
             }
             (_, Who::Agent) => {

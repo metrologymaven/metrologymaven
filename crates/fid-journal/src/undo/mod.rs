@@ -367,6 +367,11 @@ impl UndoTree {
         self.resolve_entry(h).flatten()
     }
 
+    /// Whether two entries are or stand for the same state, such as a command and an undo back to it.
+    pub fn same_state(&self, a: Digest, b: Digest) -> bool {
+        a == b || self.resolve_entry(a).is_some_and(|state| self.resolve_entry(b) == Some(state))
+    }
+
     /// Folds one verified entry in sequence order.
     pub fn apply(&mut self, entry: &UndoEntry) -> Result<(), UndoError> {
         if entry.seq == 0 || entry.seq <= self.last_seq {
@@ -415,10 +420,6 @@ impl UndoTree {
                 if let Some(before) = came_from.and_then(|head| self.nodes.get_mut(&head)) {
                     before.promotions.push(entry.hash);
                 }
-                // The head of a branch without a command is not known here, so nothing says where an undo of a
-                // promotion into it would go.
-                let promotes = [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command.as_str());
-                let nowhere = promotes && self.head(&entry.branch).is_none();
                 let node = UndoNode {
                     state: entry.hash,
                     branch: entry.branch.clone(),
@@ -429,7 +430,7 @@ impl UndoTree {
                     visited_at: entry.seq,
                     command: format!("{command}@{major}"),
                     class: *class,
-                    undoable: *undoable && !nowhere,
+                    undoable: *undoable,
                     passed_over: false,
                     seq: entry.seq,
                 };
@@ -545,7 +546,11 @@ impl UndoTree {
             if let Some(before) = node.came_from {
                 self.check_brought(node, &before)?;
             }
-            let Some(parent) = node.came_from.or(node.parent) else {
+            // Into a branch without a command: what it brought is not gone back through step by step, and there is
+            // no entry for the empty state before it.
+            let first = node.came_from.is_none()
+                && [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].iter().any(|c| node.command == format!("{c}@1"));
+            let Some(parent) = node.came_from.or(node.parent).filter(|_| !first) else {
                 return Err(UndoError::NothingToUndo(format!("nothing to undo: {cur} is the first state")));
             };
             left -= u32::from(!node.passed_over);
@@ -555,15 +560,13 @@ impl UndoTree {
     }
 
     /// Checks what the promotion `node` brought to a branch that was at `before`: an undo takes that back as
-    /// well (`REQ-011`). A request changes nothing, is on the branch of whoever asks, and stays in the list of
-    /// requests, so an undo hides none.
+    /// well (`REQ-011`). A request changes nothing in the project, so the undo hides no deed.
     fn check_brought(&self, node: &UndoNode, before: &Digest) -> Result<(), UndoError> {
         let had: BTreeSet<Digest> = self.path(before)?.into_iter().collect();
         let mut at = node.parent;
         while let Some(state) = at.filter(|state| !had.contains(state)) {
             let brought = self.nodes.get(&state).ok_or(UndoError::UnknownState(state))?;
-            let name = brought.command.split('@').next().unwrap_or_default();
-            if name != REQUEST_PROMOTE_BRANCH && !(brought.class == SideEffect::W1 && name.starts_with("request.")) {
+            if brought.command != format!("{REQUEST_PROMOTE_BRANCH}@1") && !brought.command.starts_with("request.") {
                 barrier(brought)?;
             }
             at = brought.parent;

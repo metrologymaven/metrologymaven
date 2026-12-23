@@ -808,10 +808,9 @@ fn an_undo_of_a_promotion_with_requests_or_into_an_empty_branch() {
     };
     let tree = journal(fixed("request.file_request", SideEffect::W1));
     assert_eq!(tree.plan_undo("main", 1).unwrap().to, at(1));
-    assert_eq!(tree.plan_undo("trial", 1).unwrap_err().bus_code(), ("precondition", "not_undoable"));
-    for other in [fixed("request.file_request", SideEffect::W2), fixed("t.fixed", SideEffect::W1)] {
-        assert_eq!(journal(other).plan_undo("main", 1).unwrap_err().bus_code(), ("precondition", "not_undoable"));
-    }
+    assert_eq!(tree.plan_undo("trial", 1).unwrap_err().bus_code(), ("precondition", "false"));
+    let other = journal(fixed("t.fixed", SideEffect::W1));
+    assert_eq!(other.plan_undo("main", 1).unwrap_err().bus_code(), ("precondition", "not_undoable"));
     let shown = tree.show_tree("main", None, None).unwrap().nodes;
     let of = |n: u8| shown.iter().find(|node| node.state == at(n)).unwrap();
     assert_eq!(of(1).children, [at(2), at(4)]);
@@ -835,4 +834,77 @@ fn many_exports_do_not_make_a_redo_slow() {
     assert_eq!(tree.plan_redo("main", None, 1).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
     // Squared it is 200 million steps.
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// REQ-011 with a request in the promoted work: the undo of a promotion is one step to the head that the branch had, whatever the source
+/// holds, and redo returns to the promotion. Only a released record that came in with it is a barrier.
+#[test]
+fn a_request_does_not_stop_the_undo_of_a_promotion() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let entry = |n: u8, branch: &str, parent: Option<u8>, command: &str, class, undoable| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: branch.into(),
+        logical_parent: parent.map(hash),
+        kind: UndoEntryKind::Command { command: command.into(), major: 1, class, undoable },
+    };
+    let moved = |n: u8, from: u8, to: u8| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: "main".into(),
+        logical_parent: None,
+        kind: UndoEntryKind::HeadMove { from: hash(from), to: hash(to) },
+    };
+    let (own, w2) = ("agent/a/1", SideEffect::W2);
+    let entries = |asked, class| {
+        vec![
+            entry(1, "main", None, "t.write", w2, true),
+            entry(2, "main", Some(1), "t.write", w2, true),
+            entry(3, own, Some(2), "t.write", w2, true),
+            entry(4, own, Some(3), asked, class, false),
+            entry(5, own, Some(4), "t.write", w2, true),
+            entry(6, "main", Some(5), "journal.promote_branch", w2, true),
+        ]
+    };
+    let mut tree = UndoTree::fold(&entries("request.file_request", w2)).unwrap();
+    assert_eq!(tree.path(&hash(6)).unwrap(), [1, 2, 3, 4, 5, 6].map(hash), "the state holds the agent's steps");
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
+    assert_eq!(tree.plan_undo("main", 2).unwrap().to, hash(1));
+    assert_eq!(tree.plan_undo("main", 3).unwrap_err().bus_code(), ("precondition", "false"));
+    // On the branch itself the request is a barrier as ever.
+    assert_eq!(tree.plan_undo(own, 2).unwrap_err().bus_code(), ("precondition", "not_undoable"));
+
+    tree.apply(&moved(7, 6, 2)).unwrap();
+    assert_eq!(tree.path(&hash(2)).unwrap(), [1, 2].map(hash));
+    for child in [None, Some(hash(6))] {
+        assert_eq!(tree.plan_redo("main", child, 1).unwrap().to, hash(6));
+    }
+    tree.apply(&moved(8, 2, 1)).unwrap();
+    assert_eq!(tree.plan_redo("main", None, 2).unwrap().to, hash(6));
+    tree.apply(&moved(9, 1, 6)).unwrap();
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
+
+    // Another agent begins where the undo went back to. Redo on main still finds the promotion, and on the branch of
+    // that agent its own step.
+    let other = "agent/b/1";
+    let mut two = UndoTree::fold(&entries("request.file_request", w2)).unwrap();
+    two.apply(&moved(7, 6, 2)).unwrap();
+    two.apply(&entry(8, other, Some(7), "t.write", w2, true)).unwrap();
+    assert_eq!(two.plan_redo("main", None, 1).unwrap().to, hash(6));
+    two.apply(&UndoEntry { branch: other.into(), ..moved(9, 8, 2) }).unwrap();
+    assert_eq!(two.plan_redo(other, None, 1).unwrap().to, hash(8));
+    assert_eq!(two.plan_redo("main", None, 1).unwrap().to, hash(6));
+
+    let released = UndoTree::fold(&entries("sign.release", SideEffect::W3)).unwrap();
+    let refused = released.plan_undo("main", 1).unwrap_err();
+    assert_eq!(refused.bus_code(), ("precondition", "released_record"));
+
+    // Into a branch without a command: it was empty before, and no entry stands for that.
+    let first = [
+        entry(1, own, None, "t.write", w2, true),
+        entry(2, own, Some(1), "t.write", w2, true),
+        entry(3, "main", Some(2), "journal.promote_branch", w2, true),
+    ];
+    let refused = UndoTree::fold(&first).unwrap().plan_undo("main", 1).unwrap_err();
+    assert_eq!(refused.bus_code(), ("precondition", "false"));
 }

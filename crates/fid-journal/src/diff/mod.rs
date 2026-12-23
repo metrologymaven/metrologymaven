@@ -294,7 +294,8 @@ pub struct BranchDiff {
     pub removed: Vec<EntityDelta>,
     pub changed: Vec<EntityDelta>,
     /// Whether the target is at the ancestor: after it there are only undos and redos on the target, which led
-    /// back to it. Then the source can be taken over as it is. Not part of the result document.
+    /// back to it, and the source has nothing that was undone there. Then the source can be taken over as it is.
+    /// Not part of the result document.
     pub target_at_ancestor: bool,
     /// The same of the source, which then has nothing that the ancestor lacks. Not part of the document.
     pub source_at_ancestor: bool,
@@ -451,6 +452,8 @@ struct Walk {
     nodes: Vec<Node>,
     index: BTreeMap<[u8; 32], usize>,
     last_state: BTreeMap<String, usize>,
+    /// The commands on the branch of the target.
+    on_target: BTreeSet<usize>,
 }
 
 impl Walk {
@@ -548,11 +551,12 @@ fn cancelled(opts: &DiffOptions) -> bool {
 }
 
 /// Walks and verifies `rows` (stored order, from sequence 1) of `stream`, keeping the DAG.
-fn walk<R>(stream: &str, rows: R, opts: &DiffOptions, budget: &mut Budget) -> Result<Walk, DiffError>
+fn walk<R>(stream: &str, rows: R, target: &str, opts: &DiffOptions, budget: &mut Budget) -> Result<Walk, DiffError>
 where
     R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
 {
-    let mut w = Walk { nodes: Vec::new(), index: BTreeMap::new(), last_state: BTreeMap::new() };
+    let mut w =
+        Walk { nodes: Vec::new(), index: BTreeMap::new(), last_state: BTreeMap::new(), on_target: BTreeSet::new() };
     let mut prev = GENESIS_PREV;
     let mut p: u64 = 1;
     let mut walked: u64 = 0;
@@ -619,6 +623,10 @@ where
             w.last_state.get(branch).copied().or(parent)
         };
         let hash = Digest::from_bytes(hash.0);
+        if command.is_some() && branch == target {
+            budget.charge(PATH_COST, 0)?;
+            w.on_target.insert(i);
+        }
         w.nodes.push(Node { seq: p, hash, parent, state, command });
         w.index.insert(hash.to_bytes(), i);
         prev = fid_canon::Digest(hash.to_bytes());
@@ -652,7 +660,7 @@ where
     let src = branches.get(source).ok_or_else(|| DiffError::UnknownBranch(truncate(source)))?;
     let tgt = branches.get(target).ok_or_else(|| DiffError::UnknownBranch(truncate(target)))?;
     let mut budget = Budget { left: opts.max_bytes };
-    let w = walk(stream, rows, opts, &mut budget)?;
+    let w = walk(stream, rows, tgt.name.as_str(), opts, &mut budget)?;
 
     let head_of = |b: &crate::branch::Branch| -> Result<Option<usize>, DiffError> {
         if let Some(i) = w.last_state.get(b.name.as_str()) {
@@ -735,7 +743,8 @@ where
         |i: Option<usize>| -> Result<Option<Digest>, DiffError> { i.map(|i| w.node(i).map(|n| n.hash)).transpose() };
     let at = w.stands_for(ancestor, &mut budget)?;
     Ok(BranchDiff {
-        target_at_ancestor: w.stands_for(th, &mut budget)? == at,
+        // A command of the target that is on the source's side only was undone on the target.
+        target_at_ancestor: w.stands_for(th, &mut budget)? == at && !spath.iter().any(|i| w.on_target.contains(i)),
         source_at_ancestor: w.stands_for(sh, &mut budget)? == at,
         ancestor: hash_of(ancestor)?,
         source: BranchSide { branch: src.name.as_str().to_string(), head: hash_of(sh)?, owner: src.owner() },
