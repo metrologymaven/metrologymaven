@@ -875,7 +875,8 @@ impl fmt::Debug for HandlerOutcome {
 /// fn main() {}
 /// ```
 pub trait Handler: Send + Sync {
-    /// A W1 handler can explicitly identify an already-satisfied request.
+    /// A W1 handler can explicitly identify an already-satisfied request, or one that has written what is
+    /// no entry of this bus's journal (opening and closing a project).
     /// Only an empty, validated, synchronous outcome without prepared files
     /// or approvals can use this path. Other commands remain journaled.
     fn unchanged(&self, _result: &CValue) -> bool {

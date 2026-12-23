@@ -80,8 +80,14 @@ pub fn confirming_host() -> Arc<SessionHost> {
     Arc::new(SessionHost::new(os_user(), Some(Arc::new(Confirms)), Box::new(SystemUpgradeClock)).unwrap())
 }
 
+/// An assistant has a name in each session that the program opens.
 pub fn host(session: Arc<SessionHost>, kind: PortKind, roots: Roots) -> InProcessHost {
-    InProcessHost::with_host(session, kind, roots, Composition::workspace().unwrap()).unwrap()
+    let composition = Composition::workspace().unwrap();
+    match kind {
+        PortKind::Mcp => InProcessHost::with_agent(session, "tester", roots, composition),
+        _ => InProcessHost::with_host(session, kind, roots, composition),
+    }
+    .unwrap()
 }
 
 pub type Track = Tracker<HostTransport, ManualClock, CountingKeySource>;
