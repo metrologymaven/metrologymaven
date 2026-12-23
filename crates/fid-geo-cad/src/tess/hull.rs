@@ -14,6 +14,7 @@
 //! from the triangle do not count. No detail can be missed: the control points show all of them.
 
 use super::face::{abs, cross, dot3, norm3, sub3};
+use super::span::{restrict, Axis, Piece};
 use crate::topo::pcurve::larger;
 use fid_geo_nurbs::{NurbsSurface, MAX_DEGREE};
 
@@ -23,76 +24,6 @@ const DEPTH: u32 = 6;
 const NEAR: f64 = 1.0625;
 /// Allowance for rounding, as a part of the size of the numbers a height is worked out from.
 const ROUNDING: f64 = 1.0 / 35_184_372_088_832.0; // 2^-45
-
-/// The knot spans of a surface in one direction, for the polar form.
-struct Axis<'a> {
-    knots: &'a [f64],
-    degree: usize,
-    lo: f64,
-    period: Option<f64>,
-}
-
-/// The part of a knot span that a triangle's box covers.
-struct Piece {
-    span: usize,
-    ends: [f64; 2],
-    /// From the parameter to the chart, on a closed surface.
-    by: f64,
-}
-
-impl Axis<'_> {
-    /// The parts of `[a, b]` of the chart in each knot span.
-    fn pieces(&self, a: f64, b: f64) -> Vec<Piece> {
-        let mut out = Vec::new();
-        let copy = |x: f64| self.period.map_or(0.0, |p| ((x - self.lo) / p).floor());
-        let (first, last) = (copy(a), copy(b));
-        let mut at = first;
-        // No triangle is wider than the few copies that a face may take.
-        while at <= last && at - first <= 4.0 {
-            let by = self.period.map_or(0.0, |p| at * p);
-            for (k, w) in self.knots.windows(2).enumerate().skip(self.degree) {
-                let &[x, y] = w else { continue };
-                if k + self.degree + 1 >= self.knots.len() || x + by >= b {
-                    break;
-                }
-                let ends = [if x + by > a { x } else { a - by }, if y + by < b { y } else { b - by }];
-                if x < y && ends[0] < ends[1] {
-                    out.push(Piece { span: k, ends, by });
-                }
-            }
-            at += 1.0;
-        }
-        out
-    }
-}
-
-/// The Bezier coefficients on `[a, b]`, inside of knot span `k`, of the spline with the `p + 1`
-/// coefficients `c` that count there, one after the other to `put`.
-fn restrict(
-    knots: &[f64],
-    k: usize,
-    c: &[f64],
-    [a, b]: [f64; 2],
-    mut put: impl FnMut(usize, f64) -> Option<()>,
-) -> Option<()> {
-    let p = c.len().checked_sub(1)?;
-    let mut all = [0.0; MAX_DEGREE + 1];
-    let d = all.get_mut(..=p)?;
-    for m in 0..=p {
-        d.copy_from_slice(c);
-        for r in 1..=p {
-            let t = if r + m <= p { a } else { b };
-            for j in (r..=p).rev() {
-                let (lo, hi) = (*knots.get((j + k).checked_sub(p)?)?, *knots.get((j + 1 + k).checked_sub(r)?)?);
-                let x = (t - lo) / (hi - lo);
-                let y = (1.0 - x) * *d.get(j - 1)? + x * *d.get(j)?;
-                *d.get_mut(j)? = y;
-            }
-        }
-        put(m, *d.last()?)?;
-    }
-    Some(())
-}
 
 /// What [`Hull::bound`] found.
 #[derive(Debug, Clone, Copy, PartialEq)]

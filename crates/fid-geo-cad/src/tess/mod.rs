@@ -25,6 +25,7 @@ pub mod face;
 mod hull;
 pub mod predicates;
 pub mod refine;
+mod span;
 
 pub use body::{
     tessellate, FaceIssue, FaceProblem, TessError, TessTolerance, Tessellation, ANGULAR_RANGE_RAD, CHORDAL_RANGE_M,
@@ -32,7 +33,7 @@ pub use body::{
 };
 pub use edge::{
     sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess, EdgeTessError,
-    EdgeTessParams, SampleError, UvError, DEFAULT_MAX_SAMPLES, MAX_DEPTH, ON_CURVE_TOL_M,
+    EdgeTessParams, SampleError, UvError, DEFAULT_MAX_SAMPLES, ELLIPSE_TURN, MAX_DEPTH, ON_CURVE_TOL_M,
 };
 pub use face::{
     mesh_face, FaceChecks, FaceFailReason, FaceFailed, FaceMesh, FaceMeshParams, FaceNote, SeedReport, VertexRef,

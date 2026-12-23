@@ -24,9 +24,24 @@
 //! by its largest absolute component; a tangent whose components are all zero (a degenerate
 //! point) or that is not finite makes the angle infinite. The segment passes when its
 //! chordal error is at most `t` and its angular error at most `a` (REQ-001).
-//! The sufficiency of three check points is \[unverified\], as the spec says.
+//! For a line and a circle these points are enough: the middle of an arc is farthest from its chord, and the
+//! tangent turns evenly. On an ellipse that holds for a part that turns by no more than a right angle
+//! ([`ELLIPSE_TURN`]), and no segment of one turns by more.
 //!
-//! **Bisection.** The edge starts as the single segment `(t0, t1)` at depth 0. Segments are
+//! **Splines.** Three points can all lie on the chord while the curve swings between them. So a NURBS curve is
+//! looked at in every knot span that the segment meets: the control points of the Bezier piece there
+//! (`super::span`) hold it in their hull. The distance to a chord is convex, so no point of the piece is
+//! farther than the farthest of them; and every tangent is a sum with positive factors of the steps from one
+//! control point to the next, so none is farther from `T(tl)` or `T(tr)` than the farthest step, up to a right angle.
+//! Both are bounds and not samples. A piece whose bounds are not within [`NEAR`] of what one of its ends reaches,
+//! nor small against the tolerances ([`FINE`]), is halved up to [`LOOKS`] times. Steps
+//! below the rounding of the coordinates have no direction and do not count.
+//!
+//! **Corners.** A spline can have a corner at a knot that is repeated as often as its degree. The edge starts
+//! with a sample at each of these, and the segment before one ends with the tangent from before.
+//!
+//! **Bisection.** The edge starts as the single segment `(t0, t1)` at depth 0, or with one between each two
+//! corners. Segments are
 //! taken left to right from a stack. A segment that passes, or that is at depth `max_depth`
 //! ([`MAX_DEPTH`] = 24 by default), or whose midpoint does not lie strictly between its ends
 //! in binary64, is kept: its right parameter is appended to the sample list (which starts with
@@ -75,7 +90,9 @@ use core::fmt;
 
 use std::collections::BTreeMap;
 
-use fid_geo_nurbs::{Curve, EvalError, InvertError, Status};
+use fid_geo_nurbs::{AnalyticCurve, Curve, EvalError, InvertError, NurbsCurve, Status, MAX_DEGREE};
+
+use super::span::{restrict, Axis};
 
 use crate::topo::geom::{Curve2, CurveDef};
 use crate::topo::model::{Body, CoedgeIx, EdgeIx, FaceIx, Sense, TopologyId};
@@ -85,6 +102,16 @@ use crate::topo::pcurve::{dist3, hypot, larger, pcurve_point, Inverter, PcurveEr
 pub const MAX_DEPTH: u32 = 24;
 /// Default bound on the mesh vertices of one call (all edges together): 2^22.
 pub const DEFAULT_MAX_SAMPLES: usize = 4_194_304;
+/// Most that the tangent of an ellipse turns in one segment, radians.
+pub const ELLIPSE_TURN: f64 = core::f64::consts::FRAC_PI_2;
+/// A bound on a piece of a spline is near enough at this many times what the piece reaches.
+const NEAR: f64 = 1.0625;
+/// So is one below this part of the tolerance.
+const FINE: f64 = 0.125;
+/// How often a piece of a spline is halved at most for a nearer bound.
+const LOOKS: u32 = 5;
+/// The rounding of a coordinate, as a part of the largest one.
+const ROUNDING: f64 = 1.0 / 35_184_372_088_832.0; // 2^-45
 /// REQ-003: an end vertex farther than this from its edge curve is reported, metres.
 pub const ON_CURVE_TOL_M: f64 = 1e-12;
 
@@ -177,7 +204,7 @@ pub struct CurveSamples {
     pub points: Vec<[f64; 3]>,
     /// Every kept segment passed both tolerances.
     pub within_tolerance: bool,
-    /// Largest chordal error of the kept segments, metres.
+    /// Largest chordal error of the kept segments, metres: of a spline a bound, up to rounding.
     pub achieved_m: f64,
     /// Largest angular error of the kept segments, radians (infinite at a degenerate tangent).
     pub achieved_rad: f64,
@@ -443,6 +470,132 @@ fn errors(l: &Pt, r: &Pt, qs: [&Pt; 3]) -> Result<(f64, f64), SampleError> {
     Ok((em, ea))
 }
 
+/// A NURBS curve, looked at span by span.
+struct Spline<'a> {
+    n: &'a NurbsCurve,
+    axis: Axis<'a>,
+    /// The largest coordinate of a control point.
+    size: f64,
+}
+
+impl<'a> Spline<'a> {
+    fn of(n: &'a NurbsCurve) -> Self {
+        let axis = Axis { knots: n.knots().as_slice(), degree: n.degree(), lo: n.domain().0, period: None };
+        Spline { n, axis, size: n.ctrl().iter().flatten().fold(0.0, |m, &x| larger(m, abs(x))) }
+    }
+
+    /// The knots strictly between `t0` and `t1` at which the curve can have a corner.
+    fn corners(&self, t0: f64, t1: f64) -> Vec<f64> {
+        let often = |&(t, m): &(f64, usize)| t0 < t && t < t1 && m >= self.n.degree();
+        self.n.knots().multiplicities().iter().filter(|x| often(x)).map(|x| x.0).collect()
+    }
+
+    /// The control points of the piece on `[a, b]` of the knot span `k`, relative to `from`.
+    fn piece(&self, k: usize, [a, b]: [f64; 2], from: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+        let p = self.n.degree();
+        let first = k.checked_sub(p)?;
+        let ctrl = self.n.ctrl().get(first..=k)?;
+        let mut out = vec![[0.0; 3]; p + 1];
+        let mut weights = vec![1.0; p + 1];
+        let own = match self.n.weights() {
+            None => None,
+            Some(w) => Some(w.get(first..=k).filter(|w| w.iter().all(|&w| w > 0.0))?),
+        };
+        let weight = |i: usize| own.and_then(|w| w.get(i)).copied().unwrap_or(1.0);
+        let mut row = [0.0; MAX_DEGREE + 1];
+        let row = row.get_mut(..=p)?;
+        if own.is_some() {
+            for (i, x) in row.iter_mut().enumerate() {
+                *x = weight(i);
+            }
+            restrict(self.axis.knots, k, row, [a, b], |m, x| {
+                *weights.get_mut(m)? = x;
+                Some(())
+            })?;
+        }
+        for c in 0..3 {
+            for (i, (x, q)) in row.iter_mut().zip(ctrl).enumerate() {
+                *x = weight(i) * (q[c] - from[c]);
+            }
+            restrict(self.axis.knots, k, row, [a, b], |m, x| {
+                out.get_mut(m)?[c] = x / *weights.get(m)?;
+                Some(())
+            })?;
+        }
+        Some(out)
+    }
+
+    /// The directions from each of these control points to the next that is apart from it.
+    fn steps(&self, points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let least = ROUNDING * self.size;
+        let mut out = Vec::with_capacity(points.len());
+        let mut last = points.first().copied();
+        for &q in points.iter().skip(1) {
+            let Some(p) = last else { break };
+            let d = sub(q, p);
+            if d.iter().any(|&x| abs(x) > least) {
+                out.push(d);
+                last = Some(q);
+            }
+        }
+        out
+    }
+
+    /// The tangent on the way to the corner `t`, from the part of the curve before it.
+    fn before(&self, t: f64) -> Option<[f64; 3]> {
+        let k = self.axis.knots.iter().take_while(|&&x| x < t).count().checked_sub(1)?;
+        let a = *self.axis.knots.get(k)?;
+        self.steps(&self.piece(k, [a, t], [0.0; 3])?).last().copied()
+    }
+
+    /// Bounds on the chordal and the angular error of the segment `(l, r)`; infinite when there is none.
+    fn errors(&self, l: &Pt, r: &Pt, params: &EdgeTessParams) -> (f64, f64) {
+        let mut look = Look { s: self, l, r, params, reached: (0.0, 0.0), out: (0.0, 0.0) };
+        let all = self.axis.pieces(l.t, r.t).iter().try_for_each(|p| look.at(p.span, p.ends, 0));
+        match all {
+            Some(()) if !(look.out.0.is_nan() || look.out.1.is_nan()) => look.out,
+            _ => (f64::INFINITY, f64::INFINITY),
+        }
+    }
+}
+
+/// One segment of a spline.
+struct Look<'a> {
+    s: &'a Spline<'a>,
+    l: &'a Pt,
+    r: &'a Pt,
+    params: &'a EdgeTessParams,
+    /// Errors that a point of the curve has.
+    reached: (f64, f64),
+    out: (f64, f64),
+}
+
+impl Look<'_> {
+    fn at(&mut self, k: usize, [a, b]: [f64; 2], halved: u32) -> Option<()> {
+        let from = self.l.p;
+        let points = self.s.piece(k, [a, b], from)?;
+        let chord = sub(self.r.p, from);
+        let off = points.iter().map(|&q| seg_dist(q, [0.0; 3], chord)).collect::<Option<Vec<_>>>()?;
+        let steps = self.s.steps(&points);
+        let turns: Vec<f64> = steps.iter().map(|&d| larger(angle(self.l.d, d), angle(d, self.r.d))).collect();
+        // The first and the last control point are points of the curve, and so are the directions there.
+        let ends = |v: &[f64]| v.first().iter().chain(&v.last()).fold(0.0, |m, &&x| larger(m, x));
+        self.reached = (larger(self.reached.0, ends(&off)), larger(self.reached.1, ends(&turns)));
+        let most = |v: &[f64]| v.iter().fold(0.0, |m, &x| larger(m, x));
+        let (far, turn) = (most(&off), most(&turns));
+        let near = |x: f64, reached: f64, tolerance: f64| x <= NEAR * reached || x <= FINE * tolerance;
+        let enough =
+            near(far, self.reached.0, self.params.chordal_m) && near(turn, self.reached.1, self.params.angular_rad);
+        let mid = 0.5 * (a + b);
+        if enough || halved >= LOOKS || !(a < mid && mid < b) {
+            self.out = (larger(self.out.0, far), larger(self.out.1, turn));
+            return Some(());
+        }
+        self.at(k, [a, mid], halved + 1)?;
+        self.at(k, [mid, b], halved + 1)
+    }
+}
+
 /// Samples `range` of `curve` by the pinned bisection (module docs). Pure: the result
 /// depends on the curve, the range and the parameters only.
 pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) -> Result<CurveSamples, SampleError> {
@@ -455,14 +608,29 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
     let b = point(curve, t1)?;
     let mut out =
         CurveSamples { t: vec![t0], points: vec![a.p], within_tolerance: true, achieved_m: 0.0, achieved_rad: 0.0 };
-    let mut stack: Vec<(Pt, Pt, u32)> = vec![(a, b, 0)];
+    let spline = curve.as_nurbs().map(Spline::of);
+    let ellipse = matches!(curve.as_analytic(), Some(AnalyticCurve::Ellipse(_)));
+    let mut stack: Vec<(Pt, Pt, u32)> = Vec::new();
+    let mut l = a;
+    for t in spline.iter().flat_map(|s| s.corners(t0, t1)) {
+        let m = point(curve, t)?;
+        let d = spline.as_ref().and_then(|s| s.before(t)).unwrap_or(m.d);
+        stack.push((l, Pt { d, ..m }, 0));
+        l = m;
+    }
+    stack.push((l, b, 0));
+    stack.reverse();
     while let Some((l, r, depth)) = stack.pop() {
         let tm = (l.t + r.t) * 0.5;
         let m = point(curve, tm)?;
         let q1 = point(curve, (l.t + tm) * 0.5)?;
         let q3 = point(curve, (tm + r.t) * 0.5)?;
-        let (em, ea) = errors(&l, &r, [&q1, &m, &q3])?;
-        let pass = em <= params.chordal_m && ea <= params.angular_rad;
+        let (mut em, mut ea) = errors(&l, &r, [&q1, &m, &q3])?;
+        if let Some(s) = &spline {
+            let (far, turn) = s.errors(&l, &r, params);
+            (em, ea) = (larger(em, far), larger(ea, turn));
+        }
+        let pass = em <= params.chordal_m && ea <= params.angular_rad && !(ellipse && ea > ELLIPSE_TURN);
         let splittable = l.t < tm && tm < r.t;
         if pass || depth >= params.max_depth || !splittable {
             if !pass {
