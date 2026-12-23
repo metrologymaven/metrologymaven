@@ -143,7 +143,7 @@ fn copy(from: &std::path::Path, to: &std::path::Path) {
 /// A project from the time when both commands could give one name.
 #[test]
 fn an_old_project_with_the_name_twice_stays_what_it_was() {
-    let pc = Computer::new("frame-twice");
+    let pc = Computer::administered("frame-twice");
     let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/geo/old_project/one_name_twice");
     let here = pc.base.join("work/p");
     copy(&old, &here);

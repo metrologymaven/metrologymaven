@@ -720,6 +720,7 @@ pub fn prepare(
         return refused(*e);
     }
     // 3. Flag mapping with ARGS parsing, then the `--params` document under the flags.
+    let help = format!("; `fid {path} --help` shows what it takes");
     let table = match FlagTable::build(&major) {
         Ok(t) => t,
         Err(c) => {
@@ -734,7 +735,7 @@ pub fn prepare(
     };
     let (mut reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
         Ok(x) => x,
-        Err(e) => return refused(hinted(*e, &params_only_hint(&major, args, &CValue::Null))),
+        Err(e) => return refused(hinted(*e, &format!("{}{help}", params_only_hint(&major, args, &CValue::Null)))),
     };
     // This command runs on the user settings journal. Its project argument
     // names a read-only source, never a project to open for writing.
@@ -771,11 +772,15 @@ pub fn prepare(
         return refused(*e);
     }
     if let CValue::Obj(given) = &params {
-        if let Some((flag, _)) = table.flags.iter().find(|(_, s)| s.required && !given.contains_key(&s.property)) {
-            return refused(usage(&command_id, format!("missing required flag `{flag}` for `{path}`")));
+        let missing = table.flags.iter().filter(|(_, s)| s.required && !given.contains_key(&s.property));
+        let missing: Vec<String> = missing.map(|(flag, _)| format!("`{flag}`")).collect();
+        if !missing.is_empty() {
+            let s = if missing.len() > 1 { "s" } else { "" };
+            let msg = format!("missing required flag{s} {} for `{path}`{help}", missing.join(", "));
+            return refused(usage(&command_id, msg));
         }
         if let Some(name) = table.required_params_only.iter().find(|name| !given.contains_key(*name)) {
-            let msg = format!("missing required parameter `{name}` for `{path}`; it is given through `--params`");
+            let msg = format!("missing required parameter `{name}` for `{path}`; it is given through `--params`{help}");
             return refused(usage(&command_id, msg));
         }
         // REQ-017. Taken for the parameter, `--major` would pick another version of this command and

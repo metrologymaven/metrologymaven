@@ -57,6 +57,49 @@ pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Opti
     Some(base.join(APP_DIR).join(SETTINGS_FILE))
 }
 
+/// The folder of the user's documents for `os`: on Windows the one the system names, since many people have moved
+/// it; elsewhere `$HOME/Documents`, or on Unix systems with a desktop the one in its `user-dirs.dirs`, which
+/// has the name in the user's language. It need not exist.
+pub fn documents_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let abs = |k: &str| env(k).map(PathBuf::from).and_then(|p| absolute(os, p));
+    match os {
+        "windows" => {
+            #[cfg(windows)]
+            let named = known_folders::get_known_folder_path(known_folders::KnownFolder::Documents);
+            #[cfg(not(windows))]
+            let named = None;
+            named.or_else(|| abs("USERPROFILE").map(|h| h.join("Documents")))
+        }
+        "macos" | "ios" => abs("HOME").map(|h| h.join("Documents")),
+        _ => {
+            let home = abs("HOME")?;
+            let config = abs("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+            let mut text = String::new();
+            let file = File::open(config.join("user-dirs.dirs"));
+            let read = file.and_then(|f| f.take(MAX_FILE_BYTES).read_to_string(&mut text));
+            let named = read.ok().and_then(|_| text.lines().rev().find_map(|line| xdg_documents(line, &home)));
+            Some(named.unwrap_or_else(|| home.join("Documents")))
+        }
+    }
+}
+
+/// The folder in a line `XDG_DOCUMENTS_DIR="$HOME/Documents"` or `="/folder"`.
+fn xdg_documents(line: &str, home: &Path) -> Option<PathBuf> {
+    let value = line.trim().strip_prefix("XDG_DOCUMENTS_DIR=")?.strip_prefix('"')?.strip_suffix('"')?;
+    let plain = |text: &str| {
+        let (mut out, mut chars) = (String::new(), text.chars());
+        while let Some(c) = chars.next() {
+            out.extend(if c == '\\' { chars.next() } else { Some(c) });
+        }
+        out
+    };
+    match value.strip_prefix("$HOME") {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Some(home.join(plain(rest.trim_start_matches('/')))),
+        Some(_) => None,
+        None => value.starts_with('/').then(|| PathBuf::from(plain(value))),
+    }
+}
+
 /// What reading a settings file gave.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Loaded {
@@ -322,6 +365,12 @@ impl FileStore {
             return Err(not_writable(&why));
         }
         Ok(created)
+    }
+
+    /// Writes a change that the host's bus has committed as an entry of its own command, one that
+    /// checks more than a schema can: the value of `key`, or none. Every other value stays.
+    pub fn write_committed(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
+        self.write_value(key, value)
     }
 
     /// How a machine setting is changed: no command does it (D-101, D-112 rule 9). `value` has passed the

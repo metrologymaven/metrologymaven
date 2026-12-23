@@ -529,9 +529,9 @@ impl Staged {
         }
         let temp = temp_name();
         let path = parent_path.join(&temp);
-        fs::create_dir(&path)?;
+        // Below the folder that was checked, and not by its name, which may be that of another one by now.
         let guard = TempGuard { path, armed: true };
-        let dir = parent.sub(&temp, false)?;
+        let dir = parent.sub(&temp, true)?;
         let lock = acquire_on_local_disk(&dir)?;
         let id = dir.identity()?;
         step(CopyStep::TempLocked)?;

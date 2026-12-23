@@ -13,11 +13,11 @@ use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_registry::{check_schema, validate, Catalogue, Projection, SideEffect, Surface};
 use fid_store::fid_settings;
 use fid_store::settings::{
-    declarations, encode_record, invoke, is_agent_branch, list_to_value, list_values, machine_config_dir,
-    replay_outcome, reset_value, set_admin_value, set_value, user_config_dir, validate_value, ActivityLog, Caller,
-    ChangeEntry, FileStore, IgnoredValue, Invocation, JournalTarget, ListValuesParams, PrincipalKind, ProjectScope,
-    ProjectValues, ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue, SettingWarning, SettingsCtx,
-    SettingsError, SettingsJournal, SettingsRegistry, WarningReason,
+    declarations, documents_dir, encode_record, invoke, is_agent_branch, list_to_value, list_values,
+    machine_config_dir, replay_outcome, reset_value, set_admin_value, set_value, user_config_dir, validate_value,
+    ActivityLog, Caller, ChangeEntry, FileStore, IgnoredValue, Invocation, JournalTarget, ListValuesParams,
+    PrincipalKind, ProjectScope, ProjectValues, ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue,
+    SettingWarning, SettingsCtx, SettingsError, SettingsJournal, SettingsRegistry, WarningReason,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -447,6 +447,31 @@ fid_settings! {
         scopes: [User],
         admin: false,
     }
+}
+
+fid_settings! {
+    fn folder_settings;
+    {
+        key: "bus.own_folders",
+        owner: "bus",
+        schema: r#"{"type": ["array", "null"]}"#,
+        default: "null",
+        scopes: [User],
+        admin: false,
+    }
+}
+
+/// D-131: the list of the user's folders changes through the commands that check a folder; a reset empties it.
+#[test]
+fn the_list_of_folders_has_commands_of_its_own() {
+    let env = Env::with_registry("folders", SettingsRegistry::build(&folder_settings()).unwrap());
+    let refused = env.set(HUMAN, None, "bus.own_folders", Scope::User, CValue::Arr(vec![])).unwrap_err();
+    assert_eq!(refused.code(), "policy");
+    assert!(refused.to_string().contains("settings.add_folder@1"), "{refused}");
+    assert_eq!(env.journaled(), 0);
+    let params = ResetValueParams { key: "bus.own_folders".into(), scope: Scope::User };
+    env.run(HUMAN, None, |ctx| reset_value(ctx, params)).unwrap();
+    assert_eq!(env.journaled(), 1);
 }
 
 /// Maintainer decision on #275: values are judged in their wire form, so what is validated is
@@ -931,6 +956,32 @@ fn config_locations() {
     let rel = |k: &str| -> Option<OsString> { (k == "XDG_CONFIG_HOME").then(|| "rel".into()) };
     assert_eq!(user_config_dir("linux", rel), None);
     assert!(FileStore::new(Scope::Project, PathBuf::from("/x")).is_err());
+}
+
+/// The documents folder, as the desktop names it on Unix.
+#[test]
+fn documents_locations() {
+    let home = std::env::temp_dir().join(format!("fid-store-documents-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(".config")).unwrap();
+    let env = |k: &str| matches!(k, "HOME" | "USERPROFILE").then(|| home.clone().into_os_string());
+    let linux = || documents_dir("linux", env).unwrap();
+    assert_eq!(linux(), home.join("Documents"));
+    assert_eq!(documents_dir("macos", env).unwrap(), home.join("Documents"));
+    for (line, folder) in [
+        (r#"XDG_DOCUMENTS_DIR="$HOME/Dokumente""#, home.join("Dokumente")),
+        (r#"XDG_DOCUMENTS_DIR="$HOME/My \"own\" \$x""#, home.join(r#"My "own" $x"#)),
+        (r#"XDG_DOCUMENTS_DIR="/data/docs""#, PathBuf::from("/data/docs")),
+        (r#"XDG_DOCUMENTS_DIR="$HOME/""#, home.clone()),
+        (r#"XDG_DOCUMENTS_DIR="docs""#, home.join("Documents")),
+        (r#"XDG_DOCUMENTS_DIR="$HOMEDIR/x""#, home.join("Documents")),
+        (r#"#XDG_DOCUMENTS_DIR="/x""#, home.join("Documents")),
+    ] {
+        let text = format!("# made by a desktop\nXDG_MUSIC_DIR=\"$HOME/Musik\"\n{line}\n");
+        std::fs::write(home.join(".config/user-dirs.dirs"), text).unwrap();
+        assert_eq!(linux(), folder, "{line}");
+    }
+    assert_eq!(documents_dir("linux", |_| None), None);
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 /// PLAT.DEPLOY.MCONF: a value of the policy file stands before every scope, and nobody changes it.

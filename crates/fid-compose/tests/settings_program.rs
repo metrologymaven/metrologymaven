@@ -123,13 +123,13 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     let text = std::fs::read_to_string(&settings).unwrap();
     pc.administer("settings.json", &text.replace(r#""values":{"#, &format!(r#""values":{{"{KEEP}":4,"#)));
     assert_eq!(values(&pc, &["--prefix", KEEP])[0].2, "machine");
-    assert_eq!(values(&pc, &["--prefix", "bus."])[0].2, "machine", "the approved folders are still there");
+    assert_eq!(values(&pc, &["--prefix", "bus.fs_roots"])[0].2, "machine", "the approved folders are still there");
 }
 
 /// CORE.STO.PRIV AC-2 and AC-4: consent is off, and neither a script nor a flag turns it on.
 #[test]
 fn consent_is_off_and_takes_a_person() {
-    let pc = Computer::new("consent");
+    let pc = Computer::administered("consent");
     let shown = || pc.done(None, &["settings", "show-privacy"]).1;
     let CValue::Obj(state) = shown() else { panic!() };
     assert_eq!(state["consent"], CValue::Bool(false));
@@ -144,7 +144,7 @@ fn consent_is_off_and_takes_a_person() {
 /// Two processes at once: both changes are kept.
 #[test]
 fn changes_at_the_same_time_are_all_kept() {
-    let pc = Computer::new("settings-race");
+    let pc = Computer::administered("settings-race");
     let set = |key: &str, value: &str| {
         pc.done(None, &["settings", "set-value", "--key", key, "--scope", "user", "--value", value]);
     };
@@ -189,7 +189,7 @@ fn folder(pc: &Computer, id: &str, folder: &str) -> String {
 /// project, and cannot be changed.
 #[test]
 fn an_administrator_locks_settings() {
-    let pc = Computer::new("locked");
+    let pc = Computer::administered("locked");
     pc.done(None, &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "50"]);
     let locked = r#""report.grid_pitch":25,"privacy.telemetry_consent":{"consent":false}"#;
     let text = rules("", &format!("{},{locked}", folder(&pc, "work", "work")));
@@ -325,7 +325,7 @@ fn a_mistake_in_the_rules_stops_the_program() {
 /// The results catalog is where the setting says, or the policy, and nowhere else.
 #[test]
 fn the_catalog_is_where_the_setting_says() {
-    let pc = Computer::new("catalog-place");
+    let pc = Computer::administered("catalog-place");
     let (own, shared) = (pc.base.join("home/own.sqlite"), pc.base.join("home/shared.sqlite"));
     let set = ["settings", "set-value", "--key", "stats.catalog_path", "--scope", "user", "--value"];
     pc.done(None, &[&set[..], &[&format!("\"{}\"", own.display())]].concat());
@@ -356,7 +356,7 @@ fn the_catalog_is_where_the_setting_says() {
 /// D-112 rule 6: a machine file that others can change is not used, and nobody can tell what was locked.
 #[test]
 fn a_machine_file_that_others_can_change_stops_the_program() {
-    let pc = Computer::new("machine-others");
+    let pc = Computer::administered("machine-others");
     let settings = pc.base.join("etc/fiducial/settings.json");
     let text = rules("", &folder(&pc, "work", "work"));
     pc.administer("settings.json", &text);
@@ -427,7 +427,7 @@ fn a_machine_file_that_others_can_change_stops_the_program() {
 /// Without a folder of the user the administrator still says where the catalog is.
 #[test]
 fn locks_count_without_a_home() {
-    let pc = Computer::new("locked-no-home");
+    let pc = Computer::administered("locked-no-home");
     let shared = pc.base.join("home/shared.sqlite");
     pc.administer("settings.json", &rules("", &format!(r#""stats.catalog_path":"{}""#, shared.display())));
     let CValue::Arr(rows) = pc.homeless(&["settings", "list-values"]) else { panic!() };

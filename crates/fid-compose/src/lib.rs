@@ -34,6 +34,7 @@ mod decisions;
 mod delete;
 mod depend;
 pub mod doctor;
+pub mod folders;
 mod gdt;
 mod geometry;
 mod host;
@@ -63,6 +64,7 @@ mod reads;
 mod refdata;
 mod reporting;
 mod requests;
+mod room;
 mod run_jobs;
 mod run_results;
 mod run_stage;
@@ -92,7 +94,7 @@ pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NEIGHBOUR_COLOUR, NO_DATA_COL
 pub use fid_scan_cmd::default_number;
 pub use gdt::{project_result, project_results, tolerances, ProjectResult, ProjectResults, Tolerances};
 pub use host::{
-    is_folder_name, open_json_input, port_kind_for, presence_provider, process_label, process_os_user,
+    is_folder_name, open_json_input, open_params, port_kind_for, presence_provider, process_label, process_os_user,
     roots_from_settings, HostError, HostMessages, HostPort, HostTransport, InProcessHost, Platform, ProjectRef,
     PRESENCE_PROVIDERS,
 };

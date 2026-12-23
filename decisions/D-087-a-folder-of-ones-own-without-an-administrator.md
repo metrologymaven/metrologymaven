@@ -1,14 +1,16 @@
 ---
 id: D-087
 title: A project folder of one's own without an administrator
-status: proposed
+status: superseded
 raised_by: test of the installed package as an ordinary user
 blocks: [CORE.BUS.POL.FS]
 decide_by: before the build that changes the approved roots
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # D-087: A project folder of one's own without an administrator
+
+**Status: REPLACED 2026-12-23 by [D-131](D-131-folders-of-ones-own.md)**, an architecture decision under [D-052](D-052-autonomous-zero-human-bottlenecks.md) that follows from [D-072](D-072-who-counts-as-a-person.md). Nothing here was built. The owner has not said anything about this proposal.
 
 ## Question
 
@@ -87,4 +89,4 @@ A computer whose administrator installed `fid` and left the setting out gets the
 
 ## Decision
 
-Open.
+None; see D-131.

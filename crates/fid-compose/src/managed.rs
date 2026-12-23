@@ -12,13 +12,15 @@
 //! can change it. A setting that nothing here reads yet, such as those of the viewer, is locked for the
 //! programs that do.
 
+use std::sync::OnceLock;
+
 use fid_bus::error::{BusError, Detail, PreconditionReason};
-use fid_bus::policy::fs::{check_roots_value, Roots, ROOTS_KEY};
+use fid_bus::policy::fs::{check_limit_value, check_roots_value, Folders, LIMIT_KEY, ROOTS_KEY};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
 use fid_store::privacy::TELEMETRY_CONSENT_KEY;
-use fid_store::settings::{user_config_dir, FileStore, MachineSettingsRefused, Scope, Sources};
+use fid_store::settings::{FileStore, MachineSettingsRefused, Scope, SettingsRegistry};
 
 use crate::host::HostError;
 
@@ -42,6 +44,9 @@ pub(crate) fn further(key: &str, value: &CValue) -> Result<(), String> {
     }
     if key == ROOTS_KEY {
         check_roots_value(value).map_err(|e| e.to_string())?;
+    }
+    if key == LIMIT_KEY {
+        check_limit_value(value).map_err(|e| e.to_string())?;
     }
     if key == CATALOG_PATH_KEY {
         catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k)).map_err(|e| e.to_string())?;
@@ -125,12 +130,10 @@ impl Administrator {
         let checked = match FileStore::machine() {
             // Without a file there is nothing to check, and the settings need not be collected.
             Ok(machine) if machine.has_content() => {
-                let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
-                let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
-                let settings = fid_registry_build::workspace_settings(&catalogue).map_err(|e| internal(&e))?;
+                let settings = declared()?;
                 let path = machine.path().display();
-                ignored.extend(machine.ignored_names(&settings).iter().map(|what| format!("{path}: {what}")));
-                machine.check_rules(&settings, &further).map(|()| machine)
+                ignored.extend(machine.ignored_names(settings).iter().map(|what| format!("{path}: {what}")));
+                machine.check_rules(settings, &further).map(|()| machine)
             }
             read => read,
         };
@@ -153,26 +156,27 @@ impl Administrator {
         })
     }
 
-    /// The approved folders; with none, why.
-    pub fn roots(&self) -> Roots {
-        self.approved().unwrap_or_else(|why| Roots::refused(&why))
+    /// The folders of the administrator and those in the settings file `user`, within the limit that the
+    /// administrator sets (D-131); the error says why there are none.
+    pub fn folders(&self, user: &FileStore) -> Result<Folders, String> {
+        match self.machine.refusal() {
+            Some(why) => Err(why.to_owned()),
+            None => crate::folders::read(user, &self.machine),
+        }
     }
+}
 
-    fn approved(&self) -> Result<Roots, String> {
-        if let Some(why) = self.machine.refusal() {
-            return Err(why.to_owned());
-        }
-        // The user settings cannot approve a folder; without a folder of their own they count as empty.
-        let user = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)).unwrap_or_default();
-        let user = FileStore::new(Scope::User, user).map_err(|e| e.to_string())?;
-        let file = self.machine.path().display();
-        let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &self.machine })
-            .map_err(|e| format!("{file} is not used: {e}"))?;
-        match warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(ROOTS_KEY)) {
-            Some(w) => Err(format!("{file} is not used: {w}")),
-            None => Ok(roots),
-        }
+/// The settings that this program declares, collected once: a session looks at the machine file again and
+/// again.
+fn declared() -> Result<&'static SettingsRegistry, HostError> {
+    static DECLARED: OnceLock<SettingsRegistry> = OnceLock::new();
+    if let Some(settings) = DECLARED.get() {
+        return Ok(settings);
     }
+    let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
+    let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
+    let settings = fid_registry_build::workspace_settings(&catalogue).map_err(|e| internal(&e))?;
+    Ok(DECLARED.get_or_init(|| settings))
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! with the real program.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_xtask::page_run::{check_answer, fill, matches, parse, settings_path, Step};
+use fid_xtask::page_run::{check_answer, fill, matches, parse, Step};
 use std::collections::BTreeMap;
 
 const A: &str = "01a29d28-4995-7d59-b08f-bb7b80472102";
@@ -20,9 +20,6 @@ fn the_page_for_the_first_report_can_be_run() {
     let runs = steps.iter().filter(|s| matches!(s, Step::Run { .. })).count();
     assert!(runs >= 19, "{runs}");
     assert!(steps.iter().any(|s| matches!(s, Step::File { windows: Some(w), .. } if w.contains("crlf"))));
-    for system in ["Windows", "Linux", "macOS"] {
-        assert!(settings_path(&page, system).unwrap().ends_with("settings.json"), "{system}");
-    }
     // An answer that is left out as a whole says nothing about the program.
     for s in steps {
         if let Step::Run { line, answer, .. } = s {

@@ -186,6 +186,8 @@ pub struct ParamSpec {
     pub items: Option<ItemSpec>,
     /// Unambiguous named presets alongside structured JSON alternatives.
     pub presets: Vec<String>,
+    /// The only texts it may have, when the schema lists them; empty otherwise.
+    pub choices: Vec<String>,
     pub array_input: Option<ArrayInput>,
     /// The property exactly as the registry declares it, for a surface that shows its texts and limits
     /// (AUTO.MCP.PROJ); not part of [`Self::to_value`].
@@ -494,6 +496,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
     for (name, p) in props {
         let pat = format!("{at}.properties.{name}");
         let accepts = JsonTypes::of(p, schema);
+        let choices = crate::value_types::choices(p, schema).unwrap_or_default();
         let declared = p.clone();
         let CValue::Obj(p) = p else {
             return Err(parse_err(format!("{pat} must be an object")));
@@ -548,6 +551,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
         out.push(ParamSpec {
             array_input,
             presets,
+            choices,
             name: name.clone(),
             ty: type_of(p, &pat)?,
             quantity_kind: opt_str(p, "x-quantity", &pat)?,
@@ -1043,6 +1047,19 @@ mod tests {
         assert_eq!(type_of(&o, "x").map_err(|e| e.code()), Err("manifest_parse"));
         o.insert("type".to_string(), CValue::Arr(Vec::new()));
         assert_eq!(type_of(&o, "x").map_err(|e| e.code()), Err("manifest_parse"));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn choices_are_the_listed_texts() {
+        let schema = br##"{"$defs":{"loop":{"$ref":"#/$defs/loop"},"side":{"enum":["left","right"]}},"properties":{
+            "a_side":{"$ref":"#/$defs/side"},"b_or":{"anyOf":[{"$ref":"#/$defs/side"},{"const":"both"},{"type":"null"}]},
+            "c_null":{"enum":["x",null,"x"]},"d_open":{"anyOf":[{"enum":["x"]},{"type":"string"}]},
+            "e_text":{"type":"string"},"f_number":{"enum":[1,2]},"g_mixed":{"enum":["x",2]},"h_none":{"type":"null"},
+            "i_loop":{"$ref":"#/$defs/loop"},"j_away":{"$ref":"#/$defs/away"},"k_list":{"items":{"enum":["x"]},"type":"array"}}}"##;
+        let schema = fid_canon::parse(schema).unwrap();
+        let found: Vec<String> = params_of(&schema, "t").unwrap().iter().map(|p| p.choices.join(",")).collect();
+        assert_eq!(found, ["left,right", "left,right,both", "x", "", "", "", "", "", "", "", ""]);
     }
 
     #[test]

@@ -19,66 +19,36 @@ fid …
 If the terminal does not know `fid`, open a new one. On Linux, log out of the computer and in again after the first
 installation. On macOS, there is a line in the installation note to type once: see "The short name" there.
 
-## 2. Allow two folders (once, as administrator)
-
-`fid` reads and writes only in folders that an administrator of the computer has allowed. Make a folder for this
-work, and in it the folders `projects` and `incoming`. Do that with your own account, for example in your user folder,
-so that you may write there. Only the settings file needs an administrator, who saves this text in it, with the path of
-your folder in place of `<folder>`:
-
-```json settings
-{
-  "format": "fid-settings/1",
-  "values": {
-    "bus.fs_roots": [
-      { "id": "work", "kind": "export", "path": "<folder>/projects" },
-      { "id": "in", "kind": "import", "path": "<folder>/incoming" }
-    ]
-  }
-}
-```
-
-| System | Settings file |
-|---|---|
-| Windows | `C:\Program Files\Fiducial\settings.json` |
-| Linux | `/etc/fiducial/settings.json` |
-| macOS | `/Library/Application Support/fiducial/settings.json` |
-
-Write the path with `/`, on Windows too: `C:/Users/ada/metrology/projects`. If the file is there already, add the two
-lines to its list. No `fid` command can change this list.
-
-If the administrator makes the folder, you need the right to write in it. A new folder directly on drive `C:` normally
-gives that to everybody with an account on the computer. On Linux and macOS the administrator has to give the folder to
-you: `sudo chown -R <your name> <folder>`.
-
-After this step nothing here needs an administrator.
-
-`fid` writes to an `export` folder and only reads from an `import` folder. From now on `root:work/` means the first
-one and `root:in/` the second.
-
-## 3. Make a project
+## 2. Make a project
 
 ```sh
-fid project create-project --target root:work/block --label "Block"
+fid project create-project --target root:projects/block --label "Block"
 ```
 
 ```text
 project.create_project@1: committed
 journal entry: sha256:…
-project <project> in root:work/block: Block
+project <project> in root:projects/block: Block
 result: {…"project":"<project>"}
 ```
 
-`committed` means that it is saved. Tell this terminal which project you work in. On Linux and macOS:
+`committed` means that it is saved. The first project makes the folder `Metrology Maven` in your documents, and in it:
+
+- `projects`, where your projects are. Commands call it `root:projects/`.
+- `incoming`, where you put files that `fid` is to read. Commands call it `root:incoming/`.
+
+`fid` uses no other folder until you allow it: [Your first project](first-project.md) says how.
+
+Tell this terminal which project you work in. On Linux and macOS:
 
 ```sh
-export FID_PROJECT=root:work/block
+export FID_PROJECT=root:projects/block
 ```
 
 On Windows:
 
 ```powershell
-$env:FID_PROJECT = "root:work/block"
+$env:FID_PROJECT = "root:projects/block"
 ```
 
 Now say what you measure. Every answer has an ID, a long number with dashes. Copy it into the next command where
@@ -140,7 +110,7 @@ journal entry: sha256:…
 result: {"stage":"<stage>"}
 ```
 
-## 4. Enter the points
+## 3. Enter the points
 
 Each point is `x y z`, and `;` stands between points. Four points on the top, four on the bottom, four in the hole:
 
@@ -182,7 +152,7 @@ file, points are in metres:
 ```
 
 ```sh
-fid geo create-point-set --params root:in/corner.json
+fid geo create-point-set --params root:incoming/corner.json
 ```
 
 ```text
@@ -191,7 +161,7 @@ journal entry: sha256:…
 result: {…"element":"<corner-points>","points":4}
 ```
 
-## 5. Fit planes and a circle
+## 4. Fit planes and a circle
 
 ```sh
 fid fit ls-plane --element <top-points> --name "Top"
@@ -226,7 +196,7 @@ result: {…"element":"<hole>","feature":{…"kind":"circle3",…"r":0.005007506
 **Answers are always in metres**, whatever unit you typed. The radius `r` is 0.0050075 m, so the hole is
 10.015 mm wide. `fid` cannot compare the diameter of a fitted circle with its limits yet; you do that yourself.
 
-## 6. Measure the height
+## 5. Measure the height
 
 The height is the distance between the two planes. The drawing asks for 20 mm, 0.05 mm more or less. Two measured
 faces are never exactly parallel, so say how much they may differ: 0.1 degrees.
@@ -242,7 +212,7 @@ result: {…"element":"<height>",…"length":0.02001,…}
 ```
 
 The block is 20.01 mm high. `fid` keeps the limits with the value. This answer does not say whether the value is
-within them; the report in step 9 does.
+within them; the report in step 8 does.
 
 You can look at a value again at any time:
 
@@ -255,7 +225,7 @@ project.show_value@1: computed
 result: {…"state":"current","type":"relation.length",…"length":0.02001,…"target":{"lower_deviation":"-0.05 mm","nominal":"20 mm","upper_deviation":"0.05 mm"}}}
 ```
 
-## 7. Bring in results from another program
+## 6. Bring in results from another program
 
 Save this table as `results.csv` in the folder `incoming`:
 
@@ -298,7 +268,7 @@ On Windows, write `"line_ending": "crlf"` in place of `"line_ending": "lf"`.
 That is how lines end in a file from Notepad. When the two do not agree, `fid` answers `malformed at byte 0`.
 
 ```sh
-fid import results-csv --source root:in/results.csv --map root:in/columns.json --create-missing true --source-software "Spreadsheet"
+fid import results-csv --source root:incoming/results.csv --map root:incoming/columns.json --create-missing true --source-software "Spreadsheet"
 ```
 
 ```text
@@ -308,8 +278,9 @@ result: {"dropped":[],…"entity_counts":{"results.transcribed_result":"3","resu
 ```
 
 All three rows are in the project and nothing was dropped. This answer does not compare them with their limits either.
+The report in step 8 does.
 
-## 8. Take something back, and check the record
+## 7. Take something back, and check the record
 
 `fid` writes down every step in the journal of the project. The last step can be taken back, and brought back:
 
@@ -344,7 +315,7 @@ journal.verify_chain@1: computed
 result: {…"ok":true}
 ```
 
-## 9. The report
+## 8. The report
 
 Make a report from a template that lists every characteristic:
 
@@ -361,7 +332,7 @@ result: {…"report_id":"<report>"…}
 Write it as a PDF into the folder `projects`:
 
 ```sh
-fid report export-pdf --root root:work --name block.pdf --resolved <report>
+fid report export-pdf --root root:projects --name block.pdf --resolved <report>
 ```
 
 ```text
@@ -371,8 +342,8 @@ result: {…"name":"block.pdf"…"warning_count":0…}
 ```
 
 Open `block.pdf`. It says that 1 of 4 values is outside its limits: the width, 60.14 mm, where 60.1 mm is the most
-that is allowed. The other three are inside: the height and the hole diameter from the table of step 7, and the height
-that `fid` measured itself in step 6. For each value, the report says where it comes from.
+that is allowed. The other three are inside: the height and the hole diameter from the table of step 6, and the height
+that `fid` measured itself in step 5. For each value, the report says where it comes from.
 
 - **The report does not decide whether the block is good**, because the uncertainty of the values is not known.
 - At its end it names what the project has and the report does not show, such as the points and the fitted planes.
@@ -389,9 +360,9 @@ says who left out what and why. `fid report include-result --result "Width"` put
 
 The same report for other programs:
 
-- `fid report export-html --root root:work --name block.html --resolved <report>` for a browser.
-- `fid report export-spreadsheet --root root:work --name block.xlsx --resolved <report>` for a spreadsheet.
-- `fid report export-csv --root root:work --base block --resolved <report>` for a file of plain text for each table.
+- `fid report export-html --root root:projects --name block.html --resolved <report>` for a browser.
+- `fid report export-spreadsheet --root root:projects --name block.xlsx --resolved <report>` for a spreadsheet.
+- `fid report export-csv --root root:projects --base block --resolved <report>` for a file of plain text for each table.
   A spreadsheet that is set to decimal commas, as in Germany, reads `20.013` in such a file as 20013. For it, take the
   `.xlsx` file, or add `--decimal-mark comma`.
 

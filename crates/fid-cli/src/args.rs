@@ -152,7 +152,7 @@ impl ArgParser for Args<'_> {
             let handle = source.strip_prefix('@').unwrap_or(source);
             if !is_handle(handle) {
                 return Err(usage(format!(
-                    "`--params` takes `-` for standard input or a file handle such as `@root:in/params.json`, not {}",
+                    "`--params` takes `-` for standard input or a file handle such as `@root:incoming/params.json`, not {}",
                     shown(source)
                 )));
             }

@@ -40,7 +40,7 @@ fn versions() -> Vec<(String, PathBuf)> {
 
 /// A computer with a copy of the project, and where that is.
 fn opened(name: &str, version: &Path) -> (Computer, PathBuf) {
-    let pc = Computer::new(name);
+    let pc = Computer::administered(name);
     let (work, asked) = (pc.base.join("work"), pc.base.join("in"));
     pc.approve(&[("work", "export", &work), ("in", "import", &asked)]);
     copy(version, &work.join("older"));

@@ -115,7 +115,8 @@ impl Export {
     ) -> Result<HandlerOutcome, HandlerError> {
         let args = Args::of(params)?;
         let wanted = args.need("root")?;
-        let root = local_root(&self.roots, wanted, fid_store::layout::is_network_folder)?;
+        // The folder is held open from here on, whatever takes its name.
+        let root = local_root(&self.roots, wanted, fid_store::layout::is_network_folder)?.open()?;
         let host = self.scan.as_ref().ok_or_else(|| missing("no project store"))?;
         let media = self.media(view, host)?;
         let mut files: BTreeMap<String, Digest> = BTreeMap::new();
@@ -141,13 +142,13 @@ impl Export {
                 return Err(storage("WriteFailed: digest"));
             }
             if dry_run {
-                if root.path().join(name).symlink_metadata().is_ok() {
+                if root.symlink_metadata(name).is_ok() {
                     return Err(BusError::Policy(PolicyReason::WouldOverwrite, Detail::new("WouldOverwrite")));
                 }
             } else {
-                let staged = StagedTempFile::prepare(root.path(), name, bytes)?;
-                let back = staged.temp_path().and_then(|p| std::fs::read(p).ok());
-                if back.is_none_or(|b| Digest::from_bytes(digest_bytes(&b).0) != digest) {
+                let folder = root.try_clone().map_err(|_| storage("export root"))?;
+                let staged = StagedTempFile::prepare_in(folder, name, bytes)?;
+                if staged.read_back().map_or(true, |b| Digest::from_bytes(digest_bytes(&b).0) != digest) {
                     return Err(storage("WriteFailed: read back"));
                 }
                 prepared.push(Box::new(staged));

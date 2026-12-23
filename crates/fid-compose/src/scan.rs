@@ -1509,7 +1509,6 @@ pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
     out
 }
 
-/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
 /// The kind of what a scan command made, for the bus.
 pub(crate) const MADE_KIND: &str = "scan.result";
 
@@ -1559,6 +1558,7 @@ pub(crate) fn check_deleted(events: &[(fid_canon::Digest, Arc<Event>)], event: &
     Ok(())
 }
 
+/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
 pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {

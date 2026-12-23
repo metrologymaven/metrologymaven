@@ -524,6 +524,78 @@ fn a_new_project_replaces_nothing() {
     assert!(!t.0.join("p").exists() && temps(&t.0).is_empty());
 }
 
+/// REQ-011: the temporary folder is made below the parent folder that was checked, and not at its path, where a link
+/// is a moment later.
+#[cfg(unix)]
+#[test]
+fn req011_the_temporary_folder_goes_into_the_checked_parent() {
+    /// The parent is asked for its identity once it is held open.
+    struct Swapped(Target, PathBuf, PathBuf);
+    impl CopyTarget for Swapped {
+        fn parent_path(&self) -> &Path {
+            self.0.parent_path()
+        }
+        fn parent_id(&self) -> FolderId {
+            std::fs::rename(&self.0.parent, &self.1).unwrap();
+            std::os::unix::fs::symlink(&self.2, &self.0.parent).unwrap();
+            self.0.id
+        }
+        fn target_name(&self) -> &str {
+            self.0.target_name()
+        }
+    }
+    let t = TempDir::new("link-once");
+    let (place, aside, outside) = (t.0.join("place"), t.0.join("aside"), t.0.join("outside"));
+    std::fs::create_dir(&place).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let target = Swapped(Target::new(&place, "p"), aside.clone(), outside.clone());
+    // The link goes away again once the temporary folder is there.
+    let (from, to) = (aside, place.clone());
+    set_copy_hook(Some(Box::new(move |step| {
+        if step == CopyStep::TempLocked {
+            assert_eq!(temps(&from).len(), 1);
+            std::fs::remove_file(&to).unwrap();
+            std::fs::rename(&from, &to).unwrap();
+        }
+    })));
+    let made = Store::create_into(&target, |_| Ok(()));
+    set_copy_hook(None);
+    made.unwrap();
+    assert!(place.join("p").join(DB_FILE).is_file());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+/// REQ-011: a program that puts a link in the place of the parent folder and takes it away again, without a
+/// pause, gets nothing made where the link leads.
+#[cfg(target_os = "linux")]
+#[test]
+fn req011_nothing_is_made_behind_a_link_that_comes_and_goes() {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    const ROUNDS: usize = 5000;
+    let t = TempDir::new("link-loop");
+    let (place, link, outside) = (t.0.join("place"), t.0.join("link"), t.0.join("outside"));
+    std::fs::create_dir(&place).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let target = |n: usize| Target { name: format!("p{n}"), ..Target::new(&place, "") };
+    let targets: Vec<Target> = (0..ROUNDS).map(target).collect();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                renameat_with(CWD, &place, CWD, &link, RenameFlags::EXCHANGE).unwrap();
+            }
+        });
+        for target in &targets {
+            // Most are refused, and which ones is chance.
+            let _ = Store::create_into(target, |_| Ok(()));
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    let left: Vec<_> = std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// REQ-011: a folder whose identity is not the verified one is refused (`outside_root`), when
 /// opened and when checked again after the database is open.
 #[test]

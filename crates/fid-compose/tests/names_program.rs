@@ -122,7 +122,7 @@ fn a_name_stands_for_an_element_of_any_kind() {
 /// Without a project there is nothing to look in, and the answer says that.
 #[test]
 fn without_a_project_the_reason_is_that() {
-    let pc = Computer::new("names-none");
+    let pc = Computer::administered("names-none");
     let (_, why) = pc.refused(None, &["fit", "ls-plane", "--name", "P", "--element", "Top"]);
     assert!(why.contains("this command needs a project"), "{why}");
 }

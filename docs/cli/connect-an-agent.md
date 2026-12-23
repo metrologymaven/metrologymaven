@@ -1,16 +1,16 @@
 # Connect an AI client
 
-An AI client that speaks the Model Context Protocol (MCP) starts `fid mcp` itself and works in one project. You create the project first, and you decide which one it is.
+An AI client that speaks the Model Context Protocol (MCP) starts `fid mcp` itself and works in one project. You decide which one it is.
 
 ## 1. Create the project
 
-Approve a folder and create a project in it, as [Your first project](first-project.md) shows in steps 1 and 2:
+[Your first project](first-project.md) says more about it:
 
 ```sh
-fid project create-project --target root:work/housing --label "Housing"
+fid project create-project --target root:projects/housing --label "Housing"
 ```
 
-An agent cannot do either: it has no command that approves a folder, and none that creates a project. Which project it works in is fixed when the client starts `fid`. Its command `project.open_project` only checks another project and does not switch to it.
+An agent that runs without a project can create one as well, with `project.create_project`, and the journal of the project names it. It can also allow a folder of this computer for `fid`, as you can; `fid settings list-folders` shows which folders there are and who added them. Neither you nor an agent can replace a project that is there. Which project an agent works in is fixed when the client starts `fid`: to have it work in a project that it has created, write that project into the entry below. The agent is told this line when it creates or opens a project. Its command `project.open_project` only checks another project and does not switch to it.
 
 ## 2. Tell the client how to start `fid`
 
@@ -21,7 +21,7 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
   "mcpServers": {
     "metrology-maven": {
       "command": "fid",
-      "args": ["mcp", "--project", "root:work/housing", "--agent-name", "my-assistant"]
+      "args": ["mcp", "--project", "root:projects/housing", "--agent-name", "my-assistant"]
     }
   }
 }
@@ -29,16 +29,18 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 
 Replace `my-assistant` by the name of your assistant, in small letters. The project records under that name what the assistant did, and its branches carry it.
 
-The client then offers the commands for projects, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
+The client then offers the commands for projects, the folders they are in, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
+
+To let the client begin without a project, for example so that it creates the first one, use `"args": ["mcp", "--headless"]`. It then has the commands that need no project: those for the folders, and those that create, open and list projects. Without `--headless` and without a project, `fid mcp` looks for the app and ends if it does not run.
 
 ## 3. Check it
 
 Ask the client to list the elements of the project. An older client shows only six tools at first and enables others when it needs them. If the client reports that the server has ended, start the same command in a terminal. It says on one line what is missing and what to do:
 
 ```sh
-fid mcp --project root:work/housing
+fid mcp --project root:projects/housing
 ```
 
 If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a client. End it with Ctrl+C.
@@ -55,7 +57,7 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 Look at it, and adopt it into `main` as a whole, or repeat the parts that you want to keep. Close the client first if a command says that the project is in use.
 
 ```sh
-export FID_PROJECT=root:work/housing
+export FID_PROJECT=root:projects/housing
 fid view list-proposals
 fid view show-proposal --id <id>
 ```

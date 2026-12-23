@@ -241,7 +241,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 47] = [
     },
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
-    src("fid-bus", crate::requests::register),
+    HandlerSource { krate: "fid-bus", project: crate::folders::project, free: Some(crate::folders::free) },
     src("fid-capture", crate::capture::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),

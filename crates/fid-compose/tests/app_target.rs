@@ -97,34 +97,31 @@ fn ac1_a_command_runs_in_the_app_as_an_agent() {
     assert_eq!(here.encode().unwrap(), there.encode().unwrap());
 }
 
-/// The control channel is an agent, so it neither makes, copies, closes nor lists projects.
+/// The control channel is an agent. It makes and lists projects, seals the open one and checks others, as
+/// everybody does (REQ-014); the app stays in its project. Only the copy is not there for it yet.
 #[test]
-fn the_lifecycle_of_projects_is_closed_to_the_control_channel() {
+fn the_control_channel_makes_and_lists_projects() {
     let base = temp_dir("app-lifecycle");
     let dir = new_project(&base);
     let project = OpenedProject::open(&dir, OpenMode::Write).unwrap();
-    let (bus, _guard) = Composition::workspace().unwrap().compose_project(project).unwrap().into_parts();
+    let app = Composition::workspace().unwrap().with_roots(roots("projects", "export", dir.parent().unwrap()));
+    let (bus, _guard) = app.compose_project(project).unwrap().into_parts();
     let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
-    let there = || {
-        let read = std::fs::read_dir(dir.parent().unwrap()).unwrap();
-        read.map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()
-    };
-    let (folders, entries) = (there(), journal_headers(&dir).len());
-    for command in [
-        &["create-project", "--target", "root:projects/new", "--label", "New"][..],
-        &["save-project-as", "--target", "root:projects/copy"],
-        &["close-project"],
-        &["list-projects"],
-    ] {
-        let (code, refused) = run(Some(&base), &[&["project"][..], command, &["--app"]].concat());
-        // The bus of the app hides the command, and the program says of a hidden one that it knows none.
-        let unknown = format!("unknown command `project {}`", command[0]);
-        assert_eq!((code, refused.error.unwrap().message), (2, unknown.clone()));
-        // It does know the command where the caller is no agent.
-        let (_, here) = run(None, &[&["project"][..], command].concat());
-        assert!(here.error.is_none_or(|e| e.message != unknown), "{command:?}");
-    }
-    assert_eq!((there(), journal_headers(&dir).len()), (folders, entries), "nothing was written");
+    let entries = journal_headers(&dir).len();
+    let project = |args: &[&str]| run(Some(&base), &[&["project"][..], args, &["--app"]].concat());
+    let (code, made) = project(&["create-project", "--target", "root:projects/new", "--label", "New"]);
+    assert_eq!((code, made.outcome), (0, Outcome::Committed), "{:?}", made.error);
+    let new = journal_headers(&dir.with_file_name("new"));
+    assert!(new.iter().all(|e| text_at(e, &["principal", "kind"]).as_deref() == Some("agent")), "{new:?}");
+    assert_eq!(project(&["list-projects"]).0, 0);
+    let (code, closed) = project(&["close-project"]);
+    assert_eq!((code, closed.outcome), (0, Outcome::Computed), "{:?}", closed.error);
+    // The bus of the app hides the command, and the program says of a hidden one that it knows none.
+    let (code, refused) = project(&["save-project-as", "--target", "root:projects/copy"]);
+    let unknown = "unknown command `project save-project-as`; `fid project --help` lists the commands of `project`";
+    assert_eq!((code, refused.error.unwrap().message.as_str()), (2, unknown));
+    assert!(!dir.with_file_name("copy").exists());
+    assert_eq!(journal_headers(&dir).len(), entries, "the open project got no entry");
     // The project is still open.
     let (code, made) = run(Some(&base), &["project", "create-group", "--name", "g", "--app"]);
     assert_eq!((code, made.outcome.clone()), (0, Outcome::Committed), "{made:?}");
@@ -214,7 +211,16 @@ fn ac3_a_dropped_connection_is_reported_as_it_is() {
             let base = base.clone();
             std::thread::spawn(move || run(Some(&base), &["project", "create-group", "--name", "g", "--app"]))
         };
-        assert_eq!(seen.recv_timeout(Duration::from_secs(20)).unwrap(), "command.execute");
+        // The program is started for this, and how long that takes on a busy computer says nothing. Either the command
+        // arrives or the program ends without having sent it.
+        let command = loop {
+            match seen.recv_timeout(Duration::from_millis(100)) {
+                Ok(command) => break command,
+                Err(_) if asked.is_finished() => panic!("nothing was sent: {:?}", asked.join().unwrap()),
+                Err(_) => {}
+            }
+        };
+        assert_eq!(command, "command.execute");
         server.stop().unwrap();
         let (exit, e) = asked.join().unwrap();
         assert_eq!((exit, e.outcome.clone()), (code, outcome), "{e:?}");

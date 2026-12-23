@@ -3,7 +3,7 @@
 # points, fit a plane, read it back, start a report, and check the journal. Needs an approved folder
 # (docs/deploy/install.md) and no network.
 #
-#   packaging/linux/first-job.sh <fid> <project handle, such as root:work/first>
+#   packaging/linux/first-job.sh <fid> <project handle, such as root:projects/first>
 set -eu
 [ $# -eq 2 ] || {
     echo "usage: first-job.sh <fid> <project handle>" >&2

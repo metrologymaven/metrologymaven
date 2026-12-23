@@ -12,7 +12,8 @@ $msi = @(Get-ChildItem $Dist -Filter 'metrologymaven-fid-*.msi' | Where-Object {
 if ($msi.Count -ne 1) { throw "page.ps1: expected one MSI of fid in $Dist" }
 $xtask = (Resolve-Path $Xtask).Path
 $page = (Resolve-Path (Join-Path $PSScriptRoot '..\..\docs\cli\first-report.md')).Path
-$folder = Join-Path $env:USERPROFILE 'metrology'
+# The folder that `fid` has from the start.
+$folder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Metrology Maven'
 
 function Msi($Verb) {
     $p = Start-Process msiexec.exe -ArgumentList @("/$Verb", "`"$($msi[0].FullName)`"", '/qn', '/norestart') -Wait -PassThru
@@ -22,17 +23,6 @@ Msi 'i'
 # What a new terminal has.
 $env:PATH = "$([Environment]::GetEnvironmentVariable('PATH', 'Machine'));$([Environment]::GetEnvironmentVariable('PATH', 'User'))"
 "fid: $((Get-Command fid).Source)"
-# The settings are only of this test, and the tests after it look at what an installation leaves there.
-$settings = Join-Path $env:ProgramFiles 'Fiducial\settings.json'
-if (Test-Path $settings) { throw "page.ps1: $settings is there already" }
-function Remove-Settings {
-    Remove-Item $settings
-    $parent = Split-Path $settings
-    if (-not (Get-ChildItem -Force $parent)) { Remove-Item $parent }
-}
-& $xtask page-run --page $page --folder $folder --settings
-if ($LASTEXITCODE -ne 0) { throw 'page.ps1: the settings were not written' }
-if (-not (Test-Path $settings)) { throw "page.ps1: the page does not name $settings" }
 # In Windows PowerShell 5.1, which every Windows has, and in PowerShell 7.
 foreach ($shell in 'powershell', 'pwsh') {
     & $shell -NoProfile -Command '"PowerShell $($PSVersionTable.PSVersion)"'
@@ -41,7 +31,6 @@ foreach ($shell in 'powershell', 'pwsh') {
     Remove-Item -Recurse -Force (Join-Path $folder 'projects')
 }
 # And as somebody who is no administrator, with the program that was installed.
-Remove-Settings
 $both = Join-Path ([IO.Path]::GetTempPath()) "mm-page-$PID"
 New-Item -ItemType Directory $both | Out-Null
 Copy-Item (Get-Command fid).Source, $xtask $both

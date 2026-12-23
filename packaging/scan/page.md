@@ -12,7 +12,7 @@ one commit and store everything alike. Add one, as small as these, when a versio
 - labels-b31e89d34: from before dd021ed30, which gave the labels more members.
 
 ```sh
-fid project create-project --target root:work/scan --label "Scan"
+fid project create-project --target root:projects/scan --label "Scan"
 ```
 
 ```text
@@ -20,15 +20,15 @@ project.create_project@1: committed
 ```
 
 ```sh
-export FID_PROJECT=root:work/scan
+export FID_PROJECT=root:projects/scan
 ```
 
 ```powershell
-$env:FID_PROJECT = "root:work/scan"
+$env:FID_PROJECT = "root:projects/scan"
 ```
 
 ```sh
-fid import mesh-3mf --source root:in/nominal.3mf
+fid import mesh-3mf --source root:incoming/nominal.3mf
 ```
 
 ```text
@@ -44,7 +44,7 @@ result: {"elements":[{"id":"<nominal>"…
 ```
 
 ```sh
-fid import mesh-3mf --source root:in/scan.3mf
+fid import mesh-3mf --source root:incoming/scan.3mf
 ```
 
 ```text
@@ -105,7 +105,7 @@ result: …"report_id":"<report>"…
 ```
 
 ```sh
-fid report export-csv --root root:work --base scan --resolved <report>
+fid report export-csv --root root:projects --base scan --resolved <report>
 ```
 
 ```text

@@ -133,8 +133,38 @@ fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
 
-/// Whether an agent has a lifecycle command. An agent writes to a branch of its own, and creating,
-/// copying and closing a project write its `main`; the list names projects that nobody gave the agent.
+/// What an agent is told beside a project that it made or opened: its session does not go there. A text of the
+/// program, which the schema fixes, so that it does not count as something found in a project.
+pub const SESSION_STAYS: &str = "Your session has not moved: it stays in the project it was started with, or \
+without one. To work in this project, fid mcp has to be started with it: in the settings of the AI client, put \
+--project and the handle into the args of the entry that starts fid, as settings_line shows, keep its other args, \
+and restart the client. Tell the person this, unless you can do it yourself.";
+
+/// Adds [`SESSION_STAYS`] to what an agent is told of a project, and the line for the settings of its client.
+pub fn tell_the_way(result: &mut CValue) {
+    let CValue::Obj(result) = result else { return };
+    let handle = result.get("handle").and_then(|h| to_canonical_bytes(h).ok());
+    let Some(handle) = handle.and_then(|h| String::from_utf8(h).ok()) else { return };
+    result.insert("next".to_owned(), text(SESSION_STAYS));
+    let line = format!(r#""args": ["mcp", "--project", {handle}]"#);
+    result.insert("settings_line".to_owned(), CValue::Str(line));
+}
+
+fn next_prop() -> CValue {
+    obj([
+        ("const", text(SESSION_STAYS)),
+        ("description", text("For an agent: how to work in this project.")),
+        ("type", text("string")),
+    ])
+}
+
+fn settings_line_prop() -> CValue {
+    let what = "For an agent: the line for the settings of the AI client that starts a session in this project.";
+    obj([("description", text(what)), ("type", text("string"))])
+}
+
+/// Whether an agent has a lifecycle command (REQ-014). It does not have the save-as yet: the entry of a
+/// save-as belongs on `main`, and the bus lets an agent write to a branch of its own only.
 #[derive(Clone, Copy)]
 enum Agents {
     Yes,
@@ -183,6 +213,10 @@ fn base_def(
     ]))
 }
 
+/// What open and close write themselves: neither is an event that the bus commits.
+const SESSION_START: &str = "session_start";
+const CHECKPOINT: &str = "checkpoint";
+
 /// Registry definition of `project.create_project@1` (W2, D0, `write_root`).
 pub fn create_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
@@ -199,21 +233,27 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                (
+                    "folder",
+                    obj([("description", text("Where the project is on this computer.")), ("type", text("string"))]),
+                ),
                 ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
                 ("label", name_prop()),
                 ("namespace", id_prop("Project namespace UUID.")),
+                ("next", next_prop()),
                 ("project", id_prop("New UUIDv7 project ID.")),
+                ("settings_line", settings_line_prop()),
             ]),
         ),
         ("required", strs(&["handle", "head", "label", "namespace", "project"])),
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         CREATE_PROJECT,
         "Create project",
-        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID.",
+        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID. It never replaces what is at the target. A session of an agent does not move into the new project: to work in it, fid mcp has to be started with --project and its handle, and the answer says how.",
         "W2",
         "write_root",
         "head_move",
@@ -223,7 +263,8 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
     )
 }
 
-/// Registry definition of `project.open_project@1` (R0, D0, `read_root`).
+/// Registry definition of `project.open_project@1` (W1, D0, `read_root`). It writes nothing in the project that
+/// this bus commits to, but a session entry in the one it opens, and the user's list of recent projects.
 pub fn open_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
         ("additionalProperties", CValue::Bool(false)),
@@ -240,7 +281,9 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
                 ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
                 ("label", name_prop()),
+                ("next", next_prop()),
                 ("project", id_prop("Project UUIDv7 ID.")),
+                ("settings_line", settings_line_prop()),
                 ("read_only", obj([("type", text("boolean"))])),
             ]),
         ),
@@ -251,17 +294,17 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
         Agents::Yes,
         OPEN_PROJECT,
         "Open project",
-        "Opens a project folder, acquiring its lock and starting a journal session (or opening read-only in an import root).",
-        "R0",
+        "Opens a project folder, says what is in it and closes it again. In an export root this takes the write lock, adds a session entry to the project's journal and puts the project in the user's list of recent projects. In an import root it only reads. A session of an agent does not move into the project: to work in it, fid mcp has to be started with --project and its handle, and the answer says how.",
+        "W1",
         "read_root",
         "not_undoable",
-        &[],
+        &[SESSION_START],
         params,
         result,
     )
 }
 
-/// Registry definition of `project.close_project@1` (R0, D0).
+/// Registry definition of `project.close_project@1` (W1, D0).
 pub fn close_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
         ("additionalProperties", CValue::Bool(false)),
@@ -275,14 +318,14 @@ pub fn close_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         CLOSE_PROJECT,
         "Close project",
-        "Writes a close checkpoint (when writable), releases the project lock and ends the session.",
-        "R0",
+        "Writes a checkpoint of the journal into the project when it is writable. No entry is added. The command line then ends and releases the project. The app and fid mcp keep the project open until they end.",
+        "W1",
         "none",
         "not_undoable",
-        &[],
+        &[CHECKPOINT],
         params,
         result,
     )
@@ -361,7 +404,7 @@ pub fn list_projects_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         LIST_PROJECTS,
         "List projects",
         "Lists the user's recent projects sorted by last opened, newest first, at most 100.",
@@ -522,14 +565,14 @@ fn identity_bus_error(e: &IdentityError) -> BusError {
     }
 }
 
-/// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
+/// What can be done about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
 /// recovery"), or `None` if `e` is not one: the lock file names a process on another computer, or cannot be
 /// read. On the computer that left it, the next command that writes takes it over.
 ///
-/// "A person": the text can reach an agent, which must not do this.
+/// The text can reach an agent as well as a person. Neither may skip the first step, and so it comes first.
 pub fn lock_advice(e: &StoreError) -> Option<String> {
-    const BY_HAND: &str = "a person makes sure that no computer has the project open, copies the project folder to a \
-                           safe place, and deletes the file `lock` in it";
+    const BY_HAND: &str = "make sure that no computer has the project open, copy the project folder to a safe \
+                           place, and delete the file `lock` in it";
     match e {
         StoreError::LockedElsewhere(i) if is_nameless(&i.host) => Some(format!(
             "Process {} opened the project for writing at {}, on a computer without a name of its own (`{}`), which \

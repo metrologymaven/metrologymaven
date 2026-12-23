@@ -111,6 +111,10 @@ impl StateView for View {
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
         self.0.get(id).map(|(id, kind, body)| EntityRef { id, kind, body })
     }
+    /// `E1` is an element of the type `feature.plane`, `E2` one without an entity.
+    fn is_element(&self, id: &EntityId) -> bool {
+        matches!(id.as_str(), "E1" | "E2")
+    }
     fn head(&self) -> Digest {
         Digest([0; 32])
     }
@@ -444,6 +448,34 @@ fn ac4_bad_reference() {
         let e = validate(&r, &p);
         assert_eq!(e.code(), Code::Validation);
         assert_eq!(e.reason(), "bad_reference", "{id}");
+    }
+}
+
+/// The kind of an element is its type, and `x-ref: element` accepts each one. No other reference does.
+#[test]
+fn an_element_is_one_whatever_its_type() {
+    let schema = |to: &str| {
+        format!(r#"{{"type":"object","properties":{{"of":{{"type":"string","x-ref":"{to}"}}}},"required":["of"]}}"#)
+    };
+    let defs = ["element", "feature", "result"].map(|to| def_with(&format!("t.{to}"), &schema(to), "[]"));
+    let t = CommandTable::build(DIGEST, defs.to_vec(), catalogue(), &ContextTypes::new()).unwrap();
+    let mut state = view();
+    let plane = EntityId::new("E1").unwrap();
+    state.0.insert(plane.clone(), (plane, "feature.plane".to_owned(), CValue::Null));
+    for (to, id, accepted) in [
+        ("element", "E1", true),
+        ("element", "E2", true),
+        ("element", "F9", false),
+        ("feature", "E1", true),
+        ("feature", "E2", false),
+        ("result", "E1", false),
+    ] {
+        let r = t.resolve(&format!("t.{to}"), 1, &principal("human")).unwrap();
+        let answer = fid_bus::validate_params(&r, &obj(&[("of", text(id))]), &state);
+        match answer {
+            Ok(_) => assert!(accepted, "{to} {id}"),
+            Err(e) => assert!(!accepted && e.reason() == "bad_reference", "{to} {id}: {e:?}"),
+        }
     }
 }
 

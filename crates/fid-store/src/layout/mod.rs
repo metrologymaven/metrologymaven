@@ -32,7 +32,7 @@
 //! with `symlink_refused` instead.
 //!
 //! Recovery: a lock record from another host, or a garbled one, is never taken over
-//! automatically; [`ProjectLocation::force_unlock`] clears it after a human confirms the holder.
+//! automatically; [`ProjectLocation::force_unlock`] clears it for a caller that names the holder.
 
 use std::fmt;
 use std::io;

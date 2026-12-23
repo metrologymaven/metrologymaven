@@ -38,8 +38,8 @@ const APP: &str = "--app";
 const ACCEPT_LOSS: &str = "journal.accept_loss@1";
 /// The flag that asks for the confirmation by a person.
 const CONFIRM: &str = "--confirm-human";
-/// The read that writes a checkpoint (`CORE.PRJ.CONT.LIFE` REQ-003).
-const CLOSE_PROJECT: &str = "project.close_project@1";
+/// It names the project that it opens itself.
+const OPEN_PROJECT: &str = "project.open_project@1";
 /// Longest text of the system or of a lock record that a message repeats, in characters.
 const DETAIL_CHARS: usize = 300;
 /// Longest text of the storage layer that a message repeats: at its end it says what to do. A name of the
@@ -331,10 +331,10 @@ fn connect(
             .confirm_human()
             .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
     }
-    // The journal takes the confirmation, so also a read opens the project for writing then. Closing
-    // is a read by class and writes the last checkpoint, which needs the lock (D-083).
-    let writes = flags.confirm_human || id == CLOSE_PROJECT;
-    let mode = if writes { OpenMode::Write } else { OpenMode::of(class) };
+    // It names the project that it opens itself, which can be the same one: that must not be locked by then.
+    let project = project.filter(|_| id != OPEN_PROJECT);
+    // The journal takes the confirmation, so also a read opens the project for writing then.
+    let mode = if flags.confirm_human { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
         Some(project) => connector.open(project, mode).map_err(|e| Box::new(e.envelope(command)))?,
         None if flags.confirm_human => connector.open_settings().map_err(|e| Box::new(e.envelope(command)))?,

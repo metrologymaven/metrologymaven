@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{all_headers, host, obj, plain_host, roots, send, temp_dir, text_at, tracker, Track};
+use common::{
+    all_headers, host, host_of_named, journal_headers, obj, plain_host, roots, send, temp_dir, text_at, tracker, Track,
+};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::ProjectRef;
@@ -25,7 +27,7 @@ fn s(text: &str) -> CValue {
 
 /// A session of `kind` with `base` approved as `root:work`, on the project `open` names.
 fn session(base: &Path, kind: PortKind, root: &str, open: Option<(&str, OpenMode)>) -> Track {
-    let mut host = host(plain_host(), kind, roots("work", root, base));
+    let mut host = host_of_named(kind, roots("work", root, base));
     host = host.with_recent_projects(base.join("user/recent-projects.json")).unwrap();
     if let Some((handle, mode)) = open {
         host.open_project(ProjectRef::Handle(handle.into()), mode).unwrap();
@@ -287,9 +289,7 @@ fn a_project_open_for_reading_is_not_written() {
     let opened = open();
     let Some(CValue::Obj(result)) = &opened.result else { panic!("{opened:?}") };
     assert_eq!(result.get("read_only"), Some(&CValue::Bool(true)));
-    // `free` is an agent, for whom create does not exist (tests/reads.rs).
-    let mut script = session(&base, PortKind::Cli, "import", None);
-    assert_eq!(refusal(&create(&mut script, "root:work/q", "Q")).0, ErrorCode::PolicyRefused);
+    assert_eq!(refusal(&create(&mut free, "root:work/q", "Q")).0, ErrorCode::PolicyRefused);
 
     let mut t = session(&base, PortKind::Cli, "import", Some(("root:work/p", OpenMode::Read)));
     assert_eq!(send(&mut t, CLOSE, obj(&[])).result, Some(obj(&[("checkpointed", CValue::Bool(false))])));

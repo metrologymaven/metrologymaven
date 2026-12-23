@@ -281,11 +281,15 @@ pub fn is_folder_name(name: &str) -> bool {
     fid_bus::policy::fs::plain_segment(name)
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that is not valid, or a file that somebody else than an administrator can
-/// change ([`fid_store::settings::FileStore::machine`]), gives no roots: every handle is refused, with
-/// that reason (D-101).
+/// The approved roots: the folders of the machine settings and those that the user has allowed (D-131). They
+/// follow both files while the program runs. If the machine settings are not valid, or somebody else than an
+/// administrator can change their file ([`fid_store::settings::FileStore::machine`]), there are none: every
+/// handle is refused, with that reason (D-101).
 pub fn roots_from_settings() -> Roots {
-    Administrator::read().map_or_else(|why| Roots::refused(&why.to_string()), |computer| computer.roots())
+    match Administrator::read() {
+        Ok(computer) => crate::folders::live_roots(&computer, crate::folders::user_file(), false),
+        Err(why) => Roots::refused(&why.to_string()),
+    }
 }
 
 /// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
@@ -294,6 +298,23 @@ pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
     let roots = roots_from_settings();
     fid_bus::policy::fs::open_json_input(&roots, handle)
         .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
+}
+
+/// Opens a document of parameters in an approved import folder.
+pub fn open_params(handle: &str) -> Result<std::fs::File, String> {
+    const WHERE: &str = "it has to be a .json file in an approved import folder, such as root:incoming/params.json";
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle).map_err(|e| match e {
+        BusError::Precondition(_, why) if why.as_untrusted_str() == fid_bus::policy::fs::NO_FILE => {
+            format!("there is no file {handle}")
+        }
+        BusError::Precondition(_, why) => why.as_untrusted_str().to_owned(),
+        e @ BusError::Policy(PolicyReason::BadRoot, _) => {
+            let why = crate::lifecycle::with_first_root_hint(e, &roots);
+            format!("{WHERE}: {}", why.detail().as_untrusted_str())
+        }
+        _ => WHERE.to_owned(),
+    })
 }
 
 /// The recording policy of the machine's settings; everything is refused when they cannot be read.
@@ -454,12 +475,13 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
+        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
+        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if kind == PortKind::Cli {
             composition.set_one_command();
         }
-        let mut session = InProcessHost::build(Arc::new(host), kind, agent, computer.roots(), composition)?;
-        // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
-        let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
+        let roots = crate::folders::live_roots(&computer, user.clone(), kind == PortKind::Mcp);
+        let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots, composition)?;
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
             session.catalog_settings = Some(folder.join("catalog-settings"));
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
@@ -724,6 +746,7 @@ impl InProcessHost {
         let mut ids = self.composition.wired_free().map_err(|e| HostError::bus(&e))?;
         if self.catalog_settings.is_some() {
             ids.extend(crate::inspection::SETTINGS_COMMANDS.map(String::from));
+            ids.extend(crate::folders::WRITES.map(String::from));
         }
         Ok(ids)
     }
@@ -781,6 +804,15 @@ impl InProcessHost {
     /// Opens `project` in `mode` and moves the port to its bus (module docs; REQ-010 ..
     /// REQ-012, REQ-014).
     pub fn open_project(&mut self, project: ProjectRef, mode: OpenMode) -> Result<(), HostError> {
+        let folder = match &project {
+            ProjectRef::Handle(handle) => self.roots.path_of(handle),
+            ProjectRef::RawPath(path) => Some(path.clone()),
+        };
+        let places = folder.as_deref().map(|folder| ("the project".to_owned(), folder));
+        self.open(project, mode).map_err(|e| crate::room::of_opening(e, places.as_slice()))
+    }
+
+    fn open(&mut self, project: ProjectRef, mode: OpenMode) -> Result<(), HostError> {
         if self.project.is_some() {
             return Err(HostError::bus(&BusError::Precondition(
                 PreconditionReason::False,
@@ -988,6 +1020,7 @@ impl InProcessHost {
             catalog_settings,
             stop,
             desk,
+            roots,
             ..
         } = self;
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
@@ -999,6 +1032,7 @@ impl InProcessHost {
             open,
             composition,
             directory: catalog_settings,
+            roots,
             settings: None,
             on_settings: false,
             control: CallControl::default(),
@@ -1021,6 +1055,7 @@ struct ScopedPort {
     open: Option<Arc<OpenProject>>,
     composition: Composition,
     directory: Option<PathBuf>,
+    roots: Roots,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
     /// What other threads may do with the call that runs.
@@ -1042,7 +1077,8 @@ impl ScopedPort {
             .as_ref()
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
-        let opened = open_settings(root)?;
+        let places = [("your settings".to_owned(), root.as_path())];
+        let opened = open_settings(root).map_err(|e| crate::room::of_opening(e, &places))?;
         let settings = self.composition.compose_user_journal(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
@@ -1072,6 +1108,23 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        match self.answer(call, cancel) {
+            ApiReply::Failed(error) => {
+                let project = self.open.as_ref().map(|open| ("the project".to_owned(), open.folder()));
+                let settings = self.directory.as_deref().map(|folder| ("your settings".to_owned(), folder));
+                let named = crate::room::named_folders(&call.params);
+                let roots = self.roots.iter().filter(|root| named.contains(root.id().as_str()));
+                let roots = roots.map(|root| (format!("the folder root:{}/", root.id()), root.path()));
+                let places: Vec<_> = project.into_iter().chain(settings).chain(roots).collect();
+                ApiReply::Failed(crate::room::of_call(error, &places, crate::runs::is_run(call)))
+            }
+            reply => reply,
+        }
+    }
+}
+
+impl ScopedPort {
+    fn answer(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         let _entered = self.control.enter();
         // Whoever announced the call may stop it, and so may whoever makes it.
         let cancel = self.control.or(cancel);
@@ -1089,8 +1142,10 @@ impl BusPort for ScopedPort {
         let user = self.port.principal_kind() != PrincipalKind::Agent
             && crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str())
             || changes;
-        // What is refused, and a dry run, are answered where nothing is opened or made for them.
-        if changes && !self.stays {
+        // What is refused, and a dry run, are answered where nothing is opened or made for them. The folders
+        // of the user are for everybody whom the user lets work here (D-131), also beside a project that is
+        // open for reading, whose bus would refuse them.
+        if changes && !self.stays && !crate::folders::WRITES.contains(&call.command.as_str()) {
             let dry =
                 self.on_ordinary().and_then(|()| match self.port.call(&BusCall { dry_run: true, ..call.clone() }) {
                     ApiReply::Failed(error) => Err(error),
@@ -1144,12 +1199,10 @@ impl BusPort for ScopedPort {
             }
         }
         let reply = crate::capture::session::unattached(reply, &failed);
-        if changes && !self.stays {
-            // The next process may want the journal. If the port cannot go back now, the next call
-            // says so: what this one did stays done.
-            if self.on_ordinary().is_ok() {
-                self.settings = None;
-            }
+        // Only one program at a time has the user's journal open. An app or an assistant that runs all day
+        // must not keep it. If the port cannot go back now, the next call says so: what this one did stays done.
+        if self.on_settings && !self.stays && self.on_ordinary().is_ok() {
+            self.settings = None;
         }
         reply
     }

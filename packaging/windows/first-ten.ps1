@@ -75,7 +75,7 @@ function Msi([string[]]$Words) {
 function Files { Get-ChildItem -Recurse -File $folder | Where-Object { $_.Name -notmatch '^lock$|-shm$|-wal$' } | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } | Sort-Object }
 function Ask {
     foreach ($p in 'scan', 'block') {
-        $env:FID_PROJECT = "root:work/$p"
+        $env:FID_PROJECT = "root:projects/$p"
         # What is in the project. A newer version may say more about it.
         (fid project list-elements --json) -replace '^.*"elements":(.*),"next":.*$', '$1'; Must 'list-elements'
         fid journal verify-chain --json; Must 'verify-chain'
@@ -83,15 +83,15 @@ function Ask {
 }
 # Each result of a scan command, computed again: the labels are not in the report.
 function Readable([string]$Project) {
-    $env:FID_PROJECT = "root:work/$Project"
+    $env:FID_PROJECT = "root:projects/$Project"
     $scans = fid project list-elements --check-scan-results true --json; Must 'list-elements'
     if ("$scans" -notmatch '"cannot_be_read":0') { throw "scan results of $Project cannot be read: $scans" }
 }
 function Again([string]$Project, [string]$Template, [string]$Value) {
-    $env:FID_PROJECT = "root:work/$Project"
+    $env:FID_PROJECT = "root:projects/$Project"
     $report = fid report apply-template --template $Template --title Again --json; Must 'apply-template'
     if ("$report" -notmatch '"report_id":"([^"]+)"') { throw "no second report of $Project" }
-    fid report export-csv --root root:work --base "again-$Project" --resolved $Matches[1]; Must 'export-csv'
+    fid report export-csv --root root:projects --base "again-$Project" --resolved $Matches[1]; Must 'export-csv'
     if (-not (Select-String -SimpleMatch $Value "$folder\projects\again-$Project*.csv" -Quiet)) { throw "$Value of the old program is not in the new report of $Project" }
     fid journal undo; Must 'undo'
     fid journal redo; Must 'redo'
@@ -129,11 +129,16 @@ Msi '/i', "`"$msi`""
     $before = Newcomer "(Get-Command fid).Source; fid --version; Must 'fid'; fid --version | Set-Content C:\mm-first-ten\version"
     if ($before -notmatch [regex]::Escape('\Programs\Fiducial\fid\bin\fid.exe')) { throw 'first-ten.ps1: a new terminal finds another fid' }
     Say 'a new terminal knows it'
-    $null = Newcomer '$folder | Set-Content -Encoding utf8 C:\mm-first-ten\folder'
+    $null = Newcomer 'New-Item -ItemType Directory "$folder\projects", "$folder\incoming" | Out-Null; $folder | Set-Content -Encoding utf8 C:\mm-first-ten\folder'
     $folder = Get-Content -Encoding utf8 "$place\folder"
-    # The one step for an administrator.
-    & "$place\fid-xtask.exe" page-run --page "$place\first-report.md" --folder $folder --settings
-    if ($LASTEXITCODE -ne 0) { throw 'first-ten.ps1: the settings were not written' }
+    # An administrator allows two folders of that person, and with that no others: `fid` alone would take one in the
+    # documents (page.ps1), and the settings of the computer have to outlive the program.
+    $roots = foreach ($root in @('projects', 'export'), @('incoming', 'import')) {
+        @{ id = $root[0]; kind = $root[1]; path = (Join-Path $folder $root[0]).Replace('\', '/') }
+    }
+    $text = @{ format = 'fid-settings/1'; values = @{ 'bus.fs_roots' = @($roots) } } | ConvertTo-Json -Depth 5
+    New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+    [IO.File]::WriteAllText($settings, $text)
     Say 'an administrator allowed the folders'
     $null = Newcomer @'
 C:\mm-first-ten\fid-xtask.exe page-run --page C:\mm-first-ten\first-report.md --folder $folder; Must 'the page'

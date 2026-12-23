@@ -23,7 +23,7 @@ use fid_bus::handler::{
     ValidParams,
 };
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
-use fid_bus::policy::fs::ROOTS_KEY;
+use fid_bus::policy::fs::{Folders, OWN_FOLDERS_KEY, ROOTS_KEY};
 use fid_bus::principal::Principal;
 use fid_bus::PrincipalKind;
 use fid_bus_api::{BusCall, PortKind};
@@ -46,7 +46,7 @@ use fid_store::settings::{
 use fid_store::{OpenMode, Store};
 
 use crate::compose::{host_time, invariant, RECORD_STREAM, WORKING_BRANCH};
-use crate::lifecycle::Open;
+use crate::lifecycle::{Open, Warnings};
 use crate::managed::Administrator;
 use crate::sources::{FreeParts, ProjectParts};
 
@@ -63,6 +63,8 @@ pub struct SettingsFiles {
     machine: FileStore,
     /// The folder of the user's journal, where there is one.
     journal: Option<std::path::PathBuf>,
+    /// Whether these are the files of this process's computer, so that its administrator decides.
+    of_computer: bool,
 }
 
 /// The last journaled value of each setting of the user or the computer; `None` for a reset.
@@ -74,7 +76,8 @@ impl SettingsFiles {
     /// [`InProcessHost::for_process`](crate::InProcessHost::for_process).
     pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
         let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
-        Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)?, journal: None })
+        let (user, machine) = (store(Scope::User, user)?, store(Scope::Machine, machine)?);
+        Ok(SettingsFiles { user, machine, journal: None, of_computer: false })
     }
 
     /// Those of the user, and what the administrator of the computer says.
@@ -85,12 +88,38 @@ impl SettingsFiles {
         // An empty path is read as a missing file, and nothing can be written there.
         let user = FileStore::new(Scope::User, user.unwrap_or_default()).map_err(refusal)?;
         let user = user.with_managed(computer.machine.all_managed().clone());
-        Ok(SettingsFiles { user, machine: computer.machine.clone(), journal: None })
+        Ok(SettingsFiles { user, machine: computer.machine.clone(), journal: None, of_computer: true })
     }
 
     pub(crate) fn with_journal(mut self, folder: Option<std::path::PathBuf>) -> SettingsFiles {
         self.journal = folder;
         self
+    }
+
+    pub(crate) fn user_path(&self) -> &std::path::Path {
+        self.user.path()
+    }
+
+    /// The folders as they are now, for a change of the user's list. What the administrator says is read again:
+    /// a session can be older than the machine file. An `agent` is not told why that file is not used.
+    pub(crate) fn folders(&self, agent: bool) -> Result<Folders, BusError> {
+        let refused = |why: &dyn fmt::Display| {
+            let why = format!("no folder can be allowed or removed: {why}");
+            BusError::Policy(PolicyReason::BadRoot, Detail::new(&why))
+        };
+        let now = if self.of_computer { Some(Administrator::read().map_err(|e| refused(&e))?) } else { None };
+        let machine = now.as_ref().map_or(&self.machine, |computer| &computer.machine);
+        if machine.managed(OWN_FOLDERS_KEY).is_some() {
+            return Err(refusal(settings::locked(OWN_FOLDERS_KEY)));
+        }
+        if agent && machine.refusal().is_some() {
+            return Err(refused(&crate::managed::FOR_AN_AGENT));
+        }
+        let folders = match &now {
+            Some(computer) => computer.folders(&self.user),
+            None => crate::folders::read(&self.user, machine),
+        };
+        folders.map_err(|why| refused(&why))
     }
 
     /// What the user's journal says. The file is written after the entry, so a change that was cut
@@ -110,7 +139,10 @@ impl SettingsFiles {
             for event in events {
                 let event = Event::from_value(event.clone())?;
                 let kind = event.type_id().as_str();
-                if EVENTS.contains(&kind) {
+                if crate::folders::is_write(kind) {
+                    let list = crate::folders::Change::of_entry(kind, event.body())?.list;
+                    last.insert((Scope::User, OWN_FOLDERS_KEY.to_string()), Some(list));
+                } else if EVENTS.contains(&kind) {
                     let entry = committed(kind, event.body())?;
                     last.insert((entry.scope(), entry.key().to_string()), entry.value().cloned());
                 }
@@ -212,6 +244,8 @@ pub(crate) fn goes_to_the_user(call: &BusCall, who: PrincipalKind) -> bool {
             who != PrincipalKind::Agent && matches!(scope, Some(CValue::Str(s)) if s == "user" || s == "machine")
         }
         SET_ADMIN_VALUE | SET_TELEMETRY_CONSENT => who == PrincipalKind::Human,
+        // The folders of the user are for everybody whom the user lets work here (D-131).
+        command if crate::folders::is_write(command) => true,
         _ => false,
     }
 }
@@ -264,7 +298,7 @@ impl ProjectValues for ViewValues<'_> {
 
 /// An agent, or whoever acts for one, is not told where the folders of the user are: a path often
 /// holds the name of a person. It works with `root:` handles.
-fn sees_no_paths(who: &Principal) -> bool {
+pub(crate) fn sees_no_paths(who: &Principal) -> bool {
     who.kind() == PrincipalKind::Agent || who.on_behalf_of().is_some_and(|p| p.kind == PrincipalKind::Agent)
 }
 
@@ -519,11 +553,13 @@ pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), 
 // ------------------------------------------------------------------ the files
 
 /// Writes the settings file after the entry of a change is in the user's journal.
-pub(crate) struct FileHook(pub Arc<SettingsFiles>);
+pub(crate) struct FileHook(pub Arc<SettingsFiles>, pub Warnings);
 
 struct StagedFiles<'a> {
     files: &'a SettingsFiles,
+    warnings: &'a Warnings,
     entries: Vec<ChangeEntry>,
+    folders: Vec<crate::folders::Change>,
 }
 
 impl CommitHook for FileHook {
@@ -532,23 +568,31 @@ impl CommitHook for FileHook {
     }
 
     fn watch(&self) -> Watch {
-        Watch::Effects(EVENTS.iter().map(|e| (*e).to_string()).collect())
+        Watch::Effects(EVENTS.iter().chain(&crate::folders::WRITES).map(|e| (*e).to_string()).collect())
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
-        Ok(Box::new(StagedFiles { files: &self.0, entries: Vec::new() }))
+        Ok(Box::new(StagedFiles { files: &self.0, warnings: &self.1, entries: Vec::new(), folders: Vec::new() }))
     }
 }
 
 impl StagedFold for StagedFiles<'_> {
     fn precommit(&mut self, _: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
-        for e in events.iter().filter(|e| EVENTS.contains(&e.type_id().as_str())) {
-            self.entries.push(committed(e.type_id().as_str(), e.body())?);
+        for e in events {
+            let kind = e.type_id().as_str();
+            if crate::folders::is_write(kind) {
+                self.folders.push(crate::folders::Change::of_entry(kind, e.body())?);
+            } else if EVENTS.contains(&kind) {
+                self.entries.push(committed(kind, e.body())?);
+            }
         }
         Ok(())
     }
 
     fn install(self: Box<Self>) -> Result<(), BusError> {
+        for change in &self.folders {
+            change.apply(&self.files.user)?.into_iter().for_each(|note| self.warnings.note(note));
+        }
         for entry in &self.entries {
             self.files.apply(entry).map_err(|e| {
                 let d = format!("the change of {} is in the journal, but its file was not written: {e}", entry.key());

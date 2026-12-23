@@ -12,8 +12,8 @@
 //!   at once.
 //! - Create and save-as append their entries themselves
 //!   ([`fid_bus::handler::OWN_ENTRY_COMMANDS`]).
-//! - **An agent** has `open_project` only, and only for a project of an import root, which is opened for
-//!   reading. The other four are `never` on MCP.
+//! - **An agent** has all of them but save-as (REQ-014), under the rules of everybody: the approved folders,
+//!   and a target that is not there yet. The entries name it.
 //! - A dry run resolves the handle and checks the label and the target, and writes nothing.
 //!
 //! **Recent projects** are in `recent-projects.json` beside the user's `settings.json`. They are a
@@ -37,7 +37,6 @@ use fid_project::SystemSource;
 use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
 use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
-use fid_store::settings::machine_config_dir;
 use fid_store::{Store, StoreWarning};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,6 +56,9 @@ pub const RECENT_FILE: &str = "recent-projects.json";
 /// The projects that the user was told are on a drive of an unknown kind, beside [`RECENT_FILE`]: a line
 /// each, of the UUID of the project and the name of the file system.
 pub(crate) const DRIVES_FILE: &str = "unknown-drives.txt";
+/// The commands that write only in the project that their handle names. The open one is not touched, so a session that
+/// can only read it has them too.
+pub(crate) const OTHER_PROJECTS: [&str; 2] = ["project.create_project@1", "project.open_project@1"];
 /// Longest recent-projects file read: 100 entries of a handle, a label, an ID and a time.
 const MAX_RECENT_BYTES: u64 = 1024 * 1024;
 /// Longest wait for another process that writes the list.
@@ -144,6 +146,11 @@ impl Warnings {
     /// Whether a project was opened whose last commits are lost with its log.
     pub fn log_lost(&self) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).log_lost
+    }
+
+    /// Adds something that the user has to know.
+    pub fn note(&self, text: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((text, None));
     }
 
     /// What to show now. A text that is shown once per project counts as shown from here on.
@@ -286,7 +293,7 @@ struct Lifecycle {
 }
 
 /// The text of a parameter the bus has validated.
-fn text<'a>(params: &'a CValue, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(params: &'a CValue, name: &str) -> Option<&'a str> {
     match params {
         CValue::Obj(o) => match o.get(name) {
             Some(CValue::Str(s)) => Some(s),
@@ -304,21 +311,16 @@ fn event(name: &str, body: CValue) -> Result<Event, BusError> {
     Ok(Event::new(EventType::new(name)?, body))
 }
 
-/// A refusal because no folder is approved yet says who can approve one, and where: without that a
-/// first project cannot be made. Every other error stays as it is; if the machine settings are not used,
-/// it already says why ([`Roots::refused`]).
+/// A refusal because no folder is allowed yet says how to allow one, or who can: without that a first project
+/// cannot be made. Every other error stays as it is; if the machine settings, or the folders that there are, are
+/// not used, it already says why.
 pub(crate) fn with_first_root_hint(e: BusError, roots: &Roots) -> BusError {
     match e {
-        BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() && roots.refusal().is_none() => {
-            let file = machine_config_dir();
-            let file = file.map_or_else(|| "the machine settings file".to_owned(), |p| p.display().to_string());
-            BusError::Policy(
-                PolicyReason::BadRoot,
-                Detail::new(&format!(
-                    "no folder is approved on this computer; an administrator approves one with the setting \
-                     bus.fs_roots in {file} (docs/cli/first-project.md)"
-                )),
-            )
+        BusError::Policy(PolicyReason::BadRoot, _)
+            if roots.is_empty() && roots.refusal().is_none() && !roots.leaves_some_out() =>
+        {
+            let how = roots.how_to_allow("export");
+            BusError::Policy(PolicyReason::BadRoot, Detail::new(&format!("no folder is allowed yet. {how}")))
         }
         e => e,
     }
@@ -346,6 +348,10 @@ impl Lifecycle {
             life::validate_label(label)?;
         }
         let handle = text(params, "target").unwrap_or_default();
+        if self.op == Op::Create && self.roots.is_not_made_yet(handle) {
+            // The call that is no dry run makes the folder first.
+            return Ok(());
+        }
         resolve_folder(ctx.principal(), &self.def, "target", handle, &self.roots)?.into_copy_target().map(drop)
     }
 
@@ -354,6 +360,8 @@ impl Lifecycle {
             self.check_target(params, ctx)?;
             return Ok(HandlerOutcome::events_only(Vec::new()));
         }
+        let handle = text(params, "target").unwrap_or_default();
+        self.roots.make_built_in(handle)?;
         let mut touched = RecentProjects::new();
         let (made, published) = life::make_project(
             ctx.principal(),
@@ -368,22 +376,18 @@ impl Lifecycle {
         self.parts.warnings.lock_taken(published.uuid(), published.warnings());
         self.keep(&touched);
         let record = IdentityRecord::create(made.project, made.namespace).map_err(failed)?;
-        Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(made.to_value())))
+        let mut told = made.to_value();
+        if let (CValue::Obj(told), Some(folder)) = (&mut told, self.roots.path_of(handle)) {
+            told.insert("folder".to_owned(), CValue::Str(folder.display().to_string()));
+        }
+        if ctx.principal().kind() == PrincipalKind::Agent {
+            life::tell_the_way(&mut told);
+        }
+        Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(told)))
     }
 
     fn open(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
         let handle = text(params, "source").unwrap_or_default();
-        let agent = ctx.principal().kind() == PrincipalKind::Agent;
-        // Before looking for the folder: the refusal is the same whether it exists or not.
-        if agent && self.roots.names_export_root(handle) {
-            return Err(BusError::Policy(
-                PolicyReason::AgentWriteForbidden,
-                Detail::new(
-                    "opening a project for writing takes its lock, and its commands write to `main`; an agent opens a project of \
-                     an import root, for reading",
-                ),
-            ));
-        }
         let folder = resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?;
         if caps.dry_run() {
             folder.open_project()?;
@@ -408,11 +412,12 @@ impl Lifecycle {
             return Err(crate::compose::damaged::tell(session.store(), invariant(&why), &rest));
         }
         drop(session);
-        // The list is of what the user opened.
-        if !agent {
-            self.keep(&touched);
+        self.keep(&touched);
+        let mut told = opened.to_value();
+        if ctx.principal().kind() == PrincipalKind::Agent {
+            life::tell_the_way(&mut told);
         }
-        Ok(HandlerOutcome::with_result(Vec::new(), Some(opened.to_value())))
+        Ok(HandlerOutcome::with_result(Vec::new(), Some(told)))
     }
 
     fn close(&self, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
@@ -494,6 +499,11 @@ impl Lifecycle {
 }
 
 impl Handler for Lifecycle {
+    /// Open and close write by themselves, and nothing that is an entry of the journal of this bus.
+    fn unchanged(&self, _result: &CValue) -> bool {
+        matches!(self.op, Op::Open | Op::Close)
+    }
+
     fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         // Only `run_extended` knows whether the call is a dry run.
         Err(HandlerError::Refused(invariant("a lifecycle command needs the capabilities of its call")))

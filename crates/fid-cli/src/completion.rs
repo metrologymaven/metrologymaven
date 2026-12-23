@@ -13,6 +13,7 @@
 //! | after that | the flags of that command: the reserved flags and one per parameter |
 //! | value of a quantity parameter | the typed number followed by each unit of its kind (`3` gives `3mm`, `3cm`, ...) |
 //! | value of a boolean parameter | `true`, `false` |
+//! | value of a parameter whose schema lists its texts | those texts, but none that a shell would need quoted |
 //! | value of `--major` | the live majors of the command |
 //! | value of a file (`path_like`) or `--project` | file names, from the shell |
 //! | value of `--params` | `-` (standard input); a handle such as `@root:in/p.json` is typed |
@@ -165,6 +166,11 @@ fn value_of(p: &CliParam) -> Value {
     let accepts = p.items.as_ref().map_or(p.accepts, |i| i.accepts);
     if accepts.without_null().names() == ["boolean"] {
         return Value::Words(vec!["false".to_string(), "true".to_string()]);
+    }
+    // A text that some shell would need quoted is not offered; `--help` lists it.
+    let choices: Vec<String> = p.choices.iter().filter(|c| plain(c)).cloned().collect();
+    if !choices.is_empty() {
+        return Value::Words(choices);
     }
     Value::Free
 }

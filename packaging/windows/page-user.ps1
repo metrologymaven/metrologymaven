@@ -1,7 +1,7 @@
-# Follows docs/cli/first-report.md as a person who is no administrator, which nearly everybody is: the
-# administrator approves the folder, and another account of this computer does the rest. Once in a folder that
-# the administrator made, once in one in the profile of that person. Run it as an administrator on a
-# throw-away machine: it makes an account and deletes it, and it replaces the settings of the computer.
+# Follows docs/cli/first-report.md as a person who is no administrator, which nearly everybody is. Once in the
+# folder that `fid` has from the start, without any setup, and once where the administrator has set other
+# folders for the computer, which then are the only ones. Run it as an administrator on a throw-away machine:
+# it makes an account and deletes it, and it replaces the settings of the computer.
 #
 #   packaging/windows/page-user.ps1 -Programs <folder with fid.exe and fid-xtask.exe>
 param([Parameter(Mandatory)][string]$Programs)
@@ -58,24 +58,29 @@ New-Item -ItemType Directory -Force `$env:TEMP | Out-Null
     $said = $log, "$log.out", "$log.err" | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content -Raw $_ }
     @{ Code = $p.ExitCode; Text = "$said".Trim() }
 }
+# The settings of an administrator who allows `projects` and `incoming` in this folder and nothing else.
 function Set-Folder([string]$Folder) {
-    Remove-Settings
-    & $xtask page-run --page $page --folder $Folder --settings
-    if ($LASTEXITCODE -ne 0) { throw 'page-user.ps1: the settings were not written' }
+    $roots = foreach ($root in @('projects', 'export'), @('incoming', 'import')) {
+        @{ id = $root[0]; kind = $root[1]; path = (Join-Path $Folder $root[0]).Replace('\', '/') }
+    }
+    $text = @{ format = 'fid-settings/1'; values = @{ 'bus.fs_roots' = @($roots) } } | ConvertTo-Json -Depth 5
+    New-Item -ItemType Directory -Force $parent | Out-Null
+    [IO.File]::WriteAllText($settings, $text)
 }
 
 try {
-    $who = Invoke-AsPerson 'whoami; whoami /groups; "profile: $env:USERPROFILE"; cmd /c exit 0'
+    $who = Invoke-AsPerson 'whoami; whoami /groups; "profile: $env:USERPROFILE"; "documents: $([Environment]::GetFolderPath(''MyDocuments''))"; cmd /c exit 0'
     $who.Text
     if ($who.Code -ne 0 -or $who.Text -notmatch 'mm ordinary') { throw "page-user.ps1: not that person: $($who.Code)" }
     if ($who.Text -match 'S-1-5-32-544') { throw 'page-user.ps1: that person is an administrator' }
-    if ($who.Text -notmatch '(?m)^profile: (.+?)\s*$') { throw 'page-user.ps1: that person has no profile' }
-    $own = Join-Path $Matches[1] 'metrology'
+    if ($who.Text -notmatch '(?m)^documents: (.+?)\s*$') { throw 'page-user.ps1: that person has no documents' }
+    $own = Join-Path $Matches[1] 'Metrology Maven'
 
     New-Item -ItemType Directory $shared, "$shared\projects", "$shared\incoming" | Out-Null
     & icacls $shared
-    foreach ($folder in $shared, $own) {
-        Set-Folder $folder
+    foreach ($folder in $own, $shared) {
+        Remove-Settings
+        if ($folder -eq $shared) { Set-Folder $folder }
         "== $folder"
         $run = Invoke-AsPerson "fid-xtask page-run --page '$page' --folder '$folder'"
         $run.Text

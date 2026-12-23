@@ -121,11 +121,17 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use unicode_normalization::is_nfc;
 
+mod exact;
+mod limit;
+mod own;
 mod read_folder;
 
+pub use own::{
+    check_limit_value, command_defs, Folders, NewFolder, Places, ADD_FOLDER, HOME_NAME, LIST_FOLDERS, REMOVE_FOLDER,
+};
 pub use read_folder::{
     resolve_root_folders, EntryKind, FolderEntry, FolderListing, ReadFolder, RootFolders, MAX_FOLDER_ENTRIES,
 };
@@ -150,6 +156,10 @@ pub const MAX_ROOTS: usize = 256;
 pub const MAX_EXTENSIONS: usize = 64;
 /// The admin setting that holds the approved roots (CORE.STO.SET, A0, machine scope).
 pub const ROOTS_KEY: &str = "bus.fs_roots";
+/// The user's own list of folders (D-131), in the user's settings.
+pub const OWN_FOLDERS_KEY: &str = "bus.own_folders";
+/// The administrator's limit for [`OWN_FOLDERS_KEY`], in the machine settings (D-131).
+pub const LIMIT_KEY: &str = "bus.folder_limit";
 /// The parameter-schema keyword that marks a file parameter (shared with AUTO.SURF.ROOTS and
 /// AGENT.REDTEAM.SCRIPT).
 pub const PATH_LIKE_KEYWORD: &str = "path_like";
@@ -184,6 +194,48 @@ fid_store::fid_settings! {
         default: "[]",
         scopes: [Machine],
         admin: true,
+    }
+    {
+        key: "bus.folder_limit",
+        owner: "bus",
+        schema: r#"{
+            "type": ["array", "null", "string"],
+            "maxItems": 256,
+            "maxLength": 3,
+            "items": {"type": "string", "minLength": 1, "maxLength": 4096}
+        }"#,
+        default: "null",
+        scopes: [Machine],
+        admin: true,
+    }
+    {
+        key: "bus.own_folders",
+        owner: "bus",
+        schema: r#"{
+            "type": ["array", "null"],
+            "maxItems": 256,
+            "items": {
+                "type": "object",
+                "required": ["id", "kind", "path"],
+                "properties": {
+                    "id": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "kind": {"type": "string", "enum": ["import", "export"]},
+                    "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                    "extensions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 16}
+                    },
+                    "added_at": {"type": "string", "maxLength": 64},
+                    "added_by": {"type": "string", "maxLength": 1024}
+                }
+            }
+        }"#,
+        default: "null",
+        scopes: [User],
+        admin: false,
     }
 }
 
@@ -251,6 +303,9 @@ fn outside(what: &str) -> BusError {
     policy(PolicyReason::OutsideRoot, what)
 }
 
+/// The refusal of a file that is not there.
+pub const NO_FILE: &str = "the file or its folder does not exist";
+
 fn missing(what: &str) -> BusError {
     BusError::Precondition(PreconditionReason::False, Detail::new(what))
 }
@@ -271,9 +326,9 @@ fn io_refusal(e: &io::Error) -> BusError {
         return outside("the path leads outside its approved root");
     }
     if e.kind() == io::ErrorKind::NotFound {
-        missing("the file or its folder does not exist")
+        missing(NO_FILE)
     } else if e.kind() == io::ErrorKind::AlreadyExists {
-        policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+        policy(PolicyReason::WouldOverwrite, "the target already exists and is not overwritten; choose another name")
     } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
         missing("not_permitted: the operating system does not permit this in that folder")
     } else {
@@ -522,16 +577,50 @@ impl RootKind {
     }
 }
 
-/// One approved root, as configured by an administrator.
+/// Who approved a root (D-131).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootOrigin {
+    /// The machine settings.
+    Administrator,
+    /// The user's settings.
+    User,
+    /// The program, for a user without a list of their own.
+    Program,
+}
+
+impl RootOrigin {
+    /// The wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RootOrigin::Administrator => "administrator",
+            RootOrigin::User => "user",
+            RootOrigin::Program => "program",
+        }
+    }
+}
+
+/// One approved root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Root {
     id: RootId,
     kind: RootKind,
     path: PathBuf,
     extensions: Option<BTreeSet<Ext>>,
+    origin: RootOrigin,
+    /// When a user added it, and who did.
+    added: Option<(String, String)>,
+    /// `path` has no link in it that counts, and none may take its place. Not so for a folder of the
+    /// administrator's on a computer where users may allow any other folder themselves.
+    fixed: bool,
 }
 
 impl Root {
+    /// The folder itself, held open: what takes its name later is another one. Everything below it is reached
+    /// through what this gives, and never by [`Root::path`].
+    pub fn open(&self) -> Result<Dir, BusError> {
+        open_root(self).map(|(_, _, dir)| dir)
+    }
+
     /// The root ID.
     pub fn id(&self) -> &RootId {
         &self.id
@@ -551,16 +640,30 @@ impl Root {
     pub fn extensions(&self) -> Option<&BTreeSet<Ext>> {
         self.extensions.as_ref()
     }
+
+    /// Who approved it.
+    pub fn origin(&self) -> RootOrigin {
+        self.origin
+    }
 }
 
 /// Why the configured roots could not be read. Fail closed: the caller must then resolve
 /// against [`Roots::default`] (no roots), so every handle gets `bad_root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RootsError(String);
+pub struct RootsError {
+    key: &'static str,
+    why: String,
+}
+
+impl RootsError {
+    fn list(why: &str) -> RootsError {
+        RootsError { key: ROOTS_KEY, why: why.to_owned() }
+    }
+}
 
 impl fmt::Display for RootsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "approved roots setting {ROOTS_KEY}: {}", self.0)
+        write!(f, "approved roots setting {}: {}", self.key, self.why)
     }
 }
 
@@ -615,15 +718,59 @@ impl PartialEq for ReadGuard {
 
 impl Eq for ReadGuard {}
 
-/// A read-only snapshot of the approved roots. There is no API to add or change a root; a
-/// snapshot is built only from the setting's value.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The approved roots, read only. There is no API to add or change a root; they are built only from the
+/// settings.
+///
+/// Roots with a source ([`Roots::live`]) follow the settings: a folder that somebody allows while a session
+/// runs is there for its next call. What was handed out before stays as it was.
+#[derive(Clone, Default)]
 pub struct Roots {
-    roots: BTreeMap<RootId, Root>,
+    first: Arc<Snapshot>,
     guard: Option<ReadGuard>,
+    source: Option<Arc<RootSource>>,
+}
+
+/// Gives the roots anew if the settings have changed since it was asked last.
+type RootSource = dyn Fn() -> Option<Roots> + Send + Sync;
+
+/// The roots of one read of the settings.
+#[derive(Debug, Clone, Default)]
+struct Snapshot {
+    roots: BTreeMap<RootId, Root>,
+    /// Folders of the user's that are not used, and why.
+    unused: BTreeMap<RootId, (Root, String)>,
     /// Why the machine settings are not used, if they are not.
     refused: Option<String>,
+    /// Why the user's list is not used, if it is not.
+    broken: Option<String>,
+    /// What looks wrong in the machine settings and does not keep them from being used.
+    notes: Vec<String>,
+    /// Why a user may allow no folder at all, if they may not.
+    closed: Option<String>,
+    /// The roots of the read after this one.
+    next: OnceLock<Arc<Snapshot>>,
 }
+
+impl Snapshot {
+    fn same(&self, other: &Snapshot) -> bool {
+        (&self.roots, &self.unused, &self.refused, &self.broken, &self.notes, &self.closed)
+            == (&other.roots, &other.unused, &other.refused, &other.broken, &other.notes, &other.closed)
+    }
+}
+
+impl fmt::Debug for Roots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Roots").field("roots", &self.now().roots).field("refused", &self.now().refused).finish()
+    }
+}
+
+impl PartialEq for Roots {
+    fn eq(&self, other: &Roots) -> bool {
+        self.now().same(other.now()) && self.guard == other.guard
+    }
+}
+
+impl Eq for Roots {}
 
 /// Whether `v` is a value of [`ROOTS_KEY`] that can be used, before somebody stores or locks it.
 /// It gives no roots: those come from the settings only.
@@ -645,11 +792,11 @@ impl Roots {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn from_value(v: &CValue) -> Result<Roots, RootsError> {
-        Roots::parse_value(v)
+        Roots::parse_value(v).map(Roots::of)
     }
 
-    fn parse_value(v: &CValue) -> Result<Roots, RootsError> {
-        let err = |s: &str| Err(RootsError(s.to_string()));
+    fn parse_value(v: &CValue) -> Result<Snapshot, RootsError> {
+        let err = |s: &str| Err(RootsError::list(s));
         let CValue::Arr(items) = v else { return err("must be an array") };
         if items.len() > MAX_ROOTS {
             return err("too many roots");
@@ -677,14 +824,47 @@ impl Roots {
             };
             let extensions = match o.get("extensions") {
                 None => None,
-                Some(v) => Some(ext_list(v).ok_or_else(|| RootsError(format!("root {id}: bad extension list")))?),
+                Some(v) => {
+                    Some(ext_list(v).ok_or_else(|| RootsError::list(&format!("root {id}: bad extension list")))?)
+                }
             };
             if roots.contains_key(&id) {
                 return err(&format!("duplicate root id {id}"));
             }
-            roots.insert(id.clone(), Root { id, kind, path, extensions });
+            let origin = RootOrigin::Administrator;
+            roots.insert(id.clone(), Root { id, kind, path, extensions, origin, added: None, fixed: false });
         }
-        Ok(Roots { roots, guard: None, refused: None })
+        Ok(Snapshot { roots, ..Snapshot::default() })
+    }
+
+    fn of(snapshot: Snapshot) -> Roots {
+        Roots { first: Arc::new(snapshot), guard: None, source: None }
+    }
+
+    /// The same roots, and from now on those that `source` gives when the settings have changed. It is asked
+    /// at each use.
+    #[must_use]
+    pub fn live(self, source: impl Fn() -> Option<Roots> + Send + Sync + 'static) -> Roots {
+        Roots { source: Some(Arc::new(source)), ..self }
+    }
+
+    /// The roots as they are now.
+    fn now(&self) -> &Snapshot {
+        let mut last: &Snapshot = &self.first;
+        let changed = self.source.as_ref().and_then(|source| source());
+        while let Some(next) = last.next.get() {
+            last = next;
+        }
+        let Some(mut new) = changed.map(|new| new.first).filter(|new| !new.same(last)) else { return last };
+        // Another thread may have added one in the meantime. This one goes after it.
+        while let Err(back) = last.next.set(new) {
+            new = back;
+            match last.next.get() {
+                Some(next) => last = next,
+                None => return last,
+            }
+        }
+        last.next.get().map_or(last, Arc::as_ref)
     }
 
     /// Reads [`ROOTS_KEY`] through the settings layer (CORE.STO.SET, read only), with the
@@ -696,14 +876,14 @@ impl Roots {
     /// extension list, more than [`MAX_ROOTS`] roots).
     pub fn from_settings(sources: &Sources<'_>) -> Result<(Roots, Vec<SettingWarning>), RootsError> {
         let registry = SettingsRegistry::build(&fs_settings())
-            .map_err(|_| RootsError("the built-in declaration does not build".into()))?;
+            .map_err(|_| RootsError::list("the built-in declaration does not build"))?;
         match registry.get(ROOTS_KEY) {
             Some(d) if d.admin() && !d.allows(Scope::User) && !d.allows(Scope::Project) => {}
-            _ => return Err(RootsError("the built-in declaration is not an admin machine setting".into())),
+            _ => return Err(RootsError::list("the built-in declaration is not an admin machine setting")),
         }
         let (values, warnings) = resolve_settings(&registry, sources, |d| d.key() == ROOTS_KEY);
-        let value = values.into_iter().find(|r| r.key == ROOTS_KEY).ok_or_else(|| RootsError("not resolved".into()))?;
-        Ok((Roots::parse_value(&value.value)?, warnings))
+        let value = values.into_iter().find(|r| r.key == ROOTS_KEY).ok_or_else(|| RootsError::list("not resolved"))?;
+        Ok((Roots::of(Roots::parse_value(&value.value)?), warnings))
     }
 
     /// The same roots, with `guard` before every file that is read by a handle. It can only refuse
@@ -720,18 +900,18 @@ impl Roots {
     /// No roots, because the machine settings are not used: every handle is refused with this reason
     /// (D-101).
     pub fn refused(why: &str) -> Roots {
-        Roots { roots: BTreeMap::new(), guard: None, refused: Some(why.to_owned()) }
+        Roots::of(Snapshot { refused: Some(why.to_owned()), ..Snapshot::default() })
     }
 
     /// The reason of [`Roots::refused`].
     pub fn refusal(&self) -> Option<&str> {
-        self.refused.as_deref()
+        self.now().refused.as_deref()
     }
 
     /// The refusal if the machine settings are not used. For a command that asks for every root: an
     /// empty list would look like an answer (D-101).
     pub fn check_usable(&self) -> Result<(), BusError> {
-        match &self.refused {
+        match &self.now().refused {
             Some(why) => Err(policy(PolicyReason::BadRoot, &format!("no folder is approved on this computer. {why}"))),
             None => Ok(()),
         }
@@ -748,7 +928,7 @@ impl Roots {
                 _ => false,
             }
         }
-        if self.refused.is_some() && names_a_root(params) {
+        if self.refusal().is_some() && names_a_root(params) {
             return self.check_usable();
         }
         Ok(())
@@ -762,6 +942,10 @@ impl Roots {
             return Ok(root);
         }
         self.check_usable()?;
+        let now = self.now();
+        if let Some((_, why)) = now.unused.get(id) {
+            return Err(policy(PolicyReason::BadRoot, &format!("the folder root:{id}/ is not used: {why}")));
+        }
         let agent = caller.is_none_or(|kind| kind == PrincipalKind::Agent);
         let named = |r: &Root| if agent { r.id.to_string() } else { format!("{} ({})", r.id, r.kind.as_str()) };
         let mut roots = self.iter().take(MAX_NAMED_ROOTS).map(named).collect::<Vec<_>>().join(", ");
@@ -771,11 +955,18 @@ impl Roots {
             _ => {}
         }
         let asked = if agent { "the root".to_owned() } else { format!("the root `{id}`") };
-        Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}")))
+        let mut more = now.broken.as_ref().map_or_else(String::new, |why| format!(". {why}"));
+        if let (0, Some((root, why))) = (self.len(), now.unused.values().next()) {
+            more.push_str(&format!(". The folder root:{}/ is not used: {why}", root.id));
+        }
+        if agent && now.closed.is_none() {
+            more.push_str(". The tool settings_add_folder allows a folder");
+        }
+        Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}{more}")))
     }
 
-    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: one folder does
-    /// not serve both. It names the approved folders that do; to a caller that may be an agent it does not
+    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: a folder that is
+    /// to serve both is allowed twice, once with each kind. It names the approved folders that do; to a caller that may be an agent it does not
     /// say what the other roots are for, as in [`Roots::approved`]. Without one it says who can approve it.
     pub(crate) fn wrong_kind(&self, root: &Root, caller: Option<PrincipalKind>) -> BusError {
         let (is, only, needs, other) = match root.kind {
@@ -791,8 +982,8 @@ impl Roots {
             format!("{needs} a root of the kind {other}")
         } else if named.is_empty() {
             format!(
-                "{needs} a second folder, approved with the kind {other}, and there is none yet. No command approves \
-                 one: an administrator adds it to the setting {ROOTS_KEY} (docs/cli/first-project.md, section 1)"
+                "{needs} a folder that is allowed with the kind {other}, and there is none yet. {}",
+                self.how_to_allow(other)
             )
         } else {
             format!("{needs} an approved folder of the kind {other}: {}{more}", named.join(", "))
@@ -800,31 +991,47 @@ impl Roots {
         policy(PolicyReason::BadRoot, &format!("root {} is an {is} root, and fid only {only}. {how}", root.id))
     }
 
-    /// Whether `value` is a handle that names an export root. Looks at nothing below the root, so a
-    /// refusal that depends on it says nothing about what is there.
-    pub fn names_export_root(&self, value: &str) -> bool {
-        let root = FileHandle::parse(value).ok().and_then(|h| self.get(&h.root));
-        root.is_some_and(|r| r.kind == RootKind::Export)
+    /// What makes a folder of the kind `kind` usable: the command for it, or why it is up to an administrator.
+    pub fn how_to_allow(&self, kind: &str) -> String {
+        match &self.now().closed {
+            Some(why) => format!("It cannot be added by a command: {why}"),
+            None => format!("Allow one with `fid settings add-folder --kind {kind} --path <folder>`"),
+        }
+    }
+
+    /// What looks wrong in the machine settings and does not keep them from being used, for the user to see.
+    pub fn notes(&self) -> &[String] {
+        &self.now().notes
+    }
+
+    /// Why the user's list is not used, if it is not, and what helps.
+    pub fn broken(&self) -> Option<&str> {
+        self.now().broken.as_deref()
+    }
+
+    /// Whether a folder of the user's or of the program is not used, or their whole list: a refusal says why.
+    pub fn leaves_some_out(&self) -> bool {
+        !self.now().unused.is_empty() || self.now().broken.is_some()
     }
 
     /// The root with this ID.
     pub fn get(&self, id: &RootId) -> Option<&Root> {
-        self.roots.get(id)
+        self.now().roots.get(id)
     }
 
     /// Every root, by ID.
     pub fn iter(&self) -> impl Iterator<Item = &Root> {
-        self.roots.values()
+        self.now().roots.values()
     }
 
     /// Number of roots.
     pub fn len(&self) -> usize {
-        self.roots.len()
+        self.now().roots.len()
     }
 
     /// True if no root is configured.
     pub fn is_empty(&self) -> bool {
-        self.roots.is_empty()
+        self.now().roots.is_empty()
     }
 }
 
@@ -1304,7 +1511,10 @@ impl ResolvedPath {
         self.dir.open_with(&self.rel, &opts).map(cap_std::fs::File::into_std).map_err(|e| {
             // Whatever the error, something now at the target means the create would overwrite.
             if self.dir.symlink_metadata(&self.rel).is_ok() && !is_escape(&e) {
-                policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+                policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )
             } else {
                 io_refusal(&e)
             }
@@ -1695,9 +1905,10 @@ fn resolve_handle(
             }
             rel.push(last);
             match dir.symlink_metadata(&rel) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
                 }
@@ -1736,9 +1947,10 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
             let parent = std::fs::canonicalize(parent).map_err(|e| io_refusal(&e))?;
             let dir = Dir::open_ambient_dir(&parent, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
             match dir.symlink_metadata(name) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
                 }
@@ -2148,9 +2360,31 @@ fn open_plain_folder(dir: &Dir, rel: &Path, part: &'static str) -> Result<Dir, B
 /// The canonical folder of an approved root, its comparison key, and that folder held open as
 /// a capability.
 fn open_root(root: &Root) -> Result<(PathBuf, Vec<KeyPart>, Dir), BusError> {
-    let canon = std::fs::canonicalize(&root.path).map_err(|_| missing("the approved root is not available"))?;
+    let canon = std::fs::canonicalize(&root.path).map_err(|_| match root.origin {
+        RootOrigin::Administrator => missing("the approved root is not available"),
+        RootOrigin::User => missing(&format!(
+            "the folder of root:{}/, {}, cannot be reached. Is its drive connected, and may you open it?",
+            root.id,
+            root.path.display()
+        )),
+        RootOrigin::Program => {
+            missing(&format!("the folder of root:{}/, {}, is not there", root.id, root.path.display()))
+        }
+    })?;
     let root_key = path_key(&canon).ok_or_else(|| missing("the approved root is not an absolute local path"))?;
-    let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
+    // The rules for this folder were applied to its path, so another folder behind it now is refused.
+    if root.fixed && !path_key(&root.path).is_some_and(|key| at_or_below(&canon, &key)) {
+        return Err(outside("a link has taken the place of the approved root"));
+    }
+    if std::fs::metadata(&canon).is_ok_and(|there| !there.is_dir()) {
+        return Err(missing(&format!("what is at the place of root:{}/ is a file and no folder", root.id)));
+    }
+    reach("root:checked");
+    // Not by its name: a link may have taken the place of a folder on the way since.
+    let dir = exact::open(&canon, false).map_err(|astray| match astray {
+        exact::Astray::Link => outside("a link has taken the place of the approved root"),
+        exact::Astray::Io(e) => storage(&e),
+    })?;
     Ok((canon, root_key, dir))
 }
 
@@ -2328,7 +2562,10 @@ fn resolve_folder_for(
     }
     match (folder_use, entry_state(&dir, &rel)?) {
         (FolderUse::Write, Some(_)) => {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
+            return Err(policy(
+                PolicyReason::WouldOverwrite,
+                "the target already exists and is not overwritten; choose another name",
+            ))
         }
         (FolderUse::Open | FolderUse::Read, None) => return Err(missing("the folder does not exist")),
         (FolderUse::Read, Some(found)) if !found.is_dir() => {
@@ -2365,7 +2602,7 @@ impl FolderTarget {
             if plain_entry(&self.dir, &self.rel)? {
                 return Err(policy(
                     PolicyReason::WouldOverwrite,
-                    "the target already exists; write_root never overwrites",
+                    "the target already exists and is not overwritten; choose another name",
                 ));
             }
             return Err(io_refusal(&e));
@@ -2435,7 +2672,10 @@ impl FolderTarget {
             return Err(invariant("into_copy_target on a folder resolved for opening"));
         }
         if plain_entry(&self.dir, &self.rel)? {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"));
+            return Err(policy(
+                PolicyReason::WouldOverwrite,
+                "the target already exists and is not overwritten; choose another name",
+            ));
         }
         let name = self
             .rel

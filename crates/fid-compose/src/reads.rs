@@ -99,13 +99,16 @@ pub(crate) fn register(
     reads: Vec<(&str, ReadFn)>,
 ) -> Result<(), BusError> {
     for (id, read) in reads {
-        let def = defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id);
-        let def = def.ok_or_else(|| {
-            BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("no definition of {id}")))
-        })?;
-        set.register(def.clone(), Box::new(Read(read)))?;
+        set.register(definition(&defs, id)?, Box::new(Read(read)))?;
     }
     Ok(())
+}
+
+/// The definition of the major `id` in `defs`.
+pub(crate) fn definition(defs: &[fid_registry::CommandDef], id: &str) -> Result<fid_registry::CommandDef, BusError> {
+    defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id).cloned().ok_or_else(|| {
+        BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("no definition of {id}")))
+    })
 }
 
 // ------------------------------------------------------------------ registry

@@ -52,16 +52,15 @@ pub use check::{
     check_setting_schema, validate_value, wire_form, ValueError, MAX_EXACT_INTEGER, MAX_SCHEMA_DEPTH,
     SUPPORTED_KEYWORDS,
 };
-pub(crate) use commands::locked;
 pub use commands::{
-    declarations, invoke, is_agent_branch, list_to_value, list_values, plan_change, replay_outcome, reset_value,
-    set_admin_value, set_value, Caller, ChangeEntry, IgnoredValue, Invocation, JournalTarget, ListValuesParams,
-    ListedValue, LockedBy, PrincipalKind, ProjectScope, ReplayOutcome, ResetValueParams, ResetValueResult,
-    SetValueParams, SetValueResult, SettingValue, SettingsCtx, SettingsJournal, LIST_VALUES, RESET_VALUE,
-    SET_ADMIN_VALUE, SET_VALUE,
+    declarations, invoke, is_agent_branch, list_to_value, list_values, locked, plan_change, replay_outcome,
+    reset_value, set_admin_value, set_value, Caller, ChangeEntry, IgnoredValue, Invocation, JournalTarget,
+    ListValuesParams, ListedValue, LockedBy, PrincipalKind, ProjectScope, ReplayOutcome, ResetValueParams,
+    ResetValueResult, SetValueParams, SetValueResult, SettingValue, SettingsCtx, SettingsJournal, LIST_VALUES,
+    RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
 pub use decl::{DeclError, SettingDecl, SettingSource, SettingsRegistry, MANIFEST_FORMAT};
-pub use files::{by_hand, user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
+pub use files::{by_hand, documents_dir, user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
 #[cfg(all(windows, feature = "test-probe"))]
 #[doc(hidden)]
 pub use machine::read_in_folder;

@@ -200,6 +200,10 @@ pub trait Hooks {
     fn literal(&self, kind: &str, value: &CValue) -> Result<Normalised, BusError>;
     /// Looks an entity up in the state view.
     fn entity(&self, id: &str) -> RefLookup;
+    /// Whether `id` is an element of the project, of whatever type ([`crate::handler::StateView::is_element`]).
+    fn element(&self, _id: &str) -> bool {
+        false
+    }
 }
 
 // ------------------------------------------------------------------ compiled form
@@ -1117,6 +1121,9 @@ impl Eval<'_> {
         let check = |e: &mut Self, id: &str, at: &JsonPointer| -> Result<Option<Fail>, Abort> {
             e.charge(at, 1)?;
             let bad = |m: &str| Some(Fail::new(at, kw, ValidationReason::BadReference, m));
+            if o.x_ref == Some(EntityType::Element) && e.hooks.element(id) {
+                return Ok(None);
+            }
             let any = want.is_none_or(|kind| kind == EntityType::Entity.as_str());
             Ok(match e.hooks.entity(id) {
                 RefLookup::BadId => bad("value is not a valid entity ID"),

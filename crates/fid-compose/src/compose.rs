@@ -951,13 +951,9 @@ impl Composition {
         if let Some(files) = self.free.settings.files.as_ref().filter(|_| self.free.settings.user_journal) {
             // A replay writes no settings file.
             if !open.replays {
-                bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
+                let warnings = self.free.life.warnings.clone();
+                bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files), warnings)));
             }
-        }
-        bus.register_hook(Arc::new(crate::ledger::Guard(Arc::clone(&open.ledger))));
-        bus.register_hook(Arc::new(crate::jobs::CancelHook(self.free.jobs.clone())));
-        if let Some(files) = self.free.settings.files.as_ref().filter(|_| self.free.settings.user_journal) {
-            bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
         }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.
@@ -1152,6 +1148,11 @@ pub(crate) struct OpenProject {
 }
 
 impl OpenProject {
+    /// The folder of the project.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.root
+    }
+
     /// Where a run keeps the copies of the files it reads.
     pub(crate) fn scratch(&self) -> PathBuf {
         self.root.join("tmp")
@@ -2550,6 +2551,12 @@ impl StateView for ProjectView {
             let (id, body) = self.scans.get_or_init(|| crate::scan::made(operations)).get_key_value(id)?;
             Some(EntityRef { id, kind: crate::scan::MADE_KIND, body })
         })
+    }
+
+    fn is_element(&self, id: &EntityId) -> bool {
+        self.held.tree.is_element(id)
+            || Uuid::parse(id.as_str()).is_ok_and(|id| self.held.geometry.tree.contains_key(&id))
+            || self.scans.get_or_init(|| crate::scan::made(&self.held.operations)).contains_key(id)
     }
 
     fn head(&self) -> Digest {

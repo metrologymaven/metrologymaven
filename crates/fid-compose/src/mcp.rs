@@ -19,8 +19,8 @@ use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
 use fid_mcp::watch::ClientWatch;
 use fid_store::settings::{
-    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
-    SettingsRegistry, Sources, WarningReason,
+    resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning, SettingsRegistry, Sources,
+    WarningReason,
 };
 use fid_store::OpenMode;
 use std::io::Write;
@@ -101,12 +101,14 @@ fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
             let way_on = "is its drive connected, and may you open it? If it has moved, an administrator has to approve the new place";
             ("root_missing", format!("the folder that is approved as {root} cannot be reached; {way_on}"))
         }
+        ("precondition", "false") if told.detail.contains(", cannot be reached. Is its drive connected") => {
+            ("root_missing", "`fid settings list-folders` shows the allowed folders".to_string())
+        }
         ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),
         ("policy", "bad_handle") => ("bad_handle", "write --project root:<root id>/<project>".to_string()),
         ("policy", "bad_root") if told.detail.contains(" is not configured; approved roots: ") => {
             let root = handle.split('/').next().unwrap_or(handle);
-            let file = machine_config_dir().map_or_else(String::new, |f| format!(" in {}", f.display()));
-            ("bad_root", format!("{root} is no approved folder; their IDs are in the setting bus.fs_roots{file}"))
+            ("bad_root", format!("{root} is no allowed folder; `fid settings list-folders` shows them"))
         }
         _ => return told,
     };
@@ -218,6 +220,11 @@ pub fn served_surface() -> Result<EmbeddedSurface, ModeFailure> {
     let unwired =
         unwired.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
     surface.leave_out(&unwired);
+    let elsewhere = crate::folders::WRITES.iter().chain(&crate::lifecycle::OTHER_PROJECTS);
+    let elsewhere = elsewhere.map(|id| fid_types::CommandId::parse(id));
+    let elsewhere =
+        elsewhere.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
+    surface.write_elsewhere(elsewhere);
     Ok(surface)
 }
 

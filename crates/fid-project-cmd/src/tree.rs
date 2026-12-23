@@ -166,6 +166,10 @@ impl StateView for TreeState {
         (stored.as_str() == id.as_str()).then_some(EntityRef { id: stored, kind, body })
     }
 
+    fn is_element(&self, id: &EntityId) -> bool {
+        Uuid::parse(id.as_str()).is_ok_and(|id| self.tree.element(&id).is_some())
+    }
+
     fn head(&self) -> Digest {
         self.head
     }

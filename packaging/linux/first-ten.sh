@@ -43,6 +43,8 @@ if [ "${1:-}" = person ]; then
         eval "$line"
         fid --version | tee "$HOME/version"
         session 'command -v fid' >/dev/null || fail 'fid is not known after the next login'
+        # Those that the administrator will allow have to be there.
+        mkdir -p "$folder/projects" "$folder/incoming"
         say 'fid runs'
         ;;
     report)
@@ -58,7 +60,7 @@ if [ "${1:-}" = person ]; then
         elements() { sed 's/.*"elements":\(.*\),"next":.*/\1/'; }
         # shellcheck disable=SC2016 # for the other shell
         ask='for p in block scan; do
-            export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
+            export FID_PROJECT=root:projects/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
         done'
         session "$ask" | elements >"$HOME/before"
         unpack new
@@ -69,18 +71,18 @@ if [ "${1:-}" = person ]; then
         [ "$(cat "$HOME/before")" = "$(cat "$HOME/after")" ] || fail 'the project is another one after the update'
         # What was done with the old program: read it, report it again, undo the last step and redo it.
         again() {
-            report=$(session "FID_PROJECT=root:work/$1 fid report apply-template --template $2 --title Again --json" |
+            report=$(session "FID_PROJECT=root:projects/$1 fid report apply-template --template $2 --title Again --json" |
                 sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
             [ -n "$report" ] || fail "no second report of $1"
-            session "FID_PROJECT=root:work/$1 fid report export-csv --root root:work --base again-$1 --resolved $report"
+            session "FID_PROJECT=root:projects/$1 fid report export-csv --root root:projects --base again-$1 --resolved $report"
             grep -qF "$3" "$folder/projects/again-$1"*.csv || fail "$3 of the old program is not in the new report of $1"
-            session "export FID_PROJECT=root:work/$1; fid journal undo && fid journal redo"
+            session "export FID_PROJECT=root:projects/$1; fid journal undo && fid journal redo"
         }
         again block tmpl:char-table 60.14
         again scan tmpl:deviation-summary 0.2500
         # Each result of a scan command, computed again: the labels are not in the report.
         readable() {
-            session "FID_PROJECT=root:work/$1 fid project list-elements --check-scan-results true --json" >"$HOME/scans"
+            session "FID_PROJECT=root:projects/$1 fid project list-elements --check-scan-results true --json" >"$HOME/scans"
             grep -q '"cannot_be_read":0' "$HOME/scans" || { cat "$HOME/scans"; fail "scan results of $1 cannot be read"; }
         }
         readable scan
@@ -92,8 +94,8 @@ if [ "${1:-}" = person ]; then
             again "${kept%.tar.gz}" tmpl:deviation-summary 0.2500
             echo "reads the older project ${kept%.tar.gz}"
         done
-        session 'FID_PROJECT=root:work/block fid project create-part --label "After the update"'
-        session 'FID_PROJECT=root:work/block fid journal verify-chain --json' | grep -q '"ok":true'
+        session 'FID_PROJECT=root:projects/block fid project create-part --label "After the update"'
+        session 'FID_PROJECT=root:projects/block fid journal verify-chain --json' | grep -q '"ok":true'
         old=$(cat "$HOME/version") new=$(session 'fid --version')
         [ "$old" != "$new" ] || fail "still $new after the update"
         say "updated from $old to $new, and the projects go on"
@@ -131,8 +133,12 @@ ada() {
 }
 admin useradd --create-home --shell /bin/bash ada
 ada install
-# The one step for an administrator.
-admin /fid-xtask page-run --page /docs/cli/first-report.md --folder "/home/ada/Meßraum 测量 1" --settings
+# An administrator allows two folders of hers, and with that no others: `fid` alone would take one in her documents
+# (page.sh), and the settings of the computer have to outlive the program.
+folder="/home/ada/Meßraum 测量 1"
+# shellcheck disable=SC2016 # for the shell in the container
+admin sh -c 'mkdir -p /etc/fiducial && printf "%s\n" "$1" >/etc/fiducial/settings.json' sh \
+    '{"format":"fid-settings/1","values":{"bus.fs_roots":[{"id":"projects","kind":"export","path":"'"$folder"'/projects"},{"id":"incoming","kind":"import","path":"'"$folder"'/incoming"}]}}'
 say 'an administrator allowed the folders'
 ada report
 ada update

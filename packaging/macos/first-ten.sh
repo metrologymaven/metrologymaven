@@ -7,8 +7,8 @@
 # At the end it says what macOS does with a package that came from a browser. That is no check: nothing is
 # signed yet, and what macOS does then is what a person meets.
 #
-# Run it as a user who is not an administrator, after an administrator ran `fid-xtask page-run ... --settings`
-# with the same folder.
+# Run it as a user who is not an administrator, after an administrator allowed `projects` and `incoming` in the same
+# folder and nothing else (`bus.fs_roots`).
 #
 # Not on your own computer: it installs and removes fid and writes ~/.zprofile of the user who runs it. It refuses
 # unless MM_THROW_AWAY=yes says that nobody needs this machine afterwards.
@@ -52,6 +52,8 @@ note() {
 }
 files() { (cd "$folder" && find . -type f ! -name lock ! -name '*-shm' ! -name '*-wal' -exec shasum -a 256 {} + | sort -k2); }
 
+# Those that the administrator has allowed have to be there.
+mkdir -p "$folder/projects" "$folder/incoming"
 unpack "$old" old
 note old sh
 say 'installed'
@@ -81,7 +83,7 @@ say 'a scan with labels and a report'
 elements() { sed 's/.*"elements":\(.*\),"next":.*/\1/'; }
 # shellcheck disable=SC2016 # for the other shell
 ask='for p in block scan; do
-    export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
+    export FID_PROJECT=root:projects/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
 done'
 window "$ask" | elements >"$HOME/before"
 [ -s "$HOME/before" ] || fail 'the projects did not answer'
@@ -91,18 +93,18 @@ window "$ask" | elements >"$HOME/after"
 cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'
 # What was done with the old program: read it, report it again, undo the last step and redo it.
 again() {
-    report=$(window "export FID_PROJECT=root:work/$1; fid report apply-template --template $2 --title Again --json" |
+    report=$(window "export FID_PROJECT=root:projects/$1; fid report apply-template --template $2 --title Again --json" |
         sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
     [ -n "$report" ] || fail "no second report of $1"
-    window "export FID_PROJECT=root:work/$1; fid report export-csv --root root:work --base again-$1 --resolved $report"
+    window "export FID_PROJECT=root:projects/$1; fid report export-csv --root root:projects --base again-$1 --resolved $report"
     grep -qF "$3" "$folder/projects/again-$1"*.csv || fail "$3 of the old program is not in the new report of $1"
-    window "export FID_PROJECT=root:work/$1; fid journal undo && fid journal redo"
+    window "export FID_PROJECT=root:projects/$1; fid journal undo && fid journal redo"
 }
 again block tmpl:char-table 60.14
 again scan tmpl:deviation-summary 0.2500
 # Each result of a scan command, computed again: the labels are not in the report.
 readable() {
-    window "export FID_PROJECT=root:work/$1; fid project list-elements --check-scan-results true --json" >"$HOME/scans"
+    window "export FID_PROJECT=root:projects/$1; fid project list-elements --check-scan-results true --json" >"$HOME/scans"
     grep -q '"cannot_be_read":0' "$HOME/scans" || { cat "$HOME/scans"; fail "scan results of $1 cannot be read"; }
 }
 readable scan
@@ -114,7 +116,7 @@ for kept in "$scan"/older/*.tar.gz; do
     again "${kept%.tar.gz}" tmpl:deviation-summary 0.2500
     echo "reads the older project ${kept%.tar.gz}"
 done
-window 'export FID_PROJECT=root:work/block; fid project create-part --label "After the update" && fid journal verify-chain'
+window 'export FID_PROJECT=root:projects/block; fid project create-part --label "After the update" && fid journal verify-chain'
 after=$(window 'fid --version')
 [ "$before" != "$after" ] || fail "still $after after the update"
 say "updated from $before to $after, and the projects go on"

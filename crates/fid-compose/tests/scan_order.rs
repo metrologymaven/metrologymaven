@@ -91,7 +91,7 @@ const NEAR: [&str; 8] = ["--alignment", "none", "--method", "normal", "--max-dis
 
 impl Shop {
     fn open(name: &str) -> Shop {
-        let pc = Computer::new(name);
+        let pc = Computer::administered(name);
         let (work, scans) = (pc.base.join("work"), pc.base.join("in"));
         pc.approve(&[("work", "export", &work), ("scans", "import", &scans)]);
         for (name, bytes) in [("plate", plate()), ("a", top(26)), ("b", top(31))] {

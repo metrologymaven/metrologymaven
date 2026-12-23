@@ -1,54 +1,32 @@
 //! From an imported results file to a report, with nothing but the `fid` program: create a report from a
 //! built-in template, look at it, and write it as PDF and HTML into an approved folder. The numbers are
 //! then read back from both files and compared with what the file of the import says.
-//!
-//! The approved folders are a machine setting, which no variable or flag can move. So the program runs in a
-//! mount namespace of its own, in which `/etc` is a temporary folder.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+mod computer;
 #[path = "first_report/gdt.rs"]
 mod gdt;
 
-use common::{journal_headers, new_project, temp_dir, text_at};
+use common::{journal_headers, new_project, text_at};
 use fid_canon::CValue;
 use fid_project::Uuid;
 use fid_report::balloon::{auto_text::extract_pdf_page, sheet::SheetId};
 use fid_surface::Envelope;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
-/// A computer of its own: `etc`, a home, an import folder and an export folder, both approved.
-struct Computer {
-    base: PathBuf,
-    unshare: &'static [&'static str],
-}
-
-/// The options with which this user gets a mount namespace.
-fn namespace() -> &'static [&'static str] {
-    let options: [&[&str]; 2] = [&["-m"], &["-r", "-m"]];
-    let works = |o: &&&[&str]| {
-        let mount = ["sh", "-c", "mount --bind /tmp /mnt"];
-        let ran = Command::new("unshare").args(**o).args(mount).stderr(Stdio::null()).status();
-        ran.is_ok_and(|s| s.success())
-    };
-    options.iter().find(works).copied().expect("this test needs a mount namespace (`unshare -rm`)")
-}
+/// A computer with an import folder, an export folder and the project `root:work/p`.
+struct Computer(computer::Computer);
 
 impl Computer {
     fn new(name: &str) -> Computer {
-        let base = temp_dir(name);
-        for folder in ["etc/fiducial", "home", "in", "out", "work"] {
-            std::fs::create_dir_all(base.join(folder)).unwrap();
-        }
-        let root =
-            |id: &str, kind: &str| format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, base.join(id).display());
-        let roots = [root("in", "import"), root("out", "export"), root("work", "export")].join(",");
-        let settings = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{roots}]}}}}"#);
-        std::fs::write(base.join("etc/fiducial/settings.json"), settings).unwrap();
-        new_project(&base.join("work"));
-        Computer { base, unshare: namespace() }
+        let pc = computer::Computer::new(name);
+        let [inbox, out, work] = ["in", "out", "work"].map(|folder| pc.base.join(folder));
+        std::fs::create_dir(&out).unwrap();
+        pc.approve(&[("in", "import", &inbox), ("out", "export", &out), ("work", "export", &work)]);
+        new_project(&work);
+        Computer(pc)
     }
 
     fn fid(&self, args: &[&str]) -> (i32, Envelope) {
@@ -56,20 +34,8 @@ impl Computer {
     }
 
     fn fid_with(&self, args: &[&str], more: &[(&str, &str)]) -> (i32, Envelope) {
-        let out = Command::new("unshare")
-            .args(self.unshare)
-            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
-            .arg(self.base.join("etc"))
-            .arg(env!("CARGO_BIN_EXE_fid"))
-            .args(args)
-            .arg("--json")
-            .env_remove("XDG_CONFIG_HOME")
-            .env("HOME", self.base.join("home"))
-            .env("FID_PROJECT", "root:work/p")
-            .envs(more.iter().copied())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = self.0.program(args).arg("--json").env("FID_PROJECT", "root:work/p").envs(more.iter().copied());
+        let out = out.stdin(std::process::Stdio::null()).output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         let envelope = Envelope::decode(text.trim_end().as_bytes())
             .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));
@@ -93,9 +59,11 @@ impl Computer {
     }
 }
 
-impl Drop for Computer {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.base);
+impl std::ops::Deref for Computer {
+    type Target = computer::Computer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 

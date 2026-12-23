@@ -4,7 +4,7 @@
 //! The part is a box of 60 x 40 x 20 mm with a bump of 0.3 mm, scanned turned and moved, with a scatter of
 //! 5 um. Places of the nominal are compared with their limits, and a report has them; nothing is decided
 //! yet, and no uncertainty is evaluated.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

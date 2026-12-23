@@ -12,6 +12,7 @@ domains = [
   "align",
   "view",
   "units",
+  "settings",
 ]
 commands = []
 front_door = [

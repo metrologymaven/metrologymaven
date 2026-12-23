@@ -474,11 +474,12 @@ fn ac13_absent_refusal_comes_before_flag_and_dry_run_errors() {
 #[test]
 fn ac5_unknown_missing_repeated_and_stray_arguments() {
     let tree = dispatch_tree();
-    let cases: [(&[&str], &[&str]); 5] = [
+    let cases: [(&[&str], &[&str]); 6] = [
         (&["demo", "set-offset", "--ofset", "1mm", "--json"], &["`--ofset`", "`--offset`"]),
         (&["demo", "set-offset", "--ofset=1mm", "--json"], &["`--ofset`", "`--offset`"]),
         (&["demo", "set-offset", "--label", "a", "--json"], &["missing", "`--offset`"]),
         (&["demo", "set-offset", "--offset", "1mm", "--label", "a", "--label", "b", "--json"], &["`--label`"]),
+        (&["demo", "set-offset", "--json"], &["`--offset`", "`fid demo set-offset --help`"]),
         (&["demo", "set-offset", "--offset", "1mm", "stray", "--json"], &["`stray`"]),
     ];
     for (a, want) in cases {

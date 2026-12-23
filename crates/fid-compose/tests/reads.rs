@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use fid_bus::policy::fs::Roots;
-use fid_bus::principal::SessionId;
+use fid_bus::principal::{ClientId, SessionId};
 use fid_bus_api::{ApiReply, BusCall, BusPort, PortKind};
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
 use fid_compose::{Composition, OpenedProject};
@@ -18,11 +18,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The reads that run without a project. None of them writes a file.
-/// - `project.list_projects`: the user looks for the project to open. Not for agents.
+/// - `project.list_projects`: whoever starts looks for the project to open.
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 28] = [
+const READS: [&str; 29] = [
     "accept.check_fixes@1",
     "device.show_devices@1",
     "doctor.run_check@1",
@@ -47,6 +47,7 @@ const READS: [&str; 28] = [
     "registry.diff_manifests@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
+    "settings.list_folders@1",
     "settings.list_values@1",
     "settings.show_privacy@1",
     "unc.list_contributor@1",
@@ -65,17 +66,18 @@ const READS: [&str; 28] = [
 ///   line with the registrations.
 /// - `job.cancel_job`: the jobs are those of the process, with a project or without. It cancels nothing
 ///   where no entry can be written, and writes no file (`jobs.rs`).
-/// - The four that change a setting: those of the user and the computer belong to no project. Their
-///   entries are in the user's own journal too. What each port and principal gets is tested in
-///   `settings.rs`; an agent changes none of them.
+/// - The four that change a setting, and the two for the folders of the user (D-131): those of the user and
+///   the computer belong to no project. Their entries are in the user's own journal too. What each port and
+///   principal gets is tested in `settings.rs`; an agent changes none of the settings.
 ///
-/// An agent has none of the others but `project.open_project`, and that for a project of an import root,
-/// for reading. `project.save_project_as` copies the open project and `project.close_project` seals
-/// it, so neither runs without one.
-const WRITES: [&str; 12] = [
+/// An agent has the two for the folders and the two for projects. `project.save_project_as` copies the open
+/// project and `project.close_project` seals it, so neither runs without one.
+const WRITES: [&str; 14] = [
     "job.cancel_job@1",
     "project.create_project@1",
     "project.open_project@1",
+    "settings.add_folder@1",
+    "settings.remove_folder@1",
     "settings.reset_value@1",
     "settings.set_admin_value@1",
     "settings.set_telemetry_consent@1",
@@ -171,8 +173,8 @@ fn changed(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBuf, Vec<u8
 }
 
 /// What the commands of [`WRITES`] and the other lifecycle commands answer to a port of `kind`: people
-/// and scripts work with the approved folders and the user's catalog, and an agent learns of no project
-/// it does not name and writes nothing.
+/// and scripts work with the approved folders and the user's catalog. An agent makes, opens, closes and
+/// lists projects as they do (REQ-014), named in the entries, and has no save-as and no catalog.
 fn lifecycle_on(kind: PortKind) {
     let base = temp_dir(&format!("free-{}", kind.as_str()));
     let work = base.join("work");
@@ -180,7 +182,7 @@ fn lifecycle_on(kind: PortKind) {
     let recent = base.join("recent-projects.json");
     let settings = base.join("catalog-settings");
     let session = |kind, root: &str, open: Option<OpenMode>| {
-        let h = host(plain_host(), kind, roots("work", root, &work)).with_catalog_settings(settings.clone());
+        let h = host_of_named(kind, roots("work", root, &work)).with_catalog_settings(settings.clone());
         let mut h = h.with_recent_projects(recent.clone()).unwrap();
         if let Some(mode) = open {
             h.open_project(fid_compose::ProjectRef::Handle("root:work/p".into()), mode).unwrap();
@@ -202,7 +204,6 @@ fn lifecycle_on(kind: PortKind) {
     drop(inside);
 
     // Without one.
-    let before = contents(&base);
     let mut free = session(kind, "export", None);
     let templates = computed(call(&mut free, "project.list_templates@1", "{}"));
     assert!(rows(&templates, "templates").is_empty());
@@ -210,58 +211,66 @@ fn lifecycle_on(kind: PortKind) {
     let created = call(&mut free, "project.create_project@1", &target("q"));
     let opened = call(&mut free, "project.open_project@1", source);
     let catalog = CATALOG.map(|(command, params)| (command, call(&mut free, command, params)));
+    assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
+    assert_eq!(at(&computed(opened), "read_only"), &CValue::Bool(false));
+    assert_eq!(at(&computed(closed), "checkpointed"), &CValue::Bool(true));
+    let listed = computed(listed);
+    let who: BTreeSet<_> =
+        journal_headers(&work.join("q")).iter().map(|e| text_at(e, &["principal", "kind"]).unwrap()).collect();
+    let expected = if kind == PortKind::Mcp { "agent" } else { "script" };
+    assert_eq!(who, BTreeSet::from([expected.to_owned()]));
+    // What stands there already is never replaced.
+    let again = call(&mut free, "project.create_project@1", &target("q"));
+    assert_eq!(detail(&again, "bus_reason").as_deref(), Some("would_overwrite"), "{again:?}");
     if kind != PortKind::Mcp {
         let (_, found) = &catalog[0];
         assert_eq!(found.outcome, Outcome::Computed, "{found:?}");
         assert!(settings.is_dir() && base.join("catalog-settings.sqlite").exists());
         // The project and its copy.
-        assert_eq!(rows(&computed(listed), "projects").len(), 2);
-        assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
-        assert_eq!(at(&computed(opened), "read_only"), &CValue::Bool(false));
+        assert_eq!(rows(&listed, "projects").len(), 2);
         assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
-        assert_eq!(at(&computed(closed), "checkpointed"), &CValue::Bool(true));
-        assert!(work.join("q").is_dir() && work.join("copy").is_dir());
+        assert!(work.join("copy").is_dir());
         return;
     }
     // The same answer as for a command that does not exist (D-035).
     let unknown = error_of(call(&mut free, "project.no_such_command@1", "{}")).1;
-    for (name, answer) in
-        [("list_projects", listed), ("create_project", created), ("save_project_as", saved), ("close_project", closed)]
-    {
-        let (code, message) = error_of(answer);
-        assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("no_such_command", name)));
-    }
+    assert_eq!(rows(&listed, "projects").len(), 1);
+    let (code, message) = error_of(saved);
+    assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("no_such_command", "save_project_as")));
     for (command, answer) in catalog {
         let (code, message) = error_of(answer);
         let name = command.trim_end_matches("@1");
         assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("project.no_such_command", name)));
     }
-    assert_eq!(detail(&opened, "bus_reason").as_deref(), Some("agent_write_forbidden"), "{opened:?}");
-    let refused = error_of(opened);
-    assert!(refused.1.contains("import root"), "{}", refused.1);
-    // The answer does not tell what is in the folder.
-    for source in ["root:work/missing", "root:work/missing/p", "root:work/p/format", "root:work/p/blobs"] {
-        let params = CValue::Obj([("source".to_string(), CValue::Str(source.to_owned()))].into());
-        assert_eq!(error_of(send(&mut free, "project.open_project@1", params)), refused, "{source}");
-    }
+    let before = contents(&base);
     let raw = CValue::Obj([("source".to_string(), CValue::Str(work.join("p").display().to_string()))].into());
     let refused = send(&mut free, "project.open_project@1", raw);
     assert_eq!(detail(&refused, "bus_reason").as_deref(), Some("raw_path_refused"), "{refused:?}");
-    // From an import root the agent reads the project it names, and the user's list stays as it was.
+    let raw = CValue::Obj(
+        [("target", work.join("r").display().to_string()), ("label", "R".to_owned())]
+            .map(|(k, v)| (k.to_owned(), CValue::Str(v)))
+            .into(),
+    );
+    let refused = send(&mut free, "project.create_project@1", raw);
+    assert_eq!(detail(&refused, "bus_reason").as_deref(), Some("raw_path_refused"), "{refused:?}");
+    // From an import root the agent reads the project.
     let mut import = session(kind, "import", None);
     let read = computed(call(&mut import, "project.open_project@1", source));
     assert_eq!(at(&read, "read_only"), &CValue::Bool(true));
     let known = ids(&computed(call(&mut free, "registry.list_commands@1", r#"{"domain":"project"}"#)), "commands");
-    assert!(known.iter().any(|id| id == "project.open_project"));
-    for hidden in ["list_projects", "create_project", "save_project_as", "close_project"] {
-        assert!(!known.contains(&format!("project.{hidden}")), "{hidden}");
+    for name in ["open_project", "list_projects", "create_project", "close_project"] {
+        assert!(known.contains(&format!("project.{name}")), "{name}");
     }
+    assert!(!known.contains(&"project.save_project_as".to_owned()));
     drop((free, import));
-    // Nothing was made (no catalog either), no lock taken, no entry or session header written, no row
-    // added to the list.
-    assert_eq!(changed(&before, &contents(&base)), Vec::<PathBuf>::new());
-    assert!(!work.join("q").exists() && !work.join("copy").exists());
-    assert_eq!(journal_headers(&work.join("p")).len(), entries);
+    // The refusals and the reading wrote nothing but the time in the list of projects, and made no catalog.
+    let mut changed = changed(&before, &contents(&base));
+    changed.retain(|p| *p != recent);
+    assert_eq!(changed, Vec::<PathBuf>::new());
+    assert!(!work.join("copy").exists());
+    // The project that the agent opened twice has the entries of these sessions and no other.
+    let kinds: Vec<_> = journal_headers(&work.join("p"))[entries..].iter().map(|e| text_at(e, &["kind"])).collect();
+    assert!(kinds.iter().all(|k| k.as_deref() == Some("session_header")), "{kinds:?}");
 }
 
 #[test]
@@ -294,21 +303,17 @@ fn a_session_of_the_control_channel_is_an_agent() {
     let app = Composition::workspace().unwrap().with_roots(roots("work", "export", &base));
     let (bus, guard) =
         app.compose_project(OpenedProject::open(&base.join("p"), OpenMode::Write).unwrap()).unwrap().into_parts();
-    let mut port = plain_host().open(PortKind::Mcp, SessionId::new("ctrl/0").unwrap(), bus).unwrap();
+    let name = ClientId::new("ctrl").unwrap();
+    let mut port = plain_host().open_agent(SessionId::new("ctrl/0").unwrap(), name, bus).unwrap();
     assert_eq!(port.principal_kind(), PrincipalKind::Agent);
     // The first call of any kind brings the journal's cache of the branch heads up to date.
     assert_eq!(call(&mut port, "project.no_such_command@1", "{}"), "not_found/unknown_command");
     let before = contents(&base);
-    for (command, params) in [
-        ("project.create_project@1", r#"{"target":"root:work/q","label":"Q"}"#),
-        ("project.save_project_as@1", r#"{"target":"root:work/copy"}"#),
-        ("project.close_project@1", "{}"),
-        ("project.list_projects@1", "{}"),
-    ] {
-        assert_eq!(call(&mut port, command, params), "not_found/unknown_command", "{command}");
-    }
+    let copy = call(&mut port, "project.save_project_as@1", r#"{"target":"root:work/copy"}"#);
+    assert_eq!(copy, "not_found/unknown_command");
+    // The app has it open.
     let open = call(&mut port, "project.open_project@1", r#"{"source":"root:work/p"}"#);
-    assert_eq!(open, "policy/agent_write_forbidden");
+    assert_eq!(open, "precondition/project_locked");
     for (command, params) in CATALOG {
         assert_eq!(call(&mut port, command, params), "not_found/unknown_command", "{command}");
     }
@@ -507,7 +512,8 @@ fn ac10_the_same_with_a_project() {
             assert_eq!(error_of(with).1, "the project is open read-only");
             continue;
         }
-        let without = ask(PortKind::Cli, command, params);
+        let closed = host(plain_host(), PortKind::Cli, roots("work", "export", &base)).into_transport();
+        let without = send(&mut tracker(closed), command, json(params));
         assert_eq!(with.outcome, without.outcome, "{command}");
         if command == "doctor.run_check@1" {
             // It measures this computer (determinism N): free memory and disk space change from one

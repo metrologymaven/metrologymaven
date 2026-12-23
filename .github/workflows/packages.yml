@@ -416,10 +416,9 @@ jobs:
           share=$(mktemp -d /tmp/mm-page.XXXXXX)
           cp -R dist packaging docs target/debug/fid-xtask "$share"
           chmod -R a+rX "$share"
-          page="$share/docs/cli/first-report.md" folder=/Users/mmsmoke/metrology
-          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
           cd /tmp
-          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" \
+            "$share/docs/cli/first-report.md"
       - name: Build the same commit as the next version
         run: *next
       - name: The first ten minutes, from the package to a report, an update and the removal
@@ -431,10 +430,13 @@ jobs:
           cp -R dist dist-next packaging docs target/debug/fid-xtask "$share"
           chmod -R a+rX "$share"
           page="$share/docs/cli/first-report.md" folder="/Users/mmten/Meßraum 测量 1"
-          # Those of the step before, for another person. Only here, where the machine is thrown away: on anybody's own
-          # computer this file is what its administrator allowed.
-          sudo rm '/Library/Application Support/fiducial/settings.json'
-          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
+          # An administrator allows two folders of that person, and with that no others. Only here, where the machine is
+          # thrown away: on anybody's own computer this file is what its administrator allowed.
+          settings='/Library/Application Support/fiducial'
+          sudo mkdir -p "$settings"
+          jq -n --arg f "$folder" '{format: "fid-settings/1", values: {"bus.fs_roots": [
+            {id: "projects", kind: "export", path: "\($f)/projects"},
+            {id: "incoming", kind: "import", path: "\($f)/incoming"}]}}' | sudo tee "$settings/settings.json"
           cd /tmp
           sudo -u mmten -H env MM_THROW_AWAY=yes "$share/packaging/macos/first-ten.sh" "$share/dist" "$share/dist-next" "$share/fid-xtask" "$page" "$folder"
       - name: Install and remove with nobody there to answer
