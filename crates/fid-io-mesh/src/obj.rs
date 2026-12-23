@@ -499,7 +499,7 @@ pub fn obj_import_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
     FormatDescriptor::new(
         format,
         VersionRange::new("1.0", "1.0")?,
-        vec![Signature::new(0, Matcher::Predicate(Predicate::ObjText), 20)?],
+        vec![Signature::new(0, Matcher::Predicate(Predicate::ObjText), 10)?],
         vec!["obj".to_string()],
         opts_schema,
         Phase::new(1).ok_or(fid_io_reg::DetectError::Invalid { field: "phase", reason: "bad phase" })?,
@@ -567,11 +567,11 @@ pub struct ObjReader {
 }
 
 impl ObjReader {
-    /// Constructs the first-party OBJ reader (`fid-io-mesh-obj` v1.0.0).
+    /// Constructs the first-party OBJ reader (`fid-io-mesh-obj` v1.1.0).
     pub fn new() -> Result<Self, ImportError> {
         let format = obj_format_id().map_err(|_| ImportError::Internal("invalid mesh-obj format id"))?;
         let id = ReaderId::new("fid-io-mesh-obj").map_err(|_| ImportError::Internal("invalid obj reader id"))?;
-        let version = VersionToken::new("1.0.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
+        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
         Ok(ObjReader { format, info: ReaderInfo { id, version } })
     }
 }

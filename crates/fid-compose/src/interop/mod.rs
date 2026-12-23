@@ -211,6 +211,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     if dry {
         values.insert("dry_run".into(), Bool(true));
     }
+    if host.id == cmd::IMPORT {
+        return formats::import(host, view, tree, ctx, args, dry);
+    }
     if IMPORTS.contains(&host.id.as_str()) {
         for k in ["source", "map"] {
             if values.contains_key(k) {
@@ -220,24 +223,18 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         }
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
-        let plan = if host.id == cmd::IMPORT {
-            let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
-            cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
-        } else {
-            let time = crate::host_time();
-            let (by_id, by_name) = records::characteristics(tree, view, args)?;
-            let input = exchange::Input {
-                project: host.namespace,
-                imported_at: &time.utc,
-                software: None,
-                version: None,
-                by_id,
-                by_name,
-                create_missing: false,
-            };
-            command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
-        }
-        .map_err(bad)?;
+        let time = crate::host_time();
+        let (by_id, by_name) = records::characteristics(tree, view, args)?;
+        let input = exchange::Input {
+            project: host.namespace,
+            imported_at: &time.utc,
+            software: None,
+            version: None,
+            by_id,
+            by_name,
+            create_missing: false,
+        };
+        let plan = command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs)).map_err(bad)?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

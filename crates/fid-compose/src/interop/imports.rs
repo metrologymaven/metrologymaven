@@ -160,8 +160,12 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
             Ok((digest.to_string(), value))
         })
         .collect::<Result<Fields, BusError>>()?;
-    let body =
+    let mut body =
         obj([("record", record.to_value()), ("values", Obj(values)), ("manifest", manifest), ("tree", tree(plan))]);
+    // The file itself, if it was to be kept, is in the project store.
+    if let (Obj(body), [_, ..]) = (&mut body, plan.parts()) {
+        body.insert("blob_refs".into(), Arr(plan.parts().iter().map(|d| Str(d.to_string())).collect()));
+    }
     let event = Event::new(EventType::new(record.command.as_str())?, body);
     Ok(HandlerOutcome::with_result(vec![event], Some(result)))
 }
@@ -257,6 +261,9 @@ impl BlobSink for Stored<'_> {
         let digest = CasBlobs(self.store.blobs()).put(bytes)?;
         self.sizes.insert(digest, bytes.len() as u64);
         Ok(digest)
+    }
+    fn put_from(&mut self, reader: &mut dyn std::io::Read) -> Result<Digest, fid_io_reg::IoError> {
+        CasBlobs(self.store.blobs()).put_from(reader)
     }
 }
 

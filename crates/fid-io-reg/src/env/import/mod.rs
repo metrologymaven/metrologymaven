@@ -256,7 +256,10 @@ impl ImportError {
         match self {
             ImportError::Io(e) | ImportError::Reader(e) => io_bus_code(e, matches!(self, ImportError::Reader(_))),
             ImportError::Diagnostic { code: "limit_exceeded", .. } => ("validation", "effect_limit"),
-            ImportError::Diagnostic { code: "unit_required" | "unit_conflict", .. } => ("precondition", "false"),
+            ImportError::Diagnostic { code: "unit_required" | "unit_conflict" | SOURCE_NOT_HERE, .. } => {
+                ("precondition", "false")
+            }
+            ImportError::Diagnostic { code: "format_ambiguous", .. } => ("validation", "schema"),
             ImportError::Diagnostic { .. } => ("validation", "bad_artifact"),
             ImportError::Cancelled => ("cancelled", "requested"),
             ImportError::StageNotFound | ImportError::StageAmbiguous => ("validation", "bad_stage"),
@@ -374,6 +377,14 @@ impl std::error::Error for ImportError {}
 /// address (SHA-256 of the bytes).
 pub trait BlobSink {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError>;
+
+    /// Stores all that `reader` gives and returns the address that `put` would return for it. A store that
+    /// can take a large file in pieces has its own way to do this.
+    fn put_from(&mut self, reader: &mut dyn Read) -> Result<Digest, IoError> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(|e| IoError::Io { kind: e.kind(), at: Position::byte(0) })?;
+        self.put(&bytes)
+    }
 }
 
 /// An in-memory [`BlobSink`] (tests, conformance kit): digest to bytes.
@@ -402,7 +413,11 @@ pub struct CasBlobs<'a>(pub &'a fid_store::cas::BlobStore);
 #[cfg(feature = "cas")]
 impl BlobSink for CasBlobs<'_> {
     fn put(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
-        match self.0.put_bytes(bytes, fid_store::cas::PutOpts::default()) {
+        self.put_from(&mut &*bytes)
+    }
+
+    fn put_from(&mut self, reader: &mut dyn Read) -> Result<Digest, IoError> {
+        match self.0.put(reader, fid_store::cas::PutOpts::default()) {
             Ok(fid_store::cas::Address::Blob(b)) => Ok(b.digest),
             Ok(fid_store::cas::Address::Object(o)) => Ok(o.manifest_digest),
             Err(e) => Err(IoError::Io { kind: e.io_kind().unwrap_or(io::ErrorKind::Other), at: Position::byte(0) }),
@@ -423,7 +438,32 @@ pub fn content_address(bytes: &[u8]) -> Option<Digest> {
         return Some(sha256_of(bytes));
     }
     let chunk = usize::try_from(MAX_PAYLOAD_BYTES).ok()?;
-    let chunks = bytes.chunks(chunk).map(|c| CValue::Str(sha256_of(c).as_str().to_string())).collect();
+    object_address(bytes.chunks(chunk).map(sha256_of).collect(), size)
+}
+
+/// [`content_address`] of all that `reader` gives, with one chunk of it in memory.
+fn stream_address(reader: &mut dyn Read) -> io::Result<Option<Digest>> {
+    let (mut chunks, mut size, mut chunk) = (Vec::new(), 0u64, Vec::new());
+    loop {
+        chunk.clear();
+        reader.take(MAX_PAYLOAD_BYTES).read_to_end(&mut chunk)?;
+        if chunk.is_empty() && !chunks.is_empty() {
+            break;
+        }
+        size = size.saturating_add(len64(chunk.len()));
+        chunks.push(sha256_of(&chunk));
+        if len64(chunk.len()) < MAX_PAYLOAD_BYTES {
+            break;
+        }
+    }
+    Ok(match chunks.as_slice() {
+        [one] => Some(*one),
+        _ => object_address(chunks, size),
+    })
+}
+
+fn object_address(chunks: Vec<Digest>, size: u64) -> Option<Digest> {
+    let chunks = chunks.iter().map(|c| CValue::Str(c.as_str().to_string())).collect();
     let manifest = CValue::Obj(BTreeMap::from([
         ("chunk_size".to_string(), CValue::U64(MAX_PAYLOAD_BYTES)),
         ("chunks".to_string(), CValue::Arr(chunks)),
@@ -972,12 +1012,6 @@ pub trait Reader {
     /// Reader ID and version, journaled with every import.
     fn info(&self) -> &ReaderInfo;
 
-    /// The reader as an import with these effective options records it: that of the earlier version, where
-    /// [`Reader::recorded_options`] has the reader read as that one did.
-    fn info_with(&self, _effective: &CValue) -> &ReaderInfo {
-        self.info()
-    }
-
     /// Checks the caller's options and returns the effective options (defaults filled in).
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         match given {
@@ -1021,6 +1055,8 @@ pub struct ImportParams {
     pub options: CValue,
     /// Read and report only; commit nothing, store no blob.
     pub dry_run: bool,
+    /// Store the file itself in the project too. Without it the record names the file by its digest only.
+    pub keep_source: bool,
 }
 
 fn unit_of(symbol: &str) -> Option<LengthUnit> {
@@ -1102,6 +1138,7 @@ impl ImportParams {
             stage: None,
             options: CValue::Obj(BTreeMap::new()),
             dry_run: false,
+            keep_source: false,
         }
     }
 
@@ -1109,7 +1146,8 @@ impl ImportParams {
     /// `with_format` is true for `import.file@1`; per-format commands refuse `format`.
     pub fn from_value(v: &CValue, with_format: bool) -> Result<ImportParams, ImportError> {
         let CValue::Obj(o) = v else { return Err(ImportError::BadParams("params must be an object")) };
-        const KEYS: [&str; 8] = ["dry_run", "format", "name", "options", "role", "source", "stage", "unit"];
+        const KEYS: [&str; 9] =
+            ["dry_run", "format", KEEP_SOURCE, "name", "options", "role", "source", "stage", "unit"];
         if o.keys().any(|k| !KEYS.contains(&k.as_str()) || (k == "format" && !with_format)) {
             return Err(ImportError::BadParams("unknown field"));
         }
@@ -1156,7 +1194,12 @@ impl ImportParams {
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(ImportError::BadParams("dry_run must be a boolean")),
         };
-        Ok(ImportParams { source, format, unit, role, name, stage, options, dry_run })
+        let keep_source = match o.get(KEEP_SOURCE) {
+            None => false,
+            Some(CValue::Bool(b)) => *b,
+            Some(_) => return Err(ImportError::BadParams("keep_source must be a boolean")),
+        };
+        Ok(ImportParams { source, format, unit, role, name, stage, options, dry_run, keep_source })
     }
 
     /// Parses params JSON (bounded, duplicate keys refused), then [`ImportParams::from_value`].
@@ -1210,6 +1253,8 @@ pub struct ImportEvent {
     pub blob_manifest: Digest,
     /// Number of addresses in the manifest (one per entity).
     pub blob_count: u64,
+    /// Where the file itself is in the store, if the caller wanted it kept ([`ImportParams::keep_source`]).
+    pub kept_source: Option<Digest>,
 }
 
 const EVENT_KEYS: [&str; 14] = [
@@ -1231,6 +1276,10 @@ const EVENT_KEYS: [&str; 14] = [
 
 /// In a record only when the caller gave a name.
 const NAME_KEY: &str = "name";
+/// In a record only when the file was kept.
+const KEPT_KEY: &str = "kept_source";
+/// The parameter that keeps the file.
+const KEEP_SOURCE: &str = "keep_source";
 
 fn bad_event(r: &'static str) -> ImportError {
     ImportError::BadEvent(r)
@@ -1280,6 +1329,9 @@ impl ImportEvent {
         if let Some(name) = &self.name {
             o.insert(NAME_KEY.to_string(), s(name));
         }
+        if let Some(kept) = &self.kept_source {
+            o.insert(KEPT_KEY.to_string(), s(kept.as_str()));
+        }
         o.insert("options".to_string(), self.options.clone());
         o.insert("principal".to_string(), s(self.principal.as_str()));
         o.insert("provenance".to_string(), self.provenance.clone());
@@ -1316,8 +1368,10 @@ impl ImportEvent {
     /// Reads a record value strictly (see [`ImportEvent::from_json`]).
     pub fn from_value(v: &CValue) -> Result<ImportEvent, ImportError> {
         let CValue::Obj(o) = v else { return Err(bad_event("must be an object")) };
-        let named = usize::from(o.contains_key(NAME_KEY));
-        if o.len() != EVENT_KEYS.len() + named || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str()) && k != NAME_KEY) {
+        let more = [NAME_KEY, KEPT_KEY];
+        let given = more.iter().filter(|k| o.contains_key(**k)).count();
+        let known = |k: &str| EVENT_KEYS.contains(&k) || more.contains(&k);
+        if o.len() != EVENT_KEYS.len() + given || !o.keys().all(|k| known(k)) {
             return Err(bad_event("unknown or missing field"));
         }
         let command = CommandId::parse(str_field(o, "command")?).map_err(|_| bad_event("invalid command ID"))?;
@@ -1372,6 +1426,10 @@ impl ImportEvent {
         if blob_count != len64(entities.len()) {
             return Err(bad_event("blob_count is not the entity count"));
         }
+        let kept_source = match o.get(KEPT_KEY) {
+            None => None,
+            Some(_) => Some(Digest::parse(str_field(o, KEPT_KEY)?).map_err(|_| bad_event("invalid kept_source"))?),
+        };
         Ok(ImportEvent {
             command,
             principal,
@@ -1388,6 +1446,7 @@ impl ImportEvent {
             entities,
             blob_manifest,
             blob_count,
+            kept_source,
         })
     }
 }
@@ -1607,7 +1666,12 @@ fn target_stage(tree: &Tree, stage: Option<&str>) -> Result<Uuid, ImportError> {
 fn detect_error(e: DetectError) -> ImportError {
     match e {
         DetectError::Unknown | DetectError::NotRegistered { .. } => IoError::FormatUnknown.into(),
-        DetectError::Ambiguous { .. } => IoError::FormatAmbiguous.into(),
+        DetectError::Ambiguous { candidates, .. } => {
+            let both = candidates.iter().map(FormatId::as_str).collect::<Vec<_>>().join(" and ");
+            let said = format!("the file fits {both}; give the format");
+            let details = vec![crate::ReportText::new(&UntrustedText::new(&said))];
+            ImportError::Diagnostic { code: "format_ambiguous", at: None, details }
+        }
         DetectError::Mismatch { .. } => IoError::FormatMismatch.into(),
         _ => ImportError::Io(IoError::FormatUnknown),
     }
@@ -1628,7 +1692,8 @@ fn choose_format(
         return Err(IoError::FormatUnknown.into());
     }
     match reg.detect(prefix, len, None, None) {
-        Ok(f) if f != *named => return Err(IoError::FormatMismatch.into()),
+        // The caller knows better than a guess from the lines of a text.
+        Ok(f) if f != *named && reg.guess(&f, prefix, len).is_none() => return Err(IoError::FormatMismatch.into()),
         Err(DetectError::Ambiguous { candidates, .. }) if !candidates.contains(named) => {
             return Err(IoError::FormatMismatch.into())
         }
@@ -1837,6 +1902,23 @@ struct Authority {
     record_as: Principal,
     commit: PrincipalCommit,
     replays: bool,
+    /// The reader that an entry names, where the present one is a later version of it. What this one reads
+    /// is compared with what that one recorded.
+    reader: Option<ReaderInfo>,
+}
+
+/// The reader of a recorded import, when it is an earlier version of `now`.
+fn earlier_reader(event: &ImportEvent, now: &ReaderInfo) -> Option<ReaderInfo> {
+    let CValue::Obj(provenance) = &event.provenance else { return None };
+    let (Some(CValue::Str(id)), Some(CValue::Str(version))) =
+        (provenance.get("reader"), provenance.get("reader_version"))
+    else {
+        return None;
+    };
+    let parts = |v: &str| v.split('.').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
+    let older = parts(version)? < parts(now.version.as_str())?;
+    (older && id == now.id.as_str())
+        .then_some(ReaderInfo { id: now.id.clone(), version: VersionToken::new(version).ok()? })
 }
 
 fn finished<T>(env: &ImportEnv<'_>, r: Result<T, IoError>) -> Result<T, ImportError> {
@@ -1948,6 +2030,11 @@ fn prepare_with<R: Reader + ?Sized>(
     if *detection.format() != format {
         return Err(IoError::FormatMismatch.into());
     }
+    // What was only guessed is said, so that a wrong guess is seen.
+    if let Some(why) = env.registry.guess(&format, &prefix, len).filter(|_| named.is_none()) {
+        let code = Code::new("read_as").map_err(|_| ImportError::Internal("metadata code"))?;
+        report.metadata(code, &UntrustedText::new(&format!("read as {format}, because {why}")));
+    }
     drop(prefix);
 
     // 5. Read, under the one budget.
@@ -2001,7 +2088,7 @@ fn prepare_with<R: Reader + ?Sized>(
         mut entities,
         sizes,
         not_comparable,
-        parts,
+        mut parts,
         asks,
         declared_unit,
         format_version,
@@ -2020,8 +2107,15 @@ fn prepare_with<R: Reader + ?Sized>(
     if let Some((code, why)) = asks.filter(|_| !dry_run) {
         return Err(ImportError::Diagnostic { code, at: None, details: vec![why] });
     }
-    let blobs = blobs.filter(|_| !dry_run);
+    let mut blobs = blobs.filter(|_| !dry_run);
     let (digest, mut budget) = finished(env, src.finish())?;
+    let mut kept_source = None;
+    if params.keep_source {
+        finished(env, budget.charge_alloc(MAX_PAYLOAD_BYTES, Position::byte(0)))?;
+        let kept = keep(env, &mut file.file, &digest, blobs.as_mut().map(|b| &mut **b as &mut dyn BlobSink))?;
+        parts.insert(kept);
+        kept_source = Some(kept);
+    }
     // The checked copy of the tree, before it is made.
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
@@ -2053,7 +2147,7 @@ fn prepare_with<R: Reader + ?Sized>(
     let mut b = SourceProvenance::builder(
         digest,
         detection,
-        reader.info_with(&for_reader).clone(),
+        auth.reader.clone().unwrap_or_else(|| reader.info().clone()),
         auth.commit,
         effective,
         unit,
@@ -2121,6 +2215,7 @@ fn prepare_with<R: Reader + ?Sized>(
         entities: ids,
         blob_manifest,
         blob_count: len64(payloads.len()),
+        kept_source,
     };
     // Every committed record must read back: check it now, on the bytes the journal keeps.
     let json = event.to_json()?;
@@ -2152,8 +2247,75 @@ fn prepare_with<R: Reader + ?Sized>(
     })
 }
 
+/// Reads the file a second time, in pieces, into `blobs`, or only works out its address.
+fn keep(
+    env: &ImportEnv<'_>,
+    file: &mut (impl Read + Seek),
+    read: &crate::prov::SourceDigest,
+    blobs: Option<&mut dyn BlobSink>,
+) -> Result<Digest, ImportError> {
+    let failed = |e: io::Error| match is_set(env.cancel) {
+        true => ImportError::Cancelled,
+        false => IoError::Io { kind: e.kind(), at: Position::byte(0) }.into(),
+    };
+    file.seek(SeekFrom::Start(0)).map_err(failed)?;
+    let mut again = Again { inner: CancelRead { inner: file, cancel: env.cancel }, hash: Sha256::new(), bytes: 0 };
+    let address = match blobs {
+        Some(blobs) => finished(env, blobs.put_from(&mut again))?,
+        None => stream_address(&mut again).map_err(failed)?.ok_or(ImportError::Internal("address of the file"))?,
+    };
+    if again.bytes != read.bytes() || Digest::from_bytes(again.hash.finalize().into()) != read.sha256() {
+        let why = crate::ReportText::new(&UntrustedText::new("the file has changed while it was imported"));
+        return Err(ImportError::Diagnostic { code: "source_changed", at: None, details: vec![why] });
+    }
+    Ok(address)
+}
+
+/// A file that is read again, to see whether it is still the same.
+struct Again<'s> {
+    inner: CancelRead<'s>,
+    hash: Sha256,
+    bytes: u64,
+}
+
+impl Read for Again<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.hash.update(buf.get(..n).unwrap_or_default());
+        self.bytes = self.bytes.saturating_add(len64(n));
+        Ok(n)
+    }
+}
+
+/// The refusal of a replay whose file is not where the entry says, or is another one by now. That says nothing
+/// against the entry, so it is no difference.
+fn needs_the_file(env: &ImportEnv<'_>, event: &ImportEvent) -> Option<ImportError> {
+    let CValue::Obj(provenance) = &event.provenance else { return None };
+    let Some(CValue::Str(wanted)) = provenance.get("sha256") else { return None };
+    let here = || -> Option<bool> {
+        let mut file = env.roots.resolve_import(env.principal, &event.source.as_handle()?.to_string()).ok()?.file;
+        let mut again =
+            Again { inner: CancelRead { inner: &mut file, cancel: env.cancel }, hash: Sha256::new(), bytes: 0 };
+        io::copy(&mut again, &mut io::sink()).ok()?;
+        Some(Digest::from_bytes(again.hash.finalize().into()).as_str() == wanted)
+    };
+    if here() == Some(true) {
+        return None;
+    }
+    let name = match provenance.get("source_name") {
+        Some(CValue::Str(name)) => name.as_str(),
+        _ => "of the import",
+    };
+    let why = format!("needs the file {name} with digest {wanted}, which is not here");
+    let details = vec![crate::ReportText::new(&UntrustedText::new(&why))];
+    Some(ImportError::Diagnostic { code: SOURCE_NOT_HERE, at: None, details })
+}
+
+/// The code of a replay that needs a file which is not here.
+pub const SOURCE_NOT_HERE: &str = "source_not_here";
+
 fn caller(env: &ImportEnv<'_>) -> Authority {
-    Authority { record_as: env.principal, commit: env.principal_commit, replays: false }
+    Authority { record_as: env.principal, commit: env.principal_commit, replays: false, reader: None }
 }
 
 /// Phase one of the skeleton (see the module docs). Nothing in the project changes.
@@ -2178,6 +2340,9 @@ pub fn prepare_import<R: Reader + ?Sized>(
 ///
 /// An entry of an earlier version is replayed in the form that it has. When only the texts
 /// of its report have changed since, it is `EQUIVALENT`.
+///
+/// The file is looked for where the entry has it. When it is not there, or is another one by now, the replay
+/// fails [`SOURCE_NOT_HERE`] with its name and digest, and is never `DIVERGENT`.
 pub fn replay_import<R: Reader + ?Sized>(
     env: &ImportEnv<'_>,
     command: &CommandId,
@@ -2195,14 +2360,26 @@ pub fn replay_import<R: Reader + ?Sized>(
     params.name = event.name.clone();
     params.stage = Some(event.stage.to_string());
     params.options = event.options.clone();
-    let auth = Authority { record_as: event.principal, commit: env.principal_commit, replays: true };
+    params.keep_source = event.kept_source.is_some();
+    let auth = Authority {
+        record_as: event.principal,
+        commit: env.principal_commit,
+        replays: true,
+        reader: earlier_reader(event, reader.info()),
+    };
     let earlier = Earlier::of(recorded_events);
-    let mut p = prepare_with(env, &auth, command, reader, &params, None, earlier.as_ref())?;
+    let mut p = match prepare_with(env, &auth, command, reader, &params, None, earlier.as_ref()) {
+        Ok(p) => p,
+        Err(ImportError::Cancelled) => return Err(ImportError::Cancelled),
+        Err(e) => return Err(needs_the_file(env, event).unwrap_or(e)),
+    };
     if p.out.event == *event && p.events == recorded_events {
         return Ok(ReplayOutcome::Identical);
     }
-    // An earlier version did not warn of all that this one warns of, so its report can have another digest.
-    if p.out.event.report_sha256 != event.report_sha256 {
+    // An earlier version of the reader, or of this module, did not warn of all that this one warns of. Then
+    // the report may have another digest, if everything that was read is the same to the bit. The same
+    // version has to give the same report.
+    if (auth.reader.is_some() || earlier.is_some()) && p.out.event.report_sha256 != event.report_sha256 {
         p.out.event.report_sha256 = event.report_sha256;
         if let (Some(last), true) = (p.events.last_mut(), p.out.event == *event) {
             *last = event.tree_event();
@@ -2211,7 +2388,10 @@ pub fn replay_import<R: Reader + ?Sized>(
             }
         }
     }
-    Ok(ReplayOutcome::Divergent)
+    match needs_the_file(env, event) {
+        Some(refusal) => Err(refusal),
+        None => Ok(ReplayOutcome::Divergent),
+    }
 }
 
 /// The command ID `import.<format>@1` of a per-format command (`-` written as `_`); fails
@@ -2406,8 +2586,18 @@ impl<R: Reader> ImportRun for ImportCommand<R> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_in_pieces_has_the_address_of_the_whole() {
+        let blob = usize::try_from(MAX_PAYLOAD_BYTES).unwrap();
+        for n in [0, 1, blob - 1, blob, blob + 1, 2 * blob] {
+            let bytes: Vec<u8> = (0..n).map(|i| (i % 253) as u8).collect();
+            assert_eq!(stream_address(&mut &*bytes).unwrap(), content_address(&bytes), "{n}");
+        }
+    }
 
     #[test]
     fn the_name_of_a_file_is_an_element_name() {

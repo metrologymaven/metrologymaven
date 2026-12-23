@@ -132,7 +132,7 @@ impl Codec {
     fn new() -> TmfResult<Self> {
         let format = FormatId::new(FORMAT).map_err(|_| "invalid_format")?;
         let id = ReaderId::new("fid-io-mesh-3mf").map_err(|_| "invalid_reader")?;
-        let version = VersionToken::new("1.0.0").map_err(|_| "invalid_version")?;
+        let version = VersionToken::new("1.1.0").map_err(|_| "invalid_version")?;
         Ok(Self { format, info: ReaderInfo { id, version } })
     }
 }

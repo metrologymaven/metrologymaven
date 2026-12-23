@@ -479,8 +479,8 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     let params = [("source", s("root:src/table.csv")), ("format", s("results-csv"))];
     assert!(refusal(call(&base, "import.file@1", &params)).contains("import.results_csv@1"));
     // A file that does not say what it is: the answer names the formats of its extension.
-    fs::write(base.join("in/part.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
-    fs::write(base.join("in/points.txt"), "1 2 3\n").unwrap();
+    fs::write(base.join("in/part.obj"), "a part\n").unwrap();
+    fs::write(base.join("in/points.txt"), "1 2 3 A\n").unwrap();
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     fs::copy(from, base.join("in/cube.3mf")).unwrap();
     for (file, wanted) in [
@@ -492,8 +492,78 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
         let said = refusal(answer);
         assert!(said.contains("format_unknown") && said.contains(wanted), "{file}: {said}");
     }
+    // Text whose lines look like a format is read as that, and the answer says so.
+    for (file, text, format) in [
+        ("sheet.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", "read as mesh-obj, because its lines begin with"),
+        ("grid.csv", "x,y,z\n1,2,3\n4,5,6\n", "read as cloud-ascii, because its rows"),
+    ] {
+        fs::write(base.join("in").join(file), text).unwrap();
+        let options =
+            ("options", obj(&if file == "grid.csv" { vec![("confirm_mapping", V::Bool(true))] } else { vec![] }));
+        let source = ("source", s(&format!("root:src/{file}")));
+        let result = commit(&base, "import.file@1", &[source, ("unit", s("mm")), ("role", s("actual")), options]);
+        let V::Obj(fields) = &result else { panic!() };
+        let said = format!("{:?}", fields["metadata"]);
+        assert!(said.contains(format), "{file}: {said}");
+        assert_eq!(said.contains("x=0,y=1,z=2"), file == "grid.csv", "{said}");
+    }
+    // A name that the caller gives counts more than such a guess.
+    let named = [("source", s("root:src/grid.csv")), ("format", s("cloud-ascii")), ("unit", s("mm"))];
+    assert!(refusal(call(&base, "import.file@1", &named)).contains("role"));
     // A 3MF file says it by the names of its parts.
     commit(&base, "import.file@1", &[("source", s("root:src/cube.3mf"))]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// The blobs that the last entry of the journal keeps.
+fn last_refs(base: &Path) -> Vec<V> {
+    use fid_journal::Field;
+    use fid_replay::run::{Span, SpanSource, StoreSpanSource};
+    let count = journal_headers(&base.join("p")).len() as u64;
+    let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+    let entries = StoreSpanSource::from_store(&store).entries(&Span::new("main", count, count).unwrap()).unwrap();
+    let Some(V::Arr(events)) = entries[0].payload.as_ref().unwrap().values.get(&Field::Events) else { panic!() };
+    let V::Obj(event) = &events[0] else { panic!() };
+    list(&event["body"], "blob_refs").to_vec()
+}
+
+/// The file of an import is in the project only when that was asked for, whatever its size.
+#[test]
+fn keep_source_stores_the_file_byte_for_byte() {
+    use fid_io_reg::env::import::content_address;
+    let base = start("import-keep");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/qif/json/cmd/ok.json");
+    // The document that is read from this file can have the same bytes, so one space is added.
+    fs::write(base.join("in/data.json"), [&fs::read(from).unwrap()[..], b" "].concat()).unwrap();
+    let make = |n| {
+        let (points, triangles) = block(SIZE, n);
+        stl(&points, &triangles)
+    };
+    fs::write(base.join("in/small.stl"), make(3)).unwrap();
+    fs::write(base.join("in/large.stl"), make(121)).unwrap();
+    let store = fid_store::cas::BlobStore::open_existing(&base.join("p/blobs")).unwrap();
+    for (command, file, large) in [("import.mesh_stl@1", "small.stl", false), ("import.file@1", "large.stl", true)] {
+        let bytes = fs::read(base.join("in").join(file)).unwrap();
+        assert_eq!(bytes.len() > 8 << 20, large, "{file}");
+        let address = content_address(&bytes).unwrap();
+        let mut params = vec![("source", s(&format!("root:src/{file}"))), ("unit", s("mm"))];
+        commit(&base, command, &params);
+        assert!(!store.has_blob(&address).unwrap(), "{file}");
+        // The same settings are refused, so this one is in another unit.
+        params[1].1 = s("m");
+        params.push(("keep_source", V::Bool(true)));
+        commit(&base, command, &params);
+        assert!(store.read_object(&address, bytes.len() as u64).unwrap() == bytes, "{file}");
+        assert!(last_refs(&base).contains(&s(address.as_str())), "{file}: the entry does not hold the file");
+    }
+    // These files say their unit, so they cannot be imported twice.
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    fs::copy(from, base.join("in/cube.3mf")).unwrap();
+    for (command, file) in [("import.mesh_3mf@1", "cube.3mf"), ("import.qif_json@1", "data.json")] {
+        let address = content_address(&fs::read(base.join("in").join(file)).unwrap()).unwrap();
+        commit(&base, command, &[("source", s(&format!("root:src/{file}"))), ("keep_source", V::Bool(true))]);
+        assert!(store.has_blob(&address).unwrap() && last_refs(&base).contains(&s(address.as_str())), "{file}");
+    }
     fs::remove_dir_all(base).unwrap();
 }
 

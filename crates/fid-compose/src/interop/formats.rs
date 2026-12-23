@@ -91,7 +91,14 @@ pub(crate) fn import_refused(e: fid_io_reg::env::import::ImportError) -> BusErro
     BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e))
 }
 
-fn import(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+pub(super) fn import(
+    host: &Host,
+    view: &dyn StateView,
+    tree: &Tree,
+    ctx: &HandlerCtx,
+    args: &Fields,
+    dry: bool,
+) -> Reply {
     let mut params = args.clone();
     if dry {
         params.insert("dry_run".into(), Bool(true));
@@ -118,6 +125,8 @@ fn import(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
         "import.cloud_e57@1" => Box::new(e57::import_command().map_err(import_refused)?),
         "import.cloud_las@1" => Box::new(las::import_command().map_err(import_refused)?),
         "import.cloud_ptx@1" => Box::new(ptx::import_command().map_err(import_refused)?),
+        // Its file can be kept in the project store as well.
+        cmd::IMPORT => Box::new(cmd::import_command().map_err(|e| bad(e.code))?),
         "import.cad_step@1" => Box::new(fid_io_cad::step::import_command().map_err(import_refused)?),
         other => return Err(failure(format!("no reader for {other}"))),
     };

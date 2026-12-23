@@ -35,7 +35,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     reg.register(FormatDescriptor::new(
         FormatId::new(FORMAT).map_err(|_| DetectError::Invalid { field: "format", reason: "PTX" })?,
         VersionRange::new("1", "*")?,
-        vec![Signature::new(0, Matcher::Predicate(Predicate::PtxHead), 20)?],
+        vec![Signature::new(0, Matcher::Predicate(Predicate::PtxHead), 10)?],
         vec!["ptx".into()],
         options,
         Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "PTX" })?,

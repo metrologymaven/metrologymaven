@@ -900,6 +900,7 @@ fn every_record_is_readable_at_its_bounds() {
         entities: vec![id; MAX_IMPORT_ENTITIES as usize],
         blob_manifest: sha,
         blob_count: MAX_IMPORT_ENTITIES,
+        kept_source: Some(sha),
     };
     let json = ev.to_json().unwrap();
     assert!(json.len() <= MAX_JSON_BYTES, "{} > {MAX_JSON_BYTES}", json.len());
@@ -1164,6 +1165,107 @@ fn an_entry_without_settings_replays_and_does_not_stop_a_second_import() {
     assert_eq!(e.code(), "id_collision");
 }
 
+/// An entry of an earlier version of a reader is compared under the version that it names. Only for such
+/// an entry may the report say something else, and only if everything that was read is the same.
+#[test]
+fn an_entry_of_an_earlier_reader_may_have_another_report() {
+    let tmp = Tmp::new("reader-version");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let with = |version: &str| {
+        let mut reader = test_points();
+        reader.info.version = VersionToken::new(version).unwrap();
+        generic(reader, test_mesh())
+    };
+    let p = with("1.9.0").prepare(&environment, &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let (mut record, mut events) = (p.event().clone(), p.events().to_vec());
+    let outcomes = |record: &ImportEvent, events: &[TreeEvent]| {
+        ["1.9.0", "1.10.0", "1.8.0"].map(|now| with(now).replay(&environment, record, events).unwrap())
+    };
+    use ReplayOutcome::{Divergent, Equivalent, Identical};
+    assert_eq!(outcomes(&record, &events), [Identical, Identical, Divergent]);
+    record.report_sha256 = record.blob_manifest;
+    *events.last_mut().unwrap() = TreeEvent::new("import.file@1", record.to_value());
+    assert_eq!(outcomes(&record, &events), [Divergent, Equivalent, Divergent]);
+    let CValue::Obj(slot) = &mut events[1].body else { panic!() };
+    slot.insert("digest".into(), CValue::Str(record.blob_manifest.as_str().into()));
+    assert_eq!(outcomes(&record, &events), [Divergent; 3]);
+}
+
+/// The file is stored only when that is asked for, and the record says where it is. A replay needs no store.
+#[test]
+fn the_file_is_kept_when_that_is_asked_for() {
+    let tmp = Tmp::new("keep");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let file = fs::read(tmp.raw_path("ok.ftp")).unwrap();
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let mut import = |keep: bool| {
+        params.keep_source = keep;
+        let mut blobs = MemoryBlobs::default();
+        let p = cmd.prepare(&environment, &params, Some(&mut blobs)).unwrap();
+        assert_eq!(blobs.blobs.values().any(|b| *b == file), keep);
+        assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+        assert_eq!(ImportEvent::from_json(&p.event().to_json().unwrap()).unwrap(), *p.event());
+        params.dry_run = keep;
+        let dry = cmd.prepare(&environment, &params, None).unwrap();
+        params.dry_run = false;
+        assert_eq!(dry.event(), p.event());
+        if let Some(kept) = &p.event().kept_source {
+            assert_eq!((blobs.blobs.get(kept), p.parts()), (Some(&file), &[*kept][..]));
+        }
+        (p.event().kept_source, p.event().entities.clone())
+    };
+    let (plain, kept) = (import(false), import(true));
+    assert!(plain.0.is_none() && kept.0.is_some());
+    assert_eq!(plain.1, kept.1);
+}
+
+/// A replay without the file says which file it needs. It does not say that the entry is wrong.
+#[test]
+fn a_replay_without_the_file_names_it() {
+    let tmp = Tmp::new("not-here");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let p = cmd.prepare(&environment, &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let path = tmp.raw_path("ok.ftp");
+    let file = fs::read(&path).unwrap();
+    let digest = fid_types::Digest::from_bytes(sha2_digest(&file));
+    // Another file that can be read, one that cannot, and none.
+    for now in [Some([&file[..], b"SET more\nEND\n"].concat()), Some(b"nothing".to_vec()), None] {
+        match &now {
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+        let e = cmd.replay(&environment, p.event(), p.events()).unwrap_err();
+        assert_eq!((e.code(), e.bus_code()), ("source_not_here", ("precondition", "false")));
+        assert!(
+            e.to_string().contains(&format!("needs the file ok.ftp with digest {digest}, which is not here")),
+            "{e}"
+        );
+    }
+    fs::write(&path, &file).unwrap();
+    assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+}
+
+/// A file that fits two formats is refused with the names of both.
+#[test]
+fn a_file_that_fits_two_formats_names_them() {
+    let tmp = Tmp::new("two-formats");
+    let (mut reg, roots, tree) = (registry(), tmp.roots(), project());
+    reg.register(descriptor("fid-test-other", "ftp", b"FTP1")).unwrap();
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert_eq!((e.code(), e.bus_code()), ("format_ambiguous", ("validation", "schema")));
+    assert!(e.to_string().contains("fid-test-other and fid-test-points; give the format"), "{e}");
+    params.format = Some(FormatId::new("fid-test-points").unwrap());
+    cmd.prepare(&environment, &params, None).unwrap();
+}
+
 /// Params and records are read strictly.
 #[test]
 fn params_and_records_are_strict() {
@@ -1368,6 +1470,7 @@ fn payloads_above_one_blob_are_chunked_objects() {
         let there = CasBlobs(&store).put(&bytes).unwrap();
         assert_eq!(there, MemoryBlobs::default().put(&bytes).unwrap(), "{n}");
         assert_eq!(Some(there), content_address(&bytes), "{n}");
+        assert_eq!(CasBlobs(&store).put_from(&mut &*bytes).unwrap(), there, "{n}");
         let known = match fid_store::cas::address_of(&bytes).unwrap() {
             fid_store::cas::Address::Blob(b) => b.digest,
             fid_store::cas::Address::Object(o) => o.manifest_digest,

@@ -255,6 +255,17 @@ impl Predicate {
         }
     }
 
+    /// For a test that goes by the look of a text, which has no mark that says what it is: what it found,
+    /// as the end of "read as FORMAT, because ...".
+    pub fn guess(self) -> Option<&'static str> {
+        match self {
+            Predicate::StlBinarySize | Predicate::ThreeMfPackage => None,
+            Predicate::ObjText => Some("its lines begin with the words of an OBJ file, such as v and f"),
+            Predicate::PtxHead => Some("it begins like a PTX scan, with two counts and eight rows of a position"),
+            Predicate::PointRows => Some("its rows all hold the same number of numbers"),
+        }
+    }
+
     /// Parses a wire name.
     pub fn from_wire(s: &str) -> Option<Predicate> {
         Predicate::ALL.iter().copied().find(|p| p.as_str() == s)
@@ -715,6 +726,17 @@ impl Registry {
             }
         }
         Ok(first.clone())
+    }
+
+    /// Why the reader `id` was found for this prefix, when that was only a guess ([`Predicate::guess`]).
+    pub fn guess(&self, id: &FormatId, prefix: &[u8], total_len: u64) -> Option<&'static str> {
+        let prefix = prefix.get(..DETECT_PREFIX_LEN).unwrap_or(prefix);
+        let signatures = self.get(id, Direction::Import)?.signatures.iter();
+        let best = signatures.filter(|s| s.matches(prefix, total_len)).max_by_key(|s| s.priority)?;
+        match best.matcher {
+            Matcher::Predicate(p) => p.guess(),
+            _ => None,
+        }
     }
 
     /// [`read_prefix`] then [`Registry::detect`].

@@ -1758,11 +1758,11 @@ pub struct PlyReader {
 }
 
 impl PlyReader {
-    /// Constructs the first-party PLY reader (`fid-io-mesh-ply` v1.0.0).
+    /// Constructs the first-party PLY reader (`fid-io-mesh-ply` v1.1.0).
     pub fn new() -> Result<Self, ImportError> {
         let format = ply_format_id().map_err(|_| ImportError::Internal("invalid mesh-ply format id"))?;
         let id = ReaderId::new("fid-io-mesh-ply").map_err(|_| ImportError::Internal("invalid ply reader id"))?;
-        let version = VersionToken::new("1.0.0").map_err(|_| ImportError::Internal("invalid ply reader version"))?;
+        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid ply reader version"))?;
         Ok(PlyReader { format, info: ReaderInfo { id, version } })
     }
 }

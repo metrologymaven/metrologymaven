@@ -155,7 +155,7 @@ fn a_mesh_of_an_earlier_version_is_used_and_its_file_imported_again() {
 }
 
 /// The file of an entry, read again, gives the entry, in the form in which that version wrote it. With
-/// another content or another mesh in the entry it does not.
+/// another mesh in the entry it does not. With another file it cannot be told.
 #[test]
 fn an_import_of_an_earlier_version_replays() {
     for e in &EARLIER {
@@ -197,7 +197,9 @@ fn an_import_of_an_earlier_version_replays() {
         slot.insert("digest".into(), s(&format!("sha256:{}", "0".repeat(64))));
         assert_eq!(command.replay(&env, &record, &forged).unwrap(), ReplayOutcome::Divergent, "{project}");
         fs::copy(fixtures().join(e.other), base.join("in").join(name(e))).unwrap();
-        assert_eq!(command.replay(&env, &record, &events).unwrap(), ReplayOutcome::Divergent, "{project}");
+        // Another file says nothing against the entry.
+        let refused = command.replay(&env, &record, &events).unwrap_err();
+        assert_eq!(refused.code(), "source_not_here", "{project}");
         fs::remove_dir_all(base).unwrap();
     }
 }

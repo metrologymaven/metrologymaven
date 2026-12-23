@@ -151,6 +151,21 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ("description", text("Read and report only; commit nothing.")),
         ]),
     );
+    props.insert(
+        "keep_source".into(),
+        obj([
+            ("type", text("boolean")),
+            ("default", CValue::Bool(false)),
+            (
+                "description",
+                text(
+                    "Store the file itself in the project too, byte for byte. It adds the size of the file. Without \
+                     this the project has all that was read, and the name, size and digest of the file, which has to \
+                     be there only to read it again.",
+                ),
+            ),
+        ]),
+    );
     Ok(obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),

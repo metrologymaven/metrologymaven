@@ -1007,7 +1007,6 @@ fn from_source(sink: &mut StageSink<'_, '_>, join: bool) -> Result<StlImportResu
 pub struct StlReader {
     format: FormatId,
     info: ReaderInfo,
-    loose: ReaderInfo,
 }
 
 impl StlReader {
@@ -1016,9 +1015,8 @@ impl StlReader {
     pub fn new() -> Result<Self, ImportError> {
         let format = stl_format_id().map_err(|_| ImportError::Internal("invalid mesh-stl format id"))?;
         let id = ReaderId::new("fid-io-mesh-stl").map_err(|_| ImportError::Internal("invalid stl reader id"))?;
-        let version = |v| VersionToken::new(v).map_err(|_| ImportError::Internal("invalid stl reader version"));
-        let loose = ReaderInfo { id: id.clone(), version: version("1.0.0")? };
-        Ok(StlReader { format, info: ReaderInfo { id, version: version("1.1.0")? }, loose })
+        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid stl reader version"))?;
+        Ok(StlReader { format, info: ReaderInfo { id, version } })
     }
 }
 
@@ -1029,14 +1027,6 @@ impl Reader for StlReader {
 
     fn info(&self) -> &ReaderInfo {
         &self.info
-    }
-
-    fn info_with(&self, effective: &CValue) -> &ReaderInfo {
-        if joins(effective) {
-            &self.info
-        } else {
-            &self.loose
-        }
     }
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
