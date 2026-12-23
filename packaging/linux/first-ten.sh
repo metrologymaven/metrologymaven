@@ -54,13 +54,15 @@ if [ "${1:-}" = person ]; then
         say 'a scan with labels and a report'
         ;;
     update)
+        # What is in the projects. A newer version may say more about it.
+        elements() { sed 's/.*"elements":\(.*\),"next":.*/\1/'; }
         ask='for p in block scan; do
             export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
         done'
-        session "$ask" >"$HOME/before"
+        session "$ask" | elements >"$HOME/before"
         unpack new
         (cd "$HOME"/Downloads/new/*/ && ./install.sh) </dev/null
-        session "$ask" >"$HOME/after"
+        session "$ask" | elements >"$HOME/after"
         # Not every distribution has cmp.
         [ -s "$HOME/before" ] || fail 'the project did not answer'
         [ "$(cat "$HOME/before")" = "$(cat "$HOME/after")" ] || fail 'the project is another one after the update'

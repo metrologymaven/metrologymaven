@@ -74,7 +74,8 @@ function Files { Get-ChildItem -Recurse -File $folder | Where-Object { $_.Name -
 function Ask {
     foreach ($p in 'scan', 'block') {
         $env:FID_PROJECT = "root:work/$p"
-        fid project list-elements --json; Must 'list-elements'
+        # What is in the project. A newer version may say more about it.
+        (fid project list-elements --json) -replace '^.*"elements":(.*),"next":.*$', '$1'; Must 'list-elements'
         fid journal verify-chain --json; Must 'verify-chain'
     }
 }

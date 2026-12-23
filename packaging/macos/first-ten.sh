@@ -63,13 +63,16 @@ cp "$scan"/*.3mf "$folder/incoming"
 window "'$xtask' page-run --page '$scan/page.md' --folder '$folder'"
 say 'a scan with labels and a report'
 
+# What is in the projects. A newer version may say more about it.
+elements() { sed 's/.*"elements":\(.*\),"next":.*/\1/'; }
 ask='for p in block scan; do
     export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
 done'
-window "$ask" >"$HOME/before"
+window "$ask" | elements >"$HOME/before"
+[ -s "$HOME/before" ] || fail 'the projects did not answer'
 unpack "$new" new
 note new sh
-window "$ask" >"$HOME/after"
+window "$ask" | elements >"$HOME/after"
 cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'
 # What was done with the old program: read it, report it again, undo the last step and redo it.
 again() {
