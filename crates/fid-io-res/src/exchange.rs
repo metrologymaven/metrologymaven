@@ -302,7 +302,8 @@ impl Input<'_> {
             (Some(unit), _) => {
                 let text = format!(
                     "{angles} of {total} results are angles by their name and have no unit: {unit} was not given to them, and \
-                     they are not compared or averaged. State the unit in the file"
+                     their numbers are compared with their limits as they are written and go into no statistics. State the unit in the \
+                     file"
                 );
                 let mut said = if angles > 0 { vec![("unit_not_stated", text)] } else { Vec::new() };
                 said.extend(angles_named(&named));
@@ -323,8 +324,8 @@ impl Input<'_> {
                     }
                 };
                 let text = format!(
-                    "{without} of {total} results have no unit and are not compared or averaged: {why}, or leave them \
-                     as they are"
+                    "{without} of {total} results have no unit, so their numbers are compared with their limits as they are \
+                     written and go into no statistics: {why}, or leave them as they are"
                 );
                 let mut said = vec![("unit_not_stated", text)];
                 said.extend(angles_named(&named));

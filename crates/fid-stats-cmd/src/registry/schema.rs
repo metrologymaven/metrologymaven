@@ -312,9 +312,19 @@ fn analysis_row<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
 }
 
 pub(super) fn summaries() -> CValue {
-    let fields = ["mean", "min", "max", "range", "std_dev"]
-        .map(|name| (name, either(coefficient(), choice(&["INSUFFICIENT_DATA", "OUT_OF_RANGE"]))));
-    with_lost(measured([("summaries", array(analysis_row(fields)))]))
+    let value = |name| (name, either(coefficient(), choice(&["INSUFFICIENT_DATA", "OUT_OF_RANGE"])));
+    with_lost(measured([(
+        "summaries",
+        array(analysis_row([
+            value("mean"),
+            value("min"),
+            value("max"),
+            value("range"),
+            value("std_dev"),
+            ("rows_left_out", nullable(count())),
+            ("files_left_out", nullable(count())),
+        ])),
+    )]))
 }
 
 pub(super) fn subgroup() -> CValue {

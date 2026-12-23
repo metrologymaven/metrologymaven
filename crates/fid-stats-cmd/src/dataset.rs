@@ -468,9 +468,7 @@ impl Column {
             fields.insert("rows_left_out".into(), CValue::Num(f64::from(self.rows_left_out)));
             fields.insert("gaps".into(), CValue::Arr(self.gaps.iter().map(|g| CValue::Num(f64::from(*g))).collect()));
         }
-        if let (CValue::Obj(fields), true) = (&mut value, self.files_left_out > 0) {
-            fields.insert("files_left_out".into(), CValue::Num(f64::from(self.files_left_out)));
-        }
+        // `files_left_out` is not in it: nobody knows whose values such a file has, and none of these changes with it.
         value
     }
 }

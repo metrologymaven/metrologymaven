@@ -379,9 +379,12 @@ fn stat(value: Stat) -> CValue {
     }
 }
 
+fn column_of<'a>(dataset: &'a Materialised, characteristic: &str) -> Option<&'a Column> {
+    dataset.chars.iter().find(|c| c.characteristic == characteristic)
+}
+
 fn units_given(dataset: &Materialised, characteristic: &str) -> CValue {
-    let column = dataset.chars.iter().find(|c| c.characteristic == characteristic);
-    CValue::Num(column.map_or(0, Column::units_given) as f64)
+    CValue::Num(column_of(dataset, characteristic).map_or(0, Column::units_given) as f64)
 }
 
 pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
@@ -389,7 +392,10 @@ pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
         .into_iter()
         .map(|r| {
             let stat = |v| if r.out_of_range { text(OUT_OF_RANGE) } else { stat(v) };
+            let column = column_of(dataset, r.characteristic);
             obj([
+                ("rows_left_out", column.map_or(CValue::Null, |c| c.left_out(c.rows_left_out))),
+                ("files_left_out", column.map_or(CValue::Null, |c| c.left_out(c.files_left_out))),
                 ("units_given", units_given(dataset, r.characteristic)),
                 ("char", text(r.characteristic)),
                 ("unit", text(r.unit)),

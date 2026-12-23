@@ -293,9 +293,10 @@ pub(crate) fn files_missing(
 ) -> Result<BTreeMap<Uuid, (BTreeSet<String>, u32)>, BusError> {
     let broken = || failed("an import without a record");
     let mut out: BTreeMap<Uuid, (BTreeSet<String>, u32)> = BTreeMap::new();
-    let mut imported = BTreeSet::new();
-    // The files that came again with other readings: the last content that was seen at each place.
-    let mut changed: BTreeMap<Uuid, BTreeMap<String, String>> = BTreeMap::new();
+    // What was seen last at each place: into which stage it would have gone and, of a file that came again with other
+    // readings, their content.
+    let mut seen: BTreeMap<String, (Uuid, Option<String>)> = BTreeMap::new();
+    let (mut places, mut contents) = (BTreeSet::new(), BTreeSet::new());
     for (_, event) in view.project_events() {
         if !IMPORTS.contains(&event.type_id().as_str()) {
             continue;
@@ -309,10 +310,9 @@ pub(crate) fn files_missing(
         let content = text(body, &["record", "provenance", "sha256"]).and_then(|d| Digest::parse(d).ok());
         let place = mark_of(source);
         // What came in from this place later stands for what was seen there before.
-        for places in changed.values_mut() {
-            places.remove(&place);
-        }
-        imported.extend([place, mark_of(content.ok_or_else(broken)?.as_str())]);
+        seen.remove(&place);
+        places.insert(place);
+        contents.insert(mark_of(content.ok_or_else(broken)?.as_str()));
         let CValue::Obj(fields) = body else { return Err(broken()) };
         let Some(CValue::Obj(left)) = fields.get(FILES_LEFT_OUT) else { continue };
         let Some(CValue::Arr(files)) = left.get("files") else { return Err(broken()) };
@@ -323,21 +323,22 @@ pub(crate) fn files_missing(
             );
         }
         let count = left.get("count").and_then(count).ok_or_else(broken)?;
-        let (known, unnamed) = out.entry(stage).or_default();
         // The command is repeated for a large folder, and has the same files each time.
+        let (_, unnamed) = out.entry(stage).or_default();
         *unnamed = (*unnamed).max(count.saturating_sub(u32::try_from(marks.len()).unwrap_or(u32::MAX)));
         for mark in marks {
             if let Some((place, content)) = change_in(&mark) {
-                changed.entry(stage).or_default().insert(place.to_owned(), content.to_owned());
-            } else {
-                known.insert(mark);
+                seen.insert(place.to_owned(), (stage, Some(content.to_owned())));
+            } else if !places.contains(&mark) {
+                // One that is in and cannot be read any more says nothing of other readings.
+                seen.insert(mark, (stage, None));
             }
         }
     }
-    for (stage, (known, _)) in &mut out {
-        known.retain(|mark| !imported.contains(mark));
-        let again = changed.remove(stage).unwrap_or_default().into_iter();
-        known.extend(again.filter(|(_, content)| !imported.contains(content)).map(|(place, content)| place + &content));
+    for (place, (stage, content)) in seen {
+        if content.as_ref().is_none_or(|content| !contents.contains(content)) {
+            out.entry(stage).or_default().0.insert(place + &content.unwrap_or_default());
+        }
     }
     Ok(out)
 }

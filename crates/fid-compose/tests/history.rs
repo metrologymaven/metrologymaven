@@ -46,6 +46,18 @@ impl History {
         self.0.refused("stats.import_history@1", &self.params(more))
     }
 
+    fn make(&self, command: &str, params: &[(&str, CValue)], name: &str) -> String {
+        text_at(&self.0.ok(command, params), &[name]).unwrap()
+    }
+
+    /// A run of a new part.
+    fn run(&self) -> String {
+        let part = self.make("project.create_part@1", &[("label", s("Part"))], "part");
+        let revision = self.make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+        let plan = self.make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+        self.make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run")
+    }
+
     /// The parts of all results, in the order of the statistics.
     fn parts(&self) -> Vec<String> {
         let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
@@ -497,12 +509,8 @@ fn the_unit_of_the_caller_is_counted() {
 fn a_duplicate_is_one_of_a_stage_that_is_still_there() {
     let h = History::new("history-stages");
     h.write("a.csv", &table("P1", &["1"]));
-    let make =
-        |command: &str, params: &[(&str, CValue)], name: &str| text_at(&h.0.ok(command, params), &[name]).unwrap();
-    let part = make("project.create_part@1", &[("label", s("Part"))], "part");
-    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
-    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
-    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let make = |command: &str, params: &[(&str, CValue)], name: &str| h.make(command, params, name);
+    let run = h.run();
     let [_, two] =
         ["One", "Two"].map(|label| make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage"));
     assert_eq!(files(&h.take(&[("stage", s("Two"))]), "imported"), ["a.csv"]);
@@ -510,6 +518,48 @@ fn a_duplicate_is_one_of_a_stage_that_is_still_there() {
     assert_eq!(at(&answer, &["duplicates", "0", "stage"]), &s("Two"));
     h.0.ok("project.remove_stage@1", &[("stage", s(&two))]);
     assert_eq!(files(&h.take(&[("stage", s("One"))]), "imported"), ["a.csv"]);
+}
+
+/// A file is one file, whichever stage it would go into, and changes no digest, because nobody knows whose it is.
+#[test]
+fn a_file_that_two_stages_did_not_take_counts_once() {
+    let h = History::new("history-two-stages");
+    let run = h.run();
+    for label in ["One", "Two"] {
+        h.make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage");
+    }
+    let of_pin = |part: &str| table(part, &["1"]).replace("Bore", "Pin");
+    h.write("good.csv", &table("P1", &["1"]));
+    h.take(&[("stage", s("One"))]);
+    let source = CValue::Obj([("runs".to_owned(), s("all"))].into());
+    let def =
+        [("name", s("n")), ("source", source), ("order", s("part-sequence")), ("chars", CValue::Arr(vec![s("Bore")]))];
+    let def = CValue::Obj(def.map(|(key, value)| (key.to_owned(), value)).into());
+    let set = h.make("stats.save_dataset@1", &[("def", def)], "id");
+    let seen = |count: f64| {
+        let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+        let summary = h.0.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+        assert_eq!(at(&data, &["chars", "0", "files_left_out"]), &CValue::Num(count));
+        assert_eq!(at(&summary, &["summaries", "0", "files_left_out"]), &CValue::Num(count));
+        assert_eq!(at(&summary, &["summaries", "0", "rows_left_out"]), &CValue::Num(0.0));
+        text_at(&data, &["digest"]).unwrap()
+    };
+    let digest = seen(0.0);
+    for (n, stage) in ["One", "Two"].into_iter().enumerate() {
+        h.write("good.csv", &table(&format!("P2{n}"), &["2"]));
+        h.write("bad.csv", "part;char;value;unit\nP3;Bore;;mm\n");
+        h.write(&format!("pin{n}.csv"), &of_pin(&format!("P4{n}")));
+        h.take(&[("stage", s(stage)), ("skip_faulty", Bool(true))]);
+        assert_eq!(seen(2.0), digest);
+    }
+    // The last content of the one, and the other one corrected.
+    h.write("good2.csv", &table("P21", &["2"]).replace("Bore", "Pin"));
+    h.write("bad.csv", &of_pin("P3"));
+    h.take(&[("stage", s("One"))]);
+    assert_eq!(seen(1.0), digest);
+    std::fs::rename(h.0 .0.join("in/history/good.csv"), h.0 .0.join("in/history/good3.csv")).unwrap();
+    h.take(&[("stage", s("One"))]);
+    assert_ne!(seen(0.0), digest);
 }
 
 #[test]
