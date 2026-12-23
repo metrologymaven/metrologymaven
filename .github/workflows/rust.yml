@@ -135,9 +135,20 @@ jobs:
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
             cargo nextest run --workspace --no-fail-fast --no-tests=pass
-            cargo test --workspace --exclude fid-clarabel --doc
           else
             cargo nextest run $CRATES --no-fail-fast --no-tests=pass
+          fi
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "full" ]; then
+            cargo test --workspace --exclude fid-clarabel --doc
+          else
             DOC_CRATES=$(echo " $CRATES " | sed 's/ -p fid-clarabel / /g')
             if [ -n "$(echo "$DOC_CRATES" | tr -d ' ')" ]; then
               cargo test $DOC_CRATES --doc
@@ -147,30 +158,30 @@ jobs:
         if: ${{ !cancelled() }}
         run: df -h /; du -sh target
       - name: Frame graph adapter report (VIZ.RENDER.FRAME.GRAPH AC-1)
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')) }}
         run: cargo test -p fid-render --test frame_graph -- --show-output
       - name: Template format fuzz, full 1 000 000 iterations in release (RPT.MODEL.TMPL.FORMAT AC-4)
-        if: needs.changes.outputs.run_tmpl_fuzz == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_tmpl_fuzz == 'true') }}
         env:
           TMPL_FUZZ_FULL: "1"
         run: cargo test --release -p fid-report --test tmpl_format_fuzz -- --nocapture
       - name: Out-of-core layout on the full 5 000 000-point cloud in release (GEO.OOC.LAYOUT AC-1, AC-2)
-        if: needs.changes.outputs.run_ooc_full == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_ooc_full == 'true') }}
         env:
           FID_OOC_FULL: "1"
         run: cargo test --release -p fid-geo-ooc --test cloud_5e6 -- --nocapture
       - name: Batch projection on the full 1 000 000-point scan in release (GEO.DIST.BATCH AC-1, AC-4)
-        if: needs.changes.outputs.run_batch_full == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_batch_full == 'true') }}
         env:
           FID_BATCH_POINTS: "1000000"
         run: cargo test --release -p fid-geo-dist --test batch -- --nocapture
       - name: Kernel WASM shim with its stand-in test algorithms, natively (KRN.MAN.WASM AC-2)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true') }}
         run: |
           cargo clippy -p fid-kernel-wasm --all-targets --features test-algorithms -- -D warnings
           cargo test -p fid-kernel-wasm --features test-algorithms
       - name: Site import verify runs with the network cut (OUTR.SITE.GEN.IMPORT AC-7)
-        if: needs.changes.outputs.run_site_import == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_site_import == 'true') }}
         shell: bash
         run: |
           cargo build -q -p fid-outreach
@@ -179,7 +190,7 @@ jobs:
           sudo unshare --net -- ./target/debug/fid-outreach site import verify --site fixtures/outr/site/import/ok --stage "$stage" --revision abc123 --revision-date 2026-11-17
           cmp "$stage/build-manifest.json" fixtures/outr/site/import/expected/build-manifest.json
       - name: Verifier gives the same report with the network cut (TRUST.VERIFY.CLI AC-2)
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-verify')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-verify')) }}
         shell: bash
         run: |
           cargo build -q -p fid-verify
@@ -190,7 +201,7 @@ jobs:
           cmp "$RUNNER_TEMP/online.json" "$RUNNER_TEMP/offline.json"
           grep -q '"verdict":"PASS"' "$RUNNER_TEMP/offline.json"
       - name: DMIS conformance table is fresh (IO.DMIS.CONF AC-4)
-        if: needs.changes.outputs.run_dmis_conf == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_dmis_conf == 'true') }}
         shell: bash
         run: |
           cargo test --workspace --no-run --message-format=json > "$RUNNER_TEMP/cargo-tests.json"
@@ -202,24 +213,29 @@ jobs:
             --decl crates/fid-io-dmis/conformance/declarations.toml \
             --tests "$RUNNER_TEMP/test-inventory.txt" --check docs/dmis
       - name: Crate layering (ECO.REPO.LAYERS)
+        if: ${{ !cancelled() }}
         run: cargo xtask layers
       # The scan reads all shipped code, also when the tests are limited to the crates that a pull request
       # changes. It finds no `unwrap` or `expect`: the clippy step does, in each crate that inherits the
       # lints of the workspace. The formatter runs in the job `fmt`.
       - name: No lowered lints, panics or unsafe code in shipped code (ECO.CI.LINT)
+        if: ${{ !cancelled() }}
         run: cargo xtask lint-gate --scan-only
       - name: Kernel-graph dependency allowlist (ECO.REPO.ALLOW)
+        if: ${{ !cancelled() }}
         run: cargo xtask kernel-allow
       - name: Fuzz harnesses compile on stable
-        if: needs.changes.outputs.run_fuzz_checks == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_fuzz_checks == 'true') }}
         run: |
           cargo check --manifest-path crates/fid-program/fuzz/Cargo.toml
           cargo check --manifest-path crates/fid-xml/fuzz/Cargo.toml
           cargo check --manifest-path crates/fid-cad-proto/fuzz/Cargo.toml
           cargo check --manifest-path crates/fid-io-las/fuzz/Cargo.toml
       - name: No side doors (CORE.BUS.LINT)
+        if: ${{ !cancelled() }}
         run: cargo xtask lint-crate-graph
       - name: Release builds never enable the bus test hooks (CORE.BUS.POL.EGRESS, CORE.BUS.POL.FS)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           release=$(cargo tree --workspace --target all -e normal,build -i fid-bus -f '{p} {f}')
@@ -233,6 +249,7 @@ jobs:
             grep -q "$feature" <<<"$control" || { echo "control run does not see $feature"; exit 1; }
           done
       - name: Release builds never enable the store's commit probe (CORE.STO.SQL.CRASH)
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           release=$(cargo tree --workspace --target all -e normal,build -i fid-store -f '{p} {f}')
@@ -244,7 +261,7 @@ jobs:
           control=$(cargo tree --workspace --target all -e normal,build,dev -i fid-store -f '{p} {f}')
           grep -q 'test-probe' <<<"$control" || { echo "control run does not see the feature"; exit 1; }
       - name: Workspace xtask invariants
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-xtask') || contains(needs.changes.outputs.crates, 'fid-platform') || contains(needs.changes.outputs.crates, 'fid-data')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-xtask') || contains(needs.changes.outputs.crates, 'fid-platform') || contains(needs.changes.outputs.crates, 'fid-data')) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -332,11 +349,12 @@ jobs:
           cargo xtask plat-matrix lint-tiers
           cargo xtask study-tasks-check
       - name: Second implementations (Node)
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-canon') || contains(needs.changes.outputs.crates, 'fid-registry')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-canon') || contains(needs.changes.outputs.crates, 'fid-registry')) }}
         run: |
           node fixtures/core/jrn/canon/runner.mjs
           node fixtures/core/reg/manifest/check_digests.mjs
       - name: CLI smoke test
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           out=$(echo '{"b":1,"a":[1e21,0.1]}' | cargo run -q --bin fid -- canon)
@@ -347,9 +365,11 @@ jobs:
           if echo '{"a":1,"a":2}' | cargo run -q --bin fid -- canon --json > bad.json; then exit 1; fi
           grep -q '"canon_error":"duplicate_key"' bad.json
       - uses: actions/setup-python@v5
+        if: ${{ !cancelled() }}
         with:
           python-version: "3.12"
       - name: Envelopes validate against schema/envelope-v1.json (AUTO.SURF.ENV AC-1), then parallel fixture checks
+        if: ${{ !cancelled() }}
         # New Python fixture checks: add one line to ci/fixture-checks.txt (sorted), not a line here.
         shell: bash
         env:
@@ -363,10 +383,10 @@ jobs:
           list=ci/fixture-checks.txt
           python tools/run_fixture_checks.py --list "$list" --mode "$MODE" --base "$CI_BASE_SHA" --head "${{ github.sha }}" --crates "$CRATES"
       - name: NURBS reference oracle regenerates byte-identically (GEO.NURBS.REF AC-1)
-        if: needs.changes.outputs.run_nurbs_oracle == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_nurbs_oracle == 'true') }}
         run: python tools/fixtures/nurbs_oracle.py --out fixtures/geo/nurbs --seed 40 --check
       - name: Contributor guide passes claim lint and its commands run (OUTR.DOCS.CONTRIB AC-6, AC-1, AC-3)
-        if: needs.changes.outputs.run_contrib_guide == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_contrib_guide == 'true') }}
         shell: bash
         run: |
           cargo run -q -p fid-brand-lint -- claim-lint --rules crates/fid-brand-lint/rules/claim-rules.toml docs/contributor/guide.md
@@ -376,7 +396,7 @@ jobs:
           cargo run -q -p fid-outreach -- doc-run --guide "$guide" --repo .
           test "$before" = "$(git status --porcelain)"
       - name: Repository template code variant passes clippy (ECO.REPO.TPL.FILES AC-4)
-        if: needs.changes.outputs.run_repo_tpl == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.run_repo_tpl == 'true') }}
         shell: bash
         run: |
           out="$RUNNER_TEMP/tpl-code"
@@ -455,9 +475,20 @@ jobs:
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
             cargo nextest run --workspace --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
-            cargo test --workspace --exclude fid-clarabel --doc
           else
             cargo nextest run $CRATES --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
+          fi
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "full" ]; then
+            cargo test --workspace --exclude fid-clarabel --doc
+          else
             DOC_CRATES=$(echo " $CRATES " | sed 's/ -p fid-clarabel / /g')
             if [ -n "$(echo "$DOC_CRATES" | tr -d ' ')" ]; then
               cargo test $DOC_CRATES --doc
@@ -468,15 +499,15 @@ jobs:
         shell: pwsh
         run: cargo nextest run -p fid-store --test windows_machine_settings --no-fail-fast
       - name: Frame graph adapter report (VIZ.RENDER.FRAME.GRAPH AC-1)
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')) }}
         run: cargo test -p fid-render --test frame_graph -- --show-output
       - name: Kernel WASM shim natively (KRN.MAN.WASM AC-2)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true') }}
         run: |
           cargo clippy -p fid-kernel-wasm --all-targets --features test-algorithms -- -D warnings
           cargo test -p fid-kernel-wasm --features test-algorithms
       - name: Cross-OS smoke checks (full runs)
-        if: needs.changes.outputs.mode == 'full'
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -547,24 +578,35 @@ jobs:
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
             cargo nextest run --workspace --no-fail-fast --no-tests=pass
-            cargo test --workspace --exclude fid-clarabel --doc
           else
             cargo nextest run $CRATES --no-fail-fast --no-tests=pass
+          fi
+      - name: Doc tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = "full" ]; then
+            cargo test --workspace --exclude fid-clarabel --doc
+          else
             DOC_CRATES=$(echo " $CRATES " | sed 's/ -p fid-clarabel / /g')
             if [ -n "$(echo "$DOC_CRATES" | tr -d ' ')" ]; then
               cargo test $DOC_CRATES --doc
             fi
           fi
       - name: Frame graph adapter report (VIZ.RENDER.FRAME.GRAPH AC-1)
-        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')) }}
         run: cargo test -p fid-render --test frame_graph -- --show-output
       - name: Kernel WASM shim natively (KRN.MAN.WASM AC-2)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_wasm_kernel == 'true') }}
         run: |
           cargo clippy -p fid-kernel-wasm --all-targets --features test-algorithms -- -D warnings
           cargo test -p fid-kernel-wasm --features test-algorithms
       - name: Cross-OS smoke checks (full runs)
-        if: needs.changes.outputs.mode == 'full'
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full') }}
         shell: bash
         run: |
           set -euo pipefail
