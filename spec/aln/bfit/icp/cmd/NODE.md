@@ -39,7 +39,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 - **REQ-ALN.BFIT.ICP.CMD-004** When the solver returns `not_converged`, the command shall create the alignment with that status and reason.
 - **REQ-ALN.BFIT.ICP.CMD-005** With `--dry-run`, the command shall run as R1, return the would-be transform, status and residual summary, and journal nothing.
 - **REQ-ALN.BFIT.ICP.CMD-006** The command shall register the solver with `ALN.MODEL.ELEM` so that a change to measured data, reference, selection, parameter or parent recomputes the alignment, and the manifest entry shall declare the stop-criteria names, units and defaults.
-- **REQ-ALN.BFIT.ICP.CMD-007** When a fit ends, the command shall state in `doubts` and in the event whether the scan lies on its reference as a scan of the part would (`poor_fit`, `fit_not_checked`) and whether a motion is weakly held (`weakly_held`, with the lock that holds it), by the limits of [D-131](../../../../../decisions/D-131-settled-is-not-right.md).
+- **REQ-ALN.BFIT.ICP.CMD-007** When a fit ends, the command shall state in `doubts` and in the event whether the scan lies on its reference as a scan of the part would (`poor_fit`, `fit_not_checked`), whether the part fits after half a turn or a quarter about one of its main axes as well or better (`fits_another_way`, on a whole mesh), and whether a motion is weakly held (`weakly_held`, with the lock that holds it), by the limits of [D-131](../../../../../decisions/D-131-settled-is-not-right.md).
 
 ## Acceptance criteria
 
@@ -71,7 +71,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 
 ## Open questions
 
-- None.
+- **Known limits, for users** (made-up scans, [D-131](../../../../../decisions/D-131-settled-is-not-right.md)): (1) A plate of 80 x 50 x 15 mm with a groove 1.2 mm deep off the middle, turned round, has an RMS of only 0.29 to 0.36 mm, and 3 to 10 % of the points are further off than 0.2 % of the size of the scan, no more than a dent or a warp of that size makes. `poor_fit` does not see it: it came in 25 of 36 such fits. The try of half a turn does, in the other 11 but one, and the answer then says that the place is wrong. That try is made on a whole mesh only: with a CAD body or some faces as the reference, such a fit has no doubt but that nobody looked for other places. (2) A scan of a piece that fits perfectly in a wrong place, moved and not turned, has none either. `fid align run-prealign` says of such a scan that it covers a part only.
 
 ## Children
 

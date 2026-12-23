@@ -319,10 +319,15 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         let mut doubts: Vec<V> = crate::doubts::of_fit(&looked, "fit").into_iter().collect();
         let hold = crate::doubts::of_hold(out.diagnostics());
         // A shift that is locked needs no points, and in the wrong place nothing can be said about one.
-        let shifts = |v: &V| matches!(v, V::Str(s) if s.starts_with('t'));
-        let locked = matches!(call.p.get("dof_locks"), Some(V::Arr(l)) if l.iter().any(shifts));
-        let asked = !locked && looked.poor() != Some(true);
+        let locked = |kind: char| {
+            let is = |v: &V| matches!(v, V::Str(s) if s.starts_with(kind));
+            matches!(call.p.get("dof_locks"), Some(V::Arr(l)) if l.iter().any(is))
+        };
+        let asked = !locked('t') && looked.poor() != Some(true);
+        let turn_known = locked('r') || hold.is_some();
         doubts.extend(hold.or_else(|| crate::doubts::of_slide(&looked).filter(|_| asked)));
+        // In a wrong place there is nothing to compare with.
+        doubts.extend(crate::doubts::of_turns(&looked, turn_known).filter(|_| looked.poor() != Some(true)));
         result.insert("doubts".into(), V::Arr(doubts));
     }
     Ok(Solved {

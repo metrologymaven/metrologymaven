@@ -458,3 +458,70 @@ fn a_doubt_follows_the_place_and_nothing_else() {
     );
     assert!(turned.is_poor_fit(key(0x31)));
 }
+
+/// A plain block fits after half a turn about each axis, which no distance shows. The answer says it without a search, and
+/// so does what follows. A shaft whose turn is locked has only one place.
+#[test]
+fn a_part_that_fits_in_several_ways_says_so() {
+    let block = || {
+        let corner = |k: usize| std::array::from_fn(|i| if k >> i & 1 == 1 { [0.06, 0.04, 0.02][i] } else { 0.0 });
+        let faces = [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ];
+        surface(&(0..8).map(corner).collect::<Vec<P3>>(), &faces)
+    };
+    // Half a turn off, and only a corner was scanned: a perfect fit in the wrong place.
+    let points = scan(&block(), 12000, 13, 1e-5).into_iter().filter(|p| p[0] < 0.03 && p[1] < 0.02);
+    let points: Vec<P3> = points.map(|p| [0.06 - p[0], 0.04 - p[1], p[2]]).collect();
+    let s = project(block(), &points);
+    let mut w = Workspace::default();
+    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way"]));
+    let said = string(&list(&made, "doubts")[0], "text");
+    assert!(said.contains("at least 3 other ways") && said.contains("cannot be told from its shape"), "{said}");
+    assert!(w.fits_another_way(key(0x10)) && w.stamp(key(0x10)).unwrap().warnings().contains(&"fits_another_way"));
+    // A plate with a shallow groove off its middle: turned round, few points show it, and the way back does.
+    let groove = || {
+        let p = [
+            [0., 0.],
+            [0.08, 0.],
+            [0.08, 0.015],
+            [0.055, 0.015],
+            [0.055, 0.0138],
+            [0.035, 0.0138],
+            [0.035, 0.015],
+            [0., 0.015],
+        ];
+        let v: Vec<P3> = [0.0, 0.05].iter().flat_map(|y| p.iter().map(|q| [q[0], *y, q[1]])).collect();
+        let mut f: Vec<[u64; 3]> = Vec::new();
+        for [a, b, c] in [[0u64, 5, 6], [0, 6, 7], [0, 1, 5], [1, 4, 5], [1, 2, 3], [1, 3, 4]] {
+            f.extend([[a, b, c], [a + 8, c + 8, b + 8]]);
+        }
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            f.extend([[i, j + 8, j], [i, i + 8, j + 8]]);
+        }
+        surface(&v, &f)
+    };
+    let seen = scan(&groove(), 6000, 15, 1e-5);
+    let round: Vec<P3> = seen.iter().map(|p| [0.08 - p[0], 0.05 - p[1], p[2]]).collect();
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(groove(), &round));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way"]));
+    assert!(string(&list(&made, "doubts")[0], "text").contains("this is the wrong place"));
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(groove(), &seen));
+    assert_eq!(codes(&made), Vec::<&str>::new());
+    let s = project(shaft(64), &scan(&shaft(64), 4000, 14, 1e-5));
+    let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["rx"]"#, &s);
+    assert_eq!(codes(&locked), Vec::<&str>::new());
+}

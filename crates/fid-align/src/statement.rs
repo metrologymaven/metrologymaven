@@ -101,7 +101,7 @@ impl Past {
         let checked = !own.iter().any(|d| doubts::code(d) == doubts::NOT_CHECKED);
         match code {
             POOR_FIT | doubts::NOT_CHECKED => checked,
-            doubts::COVERS_PART => false,
+            doubts::COVERS_PART | FITS_ANOTHER_WAY => false,
             // A fit that found all of its place itself does not hang on them any more.
             _ => checked && !self.keeps,
         }
@@ -323,7 +323,8 @@ impl Workspace {
 
     /// Whether the part is known to fit in another way about as well, for an alignment or a frame.
     pub fn fits_another_way(&self, key: Uuid) -> bool {
-        matches!(Self::search_in(&self.runs_behind(key)), Some((_, Some(found))) if found.another())
+        let searched = matches!(Self::search_in(&self.runs_behind(key)), Some((_, Some(found))) if found.another());
+        searched || self.has_doubt(key, FITS_ANOTHER_WAY)
     }
 
     /// Adds to the answer of a best-fit that nobody looked for other poses, where that is so.
@@ -361,6 +362,9 @@ impl Workspace {
         let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
         let doubts = behind.iter().flat_map(|(k, p)| p.doubts.iter().flatten().map(move |d| (d, *k)));
         // A poor start that a better fit has left behind is no doubt any more.
+        // What a search found says more than a try of some turns.
+        let known = another.is_some();
+        let doubts = doubts.filter(|(d, _)| !(known && doubts::code(d) == FITS_ANOTHER_WAY));
         let doubts = doubts.filter(|(d, _)| self.has_doubt(key, doubts::code(d))).filter_map(|(d, by)| {
             let V::Arr(mut one) = doubts::shown(std::slice::from_ref(d)) else { return None };
             let V::Obj(mut o) = one.pop()? else { return None };

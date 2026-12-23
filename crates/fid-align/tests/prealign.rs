@@ -423,7 +423,8 @@ fn an_alignment_says_where_else_the_part_fits() {
     w.run_solver(fid_align::SET_MATRIX, Some(key(0x14)), &given, &Sources::default(), ACTOR).unwrap();
     fit(&mut w, 0x15, &format!(r#","parent":"{}""#, key(0x14)));
     assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("not_searched"));
-    assert!(!w.fits_another_way(key(0x15)));
+    // Nobody searched, and a try of half a turn shows it all the same (D-131).
+    assert!(w.fits_another_way(key(0x15)));
     // One of which only the search of a part with one place is behind.
     let one = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
     w.run_solver(PREALIGN_CMD, Some(key(0x16)), &call(""), &one, ACTOR).unwrap();

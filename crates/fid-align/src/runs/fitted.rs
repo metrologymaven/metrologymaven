@@ -48,6 +48,11 @@ const ASKED: usize = 100;
 /// A direction that less than this part of the points holds is tried beside the place, too.
 const LITTLE: f64 = 0.05;
 
+/// Points that are tried in the turns of the part, and how much larger their distances (RMS) may be there: by a factor,
+/// and by this part of the size of the scan, for scans without noise.
+const TRIED: usize = 300;
+const AS_WELL: f64 = 1.1;
+const SAME: f64 = 1e-6;
 /// The place has to be better than one beside it by this in the mean squared distance.
 const CLEARLY: f64 = 1.1;
 
@@ -79,6 +84,11 @@ pub struct Fitted {
     pub noise_m: f64,
     /// The direction that is held worst of those that few points hold.
     pub loose: Option<Loose>,
+    /// How many of a half and two quarter turns about each main axis of the reference let the scan lie on it as well: `None`
+    /// where that was not tried, on a CAD body or on some faces only.
+    pub turns: Option<[usize; 3]>,
+    /// After one of them the distances (RMS) are less than half as large: this is the wrong place.
+    pub better_turned: bool,
 }
 
 /// Looks at the points `of` of `cloud`, all without it, where `pose` puts them on
@@ -180,8 +190,6 @@ pub fn look(
         asked += 1;
         turned += usize::from(2 * hits.iter().filter(|(_, n)| across(own, n)).count() > hits.len());
     }
-    let turned = part(turned, asked) * part(elsewhere.len(), with);
-    // Beside the place where it lies.
     let mean = |c: &fid_align_solve::Correspondences| {
         let (mut n, mut sum) = (0usize, 0.0);
         for (reason, d) in c.reason.iter().zip(&c.dist) {
@@ -192,6 +200,23 @@ pub fn look(
         }
         sum / n.max(1) as f64
     };
+    // Where the part fits after a turn as well, its shape does not tell which place is the right one.
+    let (mut turns, mut better_turned) = (None, false);
+    if let (None, Some((middle, axes))) = (&patches, main_axes(target)) {
+        let few: Vec<_> = on.iter().step_by((on.len() / TRIED).max(1)).copied().collect();
+        let here = fid_num::f::sqrt(mean(feet(&few)?.correspondences())).unwrap_or(0.0);
+        let mut found = [0; 3];
+        for (axis, found) in axes.into_iter().zip(&mut found) {
+            for [cos, sin] in [[-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+                let there: Vec<_> = few.iter().map(|p| about(*p, middle, axis, [cos, sin])).collect();
+                let there = fid_num::f::sqrt(mean(feet(&there)?.correspondences())).unwrap_or(f64::INFINITY);
+                better_turned |= there < 0.5 * here - SAME * size_m;
+                *found += usize::from(there <= AS_WELL * here + SAME * size_m);
+            }
+        }
+        turns = Some(found);
+    }
+    let turned = part(turned, asked) * part(elsewhere.len(), with);
     let mut loose: Option<Loose> = None;
     for (share, d) in ways(held, seen).into_iter().filter(|(share, _)| *share < LITTLE) {
         for by in [FAR * size_m, -FAR * size_m] {
@@ -212,6 +237,8 @@ pub fn look(
         rms_m: fid_num::f::sqrt(sum / seen.max(1) as f64).unwrap_or(0.0),
         size_m,
         loose,
+        turns,
+        better_turned,
         noise_m: noise.get(noise.len() / 2).copied().unwrap_or(0.0),
     })
 }
@@ -293,4 +320,53 @@ fn ways([a, b, c, d, e, g]: [f64; 6], n: usize) -> Vec<(f64, [f64; 3])> {
     let v = eig.vectors();
     let way = |k: usize| Some([v.get(0, k).ok()?, v.get(1, k).ok()?, v.get(2, k).ok()?]);
     eig.values().iter().enumerate().filter_map(|(k, x)| Some((x / n.max(1) as f64, way(k)?))).collect()
+}
+
+/// The centre of the surface of a mesh and its three main directions; `None` for another reference.
+fn main_axes(target: Reference<'_, '_, '_>) -> Option<([f64; 3], [[f64; 3]; 3])> {
+    let Reference::Mesh(t) = target else { return None };
+    let mesh = t.target().mesh();
+    let corners = |t: [u64; 3]| {
+        let [a, b, c] = t.map(|v| mesh.vertices().point(v));
+        Some([a?, b?, c?])
+    };
+    let each = || mesh.triangles().filter_map(corners).map(|[a, b, c]| (weight(a, b, c), [a, b, c]));
+    let mut total = 0.0;
+    let mut middle = [0.0; 3];
+    for (w, t) in each() {
+        total += w;
+        for p in t {
+            middle = [middle[0] + w * p[0], middle[1] + w * p[1], middle[2] + w * p[2]];
+        }
+    }
+    if total <= 0.0 {
+        return None;
+    }
+    let middle = middle.map(|x| x / (3.0 * total));
+    // The second moment of a triangle is that of its corners and of its centre.
+    let mut m = [0.0; 6];
+    for (w, t) in each() {
+        let [a, b, c] = t.map(|p| [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]]);
+        let sum = [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]];
+        for [x, y, z] in [a, b, c, sum] {
+            for (h, v) in m.iter_mut().zip([x * x, x * y, x * z, y * y, y * z, z * z]) {
+                *h += w * v / 12.0;
+            }
+        }
+    }
+    let axes: Vec<_> = ways(m, 1).into_iter().map(|(_, d)| d).collect();
+    Some((middle, axes.try_into().ok()?))
+}
+/// Twice the area of a triangle.
+fn weight(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+    length([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]])
+}
+/// `p` turned about the axis `d` through `middle` by the angle with this cosine and sine.
+fn about(p: [f64; 3], middle: [f64; 3], d: [f64; 3], [cos, sin]: [f64; 2]) -> [f64; 3] {
+    let q = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+    let along = (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]) * (1.0 - cos);
+    let side = [d[1] * q[2] - d[2] * q[1], d[2] * q[0] - d[0] * q[2], d[0] * q[1] - d[1] * q[0]];
+    let at = |k: usize| middle[k] + cos * q[k] + sin * side[k] + along * d[k];
+    [at(0), at(1), at(2)]
 }

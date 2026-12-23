@@ -406,7 +406,7 @@ fn a_321_on_three_planes_has_its_origin_in_the_corner() {
         let made = ran(&base, &["align", "run-321", "--primary", "top", "--secondary", front, "--tertiary", "end"]);
         let at_corner = Pose::of(&made).apply(corner);
         assert!(at_corner.iter().all(|x| x.abs() < 1e-12), "{front}: {at_corner:?}");
-        assert!(text_at(&made, &["algorithm"]).unwrap().ends_with("@1.1.0"));
+        assert!(text_at(&made, &["algorithm"]).unwrap().ends_with("@1.2.0"));
     }
     refused(&base, "align.run_321@1", &features(["top", "front", "part of the front"]), "tertiary_fixes_nothing");
     close();

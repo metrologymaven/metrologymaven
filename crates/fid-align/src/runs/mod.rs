@@ -808,7 +808,14 @@ impl Workspace {
         if !crate::library::available(&recipe.command, &made) {
             let now = command_def(recipe.command.trim_end_matches("@1")).map_err(|_| invalid())?;
             let now: Vec<_> = now.algorithms.iter().map(ToString::to_string).collect();
-            let why = format!("made by {made}, now there is {}; run it again to see its residuals", now.join(" and "));
+            let typed =
+                command_def(recipe.command.trim_end_matches("@1")).map(|d| d.id.replace('.', " ").replace('_', "-"));
+            let why = format!(
+                "it was made by {made}, and now there is {}. Its place stays as it was, but only the version that made it \
+                 can show its residuals. Run `fid {}` again with the same elements to get an alignment that has them",
+                now.join(" and "),
+                typed.unwrap_or_default()
+            );
             return Err(EditError::with("algorithm_changed", text(&why)));
         }
         let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place, judged: false })?;
@@ -877,7 +884,9 @@ impl Workspace {
             // Nobody has looked at the new place.
             if stage.runs.get(&item.id).is_some_and(|r| r.0 == BESTFIT_CMD || r.0 == PREALIGN_CMD) {
                 let judged = stage.judged.entry(item.id).or_default();
-                judged.retain(|d| crate::doubts::code(d) == crate::doubts::COVERS_PART);
+                judged.retain(|d| {
+                    [crate::doubts::COVERS_PART, crate::FITS_ANOTHER_WAY].contains(&crate::doubts::code(d))
+                });
                 judged.push(crate::doubts::solved_again());
             }
             // Neither are the other poses of a search.

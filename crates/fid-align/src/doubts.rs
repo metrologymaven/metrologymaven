@@ -108,6 +108,22 @@ pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
     ]))
 }
 
+/// The doubt about a part whose shape does not tell which of several places is the right one.
+///
+/// An axis about which the part fits after every turn is no matter of several places where the turn is locked, or known to
+/// be weakly held, as for a shaft.
+pub(crate) fn of_turns(f: &Fitted, turn_known: bool) -> Option<V> {
+    let n: usize = f.turns?.into_iter().filter(|n| !(turn_known && *n == 3)).sum();
+    if n == 0 {
+        return None;
+    }
+    Some(obj([
+        ("code", text(crate::FITS_ANOTHER_WAY)),
+        ("ways", V::Num(n as f64)),
+        ("better", V::Bool(f.better_turned)),
+    ]))
+}
+
 /// The doubt about a scan that covers the part `covered` of its reference, if that is little.
 pub(crate) fn of_cover(covered: f64) -> Option<V> {
     (covered < PART).then(|| obj([("code", text(COVERS_PART)), ("covered_part", V::Num(covered))]))
@@ -206,6 +222,18 @@ pub fn words(doubt: &Fields) -> Option<String> {
             } else {
                 "below a primary axis the secondary one gives a direction, not a place"
             }
+        ),
+        crate::FITS_ANOTHER_WAY if doubt.get("better") == Some(&V::Bool(true)) => {
+            "The part fits clearly better after half a turn or a quarter about one of its main axes, so this is the wrong \
+             place. Find the right one with `fid align run-prealign`, or start with `fid align run-pick-pairs`"
+                .to_string()
+        }
+        crate::FITS_ANOTHER_WAY => format!(
+            "The part also fits in at least {:.0} other {}, turned about its main axes, about as well. Which one is right \
+             cannot be told from its shape. If you started from picked points or a known position, that has decided it; \
+             else name something that tells them apart, or start with `fid align run-pick-pairs`",
+            num("ways"),
+            if num("ways") == 1.0 { "way" } else { "ways" }
         ),
         COVERS_PART => format!(
             "The scan covers about {} of its reference only. A piece of a part often fits in several places, and the \
