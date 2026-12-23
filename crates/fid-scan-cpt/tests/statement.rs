@@ -716,6 +716,48 @@ fn a_point_without_an_answer_is_told_as_not_judged() {
     assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
 }
 
+/// The same dome, scanned 1 mm apart around the place and ten times as dense in a patch elsewhere. The point without an
+/// answer is 0.3 mm beside the place and every other one at least 0.7 mm, so nobody has judged the place.
+#[test]
+fn a_dense_patch_elsewhere_does_not_hide_a_point_without_an_answer() {
+    let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
+    let run = |patch: bool, lost: bool| {
+        let mut flat: Vec<[f64; 2]> = (0..121).map(|i| [f64::from(i % 11) - 5., f64::from(i / 11) - 5.]).collect();
+        flat.retain(|q| *q != [0., 0.]);
+        if patch {
+            flat.extend((0..441).map(|i| [4.05 + 0.1 * f64::from(i % 21), 0.1 * f64::from(i / 21) - 1.]));
+        }
+        let mut points: Vec<V3> = flat.iter().map(|q| q.map(|x| x * 1e-3)).map(|[x, y]| [x, y, top(x, y)]).collect();
+        let mut normals: Vec<V3> = Vec::new();
+        for [x, y, _] in &points {
+            let long = 1f64.hypot(200. * x).hypot(200. * y);
+            normals.push([200. * x / long, 200. * y / long, 1. / long]);
+        }
+        if lost {
+            points.push([0., 0., 0.012]);
+            normals.push([0., 0., 1.]);
+        }
+        let mut p = Project::default();
+        let body = solids::Shape::Dome(8., 18., 0.1, 12.).body(solids::IDENTITY).unwrap().body;
+        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let mut w = World::new(p);
+        let at = place([0.0003, 0., top(0.0003, 0.)], [0., 0., 1.]);
+        let point = w.create(&format!("{at} --upper 0.1mm --lower -0.1mm --search-radius 3mm")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        row(&report, &point).clone()
+    };
+    for patch in [false, true] {
+        assert_ne!(field(&run(patch, false), "value"), &V::Null, "{patch}");
+        let r = run(patch, true);
+        assert_eq!(
+            (field(&r, "value"), string(field(&r, "reason"))),
+            (&V::Null, "points_not_judged"),
+            "{patch}: {r:?}"
+        );
+    }
+}
+
 /// A step of 3 mm in a CAD part, scanned from above without any deviation. One row of points lies right beside the
 /// riser on the lower face. The search along the riser takes no steps on it, so these points are judged as all others
 /// are, and the place on the upper face keeps its right value.

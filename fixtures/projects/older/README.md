@@ -7,9 +7,10 @@ them, computes all of their scan results again, makes a report and works on.
 |---|---|---|
 | `b31e89d34` | the program of that commit, for a walk through an update | two meshes, a comparison, one label, one search for extremes with its labels, a report |
 | `c2fbdc2a5`, `aae53b91f`, `f450c4d70` | the shared version of that commit | two meshes, a smoothed one, a comparison, one label, two extremes on each side with their labels, a colour map |
-| `f30d3f38c` | that commit, whose scan part went into the shared version after `468a48c95` | the same and two comparison places, evaluated, with a label on one |
+| `468a48c95` | the shared version of that commit | the same and two comparison places, evaluated, with a label on one |
+| `f30d3f38c` | that commit, whose scan part went into the shared version after `468a48c95` | the same, with places |
 
-The parts are synthetic: a flat block of 40 mm and a wavy copy of it with a bump of 0.25 mm. The first four have no
+The parts are synthetic: a flat block of 40 mm and a wavy copy of it with a bump of 0.25 mm. The first four in this list have no
 comparison places, because those versions could not make any in a project.
 
 Every new shared version adds the project that it writes, made with the same commands: import `nominal` and `scan`,
