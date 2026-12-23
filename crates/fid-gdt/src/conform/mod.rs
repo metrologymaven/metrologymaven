@@ -13,17 +13,21 @@
 //! | setup | Stated, and not by an agent: all points are from one setup and were not moved, best-fitted or scaled. A best fit hides exactly the errors that are looked for. |
 //! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. Also how far a single point can be off, which a mean does not show and which says how far a bow between the points can go unseen. |
 //! | shape | The points say how the surface leans, bends and twists, or how a section is lobed, and with that the value is worked out for the whole surface. The worst of that has to be within the limits. |
+//! | points | Some surface of the kind that is worked out has to be within the stated error of every point. Where none is, the points themselves show a dent, a wave or a bad point ([`least_error`]). |
 //!
 //! What this can prove: flatness, the orientation of a face to one plane, the distance of two faces,
 //! and the diameter, roundness and cylindricity of a whole cylinder. Every other check gives no
 //! [`Proof`], and so never CONFORMS nor NONCONFORMS.
 //!
-//! Four assumptions stay, and every result names them ([`Proof::judged_on`]): between its points a face
+//! Four assumptions stay. The outcome names them in its own sentence ([`ConformEvidence::holds_if`]) and the
+//! result one by one ([`Proof::judged_on`]): between its points a face
 //! is of the second degree but for what the points themselves are off it; a section has no more than
 //! [`WAVES`] waves in a turn, or as many as the caller states, and it changes along the axis by the
 //! second degree; the stated size is right; and no point is further from the surface than
 //! the error that is stated for one. Under these the bounds are worked out exactly or with what the
 //! steps can miss added, so none of them is below what is true ([`face`], [`round`]).
+//! A dent or a wave that no point shows, or that shows by less than the error of a point, passes: more points
+//! are the only help. The search in the tests counts how many bad parts get through that way.
 //! Every number here is provisional: nobody has reviewed these rules.
 
 mod face;
@@ -132,12 +136,119 @@ pub struct Proof {
     /// The greatest distance of a point of the feature from the surface of its datum.
     off_datum: Option<f64>,
     judged_on: Vec<String>,
+    /// How the surface is taken to be between its points.
+    shape: Option<Shape>,
+    /// What the points say against the surface that the bounds rest on.
+    rough: Option<Rough>,
     /// The value at each point: from the middle of the zone, or a size.
     points: Vec<f64>,
     /// Where these points are.
     at: Vec<V3>,
     /// The value of the check.
     value: f64,
+}
+
+/// How a surface is taken to be between its points, as the end of a sentence with "if".
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shape {
+    words: String,
+    /// Whether a place that is outside the limits rests on it too, and not on its own points alone.
+    of_bad_too: bool,
+}
+
+/// What every decision rests on besides [`Shape`].
+const AS_STATED: &str = "what was stated with it is right";
+
+/// The points cannot all be within `error` of a surface as this module takes it to be, and the point that
+/// says so the loudest is at `at`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rough {
+    error: f64,
+    at: V3,
+    /// Such a surface in words.
+    shape: &'static str,
+}
+
+/// How many points [`least_error`] looks at one by one, how often it weighs all of them anew, and how much
+/// work it takes on.
+const LOUDEST: usize = 8;
+const TURNS: usize = 40;
+const MOST_WORK: usize = 2_000_000_000;
+/// The part of a column that has to be its own.
+const OWN: f64 = 1e-9;
+
+/// The least `e` for which the `values` can all be within `e` of a sum of these `columns`, or a little less,
+/// and which of the values is the furthest off. `None` when that is too much work.
+///
+/// Weights that cancel every column cancel the surface, and what is left of the values is that of their
+/// errors alone: at the most `e` times the sum of the weights without their signs. So any such weights give a
+/// lower bound that no surface of this kind can break, and there are no false alarms. Two kinds are
+/// taken here. One is what a value is off the surface of least squares, for each of the values that are the
+/// furthest off. The other is all that the values are off a surface of weighted least squares, each times its
+/// weight; when the weights then grow with what is left, the bound goes up to the least `e` itself (the method of
+/// Lawson).
+fn least_error(values: &[f64], columns: &[Vec<f64>]) -> Option<(f64, usize)> {
+    let work = columns.len() * columns.len() * values.len();
+    if work > MOST_WORK {
+        return None;
+    }
+    let along = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    // Twice, so that what is rounded in the first turn is taken out as well.
+    let clear = |v: &mut Vec<f64>, own: &[Vec<f64>]| {
+        for q in own.iter().chain(own) {
+            let a = along(v, q);
+            v.iter_mut().zip(q).for_each(|(v, q)| *v -= a * q);
+        }
+    };
+    let own = |columns: &mut dyn Iterator<Item = Vec<f64>>| {
+        let mut own: Vec<Vec<f64>> = Vec::new();
+        for mut c in columns {
+            let whole = root(along(&c, &c));
+            clear(&mut c, &own);
+            let left = root(along(&c, &c));
+            if left > OWN * whole {
+                c.iter_mut().for_each(|x| *x /= left);
+                own.push(c);
+            }
+        }
+        own
+    };
+    let even = own(&mut columns.iter().cloned());
+    let mut off = values.to_vec();
+    clear(&mut off, &even);
+    let mut order: Vec<usize> = (0..off.len()).collect();
+    order.sort_by(|a, b| off[*b].abs().total_cmp(&off[*a].abs()));
+    let loudest = *order.first()?;
+    let mut best = 0.0_f64;
+    for i in order.into_iter().take(LOUDEST) {
+        let mut w = vec![0.0; values.len()];
+        *w.get_mut(i)? = 1.0;
+        clear(&mut w, &even);
+        let (left, sum) = (along(&w, &w), w.iter().map(|x| x.abs()).sum::<f64>());
+        if left > 1e-6 {
+            best = best.max(along(&w, values).abs() / sum);
+        }
+    }
+    let mut weights = vec![1.0 / values.len() as f64; values.len()];
+    for _ in 0..TURNS.min(MOST_WORK / work.max(1)) {
+        let roots: Vec<f64> = weights.iter().map(|w| root(*w)).collect();
+        let weighed = |v: &[f64]| v.iter().zip(&roots).map(|(v, r)| v * r).collect::<Vec<_>>();
+        let own = own(&mut columns.iter().map(|c| weighed(c)));
+        let mut left = weighed(values);
+        clear(&mut left, &own);
+        // The weights that cancel the columns are left * root, and the values are off by left / root.
+        let sum = left.iter().zip(&roots).map(|(l, r)| (l * r).abs()).sum::<f64>();
+        let most = left.iter().zip(&roots).filter(|(_, r)| **r > 0.0).map(|(l, r)| (l / r).abs()).fold(0.0, f64::max);
+        if !(sum > 0.0 && most.is_finite()) {
+            break;
+        }
+        best = best.max(along(&left, &left) / sum);
+        if best > 0.999 * most {
+            break;
+        }
+        weights = left.iter().zip(&roots).map(|(l, r)| (l * r).abs() / sum).collect();
+    }
+    Some((best, loudest))
 }
 
 /// What a decision is about.
@@ -165,18 +276,26 @@ impl Question<'_> {
 
 /// That a part conforms. Only [`prove`] makes one.
 #[derive(Debug)]
-pub struct ConformEvidence(());
+pub struct ConformEvidence {
+    holds_if: String,
+}
 
 impl ConformEvidence {
     /// The outcome that this is the evidence for.
     pub fn outcome(&self) -> &'static str {
         "CONFORMS"
     }
+
+    /// What has to be true for that, in words that go on after "if". Whoever shows the outcome shows it too.
+    pub fn holds_if(&self) -> &str {
+        &self.holds_if
+    }
 }
 
 /// That a part does not conform. Only [`refute`] makes one.
 #[derive(Debug)]
 pub struct NonconformEvidence {
+    holds_if: String,
     worst: Option<V3>,
 }
 
@@ -193,6 +312,11 @@ impl NonconformEvidence {
     /// The outcome that this is the evidence for.
     pub fn outcome(&self) -> &'static str {
         "NONCONFORMS"
+    }
+
+    /// What has to be true for that, as for [`ConformEvidence::holds_if`].
+    pub fn holds_if(&self) -> &str {
+        &self.holds_if
     }
 }
 
@@ -269,6 +393,17 @@ pub fn prove(
 ) -> Result<ConformEvidence, Vec<Gap>> {
     let mut gaps = against(proof, q);
     gaps.extend(proof.missing.iter().cloned());
+    if let Some((r, e)) = proof.rough.zip(q.point_error).filter(|(r, e)| r.error > e + ROUNDING) {
+        let text = format!(
+            "The points show something that this calculation does not cover, so it cannot say how the part is between them. No {} comes nearer than {} mm to all of them, and a point is stated to be off by no more than {} mm. There is a dent, a wave or a bad point.",
+            r.shape,
+            mm(r.error),
+            mm(e)
+        );
+        let [x, y, z] = r.at.map(|v| format!("{:.3}", v * 1e3 + 0.0));
+        let next = format!("Clean the place at x {x}, y {y}, z {z} mm and measure it again, with more points around it. If it stays, use a gauge or another way to check the part.");
+        gaps.push(Gap::of("points_not_smooth", text, next));
+    }
     let u_ok = q.u.is_finite() && q.u > 0.0;
     let one_sided = |v: f64, spare: f64| {
         q.limits.0.is_none_or(|l| v - spare >= l - ROUNDING) && q.limits.1.is_none_or(|h| v + spare <= h + ROUNDING)
@@ -307,7 +442,7 @@ pub fn prove(
     }
     gaps.extend(setup);
     if gaps.is_empty() {
-        Ok(ConformEvidence(()))
+        Ok(ConformEvidence { holds_if: proof.holds_if(false) })
     } else {
         Err(gaps)
     }
@@ -435,7 +570,8 @@ pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
         (false, false) => -x,
     };
     let worst = proof.points.iter().zip(&proof.at).max_by(|a, b| far(*a.0).total_cmp(&far(*b.0)));
-    (too_small || too_large).then(|| NonconformEvidence { worst: worst.map(|(_, at)| *at) })
+    (too_small || too_large)
+        .then(|| NonconformEvidence { holds_if: proof.holds_if(true), worst: worst.map(|(_, at)| *at) })
 }
 
 /// Who stated something about a measurement that the program cannot check.
@@ -476,6 +612,31 @@ impl Who {
 }
 
 impl Proof {
+    /// What a decision holds under, in words that go on after "if".
+    fn holds_if(&self, bad: bool) -> String {
+        match self.shape.as_ref().filter(|s| s.of_bad_too || !bad) {
+            Some(s) => format!("{}, and {AS_STATED}", s.words),
+            None => AS_STATED.to_owned(),
+        }
+    }
+
+    /// Keeps the louder of what two surfaces say. When nothing else is missing, points that were not asked are.
+    fn hears(&mut self, other: Option<Rough>) {
+        let Some(r) = other else {
+            if self.missing.is_empty() {
+                self.missing.push(Gap::of(
+                    "points_not_compared",
+                    "These are too many points to work out whether they fit the surface that this calculation takes the part to have.",
+                    "Use fewer points, spread evenly over the surface.",
+                ));
+            }
+            return;
+        };
+        if self.rough.is_none_or(|own| r.error > own.error) {
+            self.rough = Some(r);
+        }
+    }
+
     /// What the result rests on, in words.
     pub fn judged_on(&self) -> &[String] {
         &self.judged_on
@@ -629,6 +790,7 @@ pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> P
     let whole = Some((lin(low, 0.0), lin(high, 0.0)));
     Proof {
         whole,
+        rough: None,
         one_setup: Some(Who::Person),
         places: (Some(lin(low, 1.0)), Some(lin(high, -1.0))),
         ..face::empty(zone, value, 1)
@@ -769,4 +931,32 @@ pub(crate) fn parabolas(t: &[f64]) -> Option<Vec<[f64; 3]>> {
     }
     let inv = inverse(m)?;
     Some(t.iter().map(|x| inv.map(|row| dot(row, phi(*x)))).collect())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Worked out by hand: the nearest line to 0, 1, 0 is at 1/2 and misses each by 1/2; the nearest constant to
+    /// 0, 0, 0, 1 is 1/2; and a parabola goes through any three.
+    #[test]
+    fn the_least_error_is_that_of_the_nearest_surface() {
+        let x = [-1.0, 0.0, 1.0];
+        let (one, line) = (vec![1.0; 3], x.to_vec());
+        let square: Vec<f64> = x.iter().map(|x| x * x).collect();
+        let (e, _) = least_error(&[0.0, 1.0, 0.0], &[one.clone(), line.clone()]).unwrap();
+        assert!((e - 0.5).abs() < 1e-3, "{e}");
+        let (e, at) = least_error(&[0.0, 0.0, 0.0, 1.0], &[vec![1.0; 4]]).unwrap();
+        assert!(e <= 0.5 + 1e-15 && e > 0.499 && at == 3, "{e} {at}");
+        let (e, _) = least_error(&[0.0, 1.0, 0.0], &[one, line, square]).unwrap();
+        assert!(e < 1e-12, "{e}");
+        // The nearest line to x^2 at -1, -0.5, 0, 0.5, 1 is at 1/2 as well, and a column that is twice there is
+        // one column.
+        let x = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let values: Vec<f64> = x.iter().map(|x| x * x).collect();
+        let (e, _) = least_error(&values, &[vec![1.0; 5], x.to_vec(), x.map(|x| 2.0 * x).to_vec()]).unwrap();
+        assert!(e <= 0.5 + 1e-15 && e > 0.499, "{e}");
+        assert!(least_error(&[0.0; 100], &vec![vec![0.0; 100]; 5000]).is_none(), "too much work");
+    }
 }

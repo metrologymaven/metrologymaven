@@ -54,6 +54,9 @@ fn raw(proof: &Proof, limits: Limits, u: f64, of_this_value: bool, point: Option
     match (good, bad) {
         (Ok(e), _) => {
             assert_eq!(e.outcome(), "CONFORMS");
+            // Nobody sees the surface between the points, and the outcome says what it is taken to be.
+            let what = ["only leans, bows and twists", "only lean, bow and twist", "waves per turn"];
+            assert!(what.iter().any(|w| e.holds_if().contains(w)), "{}", e.holds_if());
             (Verdict::Conforms, Vec::new())
         }
         (_, Some(e)) => {
@@ -537,7 +540,10 @@ fn a_refusal_names_what_would_help_the_most() {
         let limits = (Some((20.0 - limit) * MM), Some((20.0 + limit) * MM));
         let q = Question { limits, u: u * MM, of_this_value: true, point_error: Some(point * MM), open: &[] };
         let mut accept = |v: f64| limits.0.is_none_or(|l| v >= l) && limits.1.is_none_or(|h| v <= h);
-        conform::prove(p, &q, &mut accept).map(|_| String::new()).unwrap_or_else(|g| g[0].next.clone())
+        // The points of these holes are up and down by turns, which no wall of five waves is, and the answer says
+        // that first. Here it is about what it says next, or that nothing else is missing.
+        let other = |g: Vec<conform::Gap>| g.into_iter().find(|g| g.code != "points_not_smooth").map(|g| g.next);
+        conform::prove(p, &q, &mut accept).map(|_| String::new()).unwrap_or_else(|g| other(g).unwrap_or_default())
     };
     let heights = [1.0, 15.0, 29.0];
     // 13 points for 5 waves leave gaps of 28 degrees: 4 um at the points can be 1 / cos(69 degrees) =
@@ -555,6 +561,41 @@ fn a_refusal_names_what_would_help_the_most() {
     // Nothing of that alone is enough.
     let said = next(&few, 0.010, 0.001, 0.0005);
     assert!(said.contains("would help the most, but that alone is not enough"), "{said}");
+}
+
+/// A dent that a measured point lies in: the points cannot be those of a surface that only leans, bows and twists,
+/// so the bounds say nothing about the part. The dent can be far deeper between the points.
+#[test]
+fn points_that_show_a_dent_leave_the_part_open() {
+    let limits = (None, Some(0.05));
+    let size = [100.0, 50.0];
+    let dent = |deep: f64| move |x: f64, y: f64| -deep * (-((x - 28.5).powi(2) + (y - 11.875).powi(2)) / 100.0).exp();
+    let flat = |deep: f64| {
+        let p = grid(size, [6, 5], 0.95, dent(deep));
+        verdict(&conform::flatness(&face("the face", &p, rect(100.0, 50.0)), span(&p, 2), true), limits, U, true)
+    };
+    // One point is 8 um down. No such surface is within 2 um of all points, which is what is stated.
+    assert_eq!(flat(0.008), (Verdict::Open, vec!["points_not_smooth"]));
+    assert_eq!(flat(0.001).0, Verdict::Conforms);
+    // Where it is so deep that a point is outside, that place is bad whatever the rest is.
+    assert_eq!(flat(0.1).0, Verdict::Nonconforms);
+
+    // Seven waves in a bore that is taken to have no more than five.
+    let limits = (Some(19.95), Some(20.05));
+    let bore = |high: f64, waves: usize| {
+        let points = rings(&WHOLE, 24, |a, _| 10.0 + high * (7.0 * a).cos()).concat();
+        let tube = Tube { length: Some(30.0 * MM), waves };
+        verdict(&conform::diameter(&points, AXIS, tube, 20.0 * MM), limits, U, true)
+    };
+    assert_eq!(bore(0.004, 5), (Verdict::Open, vec!["points_not_smooth"]));
+    assert_eq!(bore(0.004, 7).0, Verdict::Conforms);
+    assert_eq!(bore(0.001, 5).0, Verdict::Conforms);
+    // Also about an axis that is 0.2 mm beside the bore, where the radii differ by a hundred times as much.
+    let points = rings(&WHOLE, 24, |a, _| 10.0 + 0.004 * (7.0 * a).cos()).concat();
+    let tube = Tube { length: Some(30.0 * MM), waves: 5 };
+    let aside = ([0.2 * MM, 0.0, 0.0], AXIS.1);
+    let gaps = verdict(&conform::diameter(&points, aside, tube, 20.0 * MM), limits, U, true).1;
+    assert!(gaps.contains(&"points_not_smooth"), "{gaps:?}");
 }
 
 /// Every section of this tapered bore is a circle, and the pairs of points stand 0.95 mm above and below

@@ -47,7 +47,10 @@
 //! With U to 0 and sections at one height only the second is left, about a thousandth of M.
 
 use super::face::{empty, lean};
-use super::{across, dot, mm, parabolas, principal, root, sub, Gap, Lin, Proof, MAX_WAVES, MIN_WAVES, V3};
+use super::{
+    across, dot, inverse, least_error, mm, parabolas, principal, root, sub, unit, Gap, Lin, Proof, Rough, Shape,
+    MAX_WAVES, MIN_WAVES, V3,
+};
 use crate::evidence::{enough, Spread, SAME_PLACE};
 use fid_num::f::{atan2, cos, sin};
 use std::f64::consts::{PI, TAU};
@@ -404,6 +407,12 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
         sections.len(),
         if sections.len() == LEAST { ", and with three sections none of these shows at all" } else { " unless a section lies in it" }
     ));
+    proof.shape = Some(Shape {
+        words: format!(
+            "the wall between the points has at most {waves} waves per turn and only taper and barrel along it"
+        ),
+        of_bad_too: true,
+    });
     if sections.len() < LEAST {
         let text = format!("The points are in {} sections, so taper and barrel cannot both be seen.", sections.len());
         let next = format!("Measure {LEAST} sections or more: near both ends and in the middle, each at one height.");
@@ -444,10 +453,79 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
     carried
 }
 
-/// The points in coordinates across and along an axis, by section.
-fn seen(points: &[V3], p: V3, d: V3, length: Option<f64>) -> Option<Vec<Vec<V3>>> {
+/// What points say against a wall whose radius has no more than
+/// these waves around and is of the second degree along, each wave by itself.
+///
+/// The axis that comes in can be beside the wall or lean to it by far more than the wall is out of round, and
+/// waves about such an axis are no waves of the wall. So the axis is brought to the middle of these points first.
+fn rough(points: &[V3], (p, d): (V3, V3), waves: usize) -> Option<Rough> {
+    let mut axis = (p, d);
+    for _ in 0..3 {
+        axis = centred(points, axis).unwrap_or(axis);
+    }
+    let local = &beside(points, axis.0, axis.1)?;
+    let radii: Vec<f64> = local.iter().map(|p| root(p[0] * p[0] + p[1] * p[1])).collect();
+    let angles: Option<Vec<f64>> = local.iter().map(|p| atan2(p[1], p[0]).ok()).collect();
+    let angles = angles?;
+    let of =
+        |v: &mut dyn Iterator<Item = f64>| v.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
+    let (low, high) = of(&mut radii.iter().copied());
+    let (from, to) = of(&mut local.iter().map(|p| p[2]));
+    if !(low > 0.0 && to > from) {
+        return None;
+    }
+    let along: Vec<f64> = local.iter().map(|p| (2.0 * p[2] - from - to) / (to - from)).collect();
+    let shapes: [fn(f64) -> f64; 3] = [|_| 1.0, |t| t, |t| t * t];
+    let mut columns = Vec::with_capacity(3 * (2 * waves + 1));
+    for n in 0..=waves {
+        for f in [cos, sin].into_iter().take(if n == 0 { 1 } else { 2 }) {
+            let around: Vec<f64> = angles.iter().map(|a| f(n as f64 * a).unwrap_or(0.0)).collect();
+            for shape in shapes {
+                columns.push(around.iter().zip(&along).map(|(a, t)| a * shape(*t)).collect());
+            }
+        }
+    }
+    // The axis is still not quite that of the wall. A section that is beside it is a wave but for its square, and its
+    // angles turn by as much; where the axis leans, the heights around a section differ and with them its waves.
+    let off = (high - low) * (high - low);
+    let bent = (1.0 + 2.0 * waves as f64) * off / (2.0 * low) + 4.0 * off * low / ((to - from) * (to - from));
+    let (error, i) = least_error(&radii, &columns)?;
+    Some(Rough { error: error - bent, at: *points.get(i)?, shape: "wall with that many waves, taper and barrel" })
+}
+
+/// The axis after one step to the middle of the points: least squares of the radii with a radius, a shift and a
+/// lean.
+fn centred(points: &[V3], (p, d): (V3, V3)) -> Option<(V3, V3)> {
     let (u, v) = across(d)?;
-    let local: Vec<V3> = points.iter().map(|q| sub(*q, p)).map(|w| [dot(w, u), dot(w, v), dot(w, d)]).collect();
+    let local = beside(points, p, d)?;
+    let (from, to) = local.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| (l.min(q[2]), h.max(q[2])));
+    let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0);
+    let (mut m, mut b) = ([[0.0; 5]; 5], [0.0; 5]);
+    for q in &local {
+        let r = root(q[0] * q[0] + q[1] * q[1]);
+        let (c, s, t) = (q[0] / r, q[1] / r, (q[2] - middle) / half);
+        let row = [1.0, c, s, t * c, t * s];
+        for i in 0..5 {
+            b[i] += row[i] * r;
+            (0..5).for_each(|k| m[i][k] += row[i] * row[k]);
+        }
+    }
+    let x = inverse(m)?.map(|row| row.iter().zip(&b).map(|(a, b)| a * b).sum::<f64>());
+    let (shift, lean) = ([x[1], x[2]], [x[3] / half, x[4] / half]);
+    let to = |at: V3, [a, b]: [f64; 2], along: f64| [0, 1, 2].map(|i| at[i] + a * u[i] + b * v[i] + along * d[i]);
+    let axis = (to(p, shift, middle), unit(to(d, lean, 0.0))?);
+    axis.0.iter().chain(&axis.1).all(|x| x.is_finite()).then_some(axis)
+}
+
+/// The points in coordinates across and along an axis.
+fn beside(points: &[V3], p: V3, d: V3) -> Option<Vec<V3>> {
+    let (u, v) = across(d)?;
+    Some(points.iter().map(|q| sub(*q, p)).map(|w| [dot(w, u), dot(w, v), dot(w, d)]).collect())
+}
+
+/// [`beside`], by section.
+fn seen(points: &[V3], p: V3, d: V3, length: Option<f64>) -> Option<Vec<Vec<V3>>> {
+    let local = beside(points, p, d)?;
     let length = length.unwrap_or_else(|| {
         let (l, h) = local.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), q| (l.min(q[2]), h.max(q[2])));
         h - l
@@ -499,6 +577,7 @@ pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proo
         let (low, high) = (value.min(2.0 * low), value.max(2.0 * high));
         Some((Lin { at: low, per_u: -per_u }, Lin { at: high, per_u }))
     });
+    proof.hears(rough(points, (p, d), tube.waves()));
     // The mean diameter of a section is that of some direction or less, and that of another or more.
     // Points at different heights say it but for what the radius changes in between.
     let steep = steep(&sections, tube);
@@ -574,6 +653,7 @@ pub fn cylindricity(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64, by:
         let (low, high) = radii(c, sections)?;
         Some((Lin { at: 0.0, per_u: 0.0 }, Lin { at: value.max(high - low), per_u: c.gain() - 1.0 }))
     });
+    proof.hears(rough(points, (p, d), tube.waves()));
     let mean = off.iter().sum::<f64>() / off.len() as f64;
     let at = match by {
         Reference::Least => Some(value * (1.0 - CYLINDER_GAP)),
@@ -656,6 +736,7 @@ pub fn roundness(sections: &[Vec<V3>], tube: Tube, value: f64, least: bool) -> P
         let oval = ends.1 * lean * lean;
         Some((Lin { at: 0.0, per_u: 0.0 }, Lin { at: value.max(most + 2.0 * more + oval), per_u: c.gain() - 1.0 }))
     });
+    proof.hears(rough(&proof.at, (p, d), tube.waves()));
     let level = own.iter().map(|s| s.level).fold(0.0, f64::max);
     if let Some(off) = off_level(steep(&own, tube), level).filter(|_| least && slant.is_finite()) {
         // Every point can be that far in or out, so a zone can be wider by twice as much.

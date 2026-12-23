@@ -20,8 +20,8 @@
 //! of an angle with the size made larger by what lies between two steps ([`frames`]).
 
 use super::{
-    across, between_points, cross, dot, inverse, mm, principal, root, sub, unit, Extent, Gap, Lin, Proof, MAX_EMPTY,
-    MAX_GAIN, V3,
+    across, between_points, cross, dot, inverse, least_error, mm, principal, root, sub, unit, Extent, Gap, Lin, Proof,
+    Rough, Shape, MAX_EMPTY, MAX_GAIN, V3,
 };
 use crate::evidence::{enough, Spread};
 use fid_num::f::{atan2, cos, sin};
@@ -71,6 +71,7 @@ struct Surface {
     known: bool,
     judged_on: Option<String>,
     beyond: f64,
+    rough: Option<Rough>,
 }
 
 /// One way in which the face can lie about its points.
@@ -361,6 +362,7 @@ impl Surface {
             known: false,
             judged_on: None,
             beyond: 0.0,
+            rough: None,
         };
         s.extend(face, area);
         s.known = s.missing.is_empty() && s.model.is_some();
@@ -511,6 +513,20 @@ impl Surface {
             return;
         };
         let coef = inv.map(|row| six(row, b));
+        let heights: Vec<f64> = self.local.iter().map(|p| p[2]).collect();
+        let seen: Vec<[f64; 6]> = self.local.iter().map(|p| phi(p[0] / size[0], p[1] / size[1])).collect();
+        let columns: Vec<Vec<f64>> = (0..6).map(|k| seen.iter().map(|f| f[k]).collect()).collect();
+        // The plane that the heights are above leans a little, so places are off by a slope of a height, and the
+        // surface has a slope there too.
+        let (low, high) = range(heights.iter().copied());
+        let bent = 4.0 * (high - low).powi(3) / (size[0].min(size[1]) * size[0].min(size[1]));
+        self.rough = least_error(&heights, &columns).and_then(|(error, i)| {
+            Some(Rough {
+                error: error - bent,
+                at: *face.points.get(i)?,
+                shape: "surface that only leans, bows and twists",
+            })
+        });
         let off = range(self.local.iter().map(|p| p[2] - six(coef, phi(p[0] / size[0], p[1] / size[1]))));
         let frames = if round {
             let Some(mids) = middles(&outmost, size[0]) else {
@@ -604,6 +620,8 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         one_setup: None,
         off_datum: None,
         judged_on: vec![between_points(points)],
+        shape: None,
+        rough: None,
         points: Vec::new(),
         at: Vec::new(),
         value,
@@ -628,6 +646,13 @@ fn take(proof: &mut Proof, face: &Face<'_>) -> Option<Surface> {
     proof.missing.append(&mut s.missing);
     proof.judged_on.extend(s.judged_on.take());
     proof.beyond = proof.beyond.max(s.beyond);
+    proof.hears(s.rough);
+    // With a second face a bad place rests on how that one is.
+    proof.shape = Some(if proof.shape.is_none() {
+        Shape { words: "the surface between the points only leans, bows and twists".to_owned(), of_bad_too: false }
+    } else {
+        Shape { words: "both surfaces between their points only lean, bow and twist".to_owned(), of_bad_too: true }
+    });
     Some(s)
 }
 

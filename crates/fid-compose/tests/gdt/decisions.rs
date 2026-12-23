@@ -52,7 +52,12 @@ fn a_recorded_decision_is_in_the_list_and_a_trial_is_not() {
 
     let kept = ok(&mut t, RECORD, &deciding(&c.char, &c.run));
     assert!(flag(&kept, "stored"), "{kept:?}");
-    for k in ["outcome", "reason", "rule", "value", "upper_limit", "judged_on", "one_setup_stated_by"] {
+    let holds = id(&kept, "holds_if");
+    assert_eq!(
+        holds,
+        "the surface between the points only leans, bows and twists, and what was stated with it is right"
+    );
+    for k in ["outcome", "holds_if", "reason", "rule", "value", "upper_limit", "judged_on", "one_setup_stated_by"] {
         assert_eq!(member(&kept, &[k]), member(&trial, &[k]), "{k}");
     }
     let before = rows(&mut t);
@@ -67,7 +72,16 @@ fn a_recorded_decision_is_in_the_list_and_a_trial_is_not() {
         }
     };
     let rule = "dr:simple-acceptance@1";
-    is(row, &[("uncertainty", "0.0002"), ("uncertainty_kind", "declared"), ("coverage_factor", "2"), ("rule", rule)]);
+    is(
+        row,
+        &[
+            ("holds_if", &holds),
+            ("uncertainty", "0.0002"),
+            ("uncertainty_kind", "declared"),
+            ("coverage_factor", "2"),
+            ("rule", rule),
+        ],
+    );
     assert!(flag(row, "claimed") && !flag(row, "decided_before") && !flag(row, "rule_changed_after_measurement"));
     assert!(!marks(row).contains(&"uncertainty_unknown".to_owned()), "{row:?}");
     let [one] = &array(row, "decisions")[..] else { panic!("{row:?}") };

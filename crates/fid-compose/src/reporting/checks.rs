@@ -24,6 +24,8 @@ pub(super) struct Check {
     pub limits: String,
     /// As the answer to the decision has it, such as `CONFORMS`.
     pub outcome: String,
+    /// What has to be true for the outcome, to be read after "if".
+    pub holds_if: Option<String>,
     /// Why there is no decision, a sentence each.
     pub why: Vec<String>,
     /// What the value and the decision rest on, a sentence each.
@@ -56,13 +58,14 @@ fn sentences(value: &CValue, key: &str) -> Vec<String> {
     all.iter().filter_map(|s| if let Str(s) = s { Some(s.clone()) } else { None }).collect()
 }
 
-/// The words for an outcome: the code of the answer, and what it means where that is no decision.
-pub(super) fn words(outcome: &str) -> String {
+/// The words for an outcome: the code of the answer, and what it means where that is no decision, or what has
+/// to be true for it where it is one.
+pub(super) fn words(outcome: &str, holds_if: Option<&str>) -> String {
     let means = match outcome {
         "NOT_DECIDABLE" => "not decided",
         "NOT_EVALUATED" => "not decided yet",
         "STALE" => "out of date",
-        _ => return outcome.to_owned(),
+        _ => return holds_if.map_or_else(|| outcome.to_owned(), |what| format!("{outcome}, if {what}")),
     };
     format!("{outcome} ({means})")
 }
@@ -157,6 +160,7 @@ impl Check {
             uncertainty,
             limits: limits(row),
             outcome: text(row, "decision").unwrap_or_else(|| "NOT_EVALUATED".to_owned()),
+            holds_if: text(row, "holds_if"),
             why: why(result),
             rests: rests(result),
         }
@@ -199,11 +203,13 @@ impl Checks {
     /// How many checks have which outcome, the worst first and one kind in a line.
     pub fn first(&self) -> Vec<String> {
         let one = |[one, more]: [&str; 2], is: &dyn Fn(&str) -> bool| {
+            let sure = |c: &Check| !is(&c.outcome) || c.holds_if.is_none();
+            let and = if self.all.iter().all(sure) { "." } else { ". What has to be true for that is in the table." };
             let names: Vec<&str> = self.all.iter().filter(|c| is(&c.outcome)).map(|c| c.name.as_str()).collect();
             let says = if names.len() == 1 { one } else { more };
             let checked = if self.all.len() == 1 { "check" } else { "checks" };
             (!names.is_empty())
-                .then(|| format!("{} of {} {checked} {says}: {}.", names.len(), self.all.len(), names.join(", ")))
+                .then(|| format!("{} of {} {checked} {says}: {}{and}", names.len(), self.all.len(), names.join(", ")))
         };
         let decided = ["CONFORMS", "NONCONFORMS"];
         [
@@ -231,6 +237,7 @@ mod tests {
             uncertainty: String::new(),
             limits: String::new(),
             outcome: outcome.to_owned(),
+            holds_if: None,
             why: vec![],
             rests: vec![],
         };

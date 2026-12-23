@@ -10,7 +10,7 @@
 
 use super::list::short;
 use crate::chars::dprof::store::parse_principal;
-use crate::evidence::{JUDGED_ON, STATED_BY};
+use crate::evidence::{HOLDS_IF, JUDGED_ON, STATED_BY};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -120,6 +120,17 @@ impl Decision {
         }
     }
 
+    /// What has to be true for a CONFORMS or a NONCONFORMS. A decision that was stored before this was
+    /// told has it in general words.
+    fn holds_if(&self) -> CValue {
+        match (self.said(HOLDS_IF), str_of(self.answer(), "outcome")) {
+            (CValue::Null, Some("CONFORMS" | "NONCONFORMS")) => {
+                text("the surface between the points is as the calculation takes it to be, and what was stated with it is right")
+            }
+            (said, _) => said,
+        }
+    }
+
     /// The number in `{"mm": x}` or the like, as a decimal text, and its unit.
     fn number(&self, k: &str) -> (CValue, CValue) {
         match self.said(k) {
@@ -149,6 +160,7 @@ impl Decision {
             ("by", text(self.by.as_str())),
             ("coverage_factor", self.number("coverage_factor").0),
             ("entry", text(self.entry.as_str())),
+            (HOLDS_IF, self.holds_if()),
             (JUDGED_ON, self.judged_on()),
             ("kernel_version", get(&self.body, "kernel_version").cloned().unwrap_or(CValue::Null)),
             ("lower", self.number("lower_limit").0),
@@ -217,6 +229,7 @@ pub fn decide_row(
                 ("claimed", CValue::Bool(true)),
                 ("coverage_factor", d.number("coverage_factor").0),
                 ("decision", d.said("outcome")),
+                (HOLDS_IF, d.holds_if()),
                 // With the numbers of the decision, such as the error of a point.
                 (JUDGED_ON, d.judged_on()),
                 ("reason", d.said("reason")),
@@ -241,22 +254,24 @@ pub fn decide_row(
 }
 
 /// The members of a row that nobody has decided on.
-pub(super) fn none() -> [(&'static str, CValue); 4] {
+pub(super) fn none() -> [(&'static str, CValue); 5] {
     [
         ("decided_before", CValue::Bool(false)),
         ("decisions", CValue::Arr(Vec::new())),
         ("decisions_total", CValue::Num(0.0)),
+        (HOLDS_IF, CValue::Null),
         ("rule_changed_after_measurement", CValue::Bool(false)),
     ]
 }
 
 /// The members of a stored decision in a row, with what they mean and whether they can be null.
-pub(super) const SHOWN: [(&str, bool, &str); 22] = [
+pub(super) const SHOWN: [(&str, bool, &str); 23] = [
     ("algorithm", true, "The method that gave the value."),
     ("basis", false, "Where the uncertainty comes from, in the words of whoever stated it."),
     ("by", false, "Who asked for the decision: human, script or agent."),
     ("coverage_factor", true, "The coverage factor, a decimal text."),
     ("entry", false, "The journal entry of the decision."),
+    (HOLDS_IF, true, "What has to be true for the outcome, to be read after \"if\"."),
     (JUDGED_ON, false, "What the decision rests on and the program cannot check, a sentence each."),
     ("kernel_version", true, "The version of the kernel that gave the value."),
     ("lower", true, "The lower limit that was used, a decimal text."),

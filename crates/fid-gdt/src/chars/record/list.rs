@@ -381,6 +381,7 @@ fn row_schema() -> CValue {
             ("declared_input", yes(said("declared_input"))),
             ("deviation", maybe("The value less the nominal one, a decimal text.")),
             ("digest", types(&["string"], "The digest of the record.")),
+            (evidence::HOLDS_IF, maybe("What has to be true for a CONFORMS or a NONCONFORMS, to be read after \"if\". Whoever shows the decision shows this beside it.")),
             ("id", types(&["string"], "The ID of the result.")),
             ("imported", yes(said("imported"))),
             (evidence::JUDGED_ON, judged_on),

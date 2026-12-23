@@ -901,6 +901,8 @@ struct Tally {
     faults: [[usize; 3]; 5],
     /// All parts that passed, and those of them of which the points show the same.
     passed: [usize; 2],
+    /// Bad and good parts that are open only because the points show such a thing by themselves.
+    heard: [usize; 2],
     /// The least that the bound was, as a part of what is true, and how far below at the most.
     ratio: f64,
     short: f64,
@@ -921,6 +923,7 @@ const NONE: Tally = Tally {
     sharp_fail: 0,
     faults: [[0; 3]; 5],
     passed: [0; 2],
+    heard: [0; 2],
     ratio: f64::INFINITY,
     short: 0.0,
 };
@@ -977,6 +980,11 @@ fn rest(rows: &[Row]) -> f64 {
 
 impl Case {
     fn verdict(&self, limits: Limits) -> Verdict {
+        self.said(limits).0
+    }
+
+    /// The verdict, and why there is none.
+    fn said(&self, limits: Limits) -> (Verdict, Vec<&'static str>) {
         let mm = |x: Option<f64>| x.map(|x| x * 1e-3);
         judged(
             &self.proof,
@@ -985,7 +993,6 @@ impl Case {
             true,
             Some(self.point.unwrap_or(self.u / 2.0) * 1e-3),
         )
-        .0
     }
 
     /// What the bounds grow with.
@@ -1043,7 +1050,9 @@ impl Tally {
         }
 
         let (l, h) = c.limits;
-        let v = c.verdict(c.limits);
+        let (v, why) = c.said(c.limits);
+        // Nothing but its points stands against this part.
+        let heard = why == ["points_not_smooth"];
         // By how much the worst place is outside: surely, and at the most.
         let outside = |t: V2| l.map_or(f64::NEG_INFINITY, |l| l - t[0]).max(h.map_or(f64::NEG_INFINITY, |h| t[1] - h));
         let (surely, most) = (outside(c.truth), outside(c.within));
@@ -1054,6 +1063,9 @@ impl Tally {
             self.passed[0] += 1;
             self.passed[1] += usize::from(shown);
         }
+        // Bad and good parts that would have passed if nobody had asked the points.
+        self.heard[0] += usize::from(heard && surely > spare);
+        self.heard[1] += usize::from(heard && most <= 0.0);
         if surely > spare {
             let k = FAULTS.iter().position(|f| *f == c.fault).unwrap();
             let one = [true, v == Verdict::Conforms, v == Verdict::Conforms && shown].map(usize::from);
@@ -1101,9 +1113,15 @@ impl Tally {
         self.false_fail += b.false_fail;
         self.sharp_pass += b.sharp_pass;
         self.sharp_fail += b.sharp_fail;
-        let of = |t: &Tally| t.faults.concat().into_iter().chain(t.passed).collect::<Vec<_>>();
+        let of = |t: &Tally| t.faults.concat().into_iter().chain(t.passed).chain(t.heard).collect::<Vec<_>>();
         let more = of(b);
-        self.faults.iter_mut().flatten().chain(&mut self.passed).zip(more).for_each(|(a, b)| *a += b);
+        self.faults
+            .iter_mut()
+            .flatten()
+            .chain(&mut self.passed)
+            .chain(&mut self.heard)
+            .zip(more)
+            .for_each(|(a, b)| *a += b);
         self.ratio = self.ratio.min(b.ratio);
         self.short = self.short.max(b.short);
     }
@@ -1379,9 +1397,10 @@ fn about(d: &mut Dice, [l, h]: V2, near: f64, zero: f64) -> Limits {
 }
 
 fn search(parts: usize, wild: bool) -> [Tally; 8] {
-    // Two sets of parts, each the same in every run. The second is one of a review.
+    // Two sets of parts, each the same in every run. The second is one of a review. Others: FID_SEED=1.
     let mut sum = [NONE; 8];
-    for seed in [0x5eed_0000, 0x1b2d_7700] {
+    let more = std::env::var("FID_SEED").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    for seed in [0x5eed_0000 + (more << 40), 0x1b2d_7700 + (more << 40)] {
         sum.iter_mut().zip(search_of(seed, parts / 2, wild)).for_each(|(a, b)| a.add(&b));
     }
     for (t, name) in sum.iter().zip(NAMES) {
@@ -1473,6 +1492,8 @@ fn no_part_within_the_assumptions_gets_a_false_answer() {
     println!("within the assumptions: {} parts passed, and the points of {} show a fault", count(0), count(1));
     for (t, name) in all.iter().zip(NAMES) {
         assert_eq!((t.sharp_pass, t.sharp_fail, t.false_pass, t.false_fail), (0, 0, 0, 0), "{name}");
+        // The points of such a part never speak against it.
+        assert_eq!(t.heard, [0, 0], "{name}");
         // Neither is any bound below what is true of the part.
         assert!(t.short < TINY, "{name}: {t:?}");
         // A proof that nothing ever passes would be worth nothing.
@@ -1498,6 +1519,7 @@ fn parts_beyond_the_assumptions_are_counted() {
     for (name, [bad, passed, shown]) in FAULTS.iter().zip(sum.faults) {
         println!("  {name:30} {bad:6} bad parts, {passed:3} passed, {shown:3} of them with points that show it");
     }
+    println!("  open only because of what the points show: {} bad and {} good parts", sum.heard[0], sum.heard[1]);
     println!("  of {} parts that passed the points of {} show a fault", sum.passed[0], sum.passed[1]);
     for (t, name) in all.iter().zip(NAMES) {
         assert!(

@@ -184,7 +184,9 @@ fn notices(result: &CValue, s: &mut String) {
     let outcome = text(o.get("outcome"));
     let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
     if let Some(outcome) = outcome {
-        s.push_str(&format!("outcome: {outcome}\n"));
+        // A decision on a part stands with what has to be true for it.
+        let holds = text(o.get("holds_if")).map_or_else(String::new, |t| format!(", if {t}"));
+        s.push_str(&format!("outcome: {outcome}{holds}\n"));
     }
     if let Some(CValue::Obj(e)) = error {
         for (label, key) in [("reason", "text"), ("advice", "advice")] {

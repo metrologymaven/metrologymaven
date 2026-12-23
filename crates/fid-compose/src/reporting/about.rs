@@ -520,7 +520,12 @@ fn check_table(checks: &Checks) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
         let mut row = vec![strong(cell(&c.name))];
         row.extend(part.then(|| cell(&c.part)));
         row.extend(run.then(|| cell(&c.run)));
-        row.extend([number(&c.value), cell(&c.uncertainty), cell(&c.limits), strong(cell(&words(&c.outcome)))]);
+        row.extend([
+            number(&c.value),
+            cell(&c.uncertainty),
+            cell(&c.limits),
+            strong(cell(&words(&c.outcome, c.holds_if.as_deref()))),
+        ]);
         row.push(cell(&c.why.join(" ")));
         row
     };

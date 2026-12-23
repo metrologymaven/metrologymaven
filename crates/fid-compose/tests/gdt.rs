@@ -201,8 +201,9 @@ fn points_to_datums_to_results_to_decisions() {
     let bottom = given(&mut t, "bottom", &grid(|u, v| [50.0 * u, 30.0 * v, 0.0]));
     let front = given(&mut t, "front", &grid(|u, v| [50.0 * u, 0.0, 10.0 * v]));
     let left = given(&mut t, "left", &grid(|u, v| [0.0, 30.0 * u, 10.0 * v]));
-    // The top: a chequerboard of +5 and -5 um. No tilt makes a slab of less than 10 um hold it.
-    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (1.0 - 2.0 * ((u + v) % 2.0))]));
+    // The top is twisted: two opposite corners are 5 um up and the other two 5 um down. No tilt makes a slab
+    // of less than 10 um hold it.
+    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (u - 1.0) * (v - 1.0)]));
     // A hole of diameter 10.020 mm at (30, 20), as exact points of a 3-4-5 circle at three heights.
     let (mut wall, mut ring) = (Vec::new(), Vec::new());
     for (x, y) in [
@@ -307,8 +308,7 @@ fn points_to_datums_to_results_to_decisions() {
     near(member(&shown, &["axes", "y"]), [0.8, -0.6, 0.0]);
 
     // Decisions with U = 3 um. The points are 10 um from the lowest to the highest, but between them
-    // and at the edges the top can be worse: a surface of the second degree through a chequerboard,
-    // with what the points are off it, is 20 um high, and the uncertainty comes on top.
+    // and at the edges the top can be worse by the errors of the points, and the uncertainty comes on top.
     let decide = |t: &mut Track, char: &str, rule: &str| {
         let params = [
             ("char", s(char)),
@@ -664,12 +664,25 @@ fn orientation_and_position_in_the_datum_frame() {
     assert_eq!(id(&result, "frame"), "drf");
     payload_is_valid(&result);
     assert_eq!(member(&result, &["datum_mobility", "within_envelope"]), CValue::Bool(true));
-    // The value is on the limit, and that is not enough for the whole face with U = 4 um. The worst
-    // that it can be is 20 um for the surface through these points, and the uncertainty some times
-    // over: at the edges of the face and by the lean of the datum.
+    // Points that go up and down by turns by more than their error are on no face that only leans, bows and
+    // twists, and nobody knows how deep it is between them. So this stays open with a wide tolerance too.
+    open_because(&mut t, &char, &run, "points_not_smooth");
+    set_tolerance(&mut t, &char, "0.050");
+    open_because(&mut t, &char, &run, "points_not_smooth");
+
+    // A twisted top is as wide, and the calculation covers it.
+    let twisted = given(&mut t, "twisted", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (u - 1.0) * (v - 1.0)]));
+    let char = characteristic(&mut t, &plan, "twisted", &located("Parallelism", "0.010", "planar", "A", None));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&twisted)), whole.clone(), one_setup()];
+    measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.010, "mm");
+    // The value is on the limit, and that is not enough for the whole face with U = 4 um: the uncertainty
+    // comes on top some times over, at the edges of the face and by the lean of the datum.
     open_because(&mut t, &char, &run, "range_not_within");
     set_tolerance(&mut t, &char, "0.050");
-    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+    let d = decision(&mut t, &char, &run, "mm");
+    assert_eq!(id(&d, "outcome"), "CONFORMS");
+    // Two faces are behind it, and the outcome says what both are taken to be.
+    assert!(id(&d, "holds_if").starts_with("both surfaces between their points only lean, bow and twist"), "{d:?}");
 
     // A top that rises 40 um over 60 mm has a flatness of 0 and a parallelism of 40 um.
     let slope = given(&mut t, "slope", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));

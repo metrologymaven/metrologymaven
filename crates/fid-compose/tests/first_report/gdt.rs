@@ -122,7 +122,11 @@ fn points_become_a_flatness_a_position_and_a_report() {
     for (format, shown) in all_formats(&pc, &new_report(&pc), "gdt") {
         println!("{format}: {shown}");
         let shown = plain(&shown);
-        let one = ["1 (Flatness)", "0.002 mm", "0.004 mm (k = 2)", "at most 0.05 mm", "CONFORMS"];
+        let holds = "CONFORMS, if the surface between the points only leans, bows and twists, and what was stated with it is right";
+        let first = "1 of 2 checks conforms: 1 (Flatness). What has to be true for that is in the table.";
+        let one = ["1 (Flatness)", "0.002 mm", "0.004 mm (k = 2)", "at most 0.05 mm", holds];
+        // These two have the tables alone.
+        assert!(["CSV", "XLSX"].contains(&format) || shown.contains(first), "{format}: {shown}");
         let other = ["2 (Position)", "0.1 mm", "at most 0.08 mm", "NOT_DECIDABLE (not decided)"];
         let rests =
             ["Decided by a script with the rule dr:simple-acceptance@1.", "provisional", "certificate of the machine"];

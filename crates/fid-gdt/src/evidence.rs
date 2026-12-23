@@ -265,6 +265,9 @@ impl Evidence {
     }
 }
 
+/// What has to be true for a CONFORMS or a NONCONFORMS, in words that go on after "if"; whoever shows such an
+/// outcome shows it beside it.
+pub const HOLDS_IF: &str = "holds_if";
 /// What a result rests on, in words.
 pub const JUDGED_ON: &str = "judged_on";
 /// Who stated that all points are from one setup, as a code.

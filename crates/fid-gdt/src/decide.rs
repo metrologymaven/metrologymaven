@@ -332,16 +332,20 @@ pub fn decide(
     let kernel = record.outcome();
     let mut accept = |v: f64| at(v).is_ok_and(|r| r.outcome().accepts());
     // The words for the outcome come from the evidence, so there is no other way to them.
-    let mut advice = None;
+    let (mut advice, mut holds_if) = (None, CValue::Null);
     let (outcome, gaps) = match (&proof.proof, kernel.reason()) {
         // What the kernel cannot decide by itself keeps its own reason.
         (_, Some(_)) => (NOT_DECIDABLE, proof.open()),
         (None, None) => (NOT_DECIDABLE, proof.open()),
         (Some(p), None) => match conform::prove(p, &question, &mut accept) {
-            Ok(evidence) => (evidence.outcome(), Vec::new()),
+            Ok(evidence) => {
+                holds_if = text(evidence.holds_if());
+                (evidence.outcome(), Vec::new())
+            }
             Err(gaps) => match conform::refute(p, &question) {
                 Some(evidence) => {
                     advice = Some(evidence.advice());
+                    holds_if = text(evidence.holds_if());
                     (evidence.outcome(), Vec::new())
                 }
                 None => (NOT_DECIDABLE, gaps),
@@ -374,6 +378,7 @@ pub fn decide(
         ("coverage_factor", CValue::Num(req.coverage_factor)),
         ("expanded_uncertainty", readable(expanded, &tolerance.unit)),
         ("flags", CValue::Arr(flags.iter().map(|f| text(f)).collect())),
+        (evidence::HOLDS_IF, holds_if),
         judged_on,
         stated_by,
         ("limitations", CValue::Arr(proof.limitations.iter().map(|l| text(l)).collect())),
@@ -432,7 +437,7 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run` and
 /// `point_error_basis`, and whether the decision is `stored`.
-const RESULT: [(&str, &[&str]); 27] = [
+const RESULT: [(&str, &[&str]); 28] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
@@ -440,6 +445,7 @@ const RESULT: [(&str, &[&str]); 27] = [
     ("coverage_factor", &["number"]),
     ("expanded_uncertainty", &["object"]),
     ("flags", &["array"]),
+    (evidence::HOLDS_IF, &["string", "null"]),
     ("interpretation", &["string"]),
     ("judged_on", &["array"]),
     ("label", &["string"]),
@@ -515,10 +521,16 @@ fn shaped(
             ("type", text("object")),
         ])
     };
-    let of = |k: &str, types: &[&str]| match types {
+    let of = |k: &str, types: &[&str]| {
+        match types {
         ["object", ..] => measured_schema(types, &["deg", "mm"]),
         ["number", ..] => described(types, "dimensionless", "1", k),
+        _ if k == evidence::HOLDS_IF => obj([
+            ("description", text("What has to be true for a CONFORMS or a NONCONFORMS, to be read after \"if\". Show the two together: the program cannot see the surface between the points.")),
+            ("type", strs(types)),
+        ]),
         _ => obj([("type", strs(types))]),
+    }
     };
     let mut result: std::collections::BTreeMap<String, CValue> =
         RESULT.iter().map(|(k, t)| ((*k).to_owned(), of(k, t))).collect();
