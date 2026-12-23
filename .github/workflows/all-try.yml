@@ -4,7 +4,7 @@ name: all-try
 on:
   push:
     branches: [claude/mm-release]
-    paths: [".github/workflows/all-try.yml", ".github/try/**"]
+    paths: [".github/workflows/all-try.yml"]
 permissions:
   contents: read
 concurrency:
@@ -14,72 +14,40 @@ defaults:
   run:
     shell: bash
 env:
-  BASE: ebe50add2
+  BASE: 9349f34ca9d27cafde22beab060f2031c8a2a294
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
 jobs:
-  way:
-    name: first way (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+  namespace:
+    name: a mount namespace on the normal Linux machine
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 0
-      - name: The tested base
-        run: |
-          cp -R .github/try ../try
-          git checkout -q --detach "$BASE"
-          # On Windows the base reads no settings of the computer, so nobody can make a project there. This is the
-          # one switch for it; claude/mm-wire-core turns it on.
-          if [ "$RUNNER_OS" = Windows ]; then
-            sed -i 's/^const READ_ON_WINDOWS: bool = false;/const READ_ON_WINDOWS: bool = true;/' crates/fid-store/src/settings/machine.rs
-            grep -q 'READ_ON_WINDOWS: bool = true' crates/fid-store/src/settings/machine.rs
-          fi
-          git diff --stat
+          ref: 9349f34ca9d27cafde22beab060f2031c8a2a294
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-      - run: cargo build --release --locked --bin fid
-      - name: The way, plainly
-        shell: pwsh
+      - name: As it is
         run: |
-          $base = if ($IsWindows) { 'C:\way' } else { "$HOME/way" }
-          mkdir "$base/projects", "$base/in" | Out-Null
-          python3 ../try/make_scan.py "$base/in"
-          $text = @{ format = 'fid-settings/1'; values = @{ 'bus.fs_roots' = @(@{ id = 'work'; kind = 'export'; path = "$base/projects".Replace('\', '/') }, @{ id = 'in'; kind = 'import'; path = "$base/in".Replace('\', '/') }) } } | ConvertTo-Json -Depth 5
-          if ($IsWindows) {
-              mkdir 'C:\Program Files\Fiducial' | Out-Null
-              Set-Content 'C:\Program Files\Fiducial\settings.json' $text
-          } else {
-              Set-Content settings.json $text
-              $to = if ($IsMacOS) { '/Library/Application Support/fiducial' } else { '/etc/fiducial' }
-              sudo mkdir -p $to; sudo cp settings.json "$to/settings.json"; sudo chmod 755 $to; sudo chmod 644 "$to/settings.json"
-          }
-          $env:PATH = "$PWD/target/release$([IO.Path]::PathSeparator)$env:PATH"
-          ../try/way.ps1 -In "$base/in" -Out "$base/projects"
-      - name: The way in German, with a space and an umlaut in the name
-        if: always()
-        shell: pwsh
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          unshare -r -m sh -c 'mount --bind /tmp /mnt' && echo "NAMESPACE yes" || echo "NAMESPACE no"
+          cargo test --locked -p fid-compose --test first_project the_templates_of_the_approved && echo "TEST passes" || echo "TEST fails"
+      - name: With the restriction off
         run: |
-          $base = if ($IsWindows) { 'C:\way' } else { "$HOME/way" }
-          if ($IsWindows) {
-              Set-Culture de-DE; Set-WinSystemLocale de-DE; Set-TimeZone 'W. Europe Standard Time'
-          } else { $env:LANG = $env:LC_ALL = 'de_DE.UTF-8'; $env:TZ = 'Europe/Berlin' }
-          $env:PATH = "$PWD/target/release$([IO.Path]::PathSeparator)$env:PATH"
-          pwsh -NoProfile -File ../try/way.ps1 -In "$base/in" -Out "$base/projects" -Name 'Prüf block'
-          exit $LASTEXITCODE
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --no-fail-fast -p fid-compose --test first_project --test first_report --test first_scan
   tests:
     name: tests ${{ matrix.part }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, ubuntu-24.04-arm]
+        os: [macos-15]
         part: [a, b, c, d]
+        include:
+          - { os: windows-latest, part: a }
+          - { os: windows-latest, part: b }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:
@@ -116,6 +84,9 @@ jobs:
           here=$(cd ../try && { pwd -W 2>/dev/null || pwd; })
           cargo nextest run --locked --no-fail-fast --no-tests=pass --tool-config-file "mm:$here/nextest.toml" \
             --status-level fail --final-status-level slow --failure-output final $(python3 ../try/part.py ${{ matrix.part }})
+      - name: Lint as in rust.yml
+        if: ${{ !cancelled() && matrix.part == 'b' }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests in the documentation
         if: ${{ !cancelled() }}
         run: |
