@@ -1360,6 +1360,20 @@ fn record_schema() -> CValue {
                     )]),
                 ),
             ),
+            (
+                "quantities",
+                obj([
+                    ("type", text("array")),
+                    ("items", obj([("type", text("string"))])),
+                    (
+                        "description",
+                        text(
+                            "What the plain numbers among the parameters count, as the definition of the command says \
+                             it, for example points[0][0] = 25.4 m. A value with its unit beside it is not repeated.",
+                        ),
+                    ),
+                ]),
+            ),
             ("requester", principal_schema("Who filed the request.")),
             ("filed_at_head", digest_schema("Branch head when the request was filed.")),
             ("state", state_schema()),

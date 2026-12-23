@@ -2,8 +2,9 @@
 //! connection gets a session of its own on the bus the app itself uses.
 //!
 //! Such a session is the agent [`CLIENT`], over an `mcp` port, so the bus treats what comes in over
-//! the channel as it does an MCP client: its commits go to an agent branch, releases and sending data
-//! out become requests, and motion, signing and administration do not exist for it. No connection
+//! the channel as it does an MCP client: its commits go to an agent branch by default, it may do
+//! whatever a person may, and the record names it as an agent (D-072). Motion, signing and what only the
+//! administrator decides do not exist for it. No connection
 //! becomes the person in front of the app, whatever that person has confirmed for their own session.
 //!
 //! The bus runs a command inside the send, so every session has a thread that does the sending

@@ -4,6 +4,7 @@
 //! every branch ([`Seen::requests`]), since a program run files them on a branch of its own. Nothing needs a request
 //! (D-072), so nothing here is on the way of another command.
 
+use crate::reads::Commands;
 use crate::reporting::obj;
 use crate::seen::Seen;
 use crate::sources::NO_PROJECT_OPEN;
@@ -71,11 +72,12 @@ impl Requests {
         Ok(())
     }
 
-    /// The result of `request.list_requests@1`, each request with its parameters.
-    fn list(&self, ctx: &HandlerCtx, params: &CValue) -> Result<CValue, BusError> {
+    /// The result of `request.list_requests@1`, each request with its parameters and what its plain numbers count.
+    fn list(&self, ctx: &HandlerCtx, params: &CValue, commands: &Commands) -> Result<CValue, BusError> {
         let CValue::Obj(mut listed) = list_requests(&self.book, ctx.principal(), params)? else {
             return Err(invariant("the list of requests is no object"));
         };
+        let manifest = commands.parsed()?;
         if let Some(CValue::Arr(rows)) = listed.get_mut("requests") {
             for row in rows {
                 let CValue::Obj(row) = row else { continue };
@@ -84,6 +86,18 @@ impl Requests {
                     _ => None,
                 };
                 if let Some(asked) = asked {
+                    let schema = match row.get("command") {
+                        Some(CValue::Str(id)) => manifest
+                            .commands
+                            .values()
+                            .find(|c| format!("{}@{}", c.id, c.major) == *id)
+                            .map(|c| &c.params_schema),
+                        _ => None,
+                    };
+                    let told = schema.map(|schema| quantities(schema, asked)).unwrap_or_default();
+                    if !told.is_empty() {
+                        row.insert("quantities".to_owned(), CValue::Arr(told.into_iter().map(CValue::Str).collect()));
+                    }
                     // Any text in it is the requester's, so it is marked as in a proposal (D-103).
                     row.insert("params".to_owned(), obj([("untrusted", asked.clone())]));
                 }
@@ -93,8 +107,67 @@ impl Requests {
     }
 }
 
+/// The most plain numbers of one request that are told with their unit.
+const MAX_QUANTITIES: usize = 60;
+
+/// The plain numbers in `asked` with the unit that the definition gives them, as `points[0][0] = 25.4 m`: whoever
+/// approves a call has to see that 25.4 is metres. A length with its unit written beside it says so itself. The
+/// words are those of the definition; no text of the requester gets in here.
+fn quantities(schema: &CValue, asked: &CValue) -> Vec<String> {
+    fn walk(schema: &CValue, value: &CValue, at: &str, out: &mut Vec<String>, more: &mut usize) {
+        let number = match value {
+            CValue::Num(n) => Some(n.to_string()),
+            CValue::U64(n) => Some(n.to_string()),
+            _ => None,
+        };
+        if let (Some(number), Some(CValue::Str(unit))) = (number, field(schema, "x-unit")) {
+            match unit.as_str() {
+                "1" => {}
+                _ if out.len() == MAX_QUANTITIES => *more += 1,
+                unit => out.push(format!("{at} = {number} {unit}")),
+            }
+        }
+        for key in ["oneOf", "anyOf", "allOf"] {
+            if let Some(CValue::Arr(choices)) = field(schema, key) {
+                let before = out.len();
+                for choice in choices {
+                    // The same number under two choices is told once.
+                    if out.len() == before {
+                        walk(choice, value, at, out, more);
+                    }
+                }
+            }
+        }
+        match value {
+            CValue::Obj(members) => {
+                let Some(CValue::Obj(known)) = field(schema, "properties") else { return };
+                for (name, inner) in known {
+                    if let Some(value) = members.get(name) {
+                        let at = if at.is_empty() { name.clone() } else { format!("{at}.{name}") };
+                        walk(inner, value, &at, out, more);
+                    }
+                }
+            }
+            CValue::Arr(items) => {
+                let Some(inner) = field(schema, "items") else { return };
+                for (i, value) in items.iter().enumerate() {
+                    walk(inner, value, &format!("{at}[{i}]"), out, more);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut out, mut more) = (Vec::new(), 0);
+    walk(schema, asked, "", &mut out, &mut more);
+    if more > 0 {
+        out.push(format!("and {more} more, in the same units"));
+    }
+    out
+}
+
 struct Host {
     seen: Option<Arc<Seen>>,
+    commands: Arc<Commands>,
     command: String,
 }
 
@@ -113,7 +186,7 @@ impl Handler for Host {
         let book = requests.book.view(view.head());
         let done = |events| (events, Some(obj([])));
         match self.command.as_str() {
-            LIST_REQUESTS => Ok((Vec::new(), Some(requests.list(ctx, params.value())?))),
+            LIST_REQUESTS => Ok((Vec::new(), Some(requests.list(ctx, params.value(), &self.commands)?))),
             WITHDRAW_REQUEST => WithdrawHandler.run(&book, params, ctx).map(done),
             REJECT_REQUEST => RejectHandler.run(&book, params, ctx).map(done),
             // The pipeline takes the command that a request names instead.
@@ -125,7 +198,8 @@ impl Handler for Host {
 /// `fid-bus`: the four request commands.
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     for def in command_defs().map_err(|e| invariant(&e.to_string()))? {
-        let host = Host { seen: parts.seen.clone(), command: def.id.clone() };
+        let host =
+            Host { seen: parts.seen.clone(), commands: Arc::clone(&parts.free.commands), command: def.id.clone() };
         set.register(def, Box::new(host))?;
     }
     Ok(())
