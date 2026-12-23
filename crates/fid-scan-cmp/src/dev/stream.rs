@@ -115,6 +115,7 @@ pub fn surface(
     if let Some(rule) = nominal.sign_rule() {
         builder.actual(rule).map_err(DevError::Field)?;
     }
+    let compared = (0..actual.source.len()).filter(|&i| (actual.included)(i)).count();
     let mut next = 0;
     while let Some(block) = actual.source.next_block() {
         if cancel.load(core::sync::atomic::Ordering::Relaxed) {
@@ -153,14 +154,11 @@ pub fn surface(
             selected.push(i as usize);
             positions.push((p, normal));
         }
-        let results = evaluate_batch(positions.len(), config, cancel, |i| {
+        let place = |i: usize| selected.get(i).copied().unwrap_or(usize::MAX);
+        evaluate_into(&mut builder, positions.len(), compared, config, cancel, place, |i| {
             let (point, n) = positions.get(i).ok_or(PointError::Inconsistent)?;
             evaluate(point, n.as_ref(), &nominal, &params)
         })?;
-        for (i, (r, gap_m)) in selected.into_iter().zip(results) {
-            builder.set(i, r).map_err(DevError::Field)?;
-            builder.loose(i, r, gap_m);
-        }
     }
     builder.finish().map_err(DevError::Field)
 }
