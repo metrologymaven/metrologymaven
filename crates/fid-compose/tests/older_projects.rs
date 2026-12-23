@@ -75,7 +75,10 @@ fn an_older_feature_is_marked() {
     assert_eq!(said(&shown("top actual")), None);
 
     let to = ["--target", "root:work/ring.step", "--unit", "mm"];
-    pc.done(PROJECT, &[&["export", "cad-step", "--elements", &id("ring in its plane")][..], &to].concat());
+    let made = pc.done(PROJECT, &[&["export", "cad-step", "--elements", &id("ring in its plane")][..], &to].concat()).1;
+    let says = format!("{made:?}");
+    assert!(says.contains("is exported 12.0000 mm along the normal"), "{says}");
+    assert!(says.contains("made with an older method"), "{says}");
     let step = std::fs::read_to_string(pc.base.join("work/ring.step")).unwrap();
     assert!(step.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(",12.)")), "{step}");
 

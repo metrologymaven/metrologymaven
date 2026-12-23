@@ -78,7 +78,7 @@ pub(super) fn plan(
     let Obj(args) = value else { return Err(bad("bad_params")) };
     let Some(Arr(ids)) = args.get("elements") else { return Err(bad("missing elements")) };
     let mut seen = BTreeSet::new();
-    let mut data = vec![];
+    let (mut data, mut remarks) = (vec![], vec![]);
     let geometry_state = host.geometry.snapshot(view)?;
     for id in ids {
         let Str(id) = id else { return Err(bad("bad ID")) };
@@ -97,6 +97,7 @@ pub(super) fn plan(
         let geom = if e.type_id().starts_with("feature.") {
             let (_, v) = fid_geo_cmd::valued::current_value(view, &id, e.type_id(), &tree.active_stage())?;
             let Obj(body) = v else { return Err(bad("invalid feature")) };
+            remarks.extend(said(body).into_iter().map(|text| (id, text)));
             let feature = fid_fit_cmd::shape::feature_of(body.get("feature")).map_err(bad)?;
             let g = geometry(lift(feature, body)?)?;
             if g.as_ref().is_some_and(|g| g.kind().extent_kind().is_some()) {
@@ -125,10 +126,26 @@ pub(super) fn plan(
     // The export event journals this exact UTC with its writer options. The
     // bus independently timestamps the later append under its commit lock.
     let time = crate::host_time();
-    stepw::export_plan(&geometry_state.frames, &available, &time.utc, value).map_err(|e| match e.element {
+    let made = stepw::export_plan(&geometry_state.frames, &available, &time.utc, value);
+    let (params, mut doc) = made.map_err(|e| match e.element {
         Some(id) => bad(format!("{} {id}", e.code)),
         None => bad(e.code),
-    })
+    })?;
+    doc.remarks = remarks;
+    Ok((params, doc))
+}
+
+/// What whoever gets the file must know of a feature in it: that it is not where it was recorded, and what is said of
+/// its value everywhere else.
+fn said(body: &Fields) -> Vec<String> {
+    let height = fid_fit_cmd::rules::height(body);
+    let moved = (height != 0.0).then(|| {
+        format!(
+            "is exported {:.4} mm along the normal of its plane from where it was recorded, at the height of its points",
+            1000.0 * height
+        )
+    });
+    moved.into_iter().chain(fid_fit_cmd::warnings(body)).collect()
 }
 
 #[cfg(test)]
