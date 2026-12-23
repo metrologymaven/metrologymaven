@@ -849,7 +849,6 @@ const USES_THE_VERSION: &[(&str, &str)] = &[
     ("fid-compose/src/bin/fid.rs", "what `fid --version` says"),
     ("fid-compose/src/compose.rs", "what `observe::program_version` starts from"),
     ("fid-compose/src/doctor.rs", "the check of an installation"),
-    ("fid-compose/src/package.rs", "`sign.export_package` is not audited"),
     ("fid-compose/src/quality.rs", "`accept.evaluate_gate` commits nothing"),
     ("fid-compose/src/unreleased.rs", "a check that leaves the version of the program open"),
     ("fid-desktop/src/a11y.rs", "the window"),

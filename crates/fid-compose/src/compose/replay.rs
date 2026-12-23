@@ -315,6 +315,9 @@ pub(super) fn only_exports(def: &CommandDef) -> bool {
 }
 
 const NOT_ALLOWED: &str = "not_allowed";
+const MISMATCH: &str = "observation_mismatch";
+/// How the text of a mismatch begins if the command ran to its end.
+const OTHER_INPUTS: &str = "the command reads other inputs";
 
 /// What the scan command `command` called the form of its reports in `event`, if that is another one than here. A text
 /// that is no such name stays a difference, and none of it gets into the report.
@@ -663,8 +666,8 @@ impl<'a> Replay<'a> {
                 })
             }
             // What the command gave means nothing if it did not read what was recorded.
-            (Err(NotRun::Failed(e)), Err(_)) => Err(differs("observation_mismatch", failed(&e))),
-            (_, Err(e)) => Err(differs("observation_mismatch", format!("the command reads other inputs: {e:?}"))),
+            (Err(NotRun::Failed(e)), Err(_)) => Err(differs(MISMATCH, failed(&e))),
+            (_, Err(e)) => Err(differs(MISMATCH, format!("{OTHER_INPUTS}: {e:?}"))),
             // The recorded call succeeded, so this is a difference.
             (Err(NotRun::Failed(e)), Ok(())) => Err(differs(e.code().as_str(), failed(&e))),
             (Err(NotRun::NoEntry), Ok(())) => Err(differs("no_entry", "the command commits nothing")),
@@ -723,7 +726,7 @@ impl<'a> Replay<'a> {
         let mut files = BTreeMap::new();
         for o in &record.observations {
             let kind = ObservationKind::parse(o.kind()).map_err(cannot)?;
-            let served = ctx.observations.observe(&kind).map_err(|e| differs("observation_mismatch", e.to_string()))?;
+            let served = ctx.observations.observe(&kind).map_err(|e| differs(MISMATCH, e.to_string()))?;
             if matches!(o, fid_journal::ObservedInput::Blob { .. }) {
                 files.insert(served.digest.to_bytes(), Arc::from(served.bytes));
             }
@@ -790,8 +793,15 @@ impl<'a> Replay<'a> {
             )),
             None => unread.lock().ok()?.clone(),
         };
+        // The form of the reports does not explain that a command which ran to its end read something else.
+        let of_the_form = other.is_some();
         // Who may give a command does not depend on either.
         let excused = |e: BusStepError| match excuse() {
+            _ if of_the_form && e.code == MISMATCH && e.message.starts_with(OTHER_INPUTS) => e,
+            // Nothing came out that its own parameters could be compared with.
+            Some(why) if of_the_form && e.code != BusStepError::NOT_REPLAYABLE && e.code != NOT_ALLOWED => {
+                cannot(format!("{why}: {}. Its parameters could not be checked", e.message))
+            }
             Some(why) if e.code != BusStepError::NOT_REPLAYABLE && e.code != NOT_ALLOWED => {
                 cannot(format!("{why}: {}", e.message))
             }
@@ -1034,6 +1044,8 @@ struct Findings {
     checked: BTreeMap<u64, CValue>,
     /// Any other entry that nothing replays.
     skipped: Vec<CValue>,
+    /// How many of them have a change. The others only say where something was lost.
+    left_out: u64,
     registries: BTreeSet<String>,
     kernels: BTreeSet<String>,
     /// Those of them that were in development.
@@ -1235,6 +1247,7 @@ impl Findings {
             let lost = damaged.get(seq);
             let kind = lost.map_or(kind.clone(), |why| format!("{kind}: {why}"));
             let item = object(vec![("seq", number(*seq)), ("kind", text(&kind))]);
+            self.left_out += u64::from(*change);
             if *change || lost.is_some() {
                 self.skipped.push(item);
             } else {
@@ -1896,8 +1909,12 @@ impl Replayer {
             identical: how_many(ReplayOutcome::Identical),
             divergent: how_many(ReplayOutcome::Divergent),
             not_replayable: how_many(ReplayOutcome::NotReplayable),
-            skipped: found.skipped.len() as u64,
-            sound: found.proof.holds(),
+            made_a_project: found.checked.len() as u64,
+            skipped: found.left_out,
+            other_branches: if found.one_branch { 0 } else { found.elsewhere.len() as u64 },
+            part: query.from_seq.is_some() || query.to_seq.is_some(),
+            checked: found.proof.holds(),
+            damaged: found.proof.damaged(),
             cancelled: found.cancelled,
             other_head: trusted == "other",
         });

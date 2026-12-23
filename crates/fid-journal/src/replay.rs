@@ -48,9 +48,18 @@ pub struct Outcomes {
     pub identical: u64,
     pub divergent: u64,
     pub not_replayable: u64,
+    /// Entries that made the project, which are checked and not carried out again.
+    pub made_a_project: u64,
+    /// Entries with a change that the replay did not come to.
     pub skipped: u64,
-    /// The check of the journal came to its end and found it sound.
-    pub sound: bool,
+    /// Entries of the span on other branches, unless the caller asked for one branch only.
+    pub other_branches: u64,
+    /// The caller named an end of the span.
+    pub part: bool,
+    /// The journal was checked to its end.
+    pub checked: bool,
+    /// Something in the journal was looked at and does not hold.
+    pub damaged: bool,
     pub cancelled: bool,
     /// The caller trusts another head than the one that was reached.
     pub other_head: bool,
@@ -59,7 +68,8 @@ pub struct Outcomes {
 /// The outcome in one paragraph, the worst first (REQ-027). Who sees no `DIVERGENT` must not take that for all being
 /// right, so the number of what was not checked is in it.
 pub fn summary(of: &Outcomes) -> String {
-    let Outcomes { whole, identical, divergent, not_replayable, skipped, sound, cancelled, other_head } = *of;
+    let Outcomes { whole, identical, divergent, not_replayable, made_a_project, skipped, .. } = *of;
+    let Outcomes { other_branches, part, checked, damaged, cancelled, other_head, .. } = *of;
     let entries = |n: u64| if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
     let mut out = Vec::new();
     if divergent > 0 {
@@ -76,18 +86,42 @@ pub fn summary(of: &Outcomes) -> String {
         out.push("The last entry is not the one with the trusted hash.".to_string());
     }
     if skipped > 0 {
-        out.push(format!("{} with a change were skipped or not reached, and not checked.", entries(skipped)));
+        let were = if skipped == 1 { "was" } else { "were" };
+        out.push(format!("{} with a change {were} skipped or not reached, and not checked.", entries(skipped)));
     }
-    if !sound {
-        out.push("The journal is damaged or was not checked to its end.".to_string());
+    if other_branches > 0 {
+        let were = if other_branches == 1 { "was" } else { "were" };
+        out.push(format!("{} on other branches {were} not checked.", entries(other_branches)));
+    }
+    // A journal that a newer program wrote on is not damaged (REQ-022).
+    if damaged {
+        out.push("The journal is damaged.".to_string());
+    } else if !checked {
+        out.push("The journal was not checked to its end.".to_string());
     }
     if cancelled {
         out.push("The replay was cancelled before its end.".to_string());
     }
-    if !whole && out.is_empty() {
+    let nothing = identical + divergent + not_replayable + skipped == 0;
+    if nothing {
+        out.push("There is no change that could be carried out again.".to_string());
+    } else if !whole && out.is_empty() {
         out.push("Not everything was checked; the report says what.".to_string());
     }
-    out.push(format!("{} came out the same (IDENTICAL).", entries(identical)));
+    if part {
+        out.push("Only a part of the journal was replayed.".to_string());
+    }
+    if !nothing {
+        out.push(format!("{} came out the same (IDENTICAL).", entries(identical)));
+    }
+    if made_a_project > 0 {
+        let made = if made_a_project == 1 {
+            "The entry that made the project agrees"
+        } else {
+            "The entries that made the project agree"
+        };
+        out.push(format!("{made} with it."));
+    }
     out.join(" ")
 }
 
@@ -546,4 +580,41 @@ fn definition(id: &str, title: &str, description: &str, params: CValue) -> Resul
         ("cli_bare", CValue::Bool(false)),
     ]);
     CommandDef::from_value(def)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// REQ-027: the worst first, and nothing that was not seen: a journal that could not be read to its end is not
+    /// called damaged (REQ-022).
+    #[test]
+    fn the_summary_says_the_worst_first_and_no_more_than_is_known() {
+        let sound = Outcomes { checked: true, identical: 13, ..Outcomes::default() };
+        assert_eq!(summary(&Outcomes { whole: true, ..sound }), "13 entries came out the same (IDENTICAL).");
+        assert_eq!(
+            summary(&Outcomes { not_replayable: 1, ..sound }),
+            "This program cannot repeat 1 entry; its values were not checked (NOT_REPLAYABLE). 13 entries came out the \
+             same (IDENTICAL)."
+        );
+        let worst = summary(&Outcomes { divergent: 2, not_replayable: 6, damaged: true, ..sound });
+        assert!(
+            worst.starts_with("2 entries came out differently (DIVERGENT). This program cannot repeat 6"),
+            "{worst}"
+        );
+        assert!(worst.contains("The journal is damaged."), "{worst}");
+        let newer = summary(&Outcomes { skipped: 1, ..Outcomes::default() });
+        assert!(newer.starts_with("1 entry with a change was skipped or not reached, and not checked."), "{newer}");
+        assert!(newer.contains("not checked to its end") && !newer.contains("damage"), "{newer}");
+        assert!(summary(&sound).starts_with("Not everything was checked"), "{}", summary(&sound));
+        assert!(summary(&Outcomes { other_head: true, ..sound }).starts_with("The last entry is not the one"));
+        let agents = Outcomes { divergent: 1, other_branches: 40, ..sound };
+        assert!(summary(&agents).contains("40 entries on other branches were not checked."), "{}", summary(&agents));
+        let begun = Outcomes { checked: true, made_a_project: 1, ..Outcomes::default() };
+        assert_eq!(
+            summary(&begun),
+            "There is no change that could be carried out again. The entry that made the project agrees with it."
+        );
+        assert!(summary(&Outcomes { part: true, whole: true, ..sound }).contains("Only a part of the journal"));
+    }
 }

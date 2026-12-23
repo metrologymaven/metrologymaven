@@ -71,11 +71,20 @@ pub(super) fn only_the_results(
     names(outputs) == names(made.1) && without_results(was) == without_results(is)
 }
 
+/// What stands for a result: that there is one, or that there is none.
+fn blank(v: &mut CValue) {
+    *v = CValue::Bool(match v {
+        CValue::Null => false,
+        CValue::Arr(items) => !items.is_empty(),
+        _ => true,
+    });
+}
+
 fn without_results(event: &CValue) -> CValue {
     let mut event = event.clone();
     let Some(CValue::Obj(body)) = member_mut(&mut event, "body") else { return event };
     for key in ["result_digest", "manifest", "blob_refs", crate::scan::POINTS_EVENT] {
-        body.remove(key);
+        body.get_mut(key).map(blank);
     }
     if let Some(CValue::Arr(rows)) = body.get_mut("project_outputs") {
         for row in rows {

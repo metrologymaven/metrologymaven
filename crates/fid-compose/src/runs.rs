@@ -394,20 +394,19 @@ fn batch(
         desk.show(Live::Batch(now));
         return Err(cut_short(id, e));
     }
-    let (batch, runs) = read()?;
+    let (batch, runs) = read().map_err(|e| cut_short(id, e))?;
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
 }
 
 /// `e`, which ended the batch `id` between its first and its last step. It speaks of the step that it refused, and who
 /// reads it asked for the batch: what was done is saved, and the same call would begin another batch.
 fn cut_short(id: Uuid7, e: BusError) -> BusError {
-    let BusError::Internal(reason, detail) = &e else { return e };
     let text = format!(
         "the batch {id} was cut short; what it did before is saved. When the cause is gone, go on with \
          `fid program resume-batch --batch {id}` and do not start it again. The step that failed: {}",
-        detail.as_untrusted_str()
+        e.detail().as_untrusted_str()
     );
-    BusError::Internal(*reason, Detail::new(&text))
+    BusError::from_wire(e.code().as_str(), e.reason(), &text).unwrap_or(e)
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -581,4 +580,27 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
         ("warnings", warnings(o.steps_missing.as_deref(), o.unrecorded_files.len())),
     ])
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Who asked for a batch is not told to send it again, which would begin another one.
+    #[test]
+    fn a_batch_that_is_cut_short_says_how_to_go_on() {
+        let id = Uuid7::parse("019a9a9b-0004-7001-8000-000000000001").unwrap();
+        for e in [
+            BusError::Internal(InternalReason::JournalUnavailable, Detail::new("no room")),
+            // Also if a step was refused, such as after the clock was put back.
+            BusError::Precondition(PreconditionReason::False, Detail::new("no room")),
+            BusError::Conflict(ConflictReason::ExpectedHeadMismatch, Detail::new("no room")),
+        ] {
+            let said = cut_short(id, e.clone());
+            assert_eq!((said.code().as_str(), said.reason()), (e.code().as_str(), e.reason()));
+            let text = said.detail().as_untrusted_str();
+            assert!(text.contains(&format!("resume-batch --batch {id}")) && text.ends_with("no room"), "{text}");
+        }
+    }
 }

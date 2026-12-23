@@ -1686,6 +1686,12 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
         ("given", &given as &dyn Fn(&mut fid_journal::EntryDraft)),
         ("decided", &|d| command_of(d).replay.as_mut().unwrap().decisions.push("forged".into())),
         ("made", &|d| (command_of(d).outputs.push(forged_output()), result(d)).1),
+        ("read", &|d| {
+            let clock = ObservedInput::Inline { kind: "clock".into(), value: s("2026-01-01T00:00:00Z") };
+            command_of(d).replay.as_mut().unwrap().observations.push(clock);
+        }),
+        ("never-written", &|d| drop(event_body(d).insert("points_event".into(), obj(&[("x", s("EVIL"))])))),
+        ("no-such-blobs", &|d| drop(event_body(d).insert("blob_refs".into(), list(&["EVIL"])))),
         ("two-events", &|d| {
             let event = command_of(d).events[0].clone();
             command_of(d).events.push(event);
@@ -1694,6 +1700,15 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
         let other = last(name, &|d| (elsewhere(d), old(d, form), change(d)).2);
         assert_eq!(other.0, "DIVERGENT", "{name}: {other:?}");
     }
+    // A command that this program refuses gives nothing to compare with, and the reason says so.
+    let refused = last("refused", &|d| {
+        elsewhere(d);
+        old(d, form);
+        let Obj(args) = &mut command_of(d).args else { panic!() };
+        args.insert("max_edge".into(), Num(-5.0));
+    });
+    assert_eq!(refused.0, "NOT_REPLAYABLE", "{refused:?}");
+    assert!(refused.1.ends_with("Its parameters could not be checked"), "{refused:?}");
     // With its own form it is a finding, and so it is if the entry names the registry of this program or a text that
     // is no form, which is not repeated.
     for (name, change) in [
