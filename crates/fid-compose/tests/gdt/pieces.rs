@@ -161,11 +161,25 @@ fn older(name: &str, fixture: &str) -> std::path::PathBuf {
     base
 }
 
-/// Asks a catalog command, with the settings and the catalog in `base`.
-fn ask(base: &std::path::Path, command: &str, params: &[(&str, CValue)]) -> CValue {
+/// A session with the settings and the catalog in `base`.
+fn with_catalog(base: &std::path::Path) -> Track {
     let host = host(plain_host(), PortKind::Cli, roots("work", "export", base));
-    let host = host.with_catalog_settings(base.join("settings"));
-    done(send(&mut tracker(host.into_transport()), command, obj(params)))
+    tracker(host.with_catalog_settings(base.join("settings")).into_transport())
+}
+
+/// Asks a catalog command.
+fn ask(base: &std::path::Path, command: &str, params: &[(&str, CValue)]) -> CValue {
+    done(send(&mut with_catalog(base), command, obj(params)))
+}
+
+/// A catalog that cannot be used is refused in words, with its code, and stays as it is.
+#[test]
+fn a_catalog_that_cannot_be_used_is_told_in_words() {
+    let base = temp_dir("gdt-catalog-bad");
+    let bad = b"not a catalog, only a text that somebody put there";
+    std::fs::write(base.join("settings.sqlite"), bad).unwrap();
+    refused(&mut with_catalog(&base), "stats.query_results@1", &[], "stats.catalog_corrupt: database is corrupt");
+    assert_eq!(std::fs::read(base.join("settings.sqlite")).unwrap(), bad);
 }
 
 /// A project and a catalog of a program that kept one result for the two pieces (`fixtures/gdt/old_project`). Both

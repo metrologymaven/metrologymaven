@@ -182,23 +182,29 @@ impl CatalogError {
     }
 }
 
+/// What to do when the file could not be read or written.
+const CHECK_THE_DISK: &str = "The projects are not affected: the catalog is only an index of them. Check that its \
+    disk has free space and that its folder can be written, and try again.";
+
 impl fmt::Display for CatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.code();
         match self {
             CatalogError::TooNew { found, supported } => {
-                write!(f, "{code}: catalog is at schema version {found}, this build supports up to {supported}")
+                write!(f, "{code}: catalog is at schema version {found}, this build supports up to {supported}; nothing was changed. Use the version of the program that wrote it, or a newer one")
             }
             CatalogError::Locked => {
                 write!(f, "{code}: another program is writing to the catalog; wait a moment and try again")
             }
-            CatalogError::MigrationFailed { from, to, detail } => write!(f, "{code}: {from} -> {to}: {detail}"),
+            CatalogError::MigrationFailed { from, to, detail } => {
+                write!(f, "{code}: {from} -> {to}: {detail}. The catalog is as it was. {CHECK_THE_DISK}")
+            }
+            CatalogError::Io(d) => write!(f, "{code}: {d}. {CHECK_THE_DISK}"),
             CatalogError::Corrupt(d)
             | CatalogError::ReadOnly(d)
             | CatalogError::Missing(d)
             | CatalogError::PathInvalid(d)
-            | CatalogError::Constraint(d)
-            | CatalogError::Io(d) => write!(f, "{code}: {d}"),
+            | CatalogError::Constraint(d) => write!(f, "{code}: {d}"),
         }
     }
 }
