@@ -4362,6 +4362,66 @@ fn a_resume_finds_the_batch_that_was_cut_off() {
     assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
 }
 
+/// D-072: what an agent took into main can be undone in one step, and is still on its branch. If a release or a
+/// batch came with it, undo says so and changes nothing: runs and files refer to them.
+#[test]
+fn undo_takes_the_work_of_an_agent_out_of_main() {
+    let base = temp_dir("programs-agent-undo");
+    let dir = new_project(&base);
+    record(&mut open(&base, false));
+    let state = |t: &mut Track| done(send(t, "project.list_elements@1", obj(&[])));
+    let known = |t: &mut Track, id: &str| send(t, "program.check@1", obj(&[("program_id", s(id))])).outcome;
+    let before = state(&mut open(&base, false));
+    let mut t = agent_session(&base, "robot");
+    done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
+    let points = parse(POINTS.as_bytes()).unwrap();
+    done(send(&mut t, "geo.create_point_set@1", obj(&[("name", s("own")), ("points", points)])));
+    let made = done(send(&mut t, "program.record_stop@1", obj(&[])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let review = [("all_unadopted", CValue::Bool(true)), ("program", s(&id)), ("reviewed_digest", s(&digest))];
+    done(send(&mut t, "program.adopt_steps@1", obj(&review)));
+    done(life(&mut t, "register", &id, &digest));
+    let branches = || journal_headers(&dir).into_iter().filter_map(|h| text_at(&h, &["branch"]));
+    let own = branches().rfind(|b| b.starts_with("agent/")).unwrap();
+    let ask = promotion(&mut t, &own);
+    done(send(&mut t, "journal.promote_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let with = state(&mut t);
+    assert_ne!(with, before);
+    assert_eq!(known(&mut t, &id), Outcome::Computed);
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    assert_eq!((state(&mut t), known(&mut t, &id)), (before, Outcome::Failed));
+    done(send(&mut t, "journal.redo@1", obj(&[])));
+    assert_eq!((state(&mut t), known(&mut t, &id)), (with, Outcome::Computed));
+    drop(t);
+
+    let mut t = agent_session(&base, "another");
+    done(life(&mut t, "release", &id, &digest));
+    let rows = CValue::Arr(vec![obj(&[]), obj(&[])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    let own = branches().rfind(|b| b.starts_with("agent/")).unwrap();
+    let ask = promotion(&mut t, &own);
+    done(send(&mut t, "journal.promote_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let (reason, _) = refused(send(&mut t, "journal.undo@1", obj(&[])));
+    assert!(["not_undoable", "released_record"].contains(&reason.as_str()), "{reason}");
+    let shown = done(send(&mut t, "program.show_batch@1", obj(&[("batch", s(&text(&all, "batch_id")))])));
+    assert_eq!(states(&shown), ["succeeded", "succeeded"]);
+    // Every branch replays: main with the moves over the promotions, those of the agents, and those of the runs.
+    let all: std::collections::BTreeSet<String> = branches().collect();
+    assert_eq!(all.iter().filter(|b| b.starts_with("run/")).count(), 2, "{all:?}");
+    for branch in &all {
+        let report = done(send(&mut t, "journal.replay_exact@1", obj(&[("branch", s(branch))])));
+        let said = text_in(&report, "entries", "outcome");
+        // The branch of a run is not replayed yet, and says so.
+        assert_eq!(said.contains(&"IDENTICAL".to_owned()), !branch.starts_with("run/"), "{branch}: {report:?}");
+        assert!(said.iter().all(|o| ["IDENTICAL", "NOT_REPLAYABLE"].contains(&o.as_str())), "{branch}: {report:?}");
+    }
+}
+
 /// The folds of `fid-compose` module `seen` against the journal's own full reads, over a project with
 /// runs, a batch, moves of the head and commands after them.
 #[test]

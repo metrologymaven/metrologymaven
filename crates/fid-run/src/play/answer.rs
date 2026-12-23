@@ -43,7 +43,7 @@ const DEF: &str = r#"{
   "step_id":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The operator step that is answered."}},
   "examples":[{"answer":{"gap":{"unit":"mm","value":"20.0"}},"iteration_path":[],"run":"0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b","step_id":"0193a5b0-1c2d-7e3f-8a4b-0123456789ab"}]},
  "result_schema":{"type":"object","additionalProperties":false,"required":["run","step_id"],"properties":{"going":{GOING},"result":{ENDED},"run":{"type":"string"},"step_id":{"type":"string"}}},
- "side_effect":"W2","mcp_projection":"exposed","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "side_effect":"W2","mcp_projection":"exposed","determinism":"D0","idempotency":"none","fs_effect":"none","does":["read_files","write_files"],"undo":"not_undoable",
  "preconditions":[],"effects":["OperatorAnswered"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 

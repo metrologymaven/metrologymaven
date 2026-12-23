@@ -275,10 +275,6 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
     // Not for want of trust: the session holds one project, the bus or a run writes them itself, or
     // they work on a catalogue outside of any project.
     let no_use_on_mcp = [
-        // Closed until a run can go on while the client asks for other things (AUTO.RUN).
-        "program.resume_batch@1",
-        "program.run@1",
-        "program.run_batch@1",
         "project.close_project@1",
         "project.create_project@1",
         "project.finalise_run@1",

@@ -89,7 +89,7 @@ const ROWS: [Row; 3] = [
         result: RESULT,
         event: STARTED,
         fs_effect: "read_root",
-        rest: r#""mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"partial","web_note":"Listed bindings only; the web build has no file-system roots for handles.""#,
+        rest: r#""does":["read_files","write_files"],"mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"partial","web_note":"Listed bindings only; the web build has no file-system roots for handles.""#,
     },
     Row {
         id: "program.resume_batch",
@@ -99,7 +99,7 @@ const ROWS: [Row; 3] = [
         result: RESULT,
         event: RESUMED,
         fs_effect: "none",
-        rest: r#""mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"available""#,
+        rest: r#""does":["read_files","write_files"],"mcp_projection":"exposed","exposure":["cli","gui","mcp"],"web":"available""#,
     },
     Row {
         id: "project.record_batch_run",
