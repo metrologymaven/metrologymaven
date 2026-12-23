@@ -181,7 +181,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             }
             "mesh.remove_noise" => Action::Noise {
                 min_triangles: a.int("min_triangles").ok(),
-                min_area: a.string("min_area").ok().map(|s| s.parse::<f64>().map_err(|_| invalid())).transpose()?,
+                min_area: a.string("min_area").ok().map(crate::args::area).transpose()?,
             },
             _ => return Err(invalid()),
         };

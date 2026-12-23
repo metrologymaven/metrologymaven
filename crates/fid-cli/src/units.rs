@@ -475,6 +475,32 @@ impl<'s> Walk<'s> {
         }
     }
 
+    /// A quantity that is kept as it was typed, in the units of the values beside it, with the typed text behind it
+    /// where that has another unit: nobody should have to compare inches with millimetres by eye.
+    fn as_typed(&self, v: &CValue, schemas: &[&CValue]) -> Option<String> {
+        let CValue::Str(typed) = v else { return None };
+        if self.whole {
+            return None;
+        }
+        let says =
+            |s: &&&CValue| str_of(member(s, "description")).is_some_and(|d| d.starts_with("As typed: a length or"));
+        schemas.iter().find(says)?;
+        let (value, unit) = crate::args::split_quantity(typed.trim())?;
+        let (x, quantity, shown) = match unit {
+            "deg" => (value.parse::<f64>().ok()?.to_radians(), Quantity::Angle, Unit::Deg),
+            "rad" => (value.parse().ok()?, Quantity::Angle, Unit::Rad),
+            _ => {
+                let shown = [Unit::M, Unit::Mm, Unit::Um, Unit::In].into_iter().find(|u| u.symbol() == unit);
+                let metres = crate::written::in_metres(typed.trim()).ok()?.parse().ok()?;
+                (metres, Quantity::Length, shown.unwrap_or(Unit::One))
+            }
+        };
+        if [self.units.length, self.units.angle].contains(&shown) {
+            return None;
+        }
+        Some(format!("{} ({typed})", self.text(x, quantity, 1.0)?))
+    }
+
     fn object(&self, o: &BTreeMap<String, CValue>, schemas: &[&'s CValue], metres: f64, depth: usize) -> CValue {
         let scale = match o.get("metres_per_unit") {
             None => 1.0,
@@ -506,6 +532,10 @@ impl<'s> Walk<'s> {
             // Metadata and marked texts are what somebody wrote, their names too.
             if key == "metadata" || next.iter().any(|s| member(s, "x-untrusted") == Some(&CValue::Bool(true))) {
                 out.insert(key.clone(), v.clone());
+                continue;
+            }
+            if let Some(shown) = self.as_typed(v, &next) {
+                out.insert(key.clone(), CValue::Str(shown));
                 continue;
             }
             // A map with free keys holds names from outside, which say nothing.

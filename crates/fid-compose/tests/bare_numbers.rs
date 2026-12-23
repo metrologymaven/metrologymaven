@@ -565,3 +565,60 @@ fn a_list_of_lengths_says_what_a_plain_number_is() {
     let help = help_of(&tree, command, &command.majors[0]);
     assert!(help.contains("From a file or a program, plain numbers") && help.contains("needs its unit"), "{help}");
 }
+
+/// Every quantity of every command, when a program takes it from a parameter: what `program run --binding` gives it
+/// follows the rule of the flag (REQ-014), whether the schema says that it is a quantity or the list does.
+#[test]
+fn a_number_without_a_unit_gets_to_no_command_through_a_program() {
+    use fid_canon::CValue;
+    use std::collections::{BTreeMap, BTreeSet};
+    let tree = workspace_tree().unwrap();
+    let parse = |s: &str| fid_canon::parse(s.as_bytes()).unwrap();
+    let send = |command: &str, name: &str, value: &str| -> Result<String, String> {
+        let rows = parse(&format!(r#"[{{"command":"{command}","args":[{{"name":"{name}","expr":"p"}}]}}]"#));
+        let CValue::Arr(rows) = rows else { panic!() };
+        let mut params = parse(&format!(r#"{{"binding":{{"p":{value}}},"program":"P"}}"#));
+        let typed = BTreeSet::from(["binding".to_string()]);
+        fid_cli::bindings::check("program.run@1", &typed, &rows, false, &tree.params, &mut params)?;
+        Ok(String::from_utf8(fid_canon::to_canonical_bytes(&params).unwrap()).unwrap())
+    };
+    let mut all: BTreeMap<(String, String), String> = BTreeMap::new();
+    for (command, schema) in tree.params.iter() {
+        let CValue::Obj(schema) = schema else { panic!() };
+        let Some(CValue::Obj(params)) = schema.get("properties") else { continue };
+        for (name, param) in params {
+            let CValue::Obj(param) = param else { panic!() };
+            if let Some(CValue::Str(kind)) = param.get("x-quantity") {
+                all.insert((command.clone(), name.clone()), kind.clone());
+            }
+        }
+    }
+    for (command, name, kind) in fid_cli::written::WRITTEN {
+        let kind = if kind == "area" || kind == "angle" || kind == "planes" { kind } else { "length" };
+        all.insert((command.to_string(), name.to_string()), kind.to_string());
+    }
+    let mut seen = 0;
+    for ((command, name), kind) in &all {
+        // The matrix of a motion has its unit beside it, and a number in it is a list.
+        if command == "align.set_matrix@1" {
+            continue;
+        }
+        let (bare, right) = match kind.as_str() {
+            "length" => ("5", "5mm"),
+            "area" => ("5", "5mm2"),
+            "angle" => ("5", "5deg"),
+            "planes" => ("single:z=5", "single:z=5mm"),
+            _ => continue,
+        };
+        let listed = ["geo.create_frame@1", "geo.set_transform@1"].contains(&command.as_str());
+        for bare in [format!("\"{bare}\""), if kind == "planes" { continue } else { bare.to_string() }] {
+            let bare = if listed { format!("[{bare},0,0]") } else { bare };
+            let sent = send(command, name, &bare);
+            assert!(sent.as_ref().is_err_and(|why| why.contains("unit")), "{command} {name} {bare}: {sent:?}");
+        }
+        let right = if listed { format!("[\"{right}\",0,0]") } else { format!("\"{right}\"") };
+        assert!(send(command, name, &right).is_ok(), "{command} {name}: {:?}", send(command, name, &right));
+        seen += 1;
+    }
+    assert!(seen > 150, "{seen}");
+}

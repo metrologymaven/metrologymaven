@@ -270,7 +270,11 @@ fn value_schema() -> CValue {
         ("residuals".to_string(), list(length())),
         ("stats".to_string(), stats()),
     ];
+    // Kept as it was typed; who shows it says it in the units of the value beside it too.
+    let typed = || obj([("type", text("string")), ("description", text(AS_TYPED))]);
+    let target = some(&["lower_deviation", "nominal", "upper_deviation"], &typed);
     let related = vec![
+        ("target".to_string(), with(target)),
         ("angle".to_string(), angle()),
         ("params".to_string(), thresholds()),
         ("diagnostics".to_string(), measured()),
@@ -296,6 +300,9 @@ fn value_schema() -> CValue {
         ),
     ])
 }
+
+/// How the schema says of a text that it is a quantity; the command line goes by its beginning.
+const AS_TYPED: &str = "As typed: a length or an angle with its unit.";
 
 /// Where an imported value came from.
 fn source_schema() -> CValue {

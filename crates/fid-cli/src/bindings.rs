@@ -89,7 +89,7 @@ fn known_as(name: &str, rows: &[CValue]) -> BTreeSet<String> {
 
 /// Checks the typed bindings of a run by what the steps `rows` of its program do with them, and puts the quantities
 /// in them as the bus takes them. `unseen` says that the run may be of another version than the one with these steps.
-pub(crate) fn check(
+pub fn check(
     cmd: &str,
     typed: &BTreeSet<String>,
     rows: &[CValue],

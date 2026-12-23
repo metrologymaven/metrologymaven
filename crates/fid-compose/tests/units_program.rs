@@ -160,3 +160,30 @@ fn exact_numbers_are_read_in_the_unit_of_the_user() {
         assert!(want.iter().all(|w| shown.contains(w)), "{command}: {shown}");
     }
 }
+
+/// AUTO.CLI.OUT AC-10: a measured value, its nominal and its limits are compared by eye, so they have one unit.
+#[test]
+fn a_value_and_its_limits_have_one_unit() {
+    let pc = Computer::with_project("one-unit");
+    set(&pc, "units.length", "in");
+    for (name, z) in [("A", "0mm"), ("B", "10mm")] {
+        let to =
+            ["construct", "build-point", "--name", name, "--variant", "coords", "--x", "0mm", "--y", "0mm", "--z", z];
+        pc.run(&to);
+    }
+    let start =
+        ["construct", "relate-elements", "--name", "H1", "--variant", "point_point", "--inputs", "A", "--inputs", "B"];
+    let limits = ["--nominal", "10mm", "--upper-deviation", "0.1mm", "--lower-deviation", "-0.004in"];
+    pc.run(&[&start[..], &limits].concat());
+    let shown = pc.read(&["project", "show-value", "--id", "H1"]);
+    for part in [
+        r#""length":"0.393700787401575 in""#,
+        r#""nominal":"0.393700787401575 in (10mm)""#,
+        r#""upper_deviation":"0.00393700787401575 in (0.1mm)""#,
+        r#""lower_deviation":"-0.004in""#,
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    // What is stored, and what a program reads, is the text as it was typed.
+    assert!(pc.read(&["project", "show-value", "--id", "H1", "--json"]).contains(r#""nominal":"10mm""#));
+}

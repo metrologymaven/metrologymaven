@@ -563,7 +563,7 @@ fn unnamed(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValu
 }
 
 /// A length as the decimal of its metres, exactly.
-fn in_metres(raw: &str) -> Result<String, String> {
+pub(crate) fn in_metres(raw: &str) -> Result<String, String> {
     const METRES: [(&str, &str); 8] = [
         ("m", "1"),
         ("cm", "0.01"),
