@@ -383,11 +383,14 @@ fn touches_other_face(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<bool, Poin
     Ok(false)
 }
 
-fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
+/// The side of `p` at its foot `hit`: the incident faces that tell it, which at an edge off its faces depends on
+/// where the point is ([`fid_geo_dist::Incid::incident_from`]).
+fn cad_side(c: &FaceSetTarget<'_>, p: &V3, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
     let incid = c.incidence();
+    let border = touches_other_face(c, hit)?;
     let mut gap = 0.0;
     let mut list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
-        match incid.incident_at(h) {
+        match if border { incid.incident_at(h) } else { incid.incident_from(*p, h) } {
             Ok(v) => {
                 gap = v.iter().fold(gap, |g, i| if i.gap_m > g { i.gap_m } else { g });
                 Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect()))
@@ -397,7 +400,7 @@ fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents, f6
         }
     };
     match list(hit)? {
-        Ok(v) if !touches_other_face(c, hit)? => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
+        Ok(v) if !border => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
         Ok(_) | Err(SignUndefined::Boundary) => {
             // The hit face's own normal at the foot: the same query for an interior foot.
             let inner = FaceHit { feature: FaceFeature::Interior, ..hit.clone() };
@@ -509,7 +512,7 @@ fn evaluate_at(
                 Ok(None) => return Ok(beyond),
                 Err(e) => return e.of_the_point().map(not_judged).ok_or(PointError::Body(e)),
             };
-            let (side, list, gap) = match cad_side(c, &hit) {
+            let (side, list, gap) = match cad_side(c, p, &hit) {
                 Ok(found) => found,
                 Err(e) => return e.of_the_point().map(not_judged).ok_or(e),
             };
