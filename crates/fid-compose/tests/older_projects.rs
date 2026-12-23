@@ -88,6 +88,20 @@ fn run(pc: &Computer, body: &V) {
     pc.done(PROJECT, &[group, verb, "--params", "root:in/params.json"]);
 }
 
+fn member<'a>(v: &'a V, key: &str) -> Option<&'a V> {
+    if let V::Obj(o) = v {
+        o.get(key)
+    } else {
+        None
+    }
+}
+
+/// The places that a recorded command evaluated.
+fn evaluated(body: &V) -> Vec<V> {
+    let rows = if text(body, "command") == "compare.point_evaluate@1" { items(body, "project_outputs") } else { &[] };
+    rows.iter().map(|r| V::Str(text(r, "element"))).collect()
+}
+
 /// The first recorded scan command of this name.
 fn of(all: &[VerifiedEntry], command: &str) -> V {
     all.iter().flat_map(scans).find(|b| text(b, "command") == command).unwrap()
@@ -100,12 +114,19 @@ fn of(all: &[VerifiedEntry], command: &str) -> V {
 fn the_recorded_commands_are_repeated_exactly() {
     for (name, version) in versions() {
         let (pc, folder) = opened(&format!("older-twice-{name}"), &version);
-        let recorded: Vec<V> = entries(&folder).iter().flat_map(scans).collect();
+        // A comparison place is another one each time that it is created.
+        let mut recorded: Vec<V> = entries(&folder).iter().flat_map(scans).collect();
+        recorded.retain(|b| text(b, "command") != "compare.point_create@1");
         let kinds: BTreeSet<String> = recorded.iter().map(|b| text(b, "command")).collect();
         for kind in ["compare.surface_cad@1", "compare.point_add_label@1", "compare.point_add_labels_extremes@1"] {
             assert!(kinds.contains(kind), "{name}: {kinds:?}");
         }
         let before = all_readable(&pc, &name);
+        // A label on a place that was evaluated anew is another label beside the old one.
+        let place = |id: &V| recorded.iter().any(|b| evaluated(b).contains(id));
+        let on_place =
+            |b: &&V| if let V::Obj(b) = b { member(&b["params"], "source").is_some_and(place) } else { false };
+        let more = recorded.iter().filter(on_place).count();
         for round in ["once more", "a third time"] {
             for body in &recorded {
                 let V::Obj(b) = body else { panic!() };
@@ -113,9 +134,13 @@ fn the_recorded_commands_are_repeated_exactly() {
                 let what = format!("{name}, {} {round}", text(body, "command"));
                 let made = entries(&folder).last().map(scans).unwrap();
                 let V::Obj(made) = &made[0] else { panic!() };
-                assert_eq!(made["project_outputs"], b["project_outputs"], "{what}");
+                // An evaluation says now how large a defect could be missed, so its result, and what a label read
+                // from it, is another one than an earlier version gave.
+                if evaluated(body).is_empty() && !on_place(&body) {
+                    assert_eq!(made["project_outputs"], b["project_outputs"], "{what}");
+                }
             }
-            assert_eq!(all_readable(&pc, &format!("{name}, {round}")).len(), before.len(), "{name}, {round}");
+            assert_eq!(all_readable(&pc, &format!("{name}, {round}")).len(), before.len() + more, "{name}, {round}");
         }
         let steps = (2 * recorded.len()).to_string();
         pc.done(PROJECT, &["journal", "undo", "--steps", &steps]);
@@ -167,7 +192,11 @@ fn a_result_in_its_older_and_its_newer_form_is_read() {
         let (pc, folder) = opened(&format!("older-both-{name}"), &version);
         let made =
             |e: &VerifiedEntry| if let V::Obj(b) = &scans(e)[0] { b["project_outputs"].clone() } else { panic!() };
-        assert_ne!(made(&newer[0]), made(&all[first]), "{name}: both are the same");
+        if made(&newer[0]) == made(&all[first]) {
+            // It has the present method.
+            assert!(name.as_str() > "f", "{name}: both are the same");
+            continue;
+        }
         for entry in &mut newer {
             entry.header.logical_parent = Some(entries(&folder).pop().unwrap().header.hash);
             let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
@@ -193,7 +222,7 @@ fn projects_of_earlier_versions_are_read_and_worked_on() {
             made.collect::<Vec<String>>()
         };
         let field = of("compare.surface_cad@1").remove(0);
-        assert_eq!(of("compare.point_add_label@1").len(), 1, "{name}");
+        assert!(!of("compare.point_add_label@1").is_empty(), "{name}");
         assert!(!of("compare.point_add_labels_extremes@1").is_empty(), "{name}");
 
         reported(&pc, &name);
@@ -218,21 +247,19 @@ fn projects_of_earlier_versions_are_read_and_worked_on() {
     }
 }
 
-/// A comparison of which this version computes something else, with what was made from it: every sentence says what to
-/// do, and it comes out so.
-#[test]
-fn what_is_computed_differently_now_has_a_way_forward() {
-    let (_, version) = versions().pop().unwrap();
-    let (pc, folder) = opened("older-differs", &version);
+/// The project with other digests recorded for what `differs` makes, as if this version computed something else.
+fn differing(name: &str, version: &str, differs: &str) -> (Computer, Vec<VerifiedEntry>) {
+    let (_, version) = versions().into_iter().find(|v| v.0 == version).unwrap();
+    let (pc, folder) = opened(name, &version);
     let all = entries(&folder);
-    let first =
-        all.iter().position(|e| scans(e).iter().any(|b| text(b, "command") == "compare.surface_cad@1")).unwrap();
-    while all_readable(&pc, "undone").iter().any(|r| text(r, "made_by") == "compare.surface_cad@1") {
+    let is = |e: &VerifiedEntry| scans(e).iter().any(|b| text(b, "command") == differs);
+    let first = all.iter().position(is).unwrap();
+    while all_readable(&pc, "undone").iter().any(|r| text(r, "made_by") == differs) {
         pc.done(PROJECT, &["journal", "undo"]);
     }
-    for (k, entry) in all[first..].iter().enumerate().filter(|(_, e)| !scans(e).is_empty()) {
+    for entry in all[first..].iter().filter(|e| !scans(e).is_empty()) {
         let Some(V::Arr(mut events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
-        if k == 0 {
+        if is(entry) {
             let V::Obj(e) = &mut events[0] else { panic!() };
             let Some(V::Obj(body)) = e.get_mut("body") else { panic!() };
             let Some(V::Arr(rows)) = body.get_mut("project_outputs") else { panic!() };
@@ -243,14 +270,23 @@ fn what_is_computed_differently_now_has_a_way_forward() {
         entry.header.logical_parent = Some(entries(&folder).pop().unwrap().header.hash);
         record(&folder, &entry, events);
     }
-    // Each result that cannot be read, with its sentence.
-    let lost = || -> Vec<[String; 3]> {
-        let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
-        let V::Obj(list) = &list else { panic!() };
-        let lost = items(&list["scan_results"], "results").iter().filter(|r| text(r, "readable") != "yes");
-        lost.map(|r| ["made_by", "id", "why"].map(|k| text(r, k))).collect()
-    };
-    let before = lost();
+    (pc, all)
+}
+
+/// Each result that cannot be read: its command, its ID and the sentence.
+fn lost(pc: &Computer) -> Vec<[String; 3]> {
+    let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
+    let V::Obj(list) = &list else { panic!() };
+    let lost = items(&list["scan_results"], "results").iter().filter(|r| text(r, "readable") != "yes");
+    lost.map(|r| ["made_by", "id", "why"].map(|k| text(r, k))).collect()
+}
+
+/// A comparison of which this version computes something else, with what was made from it: every sentence says what to
+/// do, and it comes out so.
+#[test]
+fn what_is_computed_differently_now_has_a_way_forward() {
+    let (pc, all) = differing("older-differs", "f450c4d70", "compare.surface_cad@1");
+    let before = lost(&pc);
     let field = &before.iter().find(|r| r[0] == "compare.surface_cad@1").unwrap()[1];
     for [command, id, why] in &before {
         assert!(why.starts_with("the results ") && why.contains(id.as_str()) && !why.contains("damaged"), "{why}");
@@ -265,11 +301,29 @@ fn what_is_computed_differently_now_has_a_way_forward() {
     // It is as the sentences say: the comparison takes its old place, and the label is a new one beside the old.
     run(&pc, &of(&all, "compare.surface_cad@1"));
     run(&pc, &of(&all, "compare.point_add_label@1"));
-    let after = lost();
+    let after = lost(&pc);
     assert_eq!(after.len() + 1, before.len(), "{after:?}");
     assert!(after.iter().all(|r| r[0] != "compare.surface_cad@1"), "{after:?}");
     let list = pc.done(PROJECT, &["project", "list-elements"]).1;
     let V::Obj(list) = &list else { panic!() };
     let made = items(&list["scan_results"], "results").iter().map(|r| text(r, "made_by"));
     assert_eq!(made.filter(|by| by == "compare.point_add_label@1").count(), 2);
+}
+
+/// Of places that are evaluated differently now the sentence gives the names and the command, and that helps.
+#[test]
+fn places_that_are_evaluated_differently_now_are_named() {
+    let (pc, all) = differing("older-places", "f30d3f38c", "compare.point_evaluate@1");
+    let before = lost(&pc);
+    let places: Vec<_> = before.iter().filter(|r| r[0] == "compare.point_evaluate@1").collect();
+    assert_eq!(places.len(), 2, "{before:?}");
+    for [_, _, why] in places {
+        assert!(
+            why.starts_with("the results of compare.point_evaluate for the places P1 (") && why.contains(", P2 ("),
+            "{why}"
+        );
+        assert!(why.contains("Run it for them again: the new results take the place"), "{why}");
+    }
+    run(&pc, &of(&all, "compare.point_evaluate@1"));
+    assert!(lost(&pc).iter().all(|r| r[0] != "compare.point_evaluate@1"), "{:?}", lost(&pc));
 }

@@ -57,7 +57,24 @@ fn doubts(alignment: Option<&V>) -> Option<Vec<String>> {
     Some(all)
 }
 
+/// Whether an evaluation says of any of its places how large a defect could be missed.
+fn sized(event: &V) -> bool {
+    let told = |p: &V| member(p, "statement").is_some_and(|s| member(s, "could_miss").is_some());
+    matches!(member(event, "points"), Some(V::Arr(points)) if points.iter().any(told))
+}
+
 impl Projection<'_> {
+    /// How a person knows these points: by their names, those without one by their IDs.
+    pub(super) fn called(&self, points: &[Uuid]) -> String {
+        let one = |id: &Uuid| {
+            let id = id.to_string();
+            let known = CharId::parse(&id).and_then(|c| self.points.get(Branch::Working, &c));
+            let name = known.and_then(|c| c.characteristic().parts().definition.name.as_ref());
+            name.map_or(id.clone(), |n| format!("{} ({id})", n.as_str()))
+        };
+        points.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
+
     /// Runs `with` on the state of the points, which borrows the project for as long.
     fn with_points<T>(
         &mut self,
@@ -134,9 +151,13 @@ impl Projection<'_> {
         self.placed(params)?;
         let event = member(body, EVENT).ok_or_else(mismatch)?;
         let raw = encoded(event)?;
+        // An evaluation of a version that did not work out sizes has none, and is computed so again.
+        let sizes = std::mem::replace(&mut self.project.sizes, sized(event));
         let same = self.with_points(member(body, "alignment"), None, |state, env| {
             Ok(state.replay(env, &raw) == ReplayOutcome::Identical)
-        })?;
+        });
+        self.project.sizes = sizes;
+        let same = same?;
         if same && member(body, "project_outputs") == Some(&self.point_outputs(event)?) {
             Ok(())
         } else {

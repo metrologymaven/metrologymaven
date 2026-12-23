@@ -48,6 +48,9 @@ fn the_search_radius_is_not_the_largest_distance() {
     let report = report(0.005);
     println!("true largest distance {far} m\nreport {report:?}");
     let CValue::Obj(all) = report else { panic!() };
+    // What the smallest, largest and mean value stand for.
+    let CValue::Str(of) = &all["statistics_of"] else { panic!("nothing said of the statistics") };
+    assert!(of.contains("are of 57 of 60; 3 have none"), "{of}");
     let CValue::Obj(lost) = &all["not_judged"] else { panic!("nothing said of the three points") };
     match lost.get("largest_distance") {
         Some(CValue::Num(d)) => assert!((d - far).abs() < 1e-6, "said {d} m, true {far} m"),

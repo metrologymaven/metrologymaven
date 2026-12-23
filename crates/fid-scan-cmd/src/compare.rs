@@ -617,7 +617,7 @@ pub(super) fn surface_field(
     if !attention.is_empty() {
         entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));
     }
-    let report = object(entries);
+    let report = sect::told_of(object(entries), stats.valid, stats.no_match);
     Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, effect: None })
 }
 /// Of the points without a match those that are further from the nominal than `limit`, and the largest
