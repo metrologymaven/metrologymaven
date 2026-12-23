@@ -10,8 +10,8 @@ use fid_project::Uuid;
 use fid_scan_cmd::{PointResult, Project};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The head of the table.
-pub(super) const HEADER: [&str; 6] = [
+/// The head of the table, without the stage.
+const HEADER: [&str; 6] = [
     "Place",
     "Value",
     "Limits",
@@ -30,13 +30,24 @@ const NAMED: usize = 5;
 #[derive(Default)]
 pub(super) struct Points {
     results: Vec<(Uuid, PointResult)>,
+    /// The numbers of the places without a name, which count all of the project.
+    numbers: BTreeMap<Uuid, usize>,
+    /// In which stage the scan of each was measured, if the project has several.
+    pub stages: Option<BTreeMap<Uuid, String>>,
     pub states: BTreeMap<Uuid, &'static str>,
 }
 
-/// The name that a person gave the place. Without one the start of its ID tells it from others.
-fn name(id: &Uuid, of: &PointResult) -> String {
-    let id = id.to_string();
-    of.name.clone().unwrap_or_else(|| format!("place {}", id.split('-').next().unwrap_or(&id)))
+/// A number for each place that nobody named, in the order in which they were made, as their IDs have it. It is not one
+/// that a name has already.
+fn numbers<'a>(all: impl Iterator<Item = (Uuid, Option<&'a str>)> + Clone) -> BTreeMap<Uuid, usize> {
+    let names: BTreeSet<&str> = all.clone().filter_map(|(_, name)| name).collect();
+    let free = (1..).filter(|n| !names.contains(unnamed(*n).as_str()));
+    let without: BTreeSet<Uuid> = all.filter(|(_, name)| name.is_none()).map(|(id, _)| id).collect();
+    without.into_iter().zip(free).collect()
+}
+
+fn unnamed(number: usize) -> String {
+    format!("place {number}")
 }
 
 fn compared(of: &PointResult) -> Option<Place> {
@@ -53,7 +64,22 @@ fn compared(of: &PointResult) -> Option<Place> {
 impl Points {
     /// Takes over what `project` has, or those among `only`.
     pub fn fill(&mut self, project: &Project, only: Option<&BTreeSet<Uuid>>) {
-        self.results = project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
+        let all: Vec<(Uuid, PointResult)> = project.point_results().collect();
+        self.numbers = numbers(all.iter().map(|(id, of)| (*id, of.name.as_deref())));
+        self.results = all.into_iter().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
+    }
+
+    /// The name that a person gave the place, or else its number.
+    fn name(&self, id: &Uuid, of: &PointResult) -> String {
+        of.name.clone().unwrap_or_else(|| self.numbers.get(id).map_or_else(|| format!("place {id}"), |n| unnamed(*n)))
+    }
+
+    pub fn header(&self) -> Vec<&'static str> {
+        let mut header = HEADER.to_vec();
+        if self.stages.is_some() {
+            header.insert(1, super::about::STAGE);
+        }
+        header
     }
 
     pub fn is_empty(&self) -> bool {
@@ -69,7 +95,7 @@ impl Points {
     pub fn leave_out(&mut self, id: &Uuid, stage: Option<String>) -> Option<LeftOut> {
         let (id, of) = self.results.remove(self.results.iter().position(|(other, _)| other == id)?);
         let bad = matches!(compared(&of), Some(Place::Above | Place::Below)).then(|| "outside its limits".to_owned());
-        Some(LeftOut { stage, bad, ..LeftOut::new(Why::Removed, name(&id, &of)) })
+        Some(LeftOut { stage, bad, ..LeftOut::new(Why::Removed, self.name(&id, &of)) })
     }
 
     fn against(&self, id: &Uuid, of: &PointResult) -> String {
@@ -98,14 +124,18 @@ impl Points {
             };
             let limits = [of.judged.lower, of.judged.upper].map(|limit| millimetres(Some(limit)));
             let [lower, upper] = limits;
-            Ok(vec![
-                bold(cell(&format!("{} at {at} mm", name(id, of)))),
+            let mut row = vec![
+                bold(cell(&format!("{} at {at} mm", self.name(id, of)))),
                 bold(number(&value)),
                 cell(&format!("min {}, max {}", lower?, upper?)),
                 bold(cell(place.map_or("nothing to compare", Place::words))),
                 cell(&of.judged.told.words()),
                 cell(&self.against(id, of)),
-            ])
+            ];
+            if let Some(stages) = &self.stages {
+                row.insert(1, cell(stages.get(id).map_or("", String::as_str)));
+            }
+            Ok(row)
         };
         self.results.iter().map(row).collect()
     }
@@ -114,7 +144,8 @@ impl Points {
     pub fn first(&self) -> Vec<String> {
         let all = self.results.len();
         let line = |what: [&str; 2], is: &dyn Fn(&PointResult) -> bool| {
-            let found: Vec<String> = self.results.iter().filter(|(_, r)| is(r)).map(|(id, r)| name(id, r)).collect();
+            let found: Vec<String> =
+                self.results.iter().filter(|(_, r)| is(r)).map(|(id, r)| self.name(id, r)).collect();
             let more = found.len().checked_sub(NAMED).filter(|n| *n > 0).map(|n| format!(" and {n} more"));
             let named = found.get(..NAMED).unwrap_or(&found).join(", ");
             let verb = if found.len() == 1 { what[0] } else { what[1] };
@@ -128,5 +159,17 @@ impl Points {
         });
         let missing = line(["has no value", "have no value"], &|r| r.value.is_none());
         outside.into_iter().chain(missing).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_without_a_name_have_a_number_of_their_own() {
+        let id = |n: u128| Uuid::from_u128(n);
+        let all = [(id(9), None), (id(3), None), (id(4), Some("place 2")), (id(5), None), (id(6), Some("Foot"))];
+        assert_eq!(numbers(all.into_iter()), BTreeMap::from([(id(3), 1), (id(5), 3), (id(9), 4)]));
     }
 }

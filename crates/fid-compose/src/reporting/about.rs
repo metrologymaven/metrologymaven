@@ -25,7 +25,7 @@ const MAX_FIRST: usize = 20;
 pub(super) const MAX_NAMES: usize = 5;
 const MAX_CLAIM: usize = 48;
 /// The title of the column that says in which stage a value was measured.
-const STAGE: &str = "Stage";
+pub(super) const STAGE: &str = "Stage";
 /// The words with which programs say that a value is in order, without dots and blanks. A person sees the
 /// values with any other word first: a word that is not known here can mean that a part is bad.
 const OK: [&str; 16] = [
@@ -785,7 +785,7 @@ pub(super) fn add(
     }
     if !points.is_empty() {
         blocks.add_text("places.heading", "Places on scans")?;
-        blocks.add_table("places", &places::HEADER, points.rows()?)?;
+        blocks.add_table("places", &points.header(), points.rows()?)?;
         blocks.add_text("places.note", places::NOTE)?;
     }
     let left_out = left_out::lines(&data.left_out, false);

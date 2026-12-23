@@ -40,14 +40,14 @@ pub(super) fn evaluated_by(command: &str, params: &V) -> BTreeSet<Uuid> {
     points.iter().filter_map(|p| if let V::Str(p) = p { Uuid::parse(p).ok() } else { None }).collect()
 }
 
-/// What the points `made` were put on.
+/// What the results `made` were compared with, or put on.
 pub(crate) fn nominals(view: &dyn StateView, made: &BTreeSet<Uuid>) -> BTreeSet<Uuid> {
     let of = |body: &V| {
-        let nominal = member(body, "params").and_then(|params| id(params, "nominal").ok())?;
         let own = super::outputs(body).iter().any(|out| made.contains(out));
-        own.then_some(nominal)
+        let params = member(body, "params").filter(|_| own)?;
+        Some(["nominal", "reference", "opposite_faces"].into_iter().filter_map(|key| id(params, key).ok()))
     };
-    view.project_events().iter().filter_map(|(_, event)| of(event.body())).collect()
+    view.project_events().iter().filter_map(|(_, event)| of(event.body())).flatten().collect()
 }
 
 /// What is known against the alignment, by its codes.
