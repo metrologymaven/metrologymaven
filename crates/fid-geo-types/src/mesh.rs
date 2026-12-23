@@ -407,9 +407,10 @@ fn topology(tris: &TriIndex, vertices: u64, degenerate: u64, needed: u64) -> Res
     parent.extend(0..t_len);
     let mut tally = Tally { parent, boundary: 0, nonmanifold: 0, misoriented: 0 };
 
-    // The budget has the cost of the sort. The groups cost less, unless most vertices have no triangle.
+    // The budget has the cost of the sort. The groups cost less, unless most vertices have no triangle: 16
+    // bytes for a half-edge, as many again to sort a group that holds all of them, and 8 for a vertex.
     let sort_cost = count_of(he_len).saturating_mul(HALF_EDGE_COST);
-    let group_cost = count_of(he_len).saturating_mul(16).saturating_add(vertices.saturating_mul(8));
+    let group_cost = count_of(he_len).saturating_mul(32).saturating_add(vertices.saturating_mul(8));
     if group_cost <= sort_cost {
         by_group(tris, vertices, he_len, needed, &mut tally)?;
     } else {
