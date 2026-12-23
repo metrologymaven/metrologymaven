@@ -1128,6 +1128,65 @@ fn step_and_reanchor(geom: CylGeom, delta: &[f64; 5], layout: Layout) -> Result<
     Ok(Some((CylGeom { p: p_t, d: d_t, e1: e1_t, e2: e2_t, rad: rad_t }, p_local)))
 }
 
+/// Minimum point count to engage deterministic 2-level coarse-to-fine multigrid warm-start
+/// (4:1 ratio over [`COARSE_POINTS`]; keeps small clouds and all `axis-cyl-v1` fixtures on the
+/// direct single-level path).
+const COARSE_MIN_POINTS: usize = 512;
+/// Fixed coarse-grid sample size for the level-0 multigrid Gauss-Newton pre-solve.
+const COARSE_POINTS: usize = 128;
+/// Maximum coarse-grid condition upper bound accepted for a multigrid warm-start (short arcs and
+/// ill-conditioned clouds fail closed to direct full-cloud solving).
+const COARSE_COND_LIMIT: f64 = 50.0;
+/// Initial damping used for the full-cloud Newton polish after a well-conditioned coarse solve.
+const COARSE_WARM_LAMBDA: f64 = 1e-7;
+
+/// Owned coarse-grid SoA coordinate buffers for level-0 multigrid pre-solving.
+struct CoarseSoa {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    z: Vec<f64>,
+}
+
+impl CoarseSoa {
+    fn as_soa(&self) -> Soa<'_> {
+        Soa { x: &self.x, y: &self.y, z: &self.z }
+    }
+}
+
+/// Deterministic stratified coarse subset of `n` points (`COARSE_POINTS` indices, D0).
+fn build_coarse_soa(soa: Soa<'_>) -> Result<CoarseSoa, FitError> {
+    let n = soa.x.len();
+    let parts = n.min(COARSE_POINTS);
+    let mut cx = alloc(parts)?;
+    let mut cy = alloc(parts)?;
+    let mut cz = alloc(parts)?;
+    let n64 = n as u64;
+    let p64 = parts as u64;
+    for i in 0..parts {
+        let i64 = i as u64;
+        let start = ((i64 * n64) / p64) as usize;
+        let end = (((i64 + 1) * n64) / p64) as usize;
+        let mixed = (i64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let span = (end.saturating_sub(start)).max(1) as u64;
+        let idx = start + ((mixed ^ (mixed >> 31)) % span) as usize;
+        if let (Some(&x), Some(&y), Some(&z)) = (soa.x.get(idx), soa.y.get(idx), soa.z.get(idx)) {
+            cx.push(x);
+            cy.push(y);
+            cz.push(z);
+        }
+    }
+    Ok(CoarseSoa { x: cx, y: cy, z: cz })
+}
+
+/// Full-cloud and optional coarse-grid SoA buffers passed to [`solve_fast_lm`].
+#[derive(Clone, Copy)]
+struct SolveGrid<'a> {
+    full: Soa<'a>,
+    coarse: Option<Soa<'a>>,
+}
+
 /// Fast per-step tangent-reanchored `5 x 5` Cholesky Levenberg-Marquardt solver over SoA points.
 /// Returns `Ok(Some(outcome))` on a well-conditioned converged solve (`cond_ub <= FAST_COND_LIMIT`
 /// and `<= cfg.cond_limit`); returns `Ok(None)` on any Cholesky failure, ill-conditioning,
@@ -1141,15 +1200,30 @@ fn solve_fast_lm(
     cfg: &NllsConfig,
     sc: &mut EvalScratch,
 ) -> Result<Option<Outcome>, FitError> {
+    solve_fast_lm_multigrid(SolveGrid { full: soa, coarse: None }, fr0, layout, scaled_full, cfg, sc)
+}
+
+/// 2-level coarse-to-fine multigrid wrapper around [`solve_fast_lm_core`]. When `grid.coarse` is
+/// provided (`n >= COARSE_MIN_POINTS` and free direction), runs a deterministic level-0 pre-solve
+/// on the coarse subset and polishes to full-cloud convergence, failing closed to direct
+/// full-cloud solving whenever coarse conditioning exceeds `COARSE_COND_LIMIT`, the full-cloud
+/// polish fails, or the polished full-cloud cost exceeds `geom0`'s initial full-cloud cost.
+fn solve_fast_lm_multigrid(
+    grid: SolveGrid<'_>,
+    fr0: Frame,
+    layout: Layout,
+    scaled_full: [f64; 5],
+    cfg: &NllsConfig,
+    sc: &mut EvalScratch,
+) -> Result<Option<Outcome>, FitError> {
     if cfg.method != nlls::Method::LevenbergMarquardt {
         return Ok(None);
     }
-    let np = layout.n();
     let (pp0, d0, _, rad0) = match axis_of(&fr0, &scaled_full) {
         Ok(v) => v,
         Err(_) => return Ok(None),
     };
-    let mut geom = if layout.dir {
+    let geom0 = if layout.dir {
         let s = pp0[0] * d0[0] + pp0[1] * d0[1] + pp0[2] * d0[2];
         let foot = [pp0[0] - s * d0[0], pp0[1] - s * d0[1], pp0[2] - s * d0[2]];
         let (e1, e2) = crate::init::basis_fast(d0)?;
@@ -1158,13 +1232,52 @@ fn solve_fast_lm(
         CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
     };
 
+    if let Some(soa_c) = grid.coarse {
+        if layout.dir {
+            let mut coarse_cfg = *cfg;
+            if coarse_cfg.max_iter > 20 {
+                coarse_cfg.max_iter = 20;
+            }
+            if let Ok(Some(c_out)) = solve_fast_lm_core(soa_c, geom0, layout, &coarse_cfg, None, sc) {
+                if c_out.cond <= COARSE_COND_LIMIT && c_out.r > 0.0 && c_out.r.is_finite() {
+                    if let Ok((e1, e2)) = crate::init::basis_fast(c_out.d) {
+                        let geom_warm = CylGeom { p: c_out.p, d: c_out.d, e1, e2, rad: c_out.r };
+                        if let Ok(Some(mut full_out)) =
+                            solve_fast_lm_core(grid.full, geom_warm, layout, cfg, Some(COARSE_WARM_LAMBDA), sc)
+                        {
+                            // Monotone descent guard: never accept a warm-started stationary point
+                            // whose full-cloud cost exceeds `geom0`'s initial full-cloud cost.
+                            let init_cost = eval_cost_only(grid.full, geom0, sc).ok().flatten();
+                            if init_cost.is_some_and(|c0| full_out.cost <= c0) {
+                                full_out.iterations = full_out.iterations.saturating_add(c_out.iterations);
+                                return Ok(Some(full_out));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    solve_fast_lm_core(grid.full, geom0, layout, cfg, None, sc)
+}
+
+fn solve_fast_lm_core(
+    soa: Soa<'_>,
+    mut geom: CylGeom,
+    layout: Layout,
+    cfg: &NllsConfig,
+    init_lambda: Option<f64>,
+    sc: &mut EvalScratch,
+) -> Result<Option<Outcome>, FitError> {
+    let np = layout.n();
     let mut cur = match eval_normal_eq(soa, geom, layout, sc) {
         Ok(Some(ne)) => ne,
         _ => return Ok(None),
     };
     let sqrt_n = f::sqrt(soa.x.len() as f64)?;
     let mut iterations = 0usize;
-    let mut lambda: Option<f64> = None;
+    let mut lambda: Option<f64> = init_lambda;
     let mut pending: Option<StopReason> = None;
     let mut last_accepted = false;
     // Set when the cost has stopped to change: from then on the first rejected step ends the solve. It
@@ -1766,18 +1879,19 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
         Err(FitError::MultiStartFailed { .. } | FitError::ImplausibleFit { .. }) => f64::INFINITY,
         Err(_) => return first,
     };
-    if rms.is_finite() {
-        if let Ok(scaled) = prep.c.map().forward_length(rms) {
-            if search_cannot_win(scaled)? {
-                return first;
-            }
+    let scaled_threshold = if rms.is_finite() {
+        let scaled = prep.c.map().forward_length(rms)?;
+        if search_cannot_win(scaled)? {
+            return first;
         }
-    }
+        Some(scaled * (1.0 - SEARCH_MARGIN))
+    } else {
+        None
+    };
     // Whatever goes wrong from here on, the first run stands.
     let Ok(Some((found, of_found))) = search(&prep, radius) else { return first };
-    if rms.is_finite() {
-        let scaled = prep.c.map().forward_length(rms)?;
-        if f::total_cmp(of_found + SEARCH_EXACT, scaled * (1.0 - SEARCH_MARGIN))? != Ordering::Less {
+    if let Some(threshold) = scaled_threshold {
+        if f::total_cmp(of_found + SEARCH_EXACT, threshold)? != Ordering::Less {
             return first;
         }
     }
@@ -1875,8 +1989,8 @@ fn search(prep: &PreparedCylinder, radius: Option<f64>) -> Result<Option<(Outcom
     let (e1, e2) = crate::init::basis_fast(found.d)?;
     let geom = CylGeom { p: found.p, d: found.d, e1, e2, rad: found.r };
     let all = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-    let Some(on_all) = eval_normal_eq(all, geom, layout, &mut sc)? else { return Ok(None) };
-    let rms = f::sqrt(on_all.cost / n as f64)?;
+    let Some(cost_all) = eval_cost_only(all, geom, &mut sc)? else { return Ok(None) };
+    let rms = f::sqrt(cost_all / n as f64)?;
     Ok(rms.is_finite().then_some((found, rms)))
 }
 
@@ -1938,7 +2052,8 @@ fn run_prepared(
                 t
             };
             let frame_si = AxisFrame { point: map.inverse([0.0; 3])?, axis: a, e1, e2 };
-            let o = mstart::run_listed(&[s0], &tol, |s: &[f64]| solve_start(c, soa, fr, layout, s, nlls_cfg, &mut sc))
+            let grid = SolveGrid { full: soa, coarse: None };
+            let o = mstart::run_listed(&[s0], &tol, |s: &[f64]| solve_start(c, grid, fr, layout, s, nlls_cfg, &mut sc))
                 .map_err(ms_error)?;
             let bound = if layout.radius.is_none() { Some(bound_with_direction(c, e1, e2)?) } else { None };
             (frame_si, o, bound)
@@ -1946,7 +2061,10 @@ fn run_prepared(
         (None, Some(st)) => {
             let fr = to_frame(c, &st.frame)?;
             let spec = spec_for(&st.spec, layout)?;
-            let o = mstart::run(&spec, |s: &[f64]| solve_start(c, soa, fr, layout, s, nlls_cfg, &mut sc))
+            let coarse_bufs = if c.len() >= COARSE_MIN_POINTS { Some(build_coarse_soa(soa)?) } else { None };
+            let coarse = coarse_bufs.as_ref().map(CoarseSoa::as_soa);
+            let grid = SolveGrid { full: soa, coarse };
+            let o = mstart::run(&spec, |s: &[f64]| solve_start(c, grid, fr, layout, s, nlls_cfg, &mut sc))
                 .map_err(ms_error)?;
             let bound = if layout.radius.is_none() { Some(plane_c) } else { None };
             (st.frame, o, bound)
@@ -2035,7 +2153,7 @@ fn spec_for(s: &StartSpec, layout: Layout) -> Result<StartSpec, FitError> {
 /// One start (SI parameters in the start frame) through rules 5 and 6.
 fn solve_start(
     c: &Centred,
-    soa: Soa<'_>,
+    grid: SolveGrid<'_>,
     fr: Frame,
     layout: Layout,
     s: &[f64],
@@ -2049,7 +2167,7 @@ fn solve_start(
         None => m.forward_length(full[4])?,
     };
     let scaled = [full[0], full[1], m.forward_length(full[2])?, m.forward_length(full[3])?, rad_scaled];
-    let o = match solve_fast_lm(soa, fr, layout, scaled, cfg, sc)? {
+    let o = match solve_fast_lm_multigrid(grid, fr, layout, scaled, cfg, sc)? {
         Some(o) => o,
         None => {
             let x0 = layout.free(scaled)?;

@@ -294,6 +294,122 @@ fn cylinder_ls_exact_noisy_partial_arc_high_aspect_and_fixed_radius() {
     let FittedFeature::Cylinder { d: ds, r: r_shift, .. } = fs.result.feature else { panic!("expected cylinder") };
     assert_eq!(r_shift.to_bits(), 0.015_f64.to_bits());
     assert!(axis_angle_err(ds, a_true) < 1e-3, "FixedRadius(shifted) axis drifted");
+
+    // 6. Multigrid large-cloud (n >= 512) stationarity & fail-closed stress suite:
+    //    (a) 2,000-pt noisy cylinder: verify local optimality against independent full-N perturbations.
+    let (xyz_n2k, a_n2k) = synth_cylinder(CylSpec {
+        n_pts: 2_000,
+        origin: orig,
+        axis: [0.31, -0.62, 0.72],
+        radius: 0.025,
+        length: 0.12,
+        arc_rad: std::f64::consts::TAU,
+        noise_m: 15e-6,
+        seed: 0xC6,
+    });
+    let vn2k = PointsView::new(&xyz_n2k, None).unwrap();
+    let fn2k_a = fit_cylinder(&vn2k, &params, Some(42)).unwrap();
+    let fn2k_b = fit_cylinder(&vn2k, &params, Some(42)).unwrap();
+    assert_eq!(encode(&fn2k_a.result).unwrap(), encode(&fn2k_b.result).unwrap());
+    assert!(!fn2k_a.local_optimum_only && !fn2k_a.suspect_axis);
+    let FittedFeature::Cylinder { p: pn, d: dn, r: rn } = fn2k_a.result.feature else { panic!("expected cylinder") };
+    assert!((rn - 0.025).abs() < 1e-5);
+    assert!(axis_angle_err(dn, a_n2k) < 1e-3);
+    // Independent full-N objective stationarity check under 5-DOF perturbations.
+    let full_sse = |p: [f64; 3], d: [f64; 3], r: f64| -> f64 {
+        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let d = [d[0] / dl, d[1] / dl, d[2] / dl];
+        xyz_n2k
+            .chunks_exact(3)
+            .map(|q| {
+                let w = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+                let perp = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
+                let rho = (perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2]).sqrt();
+                (rho - r) * (rho - r)
+            })
+            .sum()
+    };
+    let sse0 = full_sse(pn, dn, rn);
+    let (u_n, v_n, _) = orthonormal_basis(dn);
+    for eps in [-1e-7, 1e-7] {
+        assert!(full_sse(pn, dn, rn + eps) >= sse0 * (1.0 - 1e-12));
+        assert!(
+            full_sse([pn[0] + eps * u_n[0], pn[1] + eps * u_n[1], pn[2] + eps * u_n[2]], dn, rn)
+                >= sse0 * (1.0 - 1e-12)
+        );
+        assert!(
+            full_sse([pn[0] + eps * v_n[0], pn[1] + eps * v_n[1], pn[2] + eps * v_n[2]], dn, rn)
+                >= sse0 * (1.0 - 1e-12)
+        );
+        assert!(
+            full_sse(pn, [dn[0] + eps * u_n[0], dn[1] + eps * u_n[1], dn[2] + eps * u_n[2]], rn)
+                >= sse0 * (1.0 - 1e-12)
+        );
+        assert!(
+            full_sse(pn, [dn[0] + eps * v_n[0], dn[1] + eps * v_n[1], dn[2] + eps * v_n[2]], rn)
+                >= sse0 * (1.0 - 1e-12)
+        );
+    }
+
+    //    (b) 1,000-pt 45-degree short arc (ill-conditioned -> must fail closed from coarse and recover exact geometry).
+    let (xyz_sa, a_sa) = synth_cylinder(CylSpec {
+        n_pts: 1_000,
+        origin: [0.01, -0.02, 0.03],
+        axis: [0.25, 0.35, 0.9],
+        radius: 0.015,
+        length: 0.12,
+        arc_rad: std::f64::consts::FRAC_PI_4,
+        noise_m: 0.0,
+        seed: 0xC7,
+    });
+    let vsa = PointsView::new(&xyz_sa, None).unwrap();
+    let fsa = fit_cylinder(&vsa, &params, Some(13)).unwrap();
+    let FittedFeature::Cylinder { d: dsa, r: rsa, .. } = fsa.result.feature else { panic!("expected cylinder") };
+    assert!((rsa - 0.015).abs() <= 1e-11, "1000-pt 45-deg short arc radius err: {:e}", (rsa - 0.015).abs());
+    assert!(axis_angle_err(dsa, a_sa) <= 1e-11, "1000-pt 45-deg short arc axis err: {:e}", axis_angle_err(dsa, a_sa));
+
+    //    (c) 1,200-pt low-aspect two-ring noisy cylinder (L = 12 mm < R = 25 mm).
+    let mut rng_2r_big = Rng(0xC8);
+    let mut xyz_2r_big = Vec::with_capacity(1_200 * 3);
+    for i in 0..1_200usize {
+        let th = (i as f64 / 600.0) * std::f64::consts::TAU + 0.005 * rng_2r_big.signed();
+        let h = if i < 600 { -0.006 } else { 0.006 };
+        let rad = 0.025 + 8e-6 * rng_2r_big.signed();
+        let (ct, st) = (th.cos(), th.sin());
+        xyz_2r_big.push(orig[0] + h * a2_true[0] + rad * (ct * u2[0] + st * v2[0]));
+        xyz_2r_big.push(orig[1] + h * a2_true[1] + rad * (ct * u2[1] + st * v2[1]));
+        xyz_2r_big.push(orig[2] + h * a2_true[2] + rad * (ct * u2[2] + st * v2[2]));
+    }
+    let v2r_big = PointsView::new(&xyz_2r_big, None).unwrap();
+    let f2r_big = fit_cylinder(&v2r_big, &params, Some(17)).unwrap();
+    let FittedFeature::Cylinder { d: d2rb, r: r2rb, .. } = f2r_big.result.feature else { panic!("expected cylinder") };
+    assert!((r2rb - 0.025).abs() < 2e-5, "1200-pt two-ring radius err: {:e}", (r2rb - 0.025).abs());
+    assert!(axis_angle_err(d2rb, a2_true) < 2e-3, "1200-pt two-ring axis err: {:e}", axis_angle_err(d2rb, a2_true));
+
+    //    (d) 1,500-pt cylinder with 1% localized radial outliers (+2 mm on points 0..15):
+    //        full-N polish must converge to the exact full-N stationary point (`grad_norm` tiny).
+    let (mut xyz_out, _) = synth_cylinder(CylSpec {
+        n_pts: 1_500,
+        origin: orig,
+        axis: [0.5, -0.5, 0.7],
+        radius: 0.02,
+        length: 0.1,
+        arc_rad: std::f64::consts::TAU,
+        noise_m: 5e-6,
+        seed: 0xC9,
+    });
+    for i in 0..15 {
+        xyz_out[3 * i] += 0.002;
+    }
+    let v_out = PointsView::new(&xyz_out, None).unwrap();
+    let f_out = fit_cylinder(&v_out, &params, Some(19)).unwrap();
+    assert!(!f_out.local_optimum_only);
+    assert!(
+        f_out.result.diagnostics.grad_norm < 1e-8,
+        "outlier-perturbed 1500-pt cylinder did not reach full-N stationarity: grad_norm={:e}",
+        f_out.result.diagnostics.grad_norm
+    );
 }
 
 #[test]
