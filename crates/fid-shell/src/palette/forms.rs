@@ -5672,23 +5672,6 @@ impl CommandForm {
         let title_label = resolve_label_or_fallback(ui, &self.spec.command_title_id, &self.spec.command_fallback_title);
         ui.with_scope("ctrl", |ui| {
             ui.heading("title", title_label, None);
-            if !self.form_errors.is_empty() || !self.field_errors.is_empty() {
-                let count = self.form_errors.len().saturating_add(self.field_errors.len());
-                if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_INVALID) {
-                    let count_i64 = i64::try_from(count).unwrap_or(i64::MAX);
-                    let loc = ui.message(&msg_id, &Args::new().with_ui_number("count", UiNumber::Count(count_i64)));
-                    ui.ax_live_status("status", loc, LiveRegion::Polite);
-                }
-            } else if self.can_submit() {
-                if let Some(caution) = &self.shown.help.caution {
-                    if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_CAUTION) {
-                        let said = ui.message(&msg_id, &Args::new().with_text("caution", caution.as_str()));
-                        ui.ax_live_status("status", said, LiveRegion::Polite);
-                    }
-                } else if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
-                    ui.ax_live_status("status", msg_id, LiveRegion::Polite);
-                }
-            }
         });
 
         // Form-level error banners under `error/form_<idx>`.
@@ -5878,6 +5861,27 @@ impl CommandForm {
             }
             if let Ok(cancel_msg) = MessageId::parse(MSG_FORM_CANCEL) {
                 ui.ax_action("cancel", cancel_msg, self.spec.command.clone(), "cancel");
+            }
+        });
+
+        // Below the buttons, which stay where they are when it changes.
+        ui.with_scope("ctrl", |ui| {
+            if !self.form_errors.is_empty() || !self.field_errors.is_empty() {
+                let count = self.form_errors.len().saturating_add(self.field_errors.len());
+                if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_INVALID) {
+                    let count_i64 = i64::try_from(count).unwrap_or(i64::MAX);
+                    let loc = ui.message(&msg_id, &Args::new().with_ui_number("count", UiNumber::Count(count_i64)));
+                    ui.ax_live_status("status", loc, LiveRegion::Polite);
+                }
+            } else if self.can_submit() {
+                if let Some(caution) = &self.shown.help.caution {
+                    if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_CAUTION) {
+                        let said = ui.message(&msg_id, &Args::new().with_text("caution", caution.as_str()));
+                        ui.ax_live_status("status", said, LiveRegion::Polite);
+                    }
+                } else if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
+                    ui.ax_live_status("status", msg_id, LiveRegion::Polite);
+                }
             }
         });
     }
