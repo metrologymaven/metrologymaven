@@ -409,7 +409,7 @@ fn a_file_that_is_refused_is_said_in_words() {
         ("root:part/none.3mf", "There is no such file"),
         ("root:other/block.3mf", "No folder with this name is approved"),
         ("root:part/broken.3mf", "This file cannot be read"),
-        ("root:part/notes.txt", "Write it as in the example above"),
+        ("root:part/notes.txt", "Only a file with this ending can be read here: .3mf"),
         (&whole, "Write it as in the example above"),
     ] {
         session.open_form(&import, &BTreeMap::new());

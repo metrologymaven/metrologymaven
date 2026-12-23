@@ -423,6 +423,10 @@ impl Painter<'_> {
             }
             y = next;
         }
+        // Beside the key, where there is room: its title says what the colours are.
+        let key = self.bounds.get("viz.viewport/key").filter(|k| k.y < y + h && k.bottom() > y && k.right() > x);
+        let beside = key.map(|k| k.right() + 4. * d.unit).filter(|right| right + w + 2. * d.pad <= window.right());
+        let x = beside.filter(|_| outcome).unwrap_or(x);
         let rect = Rect::new(x, y.min(window.bottom() - h).max(0.).round(), w, h);
         let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(rect.inset(-2. * d.unit), edge, window);

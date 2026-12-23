@@ -1611,6 +1611,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("form.action.submit", "Run"),
     ("form.error.ambiguous_number", "Number format is ambiguous for the active locale"),
     ("form.error.bad_entity_ref", "Selected entity does not match required kind ({kind})"),
+    ("form.error.bad_file_ending", "Only a file with this ending can be read here: {allowed}"),
     ("form.error.bad_file_handle", "Use an approved root file handle (root:<id>/<path>)"),
     ("form.error.bus_rejected", "Command rejected ({code}): {detail}"),
     ("form.error.decimal_out_of_range", "Decimal exceeds numeric precision or exponent limits"),

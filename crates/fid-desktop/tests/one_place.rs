@@ -392,3 +392,24 @@ fn an_inverted_scan_is_no_second_surface() {
     assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
     assert!(said(session, "one-place-inverted-last", "inside out").is_empty());
 }
+
+/// A new scale for one comparison goes for all with the same target, and the window names the others.
+#[test]
+fn a_shared_scale_is_told() {
+    let (_project, mut session, [block, a, b]) = opened("one-place-scale", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    for scan in [&a, &b] {
+        let by = fit(session, scan, &block);
+        compare(session, scan, &block, &by);
+    }
+    session.open_form(&CommandId::parse("view.set_colormap@1").unwrap(), &BTreeMap::new());
+    let limit = "viz.palette.form/view.set_colormap@1/limit";
+    assert!(session.accessible_action(limit, accesskit::Action::SetValue, Some("2")));
+    session.key(Key::Enter, Default::default());
+    assert_eq!(session.dialog(), None);
+    let told = said(session, "one-place-scale-shared", "they have this scale now too: a.3mf / Deviation");
+    assert_eq!(told.len(), 1);
+    // A press on Show that puts one in the place of the other says it like any other change.
+    eye(session, &a);
+    assert_eq!(said(session, "one-place-scale-swap", "b.3mf: not shown now").len(), 1);
+}

@@ -63,6 +63,13 @@ fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)],
         form.explain_refusal("name", &words);
         return;
     }
+    if !form.command().name().starts_with("import.")
+        && reply.error.as_ref().is_some_and(|e| e.message.contains("id_collision"))
+    {
+        let words = crate::names::say(text, "desktop.exists_already", &fid_shell::Args::new());
+        form.explain_refusal("", &words);
+        return;
+    }
     let Some(error) = reply.error.as_ref().filter(|_| form.command().name().starts_with("import.")) else { return };
     let said = |words: &str| error.message.contains(words);
     let id = match error.code {

@@ -127,6 +127,7 @@ const MSG_ERR_LEN: &str = "form.error.string_length";
 const MSG_ERR_FORMAT: &str = "form.error.invalid_format";
 const MSG_ERR_ENTITY_REF: &str = "form.error.bad_entity_ref";
 const MSG_ERR_FILE_HANDLE: &str = "form.error.bad_file_handle";
+const MSG_ERR_FILE_ENDING: &str = "form.error.bad_file_ending";
 const MSG_ERR_JSON: &str = "form.error.invalid_json";
 const MSG_ERR_PRECOND: &str = "form.error.precondition";
 const MSG_ERR_BUS: &str = "form.error.bus_rejected";
@@ -4374,7 +4375,11 @@ pub(crate) fn format_default_f64(x: f64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormValidationKind {
     Required,
-    UnitKindMismatch { quantity_kind: String, unit: String, allowed_units: Vec<String> },
+    UnitKindMismatch {
+        quantity_kind: String,
+        unit: String,
+        allowed_units: Vec<String>,
+    },
     AmbiguousNumber,
     InvalidDecimal,
     DecimalOutOfRange,
@@ -4382,13 +4387,29 @@ pub enum FormValidationKind {
     OutOfBounds,
     InvalidEnum,
     StringLength,
-    InvalidFormat { format: String },
-    BadEntityRef { expected_kind: String },
+    InvalidFormat {
+        format: String,
+    },
+    BadEntityRef {
+        expected_kind: String,
+    },
     BadFileHandle,
+    /// A file handle whose file has another ending than those that the command reads.
+    BadFileEnding {
+        allowed: String,
+    },
     InvalidJson,
-    Precondition { message_key: String, detail: Option<String> },
-    BusRejected { code: String, detail: String },
-    UnsupportedConstruct { construct: String },
+    Precondition {
+        message_key: String,
+        detail: Option<String>,
+    },
+    BusRejected {
+        code: String,
+        detail: String,
+    },
+    UnsupportedConstruct {
+        construct: String,
+    },
 }
 
 /// One inline validation error attached to a field path (or `""` for form-level errors).
@@ -5579,7 +5600,13 @@ impl CommandForm {
                 // What the caller offers to choose, such as a whole folder, is checked by the bus alone.
                 let is_offered = self.shown.help.choices.get(path).is_some_and(|all| all.iter().any(|c| c.value == *s));
                 if !is_offered && !is_valid_root_handle(s, extensions) {
-                    errors.push(make_validation_error(path, FormValidationKind::BadFileHandle, ui_text));
+                    let kind = if is_valid_root_handle(s, &[]) {
+                        let allowed = extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ");
+                        FormValidationKind::BadFileEnding { allowed }
+                    } else {
+                        FormValidationKind::BadFileHandle
+                    };
+                    errors.push(make_validation_error(path, kind, ui_text));
                     return None;
                 }
                 Some(CValue::Str(s.clone()))
@@ -6966,6 +6993,11 @@ fn make_validation_error(path: &str, kind: FormValidationKind, ui_text: &dyn UiT
             MSG_ERR_ENTITY_REF,
             Args::new().with_text("kind", expected_kind),
             ReasonCode::parse("form.bad_entity_ref").ok(),
+        ),
+        FormValidationKind::BadFileEnding { allowed } => (
+            MSG_ERR_FILE_ENDING,
+            Args::new().with_text("allowed", allowed.as_str()),
+            ReasonCode::parse("form.bad_file_ending").ok(),
         ),
         FormValidationKind::BadFileHandle => {
             (MSG_ERR_FILE_HANDLE, Args::empty(), ReasonCode::parse("form.bad_file_handle").ok())

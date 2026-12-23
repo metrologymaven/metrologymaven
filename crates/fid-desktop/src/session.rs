@@ -422,6 +422,8 @@ pub struct Session {
     /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
     /// after it.
     before_fit: Option<BTreeSet<String>>,
+    /// The scales that were on show when one of them was changed, by their fields.
+    scales: BTreeMap<Uuid, String>,
     /// The elements that the view shows as selected.
     lit: BTreeSet<String>,
     /// What the last import brought beside a comparison: the next step means it, and it is not selected, because its
@@ -703,6 +705,7 @@ impl Session {
             first: Vec::new(),
             rooms: fid_compose::Rooms::default(),
             before_fit: None,
+            scales: BTreeMap::new(),
             lit: BTreeSet::new(),
             brought: BTreeSet::new(),
             inverted: Vec::new(),
@@ -1112,6 +1115,22 @@ impl Session {
             let id = if of.is_some() { "desktop.view.aside_colours" } else { "desktop.view.aside" };
             said.push(names::say(self.text.as_ref(), id, &args.with_text("scan", of.unwrap_or_default())));
         }
+        // Comparisons with one target have one scale. The one that was changed is on show and known.
+        let before = std::mem::take(&mut self.scales);
+        if !before.is_empty() {
+            let shown: BTreeSet<String> = lock(&self.chrome).keys.iter().map(|k| k.field.clone()).collect();
+            let tree = lock(&self.tree);
+            let others = self
+                .scales_now()
+                .into_iter()
+                .filter(|(id, now)| before.get(id).is_some_and(|was| was != now) && !shown.contains(&id.to_string()));
+            let others: Vec<String> = others.filter_map(|(id, _)| names::path(&tree, &id.to_string())).collect();
+            drop(tree);
+            if !others.is_empty() {
+                let args = Args::new().with_text("names", others.join(", "));
+                said.push(names::say(self.text.as_ref(), "desktop.view.scale_shared", &args));
+            }
+        }
         for id in std::mem::take(&mut self.inverted) {
             let name = names::path(&lock(&self.tree), &id).unwrap_or_default();
             said.push(names::say(self.text.as_ref(), "desktop.view.inside_out", &Args::new().with_text("name", name)));
@@ -1120,6 +1139,12 @@ impl Session {
             self.say(&said.join(". "));
             lock(&self.notice).outcome = true;
         }
+    }
+
+    /// The scale of each comparison, as something that tells whether it has changed.
+    fn scales_now(&self) -> BTreeMap<Uuid, String> {
+        let fields = self.frame.iter().flat_map(|f| f.fields.iter());
+        fields.map(|f| (f.field, format!("{:?}", f.spec.input()))).collect()
     }
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
@@ -1506,6 +1531,9 @@ impl Session {
                     let listed = self.listed.iter().flatten().map(|r| r.entity_id.clone()).collect();
                     (listed, lock(&self.tree).selection().clone())
                 });
+                if reply.command_id == format!("{}@1", crate::scale::COMMAND) {
+                    self.scales = self.scales_now();
+                }
                 self.refresh();
                 self.tell_file(reply);
                 if Self::is_removal(&reply.command_id) {
@@ -2648,6 +2676,7 @@ impl Session {
             self.asked = vec![entity.to_string()];
             self.take_scene();
             self.place_rows();
+            self.tell_fit();
             return Ok(());
         } else if self.is_kept_back(entity) {
             self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
@@ -2696,6 +2725,7 @@ impl Session {
         } else if !visible && !shapes.iter().any(is_hidden) {
             self.take_scene();
             self.place_rows();
+            self.tell_fit();
             return Ok(());
         }
         let saved: Vec<CValue> =
