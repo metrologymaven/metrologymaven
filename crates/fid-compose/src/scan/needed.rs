@@ -3,7 +3,7 @@
 use super::*;
 
 /// Every ID in `value`, also inside a text such as `<element>:<first>-<last>,...`.
-fn ids(value: &V, out: &mut BTreeSet<Uuid>) {
+pub(super) fn ids(value: &V, out: &mut BTreeSet<Uuid>) {
     match value {
         V::Str(s) => out.extend(s.split([',', ':', ' ', ';']).filter_map(|part| Uuid::parse(part).ok())),
         V::Arr(list) => list.iter().for_each(|v| ids(v, out)),

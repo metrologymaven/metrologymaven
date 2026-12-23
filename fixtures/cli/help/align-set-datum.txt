@@ -17,3 +17,6 @@ Parameters:
     --note (null|string)
     --offset (number, quantity=length, unit=mm, required, default=0)
     --source (string, required)
+
+A length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0
+may stand alone, also in JSON that you type. In a file, as for --params, it is in SI: m, m2 or rad.

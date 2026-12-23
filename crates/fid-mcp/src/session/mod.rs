@@ -27,6 +27,7 @@ mod rpc;
 mod sanitize;
 
 pub use fid_surface::jobs::Uuid;
+use fid_surface::plain::{on_the_shop_floor, plain_numbers};
 pub use rpc::{
     ProgressToken, RequestId, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
     ERR_NOT_INITIALIZED, ERR_PARSE, ERR_UNSUPPORTED_VERSION, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS,
@@ -184,6 +185,8 @@ struct PendingCall {
     id: RequestId,
     entry: CatalogEntry,
     warnings: Vec<String>,
+    /// What the numbers without a unit were read as; told with a success only.
+    plain: Vec<String>,
     era: Era,
     /// Only by revision 2026-07-28, where progress belongs to the open request.
     progress_token: Option<ProgressToken>,
@@ -216,6 +219,7 @@ struct LongRunningCall<'a> {
     entry: &'a CatalogEntry,
     cleaned_args: CValue,
     warnings: Vec<String>,
+    plain: Vec<String>,
     progress_token: Option<ProgressToken>,
 }
 
@@ -1204,6 +1208,11 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     /// Ends a served session: what is still unanswered is answered with what is certain, jobs are
     /// cancelled and subscriptions closed. A bus that ended by itself is an error.
     fn finish<W: Write>(&mut self, res: Result<(), SessionError>, out: &mut W) -> Result<(), SessionError> {
+        // The connection can have ended after the last question for news, which then says nothing about its calls.
+        let res = match res {
+            Ok(()) if self.tracker.transport().is_disconnected() => self.pump_bus(out).map(drop),
+            res => res,
+        };
         let _ = self.cancel_active_jobs();
         if res.is_ok() {
             for inv in self.pending.keys().copied().collect::<Vec<_>>() {
@@ -1699,12 +1708,26 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
         // Step 4: dispatch through AUTO.SURF.JOBS Tracker.
         self.dispatch_bus_call(
-            LongRunningCall { id, tool_name: &tool_name, entry: &entry, cleaned_args, warnings, progress_token },
+            LongRunningCall {
+                id,
+                tool_name: &tool_name,
+                entry: &entry,
+                cleaned_args,
+                warnings,
+                plain: Vec::new(),
+                progress_token,
+            },
             out,
         )
     }
 
-    fn dispatch_bus_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
+    fn dispatch_bus_call<W: Write>(&mut self, mut call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
+        // A number without a unit is in SI here. An assistant that meant millimetres reads it and can call again.
+        if let CValue::Obj(args) = &call.cleaned_args {
+            let command = call.entry.tool.command.as_str();
+            let plain = plain_numbers(command, call.entry.effective_params_schema(), args, &|_| true);
+            call.plain.extend(plain.iter().take(MAX_PLAIN_NOTES).map(|p| p.note(&on_the_shop_floor)));
+        }
         let is_long_running = (call.entry.long_running
             || self.config.long_running_commands.contains(&call.entry.tool.command))
             && call.entry.tool.kind == ToolKind::Direct;
@@ -1855,6 +1878,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 entry: &target,
                 cleaned_args: cleaned_inner_args,
                 warnings,
+                plain: Vec::new(),
                 progress_token,
             },
             out,
@@ -1868,7 +1892,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         long_running: bool,
         out: &mut W,
     ) -> Result<(), SessionError> {
-        let LongRunningCall { id, tool_name: _, entry, cleaned_args, warnings, progress_token } = call;
+        let LongRunningCall { id, tool_name: _, entry, cleaned_args, warnings, plain, progress_token } = call;
         let command = entry.tool.command.clone();
         let timeout = if long_running { self.config.long_running_timeout } else { self.config.call_timeout };
         let submitted = if self.pending.len() < MAX_PENDING_CALLS {
@@ -1889,6 +1913,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             id,
             entry: entry.clone(),
             warnings,
+            plain,
             era: self.era,
             progress_token,
             last_progress: -1.0,
@@ -1951,7 +1976,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 cancel_requested: false,
             },
         );
-        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &call.warnings);
+        let told = [call.warnings, call.plain].concat();
+        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &told);
         self.reply_as(call.era, &call.id, result, out)
     }
 
@@ -1982,7 +2008,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             self.note_cancelled(command, &env);
             return Ok(());
         }
-        let warnings = self.with_notices(&call.warnings);
+        let warnings = self.with_notices(&call.warnings, &call.plain, &env);
         let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &warnings);
         self.reply_as(call.era, &call.id, result, out)
     }
@@ -2007,8 +2033,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         }
     }
 
-    /// The notices on cancelled calls, each told once, and then `warnings`.
-    fn with_notices(&mut self, warnings: &[String]) -> Vec<String> {
+    /// The notices on cancelled calls, each told once, then `warnings`, and `plain` if the call did not fail: a
+    /// command that refuses says itself what is wrong.
+    fn with_notices(&mut self, warnings: &[String], plain: &[String], env: &Envelope) -> Vec<String> {
         let mut all = std::mem::take(&mut self.notices);
         match std::mem::take(&mut self.unnamed) {
             0 => {}
@@ -2017,6 +2044,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             )),
         }
         all.extend(warnings.iter().cloned());
+        all.extend(plain.iter().filter(|_| env.error.is_none()).cloned());
         all
     }
 
@@ -2051,7 +2079,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     }
 
     fn run_long_running_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
-        let LongRunningCall { id, tool_name, entry, cleaned_args, warnings, progress_token } = call;
+        let LongRunningCall { id, tool_name, entry, cleaned_args, warnings, plain, progress_token } = call;
         let inv_id =
             match self.tracker.submit(entry.tool.command.clone(), cleaned_args, self.config.long_running_timeout) {
                 Ok(inv_id) => inv_id,
@@ -2116,7 +2144,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                         job_id: Some(job.to_string()),
                         ..Envelope::bare(entry.tool.command.as_str(), Outcome::Accepted)
                     };
-                    let warnings = self.with_notices(&warnings);
+                    let warnings = self.with_notices(&warnings, &plain, &env);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                     self.reply(&id, result, out)?;
 
@@ -2143,7 +2171,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                     }
                     self.reap_finished_jobs(out)?;
 
-                    let warnings = self.with_notices(&warnings);
+                    let warnings = self.with_notices(&warnings, &plain, &env);
                     let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                     self.reply(&id, result, out)?;
                     return Ok(());
@@ -2161,7 +2189,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
-                let warnings = self.with_notices(&warnings);
+                let warnings = self.with_notices(&warnings, &plain, &env);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                 self.reply(&id, result, out)?;
                 return Ok(());
@@ -2179,7 +2207,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 let env = self.honest_unfinished_envelope(inv_id, entry.tool.command.as_str());
                 self.in_flight_invs.remove(&inv_id);
                 self.abandoned_invs.insert(inv_id);
-                let warnings = self.with_notices(&warnings);
+                let warnings = self.with_notices(&warnings, &plain, &env);
                 let result = format_call_tool_result(&env, entry.result_schema.as_ref(), &warnings);
                 self.reply(&id, result, out)?;
                 return Ok(());
@@ -2346,6 +2374,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             .filter(|id| matches!(self.tracker.state(*id), Some(State::Finished(_))))
             .collect();
 
+        // A client that is gone cannot be told, but every job is closed and has its report first.
+        let mut told = Ok(());
         for inv_id in finished_active {
             let Some(job) = self.active_jobs_by_inv.remove(&inv_id) else { continue };
             self.active_req_to_inv.remove(&job.req_id);
@@ -2376,7 +2406,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             // the client supplied a progress token (REQ-AUTO.MCP.SESS-004).
             if job.cancel_requested {
                 if let Some(ref tok) = job.progress_token {
-                    write_progress_notification(out, tok, job.last_progress, report.envelope.outcome.as_str())?;
+                    let outcome = report.envelope.outcome.as_str();
+                    told = told.and_then(|()| write_progress_notification(out, tok, job.last_progress, outcome));
                 }
             }
 
@@ -2401,7 +2432,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 if job.cancel_requested {
                     self.note_cancelled(job.command.as_str(), &envelope);
                     if let Some(ref tok) = job.progress_token {
-                        write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
+                        let outcome = envelope.outcome.as_str();
+                        told = told.and_then(|()| write_progress_notification(out, tok, job.last_progress, outcome));
                     }
                 }
                 self.push_job_report(CompletedJob {
@@ -2413,7 +2445,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 });
             }
         }
-        Ok(())
+        told
     }
 
     fn reap_finished_jobs_silent(&mut self) {
@@ -2566,6 +2598,9 @@ fn mcp_wire_tool(tool: &McpTool) -> CValue {
 /// Before the answer of a call that filed a request. A model that reads only `request_filed` may report the work as
 /// done.
 const REQUEST_FILED_TEXT: &str = "Nothing has changed: the command did not run. This version cannot answer requests yet, so tell your user what you asked for, or run the command yourself.\n";
+
+/// Most parameters of a call whose plain numbers are explained.
+const MAX_PLAIN_NOTES: usize = 10;
 
 /// Formats an MCP `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
 /// `isError`, `structuredContent`, `content`, and optional `_meta.warnings`.

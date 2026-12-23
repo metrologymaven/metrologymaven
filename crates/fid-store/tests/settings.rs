@@ -15,9 +15,9 @@ use fid_store::fid_settings;
 use fid_store::settings::{
     declarations, encode_record, invoke, is_agent_branch, list_to_value, list_values, machine_config_dir,
     replay_outcome, reset_value, set_admin_value, set_value, user_config_dir, validate_value, ActivityLog, Caller,
-    ChangeEntry, FileStore, Invocation, JournalTarget, ListValuesParams, PrincipalKind, ProjectScope, ProjectValues,
-    ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue, SettingWarning, SettingsCtx, SettingsError,
-    SettingsJournal, SettingsRegistry, WarningReason,
+    ChangeEntry, FileStore, IgnoredValue, Invocation, JournalTarget, ListValuesParams, PrincipalKind, ProjectScope,
+    ProjectValues, ReplayOutcome, ResetValueParams, Scope, SetValueParams, SettingValue, SettingWarning, SettingsCtx,
+    SettingsError, SettingsJournal, SettingsRegistry, WarningReason,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -176,6 +176,19 @@ impl Env {
 
     fn list(&self, caller: Caller, proj: Proj<'_>) -> CValue {
         self.run(caller, proj, |ctx| list_to_value(&list_values(ctx, ListValuesParams::default()).unwrap()))
+    }
+
+    /// [`Env::list`] without `ignored`, and that: `(key, scope, reason)` of each ignored value.
+    fn split(&self, caller: Caller, proj: Proj<'_>) -> (CValue, Vec<(String, Scope, String)>) {
+        self.run(caller, proj, |ctx| {
+            let mut rows = list_values(ctx, ListValuesParams::default()).unwrap();
+            let mut ignored = Vec::new();
+            for row in &mut rows {
+                let of = |i: IgnoredValue| (row.key.clone(), i.scope, i.reason);
+                ignored.extend(row.ignored.take().into_iter().flatten().map(of));
+            }
+            (list_to_value(&rows), ignored)
+        })
     }
 
     fn set(&self, caller: Caller, proj: Proj<'_>, key: &str, scope: Scope, v: CValue) -> Result<CValue, SettingsError> {
@@ -404,7 +417,10 @@ fn crafted_project_row_for_an_admin_key_is_ignored() {
     let env = Env::new("craft");
     env.project.0.borrow_mut().insert(ROOTS.into(), encode_record(Some(&roots())).unwrap());
     env.project.0.borrow_mut().insert(TIPS.into(), encode_record(Some(&CValue::Bool(false))).unwrap());
-    assert_eq!(canonical(&env.list(HUMAN, MAIN)), canonical(&expected("expected/list_fresh.json")));
+    let (rows, ignored) = env.split(HUMAN, MAIN);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    let refused = |key: &str| (key.to_string(), Scope::Project, "scope_not_allowed".to_string());
+    assert_eq!(ignored, [refused(ROOTS), refused(TIPS)]);
     let w = |key: &str| SettingWarning {
         key: Some(key.into()),
         scope: Scope::Project,
@@ -622,7 +638,16 @@ fn stored_values_are_checked_on_every_read() {
     std::fs::write(env.machine.path(), br#"{"format":"fid-settings/1","values":{"ui.show_tips":false}}"#).unwrap();
     // A project row that is not a record.
     env.project.0.borrow_mut().insert(LENGTH.into(), b"0.2".to_vec());
-    assert_eq!(canonical(&env.list(HUMAN, MAIN)), canonical(&expected("expected/list_fresh.json")));
+    let (rows, mut ignored) = env.split(HUMAN, MAIN);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    ignored.sort();
+    let mut said = [
+        (LENGTH.to_string(), Scope::Project, "unreadable".to_string()),
+        (LENGTH.to_string(), Scope::User, "invalid_value".to_string()),
+        (TIPS.to_string(), Scope::Machine, "scope_not_allowed".to_string()),
+    ];
+    said.sort();
+    assert_eq!(ignored, said);
     let w = |key: Option<&str>, scope, reason| SettingWarning { key: key.map(str::to_string), scope, reason };
     let mut want = vec![
         w(None, Scope::User, WarningReason::UnknownKey),
@@ -637,7 +662,14 @@ fn stored_values_are_checked_on_every_read() {
     env.log.0.borrow_mut().clear();
     std::fs::write(env.user.path(), b"\xff\xfe").unwrap();
     std::fs::write(env.machine.path(), br#"{"format":"fid-settings/2","values":{}}"#).unwrap();
-    assert_eq!(canonical(&env.list(HUMAN, None)), canonical(&expected("expected/list_fresh.json")));
+    // Each setting that such a file may be about says so.
+    let (rows, mut ignored) = env.split(HUMAN, None);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    ignored.sort();
+    let unreadable = |key: &str, scope| (key.to_string(), scope, "unreadable".to_string());
+    let mut said = [unreadable(LENGTH, Scope::User), unreadable(ROOTS, Scope::Machine), unreadable(TIPS, Scope::User)];
+    said.sort();
+    assert_eq!(ignored, said);
     let mut want =
         vec![w(None, Scope::User, WarningReason::Unreadable), w(None, Scope::Machine, WarningReason::Unreadable)];
     want.sort();
@@ -899,6 +931,46 @@ fn config_locations() {
     let rel = |k: &str| -> Option<OsString> { (k == "XDG_CONFIG_HOME").then(|| "rel".into()) };
     assert_eq!(user_config_dir("linux", rel), None);
     assert!(FileStore::new(Scope::Project, PathBuf::from("/x")).is_err());
+}
+
+/// PLAT.DEPLOY.MCONF: a value of the policy file stands before every scope, and nobody changes it.
+#[test]
+fn a_managed_value_counts_and_cannot_be_changed() {
+    let mut env = Env::new("managed");
+    env.set(HUMAN, None, LENGTH, Scope::User, num(0.5)).unwrap();
+    let managed = BTreeMap::from([(LENGTH.to_string(), num(0.3)), (ROOTS.to_string(), roots())]);
+    env.machine = env.machine.clone().with_managed(managed);
+    env.project.0.borrow_mut().insert(LENGTH.into(), encode_record(Some(&num(0.2))).unwrap());
+    let CValue::Arr(rows) = env.list(HUMAN, MAIN) else { panic!() };
+    for (key, value) in [(LENGTH, num(0.3)), (ROOTS, roots())] {
+        let is = |r: &&CValue| matches!(r, CValue::Obj(o) if o["key"] == CValue::Str(key.into()));
+        let Some(CValue::Obj(row)) = rows.iter().find(is) else { panic!() };
+        assert_eq!((&row["value"], &row["source_scope"]), (&value, &CValue::Str("managed".into())));
+    }
+    let refused = |r: Result<CValue, SettingsError>| r.unwrap_err().code();
+    assert_eq!(refused(env.set(HUMAN, None, LENGTH, Scope::User, num(0.6))), "scope_not_writable");
+    assert_eq!(refused(env.reset(HUMAN, None, LENGTH, Scope::User)), "scope_not_writable");
+}
+
+/// A change that would make the file larger than what is read is refused before it is committed.
+#[test]
+fn a_change_that_the_file_has_no_room_for_is_refused() {
+    let env = Env::new("full");
+    std::fs::create_dir_all(env.user.path().parent().unwrap()).unwrap();
+    let head = r#"{"format":"fid-settings/1","values":{"#;
+    let mut text = head.to_string();
+    let mut n = 0;
+    while text.len() < 1024 * 1024 - 70_000 {
+        text.push_str(&format!(r#""old.key{n}":"{}","#, "x".repeat(60_000)));
+        n += 1;
+    }
+    let rest = 1024 * 1024 - text.len() - r#""old.rest":""}}"#.len();
+    text.push_str(&format!(r#""old.rest":"{}"}}}}"#, "x".repeat(rest)));
+    assert_eq!(text.len(), 1024 * 1024);
+    std::fs::write(env.user.path(), &text).unwrap();
+    let e = env.set(HUMAN, None, LENGTH, Scope::User, num(0.5)).unwrap_err();
+    assert_eq!(e.code(), "scope_not_writable", "{e}");
+    assert_eq!(std::fs::read_to_string(env.user.path()).unwrap(), text);
 }
 
 /// The machine settings say what an administrator approves, so no variable of the process moves them.

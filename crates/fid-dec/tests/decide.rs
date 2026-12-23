@@ -128,6 +128,7 @@ impl Results for Project {
             _ => Basis::Evaluated,
         };
         Ok(ResultFacts {
+            nominal: None,
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
             known_as: vec![fid_types::Digest::from_bytes([0; 32])],

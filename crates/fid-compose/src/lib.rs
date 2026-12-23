@@ -31,12 +31,18 @@ mod cli;
 mod compose;
 mod control;
 mod decisions;
+mod delete;
+mod depend;
 pub mod doctor;
+mod geometry;
 mod host;
 pub mod inspection;
 mod interop;
+mod jobs;
+mod ledger;
 pub mod leftover;
 mod lifecycle;
+mod managed;
 pub mod mcp;
 mod newer;
 pub mod observe;
@@ -58,10 +64,13 @@ pub mod scan;
 mod scan_mesh;
 mod seen;
 mod session;
+mod settings;
+mod shown;
 mod sources;
 pub mod suites;
 pub mod uncertainty;
 mod unreleased;
+mod uses;
 mod views;
 
 pub use cli::{workspace_params, workspace_tree, HostConnector};
@@ -78,10 +87,14 @@ pub use host::{
     HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
+pub use jobs::{job_owner, JobPool};
+pub use ledger::Ledger;
+pub use managed::{has_a_default_of_the_computer, machine_settings_findings, MACHINE_SETTINGS_ERROR};
 pub use reads::Commands;
 pub use runs::RunDesk;
 #[doc(hidden)]
 pub use seen::compare_with_full_reads;
+pub use settings::SettingsFiles;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

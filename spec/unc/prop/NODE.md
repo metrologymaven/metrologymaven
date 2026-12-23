@@ -53,6 +53,7 @@ Evaluates an Uncertainty Model to produce the uncertainty of each output: first-
 - **REQ-UNC.PROP-007** The method-selection rule shall choose MCM for non-smooth quantities (minimum zone, max/min-based values, position with bonus) and may choose LPU for smooth pipelines, and the rule version shall be recorded in each result.
 - **REQ-UNC.PROP-008** The reported value shall be the kernel value at the measured inputs and never the Monte Carlo mean, and for non-negative quantities near zero the statement shall disclose or correct the bias by a declared method.
 - **REQ-UNC.PROP-009** The system shall report, for every evaluated model, its contributors ranked by contribution to the output variance.
+- **REQ-UNC.PROP-010** When a person gives a chain of dimensions with tolerances, the system shall show their sum by worst case, by root sum of squares and by trials side by side, with what each assumes.
 
 ## Research hypotheses
 
@@ -99,3 +100,4 @@ Alternatives considered:
 | UNC.PROP.MVAR | Multivariate propagation of feature parameter vectors | 006 | none |
 | UNC.PROP.SELECT | Method selection, estimator policy and statement commit (leaf) | 007 008 | none |
 | UNC.PROP.RANK | Contributor ranking (leaf) | 009 | none |
+| UNC.PROP.STACK | Tolerance stack by worst case, root sum of squares and trials (leaf) | 010 | none |

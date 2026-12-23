@@ -260,7 +260,8 @@ fn a_plane_as_typed() {
     let (code, shown) = refused(fit(&mut t, "plane", &feature, &[]));
     assert_eq!(code, ErrorCode::ValidationError, "{shown}");
     assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
-    assert_eq!(there(&mut t).error.unwrap().code, ErrorCode::NotFound);
+    let (code, shown) = refused(there(&mut t));
+    assert!(code == ErrorCode::ValidationError && shown.contains("the project has nothing with the ID"), "{shown}");
 
     // AC-6: the same fit again gives the same result, bit for bit.
     let again = fitted(fit(&mut t, "plane", &id, &[]));

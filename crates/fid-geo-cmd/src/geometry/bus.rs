@@ -71,7 +71,7 @@ fn project(document: &CadDocument) -> Result<Entities, CommandError> {
 }
 
 pub fn is_geometry_event(kind: &str) -> bool {
-    matches!(kind, COLLECTIONS | NOMINALS)
+    matches!(kind, COLLECTIONS | NOMINALS) || crate::document::is_document_event(kind)
 }
 
 /// Snapshot of the typed geometry and its document at the view's head.
@@ -80,13 +80,26 @@ pub fn is_geometry_event(kind: &str) -> bool {
 pub struct GeometryState {
     namespace: Uuid,
     entities: Entities,
+    /// What a host brought into `tree` itself ([`GeometryState::know_loaded`]).
+    loaded: BTreeMap<EntityId, V>,
     /// Frames of this geometry snapshot. The host supplies them at open
     /// together with the referenced elements and verified CAD sources.
     pub frames: fid_geo_frame::FrameTree,
+    /// How many metres one unit is in the frames of the alignments that an element was placed in
+    /// ([`crate::document::frames`]).
+    pub aligned: BTreeMap<Uuid, f64>,
     pub tree: BTreeMap<Uuid, TreeEntry>,
+    /// The frame of every element that `geo.apply_transform@1` made.
+    pub placed: BTreeMap<Uuid, fid_geo_types::FrameRef>,
     pub edges: EdgeIndex,
     pub states: ElementStates,
     pub selections: SelectionRegistry,
+    /// The queries of the selections that were made by one.
+    pub queries: BTreeMap<Uuid, crate::document::query::Queried>,
+    /// For a selection that was made from others: the digest of what those were then.
+    pub sources: BTreeMap<Uuid, fid_types::Digest>,
+    /// Reads the imported values of the project as geometry.
+    pub decode: crate::document::Decode,
     pub document: CadDocument,
     pub source: Arc<dyn BodySource + Send + Sync>,
     pub topology: Arc<dyn TopologyLookup + Send + Sync>,
@@ -103,15 +116,38 @@ impl GeometryState {
         Self {
             namespace,
             entities: BTreeMap::new(),
+            loaded: BTreeMap::new(),
             frames: fid_geo_frame::FrameTree::new(),
+            aligned: BTreeMap::new(),
             tree: BTreeMap::new(),
+            placed: BTreeMap::new(),
             edges: EdgeIndex::new(),
             states: ElementStates::new(),
             selections: SelectionRegistry::new(),
+            queries: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            decode: |_, _| None,
             document: CadDocument::default(),
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),
         }
+    }
+
+    /// The project namespace of derived IDs.
+    pub fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
+    pub(crate) fn put_entity(&mut self, id: Uuid, kind: &'static str, body: V) -> Result<(), BusError> {
+        let key = EntityId::new(&id.to_string())?;
+        match self.entities.insert(id, (key, kind, body)) {
+            Some((_, before, _)) if before != kind => Err(invariant(format!("{id} is a {before} and a {kind}"))),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn remove_entity(&mut self, id: &Uuid) {
+        self.entities.remove(id);
     }
 
     /// Every canonical document entity, in UUID order.
@@ -122,13 +158,30 @@ impl GeometryState {
         self.entities.get(id).map(|(_, _, body)| body)
     }
     pub fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
+        if let Some((id, body)) = self.loaded.get_key_value(id) {
+            return Some(EntityRef { id, kind: "element", body });
+        }
         let (key, kind, body) = self.entities.get(&Uuid::parse(id.as_str()).ok()?)?;
         (key == id).then_some(EntityRef { id: key, kind, body })
     }
 
-    /// Refuse malformed events, missing dependencies and replay divergence
-    /// without publishing any staged tree, document or dependency edits.
+    /// Makes the elements that a host put into `tree` known to the bus, which otherwise refuses every
+    /// parameter that names one (D-123). They have no canonical body in the project, so theirs is null.
+    /// `more` are those of a host that are in no tree, such as clouds.
+    pub fn know_loaded(&mut self, more: impl IntoIterator<Item = Uuid>) -> Result<(), BusError> {
+        for id in self.tree.keys().copied().chain(more) {
+            self.loaded.insert(EntityId::new(&id.to_string())?, V::Null);
+        }
+        Ok(())
+    }
+
+    /// Refuse malformed events, missing dependencies and replay divergence.
+    /// A CAD event changes nothing then. After the refusal of an event of
+    /// [`crate::document`] the state must be dropped, as the project does.
     pub fn apply(&mut self, event: &Event) -> Result<(), BusError> {
+        if crate::document::is_document_event(event.type_id().as_str()) {
+            return crate::document::fold(self, event);
+        }
         let entry = decode(event).map_err(refusal)?;
         let mut tx = GeoTx {
             tree: &mut self.tree,
@@ -147,7 +200,11 @@ impl GeometryState {
             cancel: &AtomicBool::new(false),
             recording: false,
         };
-        self.entities = self.document.replay_with(&mut ctx, std::slice::from_ref(&entry), project).map_err(refusal)?;
+        let cad = self.document.replay_with(&mut ctx, std::slice::from_ref(&entry), project).map_err(refusal)?;
+        self.entities.retain(|_, (_, kind, _)| !kind.starts_with("cad_"));
+        for (id, (_, kind, body)) in cad {
+            self.put_entity(id, kind, body)?;
+        }
         Ok(())
     }
 }
@@ -156,6 +213,20 @@ impl GeometryState {
 /// A host cannot be used by the handler to publish speculative work.
 pub trait GeometryHost: Send + Sync {
     fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError>;
+
+    /// The frames that `align.create_frame@1` made, as they are at the head of `view`.
+    fn aligned(
+        &self,
+        _: &dyn StateView,
+        _: &HandlerCtx,
+    ) -> Result<Vec<crate::document::frames::Aligned>, HandlerError> {
+        Ok(Vec::new())
+    }
+
+    /// Whether this is a replay of recorded calls, where a name means what it meant then.
+    fn replays(&self) -> bool {
+        false
+    }
 }
 
 impl GeometryHost for GeometryState {
@@ -323,6 +394,13 @@ impl Handler for Adapter {
         } else {
             FramePrincipal::Human { id }
         };
+        for key in ["points", "selection", "subset"] {
+            let V::Obj(o) = params.value() else { break };
+            let Some(id) = o.get(key).and_then(|v| uuid(v).ok()) else { continue };
+            if state.selections.get(&id).is_some() && !crate::document::query::is_fresh_in(view, &state, &id)? {
+                return Err(refusal(crate::adapter::error("stale_selection", id)).into());
+            }
+        }
         let mut tree = ReplayTree { base: &state.tree, edits: BTreeMap::new(), additions: BTreeMap::new() };
         let mut document = CadDocument::default();
         let write = self.cmd == EXTRACT_NOMINAL || cad_groups::COMMANDS.contains(&self.cmd.as_str());

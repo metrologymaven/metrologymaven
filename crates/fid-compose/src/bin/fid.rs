@@ -56,6 +56,9 @@ fn main() -> ExitCode {
     if fid_doctor::cmd::is_cli(&args) {
         return doctor(&args);
     }
+    if names_command(&args, fid_store::settings::SET_ADMIN_VALUE) {
+        return by_hand(&args);
+    }
     if args.first().map(String::as_str) == Some(KERNEL_CALL) {
         return kernel_call(&args[1..]);
     }
@@ -142,12 +145,47 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether the arguments begin with the path of the command `id` (`domain.some_verb@1`).
+fn names_command(args: &[String], id: &str) -> bool {
+    let id = id.split('@').next().unwrap_or(id).replace('_', "-");
+    let verb = args.get(1).and_then(|a| a.split('@').next());
+    matches!((args.first(), verb, id.split_once('.')), (Some(d), Some(v), Some((domain, name))) if d == domain && v == name)
+}
+
+/// `settings.set_admin_value@1` is hidden from everybody who has not confirmed, and changes nothing: an
+/// administrator writes the file (D-112 rule 9). Whoever looks for it is told so and not "unknown command".
+fn by_hand(args: &[String]) -> ExitCode {
+    let after = args.iter().skip_while(|a| *a != "--key").nth(1).map(String::as_str);
+    let key = after.or_else(|| args.iter().find_map(|a| a.strip_prefix("--key=")));
+    let path = fid_store::settings::machine_config_dir().unwrap_or_default();
+    let default = key.map_or(Some(true), |k| {
+        fid_store::settings::is_valid_key(k).then(|| fid_compose::has_a_default_of_the_computer(k))?
+    });
+    let said = match default {
+        Some(default) => fid_store::settings::by_hand(&path, key.unwrap_or("<setting>"), Some("<value>"), default),
+        // A name that is none stops every command once it is in the file.
+        None => format!("there is no setting {}; see fid settings list-values", key.unwrap_or_default().escape_debug()),
+    };
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{said}");
+        return ExitCode::SUCCESS;
+    }
+    let json = args.iter().any(|a| a == "--json");
+    emit(json, &Envelope::failed(fid_store::settings::SET_ADMIN_VALUE, ErrorCode::PolicyRefused, &said, None))
+}
+
 /// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
 /// so that it works when they do not.
 fn doctor(args: &[String]) -> ExitCode {
     let mut stderr = std::io::stderr().lock();
     match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
         Ok(install) => {
+            // Beside the report, which is about the computer and is passed on, and only with a check.
+            if fid_doctor::cmd::is_check(args) {
+                for finding in fid_compose::machine_settings_findings() {
+                    let _ = writeln!(stderr, "warning: {finding}");
+                }
+            }
             let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
             fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
         }
@@ -231,15 +269,31 @@ impl HandleReader for CliInputs {
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     fid_compose::leftover::check();
-    let host = InProcessHost::for_process(port_kind_for(args))
+    let host = InProcessHost::for_process(port_kind_for(args)).and_then(|host| {
         // Without the path of this program its verifier is refused; everything else works.
-        .map(|host| match std::env::current_exe() {
+        let host = match std::env::current_exe() {
             Ok(program) => host.with_verifier(program),
             Err(_) => host,
-        })
-        .and_then(HostConnector::new);
-    let connector = match host {
-        Ok(connector) => Box::new(connector),
+        };
+        for what in host.machine_ignored() {
+            eprintln!("warning: {what}");
+        }
+        if host.machine_file_not_read() {
+            eprintln!(
+                "warning: there is a machine settings file, but this version reads none on this system; it locks NOTHING"
+            );
+        }
+        let (units, unused) = host.display_units();
+        // SI has no choice of units.
+        if !args.iter().any(|a| a == "--json" || a == "--si") {
+            for why in unused {
+                eprintln!("warning: {why}");
+            }
+        }
+        Ok((units, HostConnector::new(host)?))
+    });
+    let (units, connector) = match host {
+        Ok((units, connector)) => (units, Box::new(connector)),
         Err(e) => {
             let msg = format!("the session could not be opened ({e}); nothing was run");
             let json = args.iter().any(|a| a == "--json");
@@ -249,11 +303,26 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let project = std::env::var(PROJECT_VARIABLE).ok();
     let mut stdin = std::io::stdin().lock();
     let mut parser = Args { stdin: &mut stdin, handles: &mut CliInputs };
-    let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
+    let tree = tree.clone().with_units(units).with_terminal(columns());
+    let dispatch = Dispatch { tree: &tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
     target::run(dispatch, args, project.as_deref(), connector, clock, keys, &mut (), &mut stdout, &mut stderr).into()
+}
+
+/// How wide the terminal is that the answer goes to; `None` if it goes to a pipe or a file.
+fn columns() -> Option<usize> {
+    let stdout = std::io::stdout();
+    if !stdout.is_terminal() {
+        return None;
+    }
+    #[cfg(unix)]
+    let width = rustix::termios::tcgetwinsize(&stdout).ok().map(|size| usize::from(size.ws_col));
+    #[cfg(not(unix))]
+    let width = None;
+    let said = || std::env::var("COLUMNS").ok()?.parse().ok();
+    Some(width.filter(|w| *w > 0).or_else(said).unwrap_or(100).clamp(40, 1000))
 }
 
 /// Writes the final envelope through the single output sink.

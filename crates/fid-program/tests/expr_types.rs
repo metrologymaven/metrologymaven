@@ -409,6 +409,13 @@ fn assignability() {
     assert!(!assignable(&Type::Int, &Type::Decimal));
     assert!(assignable(&e(&["a", "b"]), &e(&["a"])));
     assert!(!assignable(&e(&["a"]), &e(&["a", "b"])));
+    // D-123: `entity` takes an element of any kind, and an ID that an earlier step answered with as a text.
+    let element = |kind: &str| Type::Element(kind.into());
+    for v in [element("feature"), element("element"), element("entity"), Type::Str] {
+        assert!(assignable(&element("entity"), &v), "{v:?}");
+    }
+    assert!(!assignable(&element("entity"), &element("data_handle")) && !assignable(&element("entity"), &Type::Int));
+    assert!(!assignable(&element("element"), &element("feature")) && !assignable(&element("element"), &Type::Str));
     assert!(!assignable(&e(&["a"]), &Type::Str));
     assert!(!assignable(&Type::List(Box::new(Type::Decimal)), &Type::List(Box::new(Type::Int))));
 }

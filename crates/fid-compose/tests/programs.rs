@@ -2180,7 +2180,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id query radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -2243,7 +2243,7 @@ fn a_step_this_build_cannot_run_is_a_check_error() {
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    for (command, code) in [("geo.convert_units", "command_unavailable"), ("program.run", "command_not_allowed")] {
+    for (command, code) in [("stats.compute_summary", "command_unavailable"), ("program.run", "command_not_allowed")] {
         let step = [("args", obj(&[])), ("command", s(command)), ("kind", s("invoke")), ("major", CValue::Num(1.0))];
         let more = [("at", s("main:0")), ("steps", CValue::Arr(vec![obj(&step)]))];
         let edited = done(edit(&mut t, "insert_steps", &id, &digest, &more));
@@ -3965,7 +3965,11 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 111] = [
+const ARGUMENTS: [(&str, &str); 131] = [
+    (
+        "align.run_rps_vector",
+        r#"{"points":[{"locked":true,"name":"A","nominal":[0,0,0],"source":{"Hit":{"element":"$E"}},"vector":[0,0,1]}]}"#,
+    ),
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4045,23 +4049,40 @@ const ARGUMENTS: [(&str, &str); 111] = [
     ("export.results_piweb", r#"{"stages":"active","target_dir":"root:work/{run}"}"#),
     ("fit.ls_circle2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
     ("fit.ls_line2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
+    ("geo.apply_transform", r#"{"element":"$E","to":"$F"}"#),
+    ("geo.build_index", r#"{"element":"$E","kind":"point"}"#),
+    ("geo.combine_selection", r#"{"a":"$SEL","b":"$SEL","op":"union"}"#),
+    ("geo.convert_units", r#"{"text":"1","unit":"in","to_unit":"mm"}"#),
+    (
+        "geo.create_frame",
+        r#"{"name":"N","parent":"$F","translation":[{"text":"1","unit":"mm"},{"text":"0","unit":"mm"},{"text":"0","unit":"mm"}]}"#,
+    ),
+    ("geo.delete_frame", r#"{"frame":"$F"}"#),
+    ("geo.describe_element", r#"{"element":"$E"}"#),
+    ("geo.describe_selection", r#"{"selection":"$SEL"}"#),
+    ("geo.grow_selection", r#"{"radius":{"text":"1","unit":"m"},"selection":"$SEL"}"#),
+    ("geo.query_box", r#"{"element":"$E","max":[1,1,1],"min":[0,0,0]}"#),
+    ("geo.query_knn", r#"{"element":"$E","k":1,"points":[[0,0,0]]}"#),
+    ("geo.query_radius", r#"{"element":"$E","points":[[0,0,0]],"radius":"1m"}"#),
+    ("geo.query_selection", r#"{"query":{"domain":"points","v":1,"where":{"all":{}}},"target":"$E"}"#),
+    ("geo.resolve_transform", r#"{"from":"$F","to":"world"}"#),
     ("geo.assign_group", r#"{"group":"$G"}"#),
     ("geo.assign_layer", r#"{"layer":"$LY"}"#),
     ("geo.build_lod", r#"{"element":"$M"}"#),
     ("geo.create_point_set", r#"{"coordinates":"0 0 0; 1 0 0","name":"N","unit":"mm"}"#),
     ("geo.delete_group", r#"{"group":"$G"}"#),
     ("geo.delete_layer", r#"{"layer":"$LY"}"#),
-    ("geo.describe_body", r#"{"body":"$B"}"#),
+    ("geo.describe_body", r#"{"body":"$M"}"#),
     ("geo.evaluate_curve", r#"{"def":{"params":{"radius":1},"type":"circle"},"order":0,"params":[0]}"#),
     ("geo.evaluate_surface", r#"{"def":{"params":{},"type":"plane"},"order":0,"params":[[0,0]]}"#),
-    ("geo.extract_nominal", r#"{"body":"$B"}"#),
+    ("geo.extract_nominal", r#"{"body":"$M"}"#),
     ("geo.hide_layer", r#"{"layer":"$LY"}"#),
     ("geo.invert_point", r#"{"def":{"params":{},"type":"plane"},"points":[[0,0,0]]}"#),
-    ("geo.project_points", r#"{"points":[[0,0,0]],"target":"$B"}"#),
+    ("geo.project_points", r#"{"points":[[0,0,0]],"target":"$M"}"#),
     ("geo.rename_group", r#"{"group":"$G","name":"N"}"#),
     ("geo.rename_layer", r#"{"layer":"$LY","name":"N"}"#),
     ("geo.show_layer", r#"{"layer":"$LY"}"#),
-    ("geo.validate_body", r#"{"body":"$B"}"#),
+    ("geo.validate_body", r#"{"body":"$M"}"#),
     ("geo.verify_chunks", r#"{"element":"$M"}"#),
     ("import.mesh_3mf", r#"{"source":"root:in/cube.3mf"}"#),
     (
@@ -4101,9 +4122,20 @@ const ARGUMENTS: [(&str, &str); 111] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.compute_stack", r#"{"chain":"+ a 50 +-0.1; - b 20 +-0.1","unit":"mm"}"#),
+    (
+        "unc.derive_angle_model",
+        r#"{"correlation":0,"first":"$PL","name":"m","second":"$PM","tilt_first":0.00001,"tilt_second":0.00001}"#,
+    ),
     ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
+    ("unc.derive_cmm_model", r#"{"e0":"1.5 + L/333 um","name":"m","task":"length","u_repeat":0.0000002}"#),
+    (
+        "unc.derive_distance_model",
+        r#"{"correlation":0,"first":"$P1","name":"m","second":"$P2","u_first":0.000001,"u_second":0.000001}"#,
+    ),
     ("unc.propagate_lpu", r#"{"result":"C01"}"#),
     ("unc.propagate_mcm", r#"{"result":"C01","seed":1}"#),
+    ("unc.show_budget", r#"{"result":"C01"}"#),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
     ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
     ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),
@@ -4118,8 +4150,9 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     let mut make = |out: &mut Vec<(String, String)>, name: &str, command: &str, args: &str| {
         let made = send(t, command, given(args, out));
         let made = done(made);
-        let id =
-            ["element", "id", "alignment", "group", "page_id", "report_id"].iter().find_map(|k| text_at(&made, &[k]));
+        let id = ["selection", "element", "id", "alignment", "group", "page_id", "report_id"]
+            .iter()
+            .find_map(|k| text_at(&made, &[k]));
         out.push((format!("${name}"), id.unwrap_or_else(|| panic!("{name}: {made:?}"))));
     };
     let points = r#"{"coordinates":"0 0 0; 1 0 0; 0 1 0; 1 1 0; 2 1 0; 0 0 1","name":"A","unit":"mm"}"#;
@@ -4143,6 +4176,11 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     make(&mut out, "AL", "align.set_matrix@1", matrix);
     make(&mut out, "AG", "align.create_group@1", r#"{"members":["$E"],"name":"Shared"}"#);
     make(&mut out, "G", "geo.create_group@1", r#"{"name":"Shared"}"#);
+    let whole = r#"{"query":{"domain":"points","v":1,"where":{"all":{}}},"target":"$E"}"#;
+    make(&mut out, "SEL", "geo.query_selection@1", whole);
+    let mm = r#"{"text":"1","unit":"mm"}"#;
+    let frame = format!(r#"{{"name":"Shared frame","parent":"world","translation":[{mm},{mm},{mm}]}}"#);
+    make(&mut out, "F", "geo.create_frame@1", &frame);
     make(&mut out, "LY", "geo.create_layer@1", r#"{"name":"Layer"}"#);
     make(&mut out, "REP", "report.create_report@1", r#"{"project":"$PROJ","title":"T"}"#);
     make(&mut out, "PAGE", "report.add_page@1", r#"{"report":"$REP"}"#);
@@ -4167,7 +4205,7 @@ const NOT_SENT: [(&str, &str); 2] =
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 10] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
@@ -4178,6 +4216,7 @@ const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
     // The result of the run is found, and no model is bound to its characteristic.
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
+    ("unc.show_budget", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_contributor", "no such contributor"),
     ("unc.show_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.show_model", "model_not_found: um:x@1.0.0"),
@@ -5230,4 +5269,27 @@ fn a_batch_that_a_client_cancels_records_nothing_false() {
 fn a_batch_that_the_app_cancels_records_nothing_false() {
     let (base, id) = for_cancelling("programs-cancel-port");
     cancelled_at_any_moment(&mut OverPort(script_host(&base).into_port()), &id);
+}
+
+/// A program that somebody wrote with a negative zero runs, and every step reads what the steps before it made. The
+/// canonical form of a program has no sign of a zero, so no step ever saw one as a number; the text `-0` it does.
+#[test]
+fn a_negative_zero_in_a_program_file_is_a_zero() {
+    let base = two_parts("programs-zero");
+    let mut t = open(&base, true);
+    let step = |n: u32, name: &str, more: &str| {
+        let args = format!(r#"{{"mode":{{"literal":"nested"}},"name":{{"literal":"{name}"}},{more}}}"#);
+        let id = written_step(n);
+        format!(r#"{{"args":{args},"command":"align.create_frame","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    let steps = [
+        step(1, "T", r#""translate":{"literal":[-0.0,0,0.01]}"#),
+        step(2, "R", r#""rotation":{"literal":[[0,-1,-0.0],[1,0,-0.0],[0,0,1]]}"#),
+        step(3, "Q", r#""translate":{"literal":[{"unit":"mm","value":"-0"},{"unit":"mm","value":"1"},0]}"#),
+        step(4, "L", r#""translate":{"literal":[0,0,0.01]}"#),
+    ];
+    let doc = format!(r#""main":[{}],{MAPPED},"params":[],"subroutines":[],"variables":[]"#, steps.join(","));
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
 }

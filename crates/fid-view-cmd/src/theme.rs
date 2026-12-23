@@ -455,7 +455,8 @@ impl SettingsBackend for FileSettingsBackend {
             {
                 let bad_scope = match row.source_scope {
                     Source::User => Scope::User,
-                    Source::Machine => Scope::Machine,
+                    // A policy file is of the administrator too.
+                    Source::Machine | Source::Managed => Scope::Machine,
                     Source::Project => Scope::Project,
                     Source::Default => Scope::User,
                 };
@@ -490,7 +491,8 @@ impl SettingsBackend for FileSettingsBackend {
             {
                 let bad_scope = match row.source_scope {
                     Source::User => Scope::User,
-                    Source::Machine => Scope::Machine,
+                    // A policy file is of the administrator too.
+                    Source::Machine | Source::Managed => Scope::Machine,
                     Source::Project => Scope::Project,
                     Source::Default => Scope::User,
                 };

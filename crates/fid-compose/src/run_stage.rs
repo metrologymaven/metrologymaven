@@ -96,6 +96,8 @@ pub(crate) fn run_of(namespace: Uuid, id: &Uuid, label: &str) -> Option<String> 
 /// said so: geometry, which may be nominal. A result never is one, so any other type is refused, also
 /// one that is new.
 pub(crate) const SHAREABLE: &[&str] = &[
+    "element.mesh",
+    "element.placed_points",
     "element.point_set",
     "feature.circle2",
     "feature.circle3",

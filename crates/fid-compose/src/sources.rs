@@ -73,6 +73,8 @@ pub struct ProjectParts {
     pub history: Arc<dyn HistorySource>,
     /// Full verified entries for the proposal history.
     pub entries: Arc<dyn fid_inbox::EntrySource>,
+    /// The requests and the profile that those entries hold, whatever their branch.
+    pub ledger: Arc<crate::ledger::Ledger>,
     /// What the open project has read of its journal; none without a project.
     pub seen: Option<Arc<crate::seen::Seen>>,
     /// The states that those entries lead through.
@@ -100,7 +102,7 @@ pub struct FreeParts {
     pub inspection: Arc<crate::inspection::Inputs>,
     /// Whether the host supplied `inspection`; no entry holds it (D-076).
     pub(crate) host_inspection: bool,
-    pub(crate) catalog_path: Option<std::path::PathBuf>,
+    pub(crate) catalog_path: Option<Result<std::path::PathBuf, String>>,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
     /// Initial viewport state provided by the host.
@@ -117,6 +119,8 @@ pub struct FreeParts {
     /// The version of the program, for session headers and for the texts that name it. A handler asks
     /// [`crate::observe::program_version`], because a replay has the recorded one.
     pub(crate) version: Arc<str>,
+    pub(crate) settings: crate::settings::Parts,
+    pub(crate) jobs: crate::jobs::JobPool,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -164,6 +168,7 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
+    fid_geo_cmd::document::register(set, &parts.ids, &crate::inspection::frames(parts), crate::geometry::decode)?;
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
@@ -172,10 +177,12 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
 /// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    let origin = Arc::new(crate::shown::Origin(Arc::clone(&parts.geometry)));
     let scans = parts.scan.clone().map(|host| -> fid_project_cmd::query::ScanResults {
         Arc::new(move |view, check, ctx| crate::scan::list(&host, view, check, ctx.cancel()))
     });
-    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans)?;
+    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans, Some(origin))?;
+    crate::delete::register(set, parts)?;
     crate::lifecycle::project(set, parts)
 }
 
@@ -228,29 +235,33 @@ pub const HANDLER_SOURCES: [HandlerSource; 46] = [
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
-    src("fid-dep", none),
+    src("fid-dep", crate::depend::register),
     reads!("fid-doctor", |set, _| crate::doctor::register(set)),
-    src("fid-esig", none),
+    src("fid-esig", crate::ledger::esig),
     src("fid-fit-cmd", fit_cmd),
-    src("fid-geo-cmd", geo_cmd),
-    src("fid-hal-runtime", none),
+    HandlerSource {
+        krate: "fid-geo-cmd",
+        project: geo_cmd,
+        free: Some(|set, _| fid_geo_cmd::document::register_free(set)),
+    },
+    reads!("fid-hal-runtime", |set, _: &FreeParts| reads::devices(set)),
     src("fid-inbox", crate::proposals::inbox),
     src("fid-io-cad-export", crate::quality_io::cad),
     HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),
-    src("fid-jobs", none),
+    HandlerSource { krate: "fid-jobs", project: crate::jobs::project, free: Some(crate::jobs::free) },
     src("fid-journal", journal_cmd),
     HandlerSource { krate: "fid-mig", project: mig, free: Some(|set, parts| reads::mig(set, &parts.roots)) },
     reads!("fid-ors", crate::uncertainty::suites),
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
     src("fid-pkg", crate::package::register),
-    src("fid-profile-cmd", none),
+    src("fid-profile-cmd", crate::ledger::profile),
     src("fid-program", crate::programs::check),
     src("fid-program-rec", crate::programs::records),
     HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },
     src("fid-qif", crate::interop::qif),
-    src("fid-qual", none),
+    src("fid-qual", crate::ledger::qual),
     HandlerSource { krate: "fid-rdl", project: crate::refdata::project, free: Some(crate::refdata::register) },
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands, &parts.roots)),
     src("fid-report", crate::inspection::report),
@@ -261,7 +272,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 46] = [
     src("fid-scan-cpt", crate::scan::points::commands),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
-    src("fid-store", none),
+    HandlerSource { krate: "fid-store", project: crate::settings::project, free: Some(crate::settings::free) },
     HandlerSource { krate: "fid-unc", project: crate::uncertainty::models, free: Some(|set, _| reads::unc(set)) },
     src("fid-unc-fit", |set, parts| fid_unc_fit::register(set, parts.namespace)),
     src("fid-unc-inst", crate::uncertainty::instruments),
@@ -271,31 +282,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 46] = [
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
 /// (REQ-003). Removing an entry is part of the change that wires its handler.
 pub const UNWIRED: &[(&str, &str)] = &[
-    ("device.show_devices@1", "no handler in fid-hal-runtime"),
-    ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
-    ("geo.build_index@1", "no handler in fid-geo-cmd"),
-    ("geo.combine_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.convert_units@1", "no handler in fid-geo-cmd"),
-    ("geo.create_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.create_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.delete_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.describe_element@1", "no handler in fid-geo-cmd"),
-    ("geo.describe_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.grow_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.query_box@1", "no handler in fid-geo-cmd"),
-    ("geo.query_knn@1", "no handler in fid-geo-cmd"),
-    ("geo.query_radius@1", "no handler in fid-geo-cmd"),
-    ("geo.resolve_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.resolve_transform@1", "no handler in fid-geo-cmd"),
-    ("geo.set_transform@1", "no handler in fid-geo-cmd"),
-    ("job.cancel_job@1", "no handler in fid-jobs"),
-    ("job.list_jobs@1", "no handler in fid-jobs"),
-    ("job.show_status@1", "no handler in fid-jobs"),
-    ("job.wait_job@1", "no handler in fid-jobs"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("project.set_recompute_mode@1", "no handler in fid-dep"),
-    ("project.show_dependencies@1", "no handler in fid-dep"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
@@ -325,15 +313,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    ("settings.list_values@1", "no handler in fid-store"),
-    ("settings.reset_value@1", "no handler in fid-store"),
-    ("settings.set_admin_value@1", "no handler in fid-store"),
-    ("settings.set_telemetry_consent@1", "no handler in fid-store"),
-    ("settings.set_value@1", "no handler in fid-store"),
-    ("settings.show_privacy@1", "no handler in fid-store"),
-    ("sign.list_meanings@1", "no handler in fid-esig"),
-    ("sign.set_profile@1", "no profile source adapter yet"),
-    ("sign.show_profile@1", "no profile source adapter yet"),
     ("stats.build_chart@1", "no project data-set reader adapter yet"),
     ("stats.build_control_chart@1", "no project data-set reader adapter yet"),
     ("stats.compare_parts@1", "no project data-set reader adapter yet"),
@@ -352,7 +331,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("stats.save_dataset@1", "no project data-set store adapter yet"),
     ("stats.step_dataset@1", "no project data-set reader adapter yet"),
     ("stats.unfreeze_limits@1", "no project frozen-limits store adapter yet"),
-    ("validate.show_record@1", "no handler in fid-qual"),
 ];
 
 /// The stub of an unwired major (REQ-003).

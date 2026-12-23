@@ -236,6 +236,9 @@ impl Nominals {
 
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let ids = array_of(ty("string"));
+    let deviation = obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
+    let unrecognised =
+        schema(&["best_deviation_m", "entity"], obj([("best_deviation_m", deviation), ("entity", ty("string"))]));
     let picked = |what: &str| {
         let words = format!("IDs of {what} in the body, or the one word all for every one of them.");
         obj([("type", text("array")), ("items", ty("string")), ("description", text(words))])
@@ -243,7 +246,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let call = schema(
         &["body"],
         obj([
-            ("body", ty("string")),
+            ("body", entity()),
             ("faces", picked("faces")),
             ("edges", picked("edges")),
             ("vertices", picked("vertices")),
@@ -258,7 +261,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     );
     let result = schema(
         &["created", "merged", "not_recognised"],
-        obj([("created", ids.clone()), ("merged", array_of(ids)), ("not_recognised", array_of(ty("object")))]),
+        obj([("created", ids.clone()), ("merged", array_of(ids)), ("not_recognised", array_of(unrecognised))]),
     );
     Ok(vec![build_cmd(
         EXTRACT_NOMINAL,

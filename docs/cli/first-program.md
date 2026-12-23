@@ -4,7 +4,7 @@ A program does the steps of one measurement again on the next part. This page re
 
 Every command prints the IDs that the next one needs. `fid <domain> <command> --help` says what each parameter is.
 
-**Only a person can release a program.** `--confirm-human` asks the person at the computer to confirm. This version of `fid` cannot ask yet, so it refuses `--confirm-human` with `no_presence_provider`: you can record, change and check a program, but not try it out or release it.
+**Only a person can release a program.** `--confirm-human` asks the person at the computer to confirm. This version of `fid` cannot ask yet, so it refuses `--confirm-human` and says so: you can record, change and check a program, but not try it out or release it.
 
 ## 1. Record
 

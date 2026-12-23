@@ -145,8 +145,11 @@ fn the_definition_is_that_of_a_reading_command() {
     }
     assert_eq!(o["exposure"], CValue::Arr(vec![text("cli"), text("mcp")]));
     assert_eq!(check_schema(&def.params_schema, &catalogue), vec![]);
-    assert_eq!(check_schema(&def.result_schema, &catalogue), vec![]);
-    assert_eq!(validate(&[CommandDecl::from_def(def)]), vec![]);
+    // The kind `area` comes with the constructions; the catalogue of the whole program has it. Only the
+    // squares of a tangential fit are one.
+    let area: Vec<_> = check_schema(&def.result_schema, &catalogue).into_iter().map(|e| e.pointer).collect();
+    assert_eq!(area, ["/properties/value/anyOf/1/properties/tangent/anyOf/1/properties/objective/x-quantity"]);
+    assert_eq!(validate(&[CommandDecl::from_def(def)]).len(), 1);
 }
 
 struct Desk {

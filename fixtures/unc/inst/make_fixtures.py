@@ -454,6 +454,17 @@ def pretty(v):
     return (json.dumps(v, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
 
 
+# What the commands say of the lengths of tracker_example.json, written down by hand. The half width of the rectangular
+# distribution is 10 um, so its standard uncertainty is 10/sqrt(3) = 5.7735 um.
+WORDS = {
+    "doubts": [],
+    "lengths": [
+        "probing_noise: 0.01 mm with a standard uncertainty of 0.005774 mm",
+        "range_const_sigma: 0.015 mm with a standard uncertainty of 0.015 mm",
+    ],
+}
+
+
 def outputs():
     files = {}
     canon = {}
@@ -508,11 +519,11 @@ def outputs():
         "evidence": evidence.decode("utf-8"),
         "evidence_digest": edig,
         "ac1_event": jcs(import_event),
-        "ac1_result": jcs({"author_kind": "human", "digest": tdig, "model": model_id, "outcome": "stored"}),
-        "ac1_again_result": jcs({"author_kind": "human", "digest": tdig, "model": model_id,
+        "ac1_result": jcs({**WORDS, "author_kind": "human", "digest": tdig, "model": model_id, "outcome": "stored"}),
+        "ac1_again_result": jcs({**WORDS, "author_kind": "human", "digest": tdig, "model": model_id,
                                  "outcome": "already_stored"}),
-        "dry_run_result": jcs({"author_kind": "human", "digest": tdig, "model": model_id, "outcome": "dry_run"}),
-        "show_result": jcs({"author_kind": "human", "canonical": canon["tracker_example.json"].decode("utf-8"),
+        "dry_run_result": jcs({**WORDS, "author_kind": "human", "digest": tdig, "model": model_id, "outcome": "dry_run"}),
+        "show_result": jcs({**WORDS, "author_kind": "human", "canonical": canon["tracker_example.json"].decode("utf-8"),
                             "digest": tdig, "model": model_id}),
         "ac3_event": jcs(bind_event),
         "ac3_result": jcs({"descriptor_digest": ddig, "device": "sim-tracker-1", "device_instance_digest": idig,

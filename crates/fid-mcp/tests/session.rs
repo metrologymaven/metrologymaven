@@ -181,6 +181,10 @@ struct FakeBusState {
     disconnected: bool,
     /// After so many questions while a job runs the bus is gone.
     goes_after: Option<u32>,
+    /// The connection ends as soon as the session has looked whether it is there.
+    ends_after_a_look: bool,
+    /// The bus says early which call became a job, so that the session tells it as soon as it is known.
+    tells_early: bool,
     principal_kind_override: Option<PrincipalKind>,
     fail_next_cancels: usize,
     failed_cancel_attempts: usize,
@@ -201,6 +205,8 @@ impl FakeBusState {
             pending_progress: VecDeque::new(),
             disconnected: false,
             goes_after: None,
+            ends_after_a_look: false,
+            tells_early: false,
             principal_kind_override: None,
             fail_next_cancels: 0,
             failed_cancel_attempts: 0,
@@ -494,6 +500,14 @@ impl McpTransport for FakeSessionBus {
         self.state.lock().unwrap().principal_kind_override.unwrap_or(PrincipalKind::Agent)
     }
 
+    fn accepts_early(&self) -> bool {
+        self.state.lock().unwrap().tells_early
+    }
+
+    fn is_job(&self, key: Uuid) -> bool {
+        self.state.lock().unwrap().jobs.values().any(|j| j.key == key)
+    }
+
     fn is_disconnected(&self) -> bool {
         let mut st = self.state.lock().unwrap();
         // The answer to one of the questions, once a job runs, is that the bus has just gone.
@@ -503,7 +517,9 @@ impl McpTransport for FakeSessionBus {
                 st.disconnected |= left == 0;
             }
         }
-        st.disconnected
+        let now = st.disconnected;
+        st.disconnected |= st.ends_after_a_look;
+        now
     }
 
     fn idle(&mut self) {
@@ -2332,6 +2348,102 @@ fn a_bus_that_goes_between_two_looks_leaves_no_job_open() {
             assert_eq!(done.report.reason, Reason::TransportClosed, "{at}");
             drop(client);
         }
+    }
+}
+
+/// The connection to the bus ends between two looks whether it is there: the open job is reported all the same, and
+/// not left as if it still ran.
+#[test]
+fn a_connection_that_ends_between_two_looks_leaves_no_open_job() {
+    let bus = FakeSessionBus::new(BusMode::Normal);
+    let config = SessionConfig { agent_name: "bridge-agent".to_string(), ..SessionConfig::default() };
+    let (profile, catalog) = (full_test_profile(), load_session_catalog());
+    let mut session =
+        Session::new(profile, catalog, bus.clone(), InstantClock::new(), SystemKeySource::new(), config).unwrap();
+    let mut out = Vec::new();
+    for line in [
+        r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"points":999},"name":"demo_fit_large"}}"#,
+    ] {
+        session.handle_line(line.as_bytes(), &mut out).unwrap();
+    }
+    assert_eq!(session.active_job_count(), 1);
+    bus.state.lock().unwrap().ends_after_a_look = true;
+    session.serve_stdio_sync(BufReader::new(std::io::empty()), &mut out).unwrap();
+    assert_eq!(session.active_job_count(), 0);
+}
+
+/// The client goes at the same moment as the bus, while two cancelled jobs are open: the session cannot tell it any
+/// more, but closes both jobs and has their reports.
+#[test]
+fn a_client_that_goes_with_the_bus_leaves_no_open_job() {
+    let bus = FakeSessionBus::new(BusMode::Normal);
+    bus.set_defer_cancel_finish(true);
+    let config = SessionConfig { agent_name: "bridge-agent".to_string(), ..SessionConfig::default() };
+    let (profile, catalog) = (full_test_profile(), load_session_catalog());
+    let mut session =
+        Session::new(profile, catalog, bus.clone(), InstantClock::new(), SystemKeySource::new(), config).unwrap();
+    let call = |id: u32| {
+        format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"tools/call","params":{{"_meta":{{"progressToken":"t{id}"}},"arguments":{{"points":9}},"name":"demo_fit_large"}}}}"#
+        )
+    };
+    let cancel =
+        |id: u32| format!(r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#);
+    let hello = r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}"#.to_string();
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string();
+    for line in [hello, ready, call(7), call(8), cancel(7), cancel(8)] {
+        session.handle_line(line.as_bytes(), &mut Vec::new()).unwrap();
+    }
+    assert_eq!(session.active_job_count(), 2);
+    let jobs: Vec<Uuid> = bus.state.lock().unwrap().jobs.keys().copied().collect();
+    bus.state.lock().unwrap().ends_after_a_look = true;
+    let ended = session.serve_stdio_sync(BufReader::new(std::io::empty()), FailAfterLinesWriter::new(0));
+    assert!(ended.is_err(), "nothing could be written");
+    assert_eq!(session.active_job_count(), 0);
+    for job in jobs {
+        let report = session.job_report(job).expect("a report of every job");
+        assert_eq!(report.report.reason, Reason::TransportClosed);
+    }
+}
+
+/// A call that becomes a job is answered with `accepted`, and that is where the client reads what its number was
+/// read as: no other answer to the call follows.
+#[test]
+fn the_answer_accepted_has_the_note_on_a_plain_number() {
+    let mut manifest = parse(&fs::read(fixtures_dir().join("session-commands.json")).unwrap()).unwrap();
+    let CValue::Obj(root) = &mut manifest else { panic!() };
+    let Some(CValue::Arr(commands)) = root.get_mut("commands") else { panic!() };
+    let fit = commands.iter_mut().find(|c| as_str(obj_get(c, "id")) == "demo.fit_large").unwrap();
+    let CValue::Obj(fit) = fit else { panic!() };
+    let schema = r#"{"properties":{"reach":{"type":"number","x-quantity":"length","x-unit":"m"}},"type":"object"}"#;
+    fit.insert("params_schema".to_string(), parse(schema.as_bytes()).unwrap());
+    fit.remove("definition_digest");
+    let digest = fid_canon::digest(&CValue::Obj(fit.clone())).unwrap().to_string();
+    fit.insert("definition_digest".to_string(), CValue::Str(digest));
+    let bytes = fid_canon::to_canonical_bytes(&manifest).unwrap();
+    for early in [true, false] {
+        let proj = project(&bytes).unwrap();
+        let mut catalog = SessionCatalog::from_projection_and_manifest(&proj, &manifest).unwrap();
+        assert!(catalog.mark_long_running(&CommandId::parse("demo.fit_large@1").unwrap()));
+        let bus = FakeSessionBus::new(BusMode::Normal);
+        bus.state.lock().unwrap().tells_early = early;
+        let config = SessionConfig { agent_name: "a".to_string(), ..SessionConfig::default() };
+        let (profile, clock) = (full_test_profile(), InstantClock::new());
+        let mut session = Session::new(profile, catalog, bus, clock, SystemKeySource::new(), config).unwrap();
+        let mut out = Vec::new();
+        for line in [
+            r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"reach":5},"name":"demo_fit_large"}}"#,
+        ] {
+            session.handle_line(line.as_bytes(), &mut out).unwrap();
+        }
+        let answers = parse_jsonl(&out);
+        let answer = obj_get(answers.last().unwrap(), "result");
+        assert_eq!(as_str(obj_get(obj_get(answer, "structuredContent"), "outcome")), "accepted", "{early}");
+        assert!(format!("{answer:?}").contains("`reach`: 5 was read as 5 m"), "{early}: {answer:?}");
     }
 }
 

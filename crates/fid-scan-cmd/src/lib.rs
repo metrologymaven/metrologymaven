@@ -6,8 +6,9 @@ mod cloud;
 mod compare;
 mod cut;
 mod decim;
+mod earlier;
 mod edge;
-pub use compare::{behind, not_judged, SURFACE_BIN};
+pub use compare::{behind, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
@@ -79,7 +80,8 @@ fn wrong(why: impl Into<String>) -> Error {
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
-fn specs() -> impl Iterator<Item = &'static Spec> {
+/// Every command, with the kinds of its parameters.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
     cloud::SPECS
         .iter()
         .chain([&poly::SPEC])
@@ -96,7 +98,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain([&scans::SPEC, &pair::SPEC, &edge::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    specs().map(Spec::definition).collect()
+    specs().map(|spec| spec.definition().map(fid_registry::say_units)).collect()
 }
 
 /// Immutable evidence retained on a registered cloud version. A merge of versions of one registration
@@ -287,6 +289,8 @@ pub struct Project {
     pub elements: BTreeMap<Uuid, Element>,
     pub selections: BTreeMap<Uuid, Selection>,
     pub journal: Vec<JournalEntry>,
+    /// Outputs of the journal that somebody deleted ([`Project::forget`]): a repeat makes them again.
+    pub forgotten: BTreeSet<Uuid>,
     pub cancel: Cancel,
     /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
     pub threads: usize,
@@ -322,6 +326,13 @@ struct Pending {
 }
 
 impl Project {
+    /// Takes a deleted element out; returns it.
+    pub fn forget(&mut self, id: Uuid) -> Option<Element> {
+        let element = self.elements.remove(&id)?;
+        self.forgotten.insert(id);
+        Some(element)
+    }
+
     pub fn cloud(&self, id: Uuid) -> Result<&Cloud> {
         match self.elements.get(&id) {
             Some(Element::Cloud(c)) => Ok(c),
@@ -425,7 +436,6 @@ impl Project {
             .collect::<Result<Vec<_>>>()?;
         let command = CommandId::parse(&format!("{}@1", spec.id)).map_err(|_| bad())?;
         let mut outputs = Vec::new();
-        let mut results = Vec::new();
         let params_hash = hash(&params)?;
         for (i, out) in pending.outputs.iter().enumerate() {
             let id = derive_id(
@@ -443,11 +453,15 @@ impl Project {
             }
             let d = out.digest();
             outputs.push((id, d));
-            results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
-        let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
+        let answer = |outputs: &[(Uuid, Digest)], report: CValue| {
+            let row =
+                |(id, d): &(Uuid, Digest)| obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]);
+            obj([("outputs", CValue::Arr(outputs.iter().map(row).collect())), ("report", report)])
+        };
+        let mut result = answer(&outputs, pending.report.clone());
         let result_digest = hash(&result)?;
-        let entry = JournalEntry { command, params, inputs, outputs, result_digest };
+        let mut entry = JournalEntry { command, params, inputs, outputs, result_digest };
         // A repeat of the same derivation names the same immutable elements.
         // Only reuse a complete, journalled output set. Never replace an import
         // or silently repair a missing or modified member of a previous set.
@@ -457,16 +471,14 @@ impl Project {
                 old.outputs.iter().any(|(id, _)| entry.outputs.iter().any(|(candidate, _)| candidate == id))
             });
         if occupied || prior.is_some() {
-            let unchanged = prior == Some(&entry)
-                && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
-                    self.elements.get(id).is_some_and(|old| old.same_output(output, *digest))
-                });
-            if !unchanged {
-                return Err(Error::new("scan.id_collision"));
-            }
-        } else {
-            for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
-                self.elements.insert(*id, el);
+            let stands = prior.and_then(|prior| self.repeated(prior, &entry, &pending.outputs));
+            entry = stands.ok_or_else(|| Error::new("scan.id_collision"))?;
+            result = answer(&entry.outputs, pending.report);
+        }
+        for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
+            self.forgotten.remove(id);
+            if let std::collections::btree_map::Entry::Vacant(new) = self.elements.entry(*id) {
+                new.insert(el);
                 if let Some(effect) = &pending.effect {
                     self.effects.insert(*id, effect.clone());
                 }
@@ -484,6 +496,7 @@ impl Default for Project {
             elements: BTreeMap::new(),
             selections: BTreeMap::new(),
             journal: Vec::new(),
+            forgotten: BTreeSet::new(),
             cancel: Cancel::default(),
             threads: 1,
             effects: BTreeMap::new(),

@@ -321,7 +321,8 @@ fn a_distance_as_typed() {
     refused(construct(t, "project_element", &[&id, &p.floor], &[]), &ErrorCode::ValidationError, "");
     assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
-    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+    // An ID that nothing in the project has is no reference (D-123).
+    refused(gone, &ErrorCode::ValidationError, "the project has nothing with the ID");
 }
 
 /// KRN.CONS.REL.CMD AC-3: what cannot be measured is refused, and the project stays as it is.
@@ -396,7 +397,8 @@ fn an_edge_as_typed() {
     let id = element(&again);
     assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
-    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+    // An ID that nothing in the project has is no reference (D-123).
+    refused(gone, &ErrorCode::ValidationError, "the project has nothing with the ID");
 }
 
 /// KRN.CONS.ELEM.FITC AC-1, AC-2 and AC-4 on a real project: six holes fitted to points, and the bolt circle
@@ -502,7 +504,8 @@ fn features_by_definition() {
     assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
     assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&element(&round)))]));
-    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+    // An ID that nothing in the project has is no reference (D-123).
+    refused(gone, &ErrorCode::ValidationError, "the project has nothing with the ID");
 }
 
 /// AC-8, AC-9 of KRN.CONS.ELEM.SHAPE: a slot, a cylinder, a cone and a rectangle from features of a project.

@@ -193,6 +193,13 @@ pub trait CallParts: Send + Sync {
         self.inputs(channel)
     }
 
+    /// The precondition roots of a call that has some of its own, which depend on who calls and
+    /// for what: who owns the job to cancel, for example. `None`: those of [`CallParts::inputs`].
+    /// A refusal is that of the precondition, with a better reason than that it is false.
+    fn roots_of(&self, _principal: &Principal, _call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        Ok(None)
+    }
+
     /// The session of `channel` is over: what was kept for it alone may go.
     fn end_session(&self, _channel: &dyn Channel) {}
 }
@@ -257,6 +264,12 @@ pub struct SessionHost {
 }
 
 impl SessionHost {
+    /// Whether there is a provider that can confirm that a person is present. Without one no port becomes
+    /// that of a person.
+    pub fn asks_a_person(&self) -> bool {
+        self.presence.is_some()
+    }
+
     /// A host whose ports carry `os_user` as their authenticated identity, whose upgrades ask
     /// `presence` (none: every upgrade is refused) and read `clock`.
     ///
@@ -574,6 +587,15 @@ impl LocalPort {
         }
     }
 
+    /// Gives the session the name of an authenticated agent client, which no local port has yet
+    /// and without which an agent writes nothing. For tests of what agents write.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn authenticate_client_for_tests(&mut self, client: crate::principal::ClientId) {
+        if let Some(channel) = self.channel.as_mut() {
+            channel.client = Some(client);
+        }
+    }
+
     /// Closes the port: ends its session, revoking its grant (REQ-013).
     pub fn close(self) {}
 
@@ -632,6 +654,12 @@ impl LocalPort {
         let mut inv = Invocation::new(call.command.clone(), call.params.clone());
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;
+        // Without a principal the bus refuses the call itself.
+        let own = match table.derive_principal(channel) {
+            Ok(principal) => self.bus.parts.roots_of(&principal, call).map_err(|e| (ApiStage::Precondition, e))?,
+            Err(_) => None,
+        };
+        let roots = own.unwrap_or(roots);
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
         let result = self.bus.bus.execute_staged(&call, &inv);
         Ok(reply(result.map_err(|(stage, e)| (api_stage(stage), e))?, &self.host))

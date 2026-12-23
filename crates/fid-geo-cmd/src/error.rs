@@ -54,12 +54,20 @@ pub enum GeoCmdError {
     FrameInUse { frame: Uuid, refs: Vec<Uuid> },
     /// Referenced coordinate frame does not exist in the frame tree (`GEO.FRAME.CMD`).
     UnknownFrame(String),
+    /// Two frames have the name, one of `geo.create_frame@1` and one of `align.create_frame@1`, as an old project can.
+    AmbiguousFrame(Vec<Uuid>),
+    /// A frame of `align.create_frame@1`, with which the command cannot do what it was asked for.
+    FrameOfAlignment { frame: Uuid, what: String },
     /// Reparenting would introduce a cycle in the frame tree (`GEO.FRAME.CMD`).
     Cycle(Vec<Uuid>),
     /// Rotation matrix or quaternion is not orthonormal / right-handed (`GEO.FRAME.CMD`).
     NotOrthonormal(String),
     /// A selection's target digest no longer matches the current element (`REQ-GEO.SEL.CMD-003`).
     StaleSelection(Uuid),
+    /// An answer in parts was asked to go on, but the element or the query is another one now.
+    ChangedBetweenPages,
+    /// A selection query or its answer was refused (`GEO.SEL.QUERY.CMD`).
+    Query { code: &'static str, detail: String },
     /// Two selections in a set combination refer to different target elements (`GEO.SEL.CMD`).
     ElementMismatch(String),
     /// Selection domain does not match element kind or sibling operand (`GEO.SEL.CMD`).
@@ -111,9 +119,13 @@ impl GeoCmdError {
             GeoCmdError::BadQuantity(_) => "bad_quantity",
             GeoCmdError::FrameInUse { .. } => "frame_in_use",
             GeoCmdError::UnknownFrame(_) => "unknown_frame",
+            GeoCmdError::AmbiguousFrame(_) => "ambiguous_frame",
+            GeoCmdError::FrameOfAlignment { .. } => "frame_of_alignment",
             GeoCmdError::Cycle(_) => "cycle",
             GeoCmdError::NotOrthonormal(_) => "not_orthonormal",
             GeoCmdError::StaleSelection(_) => "stale_selection",
+            GeoCmdError::ChangedBetweenPages => "changed_between_pages",
+            GeoCmdError::Query { code, .. } => code,
             GeoCmdError::ElementMismatch(_) => "element_mismatch",
             GeoCmdError::DomainMismatch(_) => "domain_mismatch",
             GeoCmdError::BadCamera(_) => "bad_camera",
@@ -138,8 +150,17 @@ impl GeoCmdError {
     pub fn bus_error(&self) -> (&'static str, &'static str) {
         match self {
             GeoCmdError::IdCollision(_) => ("conflict", "id_collision"),
-            GeoCmdError::DigestMismatch(_) | GeoCmdError::StaleSelection(_) => ("conflict", "expected_digest_mismatch"),
+            GeoCmdError::DigestMismatch(_) | GeoCmdError::StaleSelection(_) | GeoCmdError::ChangedBetweenPages => {
+                ("conflict", "expected_digest_mismatch")
+            }
             GeoCmdError::NotFound(_) | GeoCmdError::UnknownFrame(_) => ("not_found", "unknown_entity"),
+            GeoCmdError::Query { code, .. } => match *code {
+                "bad_query" => ("validation", "schema"),
+                "query_limit" => ("validation", "input_limit"),
+                "bad_quantity" => ("validation", "literal_syntax"),
+                "count_changed" | "empty_answer" | "no_query" | "body_corrupt" => ("precondition", "false"),
+                _ => ("validation", "bad_reference"),
+            },
             GeoCmdError::UnknownCommand(_) => ("not_found", "unknown_command"),
             GeoCmdError::Edge(e) if e.code() == "not_found" => ("not_found", "unknown_entity"),
             GeoCmdError::BadParams(_)
@@ -157,6 +178,8 @@ impl GeoCmdError {
             | GeoCmdError::KindMismatch { .. }
             | GeoCmdError::FrameMismatch { .. }
             | GeoCmdError::FrameInUse { .. }
+            | GeoCmdError::AmbiguousFrame(_)
+            | GeoCmdError::FrameOfAlignment { .. }
             | GeoCmdError::Cycle(_)
             | GeoCmdError::ElementMismatch(_)
             | GeoCmdError::DomainMismatch(_)
@@ -189,6 +212,10 @@ impl fmt::Display for GeoCmdError {
             | GeoCmdError::DuplicateInput(id)
             | GeoCmdError::DigestMismatch(id)
             | GeoCmdError::StaleSelection(id) => write!(f, ": {id}"),
+            GeoCmdError::Query { detail, .. } => write!(f, ": {detail}"),
+            GeoCmdError::ChangedBetweenPages => f.write_str(
+                ": the element or the query is no longer the one of the answer before; ask from the beginning",
+            ),
             GeoCmdError::Geometry(e) => write!(f, ": {e}"),
             GeoCmdError::BadParams(s)
             | GeoCmdError::BadSourceId(s)
@@ -210,9 +237,17 @@ impl fmt::Display for GeoCmdError {
                 write!(f, ": needed {needed} bytes, budget {budget} bytes")
             }
             GeoCmdError::FrameInUse { frame, refs } => {
-                write!(f, ": frame {frame} referenced by {} entit(y/ies)", refs.len())
+                write!(f, ": frame {frame} is used by")?;
+                refs.iter().try_for_each(|id| write!(f, " {id}"))
             }
             GeoCmdError::UnknownFrame(s) => write!(f, ": {s}"),
+            GeoCmdError::AmbiguousFrame(ids) => {
+                write!(f, ": {} frames have this name; give the ID of one:", ids.len())?;
+                ids.iter().try_for_each(|id| write!(f, " {id}"))
+            }
+            GeoCmdError::FrameOfAlignment { frame, what } => {
+                write!(f, ": the frame {frame} was made by align.create_frame: {what}")
+            }
             GeoCmdError::Cycle(ids) => write!(f, ": cycle of length {}", ids.len()),
             GeoCmdError::NotOrthonormal(s)
             | GeoCmdError::ElementMismatch(s)

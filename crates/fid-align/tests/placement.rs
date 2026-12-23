@@ -524,3 +524,56 @@ fn a_lock_frame_passes_its_doubt_on() {
     let e = w.run_solver(RUN_POINT_PAIRS, Some(key(4)), &locked(0x62), &s, ACTOR).unwrap_err();
     assert_eq!(e.code, "frame_unusable");
 }
+
+/// Until 2026-12-23 a result that was evaluated again without an alignment stayed a dependent of the one it had.
+/// The entries of that time count and delete it, and are read as they were made; new ones leave it alone.
+#[test]
+fn entries_that_still_counted_a_released_result_are_read() {
+    let set_parent = |w: &mut Workspace, of: u8, parent: u8| {
+        let params = json(&format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(of), key(parent)));
+        w.execute_by("align.set_parent@1", None, &params, Some(&ACTOR), &Default::default()).unwrap()
+    };
+    let cascade = |w: &mut Workspace, n: u8| {
+        w.execute_by("align.delete_alignment@1", None, &delete(n, "cascade"), Some(&ACTOR), &Default::default())
+    };
+    let begin = || {
+        let mut w = Workspace::default();
+        (1..=4).for_each(|n| drop(matrix(&mut w, n, "\"5\"", None)));
+        w.add_result(key(0x70), key(1)).unwrap();
+        w.add_result(key(0x71), key(1)).unwrap();
+        w
+    };
+    // The two results: 70 is evaluated without an alignment afterwards, 71 is not.
+    let (mut then, mut now) = (begin(), begin());
+    now.release_result(key(0x70)).unwrap();
+    for w in [&mut then, &mut now] {
+        w.add_result(key(0x72), key(2)).unwrap();
+        set_parent(w, 1, 2);
+        // It was marked by the first step, so that this one did not count it again.
+        set_parent(w, 1, 3);
+        set_parent(w, 4, 1);
+        cascade(w, 1).unwrap();
+        cascade(w, 2).unwrap();
+    }
+    assert_ne!(then.journal(), now.journal());
+    for (old, w) in [(true, &then), (false, &now)] {
+        let mut read = begin();
+        read.release_result(key(0x70)).unwrap();
+        for (n, entry) in w.journal()[4..].iter().enumerate() {
+            if n == 0 {
+                read.add_result(key(0x72), key(2)).unwrap();
+            }
+            read.replay(entry).unwrap_or_else(|e| panic!("{old} {n}: {e:?}"));
+            assert!(!read.edges.contains(&key(0x70)), "{old} {n}");
+        }
+        assert_eq!(read.journal(), w.journal());
+        // An entry that is neither is refused as before.
+        let last = String::from_utf8(w.journal()[4].clone()).unwrap();
+        let mut read = begin();
+        read.release_result(key(0x70)).unwrap();
+        read.add_result(key(0x72), key(2)).unwrap();
+        let wrong = last.replace(r#""marked_outdated":"#, r#""marked_outdated":1"#);
+        assert_ne!(wrong, last);
+        assert_eq!(read.replay(wrong.as_bytes()).unwrap_err().code, "replay_mismatch");
+    }
+}

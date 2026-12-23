@@ -221,12 +221,18 @@ pub struct ImportResult {
     pub author_kind: AuthorKind,
     #[fid(description = "What the command did.")]
     pub outcome: ImportOutcome,
+    #[fid(
+        description = "Each length of the model in millimetres, and what the limit of a datasheet is at 100 mm: look whether the numbers were read in the right unit."
+    )]
+    pub lengths: Vec<String>,
+    #[fid(description = "What speaks against the numbers, such as a limit that no such machine keeps.")]
+    pub doubts: Vec<String>,
 }
 
 impl ImportResult {
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
-        let mut o = BTreeMap::new();
+        let mut o = in_words(&self.lengths, &self.doubts);
         o.insert("author_kind".to_owned(), text(self.author_kind.as_str()));
         o.insert("digest".to_owned(), text(&self.digest));
         o.insert("model".to_owned(), text(&self.model));
@@ -253,12 +259,18 @@ pub struct ShowResult {
         description = "For a model derived from a datasheet, the derivation record (RFC 8785 JSON text): the mapping table, each term with its clause and MPE, and the highest evidence class."
     )]
     pub derivation: Option<String>,
+    #[fid(
+        description = "Each length of the model in millimetres, and what the limit of a datasheet is at 100 mm: look whether the numbers were read in the right unit."
+    )]
+    pub lengths: Vec<String>,
+    #[fid(description = "What speaks against the numbers, such as a limit that no such machine keeps.")]
+    pub doubts: Vec<String>,
 }
 
 impl ShowResult {
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
-        let mut o = BTreeMap::new();
+        let mut o = in_words(&self.lengths, &self.doubts);
         o.insert("author_kind".to_owned(), text(self.author_kind.as_str()));
         o.insert("canonical".to_owned(), text(&self.canonical));
         if let Some(d) = &self.derivation {
@@ -311,6 +323,12 @@ impl BindResult {
         o.insert("target".to_owned(), text(target));
         CValue::Obj(o)
     }
+}
+
+/// The two lists of [`crate::words::lengths`].
+pub(crate) fn in_words(lengths: &[String], doubts: &[String]) -> BTreeMap<String, CValue> {
+    let list = |all: &[String]| CValue::Arr(all.iter().map(|t| text(t)).collect());
+    BTreeMap::from([("doubts".to_owned(), list(doubts)), ("lengths".to_owned(), list(lengths))])
 }
 
 pub(crate) fn text(s: &str) -> CValue {
@@ -451,7 +469,10 @@ fn import(ctx: &mut InstCtx<'_>, file: &str, dry_run: bool) -> Result<ImportResu
     }
     let bytes = ctx.files.read(file, MAX_INPUT_BYTES).map_err(|d| InstError::FileUnreadable { detail: echo(&d) })?;
     let model = InstrumentModel::parse(&bytes)?;
+    let (lengths, doubts) = crate::words::lengths(&model);
     let result = |author_kind: AuthorKind, outcome: ImportOutcome| ImportResult {
+        lengths: lengths.clone(),
+        doubts: doubts.clone(),
         model: model.id(),
         digest: model.digest().as_str().to_owned(),
         author_kind,
@@ -499,7 +520,10 @@ fn show(ctx: &mut InstCtx<'_>, id: &str) -> Result<ShowResult, InstError> {
     let model = read_back(stored, ctx.blobs)?;
     let canonical = String::from_utf8(model.canonical_json().to_vec())
         .map_err(|_| InstError::Internal { reason: "canonical model bytes are not UTF-8" })?;
+    let (lengths, doubts) = crate::words::lengths(&model);
     Ok(ShowResult {
+        lengths,
+        doubts,
         model: model.id(),
         digest: model.digest().as_str().to_owned(),
         author_kind: stored.author_kind,

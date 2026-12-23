@@ -13,6 +13,8 @@
 //!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree. [`valued`] is
 //!   the part of it that other elements with a value use too, such as a fitted feature.
 //!
+//! - [`document`]: the describe, selection and frame commands on the bus, and what their events mean.
+//!
 //! [`geometry`] dispatches document-bound CAD and projection commands on the
 //! caller's branch transaction. [`nurbs_cmds`] also registers the three inline
 //! geometry operations directly on the native bus.
@@ -24,6 +26,8 @@ pub mod cad_nominal;
 pub mod cad_topo;
 pub mod describe;
 pub mod dist_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod document;
 mod error;
 pub mod frame_cmds;
 pub mod geometry;
@@ -95,6 +99,19 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     #[cfg(not(target_family = "wasm"))]
     defs.extend(given::command_defs()?);
     #[cfg(not(target_family = "wasm"))]
+    defs.extend(document::query::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
     defs.extend(ooc_cmds::command_defs()?);
     Ok(defs)
+}
+
+/// A limit in the coordinates of a frame, moved up by the rounding that a scale brings with it (a few
+/// units in the last place), so that what lies on the limit in metres of the part is not lost. Without
+/// a scale it is the limit itself.
+pub(crate) fn wider(limit: f64, metres_per_unit: f64) -> f64 {
+    if metres_per_unit == 1.0 {
+        limit
+    } else {
+        limit + limit.abs() * 4.0 * f64::EPSILON
+    }
 }

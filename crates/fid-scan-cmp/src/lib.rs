@@ -72,7 +72,10 @@ pub mod extreme;
 pub mod field;
 mod number;
 
-pub use dev::{deviation, deviation_field, deviation_vector, DevParams, DevResult, Method, NoMatchReason, NominalRef};
+pub use dev::{
+    deviation, deviation_field, deviation_vector, DevParams, DevResult, Method, NoMatchReason, NominalRef,
+    LOOSE_EDGE_M, NOT_JUDGED_LIMIT,
+};
 pub use error::{DevError, FieldError, IncompleteKind, PointError};
 pub use field::{DevStatus, DeviationField, FieldProvenance, FieldStats};
 

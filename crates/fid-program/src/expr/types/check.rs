@@ -535,6 +535,10 @@ pub fn assignable(target: &Type, value: &Type) -> bool {
     match (target, value) {
         (Type::Decimal, Type::Int) => true,
         (Type::Enum(t), Type::Enum(v)) => v.is_subset(t),
+        // A command that takes any entity takes one of any kind, and an ID that an earlier step answered
+        // with, which is a text there. The bus looks whether it is one.
+        (Type::Element(any), Type::Element(kind)) if any == EntityType::Entity.as_str() => kind != "data_handle",
+        (Type::Element(any), Type::Str) => any == EntityType::Entity.as_str(),
         (t, v) => t == v,
     }
 }

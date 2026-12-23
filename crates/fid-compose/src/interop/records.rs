@@ -69,8 +69,43 @@ fn qif_items(data: &CValue, add: &mut dyn FnMut(&str, Option<&str>, &str)) -> Re
     Ok(())
 }
 
-/// A QIF document: the stage it is in, and ID and QIF type of each of its characteristics.
-pub(crate) type PlanDocument = (Uuid, Vec<(String, String)>);
+/// A QIF document: its element, the stage it is in, and ID and QIF type of each of its characteristics.
+pub(crate) type PlanDocument = (Uuid, Uuid, Vec<(String, String)>);
+
+/// What was imported with one of `ids` and refers to it: the results of a record of a transcription and
+/// the entities of a QIF document. Each with the one it needs.
+pub(crate) fn members_of(
+    tree: &Tree,
+    view: &dyn StateView,
+    ids: &BTreeSet<Uuid>,
+) -> Result<Vec<(Uuid, Uuid)>, BusError> {
+    let digests: BTreeMap<fid_types::Digest, Uuid> = ids
+        .iter()
+        .filter_map(|id| tree.element(id))
+        .filter(|e| matches!(e.type_id(), "results.transcription_record" | "qif.document"))
+        .flat_map(|e| e.slots().values().filter_map(|s| s.digest).map(|d| (d, e.id())))
+        .collect();
+    let mut out = Vec::new();
+    if digests.is_empty() {
+        return Ok(out);
+    }
+    for e in tree.elements() {
+        if !matches!(e.type_id(), "results.transcribed_result" | "qif.entity") {
+            continue;
+        }
+        for digest in e.slots().values().filter_map(|s| s.digest) {
+            let value = fields(payload(view, &digest)?)?;
+            let of = match value.get("record") {
+                Some(record) => text(fields(record)?, "digest")?,
+                None => text(value, "document")?,
+            };
+            if let Some(needs) = fid_types::Digest::parse(of).ok().and_then(|d| digests.get(&d)) {
+                out.push((e.id(), *needs));
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// The characteristics of the imported QIF documents, whether or not anything has been measured: for
 /// each document the stage it is in, and ID and QIF type of each. Removed stages are left out.
@@ -82,7 +117,8 @@ pub(crate) fn planned(
     let live: BTreeSet<Uuid> = tree.live_stages().into_iter().collect();
     let mut out = Vec::new();
     for id in tree.tree_order() {
-        let Some(e) = tree.element(id).filter(|e| e.type_id() == "qif.document") else { continue };
+        let id = *id;
+        let Some(e) = tree.element(&id).filter(|e| e.type_id() == "qif.document") else { continue };
         for (stage, slot) in e.slots() {
             let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
             if stopped() {
@@ -90,7 +126,7 @@ pub(crate) fn planned(
             }
             let mut items = Vec::new();
             qif_items(payload(view, &digest)?, &mut |id, _, kind| items.push((id.to_owned(), kind.to_owned())))?;
-            out.push((*stage, items));
+            out.push((id, *stage, items));
         }
     }
     Ok(out)
