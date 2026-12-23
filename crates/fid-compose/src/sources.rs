@@ -169,7 +169,7 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
 /// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)?;
+    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, Some(fid_construct_cmd::shape::remarks))?;
     crate::lifecycle::project(set, parts)
 }
 

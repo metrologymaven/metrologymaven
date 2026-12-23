@@ -234,7 +234,7 @@ pub(crate) fn plane_params(what: &str) -> [(&'static str, CValue, bool); 2] {
     let normal = format!(
         "Normal of a projection plane, of any length: the points are projected onto it, and {what} lies in it. In space if omitted."
     );
-    let point = "A point of that plane; the origin if omitted.";
+    let point = "A point of that plane; if omitted, the plane is at the height of the points, half way between the lowest and the highest along the normal.";
     [("plane_normal", three(ratio(), &normal), false), ("plane_point", three(length(), point), false)]
 }
 

@@ -158,7 +158,8 @@ fn circles_and_spheres_are_near_the_reference() {
             let v = hex(plane);
             more.extend([("plane_point", nums(&v[..3])), ("plane_normal", nums(&v[3..]))]);
         } else if kind == "circle2" {
-            more.push(("plane_normal", nums(&[0.0, 0.0, 1.0])));
+            // The reference has its centre in the plane through the origin.
+            more.extend([("plane_point", nums(&[0.0; 3])), ("plane_normal", nums(&[0.0, 0.0, 1.0]))]);
         }
         if let Some(r) = c.get("fixed_r") {
             more.push(("radius", CValue::Num(hex(r)[0])));

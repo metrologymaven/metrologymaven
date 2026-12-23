@@ -182,11 +182,21 @@ impl Handler for CreateHandler {
 /// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
 /// `set` is `internal/invariant_violated`.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
+    register_with(set, namespace, source, None)
+}
+
+/// [`register`] with what the value query says of the values that it shows.
+pub fn register_with(
+    set: &mut HandlerSet,
+    namespace: Uuid,
+    source: &SharedSource,
+    remarks: Option<value::Remarks>,
+) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
     query::register(set, namespace)?;
-    value::register(set, namespace)
+    value::register(set, namespace, remarks)
 }
 
 /// Registers the four container create handlers only, each with its definition from

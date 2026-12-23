@@ -365,6 +365,40 @@ fn step_lifts_projected_features_and_uses_the_host_frame_tree() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// A circle at 20 mm whose call names the normal only is exported at 20 mm. One whose plane the call puts somewhere else
+/// stays there, and whoever shows it hears how far it is from its points.
+#[test]
+fn a_projected_circle_is_exported_at_the_height_of_its_points() {
+    let base = start("step-height");
+    let points = fid_canon::parse(b"[[0.01,0.02,0],[0,0.02,0.01],[-0.01,0.02,0],[0,0.02,-0.01]]").unwrap();
+    let made =
+        send(&mut project(&base), "geo.create_point_set@1", obj(&[("name", s("Round points")), ("points", points)]));
+    let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+    let export = |given: Option<&str>, file: &str| {
+        let mut call =
+            vec![("element", s(&id)), ("name", s(file)), ("plane_normal", fid_canon::parse(b"[0,1,0]").unwrap())];
+        call.extend(given.map(|p| ("plane_point", fid_canon::parse(p.as_bytes()).unwrap())));
+        let fit = send(&mut project(&base), "fit.ls_circle2@1", obj(&call));
+        assert_eq!(fit.outcome, Outcome::Committed, "{fit:?}");
+        let element = text_at(&fit.result.unwrap(), &["element"]).unwrap();
+        let shown = send(&mut project(&base), "project.show_value@1", obj(&[("id", s(&element))]));
+        assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+        let Obj(shown) = shown.result.unwrap() else { panic!() };
+        let target = format!("root:work/{file}.step");
+        let params = obj(&[("elements", Arr(vec![s(&element)])), ("target", s(&target)), ("unit", s("mm"))]);
+        let out = send(&mut project(&base), "export.cad_step@1", params);
+        assert_eq!(out.outcome, Outcome::Committed, "{out:?}");
+        let doc = fs::read_to_string(base.join(format!("{file}.step"))).unwrap();
+        let at = |y: &str| doc.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(y));
+        ([at(",20."), at(",5.")], shown.get("warnings").cloned())
+    };
+    assert_eq!(export(None, "own"), ([true, false], None));
+    let ([own, given], said) = export(Some("[0,0.005,0]"), "given");
+    assert!(given && !own);
+    assert!(format!("{said:?}").contains("the points are 15 to 15 mm from it"), "{said:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
 /// Import, clean, compare: every step on the bus of `fid`, in sessions of their own.
 #[test]
 fn an_imported_mesh_can_be_cleaned_and_compared() {

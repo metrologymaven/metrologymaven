@@ -48,6 +48,7 @@ pub mod more;
 mod outline;
 pub mod proof;
 pub mod reject;
+pub mod rules;
 mod search;
 pub mod select;
 pub mod shape;
@@ -294,8 +295,8 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
         }
     }
     if c.plane {
-        // A plane that nobody named would give a wrong circle without a word. The point only moves the
-        // origin of the coordinates; it stands in the value also when the call leaves it out.
+        // A plane that nobody named would give a wrong circle without a word. Without a point of it
+        // `rules::level` puts it at the height of the points.
         let n = vector(o, "plane_normal")?.ok_or_else(|| schema("plane_normal must be given"))?;
         let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
         params.constraints.push(Constraint::ProjectionPlane { p, n });
@@ -403,10 +404,11 @@ fn result_value(
     c: &FitCommand,
     pts: &PointsView<'_>,
     found: &more::Found,
-    (params, extra): (&FitParams, &more::Extra),
+    (params, extra, o): (&FitParams, &more::Extra, &BTreeMap<String, CValue>),
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
+    let rules = rules::value(o, params);
     let r = &found.result;
     let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
@@ -426,6 +428,7 @@ fn result_value(
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),
         ("params", params),
+        (rules::KEY, rules),
         ("seed", extra.seed_value()),
     ]);
     if let CValue::Obj(o) = &mut value {
@@ -475,8 +478,9 @@ pub fn fit_points(
     let extra = more::read(c, o, &mut params).map_err(PointsError::Call)?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    rules::level(o, &mut params, &pts).map_err(PointsError::Fit)?;
     let found = c.run(&pts, &params, &extra).map_err(|e| PointsError::Fit(Box::new(e)))?;
-    result_value(c, &pts, &found, (&params, &extra), element, input).map_err(PointsError::Call)
+    result_value(c, &pts, &found, (&params, &extra, o), element, input).map_err(PointsError::Call)
 }
 
 /// Runs one fit on the state `view`: the event of the new element (REQ-KRN.LSQ.CMD-001 to -004).
@@ -545,6 +549,7 @@ fn run_with(
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?.asking(cancelled);
+    rules::level(o, &mut params, &pts).map_err(|e| fit_error(&e))?;
     let (found, rejected) = match rejection {
         None => match c.run(&pts, &params, &extra) {
             Err(FitError::Cancelled) => return Ok(None),
@@ -559,7 +564,7 @@ fn run_with(
             None => return Ok(None),
         },
     };
-    let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
+    let mut value = result_value(c, &pts, &found, (&params, &extra, o), &element, &input)?;
     if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
         all.insert("rejection".to_string(), v);
     }
@@ -623,6 +628,12 @@ impl fmt::Debug for FitHandler {
     }
 }
 
+/// What a person must not miss in the value of a fit: that it is not proven to be the best one, that its plane does not
+/// suit the points, and that an older version made it and did not look at something.
+pub fn warnings(value: &BTreeMap<String, CValue>) -> Vec<String> {
+    proof::warning(value).into_iter().chain(rules::remarks(value)).collect()
+}
+
 /// The result of the command: the value without the residuals and the parameters, which can be long
 /// and stand in the project.
 fn result_of(body: &CValue) -> Result<CValue, BusError> {
@@ -655,8 +666,9 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         out.insert("rejection".to_string(), reject::shown(r));
     }
     out.insert("optimum".to_string(), proof::words(value));
-    if let Some(w) = proof::warning(value) {
-        out.insert("warnings".to_string(), CValue::Arr(vec![text(&w)]));
+    let said = warnings(value);
+    if !said.is_empty() {
+        out.insert("warnings".to_string(), CValue::Arr(said.iter().map(|w| text(w)).collect()));
     }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));

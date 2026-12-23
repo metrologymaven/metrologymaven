@@ -46,8 +46,21 @@ fn unmet(m: &str) -> BusError {
     BusError::Precondition(PreconditionReason::False, Detail::new(m))
 }
 
+/// What must not be missed of a value, given its kind and the value: for the member `warnings`. This crate knows no type of
+/// element, so whoever puts the commands together brings it.
+pub type Remarks = fn(&str, &CValue) -> Vec<String>;
+
 /// Evaluates `project.show_value@1` on a state view (REQ-CORE.PRJ.TREE.VALUE-001 to -004).
 pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Result<CValue, BusError> {
+    show_with(view, call, namespace, None)
+}
+
+fn show_with(
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    remarks: Option<Remarks>,
+) -> Result<CValue, BusError> {
     let tree_error = |e: TreeError| to_bus_error(&e);
     let id = member(call, "id").cloned().unwrap_or(CValue::Null);
     let element = describe_element(&BusView(view), &obj([("id", id.clone())])).map_err(tree_error)?;
@@ -74,24 +87,30 @@ pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Resul
     let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| e.kind.starts_with(VALUE_KIND_PREFIX)) else {
         return Err(unmet(&format!("the value {digest} is not held in the project state")));
     };
-    Ok(obj([
+    let said = remarks.map(|of| of(value.kind, value.body)).unwrap_or_default();
+    let mut out = obj([
         ("digest", text(&digest)),
         ("id", id),
         ("stage", text(&stage)),
         ("state", get(slot, "state")),
         ("type", get(&element, "type")),
         ("value", value.body.clone()),
-    ]))
+    ]);
+    if let (CValue::Obj(o), false) = (&mut out, said.is_empty()) {
+        o.insert("warnings".to_string(), CValue::Arr(said.iter().map(|w| text(w)).collect()));
+    }
+    Ok(out)
 }
 
 /// The handler of `project.show_value@1`.
 pub struct ShowValue {
     namespace: Uuid,
+    remarks: Option<Remarks>,
 }
 
 impl fmt::Debug for ShowValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ShowValue").field("namespace", &self.namespace).finish()
+        f.debug_struct("ShowValue").field("namespace", &self.namespace).finish_non_exhaustive()
     }
 }
 
@@ -110,17 +129,17 @@ impl Handler for ShowValue {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok((Vec::new(), Some(show_value(view, params.value(), self.namespace)?)))
+        Ok((Vec::new(), Some(show_with(view, params.value(), self.namespace, self.remarks)?)))
     }
 }
 
 /// Registers the handler with its definition.
-pub fn register(set: &mut HandlerSet, namespace: Uuid) -> Result<(), BusError> {
+pub fn register(set: &mut HandlerSet, namespace: Uuid, remarks: Option<Remarks>) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| {
         BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("value definition: {e}")))
     })?;
     for def in defs {
-        set.register(def, Box::new(ShowValue { namespace }))?;
+        set.register(def, Box::new(ShowValue { namespace, remarks }))?;
     }
     Ok(())
 }
@@ -164,6 +183,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     "object",
                     "The value as it is stored. Its members depend on the type. Every number that is a length is in metres; what a caller wrote is a text with its unit.",
                 ),
+            ),
+            (
+                "warnings",
+                obj([
+                    ("type", text("array")),
+                    ("items", obj([("type", text("string"))])),
+                    (
+                        "description",
+                        text("What must not be missed of the value, in words, for example that an older version made it without a check that is made now. Only there when there is something: pass it on with the value."),
+                    ),
+                ]),
             ),
         ]),
     );

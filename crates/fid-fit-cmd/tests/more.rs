@@ -50,6 +50,11 @@ fn number(v: &CValue, path: &[&str]) -> f64 {
     x
 }
 
+fn list(v: &CValue, path: &[&str]) -> Vec<f64> {
+    let CValue::Arr(all) = at(v, path) else { panic!("{path:?}") };
+    all.iter().map(|x| if let CValue::Num(x) = x { *x } else { panic!("{path:?}") }).collect()
+}
+
 fn digest(v: &CValue) -> String {
     value_digest(&to_canonical_bytes(v).unwrap()).as_str().to_string()
 }
@@ -1091,7 +1096,9 @@ fn polylines() {
             let CValue::Arr(v) = &vertices[0] else { panic!() };
             let off =
                 |(a, b): (&CValue, f64)| matches!(a, CValue::Num(a) if (a - b).abs() > if flat { 1e-15 } else { 0.0 });
-            assert!(!v.iter().zip(first).any(off), "{v:?}");
+            // Projected onto the plane, which is at the height of the points.
+            let z = if flat { list(value, &["frame", "origin"])[2] } else { first[2] };
+            assert!(!v.iter().zip([first[0], first[1], z]).any(off), "{v:?}");
         }
         let CValue::Arr(of) = at(value, &["segment_of"]) else { panic!() };
         assert_eq!(of.len(), points.len());
@@ -1238,6 +1245,135 @@ fn splines() {
     assert!(e.detail().as_untrusted_str().contains("not_ordered"), "{e:?}");
 }
 
+/// See [`place_of`].
+type Free = Option<(Vec<f64>, bool)>;
+
+/// Where the feature of a value is: points in space that move with it, and the direction along which such a point is free
+/// to slide. Of a plane it is the only one along which it is not.
+fn place_of(v: &CValue) -> (Vec<Vec<f64>>, Free) {
+    let kind = at(v, &["feature", "kind"]);
+    let CValue::Str(kind) = &kind else { panic!() };
+    let f = |k| list(v, &["feature", k]);
+    let lifted = |c: Vec<f64>| -> Vec<f64> {
+        let [o, u, w] = ["origin", "u", "v"].map(|k| list(v, &["frame", k]));
+        (0..3).map(|j| o[j] + c[0] * u[j] + c[1] * w[j]).collect()
+    };
+    match kind.as_str() {
+        "line2" => {
+            let [u, w] = ["u", "v"].map(|k| list(v, &["frame", k]));
+            let d = f("d");
+            (vec![lifted(f("p"))], Some(((0..3).map(|j| d[0] * u[j] + d[1] * w[j]).collect(), true)))
+        }
+        "circle2" => (vec![lifted(f("c"))], None),
+        "line3" | "cylinder" => (vec![f("p")], Some((f("d"), true))),
+        "plane" => (vec![f("p")], Some((f("n"), false))),
+        "cone" | "paraboloid" => (vec![f("apex")], None),
+        "polyline" | "spline" => {
+            let key = if kind == "spline" { "control" } else { "vertices" };
+            let CValue::Arr(all) = at(v, &["feature", key]) else { panic!() };
+            (all.iter().map(|p| list(p, &[])).collect(), None)
+        }
+        _ => (vec![f("c")], None),
+    }
+}
+
+/// Points that are moved by a vector give the feature moved by that vector, for every command: also a plane feature
+/// whose call names the normal only. Before, its centre stayed in the plane through the origin, wherever the points were.
+#[test]
+fn a_feature_moves_with_its_points() {
+    let v = [0.31, -0.17, 0.23];
+    let mut seen = 0;
+    for c in commands().filter(|c| !c.curve()) {
+        let points = near(c.primitive);
+        let moved: Vec<[f64; 3]> = points.iter().map(|p| [0, 1, 2].map(|j| p[j] + v[j])).collect();
+        let [a, b] = [&points, &moved].map(|p| {
+            let body = fit(c, &state(p), &required(c)).unwrap_or_else(|e| panic!("{c:?}: {e:?}"));
+            value_of(&body).unwrap().1.clone()
+        });
+        let ((from, free), (to, _)) = (place_of(&a), place_of(&b));
+        assert_eq!(from.len(), to.len());
+        for (from, to) in from.iter().zip(&to) {
+            let w: Vec<f64> = (0..3).map(|j| to[j] - from[j] - v[j]).collect();
+            let off = match &free {
+                None => w.iter().map(|x| x * x).sum::<f64>().sqrt(),
+                Some((d, slides)) => {
+                    let t: f64 = w.iter().zip(d).map(|(x, y)| x * y).sum();
+                    let rest = w.iter().zip(d).map(|(x, y)| (x - t * y) * (x - t * y)).sum::<f64>().sqrt();
+                    if *slides {
+                        rest
+                    } else {
+                        t.abs()
+                    }
+                }
+            };
+            // A tenth of the form: the zones and the envelopes are found to a part of it.
+            assert!(off < 5e-7, "{:?} {:?}: {off:e} m off", c.method, c.primitive);
+        }
+        seen += 1;
+    }
+    assert!(seen > 30, "{seen}");
+}
+
+/// The centre is at the height of the points, a plane point that the call names is kept and its distance is said, and so
+/// is a normal that does not suit the points.
+#[test]
+fn the_height_of_a_plane_feature() {
+    let c = command(Method::LeastSquares, Primitive::Ellipse);
+    let up = ("plane_normal", fid_fit_cmd::nums(&[0.0, 0.0, 2.0]));
+    let points: Vec<_> = near(Primitive::Ellipse).iter().map(|p| [p[0], p[1], 0.012]).collect();
+    let warnings = |body: &CValue| {
+        let CValue::Obj(v) = value_of(body).unwrap().1.clone() else { panic!() };
+        fid_fit_cmd::warnings(&v)
+    };
+    let body = fit(c, &state(&points), std::slice::from_ref(&up)).unwrap();
+    let v = value_of(&body).unwrap().1.clone();
+    assert!((list(&v, &["feature", "c"])[2] - 0.012).abs() < 1e-15);
+    assert_eq!(at(&v, &["rules", "plane_point"]), s("points"));
+    assert_eq!(warnings(&body), Vec::<String>::new());
+
+    let given = ("plane_point", fid_fit_cmd::nums(&[0.0, 0.0, 0.0]));
+    let body = fit(c, &state(&points), &[up.clone(), given]).unwrap();
+    let v = value_of(&body).unwrap().1.clone();
+    assert_eq!((list(&v, &["feature", "c"])[2], at(&v, &["rules", "plane_point"])), (0.0, s("given")));
+    let said = warnings(&body);
+    assert!(said.len() == 1 && said[0].contains("the points are 12 to 12 mm from it"), "{said:?}");
+
+    // The same value as a version before the rules made it.
+    let CValue::Obj(mut old) = v else { panic!() };
+    old.remove("rules");
+    assert!(fid_fit_cmd::shape::check(&CValue::Obj(old.clone())).is_ok());
+    assert!((fid_fit_cmd::rules::height(&old) - 0.012).abs() < 1e-15);
+    let said = fid_fit_cmd::warnings(&old);
+    assert!(
+        said.len() == 1 && said[0].starts_with("made with an older method") && said[0].contains("-12 mm"),
+        "{said:?}"
+    );
+
+    let tilted: Vec<_> = points.iter().map(|p| [p[0], p[1], 0.012 + 0.01 * p[0]]).collect();
+    let said = warnings(&fit(c, &state(&tilted), &[up]).unwrap());
+    assert!(said.len() == 1 && said[0].contains("mm apart along the normal of the plane"), "{said:?}");
+
+    // A forged member is refused.
+    for forged in ["none", "origin"] {
+        let mut v = old.clone();
+        v.insert("rules".to_owned(), obj(&[("plane_point", s(forged)), ("version", n(2.0))]));
+        assert!(fid_fit_cmd::shape::check(&CValue::Obj(v)).is_err());
+    }
+}
+
+/// An older value of a cylinder of a few points says that nobody looked for other cylinders; it is still read.
+#[test]
+fn an_older_cylinder_is_marked() {
+    let c = command(Method::LeastSquares, Primitive::Cylinder);
+    let body = fit(c, &state(&near(Primitive::Cylinder)), &required(c)).unwrap();
+    let CValue::Obj(mut v) = value_of(&body).unwrap().1.clone() else { panic!() };
+    assert_eq!(fid_fit_cmd::warnings(&v), Vec::<String>::new());
+    v.remove("rules");
+    assert!(fid_fit_cmd::shape::check(&CValue::Obj(v.clone())).is_ok());
+    let said = fid_fit_cmd::warnings(&v);
+    assert!(said.len() == 1 && said[0].starts_with("made with an older method, not checked"), "{said:?}");
+}
+
 /// Two rings of four points, as a touch probe takes them: they lie on three cylinders. The call says so, names them and
 /// what to do; with about where the axis points it gives the feature, and the value holds that direction.
 #[test]
@@ -1251,7 +1387,7 @@ fn a_hole_of_eight_points() {
         let c = command(method, Primitive::Cylinder);
         let BusError::Precondition(_, detail) = fit(c, &st, &required(c)).unwrap_err() else { panic!() };
         let says = detail.as_untrusted_str().to_string();
-        assert!(says.contains("axis_ambiguous") && says.contains("radius 50.0") && says.contains("near = ["), "{says}");
+        assert!(says.contains("axis_ambiguous") && says.contains("to 100.00") && says.contains("near = ["), "{says}");
         let more = |key: &'static str, v: &[f64]| [required(c), vec![(key, fid_fit_cmd::nums(v))]].concat();
         let body = fit(c, &st, &more("near", &[0.1, 0.0, -1.0])).unwrap();
         let (_, v) = value_of(&body).unwrap();

@@ -158,7 +158,8 @@ fn thresholds(op: Op) -> (String, String) {
 /// The words that an input has only when it is in doubt.
 pub(crate) fn input_optimum() -> (&'static str, CValue) {
     let d = "Only there when it has to be passed on: the input is a fit that is not proven to be the best one, or was made from such a feature. A better answer can exist, and this result would move with it.";
-    let says = [fid_fit::proof::NOT_PROVEN, crate::shape::FROM_NOT_PROVEN];
+    let older = [fid_fit_cmd::rules::OLDER, fid_fit_cmd::rules::OFF_PLANE];
+    let says = [fid_fit::proof::NOT_PROVEN, crate::shape::FROM_NOT_PROVEN, older[0], older[1]];
     (crate::shape::OPTIMUM, obj([("description", text(d)), ("enum", strs(&says)), ("type", text("string"))]))
 }
 

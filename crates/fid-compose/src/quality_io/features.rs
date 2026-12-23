@@ -34,14 +34,14 @@ fn lift(f: F, body: &Fields) -> Result<F, BusError> {
     let o = vector::<3>(plane, "origin").map_err(bad)?;
     let u = vector::<3>(plane, "u").map_err(bad)?;
     let v = vector::<3>(plane, "v").map_err(bad)?;
+    // A value of before the rules of the heights has its plane through the origin wherever the points are.
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let height = fid_fit_cmd::rules::height(body);
+    let o: [f64; 3] = std::array::from_fn(|i| o[i] + height * n[i]);
     let project = |[x, y]: [f64; 2], origin: [f64; 3]| std::array::from_fn(|i| origin[i] + u[i] * x + v[i] * y);
     Ok(match f {
         F::Line2 { p, d } => F::Line3 { p: project(p, o), d: project(d, [0.; 3]) },
-        F::Circle2 { c, r } => F::Circle3 {
-            c: project(c, o),
-            r,
-            n: [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]],
-        },
+        F::Circle2 { c, r } => F::Circle3 { c: project(c, o), r, n },
         other => other,
     })
 }
@@ -129,4 +129,36 @@ pub(super) fn plan(
         Some(id) => bad(format!("{} {id}", e.code)),
         None => bad(e.code),
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// A circle and a line of before the heights were looked at: their plane is that through the origin, and the points
+    /// are 20 mm above it.
+    #[test]
+    fn an_older_value_is_lifted_to_its_points() {
+        let body = |rules: &str, point: &str| {
+            let v = format!(
+                r#"{{"frame":{{"origin":{point},"u":[0,0,1],"v":[1,0,0]}},"off_plane":{{"max":0.02,"min":0.02}},
+                "params":{{"constraints":{{"plane":{{"normal":[0,1,0],"point":{point}}}}}}}{rules}}}"#
+            );
+            let Obj(body) = fid_canon::parse(v.as_bytes()).unwrap() else { panic!() };
+            body
+        };
+        let height = |f: F, body: &Fields| match lift(f, body).unwrap() {
+            F::Circle3 { c, .. } => c[1],
+            F::Line3 { p, .. } => p[1],
+            _ => panic!(),
+        };
+        let new = r#","rules":{"plane_point":"given","version":2}"#;
+        for f in [F::Circle2 { c: [0.001, 0.002], r: 0.01 }, F::Line2 { p: [0.0, 0.001], d: [1.0, 0.0] }] {
+            assert_eq!(height(f.clone(), &body("", "[0,0,0]")), 0.02);
+            // Of a plane that the call named, then or now, the feature lies in that plane.
+            assert_eq!(height(f.clone(), &body("", "[0,0.01,0]")), 0.01);
+            assert_eq!(height(f, &body(new, "[0,0,0]")), 0.0);
+        }
+    }
 }

@@ -323,12 +323,14 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.retain(|k| *k != crate::search::KEY);
     }
     // These came later than the first values, or are there only when asked for.
-    for key in ["axis_bound", "optimum", "rejection"] {
+    for key in ["axis_bound", "optimum", "rejection", crate::rules::KEY] {
         if all.contains_key(key) {
             keys.push(key);
         }
     }
     let o = exactly(Some(value), "it", &keys)?;
+
+    crate::rules::check(o, flat)?;
 
     let feature = feature_of(o.get("feature"))?;
     if flat {

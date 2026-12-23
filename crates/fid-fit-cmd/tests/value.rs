@@ -263,7 +263,7 @@ fn the_sign_of_a_direction_does_not_count() {
     for k in ["frame", "off_plane"] {
         assert_eq!(at(&up, &[k]), at(&down, &[k]), "{k}");
     }
-    assert_eq!(at(&up, &["off_plane"]), obj(&[("max", CValue::Num(1.2e-5)), ("min", CValue::Num(0.0))]));
+    assert_eq!(at(&up, &["off_plane"]), obj(&[("max", CValue::Num(6e-6)), ("min", CValue::Num(-6e-6))]));
 }
 
 /// The constraints of a call stand in the value.
@@ -273,9 +273,10 @@ fn the_value_has_the_constraints() {
     let up = triple(0.0, 0.0, 2.0);
     let of = |body: CValue| at(&body, &["value", "params", "constraints"]);
     assert_eq!(of(fit("plane", &state, &[("direction", up.clone())]).unwrap()), obj(&[("direction", up.clone())]));
-    let xy = obj(&[("normal", triple(0.0, 0.0, 1.0)), ("point", triple(0.0, 0.0, 0.0))]);
+    // Without a point the plane is half way between the lowest and the highest corner.
+    let xy = obj(&[("normal", triple(0.0, 0.0, 1.0)), ("point", triple(0.0, 0.0, 6e-6))]);
     let flat = fit("circle2", &state, &[("plane_normal", triple(0.0, 0.0, 1.0))]).unwrap();
-    let axes = [("origin", triple(0.0, 0.0, 0.0)), ("u", triple(1.0, 0.0, 0.0)), ("v", triple(0.0, 1.0, 0.0))];
+    let axes = [("origin", triple(0.0, 0.0, 6e-6)), ("u", triple(1.0, 0.0, 0.0)), ("v", triple(0.0, 1.0, 0.0))];
     assert_eq!(at(&flat, &["value", "frame"]), obj(&axes));
     assert_eq!(of(flat), obj(&[("plane", xy)]));
     let r = ("radius", CValue::Num(0.06));

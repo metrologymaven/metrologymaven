@@ -194,7 +194,7 @@ fn params_schema(c: &FitCommand) -> CValue {
         let d = format!("Normal [x, y, z] of the projection plane. {SIGN}: see `frame` of the result.");
         p.push(("plane_normal", three(limited(ratio()), &d)));
         let d =
-            "A point [x, y, z] of the projection plane, the origin of its coordinates; the world origin if omitted.";
+            "A point [x, y, z] of the projection plane, the origin of its coordinates; the feature lies in the plane through it. If omitted, the plane is at the height of the points: half way between the lowest and the highest along the normal.";
         p.push(("plane_point", three(limited(length()), d)));
     }
     if c.radius {

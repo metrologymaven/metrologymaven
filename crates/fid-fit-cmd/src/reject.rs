@@ -475,7 +475,7 @@ fn params_schema(common: Vec<(&str, CValue)>) -> CValue {
         ("direction", three(limited(ratio()), "Fixed direction or normal, for a fit that takes one.")),
         ("near", three(limited(ratio()), "About where the axis points, for example [0, 0, 1], for a cylinder whose axis is fitted.")),
         ("plane_normal", three(limited(ratio()), "Normal of the projection plane, for a fit in a plane, which needs it.")),
-        ("plane_point", three(limited(length()), "A point of the projection plane; the world origin if omitted.")),
+        ("plane_point", three(limited(length()), "A point of the projection plane; if omitted, the plane is at the height of the points, half way between the lowest and the highest along the normal.")),
         ("radius", saying(limited(length()), "Fixed radius, for a fit that takes one.")),
         ("min_coverage", saying(within(angle(), 0.0, core::f64::consts::TAU), "Least coverage, for a fit that takes one.")),
     ]);
@@ -628,6 +628,7 @@ fn result_schema() -> CValue {
             ),
             ("off_plane", saying(off, "How far all points of the input lie from the projection plane.")),
             crate::proof::schema(),
+            crate::proof::warnings_schema(),
             ("output_digest", digest("The digest of the exact result of the kernel.")),
             ("rejection", rejection_schema()),
             ("stats", stats),
