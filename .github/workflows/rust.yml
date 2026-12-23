@@ -437,18 +437,25 @@ jobs:
         env:
           MODE: ${{ needs.changes.outputs.mode }}
           CRATES: ${{ needs.changes.outputs.crates }}
+          # What Git Bash makes belongs to the person and not to the group Administrators, which is what
+          # these tests are about. The step after this one runs them.
+          ELSEWHERE: "not (package(fid-store) and binary(windows_machine_settings))"
         run: |
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
-            cargo nextest run --workspace --no-fail-fast --no-tests=pass
+            cargo nextest run --workspace --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
             cargo test --workspace --exclude fid-clarabel --doc
           else
-            cargo nextest run $CRATES --no-fail-fast --no-tests=pass
+            cargo nextest run $CRATES --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
             DOC_CRATES=$(echo " $CRATES " | sed 's/ -p fid-clarabel / /g')
             if [ -n "$(echo "$DOC_CRATES" | tr -d ' ')" ]; then
               cargo test $DOC_CRATES --doc
             fi
           fi
+      - name: Who can change the machine settings (not from Git Bash)
+        if: ${{ !cancelled() && (needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, '-p fid-store')) }}
+        shell: pwsh
+        run: cargo nextest run -p fid-store --test windows_machine_settings --no-fail-fast
       - name: Frame graph adapter report (VIZ.RENDER.FRAME.GRAPH AC-1)
         if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')
         run: cargo test -p fid-render --test frame_graph -- --show-output
