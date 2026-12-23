@@ -4403,21 +4403,21 @@ fn a_resume_finds_the_batch_that_was_cut_off() {
     let cut = done(send(&mut t, "program.run_batch@1", batch(&["A", "B"])));
     assert_eq!(states(&cut), ["cancelled", "pending"]);
     drop(t);
-    // The second is cut off too, and its first file then gets in the way: its resume ends with that.
+    // The second is cut off too, and a file gets in the way of its other row: its resume ends with that.
     let (mut t, _) = open_desk(&base, false, cancelled());
     let later = done(send(&mut t, "program.run_batch@1", batch(&["C", "D"])));
     drop(t);
-    std::fs::write(base.join("C.dfq"), "in the way").unwrap();
+    std::fs::write(base.join("D.dfq"), "in the way").unwrap();
     let mut t = open(&base, false);
     let resume = |t: &mut Track| done(send(t, "program.resume_batch@1", obj(&[])));
     let ended = resume(&mut t);
     assert_eq!(
         (text(&ended, "batch_id"), states(&ended)),
-        (text(&later, "batch_id"), vec!["failed".into(), "succeeded".into()])
+        (text(&later, "batch_id"), vec!["succeeded".into(), "failed".into()])
     );
     let first = resume(&mut t);
     assert_eq!((text(&first, "batch_id"), states(&first)), (text(&cut, "batch_id"), vec!["succeeded".into(); 2]));
-    std::fs::remove_file(base.join("C.dfq")).unwrap();
+    std::fs::remove_file(base.join("D.dfq")).unwrap();
     let last = resume(&mut t);
     assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
 }
