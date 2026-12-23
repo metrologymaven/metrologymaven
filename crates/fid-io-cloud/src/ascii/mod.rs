@@ -4,12 +4,13 @@
 //! measured. The caller gives all three. Headings can suggest the columns, but the caller confirms
 //! them: until then the import only reports the suggestion.
 
-mod number;
+pub(crate) mod number;
 mod read;
 mod table;
 mod write;
 
 pub use read::{import_command, AsciiReader};
+pub(crate) use table::Lines;
 pub use table::{split, ColumnMap, Delimiter, Field, MAX_COLUMNS, MAX_LINE};
 pub use write::{export_command, AsciiWriter, CloudExport};
 

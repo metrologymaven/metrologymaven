@@ -157,6 +157,7 @@ const IMPORTS: &[&str] = &[
     "import.cloud_ascii@1",
     "import.cloud_e57@1",
     "import.cloud_las@1",
+    "import.cloud_ptx@1",
     "import.file@1",
     "import.mesh_3mf@1",
     "import.mesh_obj@1",
@@ -385,6 +386,7 @@ fn a_scan_and_a_design_are_not_swapped_without_a_word() {
         ("import.mesh_3mf@1", "mesh/tmf/cube_mm.3mf", "a.3mf", false),
         ("import.cloud_las@1", "cloud/las/cmd/small_mm.las", "a.las", false),
         ("import.cloud_e57@1", "cloud/e57/read/two_scans.e57", "a.e57", false),
+        ("import.cloud_ptx@1", "cloud/ptx/two_scans.ptx", "a.ptx", true),
     ] {
         fs::copy(fixtures.join(from), bench.base.join("in").join(to)).unwrap();
         let mut params = vec![source(to), role("actual")];

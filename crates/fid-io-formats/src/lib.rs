@@ -73,6 +73,7 @@ pub fn import_file() -> Result<ImportFile<'static>, ImportError> {
     all.add(Box::new(fid_io_cloud::ascii::AsciiReader::new()?))?;
     all.add(Box::new(fid_io_cloud::e57::E57Reader::new()?))?;
     all.add(Box::new(fid_io_cloud::las::LasPoints::new()?))?;
+    all.add(Box::new(fid_io_cloud::ptx::PtxReader::new()?))?;
     all.add(Box::new(fid_io_cad::step::StepReader::new()?))?;
     let unusable = |_| ImportError::Internal("a reader could not be built");
     all.add(Box::new(Inner(fid_io_mesh::tmf::import_command().map_err(unusable)?)))?;

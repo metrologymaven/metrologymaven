@@ -149,7 +149,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 176] = [
+pub const ALLOWED: [&str; 177] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -262,6 +262,7 @@ pub const ALLOWED: [&str; 176] = [
     "import.cloud_ascii@1",
     "import.cloud_e57@1",
     "import.cloud_las@1",
+    "import.cloud_ptx@1",
     "import.file@1",
     "import.list_formats@1",
     "import.mesh_3mf@1",

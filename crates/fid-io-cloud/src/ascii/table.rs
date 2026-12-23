@@ -109,6 +109,19 @@ impl Lines {
         let text = std::str::from_utf8(&self.line).map_err(|_| IoError::Malformed { at, reason: "not_utf8" })?;
         Ok(Some((text, at)))
     }
+
+    /// The next line that is not blank.
+    pub fn next_filled(&mut self, sink: &mut StageSink<'_, '_>) -> Result<Option<(&str, Position)>, IoError> {
+        let at = loop {
+            match self.next(sink)? {
+                Some((line, at)) if !line.trim().is_empty() => break at,
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        };
+        let text = std::str::from_utf8(&self.line).map_err(|_| IoError::Malformed { at, reason: "not_utf8" })?;
+        Ok(Some((text, at)))
+    }
 }
 
 /// Cuts a line into its fields. A field may be in double quotes, where two quotes stand for one.

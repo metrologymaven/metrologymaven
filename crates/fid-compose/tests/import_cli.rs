@@ -161,12 +161,13 @@ fn the_program_imports_every_format() {
     let ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\n\
                element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n9 0 0\n0 9 0\n3 0 1 2\n";
     fs::write(m.base.join("in/tri.ply"), ply).unwrap();
-    let [step, tmf, e57, las, table] = [
+    let [step, tmf, e57, las, table, ptx] = [
         "cad/step/asm/two_bolts.stp",
         "mesh/tmf/cube_mm.3mf",
         "cloud/e57/read/two_scans.e57",
         "cloud/las/cmd/small_mm.las",
         "cloud/ascii/nominal_10.csv",
+        "cloud/ptx/two_scans.ptx",
     ]
     .map(|f| m.file(f));
     let mm = ["--unit", "mm"];
@@ -178,6 +179,7 @@ fn the_program_imports_every_format() {
         ("cloud-e57", &e57, &[], 2),
         ("cloud-las", &las, &[], 1),
         ("cloud-ascii", &table, &mm, 1),
+        ("cloud-ptx", &ptx, &["--unit", "m"], 2),
         ("cad-step", &step, &[], 3),
         ("file", "root:src/any.stl", &mm, 1),
     ] {
@@ -207,7 +209,11 @@ fn the_program_imports_every_format() {
     let origins = imports_with_their_origin(&m.base.join("p"));
     let of = |command: &str| origins.get(&format!("import.{command}@1")).copied().unwrap_or(0);
     let all = ["mesh_ply", "mesh_obj", "mesh_3mf", "cloud_las", "cloud_ascii", "file"].map(of);
-    assert_eq!((all, of("mesh_stl"), of("cloud_e57"), of("cad_step")), ([1; 6], 3, 2, 3), "{origins:?}");
+    assert_eq!(
+        (all, of("mesh_stl"), of("cloud_e57"), of("cloud_ptx"), of("cad_step")),
+        ([1; 6], 3, 2, 2, 3),
+        "{origins:?}"
+    );
     // Somebody who does not know the handles finds them, without a project too.
     let (code, table, _) = m.say(&["import", "list-files"], None);
     assert_eq!(code, 0, "{table}");

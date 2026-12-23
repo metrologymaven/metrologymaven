@@ -13,7 +13,7 @@ use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
 
 /// The properties without a flag, as (command major, property).
-const KNOWN: [(&str, &str); 41] = [
+const KNOWN: [(&str, &str); 42] = [
     ("accept.evaluate_gate@1", "app"),
     ("align.run_321_iterative@1", "dry_run"),
     ("align.run_rps_vector@1", "dry_run"),
@@ -34,6 +34,7 @@ const KNOWN: [(&str, &str); 41] = [
     ("import.cloud_ascii@1", "dry_run"),
     ("import.cloud_e57@1", "dry_run"),
     ("import.cloud_las@1", "dry_run"),
+    ("import.cloud_ptx@1", "dry_run"),
     ("import.file@1", "dry_run"),
     ("import.mesh_3mf@1", "dry_run"),
     ("import.mesh_obj@1", "dry_run"),

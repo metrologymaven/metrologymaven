@@ -7,7 +7,7 @@ use crate::role::{Roles, NOT_IN_THE_FILE};
 use crate::scan;
 use fid_bus::handler::CancelToken;
 use fid_io_cloud::ascii::{self, CloudExport};
-use fid_io_cloud::{doc::Role, e57, las};
+use fid_io_cloud::{doc::Role, e57, las, ptx};
 use fid_io_mesh::{obj, ply, staged::Staged, stl, tmf};
 use fid_io_reg::detect::{list, OriginFilter};
 use fid_io_reg::env::import::{PreparedImport, IMPORT_FILE};
@@ -116,6 +116,7 @@ fn import(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
         "import.cloud_ascii@1" => Box::new(ascii::import_command().map_err(import_refused)?),
         "import.cloud_e57@1" => Box::new(e57::import_command().map_err(import_refused)?),
         "import.cloud_las@1" => Box::new(las::import_command().map_err(import_refused)?),
+        "import.cloud_ptx@1" => Box::new(ptx::import_command().map_err(import_refused)?),
         "import.cad_step@1" => Box::new(fid_io_cad::step::import_command().map_err(import_refused)?),
         other => return Err(failure(format!("no reader for {other}"))),
     };
