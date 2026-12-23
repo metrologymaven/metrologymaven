@@ -470,6 +470,7 @@ pub struct StageSink<'s, 'b> {
     cancel: Option<&'s AtomicBool>,
     hooks: Hooks,
     cancelled: bool,
+    max_payload: u64,
 }
 
 impl fmt::Debug for StageSink<'_, '_> {
@@ -528,8 +529,8 @@ impl<'s> StageSink<'s, '_> {
             return Err(IoError::LimitExceeded { limit: LimitKind::Elements, value: MAX_IMPORT_ENTITIES, at });
         }
         let size = len64(payload.len());
-        if size > MAX_PAYLOAD_BYTES {
-            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_PAYLOAD_BYTES, at });
+        if size > self.max_payload {
+            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: self.max_payload, at });
         }
         let kind =
             TypeName::new(type_id).map_err(|_| IoError::Malformed { at, reason: "entity type is not a type name" })?;
@@ -594,6 +595,11 @@ pub trait Reader {
     /// silently override a file declaration via unchecked option keys.
     fn override_unit(&self, _effective: &CValue) -> bool {
         false
+    }
+    /// The largest payload of one entity. A reader whose host keeps payloads in chunks can allow more than
+    /// one blob; every payload is charged to the allocation budget all the same.
+    fn max_payload(&self) -> u64 {
+        MAX_PAYLOAD_BYTES
     }
     /// The format it reads; must be registered for import.
     fn format(&self) -> &FormatId;
@@ -1335,6 +1341,7 @@ fn prepare_with<R: Reader + ?Sized>(
         cancel: env.cancel,
         hooks: env.hooks,
         cancelled: false,
+        max_payload: reader.max_payload(),
     };
     let r = reader.read(&options, &mut sink, &mut report);
     if sink.cancelled || is_set(env.cancel) {

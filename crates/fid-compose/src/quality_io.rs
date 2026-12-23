@@ -66,7 +66,11 @@ impl Handler for Read {
 
 fn diagnostic(e: tmf::Error) -> BusError {
     match e.limit {
-        Some(kind) => bad(format!("{} {kind}", e.code)),
+        Some(kind) => bad(match kind {
+            "alloc" => format!("{} {kind}: reading it would take more memory than a file of this size may", e.code),
+            "compression_ratio" => format!("{} {kind}: it unpacks to more than 200 times its size", e.code),
+            _ => format!("{} {kind}", e.code),
+        }),
         None => bad(e.code),
     }
 }
@@ -92,7 +96,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
-        return imports::staged_import(&plan, blobs);
+        return imports::staged_import(&plan, blobs, Some(host.store()?));
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let p = tmf::export_params(&value).map_err(diagnostic)?;
@@ -101,7 +105,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     for id in tmf::export_ids(&p) {
         let id = Uuid::parse(id).map_err(|_| bad("invalid mesh ID"))?;
         let (_, body) = fid_geo_cmd::valued::current_value(view, &id, "geo.mesh", &tree.active_stage())?;
-        let bytes = imports::mesh_blob(body)?;
+        let bytes = imports::mesh_blob(host.store()?, body)?;
         budget.charge_bytes(bytes.len() as u64).map_err(bad)?;
         items.push(tmf::decode_item(&bytes, &mut budget).map_err(diagnostic)?);
     }

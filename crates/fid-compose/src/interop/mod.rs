@@ -121,8 +121,15 @@ pub(crate) struct Host {
     pub(crate) namespace: Uuid,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
+    /// Holds the store of the project; none when only the registration is checked.
+    pub(crate) scan: Option<Arc<crate::scan::Host>>,
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
+impl Host {
+    pub(crate) fn store(&self) -> Result<&fid_store::Store, BusError> {
+        self.scan.as_ref().map(|s| s.store()).ok_or_else(|| missing("no project store"))
+    }
+}
 struct Adapter(Host, Run);
 impl Handler for Adapter {
     fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
@@ -157,6 +164,7 @@ pub(crate) fn register(
             namespace: parts.namespace,
             def: def.clone(),
             id,
+            scan: parts.scan.clone(),
         };
         set.register(def, Box::new(Adapter(host, run)))?;
     }
@@ -226,7 +234,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
-        return imports::staged_import(&plan, blobs);
+        return imports::staged_import(&plan, blobs, None);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {

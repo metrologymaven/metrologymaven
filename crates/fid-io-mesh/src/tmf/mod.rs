@@ -152,6 +152,10 @@ impl import::Reader for Codec {
         }
         Ok(given.clone())
     }
+    /// The host stores the payload in chunks: only the budget, made from the size of the file, limits it.
+    fn max_payload(&self) -> u64 {
+        u64::MAX
+    }
     fn override_unit(&self, opts: &CValue) -> bool {
         matches!(opts,Obj(o) if o.get("override_unit")==Some(&Bool(true)))
     }
