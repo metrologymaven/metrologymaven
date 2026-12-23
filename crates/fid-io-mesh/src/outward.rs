@@ -754,7 +754,7 @@ mod tests {
         let said = |all: &[Faces]| facing_inwards(&mesh(all)).unwrap_or_default();
         let (good, far, bad) = (cube(0., 9.), cube(20., 40.), inv(cube(0., 9.)));
         let beside = |x: f64| block([x, 0., 0.], [x + 9., 9., 9.], 2);
-        assert_eq!(said(&[good.clone()]), "");
+        assert_eq!(said(std::slice::from_ref(&good)), "");
         assert_eq!(said(&[cube(-5., 15.), bad.clone()]), "", "a hollow in a part");
         assert_eq!(said(&[beside(0.), beside(9.)]), "", "two that touch");
         // All of it: closed, with a gap, and two that touch with a whole side.
