@@ -128,6 +128,9 @@ const SIDE_FLOOR_M: f64 = 1e-12;
 const REACH: [f64; 3] = [4.0, 16.0, 64.0];
 /// Samples of a circle of stationary points.
 const RING: usize = 16;
+/// The part of a cone face past the apex, relative to the rest, up to which it is taken for a rim that a file has
+/// a little too far \[unverified\]: a chosen limit.
+const STUB_REL: f64 = 0.01;
 
 // ---------------------------------------------------------------- public types
 
@@ -1221,37 +1224,74 @@ impl<'a> FaceProjector<'a> {
 /// nappes has an edge on each of them that does not cross over (or meets the apex); without one, the
 /// face lies on the nappe that its edges reach farther into.
 pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
-    let ta = fid_num::f::tan(half_angle).ok()?;
-    let va = -(r0 / ta);
-    let slant = fid_num::f::hypot(1.0, ta).ok()?;
-    if !(va.is_finite() && slant.is_finite()) {
+    let reach = NappeReach::of(trim, r0, half_angle)?;
+    if reach.whole == [true; 2] {
         return None;
     }
-    // How far each edge reaches above and below the apex.
-    let mut edges: Vec<(CoedgeIx, [f64; 2])> = Vec::new();
-    for s in trim.segments().iter().filter(|s| !s.seam) {
-        if edges.last().is_none_or(|e| e.0 != s.coedge_ix) {
-            edges.push((s.coedge_ix, [0.0; 2]));
+    Some((reach.apex, reach.longer()?))
+}
+
+/// Where the normal of a cone face is the face's own ([`normals_of`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ConeNormals {
+    /// On the nappe `(v_apex, side)`.
+    On(f64, f64),
+    /// On neither: the face goes through the apex, where the normal of its surface turns over, so that it is wrong
+    /// on one of its two parts.
+    Neither,
+}
+
+/// The nappe of [`cone_nappe`]; on a face that goes through the apex, the one that it goes to farther, when the
+/// other part is no longer than [`STUB_REL`] of it. `None` when no edge leaves the apex.
+pub(crate) fn normals_of(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<ConeNormals> {
+    let reach = NappeReach::of(trim, r0, half_angle)?;
+    let side = reach.longer()?;
+    let [long, short] = if side > 0.0 { reach.far } else { [reach.far[1], reach.far[0]] };
+    let one = reach.whole != [true; 2] || short <= STUB_REL * long;
+    Some(if one { ConeNormals::On(reach.apex, side) } else { ConeNormals::Neither })
+}
+
+/// How far the edges of a cone face reach above and below the apex.
+struct NappeReach {
+    apex: f64,
+    /// The farthest, along the generators (metres).
+    far: [f64; 2],
+    /// Whether an edge lies there without crossing over.
+    whole: [bool; 2],
+}
+
+impl NappeReach {
+    fn of(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<NappeReach> {
+        let ta = fid_num::f::tan(half_angle).ok()?;
+        let apex = -(r0 / ta);
+        let slant = fid_num::f::hypot(1.0, ta).ok()?;
+        if !(apex.is_finite() && slant.is_finite()) {
+            return None;
         }
-        let (_, reach) = edges.last_mut()?;
-        for v in [s.a[1], s.b[1]] {
-            let along = (v - va) * slant;
-            for (r, x) in reach.iter_mut().zip([along, -along]) {
-                if x > *r {
-                    *r = x;
+        let mut edges: Vec<(CoedgeIx, [f64; 2])> = Vec::new();
+        for s in trim.segments().iter().filter(|s| !s.seam) {
+            if edges.last().is_none_or(|e| e.0 != s.coedge_ix) {
+                edges.push((s.coedge_ix, [0.0; 2]));
+            }
+            let (_, reach) = edges.last_mut()?;
+            for v in [s.a[1], s.b[1]] {
+                let along = (v - apex) * slant;
+                for (r, x) in reach.iter_mut().zip([along, -along]) {
+                    if x > *r {
+                        *r = x;
+                    }
                 }
             }
         }
+        let far = [0, 1].map(|k| edges.iter().map(|e| e.1[k]).fold(0.0, |a: f64, b| if b > a { b } else { a }));
+        let whole = [0, 1].map(|k: usize| edges.iter().any(|e| e.1[k] > DEFAULT_TOL_M && e.1[1 - k] <= DEFAULT_TOL_M));
+        Some(NappeReach { apex, far, whole })
     }
-    let far = |k: usize| edges.iter().map(|e| e.1[k]).fold(0.0, |a: f64, b| if b > a { b } else { a });
-    let whole = |k: usize| edges.iter().any(|e| e.1[k] > DEFAULT_TOL_M && e.1[1 - k] <= DEFAULT_TOL_M);
-    let (up, down) = (far(0), far(1));
-    match (up > DEFAULT_TOL_M, down > DEFAULT_TOL_M) {
-        (true, false) => Some((va, 1.0)),
-        (false, true) => Some((va, -1.0)),
-        (true, true) if whole(0) && whole(1) => None,
-        (true, true) => Some((va, if up > down { 1.0 } else { -1.0 })),
-        _ => None,
+
+    /// The side that the edges reach farther to; `None` when they do not leave the apex.
+    fn longer(&self) -> Option<f64> {
+        let [up, down] = self.far;
+        (up > DEFAULT_TOL_M || down > DEFAULT_TOL_M).then_some(if up > down { 1.0 } else { -1.0 })
     }
 }
 
