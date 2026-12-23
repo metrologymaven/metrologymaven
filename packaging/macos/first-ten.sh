@@ -1,0 +1,109 @@
+#!/bin/sh
+# The first ten minutes of a person who does not know us, on a Mac: install with the commands of the note in
+# the package, find the program in a new terminal, follow docs/cli/first-report.md to the report, update to the
+# next version, go on in the same project, remove the program. The project and the settings have to be there at
+# every point. The other tests look at one of these steps each; this one does what the pages say.
+#
+# At the end it says what macOS does with a package that came from a browser. That is no check: nothing is
+# signed yet, and what macOS does then is what a person meets.
+#
+# Run it as a user who is not an administrator, after an administrator ran `fid-xtask page-run ... --settings`
+# with the same folder.
+#
+#   packaging/macos/first-ten.sh <package dir> <next package dir> <fid-xtask program> <page> <folder>
+set -eu
+[ $# -eq 5 ] || {
+    echo "usage: first-ten.sh <package dir> <next package dir> <fid-xtask program> <page> <folder>" >&2
+    exit 2
+}
+old=$1 new=$2 xtask=$3 page=$4 folder=$5 start=$(date +%s)
+fail() {
+    echo "first-ten.sh: $1" >&2
+    exit 1
+}
+say() { echo "== $(($(date +%s) - start)) s: $1"; }
+# A new terminal window of a Mac: zsh as a login shell, with nothing of this script.
+window() { env -i HOME="$HOME" USER="$(id -un)" TERM=dumb /bin/zsh -lic "$1"; }
+unpack() {
+    mkdir -p "$HOME/Downloads/$2"
+    tar -xzf "$1"/metrologymaven-fid-[0-9]*.tar.gz -C "$HOME/Downloads/$2"
+}
+# The commands of the note with this heading, in the unpacked folder, as they stand there.
+note() {
+    (
+        cd "$HOME/Downloads/$1"/metrologymaven-*
+        sed -n "/^\`\`\`$2\$/,/^\`\`\`\$/p" docs/INSTALL.md | sed '/^```/d' >"$HOME/typed"
+        [ -s "$HOME/typed" ] || fail "the note has no commands: $2"
+        sh -eu "$HOME/typed"
+    )
+}
+files() { (cd "$folder" && find . -type f ! -name lock ! -name '*-shm' ! -name '*-wal' -exec shasum -a 256 {} + | sort -k2); }
+
+unpack "$old" old
+note old sh
+say 'installed'
+! window 'command -v fid' >/dev/null || fail 'a new terminal knew fid before the note told it; then the note says too much'
+note old 'sh path'
+note old 'sh path'
+[ "$(grep -c '\.local/bin' "$HOME/.zprofile")" -eq 1 ] || fail 'the line is there twice'
+before=$(window 'fid --version')
+say "a new terminal knows it: $before"
+
+window "'$xtask' page-run --page '$page' --folder '$folder'"
+[ -s "$folder/projects/block.pdf" ] || fail 'no report'
+say 'first report'
+
+ask='export FID_PROJECT=root:work/block; fid project list-elements --json && fid journal verify-chain --json'
+window "$ask" >"$HOME/before"
+unpack "$new" new
+# As the note says: remove the old version first.
+note old 'sh remove'
+note new sh
+window "$ask" >"$HOME/after"
+cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'
+window 'export FID_PROJECT=root:work/block; fid project create-part --label "After the update" && fid journal verify-chain'
+after=$(window 'fid --version')
+[ "$before" != "$after" ] || fail "still $after after the update"
+say "updated from $before to $after, and the project goes on"
+
+files >"$HOME/files"
+[ "$(wc -l <"$HOME/files")" -gt 3 ] || fail 'where is the project?'
+note new 'sh remove'
+! window 'command -v fid' >/dev/null || fail 'fid is still there'
+files | cmp - "$HOME/files" || fail 'the removal touched the project'
+[ -s '/Library/Application Support/fiducial/settings.json' ] || fail 'the settings are gone'
+say 'removed; the project and the settings are there'
+
+echo '-- a package from a browser (no check)'
+spctl --status 2>&1 || true
+mkdir -p "$HOME/browser/by-tar"
+cp "$old"/metrologymaven-fid-[0-9]*.tar.gz "$HOME/browser/fid.tar.gz"
+mark="0081;$(printf '%x' "$(date +%s)");Safari;"
+xattr -w com.apple.quarantine "$mark" "$HOME/browser/fid.tar.gz"
+tar -xzf "$HOME/browser/fid.tar.gz" -C "$HOME/browser/by-tar"
+program=$(ls "$HOME"/browser/by-tar/*/bin/fid)
+try() {
+    code=0
+    "$program" --version >"$HOME/said" 2>&1 &
+    child=$!
+    n=0
+    while kill -0 "$child" 2>/dev/null && [ $n -lt 30 ]; do
+        n=$((n + 1))
+        sleep 1
+    done
+    if kill -0 "$child" 2>/dev/null; then
+        kill -9 "$child"
+        echo "  still waiting after 30 s"
+    fi
+    wait "$child" || code=$?
+    echo "  exit code $code: $(cat "$HOME/said")"
+}
+echo "unpacked with tar in a terminal; its marks: $(xattr "$program" | tr '\n' ' ')"
+try
+# What the Finder does when somebody double-clicks the package: the mark goes on every file.
+xattr -r -w com.apple.quarantine "$mark" "$HOME/browser/by-tar"
+echo "unpacked by a double click; its marks: $(xattr "$program" | tr '\n' ' ')"
+spctl --assess --type execute -vv "$program" 2>&1 | sed 's/^/  spctl: /' || true
+try
+rm -r "$HOME/browser" "$HOME/Downloads/old" "$HOME/Downloads/new"
+echo "first-ten.sh: passed"
