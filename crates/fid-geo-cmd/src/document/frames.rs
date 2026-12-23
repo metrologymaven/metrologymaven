@@ -216,7 +216,8 @@ pub(super) fn found(
     let aligned = if replays && from.is_none() && keys.iter().all(settled) { Ok(Vec::new()) } else { ask() };
     if command == CREATE_FRAME && !replays {
         if let Some(CValue::Str(name)) = found.params.get("name") {
-            let own = state.frames.frames().map(|f| f.name.as_str());
+            // Nobody may take the name of the world, and the command says so itself.
+            let own = state.frames.frames().map(|f| f.name.as_str()).filter(|own| *own != "world");
             let others = aligned.as_ref().map_err(Clone::clone)?.iter().map(|f| f.name.as_str());
             if own.chain(others).any(|other| same(name, other)) {
                 return Err(refusal(&GeoCmdError::BadParams("duplicate frame name")));

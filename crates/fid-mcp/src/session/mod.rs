@@ -1193,9 +1193,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     /// cancelled and subscriptions closed. A bus that ended by itself is an error.
     fn finish<W: Write>(&mut self, res: Result<(), SessionError>, out: &mut W) -> Result<(), SessionError> {
         // The connection can have ended after the last question for news, which then says nothing about its calls.
-        if res.is_ok() && self.tracker.transport().is_disconnected() {
-            let _ = self.pump_bus(out)?;
-        }
+        let res = match res {
+            Ok(()) if self.tracker.transport().is_disconnected() => self.pump_bus(out).map(drop),
+            res => res,
+        };
         let _ = self.cancel_active_jobs();
         if res.is_ok() {
             for inv in self.pending.keys().copied().collect::<Vec<_>>() {
@@ -1962,7 +1963,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 cancel_requested: false,
             },
         );
-        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &call.warnings);
+        let told = [call.warnings, call.plain].concat();
+        let result = format_call_tool_result(&envelope, call.entry.result_schema.as_ref(), &told);
         self.reply_as(call.era, &call.id, result, out)
     }
 
