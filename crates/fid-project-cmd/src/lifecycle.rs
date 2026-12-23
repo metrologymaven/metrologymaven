@@ -131,6 +131,36 @@ fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
 
+/// What an agent is told beside a project that it made or opened: its session does not go there. A text of the
+/// program, which the schema fixes, so that it does not count as something found in a project.
+pub const SESSION_STAYS: &str = "Your session has not moved: it stays in the project it was started with, or \
+without one. To work in this project, fid mcp has to be started with it: in the settings of the AI client, put \
+--project and the handle into the args of the entry that starts fid, as settings_line shows, keep its other args, \
+and restart the client. Tell the person this, unless you can do it yourself.";
+
+/// Adds [`SESSION_STAYS`] to what an agent is told of a project, and the line for the settings of its client.
+pub fn tell_the_way(result: &mut CValue) {
+    let CValue::Obj(result) = result else { return };
+    let handle = result.get("handle").and_then(|h| to_canonical_bytes(h).ok());
+    let Some(handle) = handle.and_then(|h| String::from_utf8(h).ok()) else { return };
+    result.insert("next".to_owned(), text(SESSION_STAYS));
+    let line = format!(r#""args": ["mcp", "--project", {handle}]"#);
+    result.insert("settings_line".to_owned(), CValue::Str(line));
+}
+
+fn next_prop() -> CValue {
+    obj([
+        ("const", text(SESSION_STAYS)),
+        ("description", text("For an agent: how to work in this project.")),
+        ("type", text("string")),
+    ])
+}
+
+fn settings_line_prop() -> CValue {
+    let what = "For an agent: the line for the settings of the AI client that starts a session in this project.";
+    obj([("description", text(what)), ("type", text("string"))])
+}
+
 /// Whether an agent has a lifecycle command (REQ-014). It does not have the save-as yet: the entry of a
 /// save-as belongs on `main`, and the bus lets an agent write to a branch of its own only.
 #[derive(Clone, Copy)]
@@ -209,7 +239,9 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
                 ("head", obj([("type", text("string"))])),
                 ("label", name_prop()),
                 ("namespace", id_prop("Project namespace UUID.")),
+                ("next", next_prop()),
                 ("project", id_prop("New UUIDv7 project ID.")),
+                ("settings_line", settings_line_prop()),
             ]),
         ),
         ("required", strs(&["handle", "head", "label", "namespace", "project"])),
@@ -219,7 +251,7 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         Agents::Yes,
         CREATE_PROJECT,
         "Create project",
-        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID. It never replaces what is at the target. The session that calls it stays in its own project or without one; to work in the new project, start fid with --project and its handle.",
+        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID. It never replaces what is at the target. A session of an agent does not move into the new project: to work in it, fid mcp has to be started with --project and its handle, and the answer says how.",
         "W2",
         "write_root",
         "head_move",
@@ -247,7 +279,9 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
                 ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
                 ("label", name_prop()),
+                ("next", next_prop()),
                 ("project", id_prop("Project UUIDv7 ID.")),
+                ("settings_line", settings_line_prop()),
                 ("read_only", obj([("type", text("boolean"))])),
             ]),
         ),
@@ -258,7 +292,7 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
         Agents::Yes,
         OPEN_PROJECT,
         "Open project",
-        "Opens a project folder, says what is in it and closes it again. In an export root this takes the write lock, adds a session entry to the project's journal and puts the project in the user's list of recent projects. In an import root it only reads.",
+        "Opens a project folder, says what is in it and closes it again. In an export root this takes the write lock, adds a session entry to the project's journal and puts the project in the user's list of recent projects. In an import root it only reads. A session of an agent does not move into the project: to work in it, fid mcp has to be started with --project and its handle, and the answer says how.",
         "W1",
         "read_root",
         "not_undoable",

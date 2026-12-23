@@ -25,6 +25,7 @@ use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
 use fid_bus::policy::fs::{resolve_folder, Roots};
+use fid_bus::PrincipalKind;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_journal::append::SystemClock;
 use fid_journal::checkpoint::Reason;
@@ -322,6 +323,9 @@ impl Lifecycle {
         if let (CValue::Obj(told), Some(folder)) = (&mut told, self.roots.path_of(handle)) {
             told.insert("folder".to_owned(), CValue::Str(folder.display().to_string()));
         }
+        if ctx.principal().kind() == PrincipalKind::Agent {
+            life::tell_the_way(&mut told);
+        }
         Ok(HandlerOutcome::with_result(vec![event(PROJECT_IDENTIFIED, record.to_value())?], Some(told)))
     }
 
@@ -345,7 +349,11 @@ impl Lifecycle {
         self.parts.warnings.lock_taken(session.store().location().uuid(), session.store().lock_warnings());
         drop(session);
         self.keep(&touched);
-        Ok(HandlerOutcome::with_result(Vec::new(), Some(opened.to_value())))
+        let mut told = opened.to_value();
+        if ctx.principal().kind() == PrincipalKind::Agent {
+            life::tell_the_way(&mut told);
+        }
+        Ok(HandlerOutcome::with_result(Vec::new(), Some(told)))
     }
 
     fn close(&self, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {

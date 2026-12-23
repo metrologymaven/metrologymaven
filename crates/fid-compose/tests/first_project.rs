@@ -331,11 +331,19 @@ fn an_assistant_makes_a_project() {
     let target = r#"{"target":"root:projects/housing","label":"Housing"}"#;
     let made = session.call("project_create_project", target);
     assert!(made.contains("committed"), "{made}");
+    // It is told that its session stays where it is, and the line that starts one in the new project. What to do is
+    // a text of the program, and does not count as something that was found in a project.
+    let told = |answer: &str| {
+        let line = r#"\"args\": [\"mcp\", \"--project\", \"root:projects/housing\"]"#;
+        assert!(answer.contains(r#""next":"Your session has not moved"#) && answer.contains(line), "{answer}");
+    };
+    told(&made);
     let again = session.call("project_create_project", target);
     assert!(again.contains("would_overwrite"), "{again}");
     assert!(session.call("project_list_projects", "{}").contains("Housing"));
     let opened = session.call("project_open_project", r#"{"source":"root:projects/housing"}"#);
     assert!(opened.contains(r#"read_only\":false"#) || opened.contains(r#""read_only":false"#), "{opened}");
+    told(&opened);
     // The next program works in it, while the assistant is still there.
     let project = Some("root:projects/housing");
     pc.done(project, &["project", "create-part", "--label", "Cover"]);
