@@ -39,20 +39,29 @@ The harness of the commit that added this paragraph, with the pole and side rule
 
 *Special positions* are balls, ball ends, slits and half cones whose edges run through the poles of their surfaces, with angles of exactly 0, 30, 90 and 180 degrees, unplaced and at five placements.
 
+Later corrections, with the counts before them:
+
+| Finding | Before | Commit |
+|---|---|---|
+| O4: a normal was stated at the pole of a rational surface, where there is none | 3 of 6 | `7c2a1f3a8` |
+| O5: validation reported a self-intersecting loop on a sound body | 74 of 90 | `1e51855a3` |
+| O7: a torus closed both ways was refused | 398 of 398 distances, 2 of 2 meshes | `9ef0000e2`, `8f9206495` |
+| O8: refused beside a corner that is a sphere's pole | 1 query | `51c480ea1` |
+| O9: refused beside a trimmed B-spline | 3 of 1201 | `39613d8cf` |
+| O10, meshes: a pointed cone was not meshed | 2 of 2 meshes | `8f9206495` |
+
 Still open, all listed in `KNOWN` in `src/report.rs`; every run prints their counts:
 
 | Finding | Count |
 |---|---|
-| O4: a normal is stated at the pole of a rational surface, where there is none | 3 of 6 |
-| O5: validation reports a self-intersecting loop on a sound body | 74 of 90 |
-| O7: a torus closed both ways is refused | 398 of 398 distances, 2 of 2 meshes |
-| O8: refused beside a corner that is a sphere's pole | 1 query |
-| O9: refused beside a trimmed B-spline | 3 of 1201 |
-| O10: no sign beyond a cone's apex; a pointed cone is not meshed | 10 of 10 signs, 2 of 2 meshes |
+| O10: no sign beyond a cone's apex (refused by name) | 10 of 10 signs |
 | S1: springrep, nearest point on an ellipse beside its major axis | 12 of 81 |
 | S2: springrep, mesh leaves the promised chord | 47 of 321036 |
 
-**What this harness did not catch.** Two errors were found by independent reviews, not here.
+**What this harness did not catch.** These errors were found by independent reviews, not here.
 
 - The ball-end error of `69b11e320`. The message of that commit says that the harness gained such ball ends. It did, but too few of their queries lay on the seam, and that version showed no ball-end error on the old code either. Only the crate test `a_ball_end_with_its_own_axis` did. The queries in the seam's half plane came with `a6c04a0eb`.
 - The seam through a pole in `a6c04a0eb`: most of an unplaced ball leaning by 90 degrees was outside itself, while this harness reported 0 wrong. It had asked such balls only at random angles, which never meet the exact ties that the round angles of real files do. The special positions were added for that reason.
+- A seam that runs over a cone's apex or a ball's pole and on down the other side (`7f7e7a2f0`): up to 22 mm off with a wrong sign. The harness has no such part.
+- Slits that touch another edge passed validation after `1e51855a3` (`a60d6e49d`): the harness asks validation about sound bodies only.
+- Faces 5 to 200 nm wide (`6119309cd`): no part here is that thin.
