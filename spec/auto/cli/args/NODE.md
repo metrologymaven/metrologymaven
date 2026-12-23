@@ -56,6 +56,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **REQ-AUTO.CLI.ARGS-012** A length, an area or an angle in JSON that is typed as a flag shall have its unit, as a text such as `"1mm"` or beside the value, unless it is zero; where the command has no place for it, the parser shall refuse the parameter and name `--params`. In a file, for `--params` or for a parameter, such numbers are in the units of the schema.
 - **REQ-AUTO.CLI.ARGS-013** When a change to one step of a program is typed as JSON, the parser shall ask the program for the command of that step before it sends the change, and shall treat the arguments in it as flags of that command. For a command that this version does not know, typed in a step or in a patch, it shall refuse a number without a unit and name `--params`. An expression that is one text counts as that text, and an argument of a call counts by its name in whatever command it means a length, an area or an angle. What an expression computes is for the program checker and the run.
 - **REQ-AUTO.CLI.ARGS-014** When the parameters of a program are typed as JSON for a run, the parser shall ask the program for its steps, and shall treat a value that is an argument of a step as a flag of that command.
+- **REQ-AUTO.CLI.ARGS-015** When a document, a program or the arguments of an assistant have a length, an area or an angle without a unit, the answer shall say what the number was read as, in SI and in the units of the reader; for a program this shall be said when it is imported and when it is checked, and not at each run.
 
 ## Acceptance criteria
 
@@ -72,6 +73,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **AC-11** Given a program with a step of `mesh.remove_noise@1`, when `program edit-update-step` is typed with a patch whose `min_area` is `"2"`, then it is refused with what to type and nothing is run; with `"2mm2"` the step holds the area in square metres; and a patch that itself names another command is read by that one.
 - **AC-12** Given `geo query-selection` with a box in `"10mm"` and an angle in `"5deg"`, then the bus receives each as its text and its unit, and a number alone is refused.
 - **AC-13** Given a program whose parameter `area` is the `min_area` of `mesh.remove_noise@1`, also through a variable or a subroutine, when a run is typed with `{"area":"2"}`, then it is refused with what to type and nothing is run; with `"2mm2"` the step gets the square metres, and `"5mm"` for a length gets there as a quantity.
+- **AC-14** Given `--params` with `{"x":5}` for a length, then the terminal says that it was read as 5 m, which is 5000 mm, and `x` typed with its unit has no such line; a program file with `min_area` `"2"` has it when it is imported and when it is checked; and an assistant that gives a point at 5 reads it with the answer.
 
 ## Design
 
