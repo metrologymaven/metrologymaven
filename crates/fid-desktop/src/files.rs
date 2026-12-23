@@ -1,7 +1,7 @@
 //! Choosing a file to import (VIZ.SHELL.DOCK.WINDOW): a folder that was approved for imports, by its
 //! approved name, and then a file from the list that `import.list_files@1` gives. The window sees
 //! handles and never a path, and it reads no folder itself.
-use crate::chooser::{Choose, Chosen as FromDialog};
+use crate::chooser::{Choose, Chosen as FromDialog, Wanted};
 use crate::findings::whole;
 use crate::session::{lock, Replaced, Session};
 use crate::{names, DesktopError};
@@ -87,6 +87,8 @@ pub(crate) struct Files {
     problem: Option<String>,
     /// Whether the system has a dialog to choose files with.
     pub chooses: bool,
+    /// The ends of the names of files that can be read, in a line.
+    pub reads: String,
     /// Files that were chosen and are still to be brought in, as their handles.
     waiting: VecDeque<String>,
     /// What the command said about it, for whoever helps, and whether that is on show.
@@ -262,6 +264,10 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                     ui.text("support_text", UntrustedText::from_content(support), soft, ground);
                 }
             }
+            if !files.reads.is_empty() {
+                let line = say(ui, "reads", &Args::new().with_text("ends", &files.reads));
+                ui.text("reads", line, soft, ground);
+            }
             if files.chooses {
                 ui.button("dialog", dialog.clone(), None, "enabled");
             }
@@ -412,10 +418,11 @@ impl Session {
             return if self.chooser.is_some() { self.choose_files() } else { self.search_imports() };
         }
         self.close_dialog();
+        let reads = self.reads();
         let only = {
             let mut files = lock(&self.files);
             let chooses = self.chooser.is_some();
-            *files = Files { folders: std::mem::take(&mut files.folders), chooses, ..Files::default() };
+            *files = Files { folders: std::mem::take(&mut files.folders), chooses, reads, ..Files::default() };
             files.folders.len() == 1
         };
         // With one folder there is nothing to choose.
@@ -433,13 +440,23 @@ impl Session {
         }
     }
 
-    /// Opens the dialog of the system for the files that this version reads.
-    fn choose_files(&mut self) {
+    /// The formats that this version reads, with the ends of their files' names.
+    fn readable(&mut self) -> Vec<(String, Vec<String>)> {
         let formats = self.formats();
         let known = |id: &str| CommandId::parse(id).is_ok_and(|c| self.dialogs.knows(&c));
         let reads = |kind: &str| known(ANY_FILE_CMD) || command_for(kind).is_some_and(|c| self.dialogs.knows(&c));
+        formats.into_iter().filter(|(kind, _)| reads(kind)).collect()
+    }
+    /// The ends of the names of files that this version reads, in a line.
+    fn reads(&mut self) -> String {
+        let ends: BTreeSet<String> = self.readable().into_iter().flat_map(|(_, ends)| ends).collect();
+        ends.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Opens the dialog of the system for files.
+    fn choose_files(&mut self) {
         let mut kinds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (kind, ends) in formats.into_iter().filter(|(kind, _)| reads(kind)) {
+        for (kind, ends) in self.readable() {
             let what = names::say(self.words(), holds(&kind), &Args::new().with_text("kind", &kind));
             kinds.entry(what).or_default().extend(ends);
         }
@@ -447,7 +464,11 @@ impl Session {
         let first = (names::say(self.words(), "desktop.files.all_kinds", &Args::new()), all.into_iter().collect());
         let rest = kinds.into_iter().map(|(what, ends)| (what, ends.into_iter().collect()));
         self.close_dialog();
-        self.choose(Choose::Files(std::iter::once(first).chain(rest).collect()));
+        let kinds = std::iter::once(first).chain(rest).collect();
+        let reads = Args::new().with_text("ends", self.reads());
+        let title = names::say(self.words(), "desktop.files.dialog_title", &reads);
+        let all = names::say(self.words(), "desktop.files.any_file", &Args::new());
+        self.choose(Choose::Files(Wanted { title, all, kinds }));
     }
 
     /// The formats of this version with the ends of their files' names.
@@ -516,7 +537,7 @@ impl Session {
         let any = CommandId::parse(ANY_FILE_CMD).ok().filter(knows);
         let Some(command) = own.or(any).or(by_end) else {
             let name = handle.rsplit('/').next().unwrap_or_default();
-            let args = Args::new().with_text("name", name);
+            let args = Args::new().with_text("name", name).with_text("ends", self.reads());
             let said = names::say(self.words(), "desktop.files.no_reader", &args);
             self.say(&said);
             self.remark("import", &said);

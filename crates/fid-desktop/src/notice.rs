@@ -8,6 +8,12 @@ use std::sync::{Arc, Mutex};
 
 pub const NOTICE_PANEL_ID: &str = "viz.notice";
 
+/// Whether a region is a button in a message.
+pub(crate) fn is_button(hit: &crate::paint::Hit) -> bool {
+    matches!(&hit.target, crate::paint::Target::Widget { id, .. } if id == NEXT)
+}
+pub(crate) const NEXT: &str = "viz.notice/next";
+
 /// A step that helps, offered below the sentence.
 #[derive(Debug, Clone)]
 pub(crate) struct Next {

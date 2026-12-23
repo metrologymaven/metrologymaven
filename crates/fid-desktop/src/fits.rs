@@ -99,6 +99,7 @@ pub(crate) fn behind(
     let alone = (roots.len() == 1).then_some(StepState::Todo);
     let newest = frame.fields.iter().map(|f| f.at).max();
     let report = match frame.saved {
+        _ if newest.is_none() => Some(StepState::Todo),
         None => Some(StepState::Todo),
         Some(saved) => newest.filter(|at| *at > saved).map(|_| StepState::Outdated),
     };

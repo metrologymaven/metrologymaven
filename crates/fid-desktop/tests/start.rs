@@ -1105,12 +1105,15 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
         tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect()
     };
     assert_eq!(labels(&session), ["nominal.3mf", "scan.3mf"]);
-    let Choose::Files(kinds) = asked.lock().unwrap()[0].clone() else { panic!("a folder was asked for") };
+    let Choose::Files(wanted) = asked.lock().unwrap()[0].clone() else { panic!("a folder was asked for") };
+    let kinds = &wanted.kinds;
     assert!(kinds[0].1.contains(&"3mf".to_string()) && kinds.len() > 1, "{kinds:?}");
+    assert!(wanted.title.contains(".3mf") && wanted.all == "All files", "{wanted:?}");
     let said = import(&mut session, "start-files-away");
     assert!(said.starts_with("private.3mf: not in a folder") && said.ends_with(": part"), "{said}");
     let said = import(&mut session, "start-files-unread");
-    assert_eq!(said, "notes.txt: this version cannot import files with this ending");
+    assert!(said.starts_with("notes.txt: this version cannot import files with this ending. It reads "), "{said}");
+    assert!(said.contains(".3mf"), "{said}");
     assert_eq!(labels(&session).len(), 2);
     // One that cannot be read does not keep back the others.
     block(&folder.join("more.3mf"), Some(0.1));

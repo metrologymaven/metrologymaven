@@ -43,7 +43,11 @@ impl Session {
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
         // The next action ends what was said about the last one.
         self.end_rest();
-        let ended = self.end_notice();
+        // The way to the button in it, and a press on that, belong to it.
+        let has_button = self.offers_step();
+        let on_button = self.focused_widget() == Some(crate::notice::NEXT);
+        let stays = has_button && (key == Key::Tab || (on_button && matches!(key, Key::Enter | Key::Char(' '))));
+        let ended = !stays && self.end_notice();
         // Escape is meant for what lies on top, and not for the form under it.
         if ended && key == Key::Escape {
             return true;
@@ -79,6 +83,11 @@ impl Session {
             return true;
         }
         match key {
+            // The button in a message comes first: it is the next step.
+            Key::Tab if self.offers_step() && self.focused_widget() != Some(crate::notice::NEXT) && !mods.shift => {
+                self.focus_on(crate::notice::NEXT);
+                return true;
+            }
             Key::Tab => {
                 self.focus_next(mods.shift);
                 return true;

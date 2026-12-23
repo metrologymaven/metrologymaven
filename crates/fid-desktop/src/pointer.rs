@@ -50,9 +50,16 @@ impl Pointer {
     fn in_view(&self, session: &Session, frame: &Frame) -> Option<[f64; 2]> {
         let slot = frame.viewports.first()?.rect;
         let [x, y] = self.at.map(|v| v as f32);
-        let said = matches!(frame.hit(x, y), Some(crate::paint::Hit { target: Target::Notice, .. }));
-        let covered = said || session.dialog().is_some() || crate::session::key_bounds(frame).any(|r| r.contains(x, y));
+        // Whatever takes the pointer there lies on top: a message, a button in it or anything that comes later.
+        let covered = frame.hit(x, y).is_some()
+            || session.dialog().is_some()
+            || crate::session::key_bounds(frame).any(|r| r.contains(x, y));
         (slot.contains(x, y) && !covered).then(|| [self.at[0] - f64::from(slot.x), self.at[1] - f64::from(slot.y)])
+    }
+
+    /// Whether a press here would be for the 3D view.
+    pub fn is_over_view(&self, session: &Session, frame: &Frame) -> bool {
+        self.in_view(session, frame).is_some()
     }
 
     /// Whether a click here would do something.
@@ -101,8 +108,10 @@ impl Pointer {
         let Some(press) = self.press.take_if(|p| p.button == button) else { return Ok(Redraw::Nothing) };
         session.end_rest();
         let far = (press.at[0] - self.at[0]).hypot(press.at[1] - self.at[1]) > CLICK_SLOP;
-        // The next action ends what was said about the last one.
-        let ended = session.end_notice();
+        // The next action ends what was said about the last one, unless it presses the button in it.
+        let [x, y] = press.at.map(|v| v as f32);
+        let on_notice = frame.hit(x, y).is_some_and(crate::notice::is_button);
+        let ended = !on_notice && session.end_notice();
         let nothing = if ended { Redraw::All } else { Redraw::Nothing };
         // The second half of a double click would act on a line that the first one put there.
         if far || button != Button::Left || press.late || session.just_replaced() {

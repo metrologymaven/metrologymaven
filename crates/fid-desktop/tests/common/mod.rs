@@ -332,3 +332,16 @@ fn stored(parts: &[(&str, &str)]) -> Vec<u8> {
     out.extend([0; 2]);
     out
 }
+
+/// Presses a widget as a person does: the pointer goes to its middle, and the button goes down and up there. What is
+/// painted over it takes the press.
+pub fn click(session: &mut Session, view: &mut View3d, size: [u32; 2], widget: &str) {
+    use fid_desktop::pointer::{Button, Pointer};
+    let frame = still(session, view, size).frame;
+    let at = *frame.bounds.get(widget).unwrap_or_else(|| panic!("{widget} is not on the screen"));
+    let at = [at.x + at.w / 2., at.y + at.h / 2.].map(f64::from);
+    let mut pointer = Pointer::default();
+    pointer.moved(at, Default::default(), session, &frame);
+    pointer.pressed(Button::Left, session, &frame);
+    pointer.released(Button::Left, Default::default(), session, view, &frame).unwrap();
+}

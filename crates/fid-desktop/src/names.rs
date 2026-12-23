@@ -15,6 +15,7 @@ fn what(made: &Made) -> &'static str {
         "cloud.remove_outliers" => "desktop.made.cleaned",
         "cloud.register_global" => "desktop.made.registered",
         "mesh.polygonize_cloud" => "desktop.made.surface",
+        "mesh.invert_normals" => "desktop.made.turned",
         "mesh.smooth" => "desktop.made.smoothed",
         "mesh.fill_hole" | "mesh.fill_holes" => "desktop.made.filled",
         "mesh.remove_noise" | "mesh.remove_spikes" => "desktop.made.cleaned",

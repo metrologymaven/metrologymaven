@@ -41,6 +41,7 @@ struct Person {
 
 const RETURN: u32 = 0xff0d;
 const DOWN: u32 = 0xff54;
+const TAB: u32 = 0xff09;
 const CONTROL: u32 = 0xffe3;
 const SHIFT: u32 = 0xffe1;
 
@@ -411,14 +412,18 @@ fn idle(s: &[[u8; 3]]) -> bool {
     part(s, [1200, 85, 80, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
 }
 
-/// What the message after a fit that failed advises: the rough move, found by its words, and then the fit again. The
+/// What the message after a fit that failed advises: the rough move, by the button in it, and then the fit again. The
 /// parts are known, so there is nothing to choose.
-fn follow_the_advice(person: &mut Person, red: impl Fn(&[[u8; 3]]) -> bool) {
+fn follow_the_advice(person: &mut Person, button: Option<(i16, i16)>, red: impl Fn(&[[u8; 3]]) -> bool) {
     let before = person.look();
-    person.click(530, 102);
-    person.write("roughly");
-    person.see("roughly found", has_bar);
-    person.press(RETURN);
+    // The button in the message, by the mouse or by the keys.
+    match button {
+        Some((x, y)) => person.click(x, y),
+        None => {
+            person.press(TAB);
+            person.press(RETURN);
+        }
+    }
     person.see("roughly ready", has_bar);
     person.press(RETURN);
     // The step stays failed: a rough move is no fit.
@@ -471,7 +476,7 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     let red = |s: &[[u8; 3]]| part(s, step).iter().filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 90).count() > 40;
     person.press(RETURN);
     person.see("fit failed", red);
-    follow_the_advice(person, red);
+    follow_the_advice(person, Some((640, 247)), red);
     person.click(690, 20);
     person.see("comparison ready", has_bar);
     person.press(RETURN);
@@ -485,7 +490,7 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     let seen = person.see("second fitted", |s| idle(s) && (alone(s) || red(s)));
     // Some parts do not settle from where they lie, and there the same advice holds.
     if red(&seen) {
-        follow_the_advice(person, red);
+        follow_the_advice(person, None, red);
         person.see("second fitted at last", alone);
     }
     person.click(690, 20);

@@ -125,7 +125,11 @@ impl Painter<'_> {
         let side = (d.font * 1.1).round();
         let mut lines = vec![list];
         lines.extend(&list.children);
-        let widest = lines.iter().map(|n| self.fonts.width(Face::Regular, d.font, &n.label).ceil()).fold(0., f32::max);
+        // A long name in the title takes no room from the part: it is cut, and its hint has the whole.
+        let wide = |fonts: &Fonts, n: &UiNode| fonts.width(Face::Regular, d.font, &n.label).ceil();
+        let rows = list.children.iter().map(|n| wide(self.fonts, n)).fold(0., f32::max);
+        let title = wide(self.fonts, list).min(rows.max(0.3 * slot.w));
+        let widest = rows.max(title);
         let tall = |n: &UiNode| if is_button(n) { d.row } else { d.line };
         let size = [widest + side + 3. * d.pad, lines.iter().map(|n| tall(n)).sum::<f32>() + d.pad];
         // Beside the keys that are there already.

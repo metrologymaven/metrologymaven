@@ -62,11 +62,9 @@ pub(crate) fn lies_too_far(reply: &Envelope) -> bool {
 /// Says why a file was not taken in, in words and at its field. Every other refusal keeps the words that it has.
 fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)], text: &dyn UiText) {
     use fid_surface::ErrorCode;
-    if reply
-        .error
-        .as_ref()
-        .is_some_and(|e| ["export_exists", "target already exists"].iter().any(|w| e.message.contains(w)))
-    {
+    if reply.error.as_ref().is_some_and(|e| {
+        ["export_exists", "target already exists", "the folder has a file "].iter().any(|w| e.message.contains(w))
+    }) {
         let words = crate::names::say(text, "desktop.export.exists", &fid_shell::Args::new());
         form.explain_refusal("name", &words);
         return;

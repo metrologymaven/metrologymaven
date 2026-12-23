@@ -187,6 +187,9 @@ fn shapes(scene: &Scene) -> Vec<(Uuid, usize)> {
     meshes.chain(scene.points.iter().map(|(id, points)| (*id, points.len()))).collect()
 }
 
+/// Shows a folder of this computer to the person. Returns whether that began.
+pub type FolderOpener = Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync>;
+
 /// The size of the view with its scale, and for each key its field and what makes it long.
 type KeyRoom = (Option<([u32; 2], u32)>, Vec<String>);
 
@@ -331,7 +334,7 @@ struct ViewportText {
     /// A comparison that is out of date, one in a doubtful alignment, and one with a newer alignment.
     doubt: [MessageId; 4],
     /// What is said of points that found nothing of the target, and the names of the extremes beside them.
-    not_judged: [MessageId; 4],
+    not_judged: [MessageId; 5],
     judged: [MessageId; 2],
     /// The count outside the limits, the highest and the lowest deviation.
     worst: [MessageId; 3],
@@ -472,6 +475,7 @@ pub struct Session {
     /// What the hint under the pointer says: what the program said, by the plain words shown for it, and more
     /// about a control, by its ID.
     originals: Mutex<BTreeMap<String, String>>,
+    show_folder: FolderOpener,
     /// Something was committed in this window.
     has_changed: bool,
     /// The shapes that the view has had.
@@ -776,6 +780,7 @@ impl Session {
             fit_is_usable: false,
             names: Vec::new(),
             originals: Mutex::default(),
+            show_folder: Arc::new(crate::system::show_folder),
             has_changed: false,
             met: BTreeSet::new(),
             refused: BTreeSet::new(),
@@ -1261,12 +1266,16 @@ impl Session {
             Does::Command(command, _) if command.name() == "journal.undo" => self.step_back(),
             Does::Command(command, args) => self.open_form(command, args),
             Does::Folder(name) => {
-                if !self.places.folder(name).is_some_and(crate::system::show_folder) {
+                if !self.places.folder(name).is_some_and(|folder| (self.show_folder)(folder)) {
                     let args = Args::new().with_text("folder", name);
                     self.say(&names::say(self.text.as_ref(), "desktop.folder_not_shown", &args));
                 }
             }
         }
+    }
+    /// What shows a folder, in place of the program of the system for files.
+    pub fn set_folder_opener(&mut self, show: FolderOpener) {
+        self.show_folder = show;
     }
     /// Undoes the last step of the project.
     pub(crate) fn step_back(&mut self) {
@@ -1698,6 +1707,10 @@ impl Session {
         self.say(&names::say(self.text.as_ref(), id, &Args::new()));
     }
     /// Ends it. Returns whether there was something.
+    /// Whether the message on show has a button.
+    pub(crate) fn offers_step(&self) -> bool {
+        lock(&self.notice).next.is_some()
+    }
     pub(crate) fn end_notice(&mut self) -> bool {
         let mut notice = lock(&self.notice);
         (notice.near, notice.next) = (None, None);
@@ -1778,6 +1791,13 @@ impl Session {
             Outcome::Failed => {
                 self.forget_files();
                 self.refused.insert(reply.command_id.clone());
+                // That there is nothing to undo is no problem of the project.
+                let barrier = |e: &fid_surface::ErrorBody| {
+                    ["cannot undo across", "no command was committed"].iter().any(|w| e.message.contains(w))
+                };
+                if reply.command_id == "journal.undo@1" && reply.error.as_ref().is_some_and(barrier) {
+                    return self.say(&names::say(self.text.as_ref(), "desktop.undo.not_this", &Args::new()));
+                }
                 self.note(reply);
                 // A form that came back says it itself.
                 if self.dialog.is_none() {
@@ -2731,7 +2751,11 @@ impl Session {
                     let args = Args::new().with_ui_number("count", count(f.no_match)).with_text("unit", f.unit());
                     let args = args.with_text("limit", f.text(f.search_m).unwrap_or_default());
                     let straight = f.straight;
-                    let advice = if straight { "desktop.key.search_nearest" } else { "desktop.key.search_further" };
+                    let advice = match (made.is_some_and(|m| m.alignment.is_none()), straight) {
+                        (true, _) => "desktop.key.fit_first",
+                        (_, true) => "desktop.key.search_nearest",
+                        _ => "desktop.key.search_further",
+                    };
                     let both = ["desktop.key.not_judged", advice].map(|id| say(id, &args));
                     lines.push(("not_judged", both.join(". ")));
                 }
@@ -2964,8 +2988,16 @@ impl Session {
     /// Scrolls the panel at a point by text lines.
     pub fn scroll(&mut self, frame: &Frame, x: f32, y: f32, lines: [f32; 2], scale: f32) {
         self.scale = scale;
-        if let Some(id) = frame.panel_at(x, y) {
-            self.scroll_panel(id.as_str(), lines);
+        // What lies under an open dialog does not move.
+        let on_top = self.dialog.as_ref().and_then(|id| Some((id.clone(), frame.panels.get(id)?.body)));
+        match on_top {
+            Some((id, body)) if body.contains(x, y) => self.scroll_panel(id.as_str(), lines),
+            Some(_) => {}
+            None => {
+                if let Some(id) = frame.panel_at(x, y) {
+                    self.scroll_panel(id.as_str(), lines);
+                }
+            }
         }
     }
     pub(crate) fn scroll_panel(&mut self, panel: &str, lines: [f32; 2]) {
@@ -3017,8 +3049,7 @@ impl Session {
 
     /// Acts on a press on a region of the window.
     pub fn press(&mut self, hit: &Hit, mode: SelectMode) -> Result<(), DesktopError> {
-        let offered = matches!(&hit.target, Target::Widget { id, .. } if id == "viz.notice/next");
-        let offered = if offered { lock(&self.notice).next.take() } else { None };
+        let offered = if crate::notice::is_button(hit) { lock(&self.notice).next.take() } else { None };
         if let Some(next) = offered {
             self.end_notice();
             if !self.must_wait() {
@@ -3100,6 +3131,12 @@ impl Session {
                 Some(_) if self.refuse_write() => {}
                 // The first step brings in a file of any kind.
                 Some(start) if start.as_str().starts_with("import.") => self.open_files(),
+                // A page without a result is no report that anybody wants.
+                Some(start)
+                    if start.as_str() == CREATE_REPORT_CMD && self.frame.iter().all(|f| f.fields.is_empty()) =>
+                {
+                    self.say(&names::say(self.text.as_ref(), "desktop.report.nothing", &Args::new()));
+                }
                 Some(start) => {
                     // A report that is there is filled in when it is saved, so it is not made twice.
                     let has_report = self.frame.as_ref().is_some_and(|f| !f.reports.is_empty());
@@ -3411,6 +3448,9 @@ impl Session {
     }
 
     pub(crate) fn show_dialog(&mut self, id: &str) {
+        // What was said about the picture would lie over it.
+        self.end_rest();
+        self.end_notice();
         let shown = panel(id).and_then(|id| {
             let rect = WindowRect { x: 0, y: 0, width: 640, height: 480 };
             self.dock.float_panel(&id, 0, rect)?;
@@ -4007,6 +4047,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.search_further")?,
             msg("desktop.key.not_judged_short")?,
             msg("desktop.key.search_nearest")?,
+            msg("desktop.key.fit_first")?,
         ],
         judged: [msg("desktop.key.highest_judged")?, msg("desktop.key.lowest_judged")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
@@ -4183,8 +4224,12 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         // Points that found nothing can be the worst of the part, so they are never left out.
         if let Some((count, limit)) = &key.not_judged {
             let args = Args::new().with_ui_number("count", whole(*count)).with_text("limit", limit);
-            let [whole, further, short, nearest] = &text.not_judged;
-            let advice = if key.straight { nearest } else { further };
+            let [whole, further, short, nearest, fit_first] = &text.not_judged;
+            let advice = match (key.no_fit, key.straight) {
+                (true, _) => fit_first,
+                (_, true) => nearest,
+                _ => further,
+            };
             let said = if level < 3 { vec![whole, advice] } else { vec![short] };
             for (i, message) in said.into_iter().enumerate() {
                 line(

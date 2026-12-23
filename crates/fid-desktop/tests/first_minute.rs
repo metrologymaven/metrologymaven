@@ -564,6 +564,14 @@ fn a_report_comes_out_without_an_id() {
     assert!(ax.iter().any(|n| n.name == "Saved as Report.pdf in the folder work"));
     // Where that is can be seen with one press.
     assert_eq!(ax.get_str("viz.notice/next").unwrap().name, "Show the folder work");
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let noted = std::sync::Arc::clone(&shown);
+    session.set_folder_opener(std::sync::Arc::new(move |folder| {
+        noted.lock().unwrap().push(folder.to_path_buf());
+        true
+    }));
+    click(&mut session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
+    assert_eq!(shown.lock().unwrap().as_slice(), std::slice::from_ref(&project.0));
     let pdf = std::fs::read(project.0.join("Report.pdf")).unwrap();
     assert!(pdf.starts_with(b"%PDF") && pdf.len() > 2000, "{}", pdf.len());
     if let Some(dir) = std::env::var_os("FID_DESKTOP_SHOTS") {

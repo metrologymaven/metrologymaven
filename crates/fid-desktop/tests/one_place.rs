@@ -651,13 +651,13 @@ fn a_fit_that_fails_offers_the_step_that_helps() {
     };
     fit(session, &near, &block);
     assert_eq!(next(session, "one-place-step-compare").as_deref(), Some("Compare a scan with its target"));
-    session.activate("viz.notice/next");
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
     assert_eq!(value(session, "actual"), Some("near.3mf".into()));
     session.close_dialog();
     fit(session, &turned, &block);
     let rough = Some("Move a scan roughly onto its target");
     assert_eq!(next(session, "one-place-step-rough").as_deref(), rough);
-    session.activate("viz.notice/next");
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
     let is = |label: &str| Some(label.to_string());
     assert_eq!([value(session, "measured"), value(session, "reference")], [is("turned.3mf"), is("block.3mf")]);
     session.key(Key::Enter, Default::default());
@@ -672,7 +672,7 @@ fn a_fit_that_fails_offers_the_step_that_helps() {
     let told = said(session, "one-place-step-away", "it lies too far from its target");
     assert!(!told.is_empty() && told.iter().all(|t| !t.contains('_')), "{told:?}");
     assert!(said(session, "one-place-step-away", "unobservable").is_empty());
-    session.activate("viz.notice/next");
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
     assert_eq!([value(session, "measured"), value(session, "reference")], [is("away.3mf"), is("block.3mf")]);
 }
 
@@ -828,4 +828,91 @@ fn a_file_in_inches_is_told() {
     assert_eq!(self::said(&mut session, "one-place-inches", "Unit of the file: inches, converted to mm").len(), 1);
     let (_project, mut session, _) = opened("one-place-mm", ["part"], |f| block(&f.join("part.3mf"), None));
     assert!(self::said(&mut session, "one-place-mm", "the lengths in the file").is_empty());
+}
+
+/// Whatever is painted over the 3D view takes the pointer: a message, its button, a key and its buttons. And the
+/// button in a message can be reached and pressed with the keys.
+#[test]
+fn nothing_over_the_view_lets_a_press_through() {
+    use fid_desktop::pointer::Pointer;
+    let (_project, mut session, [target, a, b]) = opened("one-place-over", ["block", "a", "b"], blocks);
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    fit(&mut session, &b, &target);
+    session.activate(&format!("viz.tree/{a}/visibility"));
+    fit(&mut session, &a, &target);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    keep("one-place-over", &shown);
+    let slot = shown.frame.viewports[0].rect;
+    let over = |x: f32, y: f32, session: &mut Session| {
+        let mut pointer = Pointer::default();
+        pointer.moved([x, y].map(f64::from), Default::default(), session, &shown.frame);
+        !pointer.is_over_view(session, &shown.frame)
+    };
+    let middles = shown.frame.hits.iter().map(|h| (h.rect.x + h.rect.w / 2., h.rect.y + h.rect.h / 2.));
+    let within: Vec<_> = middles.filter(|(x, y)| slot.contains(*x, *y)).collect();
+    assert!(within.len() > 1, "{}", within.len());
+    assert!(within.iter().all(|(x, y)| over(*x, *y, &mut session)));
+    assert!(!over(slot.right() - 4., slot.y + 4., &mut session));
+
+    // Tab leads to the button first and leaves the message on show, and Enter presses it.
+    let button = "viz.notice/next";
+    session.ax_tree(&shown.frame).unwrap();
+    session.key(Key::Tab, Default::default());
+    assert_eq!(session.focused_widget(), Some(button));
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    assert!(shown.frame.bounds.contains_key(button));
+    session.key(Key::Enter, Default::default());
+    assert_eq!(session.dialog(), Some("viz.palette.form"));
+}
+
+/// A form that is longer than the window goes on under the wheel, and what lies under it stays.
+#[test]
+fn a_long_form_scrolls_with_the_wheel() {
+    let project = Project::new("one-place-long-form");
+    let mut session = project.open(fid_store::OpenMode::Write);
+    session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::new());
+    session.activate("viz.palette.form/ctrl/more");
+    let run = "viz.palette.form/action/submit";
+    let mut view = View3d::cpu();
+    let shown = still(&mut session, &mut view, [1280, 720]);
+    assert!(!shown.frame.bounds.contains_key(run), "the form is not long enough to try this");
+    for _ in 0..40 {
+        let frame = still(&mut session, &mut view, [1280, 720]).frame;
+        session.scroll(&frame, 640., 400., [0., -3.], 1.);
+    }
+    let shown = still(&mut session, &mut view, [1280, 720]);
+    keep("one-place-long-form", &shown);
+    assert!(shown.frame.bounds.contains_key(run));
+}
+
+/// Names of files as people have them: the key keeps all its colours, and the part its place beside it.
+#[test]
+fn long_names_leave_the_key_its_colours() {
+    let files =
+        ["bracket left side revision C nominal as ordered", "bracket left side serial 0012 scan of 2026-12-22 no 2"];
+    let (_project, mut session, [target, scan]) = opened("one-place-long-names", files, |f| {
+        block(&f.join(format!("{}.3mf", files[0])), None);
+        block(&f.join(format!("{}.3mf", files[1])), Some(0.2));
+    });
+    let by = fit(&mut session, &scan, &target);
+    compare(&mut session, &scan, &target, &by);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 720]);
+    keep("one-place-long-names", &shown);
+    assert_eq!(shown.frame.bounds.keys().filter(|id| id.starts_with("viz.viewport/key_bin_")).count(), 9);
+    let (key, slot) = (shown.frame.bounds["viz.viewport/key"], shown.frame.viewports[0].rect);
+    assert!(key.right() - slot.x < 0.4 * slot.w, "{key:?}");
+}
+
+/// In an empty project there is nothing to report and nothing to undo, and that is said in words.
+#[test]
+fn an_empty_project_says_what_comes_first() {
+    let project = Project::new("one-place-first");
+    let mut session = project.open(fid_store::OpenMode::Write);
+    session.activate("viz.rail/report/start");
+    assert_eq!(session.dialog(), None);
+    assert_eq!(said(&mut session, "one-place-no-report", "There is nothing to report yet").len(), 1);
+    session.activate("viz.viewport/undo");
+    assert_eq!(said(&mut session, "one-place-no-undo", "There is nothing to undo").len(), 1);
+    assert!(said(&mut session, "one-place-no-undo", "sha256").is_empty());
 }
