@@ -1,6 +1,6 @@
 //! LAZ, the compressed form of LAS point records (spec node IO.CLOUD.LAS.LAZ).
 //!
-//! The codec is the crate `laz` (D-120). This module keeps it behind bounds: it reads the LAZ record
+//! The codec is the crate `laz` (D-139). This module keeps it behind bounds: it reads the LAZ record
 //! and the chunk table itself, checks them against the header and the file, and gives the codec one
 //! chunk at a time, in memory whose size is charged first. A chunk that does not give exactly its
 //! records is refused as a whole, so no point of a damaged chunk is ever delivered. A panic inside the
