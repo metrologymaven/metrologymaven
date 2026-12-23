@@ -42,6 +42,7 @@ pub mod observe;
 mod package;
 mod pins;
 pub mod presence;
+mod program_files;
 mod programs;
 mod proposals;
 mod quality;

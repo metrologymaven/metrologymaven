@@ -5,6 +5,7 @@
 //! (`fid_program_rec::state`); here are the verified journal behind it, the running manifest, the
 //! ID source and the file policy.
 
+use crate::program_files;
 use crate::reads::Commands;
 use crate::seen::Seen;
 use crate::sources::{FreeParts, ProjectParts, NO_PROJECT_OPEN};
@@ -19,7 +20,7 @@ use fid_journal_cmd::{BranchSource, UndoSource};
 use fid_program::interp::links::identities;
 use fid_program::stage::RecordedStage;
 use fid_program::Uuid7;
-use fid_program_rec::bus::ProgramHost;
+use fid_program_rec::bus::{ProgramHost, MAX_SHARED_FILE_BYTES};
 use fid_program_rec::conv::RecordedCommand;
 use fid_program_rec::state::EntryMeta;
 use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL};
@@ -53,6 +54,8 @@ pub(crate) struct Host {
     ids: SharedSource,
     namespace: Uuid,
     branch: String,
+    /// The folder of the project, for copies of input files.
+    root: Option<Arc<PathBuf>>,
     /// The project at any entry; only the handlers of an open project have it.
     revisions: Option<Arc<dyn crate::RevisionSource>>,
 }
@@ -82,6 +85,7 @@ impl Host {
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
         Host {
+            root: free.project_root.clone(),
             entries,
             seen,
             undo,
@@ -207,7 +211,15 @@ impl ProgramHost for Host {
     }
 
     fn place(&self, handle: &str) -> Option<PathBuf> {
-        place(&self.roots, handle)
+        program_files::place(|| place(&self.roots, handle))
+    }
+
+    fn digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<Digest, BusError> {
+        let taken = program_files::digest(|| {
+            let bytes = self.open(principal, def, param, handle, MAX_SHARED_FILE_BYTES)?;
+            Ok(fid_canon::digest_bytes(&bytes))
+        })?;
+        Ok(Digest::from_bytes(taken.0))
     }
 
     fn wired(&self, command: &str) -> bool {
@@ -230,6 +242,21 @@ impl ProgramHost for Host {
     }
 
     fn read(
+        &self,
+        principal: &Principal,
+        def: &CommandDef,
+        param: &str,
+        handle: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, BusError> {
+        let store = || crate::observe::blobs(self.root.as_deref().map(PathBuf::as_path));
+        program_files::bytes(store, || self.open(principal, def, param, handle, limit))
+    }
+}
+
+impl Host {
+    /// The bytes of a file, by the policy of files; at most `limit`.
+    fn open(
         &self,
         principal: &Principal,
         def: &CommandDef,

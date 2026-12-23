@@ -45,6 +45,11 @@ pub const SESSION: &str = "session";
 /// Observation kind of the hash of the newest journal entry, for a command that reads the journal.
 pub const JOURNAL_TAIL: &str = "journal_tail";
 
+/// Observation kind of where a file handle leads, as numbers and never as a path (D-076, 4).
+pub const FILE_PLACE: &str = "file_place";
+/// Observation kind of the digest that a command takes of a file.
+pub const FILE_DIGEST: &str = "file_digest";
+
 /// Gap: inspection inputs that the host supplied when it opened the project.
 pub const HOST_INPUTS: &str = "host.inspection";
 /// Gap: imported geometry that the host supplied when it opened the project.
@@ -222,9 +227,13 @@ struct Observed {
 }
 
 impl Observed {
+    /// `keeps`: the command can commit. Then the copies of its input files stay in the project if `commits` says so
+    /// of what it gave.
     fn call<T>(
         &self,
         ctx: &HandlerCtx,
+        keeps: bool,
+        commits: impl FnOnce(&T) -> bool,
         run: impl FnOnce(&dyn Handler) -> Result<T, HandlerError>,
     ) -> Result<T, HandlerError> {
         // A replay has opened its call already.
@@ -245,7 +254,12 @@ impl Observed {
             ctx.record().gap(name)?;
         }
         let _scope = Scope::open(Call::Live(ctx.record().clone()));
-        run(self.handler.as_ref())
+        let files = crate::program_files::Open::new(keeps);
+        let done = run(self.handler.as_ref())?;
+        if keeps && commits(&done) {
+            files.keep()?;
+        }
+        Ok(done)
     }
 }
 
@@ -263,7 +277,7 @@ impl Handler for Observed {
     }
 
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        self.call(ctx, |h| h.run(view, params, ctx))
+        self.call(ctx, false, |_| false, |h| h.run(view, params, ctx))
     }
 
     fn run_with_result(
@@ -272,7 +286,7 @@ impl Handler for Observed {
         params: &ValidParams,
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        self.call(ctx, |h| h.run_with_result(view, params, ctx))
+        self.call(ctx, false, |_| false, |h| h.run_with_result(view, params, ctx))
     }
 
     fn run_extended(
@@ -282,7 +296,8 @@ impl Handler for Observed {
         ctx: &HandlerCtx,
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
-        self.call(ctx, |h| h.run_extended(view, params, ctx, caps))
+        let commits = |out: &HandlerOutcome| !out.result.as_ref().is_some_and(|result| self.handler.unchanged(result));
+        self.call(ctx, !caps.dry_run(), commits, |h| h.run_extended(view, params, ctx, caps))
     }
 }
 
@@ -413,6 +428,48 @@ pub(crate) fn utc_now() -> Result<String, BusError> {
             let _: Option<()> = r.fail(Mismatch::Value(CLOCK));
             Err(not_replayed())
         }
+    }
+}
+
+/// Whether a command runs here.
+pub(crate) fn in_call() -> bool {
+    current().is_some()
+}
+
+/// The next recorded value of `kind` as `parse` reads it, in a replay; `None` when the host is asked.
+pub(crate) fn recorded_value<T>(
+    kind: &'static str,
+    parse: impl FnOnce(&CValue) -> Option<T>,
+) -> Option<Result<T, BusError>> {
+    let Some(Call::Recorded(r)) = current() else { return None };
+    let Ok(mut r) = r.lock() else { return Some(Err(not_replayed())) };
+    let value = r.value(kind);
+    let value = value.as_ref().and_then(parse).or_else(|| r.fail(Mismatch::Value(kind)));
+    Some(value.ok_or_else(not_replayed))
+}
+
+/// Records what a running command learned; without a command nothing.
+pub(crate) fn note_value(kind: &'static str, value: CValue) {
+    if let Some(Call::Live(record)) = current() {
+        if record.observe([(kind, value)]).is_err() {
+            lacks(kind);
+        }
+    }
+}
+
+/// Notes the bytes of a file for a running command ([`CallRecord::content`]).
+pub(crate) fn note_content(bytes: &Arc<[u8]>) -> Result<(), BusError> {
+    match current() {
+        Some(Call::Live(record)) => record.content(Arc::clone(bytes)),
+        _ => Ok(()),
+    }
+}
+
+/// Declares the gap `name` of a running command, if there is one.
+pub(crate) fn lacks(name: &str) {
+    if let Some(Call::Live(record)) = current() {
+        // This fails only when the record cannot be read at all, and then the command cannot commit.
+        let _ = record.gap(name);
     }
 }
 
@@ -566,7 +623,7 @@ pub(crate) fn blobs(root: Option<&Path>) -> Result<BlobStore, BusError> {
 
 /// Puts the bytes of an input file in `store`, also during a replay: some commands name the copy
 /// in their events.
-fn put_copy(bytes: &[u8], digest: Digest, store: &BlobStore) -> Result<(), BusError> {
+pub(crate) fn put_copy(bytes: &[u8], digest: Digest, store: &BlobStore) -> Result<(), BusError> {
     let failed = |why: &str| BusError::Internal(InternalReason::Storage, Detail::new(why));
     let stored =
         store.put_bytes(bytes, PutOpts::default()).map_err(|e| failed(&format!("copy of an input file: {e}")))?;
@@ -587,7 +644,7 @@ pub(crate) fn record_file(bytes: &[u8], store: Option<&BlobStore>) -> Result<Dig
     Ok(digest)
 }
 
-fn observe_file(digest: Digest, kept: bool) -> Result<(), BusError> {
+pub(crate) fn observe_file(digest: Digest, kept: bool) -> Result<(), BusError> {
     match current().ok_or_else(no_call)? {
         Call::Live(record) if kept => record.observe_blob(EXTERNAL_FILE, digest),
         Call::Live(record) => record.gap(EXTERNAL_FILE),

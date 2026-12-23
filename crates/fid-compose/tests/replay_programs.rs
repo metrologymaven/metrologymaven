@@ -1,6 +1,6 @@
 //! The commands that write and release programs replay from their entries alone (D-076, 9). What they read
 //! besides the project is the journal, whose newest entry each one records.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;
 
@@ -10,7 +10,8 @@ use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
 use fid_compose::observe::AUDITED;
 use fid_compose::ProjectRef;
-use fid_store::OpenMode;
+use fid_journal::{Field, Journal, VerifiedEntry};
+use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, Outcome};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -158,7 +159,7 @@ fn a_program_is_written_and_released_again_from_the_entries() {
         done(life(&mut t, verb, &id, &digest));
     }
 
-    // A recording, whose stop reads files on the computer and is not on the list.
+    // A recording.
     done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
     record(&mut t);
     done(send(&mut t, "program.record_pause@1", obj(&[])));
@@ -175,8 +176,127 @@ fn a_program_is_written_and_released_again_from_the_entries() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    let audited: BTreeSet<&str> = AUDITED.iter().copied().filter(|c| c.starts_with("program.")).collect();
+    let here = |c: &&str| c.starts_with("program.") && *c != "program.import_draft@1";
+    let audited: BTreeSet<&str> = AUDITED.iter().copied().filter(here).collect();
     let missing: Vec<_> = audited.difference(&run).collect();
     assert!(missing.is_empty(), "audited and not run here: {missing:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn entries(dir: &Path) -> Vec<VerifiedEntry> {
+    let store = Store::open(dir, OpenMode::Read).unwrap();
+    let mut out = Vec::new();
+    let read = Journal::visit_verified_store(&store, "record", |e| {
+        out.push(e);
+        Ok::<(), ()>(())
+    });
+    read.unwrap().unwrap();
+    out
+}
+
+/// The newest mesh of the project.
+fn mesh_of(t: &mut Track, known: &[CValue]) -> CValue {
+    let listed = done(send(t, "project.list_elements@1", obj(&[])));
+    let CValue::Obj(tree) = &listed else { panic!() };
+    let CValue::Arr(all) = &tree["elements"] else { panic!() };
+    let mut meshes = all.iter().filter(|e| text(e, "type") == "geo.mesh").map(|e| s(&text(e, "id")));
+    meshes.find(|m| !known.contains(m)).unwrap()
+}
+
+/// Whether the project has a copy of a file with these bytes.
+fn kept(base: &Path, bytes: &str) -> bool {
+    let store = Store::open(&base.join("p"), OpenMode::Read).unwrap();
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(bytes.as_bytes()).0);
+    let path = store.blobs().path_of(&digest);
+    path.exists()
+}
+
+fn written(id: &str, name: &str) -> String {
+    format!(
+        r#"{{"format": "fid-program", "format_version": 1, "program_id": "{id}", "meta": {{"title": "Mine"}},
+        "params": [], "variables": [], "subroutines": [], "main": [
+          {{"kind": "invoke", "step_id": "0190d000-0000-7000-8000-000000000002", "command": "project.create_group",
+            "major": 1, "args": {{"name": {{"literal": "{name}"}}}}}}]}}"#
+    )
+}
+
+/// What a program is made of can lead through files: what one step wrote is what a later one reads, under
+/// another root and through a link, and a shared file is pinned by its digest. All of that is in the entry, so
+/// the replay finds the same without any of the files, and no entry holds where they were.
+#[test]
+fn a_program_with_files_replays_without_them() {
+    let base = temp_dir("replay-program-files");
+    new_project(&base);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io");
+    let input = base.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::copy(fixtures.join("mesh/tmf/cube_mm.3mf"), input.join("part.3mf")).unwrap();
+    std::fs::copy(fixtures.join("res/csv/in/user_map.json"), input.join("map.json")).unwrap();
+    std::fs::write(input.join("part.csv"), "characteristic_id;actual;unit\nC01;0,0123;mm\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&input, base.join("linked")).unwrap();
+    let between = if cfg!(unix) { "root:work/linked/tmp.3mf" } else { "root:work/in/tmp.3mf" };
+
+    let mut t = open(&base, false);
+    done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
+    let first = send(&mut t, "import.mesh_3mf@1", obj(&[("source", s("root:in/part.3mf"))]));
+    let from = first.journal_entry_hash.clone().unwrap();
+    done(first);
+    let mesh = mesh_of(&mut t, &[]);
+    done(send(&mut t, "export.mesh_3mf@1", obj(&[("meshes", mesh.clone()), ("target", s(between))])));
+    // The same file under the other root.
+    done(send(&mut t, "import.mesh_3mf@1", obj(&[("source", s("root:in/tmp.3mf"))])));
+    let second = mesh_of(&mut t, &[mesh]);
+    let last = obj(&[("meshes", second), ("target", s("root:work/final.3mf"))]);
+    done(send(&mut t, "export.mesh_3mf@1", last));
+    let values = send(
+        &mut t,
+        "import.results_csv@1",
+        obj(&[
+            ("create_missing", CValue::Bool(true)),
+            ("map", s("root:in/map.json")),
+            ("source", s("root:in/part.csv")),
+            ("source_software", s("Caliper")),
+        ]),
+    );
+    let to = values.journal_entry_hash.clone().unwrap();
+    done(values);
+    let shared = CValue::Arr(vec![s("root:in/map.json")]);
+    let ends = [("from", s(&from)), ("to", s(&to)), ("shared", shared.clone())];
+    done(send(&mut t, "program.from_journal@1", obj(&ends)));
+    done(send(&mut t, "program.record_stop@1", obj(&[("shared", shared)])));
+    // Both follow the file from one step to the next, and know the shared one.
+    for entry in entries(&base.join("p")).iter().rev().take(2) {
+        let events = format!("{:?}", entry.payload().values[&Field::Events]);
+        assert!(events.contains("shared_files") && events.contains("recorded_files"), "{events}");
+    }
+
+    // A draft from a file, and a newer one. What is refused leaves no copy.
+    let id = "0190d000-0000-7000-8000-000000000001";
+    let import = |more: &[(&str, CValue)]| obj(&[&[("source", s("root:in/mine.json"))], more].concat());
+    let (none, one, two) = ("no program".to_owned(), written(id, "a"), written(id, "b"));
+    std::fs::write(input.join("mine.json"), &none).unwrap();
+    assert_eq!(send(&mut t, "program.import_draft@1", import(&[])).outcome, Outcome::Failed);
+    std::fs::write(input.join("mine.json"), &one).unwrap();
+    let digest = text(&done(send(&mut t, "program.import_draft@1", import(&[]))), "draft_digest");
+    std::fs::write(input.join("mine.json"), &two).unwrap();
+    assert_eq!(send(&mut t, "program.import_draft@1", import(&[])).outcome, Outcome::Failed, "it is stale");
+    assert_eq!([&none, &one, &two].map(|b| kept(&base, b)), [false, true, false]);
+    done(send(&mut t, "program.import_draft@1", import(&[("expected_digest", s(&digest))])));
+    assert!(kept(&base, &two));
+    drop(t);
+
+    let folder = base.file_name().unwrap().to_str().unwrap();
+    for entry in entries(&base.join("p")) {
+        assert!(!format!("{:?}", entry.payload().values).contains(folder), "{entry:?}");
+    }
+    // Nothing of it is there any more.
+    std::fs::remove_dir_all(&input).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(base.join("linked")).unwrap();
+    let found = replayed(&base);
+    for command in ["program.from_journal@1", "program.record_stop@1", "program.import_draft@1"] {
+        assert_eq!(found[command], ["IDENTICAL".to_owned()].into(), "{found:#?}");
+    }
     std::fs::remove_dir_all(&base).unwrap();
 }

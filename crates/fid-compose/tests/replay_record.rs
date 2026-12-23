@@ -1229,12 +1229,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("rdl.run_suite@1", NOT_AUDITED),
     ("rdl.run_selftest@1", NOT_AUDITED),
     ("rdl.freeze_release@1", NOT_AUDITED),
-    ("unc.create_model@1", NOT_AUDITED),
-    ("unc.bind_model@1", NO_MODEL),
-    ("unc.adopt_model@1", NO_MODEL),
-    ("unc.import_instrument_model@1", NOT_AUDITED),
-    ("unc.bind_instrument_model@1", NOT_AUDITED),
-    ("unc.derive_instrument_model@1", NOT_AUDITED),
+    ("unc.derive_instrument_model@1", "it needs a table of the host; `fid` has none"),
     ("align.create_group@1", NO_ALIGNMENTS),
     ("align.edit_group@1", NO_ALIGNMENTS),
     ("align.run_321_iterative@1", NO_ALIGNMENTS),
@@ -1253,25 +1248,21 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("journal.promote_protected_branch@1", NEVER_AGAIN),
     ("program.answer_step@1", PROGRAMS),
     ("program.deprecate@1", NEVER_AGAIN),
-    ("program.from_journal@1", PROGRAMS),
-    ("program.import_draft@1", PROGRAMS),
-    ("program.record_stop@1", PROGRAMS),
     ("program.release@1", NEVER_AGAIN),
     ("program.resume_batch@1", PROGRAMS),
     ("program.run@1", PROGRAMS),
     ("program.run_batch@1", PROGRAMS),
     ("project.finalise_run@1", PROGRAMS),
     ("project.record_batch_run@1", PROGRAMS),
-    ("script.adopt_version@1", PROGRAMS),
-    ("script.deprecate@1", PROGRAMS),
-    ("script.open_draft@1", PROGRAMS),
-    ("script.register@1", PROGRAMS),
-    ("script.release@1", PROGRAMS),
-    ("script.unregister@1", PROGRAMS),
+    ("script.adopt_version@1", NO_SCRIPTS),
+    ("script.deprecate@1", NEVER_AGAIN),
+    ("script.open_draft@1", NO_SCRIPTS),
+    ("script.register@1", NO_SCRIPTS),
+    ("script.release@1", NEVER_AGAIN),
+    ("script.unregister@1", NO_SCRIPTS),
     ("compare.edge_trim@1", NOBODY_LOOKED),
-    ("unc.propagate_commit@1", NOBODY_LOOKED),
     ("request.file_request@1", "the bus files it itself, and a replay runs only what a handler makes"),
-    ("sign.export_package@1", NOBODY_LOOKED),
+    ("sign.export_package@1", PACKAGE),
     ("capture.attach_segment@1", NOBODY_LOOKED),
     ("capture.attach_track_segment@1", NOBODY_LOOKED),
     ("capture.export_media@1", NOBODY_LOOKED),
@@ -1285,9 +1276,11 @@ const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
 const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
 const NEVER_AGAIN: &str = "it is of class W3, and no replay runs one";
+const NO_SCRIPTS: &str = "it needs a draft of a script, and no command makes one yet";
+const PACKAGE: &str =
+    "it reads the journal up to its last entry, a session header included, and does not record which that was";
 const PROGRAMS: &str =
     "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
-const NO_MODEL: &str = "it needs a stored model, which needs a released kernel; `fid` has none yet";
 const NO_ALIGNMENTS: &str =
     "no test here makes the groups or points that it needs, so nobody has shown that it replays";
 const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
@@ -1308,10 +1301,10 @@ fn every_command_that_commits_is_replayed_or_named() {
             ["run(", "step(", "made(&mut lab,"].iter().any(|call| before.ends_with(call))
         });
         let fit = matches!(def.id.strip_prefix("fit.ls_"), Some("plane"));
-        // `replay_programs.rs` and `replay_branches.rs` replay these commands of the list, and fail if one is not
+        // `replay_programs.rs`, `replay_branches.rs` and `propagation.rs` replay these commands of the list, and fail if one is not
         // run there.
         let branches = ["journal.promote_branch@1", "journal.request_promote_branch@1", "view.reject_proposal@1"];
-        let elsewhere = ["program.", "request.", "agent."].iter().any(|noun| id.starts_with(noun))
+        let elsewhere = ["program.", "request.", "agent.", "unc."].iter().any(|noun| id.starts_with(noun))
             || branches.contains(&id.as_str());
         let run = called || fit || (elsewhere && AUDITED.contains(&id.as_str()));
         let named = NOT_RUN.iter().any(|(n, _)| *n == id);
