@@ -136,6 +136,17 @@ impl JournalSegment {
 /// entries lie on more than one stream or branch, and [`PkgError::SchemaInvalid`] when there is
 /// nothing to anchor the segment or the journal fails its own integrity rules.
 pub fn choose(journal: &dyn JournalRead, records: &[EntryRef]) -> Result<JournalSegment, PkgError> {
+    choose_from(journal, records, false)
+}
+
+/// [`choose`] for entries on any branches of one stream: a value that came with a promotion was made on the branch of
+/// its source. [`JournalSegment::branch`] is then that of the latest one.
+pub fn choose_across_branches(journal: &dyn JournalRead, records: &[EntryRef]) -> Result<JournalSegment, PkgError> {
+    choose_from(journal, records, true)
+}
+
+fn choose_from(journal: &dyn JournalRead, records: &[EntryRef], across: bool) -> Result<JournalSegment, PkgError> {
+    let mut latest: Option<(u64, String)> = None;
     let mut places: BTreeSet<(String, String)> = BTreeSet::new();
     let mut range: Option<(u64, u64)> = None;
     for r in records {
@@ -143,12 +154,16 @@ pub fn choose(journal: &dyn JournalRead, records: &[EntryRef]) -> Result<Journal
             return Err(PkgError::EntryMissing { record: kept(&r.record), entry: r.entry });
         };
         range = Some(range.map_or((at.seq, at.seq), |(lo, hi)| (lo.min(at.seq), hi.max(at.seq))));
+        if latest.as_ref().is_none_or(|(seq, _)| *seq < at.seq) {
+            latest = Some((at.seq, at.branch.clone()));
+        }
         places.insert((at.stream, at.branch));
     }
-    if places.len() > 1 {
+    let streams: BTreeSet<&String> = places.iter().map(|(stream, _)| stream).collect();
+    if streams.len() > 1 || (!across && places.len() > 1) {
         return Err(PkgError::SegmentSplit(places.iter().map(|(s, b)| kept(&format!("{s}/{b}"))).collect()));
     }
-    let (Some((stream, branch)), Some((earliest, last_seq))) = (places.pop_first(), range) else {
+    let (Some((stream, _)), Some((_, branch)), Some((earliest, last_seq))) = (places.pop_first(), latest, range) else {
         return Err(PkgError::schema("no included record names a journal entry"));
     };
 

@@ -7,6 +7,7 @@
 //!
 //! The file gets its name after the entry of the export is in the journal, so the package never holds its own export.
 
+use crate::compose::WORKING_BRANCH;
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
 use crate::reporting::{obj, placed};
 use crate::ProjectParts;
@@ -20,6 +21,7 @@ use fid_fit_cmd::FEATURE_FITTED;
 use fid_geo_cmd::given::POINT_SET_CREATED;
 use fid_io_reg::RootId;
 use fid_journal::entry::{Field, HeaderBody};
+use fid_journal::undo::{UndoEntry, UndoTree};
 use fid_journal::{Journal, VerifiedEntry, NO_KERNEL_MANIFEST};
 use fid_pkg::content::export::{command_defs, EXPORTED};
 use fid_pkg::content::jseg::{AnchorBytes, EntryPosition, JournalRead, SourceEntry};
@@ -71,8 +73,9 @@ struct Places<'a> {
     at: BTreeMap<Digest, EntryPosition>,
     sessions: Vec<u64>,
     fitted: BTreeMap<String, Vec<Fitted>>,
-    points: BTreeMap<String, Digest>,
+    points: BTreeMap<String, Vec<Digest>>,
     last: Option<Digest>,
+    tree: UndoTree,
 }
 
 impl<'a> Places<'a> {
@@ -84,13 +87,24 @@ impl<'a> Places<'a> {
             fitted: BTreeMap::new(),
             points: BTreeMap::new(),
             last: None,
+            tree: UndoTree::new(),
         };
         let read = Journal::visit_verified_store(store, crate::RECORD_STREAM, |e| {
+            // Only the way to a head is asked for, so what may be undone does not matter here.
+            p.tree.apply(&UndoEntry::from_header(&e.header, |_, _| true)).map_err(storage)?;
             p.note(&e);
             Ok::<(), BusError>(())
         });
         read.map_err(storage)??;
         Ok(p)
+    }
+
+    /// The entries that lead to what a session on `branch` sees. One that has no step of its own yet sees the working
+    /// branch.
+    fn way_to(&self, branch: Option<&str>) -> Result<BTreeSet<Digest>, BusError> {
+        let head = branch.and_then(|b| self.tree.head(b)).or_else(|| self.tree.head(WORKING_BRANCH));
+        let way = head.map_or(Ok(Vec::new()), |head| self.tree.path(&head));
+        Ok(way.map_err(storage)?.into_iter().collect())
     }
 
     fn note(&mut self, e: &VerifiedEntry) {
@@ -107,7 +121,7 @@ impl<'a> Places<'a> {
             let (Some(Str(kind)), Some(Obj(body))) = (event.get("type"), event.get("body")) else { continue };
             let Ok(id) = text(body, "id") else { continue };
             if kind == POINT_SET_CREATED {
-                self.points.insert(id.to_owned(), hash);
+                self.points.entry(id.to_owned()).or_default().push(hash);
             } else if kind == FEATURE_FITTED {
                 let input = |v: &CValue| {
                     Some(text(fields(get(fields(v).ok()?, "input").ok()?).ok()?, "element").ok()?.to_owned())
@@ -169,10 +183,9 @@ impl JournalRead for Places<'_> {
 fn package_refused(e: &PkgError) -> BusError {
     match e {
         PkgError::Io(why) => storage(why),
-        PkgError::SegmentSplit(_) => refused(
-            "pkg.segment_split: the values, their points and the last step are on different branches. Export from the \
-             branch that has all of them, without a later step on another one",
-        ),
+        PkgError::SegmentSplit(_) => {
+            refused("pkg.segment_split: the values, their points and the last step are in different journals")
+        }
         e => refused(format!("{}: {e}", e.code())),
     }
 }
@@ -183,6 +196,7 @@ impl Host {
         view: &dyn StateView,
         args: &Fields,
         places: &Places<'_>,
+        way: &BTreeSet<Digest>,
     ) -> Result<(Vec<ValueRef>, Digest), BusError> {
         let tree = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let tree = tree.tree();
@@ -197,15 +211,19 @@ impl Host {
             })?;
             let now = element.slots().get(&stage).and_then(|s| s.digest);
             let made = places.fitted.get(id).map(Vec::as_slice).unwrap_or_default();
-            let found =
-                now.and_then(|now| made.iter().rfind(|f| f.stage == stage.to_string() && f.digest == now.as_str()));
+            let found = now.and_then(|now| {
+                made.iter()
+                    .filter(|f| way.contains(&f.entry))
+                    .rfind(|f| f.stage == stage.to_string() && f.digest == now.as_str())
+            });
             let Some(found) = found else {
                 return Err(refused(format!(
                     "pkg.no_fitted_value: element {id} has no value in the active stage that a fit made. Name a fitted \
                      feature; constructed and imported ones cannot be exported yet"
                 )));
             };
-            let Some(input) = places.points.get(&found.points) else {
+            let made = places.points.get(&found.points).map(Vec::as_slice).unwrap_or_default();
+            let Some(input) = made.iter().rfind(|entry| way.contains(entry)) else {
                 return Err(refused(format!(
                     "pkg.points_missing: the points of element {id} are not in the journal but in a file or a scan, which \
                      cannot be exported yet"
@@ -242,7 +260,7 @@ impl Host {
         }
         let store = self.scan.as_ref().ok_or_else(|| bad("no project store"))?.store();
         let places = Places::new(store)?;
-        let (values, kernel) = self.values(view, args, &places)?;
+        let (values, kernel) = self.values(view, args, &places, &places.way_to(ctx.commit_branch())?)?;
         let last = places.last.ok_or_else(|| refused("the journal is empty"))?;
         // The reserved digest of nothing, as for the kernel: the journal does not name a profile yet.
         let about = About {

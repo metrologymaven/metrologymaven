@@ -2,7 +2,7 @@
 //! and the journal from what they were calculated from to its last entry. The package says nothing of a calculation; the
 //! verifier reads that from the journal.
 
-use super::jseg::{choose, EntryRef, JournalRead};
+use super::jseg::{choose_across_branches, EntryRef, JournalRead};
 use crate::container::{build_package, BuiltPackage, MemberInput, PackageInput};
 use crate::error::PkgError;
 use crate::manifest::{EvidenceTier, JSON_MEDIA_TYPE};
@@ -46,7 +46,7 @@ fn text(s: &str) -> CValue {
 /// Builds the package, and says how many entries are in it; `last` is the last entry of the stream.
 ///
 /// # Errors
-/// As [`choose`] and [`build_package`]; and [`PkgError::SchemaInvalid`] for no value.
+/// As [`choose_across_branches`] and [`build_package`]; and [`PkgError::SchemaInvalid`] for no value.
 pub fn assemble(
     journal: &dyn JournalRead,
     values: &[ValueRef],
@@ -79,7 +79,7 @@ pub fn assemble(
     };
     let mut members =
         vec![json(VALUES_PATH, CValue::Arr(rows.collect()))?, json(RECORDS_PATH, CValue::Arr(Vec::new()))?];
-    let segment = choose(journal, &refs)?;
+    let segment = choose_across_branches(journal, &refs)?;
     let entries = segment.entries.len();
     members.extend(segment.into_members()?);
     let package = build_package(&PackageInput {
