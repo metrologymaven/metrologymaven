@@ -79,6 +79,7 @@ Made in the tests: a closed plate with a dent on its underside, a cloud, and a p
 ## Open questions
 
 - A scan that belongs to another stage than the active one is drawn only if the active stage has the same points; otherwise the report gives the reason.
+- A scan that lies on its reference with the wrong side out: the window of the program finds this by a check of its own. The page of the comparison is to say it too, by the same check, once both can use it.
 - Tolerance limits of a comparison are not known to the project yet, so the picture marks the largest and the smallest deviation and calls nothing outside.
 
 ## Children
