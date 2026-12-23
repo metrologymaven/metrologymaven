@@ -66,6 +66,7 @@ Fixtures of the sibling leaves; synthetic DMT rows with placeholder variants (CC
 
 ## Open questions
 
+- **Not marked `built_in`.** AC-2 and AC-3 are open. In a project, position of a hole or shaft is `NOT_DECIDABLE` until the mating axis is built (`GDT.LOC.POS.RFS`), a bore cannot be a datum yet (`GDT.DRF.BUILD`), and the active alignment is not applied to the deviation of a point from its nominal place.
 - Surface versus axis precedence is DMT content (D-009, D-016); this leaf only reads the row's designation.
 
 ## Children

@@ -75,6 +75,7 @@ The command, its journal event and its replay are built for line elements. Open 
 - **The path in the record (maintainer decision, 2026-12-13).** A result record has no field for the path, and straightness of line elements and of a median line are different quantities. The measurand therefore names it: `straightness(strip, line_elements, minimum_zone)`.
 - **Crate (maintainer decision, 2026-12-13).** The command is in `fid-gdt` with the other form checks, because the gate, the resolver and the records are there. The kernel crate `fid-gps` cannot depend on them.
 - **The event is a summary.** It holds each element's value, the skipped elements, the cut and the flags, and the digest of the full result (`form_digest`). Replay evaluates everything again.
+- **Not usable in a project yet.** The shipped rules have no row for straightness, so `check.eval_straightness@1` is refused there. AC-2 is open.
 
 ## Children
 
