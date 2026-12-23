@@ -13,6 +13,7 @@ mod exact;
 mod parts;
 mod pointwise;
 mod report;
+mod seam;
 mod solid;
 mod stepx;
 
@@ -53,6 +54,7 @@ fn run(r: &mut report::Report) {
     step(r, "special positions", solid::special_positions);
     step(r, "faces cut open", solid::cut_open);
     step(r, "torus with a window", solid::torus_window);
+    step(r, "torus with a cut seam", seam::torus_with_a_cut_seam);
     step(r, "grazing rays", solid::grazing);
 }
 

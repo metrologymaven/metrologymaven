@@ -39,7 +39,7 @@ fn split(p: &Project, a: &Args) -> Result<Pending> {
     let cloud = p.cloud(handle)?;
     let by = a.string("by")?;
     if a.has("selection") != (by == "selection") || a.has("cell") != (by == "grid") {
-        return Err(bad());
+        return Err(wrong("--by selection needs --selection, --by grid needs --cell, and neither goes with another"));
     }
     let mut inputs = vec![handle];
     let count = |rows: &[u64]| ("points", CValue::Num(rows.len() as f64));
@@ -68,7 +68,7 @@ fn split(p: &Project, a: &Args) -> Result<Pending> {
         }
     }
     if parts.is_empty() || parts.len() > MAX_PARTS {
-        return Err(bad());
+        return Err(wrong(format!("this makes {} clouds; 1 to {MAX_PARTS} are possible", parts.len())));
     }
     let outputs =
         parts.iter().map(|(rows, _)| Ok(Element::Cloud(Box::new(cut(cloud, rows)?)))).collect::<Result<_>>()?;
@@ -85,7 +85,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     unique.sort_unstable();
     unique.dedup();
     if ids.is_empty() || unique.len() != ids.len() {
-        return Err(bad());
+        return Err(wrong("--clouds needs at least one cloud, and each only once"));
     }
     let clouds = ids.iter().map(|&id| p.cloud(id)).collect::<Result<Vec<_>>>()?;
     if id == "cloud.group_clouds" {

@@ -163,8 +163,13 @@ fn resolve(seed: &mut Seed, leaves: &[Leaf], available: &BTreeSet<CommandId>, re
 pub(super) fn build(root: &Path, manifest: &[u8], tests: &[u8], given: Option<&str>) -> Result<Trace, String> {
     let mut available = commands(manifest)?;
     // A registered command without a handler fails when it is called: it is not evidence.
-    for id in unwired::read(root)? {
-        available.remove(&id);
+    match unwired::read(root)? {
+        Some(ids) => {
+            for id in ids {
+                available.remove(&id);
+            }
+        }
+        None => eprintln!("TRACE-TREE no crates folder: commands without a handler count as usable"),
     }
     let results = outcomes(tests)?;
     let revision = revision(root, given)?;

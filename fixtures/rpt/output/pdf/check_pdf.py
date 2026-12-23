@@ -124,7 +124,9 @@ def main():
     assert b"/Type /Catalog" in found[1] and not re.search(rb"/(CreationDate|ModDate)|\(D:\d", FILE)
     info = re.fullmatch(rb"<< /ExportMeta \(([^()\\]*)\) /Producer \(Metrology Maven\) >>", found[3])
     record = json.loads(META.read_bytes())
-    record["renderer"]["id"] = "pdf"
+    # Only an export of several files names them.
+    del record["files"]
+    record["renderer"] = {"id": "pdf", "version": "1.2.0"}
     assert info[1] == json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
 
     pages = found[ref(found[1], b"Pages")]

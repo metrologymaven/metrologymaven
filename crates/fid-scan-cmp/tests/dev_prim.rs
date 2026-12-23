@@ -674,3 +674,61 @@ fn shortest_open_actual_mesh_uses_winding_on_the_edge_and_vertex() {
         });
     }
 }
+
+// ------------------------------------------------------------------ nearest points and lines (SCAN.CMP.CPT)
+
+/// A line meets a sphere where the closed form says, at the side that faces as the line does.
+#[test]
+fn a_line_meets_a_sphere() {
+    use fid_scan_cmp::dev::place::{crossing, nearest, Crossing};
+    let body = sphere_body(1.0);
+    let set = whole(&body);
+    let n = NominalRef::Cad(&set);
+    let least = 45f64.to_radians().cos();
+    for d in [[0., 0., 1.], [0.6, 0., 0.8], [0.36, 0.48, 0.8]] {
+        // Beside the line through the middle, along a direction across it.
+        let side = [d[2], 0., -d[0]];
+        let len = side.iter().map(|x| x * x).sum::<f64>().sqrt();
+        for beside in [0., 0.2, 0.5, 0.7] {
+            let from = [0, 1, 2].map(|k| 0.9 * d[k] + beside * side[k] / len);
+            let up = (1. - beside * beside).sqrt();
+            let Crossing::At(t) = crossing(from, d, n, [-0.5, 0.5], least).unwrap() else { panic!("{d:?} {beside}") };
+            assert!((t - (up - 0.9)).abs() < 3e-6, "{d:?} {beside}: {t}");
+            let near = nearest(from, n, 10.).unwrap().unwrap();
+            let r = (0.81 + beside * beside).sqrt();
+            assert!((near.distance - (r - 1.)).abs() < 1e-7, "{near:?}");
+            assert!((0..3).all(|k| (near.foot[k] - from[k] / r).abs() < 1e-7), "{near:?}");
+        }
+        // Steeper than allowed, on the far side, out of reach.
+        let at = |beside: f64, up: f64| [0, 1, 2].map(|k| up * d[k] + beside * side[k] / len);
+        assert_eq!(crossing(at(0.8, 0.6), d, n, [-0.5, 0.5], least).unwrap(), Crossing::Nothing);
+        assert_eq!(crossing(at(0., -1.), d, n, [-0.5, 0.5], least).unwrap(), Crossing::Nothing);
+        assert_eq!(crossing(at(0., 0.4), d, n, [-0.5, 0.5], least).unwrap(), Crossing::Nothing);
+    }
+}
+
+/// Between two levels a line meets the nearer one, on a mesh and on CAD faces alike.
+#[test]
+fn a_line_meets_the_nearer_face_of_a_cube() {
+    use fid_scan_cmp::dev::place::{crossing, Crossing};
+    let body = cube_body(0.0, 1.0);
+    let set = whole(&body);
+    let check = |n: NominalRef<'_, '_>| {
+        for (z, least, want) in [
+            (0.9, 0.7, Some(0.1)),
+            (0.3, 0.7, Some(0.7)),
+            (0.3, -1., Some(-0.3)),
+            (1.4, 0.7, Some(-0.4)),
+            (-0.2, 0.7, None),
+        ] {
+            let found = crossing([0.41, 0.37, z], [0., 0., 1.], n, [-0.8, 0.8], least).unwrap();
+            match (found, want) {
+                (Crossing::At(t), Some(w)) => assert!((t - w).abs() < 3e-6, "{z}: {t}"),
+                (Crossing::Nothing, None) => {}
+                _ => panic!("{z} {least}: {found:?}"),
+            }
+        }
+    };
+    check(NominalRef::Cad(&set));
+    with_mesh(&cube_points(0., 1.), &CUBE_TRIS, check);
+}

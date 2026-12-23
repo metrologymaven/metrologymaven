@@ -14,6 +14,7 @@ weekly | crates/fid-capture/tests/anim.rs | ac2_two_renders_give_the_same_manife
 never | crates/fid-catalog/tests/workflows.rs | query_1m | a time on reference hardware
 weekly | crates/fid-compose/src/capture.rs | labels_on_a_thin_plate_and_on_a_cloud | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_doubtful_alignment_is_said_in_the_picture_and_the_manifest | draws, needs a graphics adapter
+weekly | crates/fid-compose/tests/capture.rs | a_flat_part_seen_from_its_edge_is_no_picture | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_recorded_sequence_is_made_again_without_an_encoder | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_screenshot_has_the_labels_of_its_field | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_screenshot_is_stored_bound_to_what_it_shows_and_repeats | draws, needs a graphics adapter
@@ -26,11 +27,14 @@ weekly | crates/fid-compose/tests/capture.rs | the_command_lines_of_the_nodes_wo
 weekly | crates/fid-compose/tests/capture.rs | the_committed_results_are_drawn_each_with_its_own_legend | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_map_that_was_set_last_is_the_one_that_is_shown | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_part_has_exactly_the_colours_of_the_legend | draws, needs a graphics adapter
+weekly | crates/fid-compose/tests/capture.rs | the_realistic_look_keeps_the_colours_and_names_itself | draws, needs a graphics adapter
 never | crates/fid-compose/tests/programs.rs | batch_speed | a measurement, checks nothing
 weekly | crates/fid-compose/tests/scan.rs | a_high_fanout_conversion_is_reachable_from_one_entry_after_copy | 15 s, 4096 files
+weekly | crates/fid-compose/tests/scan_order.rs | many_random_commands_keep_the_project_readable | a long search
 weekly | crates/fid-compose/tests/scan_preview.rs | resident_preview_renders_a_viewport_without_publishing_field_values | draws, needs a graphics adapter
 never | crates/fid-construct/tests/deriv_sect_mesh.rs | a_large_mesh_is_cut_quickly | a measurement, checks nothing
 never | crates/fid-dep/tests/prop.rs | ac4_benchmark_under_100_ms | a time on reference hardware
+never | crates/fid-design/tests/hollows.rs | print_the_limits | prints a table for its author
 never | crates/fid-eval-harness/tests/sandbox.rs | child_config_probe | started by another test as its child
 never | crates/fid-fit/src/mcc_cyl/global.rs | full_test_cost | a measurement, checks nothing
 never | crates/fid-fit/tests/axis_span.rs | time | a measurement, checks nothing
@@ -52,15 +56,21 @@ never | crates/fid-journal/tests/append.rs | bench_append | a time on reference 
 never | crates/fid-outreach/tests/site_qa.rs | audit_intercepts_requests_before_the_proxy_and_has_stable_logs | needs the browser of site/qa-browser.toml
 never | crates/fid-outreach/tests/site_qa.rs | run_all_gates_and_exact_byte_budget | needs the browser of site/qa-browser.toml
 never | crates/fid-pick/tests/lasso.rs | lasso_1e8_through | a time on reference hardware
+never | crates/fid-render/tests/behind.rs | time_of_a_closed_part | a measurement, checks nothing
 never | crates/fid-render/tests/idtab.rs | bench_budget | a time on reference hardware
+never | crates/fid-render/tests/real.rs | time_per_frame | a measurement, checks nothing
 weekly | crates/fid-render/tests/streaming.rs | cloud_ooc_50m | 50 million points, a minute of streaming
 never | crates/fid-render/tests/traversal.rs | traverse_100k | a time on reference hardware
+weekly | crates/fid-report-out/tests/html.rs | every_cell_is_on_the_paper | needs a browser and pdftotext
+weekly | crates/fid-report-out/tests/html.rs | no_number_is_broken_on_paper | needs a browser and pdftotext
 weekly | crates/fid-report/tests/fmt.rs | every_value_on_a_limit_is_shown_as_the_limit | 94 s
 weekly | crates/fid-scan-cmd/tests/decim.rs | a_fine_sphere_is_thinned_within_a_deviation | 81 s, 1.5 GB of memory
-weekly | crates/fid-scan-cmd/tests/good.rs | the_share_of_decided_places | 47 s
 weekly | crates/fid-scan-cmd/tests/poly.rs | full_sphere_points | 14 s
-weekly | crates/fid-scan-cmd/tests/search.rs | no_place_of_very_many_is_called_good | 12 min
 weekly | crates/fid-scan-cmp/tests/dev_prim.rs | ac5_a_million_points | 44 s
+never | crates/fid-scan-cpt/tests/hunt.rs | one_part_again | looks at one part that is named by hand
+weekly | crates/fid-scan-cpt/tests/hunt.rs | search_for_hidden_defects | a long search
+weekly | crates/fid-scan-cpt/tests/hunt.rs | the_parts_that_broke_the_claim_hold | half a minute
+weekly | crates/fid-scan-cpt/tests/hunt.rs | what_is_said_of_good_places | a long search
 normal | crates/fid-scan-poly/tests/stitch.rs | ac1_sphere_is_closed_manifold_and_outward_and_ac3_on_it | left out on WASM, which has no threads
 never | crates/fid-scan-preview/tests/benchmark.rs | preview_10m | a time on reference hardware
 never | crates/fid-solv/tests/nlls.rs | ac1_nist_strd_local | needs files of NIST that may not be in the repository

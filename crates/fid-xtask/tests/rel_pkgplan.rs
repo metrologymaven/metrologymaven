@@ -365,6 +365,24 @@ fn success_requires_evidence_for_this_release() -> TestResult {
     verdict(&work.0, run, false, &[], &[])
 }
 
+/// A refused command line leaves no verdict of an earlier run either.
+#[test]
+fn a_wrong_flag_withdraws_the_earlier_verdict() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let file = work.0.join("packages/gate.json");
+    for more in [&["--chanel", "stable"][..], &["--channel", "stable"], &["--channel"]] {
+        gate(&work.0, &results, "stable", "branding.toml")?;
+        assert!(file.exists());
+        let mut cmd = rel("pkg-gate");
+        sources(&mut cmd, &basic("apps-status.json"));
+        let run = cmd.arg("--out").arg(&work.0).args(["--channel", "stable"]).args(more).output()?;
+        diagnostic(&run, 2, "INPUT-PARSE");
+        assert!(!file.exists(), "{more:?}");
+    }
+    Ok(())
+}
+
 /// A package that was made anew, changed or lost after its build is not the one that the record speaks of; and a
 /// record for a test does not count.
 #[test]

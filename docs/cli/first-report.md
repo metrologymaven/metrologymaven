@@ -224,7 +224,7 @@ result: {…"element":"<hole>","feature":{…"kind":"circle3",…"r":0.005007506
 ```
 
 **Answers are always in metres**, whatever unit you typed. The radius `r` is 0.0050075 m, so the hole is
-10.015 mm wide. `fid` cannot compare a diameter with its limits yet; you do that yourself.
+10.015 mm wide. `fid` cannot compare the diameter of a fitted circle with its limits yet; you do that yourself.
 
 ## 6. Measure the height
 
@@ -241,8 +241,8 @@ journal entry: sha256:…
 result: {…"element":"<height>",…"length":0.02001,…}
 ```
 
-The block is 20.01 mm high. `fid` keeps the limits with the value, but **it does not say yet whether the value is
-within them**: 20.01 lies between 19.95 and 20.05, so this one is good.
+The block is 20.01 mm high. `fid` keeps the limits with the value. This answer does not say whether the value is
+within them; the report in step 9 does.
 
 You can look at a value again at any time:
 
@@ -307,8 +307,7 @@ journal entry: sha256:…
 result: {"dropped":[],…"entity_counts":{"results.transcribed_result":"3","results.transcription_record":"1"},…"warnings":[],…}
 ```
 
-All three rows are in the project and nothing was dropped. This answer does not compare them with their limits. The
-report in step 9 does.
+All three rows are in the project and nothing was dropped. This answer does not compare them with their limits either.
 
 ## 8. Take something back, and check the record
 
@@ -371,16 +370,20 @@ journal entry: sha256:…
 result: {…"name":"block.pdf"…"warning_count":0…}
 ```
 
-Open `block.pdf`. It says that 1 of 3 values is outside its limits: the width, 60.14 mm, where 60.1 mm is the most
-that is allowed. The other two are inside.
+Open `block.pdf`. It says that 1 of 4 values is outside its limits: the width, 60.14 mm, where 60.1 mm is the most
+that is allowed. The other three are inside: the height and the hole diameter from the table of step 7, and the height
+that `fid` measured itself in step 6. For each value, the report says where it comes from.
 
-What the report does not do yet:
+- **The report does not decide whether the block is good**, because the uncertainty of the values is not known.
+- At its end it names what the project has and the report does not show, such as the points and the fitted planes.
 
-- **It holds only the values you brought in from the table in step 7.** The height that `fid` measured itself in
-  step 6 is not in it.
-- It does not decide whether the block is good, because the uncertainty of the values is not known.
+The same report for other programs:
 
-For a table that a spreadsheet can open, use `fid report export-csv --root root:work --base block --resolved <report>`.
+- `fid report export-html --root root:work --name block.html --resolved <report>` for a browser.
+- `fid report export-spreadsheet --root root:work --name block.xlsx --resolved <report>` for a spreadsheet.
+- `fid report export-csv --root root:work --base block --resolved <report>` for a file of plain text for each table.
+  A spreadsheet that is set to decimal commas, as in Germany, reads `20.013` in such a file as 20013. For it, take the
+  `.xlsx` file, or add `--decimal-mark comma`.
 
 ## When something does not work
 
