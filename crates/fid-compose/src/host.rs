@@ -799,10 +799,12 @@ impl BusPort for ScopedPort {
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
         match self.answer(call) {
-            ApiReply::Failed(error) if error.code() == "internal" => {
+            ApiReply::Failed(error) => {
                 let project = self.open.as_ref().map(|open| ("the project".to_owned(), open.folder()));
                 let settings = self.directory.as_deref().map(|folder| ("your settings".to_owned(), folder));
-                let roots = self.roots.iter().map(|root| (format!("the folder root:{}/", root.id()), root.path()));
+                let named = crate::room::named_folders(&call.params);
+                let roots = self.roots.iter().filter(|root| named.contains(root.id().as_str()));
+                let roots = roots.map(|root| (format!("the folder root:{}/", root.id()), root.path()));
                 let places: Vec<_> = project.into_iter().chain(settings).chain(roots).collect();
                 ApiReply::Failed(crate::room::of_call(error, &places, crate::runs::is_run(call)))
             }
