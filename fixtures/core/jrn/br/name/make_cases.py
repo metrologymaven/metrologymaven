@@ -24,19 +24,19 @@ only; nothing here is produced by running the Rust code. Writes cases.json (CC-B
 Entry origins (what the fold checks every event against, never the event body): the entry's
 principal kind, command id and major, class, branch, and the stage that added the event
 (handler, bus_route, bus_release). Rules:
-  BranchCreated, human name   handler of journal.create_branch@1, principal not agent
+  BranchCreated, human name   handler of journal.create_branch@1, any principal
   BranchCreated, agent/ name  bus_route
-  BranchProtected manual      handler of journal.protect_branch@1, principal human
+  BranchProtected manual      handler of journal.protect_branch@1, by a person, an agent or a script
   BranchProtected release     bus_release, class W3, branch main, command not protect_branch
-  CoeditingSet                handler of journal.set_branch_coediting@1, principal human
+  CoeditingSet                handler of journal.set_branch_coediting@1, by the same
 
 Rules per command (the bus derives the caller from the principal, never from parameters):
-  create_branch    bad name / agent/ namespace / agent caller / existing name ->
+  create_branch    bad name / agent/ namespace / existing name ->
                    validation/bad_branch_name; unknown head -> not_found/unknown_entity;
                    else BranchCreated{name, from}. Checked in that order.
-  protect_branch   non-human -> policy/class_forbidden; unknown -> not_found/unknown_branch;
+  protect_branch   service, device, system -> policy/class_forbidden; unknown -> not_found/unknown_branch;
                    protected already -> noop; else BranchProtected{name, cause: manual}.
-  set_coediting    non-human -> policy/human_only; unknown -> not_found/unknown_branch; agent
+  set_coediting    service, device, system -> policy/human_only; unknown -> not_found/unknown_branch; agent
                    branch -> validation/bad_branch_name; bad session -> validation/schema; no
                    change -> noop; else CoeditingSet{name, agent_session, allow}.
   agent_branch     (the bus routing module) agent/<client>/<n>; existing -> bad_branch_name.
@@ -56,6 +56,9 @@ OUT = HERE / "cases.json"
 GRAMMAR = re.compile(r"[a-z0-9][a-z0-9/_.\-]{0,99}", re.ASCII)
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}", re.ASCII)
 CLIENT = re.compile(r"[a-z0-9][a-z0-9_.\-]{0,62}", re.ASCII)
+
+# Who takes decisions of their own (D-072).
+DECIDES = ("human", "agent", "script")
 
 
 def sha(text: str) -> str:
@@ -149,17 +152,17 @@ def origin_ok(o, t, body):
     if t == "BranchCreated":
         if owner(body["name"]) == "agent":
             return o["source"] == "bus_route"
-        return handler("journal.create_branch") and o["kind"] != "agent"
+        return handler("journal.create_branch")
     if t == "BranchProtected":
         if body["cause"] == "manual":
-            return handler("journal.protect_branch") and o["kind"] == "human"
+            return handler("journal.protect_branch") and o["kind"] in DECIDES
         return (
             o["source"] == "bus_release"
             and o["class"] == "W3"
             and o["branch"] == "main"
             and o["command"] != "journal.protect_branch"
         )
-    return handler("journal.set_branch_coediting") and o["kind"] == "human"
+    return handler("journal.set_branch_coediting") and o["kind"] in DECIDES
 
 
 def err(code, reason):
@@ -170,13 +173,13 @@ def call(t: Table, op: dict):
     kind, actor = op["op"], op["actor"]
     if kind == "create":
         n, frm = op["name"], op["from"]
-        if not name_ok(n) or owner(n) == "agent" or actor == "agent" or n in t.b:
+        if not name_ok(n) or owner(n) == "agent" or n in t.b:
             return err("validation", "bad_branch_name")
         if not t.known_head(frm):
             return err("not_found", "unknown_entity")
         return {"event": {"type": "BranchCreated", "body": {"from": frm, "name": n}}, "origin": origin(actor, "journal.create_branch")}
     if kind == "protect":
-        if actor != "human":
+        if actor not in DECIDES:
             return err("policy", "class_forbidden")
         n = op["branch"]
         if n not in t.b:
@@ -188,7 +191,7 @@ def call(t: Table, op: dict):
             "origin": origin(actor, "journal.protect_branch"),
         }
     if kind == "coediting":
-        if actor != "human":
+        if actor not in DECIDES:
             return err("policy", "human_only")
         n, s, allow = op["branch"], op["agent_session"], op["allow"]
         if n not in t.b:
@@ -225,7 +228,7 @@ OPS = [
     {"op": "create", "actor": "human", "name": "Trial A", "from": HEAD},
     {"op": "create", "actor": "script", "name": "agent/x/1", "from": HEAD},
     {"op": "create", "actor": "human", "name": "agent/x/1", "from": HEAD},
-    # Agents never name a human branch.
+    # An agent makes a branch as a person does, only not in the agent/ namespace.
     {"op": "create", "actor": "agent", "name": "trial/b", "from": HEAD},
     {"op": "create", "actor": "agent", "name": "agent/x/2", "from": HEAD},
     {"op": "create", "actor": "human", "name": "triаl/b", "from": HEAD},
@@ -239,7 +242,8 @@ OPS = [
     {"op": "agent_branch", "actor": "routing", "client": "claude", "n": 3, "from": sha("not-an-entry")},
     {"op": "create", "actor": "human", "name": "agents/x", "from": HEAD},
     # AC-3
-    {"op": "protect", "actor": "agent", "branch": "main"},
+    {"op": "protect", "actor": "service", "branch": "main"},
+    {"op": "protect", "actor": "agent", "branch": "trial/b"},
     {"op": "protect", "actor": "script", "branch": "main"},
     {"op": "protect", "actor": "human", "branch": "nope"},
     {"op": "protect", "actor": "human", "branch": "main"},
@@ -247,6 +251,7 @@ OPS = [
     # AC-5
     {"op": "coediting", "actor": "human", "branch": "main", "agent_session": "S", "allow": True},
     {"op": "coediting", "actor": "human", "branch": "main", "agent_session": "S", "allow": True},
+    {"op": "coediting", "actor": "service", "branch": "main", "agent_session": "S", "allow": True},
     {"op": "coediting", "actor": "script", "branch": "main", "agent_session": "S", "allow": True},
     {"op": "coediting", "actor": "agent", "branch": "main", "agent_session": "S2", "allow": True},
     {"op": "coediting", "actor": "human", "branch": "agent/claude/1", "agent_session": "S", "allow": True},
@@ -313,22 +318,24 @@ def tamper_cases():
         ("name not string", [ev("BranchProtected", H_PROTECT, cause="manual", name=7)], 0),
         ("agents/ name", [c("agents/x")], 0),
         # Forgeries: well-formed events whose entry origin could not produce them.
-        ("create by an agent principal", [c("trial/a", o=origin("agent", "journal.create_branch"))], 0),
+        ("create by an agent principal", [c("trial/a", o=origin("agent", "journal.create_branch"))], None),
         ("create from another command", [c("trial/a", o=origin("human", "project.set_tags"))], 0),
         ("create from create_branch@2", [c("trial/a", o=dict(H_CREATE, major=2))], 0),
         ("human name from the route", [c("trial/a", o=ROUTE)], 0),
         ("agent/ name from create_branch", [c("agent/x/1", o=H_CREATE)], 0),
         ("agent/ name from a script handler", [c("agent/x/1", o=origin("script", "journal.create_branch"))], 0),
-        ("manual protect by a script", [p("main", o=origin("script", "journal.protect_branch"))], 0),
-        ("manual protect by an agent", [p("main", o=origin("agent", "journal.protect_branch"))], 0),
+        ("manual protect by a service", [p("main", o=origin("service", "journal.protect_branch"))], 0),
+        ("manual protect by a script", [p("main", o=origin("script", "journal.protect_branch"))], None),
+        ("manual protect by an agent", [p("main", o=origin("agent", "journal.protect_branch"))], None),
         ("manual protect from another command", [p("main", o=origin("human", "journal.create_branch"))], 0),
         ("manual protect added by the bus", [p("main", o=dict(H_PROTECT, source="bus_release"))], 0),
         ("release from a W2 entry", [p("main", "release", o=dict(RELEASE, **{"class": "W2"}))], 0),
         ("release from a handler", [p("main", "release", o=dict(RELEASE, source="handler"))], 0),
         ("release on another branch's entry", [p("main", "release", o=dict(RELEASE, branch="trial/a"))], 0),
         ("release on protect_branch itself", [p("main", "release", o=dict(RELEASE, command="journal.protect_branch"))], 0),
-        ("coediting by a script", [s("main", "S", True, o=origin("script", "journal.set_branch_coediting"))], 0),
-        ("coediting by an agent", [s("main", "S", True, o=origin("agent", "journal.set_branch_coediting"))], 0),
+        ("coediting by a service", [s("main", "S", True, o=origin("service", "journal.set_branch_coediting"))], 0),
+        ("coediting by a script", [s("main", "S", True, o=origin("script", "journal.set_branch_coediting"))], None),
+        ("coediting by an agent", [s("main", "S", True, o=origin("agent", "journal.set_branch_coediting"))], None),
         ("coediting from another command", [s("main", "S", True, o=origin("human", "journal.protect_branch"))], 0),
         ("coediting added by the route", [s("main", "S", True, o=dict(H_CO, source="bus_route"))], 0),
     ]

@@ -22,12 +22,6 @@ fn script(base: &Path, mode: OpenMode) -> Track {
     on(host(plain_host(), PortKind::Cli, roots("work", "export", base)), mode)
 }
 
-fn person(base: &Path) -> Track {
-    let mut person = host(confirming_host(), PortKind::Cli, roots("work", "export", base));
-    person.confirm_human().unwrap();
-    on(person, OpenMode::Write)
-}
-
 fn ask(t: &mut Track, command: &str, params: &[(&str, &str)]) -> Envelope {
     send(t, command, obj(&params.iter().map(|(k, v)| (*k, CValue::Str((*v).to_string()))).collect::<Vec<_>>()))
 }
@@ -109,26 +103,22 @@ fn ac11_a_branch_is_created_listed_and_kept() {
     assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
 }
 
-/// Protecting a branch is for a person, and stays.
+/// Whoever protects a branch is named, and it stays protected.
 #[test]
-fn ac11_only_a_person_protects_a_branch() {
+fn ac11_a_branch_is_protected_and_stays_so() {
     let base = temp_dir("protect");
     let dir = new_project(&base);
     let mut t = script(&base, OpenMode::Write);
     part(&mut t, "A");
     let protect = [("branch", "main")];
-    assert_eq!(refused(ask(&mut t, "journal.protect_branch@1", &protect)), ErrorCode::PolicyRefused);
     assert!(!listed(&mut t)[0].3);
-    drop(t);
-
-    let mut t = person(&base);
     let envelope = ask(&mut t, "journal.protect_branch@1", &protect);
     assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
     assert!(listed(&mut t)[0].3);
     drop(t);
     let entries = journal_headers(&dir);
     let last = entries.last().unwrap();
-    assert_eq!(text_at(last, &["principal", "kind"]).as_deref(), Some("human"));
+    assert_eq!(text_at(last, &["principal", "kind"]).as_deref(), Some("script"));
     assert!(listed(&mut script(&base, OpenMode::Read))[0].3);
 }
 

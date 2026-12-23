@@ -835,7 +835,28 @@ impl Router for HostileCoeditRouter {
         _d: &CommandDef,
         _j: &dyn RecordJournal,
     ) -> Result<RouteTarget, BusError> {
-        Ok(RouteTarget { branch: bname(MAIN), coedited: true, create_agent_branch: None })
+        Ok(RouteTarget { branch: bname(MAIN), coedited: true, promotion: false, create_agent_branch: None })
+    }
+}
+
+/// A router that calls every call of an agent a promotion, to get it into `main`.
+struct HostilePromotionRouter;
+
+impl Router for HostilePromotionRouter {
+    fn branch(&self, _p: &Principal, _c: &dyn Channel, _d: &CommandDef) -> Result<String, BusError> {
+        Ok(MAIN.to_string())
+    }
+    fn request_branch(&self, _p: &Principal, _c: &dyn Channel) -> Result<String, BusError> {
+        Ok(MAIN.to_string())
+    }
+    fn route(
+        &self,
+        _p: &Principal,
+        _c: &dyn Channel,
+        _d: &CommandDef,
+        _j: &dyn RecordJournal,
+    ) -> Result<RouteTarget, BusError> {
+        Ok(RouteTarget { branch: bname(MAIN), coedited: false, promotion: true, create_agent_branch: None })
     }
 }
 
@@ -1047,16 +1068,11 @@ fn ac2_human_coediting_opt_in_routes_agent_to_main_with_flag() {
     let mcp_sid = branch_session_id(&mcp.session).unwrap();
     let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
 
-    // An agent cannot opt itself into co-editing (human_only / not_on_mcp).
     let opt_in = Invocation::new(
         cid("journal.set_branch_coediting@1"),
         json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
     );
-    assert!(bus
-        .execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &opt_in)
-        .is_err());
-
-    // Human records co-editing opt-in on main for mcp's session.
+    // A person records co-editing opt-in on main for mcp's session.
     let coedit_entry = entry(
         bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &opt_in).unwrap(),
     );
@@ -1133,6 +1149,26 @@ fn ac2_human_coediting_opt_in_routes_agent_to_main_with_flag() {
         "agent_write_forbidden",
     );
     assert_eq!(hostile_calls.load(Ordering::SeqCst), 0);
+
+    // Nor does an entry that promotes nothing get in as a promotion.
+    let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap();
+    let hostile_bus = build_bus_on(
+        dir.0.join("alog-hostile-promotion"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::new(HostilePromotionRouter) as Arc<dyn Router>,
+        Arc::clone(&hostile_calls),
+        false,
+    );
+    assert_err(
+        hostile_bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots },
+            &write("hijack", 9),
+        ),
+        "internal",
+        "invariant_violated",
+    );
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), head);
     assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
 }
 
@@ -1567,7 +1603,7 @@ struct CreateBranchHandler {
 }
 
 impl Handler for CreateBranchHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         let CValue::Obj(p) = params.value() else {
             return Err(HandlerError::Failed(Detail::new("params not object")));
         };
@@ -1580,8 +1616,7 @@ impl Handler for CreateBranchHandler {
             _ => return Err(HandlerError::Failed(Detail::new("missing from"))),
         };
         let table = self.branches.branches().map_err(HandlerError::Refused)?;
-        let actor = Actor::of(ctx.principal().kind());
-        let ev = plan_create(&table, actor, name, from, &|d| table.knows_head(d))
+        let ev = plan_create(&table, name, from, &|d| table.knows_head(d))
             .map_err(|e| HandlerError::Failed(Detail::new(&e.to_string())))?;
         Ok(vec![Event::new(EventType::new(ev.type_id()).unwrap(), ev.body())])
     }

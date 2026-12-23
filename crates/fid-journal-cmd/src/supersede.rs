@@ -131,9 +131,9 @@ pub fn run_supersede(
 ) -> Result<(Vec<Event>, CValue), BusError> {
     let kind = ctx.principal().kind();
     let actor = fid_journal::branch::Actor::of(kind);
-    // W3: the bus's class check refuses anyone but a human earlier; this is defence in depth,
-    // before anything is read.
-    if actor != fid_journal::branch::Actor::Human {
+    // The bus's class check refuses a service, a device and the system earlier; this is defence in
+    // depth, before anything is read.
+    if !actor.decides() {
         return Err(supersede_bus_error(&SupersedeError::ClassForbidden));
     }
     let p = parse_supersede(params)?;

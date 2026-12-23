@@ -23,8 +23,9 @@ Files written next to this script (CC-BY-4.0):
 
 Plan rules, checked in this order (the first refusal wins):
 
- 1. Caller: promote_branch needs a human (else policy/human_only); promote_protected_branch a
-    human (else policy/class_forbidden); request_promote_branch anyone.
+ 1. Caller: a person, an agent and a script promote (D-072); a service, a device and the system do
+    not (promote_branch policy/human_only, promote_protected_branch policy/class_forbidden);
+    request_promote_branch anyone.
  2. A request's note is at most 2000 characters (else validation/schema).
  3. Source, then target, must be in the branch table (else not_found/unknown_branch).
  4. Source equal to target, or a target in the agent/ namespace: precondition/false.
@@ -32,22 +33,23 @@ Plan rules, checked in this order (the first refusal wins):
     into an unprotected one: precondition/false.
  6. The verified diff of source against target (BR.DIFF). Its source head must equal
     `source_head` and its target head `target_head` (null for the empty state), else
-    conflict/expected_head_mismatch; SHA-256 of its canonical bytes must equal `diff`, else
+    conflict/expected_head_mismatch; SHA-256 of its canonical bytes must equal `diff` if the call names it, else
     conflict/expected_digest_mismatch.
  7. Nothing to promote (source head equal to target head, or the ancestor is the source head):
     precondition/false.
  8. A request: event PromotionRequested {diff, note?, source, source_head, target,
     target_head}; no head moves.
  9. promote_protected_branch: the pre-image is SHA-256 of the canonical
-    {diff, source, source_head, target, target_head}; no AssertionCheck wired:
-    precondition/capability_missing; not confirmed: policy/no_assertion.
+    {diff, source, source_head, target, target_head}. Only if the call names an assertion: no
+    AssertionCheck wired: precondition/capability_missing; not confirmed: policy/no_assertion.
 10. Fast-forward when the ancestor equals the target head: mode fast_forward, no entries, no
     Rebaser call.
 11. Otherwise the Rebaser: none wired: precondition/capability_missing; no steps:
     precondition/false; more than 10000: validation/input_limit; the first step whose outcome
     is not IDENTICAL or EQUIVALENT: precondition/divergent_step naming it (1-based); else
     mode rebased with every step as an entry {command, digest, outcome, step}.
-12. Event BranchPromoted (promote_branch) or ProtectedBranchPromoted (plus pre_image)
+12. Event BranchPromoted (promote_branch) or ProtectedBranchPromoted (plus pre_image, and
+    assertion if the call named one)
     {diff, entries, mode, source, source_head, target, target_head}: one event, so the
     promotion lands whole or not at all.
 
@@ -55,14 +57,14 @@ Fold rules: each entry comes with its origin (principal kind, command, major, cl
 adding stage, and the verified header's human_assertion) and the logical heads of the branches
 before it, as the replay of the verified journal gives them; the wired AssertionCheck is given
 too. Every event's source_head and target_head must equal those heads (so a replay, or a
-promotion bound to made-up or stale heads, is refused), and a ProtectedBranchPromoted must name
-the header's human_assertion as `assertion` and be confirmed by the AssertionCheck over its
-recomputed pre_image (none wired: refused). PromotionRequested must be on an entry of the
-source branch, into a human branch. An entry holds at most one promotion event. BranchPromoted only from
-journal.promote_branch@1's handler, a human principal, class W2, on an entry of the target
-branch, into a human-owned unprotected target; ProtectedBranchPromoted only from
-journal.promote_protected_branch@1's handler, a human principal, class W3, an entry carrying
-a verified human assertion, on the target branch, into a protected target, with the pre_image
+promotion bound to made-up or stale heads, is refused). A ProtectedBranchPromoted and its header
+both have an assertion or neither has; if they do, it is the same one and is confirmed by the
+AssertionCheck over the recomputed pre_image (none wired: refused). PromotionRequested must be on an entry of the
+source branch, into a branch outside agent/. An entry holds at most one promotion event. BranchPromoted only from
+journal.promote_branch@1's handler, a person, an agent or a script, class W2, on an entry of the target
+branch, into an unprotected target outside agent/; ProtectedBranchPromoted only from
+journal.promote_protected_branch@1's handler, a person, an agent or a script, class W3, on an
+entry of the target branch, into a protected target, with the pre_image
 recomputed from the body; PromotionRequested only from journal.request_promote_branch@1's
 handler, class W1, any principal. Bodies have exactly their keys; source and target are known,
 distinct branches; fast_forward has no entries, rebased 1 to 10000 entries numbered from 1
@@ -105,6 +107,8 @@ PLAN = [
 FORK_EXTRA = (7, "main", "human", "command", "feature.set_nominal", 2, [("e2", val("e2", 3))])
 # What a committed fast-forward of trial into main leaves on main.
 AFTER_FF_EXTRA = (7, "main", "human", "command", PROMOTE, 4, [])
+# Who takes decisions of their own (D-072).
+DECIDES = ("human", "agent", "script")
 
 
 def build_rows(plan):
@@ -182,7 +186,7 @@ def pre_image(p):
 
 def plan(js, case):
     op, actor, p = case["command"], case["actor"], case["params"]
-    if op in (PROMOTE, PROTECTED) and actor != "human":
+    if op in (PROMOTE, PROTECTED) and actor not in DECIDES:
         raise Refused("policy", "human_only" if op == PROMOTE else "class_forbidden")
     if op == REQUEST and "note" in p and len(p["note"]) > MAX_NOTE:
         raise Refused("validation", "schema")
@@ -203,22 +207,24 @@ def plan(js, case):
     d = out["result"]
     if d["source"]["head"] != p["source_head"] or d["target"]["head"] != p["target_head"]:
         raise Refused("conflict", "expected_head_mismatch")
-    if digest_of(d) != p["diff"]:
+    if "diff" in p and digest_of(d) != p["diff"]:
         raise Refused("conflict", "expected_digest_mismatch")
     if p["source_head"] == p["target_head"] or d["ancestor"] == p["source_head"]:
         raise Refused("precondition", "false")
+    p = dict(p, diff=digest_of(d))
     body = {k: p[k] for k in ("diff", "source", "source_head", "target", "target_head")}
     if op == REQUEST:
         if "note" in p:
             body["note"] = p["note"]
         return {"type": "PromotionRequested", "body": body}
     if op == PROTECTED:
-        if not case["assertion_check"]:
-            raise Refused("precondition", "capability_missing")
-        if case["assertion_check"]["confirms"] != [pre_image(p), p["assertion"]]:
-            raise Refused("policy", "no_assertion")
         body["pre_image"] = pre_image(p)
-        body["assertion"] = p["assertion"]
+        if "assertion" in p:
+            if not case["assertion_check"]:
+                raise Refused("precondition", "capability_missing")
+            if case["assertion_check"]["confirms"] != [pre_image(p), p["assertion"]]:
+                raise Refused("policy", "no_assertion")
+            body["assertion"] = p["assertion"]
     if d["ancestor"] == p["target_head"]:
         body["mode"] = "fast_forward"
         body["entries"] = []
@@ -276,7 +282,9 @@ def fold(js, log, confirms):
                 if keys not in (REQUEST_KEYS, sorted(REQUEST_KEYS + ["note"])):
                     return bad
             else:
-                want = PROMO_KEYS + (["assertion", "pre_image"] if t == "ProtectedBranchPromoted" else [])
+                want = PROMO_KEYS + (["pre_image"] if t == "ProtectedBranchPromoted" else [])
+                if t == "ProtectedBranchPromoted" and "assertion" in b:
+                    want.append("assertion")
                 if sorted(b) != sorted(want):
                     return bad
             if b["source"] not in table or b["target"] not in table or b["source"] == b["target"]:
@@ -296,11 +304,12 @@ def fold(js, log, confirms):
                 requests.append(o["kind"])
                 continue
             if t == "BranchPromoted":
-                ok = handler and o["command"] == PROMOTE and o["kind"] == "human" and o["class"] == "W2"
+                ok = handler and o["command"] == PROMOTE and o["kind"] in DECIDES and o["class"] == "W2"
             else:
-                ok = (handler and o["command"] == PROTECTED and o["kind"] == "human" and o["class"] == "W3"
-                      and o["human_assertion"] == b["assertion"] and b["pre_image"] == pre_image(b)
-                      and confirms is not None and [b["pre_image"], b["assertion"]] in confirms)
+                ok = (handler and o["command"] == PROTECTED and o["kind"] in DECIDES and o["class"] == "W3"
+                      and o["human_assertion"] == b.get("assertion") and b["pre_image"] == pre_image(b)
+                      and ("assertion" not in b
+                           or confirms is not None and [b["pre_image"], b["assertion"]] in confirms))
             if not ok or o["branch"] != b["target"]:
                 return bad
             if table[b["target"]]["protected"] != (t == "ProtectedBranchPromoted"):
@@ -373,9 +382,18 @@ def plan_cases(js, hashes):
     rel = dict(current(js, "ff", "agent/claude/1", "rel"), assertion="A-9")
     add("protected_rebased", "ff", PROTECTED, "human", rel, rebaser=steps("IDENTICAL"),
         assertion_check={"confirms": [pre_image(rel), "A-9"]})
-    add("agent_cannot_promote", "ff", PROMOTE, "agent", ff)
-    add("script_cannot_promote", "ff", PROMOTE, "script", ff)
-    add("agent_cannot_promote_protected", "ff", PROTECTED, "agent", pa, assertion_check=good)
+    add("without_diff", "ff", PROMOTE, "human", {k: v for k, v in ff.items() if k != "diff"})
+    add("protected_without_diff", "ff", PROTECTED, "agent", {k: v for k, v in prot.items() if k != "diff"})
+    add("without_diff_stale_head", "ff", PROMOTE, "human",
+        {k: v for k, v in dict(ff, source_head=hashes[3]).items() if k != "diff"})
+    add("agent_promotes", "ff", PROMOTE, "agent", ff)
+    add("agent_promotes_its_own_branch", "ff", PROMOTE, "agent", current(js, "ff", "agent/claude/1", "main"))
+    add("script_promotes", "ff", PROMOTE, "script", ff)
+    add("agent_promotes_protected", "ff", PROTECTED, "agent", prot)
+    add("agent_assertion_not_confirmed", "ff", PROTECTED, "agent", dict(pa, assertion="A-2"), assertion_check=good)
+    for kind in ("service", "device", "system"):
+        add(kind + "_cannot_promote", "ff", PROMOTE, kind, ff)
+        add(kind + "_cannot_promote_protected", "ff", PROTECTED, kind, pa, assertion_check=good)
     add("ac5_agent_request", "ff", REQUEST, "agent", dict(ff, note="Please adopt the e1 fix."))
     add("request_without_note", "ff", REQUEST, "human", ff)
     add("request_note_too_long", "ff", REQUEST, "agent", dict(ff, note="x" * (MAX_NOTE + 1)))
@@ -444,8 +462,16 @@ def fold_cases(js, plans, hashes):
         ("stale_source_head", [e(promote, [ff], dict(at_ff, trial=hashes[3]))]),
         ("heads_not_given", [e(promote, [ff], {"main": at_ff["main"]})]),
         ("replayed_protected_promotion", [e(protected, [prot], at_ff), e(protected, [prot], at_ff)]),
-        ("agent_principal", [e(dict(promote, kind="agent"), [ff], at_ff)]),
-        ("script_principal", [e(dict(promote, kind="script"), [ff], at_ff)]),
+        ("agent_and_script_principals", [e(dict(promote, kind="agent"), [ff], at_ff),
+                                         e(dict(promote, kind="script"), [reb], at_fork),
+                                         e(dict(protected, kind="agent", human_assertion=None),
+                                           [ev["agent_promotes_protected"]], at_ff)]),
+        ("service_principal", [e(dict(promote, kind="service"), [ff], at_ff)]),
+        ("device_principal", [e(dict(promote, kind="device"), [ff], at_ff)]),
+        ("system_principal", [e(dict(promote, kind="system"), [ff], at_ff)]),
+        ("service_principal_protected", [e(dict(protected, kind="service"), [prot], at_ff)]),
+        ("header_assertion_without_event_assertion",
+         [e(protected, [ev["agent_promotes_protected"]], at_ff)]),
         ("bus_route_source", [e(dict(promote, source="bus_route"), [ff], at_ff)]),
         ("other_command", [e(handler("journal.create_branch", "W2"), [ff], at_ff)]),
         ("other_major", [e(dict(promote, major=2), [ff], at_ff)]),
@@ -513,16 +539,24 @@ def build():
     assert by["ac4_target_protected"]["error"]["reason"] == "target_protected"
     assert by["ac4_no_assertion"]["error"]["reason"] == "no_assertion"
     assert by["assertion_over_another_pre_image"]["error"]["reason"] == "no_assertion"
-    # AC-5: an agent requests; it cannot promote.
+    # AC-5: an agent requests, and it promotes what a person could.
     assert by["ac5_agent_request"]["event"]["type"] == "PromotionRequested"
-    assert by["agent_cannot_promote"]["error"]["reason"] == "human_only"
+    assert by["without_diff"] == by["ac1_fast_forward"]
+    assert by["protected_without_diff"] == by["agent_promotes_protected"]
+    assert by["without_diff_stale_head"]["error"]["reason"] == "expected_head_mismatch"
+    assert by["agent_promotes"] == by["script_promotes"] == by["ac1_fast_forward"]
+    assert "assertion" not in by["agent_promotes_protected"]["event"]["body"]
+    for k in ("service", "device", "system"):
+        assert by[k + "_cannot_promote"]["error"]["reason"] == "human_only", k
+        assert by[k + "_cannot_promote_protected"]["error"]["reason"] == "class_forbidden", k
+    assert fb["agent_and_script_principals"] == {"ok": {"promotions": 3, "requests": []}}
     # Replays and moved heads are refused.
     for n in ("replayed_after_fast_forward", "source_moved", "target_moved", "request_stale_head"):
         assert by[n]["error"]["reason"] == "expected_head_mismatch", n
     assert fb["genuine_promotions_and_request"] == {"ok": {"promotions": 3, "requests": ["agent"]}}
     assert by["protected_fast_forward"]["event"]["body"]["assertion"] == "A-1"
     for n, v in fb.items():
-        if n not in ("genuine_promotions_and_request", "request_from_human_script_agent"):
+        if n not in ("genuine_promotions_and_request", "agent_and_script_principals", "request_from_human_script_agent"):
             assert v == {"error": "invariant_violated"}, n
     return {"journals": dump(js), "cases": dump({"plans": plans, "folds": folds})}
 

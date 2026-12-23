@@ -59,7 +59,7 @@ fn registry_exposes_the_review_and_the_rejection() {
         assert_eq!(reject.mcp_name, "view_reject_proposal");
         assert_eq!(reject.cli_path, ["fid", "view", "reject-proposal"]);
         assert_eq!(reject.mcp_projection.as_str(), "named");
-        assert!(reject.human_only);
+        assert!(!reject.human_only);
     }
     let mut handlers = HandlerSet::new();
     let source = Source::new();
@@ -139,9 +139,11 @@ fn reject_exact_head_one_human_event_replay_then_reopen() {
     ));
     assert_eq!(mismatch.detail().as_untrusted_str(), "HeadMismatch");
     let params = reject::params(&rows[0], UntrustedText::new("wrong datum".into())).unwrap();
+    // An agent and a script reject like a person (D-072), a service does not.
     for kind in [ChannelKind::Mcp, ChannelKind::Cli] {
-        assert!(reject::run(&rows, &params, &ctx(kind)).is_err());
+        assert!(reject::run(&rows, &params, &ctx(kind)).is_ok());
     }
+    assert!(reject::run(&rows, &params, &ctx(ChannelKind::Service)).is_err());
     for bad in [String::new(), "x".repeat(2001)] {
         assert!(reject::params(&rows[0], UntrustedText::new(bad)).is_err());
     }

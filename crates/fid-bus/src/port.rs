@@ -180,6 +180,17 @@ pub trait CallParts: Send + Sync {
     #[allow(clippy::type_complexity)]
     fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError>;
 
+    /// The inputs of a call of `command`, if they are other than [`CallParts::inputs`]: a promotion
+    /// commits to the branch that it adopts work into, not to that of the agent who calls it.
+    #[allow(clippy::type_complexity)]
+    fn inputs_of(
+        &self,
+        _command: &fid_types::CommandId,
+        channel: &dyn Channel,
+    ) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        self.inputs(channel)
+    }
+
     /// The session of `channel` is over: what was kept for it alone may go.
     fn end_session(&self, _channel: &dyn Channel) {}
 }
@@ -576,7 +587,7 @@ impl LocalPort {
     fn run(&self, call: &BusCall) -> Result<ApiReply, (ApiStage, BusError)> {
         let session = |e: BusError| (ApiStage::Session, e);
         let channel = self.chan().map_err(session)?;
-        let (view, roots) = self.bus.parts.inputs(channel).map_err(session)?;
+        let (view, roots) = self.bus.parts.inputs_of(&call.command, channel).map_err(session)?;
         let mut inv = Invocation::new(call.command.clone(), call.params.clone());
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;

@@ -11,6 +11,7 @@ use super::invariant;
 use crate::error::{BusError, Detail, PreconditionReason};
 use crate::handler::Event;
 use fid_canon::Digest;
+use fid_journal::branch::BranchName;
 use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 
 /// The source head that a commit of `events` on `branch` moves that branch to; `None` if it is no
@@ -42,12 +43,20 @@ pub(crate) fn source_of(events: &[Event], branch: &str) -> Result<Option<Digest>
     }
 }
 
+/// The branch that a committed promotion adopted, and the head it was adopted at.
+pub(crate) fn source_branch(events: &[Event]) -> Option<(BranchName, Digest)> {
+    let [event] = events else { return None };
+    match PromoEvent::from_parts(event.type_id().as_str(), event.body()).ok()? {
+        PromoEvent::Promoted(p) => Some((p.binding.source, Digest(p.binding.source_head.to_bytes()))),
+        PromoEvent::Requested(_) => None,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use crate::handler::EventType;
-    use fid_journal::branch::BranchName;
     use fid_journal::promote::{Binding, Promotion, RebaseStep, StepOutcome};
     use fid_types::Digest as TypesDigest;
 
@@ -80,7 +89,11 @@ mod tests {
     fn a_fast_forward_gives_the_source_head() {
         let one = event(Mode::FastForward);
         assert_eq!(source_of(std::slice::from_ref(&one), "main").unwrap(), Some(Digest([1; 32])));
-        assert_eq!(source_of(&[], "main").unwrap(), None);
+        assert_eq!(
+            source_branch(std::slice::from_ref(&one)),
+            Some((BranchName::parse("agent/x/1").unwrap(), Digest([1; 32])))
+        );
+        assert_eq!((source_of(&[], "main").unwrap(), source_branch(&[])), (None, None));
         let refused = |events: &[Event], branch: &str| {
             let e = source_of(events, branch).unwrap_err();
             (e.code().as_str(), e.reason())

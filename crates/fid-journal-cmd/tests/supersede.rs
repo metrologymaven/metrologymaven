@@ -208,6 +208,7 @@ fn channel(actor: &str) -> ChannelKind {
         "human" => ChannelKind::Gui,
         "agent" => ChannelKind::Mcp,
         "script" => ChannelKind::Cli,
+        "service" => ChannelKind::Service,
         other => panic!("{other}"),
     }
 }

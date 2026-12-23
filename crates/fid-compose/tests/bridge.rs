@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use fid_canon::CValue;
 use fid_compose::app::{control_handler, AppSessions};
 use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
@@ -389,4 +390,40 @@ fn ac5_only_an_admin_changes_what_happens_without_an_app() {
     assert!(!declared.allows(Scope::Project), "a project that somebody sends must not decide it");
     let surface = fid_compose::mcp::workspace_surface().unwrap();
     assert!(surface.catalog().names().all(|name| name != "settings_set_admin_value"));
+}
+
+/// CORE.JRN.BR.PROMO REQ-008: a session whose work another session adopts goes on, and that can be adopted too.
+#[test]
+fn a_session_whose_work_another_one_promoted_goes_on() {
+    let base = temp_dir("bridge-promoted");
+    let dir = new_project(&base);
+    let project = OpenedProject::open(&dir, OpenMode::Write).unwrap();
+    let (bus, _guard) = Composition::workspace().unwrap().compose_project(project).unwrap().into_parts();
+    let sessions = AppSessions::new(confirming_host(), bus);
+    let open = || Tracker::new(Sent(sessions.open().unwrap()), InstantClock::new(), SystemKeySource::new());
+    let (mut worker, mut other) = (open(), open());
+    let call = |t: &mut Tracker<_, _, _>, id: &str, params: CValue| {
+        let id = t.submit(fid_types::CommandId::parse(id).unwrap(), params, Duration::from_secs(60)).unwrap();
+        while !matches!(t.state(id), Some(State::Finished(_)) | None) {
+            t.pump(&mut ());
+        }
+        t.take(id).unwrap().envelope
+    };
+    for n in 1..=2 {
+        let made = call(&mut worker, "project.create_group@1", obj(&[("name", s(&format!("round {n}")))]));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let (source, target) = (s(&format!("agent/ctrl/{n}")), s("main"));
+        let ends = obj(&[("source", source.clone()), ("target", target.clone())]);
+        let diff = call(&mut other, "journal.diff_branch@1", ends).result.unwrap();
+        let head = |side: &str| text_at(&diff, &[side, "head"]).map_or(CValue::Null, |h| s(&h));
+        let params = obj(&[
+            ("source", source),
+            ("target", target),
+            ("source_head", head("source")),
+            ("target_head", head("target")),
+            ("diff", s(&fid_canon::digest(&diff).unwrap().to_string())),
+        ]);
+        let promoted = call(&mut other, "journal.promote_branch@1", params);
+        assert_eq!(promoted.outcome, Outcome::Committed, "round {n}: {promoted:?}");
+    }
 }

@@ -4,7 +4,7 @@
 //! - **Branch selection (REQ-001..003):** [`SessionRouter`] routes every non-agent principal
 //!   (`human`, `script`, `service`, `device`, `system`) to the branch its session has open
 //!   (defaulting to the project's working branch). An `agent` principal's commit-class call
-//!   checks first for a recorded human co-editing opt-in on the session's open non-agent
+//!   checks first for a recorded co-editing opt-in on the session's open non-agent
 //!   branch ([`BranchState`] / [`BranchHook`], setting [`RouteTarget::coedited`] = `true`);
 //!   otherwise it routes to `agent/<client>/<n>`, where `<client>` is the authenticated client
 //!   name (never [`crate::principal::SelfAsserted`]) reduced by [`reduce_client_name`] to
@@ -43,6 +43,7 @@ use fid_journal::branch::{
     BranchError, BranchEvent, BranchName, Branches, EntryOrigin as JournalOrigin, Owner, SessionId as JournalSessionId,
     AGENT_PREFIX, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
 };
+use fid_journal::promote::{BRANCH_PROMOTED, PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::{EntryHash, Journal, MAX_IDEMPOTENCY_KEY_BYTES as JOURNAL_MAX_IDEMPOTENCY_KEY_BYTES};
 use fid_registry::CommandDef;
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
@@ -272,6 +273,20 @@ impl BranchState for BranchHook {
     }
 }
 
+/// Whether `command` (without its major) adopts the work of one branch into another. Its entry
+/// belongs on the target, whoever calls it.
+pub fn is_promotion(command: &str) -> bool {
+    [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command)
+}
+
+/// Whether an entry is a promotion and nothing else: what an agent may write to a branch that is
+/// not its own (D-072).
+fn is_promotion_entry(header: &fid_journal::EntryHeader, events: &[Event]) -> bool {
+    let command = matches!(&header.body, fid_journal::HeaderBody::Command(c) if is_promotion(&c.id));
+    let event = matches!(events, [e] if [BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED].contains(&e.type_id().as_str()));
+    command && event && !header.agent_coedited
+}
+
 struct BranchStage<'a> {
     hook: &'a BranchHook,
     copy: Branches,
@@ -303,7 +318,7 @@ impl StagedFold for BranchStage<'_> {
                     return Err(invariant("session_header entry cannot carry agent_coedited"));
                 }
             } else if hdr.principal.kind == PrincipalKind::Agent {
-                if bname.owner() != Owner::Agent {
+                if bname.owner() != Owner::Agent && !is_promotion_entry(hdr, events) {
                     let has_opt_in = self.copy.coediting(bname.as_str()).is_some_and(|set| !set.is_empty());
                     if !hdr.agent_coedited || !has_opt_in {
                         return Err(BusError::Policy(
@@ -354,9 +369,12 @@ impl StagedFold for BranchStage<'_> {
 pub struct RouteTarget {
     /// The target branch.
     pub branch: BranchName,
-    /// True iff an agent commits to a non-agent branch under a recorded human co-editing
+    /// True iff an agent commits to a non-agent branch under a recorded co-editing
     /// opt-in (REQ-002).
     pub coedited: bool,
+    /// True iff an agent adopts work into a non-agent branch (D-072). The entry goes there and
+    /// holds the promotion and nothing else.
+    pub promotion: bool,
     /// `Some((client, n))` when this call will lazily create `agent/<client>/<n>` from the
     /// session's working head on its first commit (REQ-001).
     pub create_agent_branch: Option<(String, u64)>,
@@ -441,7 +459,7 @@ impl SessionRouter {
     }
 
     /// A router attached to authoritative [`BranchState`] (typically a [`BranchHook`]
-    /// registered on the same [`crate::pipeline::Bus`]) so human co-editing opt-ins and
+    /// registered on the same [`crate::pipeline::Bus`]) so co-editing opt-ins and
     /// existing branches are observed deterministically.
     pub fn with_branches(working: BranchName, branches: Arc<dyn BranchState>) -> SessionRouter {
         SessionRouter {
@@ -559,7 +577,7 @@ impl SessionRouter {
     ) -> Result<RouteTarget, BusError> {
         let open = self.open_branch_of(session)?;
         if is_read(class) || principal.kind() != PrincipalKind::Agent {
-            return Ok(RouteTarget { branch: open, coedited: false, create_agent_branch: None });
+            return Ok(RouteTarget { branch: open, coedited: false, promotion: false, create_agent_branch: None });
         }
 
         let branches_table = match &self.branches {
@@ -567,14 +585,19 @@ impl SessionRouter {
             None => None,
         };
 
-        // 1. Check recorded human co-editing opt-in first (REQ-002, AC-2).
+        // 1. Check recorded co-editing opt-in first (REQ-002, AC-2).
         // Never swallow errors from `branch_session_id`.
         if open.owner() != Owner::Agent {
             if let Some(ref table) = branches_table {
                 if let Some(allowed) = table.coediting(open.as_str()) {
                     let sid = branch_session_id(session)?;
                     if allowed.contains(&sid) {
-                        return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
+                        return Ok(RouteTarget {
+                            branch: open,
+                            coedited: true,
+                            promotion: false,
+                            create_agent_branch: None,
+                        });
                     }
                 }
             }
@@ -617,7 +640,12 @@ impl SessionRouter {
                     });
                 }
             }
-            return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
+            return Ok(RouteTarget {
+                branch: assigned,
+                coedited: false,
+                promotion: false,
+                create_agent_branch: create,
+            });
         }
 
         if let Some(idx) = state.tentative.iter().position(|r| r.session == Some(key)) {
@@ -630,7 +658,12 @@ impl SessionRouter {
                     res.in_flight = res.in_flight.saturating_add(1);
                 }
             }
-            return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
+            return Ok(RouteTarget {
+                branch: assigned,
+                coedited: false,
+                promotion: false,
+                create_agent_branch: create,
+            });
         }
 
         let n = next_agent_branch_number(
@@ -645,7 +678,7 @@ impl SessionRouter {
         if reserve {
             state.tentative.push(TentativeReservation { session: Some(key), branch: branch.clone(), in_flight: 1 });
         }
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: Some((client, n)) })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: Some((client, n)) })
     }
 
     fn release_tentative(&self, session: &SessionKey, branch: &BranchName) {
@@ -752,6 +785,10 @@ impl Router for SessionRouter {
         journal: &dyn RecordJournal,
     ) -> Result<RouteTarget, BusError> {
         if principal.kind() == PrincipalKind::Agent && !is_read(def.side_effect) {
+            if is_promotion(&def.id) {
+                let open = self.fork_source(channel)?.unwrap_or_else(|| self.working.clone());
+                return Ok(RouteTarget { branch: open, coedited: false, promotion: true, create_agent_branch: None });
+            }
             let existing = journal.branch_names()?;
             return self.route_target_inner(principal, channel.session(), def.side_effect, &existing, true);
         }
@@ -768,7 +805,12 @@ impl Router for SessionRouter {
             let existing = journal.branch_names()?;
             return self.route_target_inner(principal, channel.session(), SideEffect::W1, &existing, true);
         }
-        Ok(RouteTarget { branch: self.open_branch_of(channel.session())?, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget {
+            branch: self.open_branch_of(channel.session())?,
+            coedited: false,
+            promotion: false,
+            create_agent_branch: None,
+        })
     }
 
     fn fork_source(&self, channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
@@ -782,6 +824,11 @@ impl Router for SessionRouter {
 
     fn confirm_agent_branch(&self, channel: &dyn Channel, branch: &BranchName) {
         self.confirm_tentative(channel.session(), branch);
+    }
+
+    fn promoted(&self, source: &BranchName) {
+        let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
+        state.committed.retain(|_, branch| branch != source);
     }
 
     fn release_tentative_branch_by_handle(&self, session: SessionHandle, branch: &BranchName) {
