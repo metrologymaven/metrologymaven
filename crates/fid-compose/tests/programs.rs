@@ -3789,7 +3789,7 @@ fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
 #[cfg(unix)]
 #[test]
 fn a_resume_renames_no_file_of_somebody_else() {
-    for how in ["link", "later run", "another folder", "by hand", "edited", "name taken"] {
+    for how in ["link", "later run", "another folder", "moved link", "by hand", "edited", "name taken"] {
         let base = two_parts("programs-not-mine");
         let archive = temp_dir("programs-not-mine-archive");
         let mut t = open(&base, true);
@@ -3823,7 +3823,7 @@ fn a_resume_renames_no_file_of_somebody_else() {
                 file.clone()
             }
             // The same place through another approved folder, or the same name, written without any run.
-            "another folder" | "by hand" => {
+            "another folder" | "moved link" | "by hand" => {
                 std::fs::remove_file(&file).unwrap();
                 let row = |id: &str, kind: &str, path: &Path| {
                     obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
@@ -3846,10 +3846,20 @@ fn a_resume_renames_no_file_of_somebody_else() {
                 ];
                 go(&mut t, "import.results_csv@1", &part);
                 let here = base.file_name().unwrap().to_str().unwrap();
-                let to =
-                    if how == "by hand" { "root:work/A.dfq".to_owned() } else { format!("root:above/{here}/A.dfq") };
+                let link = above.join(format!("{here}-link"));
+                std::os::unix::fs::symlink(&base, &link).unwrap();
+                let to = match how {
+                    "by hand" => "root:work/A.dfq".to_owned(),
+                    "moved link" => format!("root:above/{here}-link/A.dfq"),
+                    _ => format!("root:above/{here}/A.dfq"),
+                };
                 go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s(&to))]);
                 assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
+                // The link leads somewhere else now, where there is no such file.
+                std::fs::remove_file(&link).unwrap();
+                if how == "moved link" {
+                    std::os::unix::fs::symlink(&archive, &link).unwrap();
+                }
                 file.clone()
             }
             "edited" => {
@@ -3870,7 +3880,9 @@ fn a_resume_renames_no_file_of_somebody_else() {
         let told = text_in(&resumed, "warnings", "message").concat();
         let why = match how {
             "link" => "it is a link or a folder",
-            "later run" | "another folder" | "by hand" => "has written this file since",
+            "later run" | "by hand" => "has written this file since",
+            // This session knows the one folder only.
+            "another folder" | "moved link" => "has written a file of this name and content since",
             "edited" => "it is not what the interrupted run wrote",
             _ => "is taken",
         };
@@ -4008,7 +4020,7 @@ fn a_run_says_that_its_file_is_of_another_kind_of_part() {
         let told = run(&mut t, "HOUSING", "A", serial);
         assert!(told.contains("the part HOUSING"), "{serial:?}: {told}");
     }
-    assert_eq!(run(&mut t, "BRACKET", "A", Some("S-6")), "");
+    assert_eq!(run(&mut t, "BRACKET ", "A", Some("S-6")), "");
     // The project itself has a value of A, and the file has only B.
     let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
     go(&mut t, "import.results_aqdef@1", &part);

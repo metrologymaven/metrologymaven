@@ -95,7 +95,7 @@ const MAX_NAMES: usize = 20;
 pub struct NamesBefore {
     /// A run had its serial there, so that a name can be a serial (`serial_names`).
     pub serials: bool,
-    /// The names that every run had about which nothing was said: the kind of part (`usual_parts`).
+    /// The names that most of the runs had: the kind of part (`usual_parts`).
     pub usual: BTreeSet<String>,
     /// Every name that is no serial of a run (`seen_parts`).
     pub seen: BTreeSet<String>,
@@ -107,14 +107,14 @@ impl NamesBefore {
         let runs: Vec<&RunRecord> = earlier.filter(|r| !r.part_names.is_empty()).collect();
         let is_serial = |name: &str| runs.iter().any(|r| r.serial.as_deref().is_some_and(|s| s.trim() == name.trim()));
         let kinds = |r: &RunRecord| -> BTreeSet<String> {
-            r.part_names.iter().filter(|name| !is_serial(name)).cloned().collect()
+            r.part_names.iter().filter(|name| !is_serial(name)).map(|name| name.trim().to_owned()).collect()
         };
         let fine = || runs.iter().filter(|r| r.notes.iter().all(|n| n.code != OTHER_PART));
         let own =
             |r: &&&RunRecord| r.serial.as_ref().is_some_and(|s| r.part_names.iter().any(|n| n.trim() == s.trim()));
         let few = |names: BTreeSet<String>| names.into_iter().take(MAX_NAMES).collect();
-        let usual = fine().map(|r| kinds(r)).filter(|names| !names.is_empty());
-        let usual = usual.reduce(|all, names| all.intersection(&names).cloned().collect()).unwrap_or_default();
+        let named: Vec<BTreeSet<String>> = runs.iter().map(|r| kinds(r)).filter(|names| !names.is_empty()).collect();
+        let usual = most(&named, fine().next().is_some());
         let seen = runs.iter().filter(|r| r.serial.is_some()).flat_map(|r| kinds(r)).collect();
         NamesBefore { serials: fine().any(|r| own(&r)), usual: few(usual), seen: few(seen) }
     }
@@ -145,6 +145,16 @@ impl NamesBefore {
         };
         Ok(NamesBefore { serials, usual: list("usual_parts")?, seen: list("seen_parts")? })
     }
+}
+
+/// The names that at least half of the runs had. What was said about a run does not count: after one wrong file,
+/// each good one is told to be of another kind. One of two runs is no more usual than the other.
+/// A single run counts only if it was `fine`.
+fn most(runs: &[BTreeSet<String>], fine: bool) -> BTreeSet<String> {
+    let mut count: BTreeMap<&String, usize> = BTreeMap::new();
+    runs.iter().flatten().for_each(|name| *count.entry(name).or_default() += 1);
+    let usual = |n: usize| (runs.len() == 1 && fine) || (n > 1 && n.saturating_mul(2) >= runs.len());
+    count.into_iter().filter(|(_, n)| usual(*n)).map(|(name, _)| name.clone()).collect()
 }
 
 /// The code of the note that a file is of another part than the run.
@@ -730,4 +740,27 @@ pub const RECORD_SCHEMA: &str = r#"{
 /// [`RECORD_SCHEMA`] as a value.
 pub fn record_schema() -> Result<CValue, RecordError> {
     parse(RECORD_SCHEMA.as_bytes()).map_err(|_| RecordError("schema is not JSON"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_usual_name_is_that_of_most_runs() {
+        let usual = |runs: &[&str]| {
+            let runs: Vec<_> = runs.iter().map(|r| r.split(' ').map(str::to_owned).collect()).collect();
+            most(&runs, true).into_iter().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(usual(&[]), "");
+        assert_eq!(usual(&["HOUSING"]), "HOUSING");
+        assert!(most(&[BTreeSet::from(["HOUSING".to_owned()])], false).is_empty());
+        assert_eq!(usual(&["HOUSING", "BRACKET"]), "");
+        // One wrong file at the start is soon outvoted.
+        assert_eq!(usual(&["HOUSING", "BRACKET", "BRACKET"]), "BRACKET");
+        assert_eq!(usual(&["BRACKET 1", "BRACKET 2", "BRACKET 3"]), "BRACKET");
+        // Names that change with every part are no kind, also if one part was measured twice.
+        assert_eq!(usual(&["1", "2", "3"]), "");
+        assert_eq!(usual(&["1", "1", "2", "3", "4"]), "");
+    }
 }
