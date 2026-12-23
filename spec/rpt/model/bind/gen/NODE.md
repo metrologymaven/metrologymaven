@@ -52,7 +52,8 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **REQ-RPT.MODEL.BIND.GEN-014** When another stage becomes the active one and nothing else changes, a scan comparison shall not be called outdated.
 - **REQ-RPT.MODEL.BIND.GEN-015** If the scan that a place on a scan has its value from is of a removed stage only, also where the place is on a wall thickness or an edge comparison of that scan, then the report shall not show the place, and `left_out` shall name it with what speaks against its value. Where the project has several stages, the table of places shall name the stage of each.
 - **REQ-RPT.MODEL.BIND.GEN-016** A place without a name shall have a number that no other place of the project has, and shall keep it when other places are made or get a value.
-- **REQ-RPT.MODEL.BIND.GEN-017** If a scan comparison did not judge measured points because the reference is farther away than the search distance, then the first page shall say how many, the search distance and the largest distance that is known as the least distance of the farthest, unless it is the search distance.
+- **REQ-RPT.MODEL.BIND.GEN-017** If a scan comparison did not judge measured points because the reference is farther away than the search distance, then the first page shall say how many, the search distance and the distance of the farthest, or its least distance where the distance of some is not known, unless it is the search distance.
+- **REQ-RPT.MODEL.BIND.GEN-018** If a scan comparison has measured points for which no nearest point of the reference was found, then the first page shall say how many and that no deviation is known there, and shall not call them too far away.
 
 ## Acceptance criteria
 
@@ -68,7 +69,8 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **AC-10** (REQ-012) Given two comparisons with their extremes and labels, a section, its comparison, a slice, a wall thickness and its statistics, a selection, a group and one thinned scan, when a report is generated, then `left_out` calls only the thinned scan one without a comparison, names the others by kind, and is silent about the selection and the group.
 - **AC-11** (REQ-011, REQ-013, REQ-014) Given a comparison and a distance outside its limits in the first of two stages, when the second one becomes the active one, then the comparison is shown as before; when the first one is removed, then both are named, the distance as one outside its limits.
 - **AC-12** (REQ-015, REQ-016) Given two unnamed places outside their limits on the wall thickness of a mesh of the first of two stages, of which the second was evaluated first, when a report is generated, then it shows `place 1` and `place 2` in the order in which they were made, with this stage and calls neither the thickness nor the mesh unused; when the stage is removed, then `left_out` names both places as outside their limits.
-- **AC-13** (REQ-017) Given a scan with two points 3 mm and 5 mm from the reference, compared with a search distance of 1 mm, when a report is generated, then its first page says that 2 points were not judged and that the farthest is at least 5 mm away.
+- **AC-13** (REQ-017) Given a scan with two points 3 mm and 5 mm from the reference, compared with a search distance of 1 mm, when a report is generated, then its first page says that 2 points were not judged and that the farthest is 5 mm away; with a third point whose distance is not known, it says that 3 points were not judged and that the farthest is at least 5 mm away.
+- **AC-14** (REQ-018) Given a comparison with 2 points without an answer, when a report is generated, then its first page says that 2 points were not judged because no nearest point of the reference was found for them, and advises no larger search distance.
 
 ## Design
 
