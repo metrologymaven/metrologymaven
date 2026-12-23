@@ -501,6 +501,10 @@ fn script() -> Principal {
     by(ChannelKind::Cli, "nightly")
 }
 
+pub fn agent() -> Principal {
+    by(ChannelKind::Mcp, "assistant")
+}
+
 fn by(channel: ChannelKind, name: &str) -> Principal {
     let mut table = SessionTable::new();
     let mut identity = Identity::new(PrincipalId::new(name).unwrap());

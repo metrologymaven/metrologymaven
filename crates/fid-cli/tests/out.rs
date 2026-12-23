@@ -417,6 +417,8 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
+    env.result = Some(parse(br#"{"doubts":["not\u001b parallel"],"warnings":["w"]}"#).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\u{fffd} parallel\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert_eq!(render_human(&env).lines().count(), 2);
 }

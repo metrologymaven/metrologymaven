@@ -55,6 +55,29 @@ fn the_help_has_every_description_and_choice_of_the_registry() {
     println!("{texts} descriptions, {examples} examples");
 }
 
+/// D-072: nothing in this program waits for a person, so no text of these commands may say so.
+#[test]
+fn no_uncertainty_command_says_that_it_waits_for_a_person() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let CValue::Obj(m) = fid_canon::parse(&manifest.bytes).unwrap() else { panic!() };
+    let CValue::Arr(commands) = &m["commands"] else { panic!() };
+    let mut seen = 0;
+    for c in commands {
+        let CValue::Obj(o) = c else { panic!() };
+        let CValue::Str(id) = &o["id"] else { panic!() };
+        if !["unc.", "decide.", "rdl."].iter().any(|d| id.starts_with(d)) {
+            continue;
+        }
+        let all = String::from_utf8(fid_canon::to_canonical_bytes(c).unwrap()).unwrap();
+        for words in ["until a person", "until a human", "until somebody", "a person has to adopt", "must adopt"] {
+            assert!(!all.contains(words), "{id}: {words}");
+        }
+        seen += 1;
+    }
+    assert!(seen > 25, "{seen}");
+}
+
 #[test]
 fn the_program_finds_the_schema_of_a_command() {
     let id = fid_types::CommandId::parse("construct.relate_elements@1").unwrap();

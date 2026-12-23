@@ -195,7 +195,7 @@ const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`.
+/// `warning: <text>` for each of its `warnings`, and `doubt: <text>` for each of its `doubts`.
 fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -214,17 +214,19 @@ fn notices(result: &CValue, s: &mut String) {
             }
         }
     }
-    let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
-    for w in warnings.iter().take(MAX_WARNINGS) {
-        let said = match w {
-            CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
-            w => text(Some(w)),
-        };
-        let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
-        s.push_str(&format!("warning: {}\n", said.unwrap_or_else(raw)));
-    }
-    if let Some(more @ 1..) = warnings.len().checked_sub(MAX_WARNINGS) {
-        s.push_str(&format!("warning: and {more} more, in the result\n"));
+    for (label, key) in [("warning", "warnings"), ("doubt", "doubts")] {
+        let Some(CValue::Arr(all)) = o.get(key) else { continue };
+        for w in all.iter().take(MAX_WARNINGS) {
+            let said = match w {
+                CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
+                w => text(Some(w)),
+            };
+            let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
+            s.push_str(&format!("{label}: {}\n", said.unwrap_or_else(raw)));
+        }
+        if let Some(more @ 1..) = all.len().checked_sub(MAX_WARNINGS) {
+            s.push_str(&format!("{label}: and {more} more, in the result\n"));
+        }
     }
 }
 
