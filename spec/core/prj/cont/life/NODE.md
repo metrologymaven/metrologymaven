@@ -17,8 +17,7 @@ determinism: D0
 cli: [fid project create-project, fid project open-project, fid project close-project, fid project save-project-as, fid project list-projects]
 mcp: [project_create_project, project_open_project, project_close_project, project_list_projects]
 journal: [project.create_project@1, project.open_project@1, project.close_project@1, project.save_project_as@1, project.list_projects@1]
-built_in: [fid-project, fid-project-cmd]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # CORE.PRJ.CONT.LIFE: Project lifecycle
@@ -48,6 +47,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 - **REQ-CORE.PRJ.CONT.LIFE-012** When `project.open_project@1` opens a project resolved in an import root, the system shall open it read-only, taking no lock, appending no session header and writing no file, and every write command on it shall be refused.
 - **REQ-CORE.PRJ.CONT.LIFE-013** _Withdrawn 2026-12-23 (D-072): an agent opens a project as everybody does._
 - **REQ-CORE.PRJ.CONT.LIFE-014** When an agent principal, on any surface, runs one of the five commands, the system shall apply the same rules as to every other principal (the approved folders, `raw_path_refused`, `would_overwrite`) and shall name the agent as the principal of every entry it writes.
+- **REQ-CORE.PRJ.CONT.LIFE-015** When `project.create_project@1` or `project.open_project@1` succeeds for an agent whose session does not move into the project, the system shall say so in the result (`next`) and give the line for the settings of the AI client that starts a session in it (`settings_line`).
 
 ## Acceptance criteria
 
@@ -71,6 +71,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
   The valid create and save-as journals are read correctly. Given a save-as whose source head moves before the commit, then `conflict/head_moved`, the source journal is unchanged and nothing exists at the target.
 - **AC-8** Given p_small in an import root, when an agent runs `open_project` there, then it succeeds read-only, the project folder is byte-for-byte unchanged, no lock is held, and `create-part` on that session is refused.
 - **AC-9** Given an agent over MCP and an agent in a session of the control channel, when each creates a project in an export root, then the project is there, every entry of its journal has a principal of kind `agent`, `list_projects` shows it, and a second `create_project` with the same target gives `policy/would_overwrite`.
+- **AC-10** Given an agent over MCP that creates `root:projects/housing` and opens it, then both answers have `next`, which does not count as untrusted text, and a `settings_line` with `"--project", "root:projects/housing"`; a person or a script gets neither.
 
 ## Design
 
@@ -126,8 +127,9 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 ## Open questions
 
+- **`built_in` is taken off since 2026-12-23**: REQ-014 speaks of all five commands, and an agent has no save-as yet (the next point). Everything else of this leaf is built in `fid-project` and `fid-project-cmd`.
 - **Save-as for an agent is not built.** The entry that a save-as leaves in the source belongs on `main` (REQ-009), and the bus routes an agent to a branch of its own. Until the bus has an exception for this entry, as it gets one for a promotion, `project.save_project_as@1` is `never` on MCP and an agent is answered `not_found/unknown_command`.
-- **A session does not change its project.** `create_project` and `open_project` work on the project they name and release it; `fid mcp` stays in the project it was started with, or without one. `close_project` seals the open project of an app or of `fid mcp`, which keeps it open until it ends.
+- **A session does not change its project.** `create_project` and `open_project` work on the project they name and release it; `fid mcp` stays in the project it was started with, or without one. `close_project` seals the open project of an app or of `fid mcp`, which keeps it open until it ends. The agent is told (REQ-015). That a session moves into the project it creates or opens is designed in `research/session-moves-to-a-project.md` and not built.
 - **Settled 2026-12-22: open and close are W1.** They were R0, but open adds a session entry to the project and changes the list of recent projects, and close writes a checkpoint. A client that asks its user by the class was told that they only read (CONSTITUTION, "Truthful tools"). Their outcome stays `computed`, because the journal of the bus that runs them gets no entry. In an import root both only read; one class has to serve for both cases, and it is the stronger one.
 - `create_project` writes into a root as well; it stays W2 because it creates a working document rather than an export.
 - **Resolved 2026-11-21 (maintainer decision):** the three gaps found when this leaf was first picked up are now settled in sibling specs. `CORE.BUS.POL.FS` REQ-007 to REQ-010 add folder targets. `CORE.STO.LAYOUT` REQ-011 to REQ-013 add the atomic project copy. The project identity is the genesis entry, per REQ-008 to REQ-011 here. The build needs those `fid-bus` and `fid-store` parts first.
@@ -142,7 +144,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
 
 - 2026-11-21 (review of #402): the genesis chaining is fixed (`G.prev = S`, `S.prev = source.head = H`). Genesis uniqueness rests on the header-level record marker (`fid-project-identity/1` only in a genesis; `fid-project-saved-as/1` on the source side), on a genesis directly after a session header, and on at most one genesis per session with the session's principal. The save-as commit order is single-phase: precommit, build, source compare-and-swap, rename, then the source entry, so a refusal writes nothing. REQ-012 and AC-8 add the read-only open for import roots. AC-7 gains the source re-identification and wrong-principal cases, and the reference script is named. The Build prompt now names `fid-project-cmd` and AC-1..AC-8, and `depends_on` adds `CORE.JRN.CHAIN.VERIFY`, `CORE.STO.CAS` and `CORE.RPL.RECON.FOLD`. These rewordings touch only requirements this PR adds; nothing is renumbered.
 - 2026-12-22 (D-083, review of the command wiring): REQ-013, REQ-014 and AC-9 added; REQ-002, AC-4, the `mcp` list and the Build prompt name the exception for agents.
-- 2026-12-23 (D-072): an agent may create, open, close, list and save projects. REQ-013 is withdrawn, REQ-014 and AC-9 are replaced, and REQ-002, AC-4, the `mcp` list and the Build prompt lose the exception for agents.
+- 2026-12-23 (D-072): an agent may create, open, close, list and save projects. REQ-013 is withdrawn, REQ-014 and AC-9 are replaced, and REQ-002, AC-4, the `mcp` list and the Build prompt lose the exception for agents. REQ-015 and AC-10: an agent is told that its session stays where it is.
 - 2026-12-23 (D-131): the result of `create_project` has `folder`, the path of the project on this computer; the command makes the folders that a user has from the start.
 
 ## Children
