@@ -228,6 +228,8 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 - **Large scans.** A scan of 880,002 points was not tried in the window. Open are progress while the results are computed again at opening, a thinned mesh while the view turns, and the time that a long command still needs.
 - **Scroll bars** show the place and cannot be dragged.
 - **Found by a reader, not cured.** A second place on which the pointer rests is not read while the first is still being read, until the pointer moves. A comparison that could not be read again (`Snapshot::unread`) is missing without a word, and where the entry of its colour map is the one that cannot be read, the field gets no usual scale. A file chosen from a projects folder is named by its handle and misses the sentence about project folders. No command gives an `attention` yet.
+- **Realistic look.** With tolerance limits a band that straddles a limit is partly metal, and no row of the key says so; no command of the window gives limits yet. The report prints the note about the actual that the window leaves out for a turned scan.
+- **Byte limits in forms.** A limit in bytes of UTF-8 is given in plain letters. Accented letters count double or more, which the form does not say.
 - **Not run.** Windows, macOS, a real graphics card, the file dialog of a real desktop and a screen reader.
 
 ## Children
