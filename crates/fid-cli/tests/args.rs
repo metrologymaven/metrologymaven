@@ -411,14 +411,17 @@ fn project_points_takes_one_json_value_for_either_source() {
     let target = "00112233-4455-6677-8899-aabbccddeeff";
     let id = "0190a0b0-0000-7000-8000-000000000001";
     let quoted = format!(r#""{id}""#);
-    for points in ["[[0,1,2],[3,4,5]]", quoted.as_str()] {
+    // An ID needs no quotes: the parameter takes a text or a list, and this is no list.
+    for (points, sent) in
+        [("[[0,1,2],[3,4,5]]", "[[0,1,2],[3,4,5]]"), (quoted.as_str(), quoted.as_str()), (id, quoted.as_str())]
+    {
         let call = geo(&tree, &["project-points", "--target", target, "--points", points], b"");
         let Prepared::Send { invocation, .. } = call else { panic!("{call:?}") };
         assert_eq!(invocation.command_id.as_str(), "geo.project_points@1");
-        let expected = format!(r#"{{"target":"{target}","points":{points}}}"#);
+        let expected = format!(r#"{{"target":"{target}","points":{sent}}}"#);
         assert_eq!(invocation.params, parse(expected.as_bytes()).unwrap());
     }
-    let call = geo(&tree, &["project-points", "--target", target, "--points", id], b"");
+    let call = geo(&tree, &["project-points", "--target", target, "--points", "[[0,1,2]"], b"");
     let Prepared::Refused { envelope, .. } = call else { panic!("{call:?}") };
     assert_eq!(envelope.error.unwrap().code, ErrorCode::UsageError);
 }

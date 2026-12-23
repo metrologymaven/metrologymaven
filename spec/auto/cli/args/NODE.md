@@ -73,6 +73,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 | boolean only | `true` or `false` |
 | integer or number only | a decimal without a unit |
 | array only | one element per occurrence, read by the declaration of the elements |
+| `string` or `array` | the text itself, as for `string`; JSON when it begins with `[` or `"` |
 | anything else | JSON, so a text needs its quotes: `"mm"` |
 
 - **Algorithm:** a quantity is `^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the number grammar of the bus (`CORE.BUS.UNIT`), so `.5mm` and `5.mm` are refused; it is read greedily, without going back; then optional spaces, then the unit. A unit is one word of visible characters and does not go on with the number: one that starts with a digit of any script, `.`, `,`, `+` or `-` is refused, so `12,7mm` is not 12 of the unit `,7mm`; `1`, the unit of a pure number, is accepted after a space (`0.5 1`); unit symbol kept verbatim (including `µm` and `um`); booleans `true|false`; JSON merge is shallow by parameter name.

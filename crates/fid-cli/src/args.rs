@@ -237,6 +237,8 @@ fn plain_value(raw: &str, accepts: JsonTypes) -> Result<CValue, String> {
             _ => Err(format!("{} is not a whole number", shown(raw))),
         },
         ["number"] => number(raw).map(CValue::Num),
+        // One ID or a list of them: a text needs no quotes here either, unless it begins as JSON does.
+        ["array", "string"] if !raw.trim_start().starts_with(['[', '"']) => Ok(CValue::Str(raw.to_string())),
         _ => read_json(raw.as_bytes()).map_err(|fault| match fault {
             Fault::Parse(why) => {
                 format!("{} {why}; this parameter takes JSON, in which a text has quotes: `\"mm\"`", shown(raw))
@@ -388,4 +390,24 @@ pub fn raw_paths<'a>(major: &'a CliMajor, params: &'a CValue) -> Vec<RawPath<'a>
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_text_or_a_list_of_them_needs_no_quotes_for_one() {
+        let accepts = JsonTypes::from_names(["string", "array"]).unwrap();
+        let text = |s: &str| CValue::Str(s.to_string());
+        for (raw, want) in [
+            ("7bd4311a-0de0", text("7bd4311a-0de0")),
+            ("12", text("12")),
+            ("\"a b\"", text("a b")),
+            ("[\"a\",\"b\"]", CValue::Arr(vec![text("a"), text("b")])),
+        ] {
+            assert_eq!(plain_value(raw, accepts), Ok(want), "{raw}");
+        }
+        assert!(plain_value("[1", accepts).is_err());
+    }
 }
