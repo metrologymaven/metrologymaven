@@ -236,7 +236,7 @@ fn ac10_what_cannot_be_exported() {
     let entries = journal_headers(&p.base.join("p")).len();
     let nobody = "01900000-0000-7000-8000-000000000001";
     for (elements, name, says) in [
-        (vec![points.as_str()], "a.fidpkg", "another kind"),
+        (vec![points.as_str()], "a.fidpkg", "is of the kind element.point_set, and this needs the kind feature"),
         (vec![bore.as_str(), points.as_str()], "a.fidpkg", "/elements/1"),
         (vec![nobody], "a.fidpkg", "/elements/0"),
         (vec![bore.as_str()], "taken.fidpkg", "pkg.exists"),
