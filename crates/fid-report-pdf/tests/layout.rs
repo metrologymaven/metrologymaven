@@ -873,7 +873,9 @@ fn by_stage(stages: usize, names: &[&str], digits: impl Fn(usize, usize) -> Stri
 }
 
 /// REQ-011: a value keeps its digits on one line, however long the names next to it are and however narrow
-/// the page is, or the table is refused. Nothing touches or leaves the page.
+/// the page is, or the table is refused. Nothing touches or leaves the page. Of the widths, 105 mm is that of A6,
+/// 148 mm that of A5 and 210 mm that of A4. A page of 100 mm had such a table when the unit of a value could still stand
+/// on a line of its own.
 #[test]
 fn digits_are_never_torn_apart() {
     let (mut shown_, mut refused) = (0, 0);
@@ -881,7 +883,7 @@ fn digits_are_never_torn_apart() {
         let name = "N".repeat(length);
         let table = by_stage(2, &[&name, "Pin"], |i, s| format!("-12.34{i}{s}"), "");
         let report = report(&[&[block("t", "table", &table)]]);
-        for width in [7_000, 8_000, 10_000, 14_000, 21_000] {
+        for width in [7_000, 8_000, 10_000, 10_500, 14_000, 14_800, 21_000] {
             let mut setup = Setup::default();
             setup.default.width = width;
             match laid(&report, &setup) {
@@ -907,7 +909,7 @@ fn digits_are_never_torn_apart() {
             }
         }
     }
-    assert!(shown_ >= 14 && refused > 0, "{shown_} {refused}");
+    assert!(shown_ >= 21 && refused > 0, "{shown_} {refused}");
 
     // In a text a value goes to the next line as a whole, also after a word that it touches.
     let long = format!("-1.{}", "5".repeat(80));
