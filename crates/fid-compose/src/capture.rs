@@ -1177,11 +1177,12 @@ impl Animation {
         if empty.len() == frames.len() {
             return Err(missing(&format!("nothing to show: {EDGE}")).into());
         }
-        let mut notes = notes;
+        let (mut notes, mut empty_frames) = (notes, V::Null);
         if let (Some(i), V::Arr(said)) = (empty.first(), &mut notes) {
             let said_of =
                 format!("{} of {} frames show nothing, the first is frame {i}: {EDGE}", empty.len(), frames.len());
             said.push(text(&said_of));
+            empty_frames = V::Arr(empty.iter().map(|i| V::Num(*i as f64)).collect());
         }
         let light = lit(&first);
         let first = first.render;
@@ -1215,6 +1216,9 @@ impl Animation {
             ("tier".to_owned(), text(&format!("{:?}", first.tier))),
         ]);
         about.extend(light);
+        if empty_frames != V::Null {
+            about.insert("empty_frames".to_owned(), empty_frames);
+        }
         let bytes = anim::manifest(about, &frames).ok_or_else(|| storage("manifest"))?;
         let manifest = put(&bytes)?;
         let mut result = BTreeMap::from([

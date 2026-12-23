@@ -8,7 +8,10 @@ use fid_render::{
         real::{Hollows, Instead, Look, Progress},
     },
 };
-use fid_view_state::{draw::Scene, state::ViewState};
+use fid_view_state::{
+    draw::{opacity, Scene},
+    state::ViewState,
+};
 use std::sync::OnceLock;
 
 /// Smallest and largest side of an image, in pixels.
@@ -197,7 +200,10 @@ pub fn still(
     let mut of_parts: Vec<u32> = parts.iter().filter_map(|m| m.triangles.first().map(|t| t.id[0])).collect();
     of_parts.extend(parts.iter().filter_map(|m| m.cap_id));
     of_parts.extend(scene.points.iter().filter_map(|(_, all)| all.first().map(|p| p.id[0])));
-    let shows_parts = image.ids.iter().any(|id| of_parts.contains(&id[0]));
+    // A click goes through a part that is almost transparent, so it has no ID though it is drawn.
+    let faint = |id| (1. / 255.0..0.1).contains(&opacity(view, id));
+    let mut all = parts.iter().map(|m| m.entity).chain(scene.points.iter().map(|p| p.0));
+    let shows_parts = all.any(faint) || image.ids.iter().any(|id| of_parts.contains(&id[0]));
     let rgba = if format.supersample == 1 {
         image.rgba.concat()
     } else {
