@@ -1050,6 +1050,7 @@ impl Session {
         }
         if !said.is_empty() {
             self.say(&said.join(". "));
+            lock(&self.notice).outcome = true;
         }
     }
 
@@ -1360,6 +1361,7 @@ impl Session {
     fn say(&self, text: &str) {
         let mut notice = lock(&self.notice);
         notice.said = Some(text.into());
+        notice.outcome = false;
         notice.count += 1;
     }
     /// Who asks for it to be saved learns that it is.
@@ -2297,8 +2299,12 @@ impl Session {
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref(), whole: self.whole, names: &self.names };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let near = lock(&self.notice).near.clone();
-        let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?).map(|(id, content)| (id, content, near.as_deref()));
+        let (near, outcome) = {
+            let notice = lock(&self.notice);
+            (notice.near.clone(), notice.outcome)
+        };
+        let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?);
+        let notice = notice.map(|(id, content)| (id, content, near.as_deref(), outcome));
         let dock = self.dock.primary_tree();
         let layers = Layers { dock, panels: &panels, top: &top, status: Some(&status), dialog, notice };
         let mut frame = paint_window(fonts, look, size, layers)?;

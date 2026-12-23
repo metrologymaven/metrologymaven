@@ -152,7 +152,7 @@ pub struct Layers<'a> {
     /// A panel over the others. While it is open, nothing under it takes the pointer.
     pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
     /// What is said about the last action, over everything else, and the control that was pressed.
-    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<&'a str>)>,
+    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<&'a str>, bool)>,
 }
 
 /// Sizes in physical pixels.
@@ -390,9 +390,9 @@ impl Painter<'_> {
         Placed { rect, body: rect, content: size }
     }
 
-    /// A box right below the control that was pressed, or above it where there is no room. It leaves the buttons at
-    /// the top of the view free, because the next step can be one of them.
-    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, window: Rect) {
+    /// A box right below the control that was pressed, or above it where there is no room. Where it
+    /// tells an outcome, it leaves the buttons at the top of the view free.
+    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, outcome: bool, window: Rect) {
         let d = self.dims;
         let w = (420. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
         // The keys act on what has the focus. A control that is gone or scrolled away has no place.
@@ -416,7 +416,7 @@ impl Painter<'_> {
             });
             buttons.map(|hit| hit.rect.bottom()).reduce(f32::min)
         };
-        while let Some(bottom) = covered(y).filter(|_| y >= below) {
+        while let Some(bottom) = covered(y).filter(|_| outcome && y >= below) {
             let next = bottom + 4. * d.unit;
             if next <= y || next > most || next + h > window.bottom() {
                 break;
@@ -555,8 +555,8 @@ pub fn paint_window(
         p.canvas.frame(rect.inset(2. * dims.unit), dims.unit.max(1.), apart, window);
     }
     p.tip(window);
-    if let Some((id, content, near)) = notice {
-        p.notice(id, content, near, window);
+    if let Some((id, content, near, outcome)) = notice {
+        p.notice(id, content, near, outcome, window);
     }
     Ok(Frame {
         canvas: p.canvas,
