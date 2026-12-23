@@ -324,6 +324,15 @@ fn what_cannot_be_read_can_be_made_again() {
     if shop.made(&[&["compare", "point-evaluate", "--points", &places[0]], &on[..]].concat()).is_none() {
         wrong.push("one place alone cannot be read again");
     }
+    // Then the other one, and both can be used.
+    if shop.made(&[&["compare", "point-evaluate", "--points", &places[1]], &on[..]].concat()).is_none() {
+        wrong.push("the other place cannot be read again");
+    }
+    for place in &places {
+        if shop.made(&["compare", "point-add-label", "--source", place]).is_none() {
+            wrong.push("a place that was read again cannot get a label");
+        }
+    }
 
     // A comparison and its colour map, of which the comparison gives something else now.
     let compare = ["compare", "surface-cad", "--actual", &scan, "--nominal", &nominal];

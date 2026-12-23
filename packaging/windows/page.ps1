@@ -33,21 +33,6 @@ function Remove-Settings {
 & $xtask page-run --page $page --folder $folder --settings
 if ($LASTEXITCODE -ne 0) { throw 'page.ps1: the settings were not written' }
 if (-not (Test-Path $settings)) { throw "page.ps1: the page does not name $settings" }
-# While the page says that Windows cannot do it yet, the program has to say the same, and nothing else is tried.
-# When one of the two changes alone, this fails.
-if ([IO.File]::ReadAllText($page).Contains('**On Windows this version cannot allow a folder yet.**')) {
-    $said = & fid project create-project --target root:work/try --label Try 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    $said
-    if ($code -ne 3 -or -not ($said -replace '\s+', ' ').Contains('cannot be approved on Windows yet')) {
-        throw "page.ps1: exit code $code; the page says that Windows cannot allow a folder yet, and the program does not"
-    }
-    '::warning title=no project on Windows on this base yet::fid approves no folder on Windows, so the page was not followed'
-    Remove-Settings
-    Msi 'x'
-    'page.ps1: the program and the page agree that Windows comes later'
-    exit 0
-}
 # In Windows PowerShell 5.1, which every Windows has, and in PowerShell 7.
 foreach ($shell in 'powershell', 'pwsh') {
     & $shell -NoProfile -Command '"PowerShell $($PSVersionTable.PSVersion)"'

@@ -415,3 +415,37 @@ fn ac6_mutated_inputs_never_panic_and_accepted_ones_round_trip() {
     }
     assert!(accepted > 0);
 }
+
+/// REQ-IO.CAD.STEP.P21-008 on a file that an independent program wrote.
+#[test]
+fn ac7_a_common_datum_without_its_brackets() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cad/pmi/occt/common_datum.stp");
+    let text = std::fs::read_to_string(path).unwrap();
+    let file = parse(text.as_bytes()).unwrap();
+    assert_eq!(file.report.bare_lists, [529]);
+    let brackets = text.replace("COMMON_DATUM_LIST(#527,\n    #528)", "COMMON_DATUM_LIST((#527,#528))");
+    assert_ne!(brackets, text);
+    let right = parse(brackets.as_bytes()).unwrap();
+    assert!(right.report.bare_lists.is_empty());
+    assert_eq!(file.data[&529].parts, right.data[&529].parts);
+    let again = parse(print(&file).unwrap().as_bytes()).unwrap();
+    assert!(again.report.bare_lists.is_empty());
+    assert_eq!(again.data[&529].parts, right.data[&529].parts);
+    // Three members, twice in one instance: one report. A single member is taken as it is.
+    let file = parse(
+        wrap("#1=A(COMMON_DATUM_LIST(#1,#1,#1),COMMON_DATUM_LIST(#1,#1));\n#2=A(COMMON_DATUM_LIST(#1));").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(file.report.bare_lists, [1]);
+    let ("COMMON_DATUM_LIST", Param::List(l)) = (match &file.data[&1].parts[0].1[0] {
+        Param::Typed(n, p) => (n.as_str(), &**p),
+        other => panic!("{other:?}"),
+    }) else {
+        panic!()
+    };
+    assert_eq!(l.len(), 3);
+    assert!(matches!(&file.data[&2].parts[0].1[0], Param::Typed(_, p) if matches!(**p, Param::Ref(1))));
+    for bad in ["#1=A(LENGTH_MEASURE(1.,2.));", "#1=A(COMMON_DATUM_LIST());", "#1=A(COMMON_DATUM_LIST(#1,));"] {
+        assert!(matches!(parse(wrap(bad).as_bytes()), Err(StepError::Malformed { .. })), "{bad}");
+    }
+}

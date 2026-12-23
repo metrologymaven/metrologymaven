@@ -375,9 +375,10 @@ pub fn fmt_uncertainty(
     if class == fid_kunc::EvidenceClass::Uec0 {
         return Ok(UncertaintyText::NotEvaluated(ctx.catalog.text("report.uec.not_evaluated").to_owned()));
     }
-    // The sentence that has to be in the same cell (D-108 rule 3) has no place here yet, so there is no number.
-    if record.statement.marks().contains(&fid_kunc::Mark::KernelUnreleased) {
-        return Err(unformattable(rid, "kernel_unreleased"));
+    // What is doubtful has to be in the same cell (D-108 rule 3) and has no place there yet, so there is no number.
+    // That holds for every mark that keeps a release from resting on it.
+    if let Some(mark) = record.statement.marks().iter().find(|m| m.blocks_release()) {
+        return Err(unformattable(rid, mark.wire()));
     }
     let class_label = Label::Uec(class).text(ctx.catalog);
     let Some(exp) = record.statement.expanded() else {

@@ -1,0 +1,31 @@
+[package]
+name = "fid-unc-fit"
+description = "Metrology Maven uncertainty models made from the fitted features of a project: unc.derive_circle_model@1 (spec node UNC.MODEL.CONTRIB.FEAT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Handler contract and typed bus errors (CORE.BUS). Layer engine, the same layer as this crate.
+fid-bus = { path = "../fid-bus" }
+# Canonical JSON (CORE.JRN.CANON). Layer model.
+fid-canon = { path = "../fid-canon" }
+# The frame of a circle in space (KRN.LSQ). Layer kernel.
+fid-fit = { path = "../fid-fit" }
+# The stored value of a fitted feature (KRN.LSQ.CMD). Layer engine.
+fid-fit-cmd = { path = "../fid-fit-cmd" }
+# The points of a point set, and the value of an element (GEO.TYPES.GIVEN). Layer engine.
+fid-geo-cmd = { path = "../fid-geo-cmd" }
+# The model, its operators and every number here (UNC.MODEL.GRAPH.SCHEMA, UNC.MODEL.CONTRIB). Layer kernel.
+fid-kunc = { path = "../fid-kunc" }
+# The active stage (CORE.PRJ.STAGE). Layer model.
+fid-project = { path = "../fid-project" }
+# The state view as the tree reads it (CORE.PRJ.TREE). Layer engine.
+fid-project-cmd = { path = "../fid-project-cmd" }
+# The registry definition (CORE.REG.DEF). Layer model.
+fid-registry = { path = "../fid-registry" }
+
+[lints]
+workspace = true
