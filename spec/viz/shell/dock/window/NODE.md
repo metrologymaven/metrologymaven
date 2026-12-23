@@ -229,6 +229,9 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 - **Scroll bars** show the place and cannot be dragged.
 - **Found by a reader, not cured.** A second place on which the pointer rests is not read while the first is still being read, until the pointer moves. A comparison that could not be read again (`Snapshot::unread`) is missing without a word, and where the entry of its colour map is the one that cannot be read, the field gets no usual scale. A file chosen from a projects folder is named by its handle and misses the sentence about project folders. No command gives an `attention` yet.
 - **Realistic look.** With tolerance limits a band that straddles a limit is partly metal, and no row of the key says so; no command of the window gives limits yet. The report prints the note about the actual that the window leaves out for a turned scan.
+- **The reason during a slow turn.** In a window of 1280 by 800 the line "Measuring view while the part is turned" takes a row of its own, so the view becomes 38 pixels lower and the part jumps at the start and the end of each turn. It belongs over the picture or in the status bar.
+- **A scan that is turned after its comparison** is not shown in place of the first one, against REQ-075: `make_room` leaves out pairs that are already set aside. The window says that it is not shown.
+- **Compiler.** The crate builds with Rust 1.100. With 1.97 it stops with E0275 (recursion limit) in `start.rs`, as a reader found.
 - **Byte limits in forms.** A limit in bytes of UTF-8 is given in plain letters. Accented letters count double or more, which the form does not say.
 - **Not run.** Windows, macOS, a real graphics card, the file dialog of a real desktop and a screen reader.
 
