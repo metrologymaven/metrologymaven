@@ -4557,67 +4557,64 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     let floor = "0 0 0; 50 0 0; 0 30 0; 50 30 0";
     let plane = |t: &mut Track, name: &str, xyz: &str| {
         let args = [("coordinates", s(xyz)), ("name", s(&format!("{name} dots"))), ("unit", s("mm"))];
-        let dots = text(&go(t, "geo.create_point_set@1", &args).1, "element");
-        text(&go(t, "fit.ls_plane@1", &[("element", s(&dots)), ("name", s(name))]).1, "element")
+        let (entry, dots) = go(t, "geo.create_point_set@1", &args);
+        let fit = [("element", s(&text(&dots, "element"))), ("name", s(name))];
+        (entry, text(&go(t, "fit.ls_plane@1", &fit).1, "element"))
     };
-    let limits = |name: &str, of: [&str; 2]| {
-        [
+    let height = |t: &mut Track, name: &str, top: &str, floor: &str| {
+        let args = [
             ("angular_threshold", CValue::Num(0.002)),
-            ("inputs", CValue::Arr(of.map(s).to_vec())),
+            ("inputs", CValue::Arr(vec![s(top), s(floor)])),
             ("lower_deviation", s("-0.05 mm")),
             ("name", s(name)),
             ("nominal", s("20 mm")),
             ("upper_deviation", s("0.05 mm")),
             ("variant", s("plane_plane_distance")),
-        ]
+        ];
+        go(t, "construct.relate_elements@1", &args);
     };
     let hand = [plane(&mut t, "Hand top", &points("20.031")), plane(&mut t, "Hand floor", floor)];
-    go(&mut t, "construct.relate_elements@1", &limits("Hand height", [&hand[0], &hand[1]]));
+    height(&mut t, "Hand height", &hand[0].1, &hand[1].1);
+    // The part that the program is recorded from.
+    let (from, top) = plane(&mut t, "Top", &points("20.044"));
+    let below = plane(&mut t, "Floor", floor).1;
+    height(&mut t, "Height", &top, &below);
     let template = [("template", s("tmpl:char-table")), ("title", s("Block"))];
     let report = text(&go(&mut t, "report.apply_template@1", &template).1, "report_id");
-
-    let step = |n: u32, command: &str, args: &str, bind: &str| {
-        let id = written_step(n);
-        format!(
-            r#"{{"args":{{{args}}},"bind":"{bind}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
-        )
-    };
-    let dots = |name: &str, from: &str| {
-        format!(r#""coordinates":{{{from}}},"name":{{"literal":"{name}"}},"unit":{{"literal":"mm"}}"#)
-    };
-    let fit = |name: &str, of: &str| format!(r#""element":{{"expr":"{of}.element"}},"name":{{"literal":"{name}"}}"#);
-    let height = r#""angular_threshold":{"literal":0.002},"inputs":{"expr":"[top.element, floor.element]"},"lower_deviation":{"literal":"-0.05 mm"},"name":{"literal":"Height"},"nominal":{"literal":"20 mm"},"upper_deviation":{"literal":"0.05 mm"},"variant":{"literal":"plane_plane_distance"}"#;
-    let export = |name: &str| {
-        format!(
-            r#""{name}":{{"literal":"{{serial}}"}},"resolved":{{"literal":"{report}"}},"root":{{"literal":"root:work"}}"#
-        )
-    };
-    let to = |ending: &str| export("name").replace("{serial}", &format!("{{serial}}.{ending}"));
-    let main = [
-        step(1, "geo.create_point_set", &dots("Top dots", r#""expr":"measured""#), "top_dots"),
-        step(2, "geo.create_point_set", &dots("Floor dots", &format!(r#""literal":"{floor}""#)), "floor_dots"),
-        step(3, "fit.ls_plane", &fit("Top", "top_dots"), "top"),
-        step(4, "fit.ls_plane", &fit("Floor", "floor_dots"), "floor"),
-        step(5, "construct.relate_elements", height, "height"),
-        step(6, "report.export_html", &to("html"), "html"),
-        step(7, "report.export_pdf", &to("pdf"), "pdf"),
-        step(8, "report.export_csv", &export("base"), "csv"),
-    ];
-    let doc = format!(
-        r#""main":[{}],"meta":{{"shared_elements":["{report}"]}},"params":[{{"name":"measured","required":true,"type":"string"}}],"subroutines":[],"variables":[]"#,
-        main.join(",")
-    );
-    let digest = written(&mut t, &base, &doc);
+    let mut to = String::new();
+    for (command, name, file) in [
+        ("report.export_html@1", "name", "block.html"),
+        ("report.export_pdf@1", "name", "block.pdf"),
+        ("report.export_csv@1", "base", "block"),
+    ] {
+        to = go(&mut t, command, &[("resolved", s(&report)), ("root", s("root:work")), (name, s(file))]).0;
+    }
+    let (id, digest) = program_of(&mut t, &from, &to, &[]);
+    let mut digest = lifted(&mut t, &id, &digest);
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    for (step, name) in [(&steps[0], "measured"), (&steps[2], "floor")] {
+        let value = [
+            ("arg", s("coordinates")),
+            ("expected_digest", s(&digest)),
+            ("name", s(name)),
+            ("program", s(&id)),
+            ("step", s(step)),
+        ];
+        digest = text(&go(&mut t, "program.lift_value@1", &value).1, "draft_digest");
+    }
+    let mut runs = Vec::new();
     for (serial, z) in [("SN-1", "20.012"), ("SN-2", "20.074")] {
-        let binding = obj(&[("measured", s(&points(z)))]);
-        let ran = done(try_out(&mut t, &digest, &[("binding", binding), ("serial", s(serial))]));
+        let binding = obj(&[("floor", s(floor)), ("measured", s(&points(z)))]);
+        let ran = trial(&mut t, &id, &digest, &[("binding", binding), ("serial", s(serial))]);
         assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        runs.push(text(&ran, "run_id"));
     }
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-    for (serial, own, off, other) in
-        [("SN-1", "20.012", "0.012", ["SN-2", "20.074"]), ("SN-2", "20.074", "0.074", ["SN-1", "20.012"])]
+    for (run, (serial, own, off, other)) in runs
+        .iter()
+        .zip([("SN-1", "20.012", "0.012", ["SN-2", "20.074"]), ("SN-2", "20.074", "0.074", ["SN-1", "20.012"])])
     {
-        let shown = words_of(&read(&format!("{serial}.html")));
+        let shown = words_of(&read(&format!("block-{run}.html")));
         let not_here = shown.split_once("Not in this report").unwrap_or_else(|| panic!("{shown}")).1;
         assert!(not_here.contains("2 point sets are not in this report: Top dots, Floor dots."), "{not_here}");
         for expected in [
@@ -4635,17 +4632,19 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         assert_eq!(shown.contains("is outside its limits"), serial == "SN-2", "{shown}");
         // The height is among the values, with its limits, so it is not listed a second time as not compared.
         assert!(!shown.contains("Not compared.") && !shown.contains("in this project"), "{shown}");
-        for name in ["html", "pdf"] {
-            assert!(!read(&format!("{serial}.{name}")).is_empty());
-        }
+        assert!(
+            shown.contains(&format!("Serial: {serial}")) || shown.contains(&format!("Serial: |{serial}")),
+            "{shown}"
+        );
+        assert!(read(&format!("block-{run}.pdf")).starts_with(b"%PDF"));
         let tables: Vec<_> = std::fs::read_dir(&base)
             .unwrap()
-            .filter_map(|e| Some(e.unwrap().file_name().into_string().unwrap()).filter(|n| n.starts_with(serial)))
+            .filter_map(|e| Some(e.unwrap().file_name().into_string().unwrap()).filter(|n| n.contains(run)))
             .filter(|n| n.ends_with(".csv"))
             .collect();
         let tables: String = tables.iter().map(|n| String::from_utf8(read(n)).unwrap()).collect();
         assert!(tables.contains(own), "{tables}");
-        for strange in ["Hand", "20.031", other[0], other[1]] {
+        for strange in ["Hand", "20.031", "20.044", other[0], other[1]] {
             assert!(!shown.contains(strange) && !tables.contains(strange), "{strange}: {shown}\n{tables}");
         }
     }

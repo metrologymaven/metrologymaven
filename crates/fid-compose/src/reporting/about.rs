@@ -158,6 +158,36 @@ fn label_stages(payload: &mut CValue, labels: &BTreeMap<Uuid, String>) {
     }
 }
 
+/// Says at the values that the project has an uncertainty for that it is not used here. The records of the report do not
+/// have it, and without this they would be called "not evaluated".
+fn not_used(payload: &mut CValue, evaluated: &BTreeSet<Uuid>) {
+    match payload {
+        CValue::Obj(o) => {
+            let of = match o.get("record_id") {
+                Some(Str(id)) => Uuid::parse(id).ok(),
+                _ => None,
+            };
+            if of.is_some_and(|id| evaluated.contains(&id)) {
+                o.values_mut().for_each(say_not_used);
+            } else {
+                o.values_mut().for_each(|v| not_used(v, evaluated));
+            }
+        }
+        Arr(all) => all.iter_mut().for_each(|v| not_used(v, evaluated)),
+        _ => {}
+    }
+}
+
+fn say_not_used(of: &mut CValue) {
+    match of {
+        CValue::Obj(o) => o.values_mut().for_each(say_not_used),
+        Arr(all) => all.iter_mut().for_each(say_not_used),
+        Str(s) if s == "not evaluated" => *s = "not used here".to_owned(),
+        Str(s) if s == "uncertainty not evaluated" => *s = "uncertainty not used here".to_owned(),
+        _ => {}
+    }
+}
+
 /// The starter templates sort by the ID of the characteristic. The IDs here come from a digest, so a person
 /// would see no order in them. Such a table gets the order of the names instead.
 fn by_name(payload: &mut CValue) {
@@ -555,10 +585,7 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
     blocks.into_iter().enumerate().filter_map(kept).collect()
 }
 
-/// `report` with what it is about and what stands out above the results, with its sources below them and with
-/// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
-/// Which `values` the project has an uncertainty for that the report does not show. None if it has none for them. The
-/// other tables call all of them "not evaluated".
+/// Which `values` the project has an uncertainty for that the report does not show. None if it has none for them.
 fn uncertain(values: &[Value]) -> Option<String> {
     let with: Vec<&Value> = values.iter().filter(|i| i.evaluated).collect();
     let (n, all) = (with.len(), values.len());
@@ -577,6 +604,8 @@ fn uncertain(values: &[Value]) -> Option<String> {
     Some(format!("The project has an uncertainty for {of} that this report does not use yet: {named}.{others}"))
 }
 
+/// `report` with what it is about and what stands out above the results, with its sources below them and with
+/// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn add(
     report: ResolvedReport,
@@ -602,6 +631,7 @@ pub(super) fn add(
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
         by_name(&mut block.payload);
         label_stages(&mut block.payload, &labels);
+        not_used(&mut block.payload, &data.evaluated);
     }
 
     let undecided = match run {

@@ -1090,6 +1090,9 @@ fn an_uncertainty_of_the_project_is_neither_denied_nor_given_to_others() {
     pc.done(&["unc", "declare-uncertainty", "--char", "C1", "--U", "0.004", "--unit", "mm", "--source", "Gauge study"]);
     for (format, shown) in shown("after") {
         assert!(contains(&shown, one) && !contains(&shown, none), "{format}: {shown}");
+        // The table of results tells them apart too, and says of neither what is not so.
+        assert!(!contains(&shown, "Uncertainty of every value"), "{format}: {shown}");
+        assert!(contains(&shown, "not used here") && contains(&shown, "not evaluated"), "{format}: {shown}");
     }
     // A height that was measured here has none, and page 1 and the note under the table agree on that.
     distance(&pc, "Height", &block(&pc), &LIMITS);

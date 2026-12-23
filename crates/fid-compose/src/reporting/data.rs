@@ -129,6 +129,8 @@ pub(super) struct Data {
     pub left_out: Vec<LeftOut>,
     /// What the report is of: `this project`, or `this run` on the branch of a program run.
     pub here: &'static str,
+    /// The records of the values that the project has an uncertainty for ([`Value::evaluated`]).
+    pub evaluated: BTreeSet<Uuid>,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -583,6 +585,7 @@ impl Data {
             files: vec![],
             left_out: vec![],
             here: if only.is_some() { "this run" } else { "this project" },
+            evaluated: BTreeSet::new(),
             namespace,
             project,
             entities: BTreeMap::new(),
@@ -682,9 +685,12 @@ impl Data {
             self.model.characteristics.push(item);
             characteristics.insert(requirement, id);
         }
-        for (one, _) in found {
+        for (one, i) in found {
             let Some(characteristic) = characteristics.get(&one.requirement) else { continue };
-            self.result(&one, *characteristic, head)?;
+            let id = self.result(&one, *characteristic, head)?;
+            if self.values.get(i).is_some_and(|value| value.evaluated) {
+                self.evaluated.insert(id);
+            }
         }
         Ok(())
     }
@@ -809,7 +815,7 @@ impl Data {
         Ok((id, item))
     }
 
-    fn result(&mut self, one: &Found, characteristic: Uuid, head: &Digest) -> Result<(), BusError> {
+    fn result(&mut self, one: &Found, characteristic: Uuid, head: &Digest) -> Result<Uuid, BusError> {
         let unit = Unit::of(&one.requirement.unit).ok_or_else(|| bad("unknown unit"))?;
         let of = match &one.from {
             From::Import { result, .. } => text(result, "id")?.to_owned(),
@@ -825,7 +831,7 @@ impl Data {
         )?;
         self.entities.insert(id, (EntityKind::Result, bytes(&result_record(one, unit.si, head)?)?));
         self.model.results.push(ResultItem { id, characteristic, stage: one.stage });
-        let From::Import { result, record } = &one.from else { return Ok(()) };
+        let From::Import { result, record } = &one.from else { return Ok(id) };
         let statement = bytes(get(result, "uncertainty")?)?;
         let digest = Digest::from_bytes(fid_canon::digest_bytes(&statement).0);
         self.statements.insert(digest, statement);
@@ -844,7 +850,7 @@ impl Data {
             return Err(bad("the record of the import does not belong to this project"));
         }
         self.metadata.transcriptions.insert(id, source);
-        Ok(())
+        Ok(id)
     }
 
     fn at(&self, kind: EntityKind, bytes: &[u8]) -> AtHead {
