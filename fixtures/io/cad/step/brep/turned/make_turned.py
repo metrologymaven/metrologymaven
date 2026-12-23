@@ -6,6 +6,9 @@ An independent program (through the Python package `cadquery-ocp`, 7.8.1.1; a to
 makes, measures and writes them. In its memory every edge is used once in each direction; in the file
 the edges of the torus face are used twice in the same one. `python3 make_turned.py [DIR]` writes the
 files and `values.json` (mm2, mm3, and the area of the torus faces).
+
+`boss_edges_aside.stp` is not from here: a reviewer of the reader made it with the same program, a boss with
+rounds whose edges are moved off their faces by 1e-3 mm in random directions (own shape, CC-BY-4.0).
 """
 import json
 import math

@@ -430,3 +430,39 @@ fn a_rounded_part_that_is_inside_out_is_refused_or_right() {
         assert!(refused(got) || outside && same_extent(got, want), "{name}");
     }
 }
+
+/// Edges that lie a micrometre off their faces get their trimming curves anew. Those say as much about seams and
+/// folds as any other, so the part is not refused for them.
+#[test]
+fn a_rounded_part_with_edges_a_little_aside_is_read() {
+    let [got] = &read(&records("turned/boss_edges_aside.stp"))[..] else { panic!() };
+    assert!(got.adjustments.iter().any(|a| a.code == AdjustmentCode::TrimmedAtTolerance));
+    assert!(got.adjustments.iter().any(|a| a.code == AdjustmentCode::BoundsTurned));
+    assert!(!refused(got) && !told(got), "{:?} {:?} {:?}", got.turned, got.unsure, got.blind);
+    assert!(got.body.shells().iter().all(|s| s.closed()));
+}
+
+/// REQ-015: the program cuts a ball into two faces. With both senses wrong each names the rest of the ball, in
+/// which the other one lies.
+#[test]
+fn two_halves_with_a_wrong_sense_are_refused() {
+    for name in ["ball_cap", "ball_half", "cavity"] {
+        let good = records(&format!("cut/{name}.stp"));
+        let balls: Vec<u64> = good.iter().filter(|r| r.contains("SPHERICAL_SURFACE")).map(|r| number(r)).collect();
+        let on_ball = |r: &str| balls.iter().any(|n| r.contains(&format!(",#{n},")));
+        let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i]) && on_ball(&good[i])).collect();
+        assert_eq!(faces.len(), 2, "{name}");
+        let mut bad = good.clone();
+        faces.iter().for_each(|&at| turn_face(&mut bad, at, Wrong::Sense));
+        let [got] = &read(&bad)[..] else { panic!("{name}") };
+        assert!(faces.iter().all(|&at| got.turned.contains(&number(&good[at]))), "{name}: {:?}", got.turned);
+    }
+}
+
+/// Loose faces of one ball that overlap a little where they meet are common, and no fault.
+#[test]
+fn patches_of_a_ball_that_overlap_a_little_are_none_of_them_turned() {
+    let [got] = &read(&records("cut/patches_overlap.stp"))[..] else { panic!() };
+    assert_eq!(got.body.faces().len(), 2);
+    assert!(!refused(got), "{:?} {:?} {:?}", got.turned, got.unsure, got.blind);
+}

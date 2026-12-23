@@ -10,6 +10,11 @@
 //! - **A smooth edge.** Two faces that go on in one direction there become, with one of them turned, a fold:
 //!   both lie on the same side of their edge. A solid has no edge of that kind, except as a knife.
 //!
+//! And one thing shows it of several faces together: two faces of one solid never lie on the same place of the
+//! same surface. When a ball is cut into two faces and both have the wrong sense, each of them is the other
+//! part of the ball, and the two overlap. Patches of a ball that overlap by less than an edge may lie aside are
+//! common in files of loose faces, and say nothing.
+//!
 //! A face with none of them is `open`. The smaller part is taken for what is meant: with the flag of such a face
 //! turned it would be the larger one, and no comparison is made with that. (A true larger part with a wrong
 //! flag is then read as the smaller one: a hollow in the place of a knob.) Of two halves nothing can be
@@ -23,7 +28,7 @@ use fid_geo_cad::{
 };
 use fid_geo_nurbs::{AnalyticSurface, Curve, Surface};
 
-use crate::geom::place::{cross, dot};
+use crate::geom::place::{cross, dot, sub};
 
 /// Two faces fold, or go on smoothly, when the angle between their directions away from the edge is within
 /// about 2 degrees of 0, or of 180 [unverified: a choice of this program].
@@ -36,6 +41,15 @@ const BESIDE: f64 = 1e-3;
 const GRID: [usize; 2] = [24, 16];
 /// How far from half a part is still told as half.
 const HALF: f64 = 0.03;
+/// Two surfaces no further apart than this, in metres, are one.
+const SAME_M: f64 = 1e-7;
+/// Surfaces are looked up by their numbers in steps of this; no step of a drawing is a multiple of it.
+const CELL_M: f64 = 1.37e-6;
+/// How deep a point has to lie in two faces, in metres, to be in both: as far as an edge may lie aside.
+const DEEP_M: f64 = 2.5e-4;
+/// The grid on the part of the surface that one face goes over, and up to how many faces it is made for.
+const OWN: [usize; 2] = [12, 12];
+const MANY: usize = 32;
 
 /// What is known of the endless faces of a body.
 #[derive(Debug, Default)]
@@ -63,8 +77,22 @@ fn is_endless(body: &Body, face: FaceIx) -> bool {
 }
 
 /// The parameters of the edge of `c` on its face at the edge parameter `t`, and the step to a nearby place.
-fn on_face(pcurves: &Pcurves, c: CoedgeIx, t: f64) -> Option<([f64; 2], [f64; 2])> {
-    let Ok(TrimCurve::Derived { uv, t: ts, .. }) = pcurves.curves.get(c.index())? else { return None };
+fn on_face(pcurves: &Pcurves, c: CoedgeIx, range: [f64; 2], t: f64) -> Option<([f64; 2], [f64; 2])> {
+    let (uv, ts) = match pcurves.curves.get(c.index())? {
+        Ok(TrimCurve::Derived { uv, t, .. }) => (uv, t),
+        Ok(TrimCurve::Imported(p)) => {
+            let [t0, t1] = range;
+            let h = (t1 - t0) * 1e-4;
+            let at = |t: f64| match (p.as_line(), p.as_nurbs()) {
+                (Some((o, d)), _) => Some([o[0] + t * d[0], o[1] + t * d[1]]),
+                (_, Some(n)) => n.eval(t, 0).ok().map(|d| [d.p[0], d.p[1]]),
+                _ => None,
+            };
+            let (a, b) = (at((t - h).max(t0))?, at((t + h).min(t1))?);
+            return Some((at(t)?, [b[0] - a[0], b[1] - a[1]]));
+        }
+        Err(_) => return None,
+    };
     uv.windows(2).zip(ts.windows(2)).find_map(|(p, s)| {
         let ([a, b], [ta, tb]) = (p, s) else { return None };
         if ta == tb || !((*ta <= t && t <= *tb) || (*tb <= t && t <= *ta)) {
@@ -82,7 +110,7 @@ fn beside_seam(body: &Body, pcurves: &Pcurves, index: &TrimIndex, c: CoedgeIx) -
     let chart = index.chart();
     let (mut inside, mut outside) = (0usize, 0usize);
     for part in PLACES {
-        let Some((uv, step)) = on_face(pcurves, c, t0 + (t1 - t0) * part) else { continue };
+        let Some((uv, step)) = on_face(pcurves, c, [t0, t1], t0 + (t1 - t0) * part) else { continue };
         // Across the seam: the periodic direction in which it runs less.
         let run = |k: usize, p: Option<f64>| p.map(|p| (step[k].abs() / p, k, p));
         let across = [run(0, chart.period_u), run(1, chart.period_v)].into_iter().flatten();
@@ -166,7 +194,7 @@ fn away(body: &Body, pcurves: &Pcurves, c: CoedgeIx, t: f64) -> Option<[f64; 3]>
     let coedge = body.coedge(c)?;
     let face = body.face(body.r#loop(coedge.r#loop())?.face())?;
     let along = tangent(body.edge(coedge.edge())?.curve()?, t)?;
-    let ([u, v], _) = on_face(pcurves, c, t)?;
+    let ([u, v], _) = on_face(pcurves, c, body.edge(coedge.edge())?.param_range(), t)?;
     let at = match (face.surface().as_analytic(), face.surface().as_nurbs()) {
         (Some(a), _) => a.eval(u, v, 1).ok()?,
         (_, Some(n)) => n.eval(u, v, 1).ok()?,
@@ -244,6 +272,91 @@ fn part_of(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<f64> {
     Some(mine / whole).filter(|x| x.is_finite())
 }
 
+/// Whether two surfaces without an end are the same, up to the digits of a file.
+fn same_surface(a: &AnalyticSurface, b: &AnalyticSurface) -> bool {
+    let near = |a: [f64; 3], b: [f64; 3], by: f64| {
+        let d = sub(a, b);
+        dot(d, d) <= by * by
+    };
+    match (a, b) {
+        (AnalyticSurface::Sphere(a), AnalyticSurface::Sphere(b)) => {
+            near(a.placement().origin(), b.placement().origin(), SAME_M) && (a.radius() - b.radius()).abs() <= SAME_M
+        }
+        (AnalyticSurface::Torus(a), AnalyticSurface::Torus(b)) => {
+            let ((r, t), (s, w)) = (a.radii(), b.radii());
+            let (x, y) = (a.placement().axis(), b.placement().axis());
+            near(a.placement().origin(), b.placement().origin(), SAME_M)
+                && (near(x, y, 1e-6) || near(x, y.map(|c| -c), 1e-6))
+                && (r - s).abs() <= SAME_M
+                && (t - w).abs() <= SAME_M
+        }
+        _ => false,
+    }
+}
+
+/// The faces on balls and rings that share a part of their surface with another face, wide enough that it is
+/// no edge that lies a little aside.
+fn overlapping(body: &Body, indexes: &BTreeMap<FaceIx, TrimIndex>) -> BTreeSet<FaceIx> {
+    let mut groups: BTreeMap<[i64; 5], Vec<(FaceIx, &TrimIndex, &AnalyticSurface)>> = BTreeMap::new();
+    for (&f, index) in indexes {
+        let Some(s) = body.face(f).and_then(|x| x.surface().as_analytic()) else { continue };
+        let (o, [r, t]) = match s {
+            AnalyticSurface::Sphere(b) => (b.placement().origin(), [b.radius(), -1.0]),
+            AnalyticSurface::Torus(b) => (b.placement().origin(), [b.radii().0, b.radii().1]),
+            _ => continue,
+        };
+        let key = [o[0], o[1], o[2], r, t].map(|x| (x / CELL_M).round() as i64);
+        groups.entry(key).or_default().push((f, index, s));
+    }
+    let mut out = BTreeSet::new();
+    for group in groups.values() {
+        let Some(&(_, _, s)) = group.first() else { continue };
+        let all: Vec<_> = group.iter().filter(|g| same_surface(s, g.2)).collect();
+        if all.len() < 2 {
+            continue;
+        }
+        let (tau, right) = (std::f64::consts::TAU, std::f64::consts::FRAC_PI_2);
+        let whole = match s {
+            AnalyticSurface::Sphere(_) => [[0.0, tau], [-right, right]],
+            _ => [[0.0, tau], [0.0, tau]],
+        };
+        // Points all over the surface, and more on each face where there are not too many of them.
+        let mut points = grid(s, whole, GRID);
+        for (_, index, own) in all.iter().filter(|_| all.len() <= MANY) {
+            let mut part = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+            for g in index.segments() {
+                for (k, r) in part.iter_mut().enumerate() {
+                    *r = [r[0].min(g.bbox[0][k]), r[1].max(g.bbox[1][k])];
+                }
+            }
+            if part.iter().flatten().all(|x| x.is_finite()) {
+                points.extend(grid(own, part, OWN));
+            }
+        }
+        for p in points {
+            let inside = |(_, index, own): &(FaceIx, &TrimIndex, &AnalyticSurface), near: f64| {
+                own.invert(p).is_ok_and(|f| matches!(classify_uv(index, f.u, f.v, near), Ok(TrimClass::Inside)))
+            };
+            let here: Vec<_> = all.iter().filter(|g| inside(g, DEFAULT_TOL_M)).collect();
+            if here.len() < 2 {
+                continue;
+            }
+            let deep: Vec<FaceIx> = here.into_iter().filter(|g| inside(g, DEEP_M)).map(|g| g.0).collect();
+            if deep.len() > 1 {
+                out.extend(deep);
+            }
+        }
+    }
+    out
+}
+
+/// Points of a surface in the middle of the fields of a grid over a part of its parameters.
+fn grid(s: &AnalyticSurface, part: [[f64; 2]; 2], [across, up]: [usize; 2]) -> Vec<[f64; 3]> {
+    let at = |r: [f64; 2], i: usize, n: usize, off: f64| r[0] + (r[1] - r[0]) * (i as f64 + off) / n as f64;
+    let all = (0..across * up).map(|k| [at(part[0], k % across, across, 0.47), at(part[1], k / across, up, 0.53)]);
+    all.filter_map(|[u, v]| s.eval(u, v, 0).ok().map(|d| d.p)).collect()
+}
+
 /// Looks at every endless face of `body`. `indexes` has the trimming of the faces that can be decided, and
 /// `known` the faces that are turned for another reason: nothing is concluded from an edge with one of them.
 pub(super) fn regions(
@@ -301,6 +414,7 @@ pub(super) fn regions(
         }
     }
     out.proven = out.turned.clone();
+    out.turned.extend(overlapping(body, indexes));
     for (&f, with) in fold.iter().filter(|(f, _)| asked(**f)) {
         // Of two endless faces that fold, the one that goes on smoothly elsewhere is right.
         let doubted = |g: &FaceIx| !asked(*g) || sound.contains(g);
