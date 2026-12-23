@@ -236,10 +236,15 @@ fn a_thread_that_breaks_off() {
 
 /// A thread that panics in the middle of its block. The block is missing, so the run ends there with an error; the
 /// other threads would wait for it for ever if nobody said whose block it was. With one thread it is the same.
+///
+/// A run has 4 blocks of 10 000 trials here, and 4 threads. Nobody starts a fifth block before one is finished, so the
+/// first 10 000 calls are all in a block that counts. A later one can be in a block that a thread began in advance: if
+/// the run ends before that block, nothing was lost, and the result has to be that of a run without a break.
 #[test]
 fn a_thread_that_breaks_off_in_a_block() {
+    let whole = mcm(&sum(), 7, &[("max_trials", 40_000.0)]).unwrap();
     for threads in [1.0, 4.0] {
-        for at in [3, 15_000] {
+        for at in [3, 9_000, 15_000] {
             let (tell, told) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut w = sum();
@@ -247,7 +252,10 @@ fn a_thread_that_breaks_off_in_a_block() {
                 let _ = tell.send(mcm(&w, 7, &[("max_trials", 40_000.0), ("threads", threads)]));
             });
             let got = told.recv_timeout(std::time::Duration::from_secs(60)).expect("it hangs or panics");
-            assert_eq!(got.unwrap_err(), PropagateError::Internal("a thread broke off"), "{threads} {at}");
+            match got {
+                Ok(got) if threads > 1.0 && at > 10_000 => assert_eq!(got, whole, "{threads} {at}"),
+                got => assert_eq!(got, Err(PropagateError::Internal("a thread broke off")), "{threads} {at}"),
+            }
         }
     }
 }
