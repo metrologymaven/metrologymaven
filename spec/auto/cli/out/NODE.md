@@ -45,7 +45,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **REQ-AUTO.CLI.OUT-002** The CLI shall map outcomes to exit codes as: 0 committed, computed or dry_run; 1 internal error; 2 usage error; 3 refused by side-effect policy; 4 command failed; 5 cancelled; 6 `not_run` timeout; 7 `no_reply` timeout; 8 request filed for a human.
 - **REQ-AUTO.CLI.OUT-003** The exit-code table shall be defined once in code and the CLI reference page listing it shall be generated from that definition.
 - **REQ-AUTO.CLI.OUT-004** Without `--json`, the CLI shall print the outcome, the journal entry hash when committed and the error code and message when failed.
-- **REQ-AUTO.CLI.OUT-005** For the computed result of `journal.replay_exact@1` and `journal.replay_verify@1`, the CLI shall exit 0 only if the aggregate is `IDENTICAL` and neither the trusted head nor the signature was found wrong; 9 if the replay found a difference, another head than the trusted one or an invalid signature; 5 if it was cancelled; and 10 if anything was not checked.
+- **REQ-AUTO.CLI.OUT-018** For the computed result of `journal.replay_exact@1` and `journal.replay_verify@1`, the CLI shall exit 0 only if the aggregate is `IDENTICAL` and neither the trusted head nor the signature was found wrong; 9 if the replay found a difference, another head than the trusted one or an invalid signature; 5 if it was cancelled; and 10 if anything was not checked.
 
 ## Acceptance criteria
 
@@ -54,7 +54,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **AC-3** Given fake-bus scripts for each outcome in the table, then each exit code matches REQ-AUTO.CLI.OUT-002.
 - **AC-4** Given a run that emits warnings and progress under `--json`, then stdout still contains exactly one line.
 - **AC-5** Given `cargo xtask gen-surfaces`, then `docs/cli/exit-codes.md` is generated and equals the table in code.
-- **AC-6** Given replay reports with each aggregate, trusted head and signature, then the exit codes match REQ-AUTO.CLI.OUT-005, and a report without an aggregate is 10.
+- **AC-23** Given replay reports with each aggregate, trusted head and signature, then the exit codes match REQ-AUTO.CLI.OUT-018, and a report without an aggregate is 10.
 
 ## Design
 
