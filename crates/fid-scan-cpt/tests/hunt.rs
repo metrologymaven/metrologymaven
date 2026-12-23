@@ -1517,8 +1517,8 @@ fn hunt(seed: u64, rounds: u64, good: bool, show: bool, few: bool) -> Tally {
 #[test]
 fn no_defect_is_larger_than_the_statement_says() {
     let t = hunt(77, 1, false, true, true);
-    assert_eq!((t.small, t.silent), (0, 0), "{t:?}");
-    assert!(t.tested > 200, "{t:?}");
+    assert_eq!((t.small, t.silent, t.map_small), (0, 0, 0), "{t:?}");
+    assert!(t.tested > 200 && t.mapped > 300, "{t:?}");
 }
 
 /// The parts by which this search brought down the rules that once said CONFORMS: a crack over a table, a hole in a
@@ -1539,7 +1539,7 @@ fn the_defects_that_were_once_called_good_show() {
 #[ignore = "a long search; run with --release"]
 fn search_for_hidden_defects() {
     let t = hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), false, true, false);
-    assert_eq!((t.small, t.silent), (0, 0), "{t:?}");
+    assert_eq!((t.small, t.silent, t.map_small), (0, 0, 0), "{t:?}");
 }
 
 /// One part again: `HUNT_ONE=kind,form,seed`, as a long run names it.
@@ -1586,7 +1586,6 @@ fn beside_a_riser(beside: f64) -> (f64, Option<f64>) {
 }
 
 #[test]
-#[ignore = "fails: within 0.01 mm of a riser every deviation is read too small"]
 fn a_point_right_beside_a_riser_is_not_within_the_limits() {
     let all = [0.02, 0.011, 0.009, 0.004, 0.001].map(|x| (x, beside_a_riser(x)));
     println!("beside the riser, points within the limits and could_miss: {all:?}");
@@ -1633,7 +1632,7 @@ const BROKE: [(usize, usize, u64); 31] = [
 
 /// The quick look at a new version: under a minute, where the long searches take many.
 #[test]
-#[ignore = "fails: the parts that broke the claim at 5bba6ba4; run with --release"]
+#[ignore = "31 parts, half a minute; run with --release"]
 fn the_parts_that_broke_the_claim_hold() {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let still = std::sync::Mutex::new(Vec::new());

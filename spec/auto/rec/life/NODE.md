@@ -9,8 +9,6 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
-built_in: [fid-program-rec]
-built_pr: 309
 satisfies: [REQ-AUTO.REC-005, REQ-AUTO.REC-006, REQ-AUTO.REC-007, REQ-AUTO.REC-009]
 covers: []
 depends_on: [AUTO.PROG.FMT, AUTO.REC.ADOPT, CORE.BUS]
@@ -86,6 +84,8 @@ The lifecycle state machine draft → registered → released → deprecated (pl
 - **Added by the #309 review (maintainer decisions):** `program.open_draft@1` / `script.open_draft@1` (W2, branch rule, journaled, replayed) are the only way to open a new draft from a frozen version (REQ-005). `register` refuses with `conflict` when the content equals any registered, released or deprecated version of the lineage, so a deprecation cannot be undone by re-registering; queries by digest take the most restrictive state. Register events carry the frozen canonical bytes, so the journal is their durable record and replay needs no drafts.
 - **Open: draft-level script provenance.** Who authored a script draft's content is not tracked yet (there is no script edit path). Registration therefore uses the version-level records `AUTO.REC.ADOPT` keeps: if any non-human authorship of the same content exists, a person who registers it is not recorded as its author and it needs `script.adopt_version@1`. Content an agent wrote outside any recorded registration and a person then registers is still recorded as the person's; closing that needs provenance recorded at script edit time (owner: the script edit path, with `AUTO.REC.ADOPT`).
 - Commands added: `program.open_draft@1`, `script.open_draft@1`. Errors added to the Design list: `artifact_not_found`, `unadopted_version` (script release), `policy_refused`, `bad_params`, `journal`, `request_failed`, `internal`.
+- **On the bus (2026-12-22).** The ten commands and the two of `AUTO.REC.ADOPT` run on the project bus (`fid_program_rec::bus`): the state is folded from committed entries at the call's head, bound to their verified origin (`fid_program_rec::state`). Follow-up (a) is closed: the release gate runs `program.check@1` against the running manifest. The shipped `fid` has no presence provider, so no person can be confirmed there and the W3 commands stay refused from a terminal.
+- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. Every command that writes lifecycle state on the working branch is refused, not only the W3 ones: `register`, `unregister` and `open_draft` with `not_agent_branch`. So nobody can register, release or run a program through `fid`, and AC-1 is met only on the library and on a project opened by a test. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so `built_in` is not set.
 
 ## Children
 

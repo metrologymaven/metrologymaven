@@ -1,0 +1,111 @@
+{
+ "description": "whole sphere r 0.05 m with one edge, the arc t = -2 to 2 of the great circle in the xz-plane, through both poles and used both ways: at each pole the azimuth turns by exactly half a period",
+ "license": "CC-BY-4.0",
+ "body_id": "51175117511751175117511751175117",
+ "vertices": [
+  {
+   "point": [
+    -0.02080734182735712,
+    0.0,
+    -0.04546487134128409
+   ]
+  },
+  {
+   "point": [
+    -0.02080734182735712,
+    0.0,
+    0.04546487134128409
+   ]
+  }
+ ],
+ "edges": [
+  {
+   "start": 0,
+   "end": 1,
+   "range": [
+    -2.0,
+    2.0
+   ],
+   "curve": {
+    "type": "circle",
+    "radius": 0.05,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     -1.0,
+     0.0
+    ],
+    "ref_dir": [
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   "label": "e-slit"
+  }
+ ],
+ "coedges": [
+  {
+   "edge": 0,
+   "sense": "reversed",
+   "pcurve": null,
+   "label": "c-back"
+  },
+  {
+   "edge": 0,
+   "sense": "same",
+   "pcurve": null,
+   "label": "c-there"
+  }
+ ],
+ "loops": [
+  {
+   "coedges": [
+    0,
+    1
+   ],
+   "outer": true,
+   "label": "l-slit"
+  }
+ ],
+ "faces": [
+  {
+   "surface": {
+    "type": "sphere",
+    "radius": 0.05,
+    "origin": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "ref_dir": [
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   "sense": "same",
+   "loops": [
+    0
+   ],
+   "label": "f-sphere"
+  }
+ ],
+ "shells": [
+  {
+   "faces": [
+    0
+   ],
+   "closed": false
+  }
+ ]
+}

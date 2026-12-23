@@ -364,6 +364,69 @@ fn lower_orders_are_prefixes_of_order_two() {
 
 // ---------------------------------------------------------------- AC-2, AC-3
 
+/// The octant of a sphere of radius `r` about `at` as a rational biquadratic patch whose edge
+/// `v = 1` is the pole `at + (0, 0, r)`, or the same with the parameters exchanged.
+fn octant(r: f64, at: [f64; 3], swap: bool) -> NurbsSurface {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let (ring, arc) = ([[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let w1 = [1.0, h, 1.0];
+    let (mut ctrl, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..3 {
+        for j in 0..3 {
+            let (a, b) = if swap { (j, i) } else { (i, j) };
+            let p = [r * ring[a][0] * arc[b][0], r * ring[a][1] * arc[b][0], r * arc[b][1]];
+            ctrl.push([p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
+            weights.push(w1[a] * w1[b]);
+        }
+    }
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    NurbsSurface::new(NurbsSurfaceParts {
+        degree_u: 2,
+        degree_v: 2,
+        knots_u: knots.clone(),
+        knots_v: knots,
+        n_u: 3,
+        n_v: 3,
+        ctrl,
+        weights: Some(weights),
+        periodic_u: false,
+        periodic_v: false,
+    })
+    .unwrap()
+}
+
+/// REQ-003 at a rational pole whose derivative is rounding noise instead of zero: at every
+/// parameter of the pole's edge the point is degenerate, and beside the pole the normal comes
+/// back as soon as the noise allows one.
+#[test]
+fn a_rational_pole_has_no_normal() {
+    for (r, at) in [(13.0, [0.0; 3]), (0.013, [0.0; 3]), (0.013, [0.4, -0.3, 0.7]), (1.0 / 3.0, [1e3, 0.0, -1e3])] {
+        for swap in [false, true] {
+            let s = octant(r, at, swap);
+            let place = |u: f64, v: f64| if swap { (v, u) } else { (u, v) };
+            for k in 0..=1000 {
+                let u = f64::from(k) / 1000.0;
+                let (a, b) = place(u, 1.0);
+                let d = s.eval(a, b, 2).unwrap();
+                let ctx = format!("r {r} at {at:?} swap {swap} u {u}: {:?}", if swap { d.sv } else { d.su });
+                assert_eq!(d.regularity, Some(Regularity::Degenerate), "{ctx}");
+                assert_eq!((d.normal(), s.normal(a, b)), (Ok(None), Ok(None)), "{ctx}");
+                assert_eq!((d.curvature(), s.curvature(a, b)), (Ok(None), Ok(None)), "{ctx}");
+                // The distance from the pole at which the noise is a millionth of |S_u|.
+                let size = r + at.iter().map(|x| x.abs()).sum::<f64>();
+                let (a, b) = place(u, 1.0 - 1e-7 * size / r);
+                let d = s.eval(a, b, 2).unwrap();
+                let n = d.normal().unwrap().unwrap();
+                let sign = if swap { -1.0 } else { 1.0 };
+                for i in 0..3 {
+                    assert!((n[i] * sign - (d.p[i] - at[i]) / r).abs() < 1e-6 * size / r, "{ctx}: {n:?}");
+                }
+                assert!(d.curvature().unwrap().is_some());
+            }
+        }
+    }
+}
+
 /// AC-2: the NURBS sphere at its poles is degenerate, with finite derivatives, no normal and no
 /// curvature (never a NaN normal).
 #[test]

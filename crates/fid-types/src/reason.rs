@@ -9,6 +9,7 @@
 /// outcome and in cells of a CSV file, so they have no full stop and no comma.
 pub const REASONS: &[(&str, &str)] = &[
     ("instrument_missing", "no measuring device was named for the uncertainty"),
+    ("kernel_unreleased", "the uncertainty was calculated by a version that has not been released"),
     ("label_only", "taken over from another program and not decided here"),
     ("model_missing", "no measurement model was given for the uncertainty"),
     ("no_rule_bound", "no decision rule was set"),

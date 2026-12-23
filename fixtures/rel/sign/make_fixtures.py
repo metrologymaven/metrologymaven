@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixtures of ECO.REL.SIGN.CUSTODY (CC-BY-4.0 project data) and an independent reference.
 
-Writes a release that was approved (ok/, ok-approval.json) and whose Windows and .rpm files a system signed
+Writes a release that was approved (ok/, ok-approval.json) and whose .rpm was signed
 afterwards, an LTS release (lts/, lts-approval.json), a nightly build (nightly/), and the statements,
 envelopes, OpenSSH signatures and records `rel sign` has to make of them. All signatures are computed here, with the
 Ed25519 and PAE code of fixtures/dsse/make_fixtures.py (Python only, checked against RFC 8032).
@@ -116,6 +116,23 @@ def record(digest, tag, changed):
     return canon({"changed_by_signing": rows, **who, "tag": tag})
 
 
+def rpm(name, signature=b""):
+    """The four parts of an .rpm: lead, signature header (268 RSA signature, 273 digest of the header), header,
+    payload."""
+    def header(tags):
+        store = b"".join(value for _, _, _, value in tags)
+        rows, at = b"", 0
+        for tag, kind, count, value in tags:
+            rows += struct.pack(">IIII", tag, kind, at, count)
+            at += len(value)
+        h = b"\x8e\xad\xe8\x01" + bytes(4) + struct.pack(">II", len(tags), len(store)) + rows + store
+        return h + bytes(-len(h) % 8)
+    main = header([(1000, 6, 1, b"header of it!\0")])
+    digest = [(273, 6, 1, sha(main).encode() + b"\0")]
+    signed = [(268, 7, len(signature), signature)] if signature else []
+    return b"\xed\xab\xee\xdb" + bytes(92) + header(signed + digest) + main + name.encode()
+
+
 def with_files(doc, files):
     """The document with the digests and sizes of these files."""
     return canon({**doc, "artefacts": [
@@ -136,12 +153,14 @@ def build():
     rows += [{**row, "name": f"{a['name']}.spdx.json", "url": row["url"].replace(base, a["name"])} for a in rows]
     manifest["artefacts"] = sorted(rows, key=lambda a: a["name"])
     packages = [a["name"] for a in rows if a["kind"] == "package"]
-    before = {n: f"unsigned {n}\n".encode() for n in packages}
-    after = {n: b"signed, so longer: " + b if signed_by_system(n) else b for n, b in before.items()}
+    # The .msi and .zip stay as they are here; rel/same has the tests of what a signature changes in them.
+    before = {n: rpm(n) if ".rpm" in n else f"content of {n}\n".encode() for n in packages}
+    after = {n: rpm(n, b"a signature") if ".rpm" in n else b for n, b in before.items()}
     before |= {f"{n}.spdx.json": sbom(n, before[n]) for n in packages}
     after |= {f"{n}.spdx.json": sbom(n, after[n]) for n in packages}
     changed = sorted(n for n in before if before[n] != after[n])
-    assert len(changed) == 6
+    assert len(changed) == 2
+    system = sorted(n for n in before if signed_by_system(n))
 
     def drafts(files):
         feed = read("expected-stable.json")
@@ -163,8 +182,8 @@ def build():
     ok = {**before, **drafts(before), "release-gates.json": gates("stable", "v1.4.0")}
     out["ok-approval.json"], digest = approval(ok, "v1.4.0")
     out |= {f"ok/presign/{n}": b for n, b in ok.items()}
-    out |= {f"ok/signed/{n}": after[n] for n in changed}
-    found = [{"name": n, "sha256": sha(after[n]), "signature": "verified"} for n in changed if not n.endswith(".spdx.json")]
+    out |= {f"ok/signed/{n}": after[n] for n in system}
+    found = [{"name": n, "sha256": sha(after[n]), "signature": "verified"} for n in system if not n.endswith(".spdx.json")]
     out["ok/os-readiness.json"] = canon({"channel": "stable", "files": found, "mode": "production", "verdict": "pass"})
     stable = statements(drafts(after), after, "1.4.0", "stable")
     stable["signing-record.json"] = record(digest, "v1.4.0", [(n, before[n], after[n]) for n in changed])

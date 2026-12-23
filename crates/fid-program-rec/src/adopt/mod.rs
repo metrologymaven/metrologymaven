@@ -49,9 +49,10 @@ pub use command::{
     CLI_ADOPT_STEPS, CLI_ADOPT_VERSION, MCP_ADOPT_STEPS, MCP_ADOPT_VERSION,
 };
 pub use event::AdoptEvent;
+pub(crate) use replay::reapply;
 pub use replay::{replay, AdoptReplayed, RecordedEntry, ReplayedProvenance};
 
-use fid_bus::principal::{Principal, PrincipalKind};
+use fid_bus::principal::{Principal, PrincipalKind, PrincipalRef};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_program::{Program, Uuid7};
 use fid_types::Digest;
@@ -62,6 +63,13 @@ use std::fmt;
 pub const ADOPT_STEPS_COMMAND: &str = "program.adopt_steps@1";
 /// Command ID of the script version adoption command.
 pub const ADOPT_VERSION_COMMAND: &str = "script.adopt_version@1";
+/// Both commands of this module.
+pub const COMMANDS: [&str; 2] = [ADOPT_STEPS_COMMAND, ADOPT_VERSION_COMMAND];
+
+/// Whether `s` is an adoption command, `name@major`.
+pub fn is_adopt_command(s: &str) -> bool {
+    COMMANDS.contains(&s)
+}
 /// The branch every adoption is written to: adoption is human-only, and a person writes the
 /// working branch.
 pub const WORKING_BRANCH: &str = "working";
@@ -218,7 +226,11 @@ impl fmt::Display for AdoptError {
         match self {
             AdoptError::BadParams { reason } => write!(f, "bad_params: {reason}"),
             AdoptError::PolicyRefused { reason } => write!(f, "policy_refused: {reason}"),
-            AdoptError::ProgramNotFound { program } => write!(f, "program_not_found: {program}"),
+            AdoptError::ProgramNotFound { program } => {
+                let how =
+                    "steps are adopted in the open draft of a program: unregister one that is registered, open a draft of one that is released";
+                write!(f, "program_not_found: {program} has no open draft; {how}")
+            }
             AdoptError::StaleReview { current } => write!(f, "stale_review: the program is now {current}"),
             AdoptError::UnknownStep { step } => write!(f, "unknown_step: {step}"),
             AdoptError::UnknownVersion { target } => write!(f, "unknown_version: {target}"),
@@ -236,7 +248,54 @@ impl std::error::Error for AdoptError {}
 /// Deepest nesting [`step_contents`] reads: the program format's limit plus the document.
 const MAX_CONTENT_DEPTH: usize = fid_program::MAX_DEPTH + 2;
 
-/// The content digest of every step of `program`: SHA-256 of the step's canonical JSON as
+/// The document without the content of its steps: the header, the subroutines' signatures, and the
+/// IDs of the steps in their nesting and order.
+fn frame(doc: &BTreeMap<String, CValue>) -> CValue {
+    fn bones(steps: &CValue) -> CValue {
+        let CValue::Arr(steps) = steps else { return CValue::Null };
+        let one = |s: &CValue| {
+            let CValue::Obj(o) = s else { return CValue::Null };
+            let mut out = BTreeMap::new();
+            for (k, v) in o {
+                match (k.as_str(), v) {
+                    ("step_id", v) => out.insert(k.clone(), v.clone()),
+                    ("body" | "else_body", v) => out.insert(k.clone(), bones(v)),
+                    ("branches", CValue::Arr(bs)) => {
+                        let body = |b: &CValue| match b {
+                            CValue::Obj(b) => b.get("body").map_or(CValue::Null, bones),
+                            _ => CValue::Null,
+                        };
+                        out.insert(k.clone(), CValue::Arr(bs.iter().map(body).collect()))
+                    }
+                    _ => None,
+                };
+            }
+            CValue::Obj(out)
+        };
+        CValue::Arr(steps.iter().map(one).collect())
+    }
+    let mut out = doc.clone();
+    if let Some(main) = out.get_mut("main") {
+        *main = bones(main);
+    }
+    if let Some(CValue::Arr(subs)) = out.get_mut("subroutines") {
+        for s in subs {
+            if let CValue::Obj(s) = s {
+                if let Some(body) = s.get_mut("body") {
+                    *body = bones(body);
+                }
+            }
+        }
+    }
+    CValue::Obj(out)
+}
+
+/// The content digest of every step of `program`, and under the program's own ID that of what is
+/// no step: parameters and their defaults, variants, variables, metadata with its element links,
+/// subroutine signatures, and which steps there are in which order. `None` also when a step has the
+/// program's ID, so that neither can stand for the other.
+///
+/// A step's digest is SHA-256 of the step's canonical JSON as
 /// stored in the program (AUTO.PROG.FMT). A step that holds other steps (`if`, `loop`)
 /// includes them, so changing a nested step also changes its container's content. `None`
 /// when the program cannot be serialised.
@@ -269,6 +328,7 @@ pub fn step_contents(program: &Program) -> Option<BTreeMap<Uuid7, Digest>> {
     let v = parse_with_limits(&bytes, fid_program::MAX_BYTES, MAX_CONTENT_DEPTH).ok()?;
     let CValue::Obj(doc) = v else { return None };
     let mut out = BTreeMap::new();
+    let whole = to_canonical_bytes(&frame(&doc)).ok()?;
     if let Some(CValue::Arr(main)) = doc.get("main") {
         walk(main, &mut out)?;
     }
@@ -280,6 +340,9 @@ pub fn step_contents(program: &Program) -> Option<BTreeMap<Uuid7, Digest>> {
                 }
             }
         }
+    }
+    if out.insert(program.program_id, Digest::from_bytes(digest_bytes(&whole).0)).is_some() {
+        return None;
     }
     Some(out)
 }
@@ -383,7 +446,12 @@ impl ProvenanceStore {
     /// principal only. A non-human authorship after an adoption makes the target unadopted
     /// again (REQ-004), and so does any content other than the adopted content.
     pub fn record_authorship(&mut self, target: Target, content: Digest, principal: &Principal, journal_entry: u64) {
-        let kind = principal.kind();
+        self.record_author(target, content, &principal.reference(), journal_entry);
+    }
+
+    /// [`ProvenanceStore::record_authorship`] for a principal read from a verified journal entry.
+    pub(crate) fn record_author(&mut self, target: Target, content: Digest, author: &PrincipalRef, journal_entry: u64) {
+        let kind = author.kind;
         let mark = Mark { entry: journal_entry, content, human: is_person(kind) };
         let st = self.state.entry(target.clone()).or_default();
         st.author = Some(later(st.author, mark));
@@ -391,7 +459,7 @@ impl ProvenanceStore {
             target,
             content,
             principal_kind: kind,
-            principal_id: principal.id().as_str().to_owned(),
+            principal_id: author.id.as_str().to_owned(),
             journal_entry,
         });
     }
@@ -403,6 +471,26 @@ impl ProvenanceStore {
         let st = self.state.entry(target.clone()).or_default();
         st.adoption = Some(later(st.adoption, mark));
         self.adoptions.push(Adoption { target, content, human_id: human_id.to_owned(), digest, journal_entry: entry });
+    }
+
+    /// The store as it was when journal entry `entry` was judged: the records of earlier entries.
+    pub(crate) fn before(&self, entry: u64) -> ProvenanceStore {
+        let mut out = ProvenanceStore {
+            authorships: self.authorships.iter().filter(|a| a.journal_entry < entry).cloned().collect(),
+            adoptions: self.adoptions.iter().filter(|a| a.journal_entry < entry).cloned().collect(),
+            state: BTreeMap::new(),
+        };
+        for a in &out.authorships {
+            let mark = Mark { entry: a.journal_entry, content: a.content, human: is_person(a.principal_kind) };
+            let st = out.state.entry(a.target.clone()).or_default();
+            st.author = Some(later(st.author, mark));
+        }
+        for a in &out.adoptions {
+            let mark = Mark { entry: a.journal_entry, content: a.content, human: true };
+            let st = out.state.entry(a.target.clone()).or_default();
+            st.adoption = Some(later(st.adoption, mark));
+        }
+        out
     }
 
     /// Whether `target`, whose current content is `current`, is unadopted. Total: no record at
@@ -419,16 +507,16 @@ impl ProvenanceStore {
         self.state.get(target).is_some_and(|s| s.author.is_some())
     }
 
-    /// Every step of `program`, in document order (AUTO.PROG.FMT: main, then subroutines,
+    /// The program's own ID if its header or step order is unadopted, then every step of
+    /// `program`, in document order (AUTO.PROG.FMT: main, then subroutines,
     /// depth first), that is unadopted for its current content (REQ-005). Steps with no
     /// provenance record count as unadopted; if the program cannot be serialised, every step
     /// does.
     pub fn unadopted_steps(&self, program: &Program) -> Vec<Uuid7> {
         let id = program.program_id;
         let contents = step_contents(program).unwrap_or_default();
-        program
-            .step_ids()
-            .into_iter()
+        std::iter::once(id)
+            .chain(program.step_ids())
             .filter(|s| match contents.get(s) {
                 Some(c) => self.is_unadopted(&Target::Step { program: id, step: *s }, c),
                 None => true,

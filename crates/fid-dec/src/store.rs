@@ -8,6 +8,7 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kdec::rule::RuleRef;
 use fid_replay::ReplayOutcome;
 use fid_store::settings::is_agent_branch;
+use fid_types::Digest;
 use fid_unc::model_store::{AuthorKind, RecordedEntry};
 use fid_unc::results::plan_of;
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,10 +64,22 @@ pub struct ChangeMark {
     pub reason: String,
     /// Who changed it.
     pub by: String,
+    /// What the measurements under the ID were known as then. Empty in events from before this was recorded.
+    pub digests: BTreeSet<Digest>,
 }
 
-/// One result a change concerns: characteristic, result and the rule before.
-pub type Marked = (String, String, Option<RuleRef>);
+/// One result a change concerns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marked {
+    /// Its characteristic.
+    pub characteristic: String,
+    /// Its ID.
+    pub result: String,
+    /// The rule before.
+    pub old_rule: Option<RuleRef>,
+    /// What the measurements under the ID are known as. The same ID can come back with another value, which was not there at the change.
+    pub digests: BTreeSet<Digest>,
+}
 
 /// A committed event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,8 +164,18 @@ fn list<'a>(o: &'a Fields, k: &str) -> Result<&'a [CValue], DecError> {
 }
 
 fn marks_value(marks: &[Marked]) -> CValue {
-    let row =
-        |(c, r, old): &Marked| obj([("characteristic", text(c)), ("old_rule", rule_or_null(old)), ("result", text(r))]);
+    let row = |m: &Marked| {
+        let mut row = BTreeMap::from([
+            ("characteristic".to_owned(), text(&m.characteristic)),
+            ("old_rule".to_owned(), rule_or_null(&m.old_rule)),
+            ("result".to_owned(), text(&m.result)),
+        ]);
+        if !m.digests.is_empty() {
+            let digests = m.digests.iter().map(|d| text(d.as_str()));
+            row.insert("digests".to_owned(), CValue::Arr(digests.collect()));
+        }
+        CValue::Obj(row)
+    };
     CValue::Arr(marks.iter().map(row).collect())
 }
 
@@ -161,7 +184,17 @@ fn change_of(o: &Fields) -> Result<(String, Vec<Marked>), DecError> {
     let mut marks = Vec::new();
     for row in list(o, "marks")? {
         let row = fields(row)?;
-        marks.push((string(row, "characteristic")?, string(row, "result")?, optional_rule(row, "old_rule")?));
+        let mut digests = BTreeSet::new();
+        for d in if row.contains_key("digests") { list(row, "digests")? } else { &[] } {
+            let CValue::Str(d) = d else { return Err(DecError::BadEvent("bad digest")) };
+            digests.insert(Digest::parse(d).map_err(|_| DecError::BadEvent("bad digest"))?);
+        }
+        marks.push(Marked {
+            characteristic: string(row, "characteristic")?,
+            result: string(row, "result")?,
+            old_rule: optional_rule(row, "old_rule")?,
+            digests,
+        });
     }
     Ok((string(o, "reason")?, marks))
 }
@@ -304,9 +337,10 @@ impl Rules {
         self.tenant.as_ref()
     }
 
-    /// The marks of a result, oldest first.
-    pub fn marks(&self, result: &str) -> &[ChangeMark] {
-        self.marks.get(result).map_or(&[], Vec::as_slice)
+    /// The marks of a result with this ID that is known by one of `digests`, oldest first.
+    pub fn marks<'a>(&'a self, result: &str, digests: &'a [Digest]) -> impl Iterator<Item = &'a ChangeMark> + 'a {
+        let all = self.marks.get(result).into_iter().flatten();
+        all.filter(move |m| m.digests.is_empty() || digests.iter().any(|d| m.digests.contains(d)))
     }
 
     /// The binding in force with this ID.
@@ -320,7 +354,7 @@ impl Rules {
         if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return Err(DecError::BadEvent("a change without a usable reason"));
         }
-        for (characteristic, result, old) in marks {
+        for Marked { characteristic, result, old_rule: old, .. } in marks {
             if plan_of(characteristic) != plan_of(result) {
                 return Err(DecError::BadEvent("a mark is on a result of another plan"));
             }
@@ -335,7 +369,7 @@ impl Rules {
 
     fn mark(&mut self, change: &Option<(String, Vec<Marked>)>, rule: &RuleRef, by: &str) {
         let Some((reason, marks)) = change else { return };
-        for (characteristic, result, old_rule) in marks {
+        for Marked { characteristic, result, old_rule, digests } in marks {
             self.marks.entry(result.clone()).or_default().push(ChangeMark {
                 characteristic: characteristic.clone(),
                 result: result.clone(),
@@ -343,6 +377,7 @@ impl Rules {
                 new_rule: rule.clone(),
                 reason: reason.clone(),
                 by: by.to_owned(),
+                digests: digests.clone(),
             });
         }
     }
@@ -365,7 +400,7 @@ impl Rules {
                     let plan = |c: &String| {
                         targets.contains(&Target::Plan(plan_of(c).to_owned())) && self.of_characteristic(c).is_none()
                     };
-                    if change.1.iter().any(|(c, _, _)| !named(c) && !plan(c)) {
+                    if change.1.iter().any(|m| !named(&m.characteristic) && !plan(&m.characteristic)) {
                         return Err(DecError::BadEvent("a mark is on a characteristic the change does not reach"));
                     }
                 }
@@ -389,7 +424,7 @@ impl Rules {
                     return Err(DecError::BadEvent("the previous default is not the one in force"));
                 }
                 let bound = |c: &str| self.of_characteristic(c).is_some() || self.plan_default(c).is_some();
-                if change.iter().flat_map(|(_, marks)| marks).any(|(c, _, _)| bound(c)) {
+                if change.iter().flat_map(|(_, marks)| marks).any(|m| bound(&m.characteristic)) {
                     return Err(DecError::BadEvent("the default does not decide a marked result"));
                 }
                 if let Some(change) = change {

@@ -52,6 +52,8 @@ use super::{
 use crate::adopt::{is_person, ProvenanceStore, ScriptId, Target, UUID7_PATTERN};
 use fid_bus::principal::{Principal, PrincipalRef};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
+use fid_program::interp::links::Elements;
+use fid_program::output::shared_files;
 use fid_program::{Program, Uuid7};
 use fid_registry::def::Projection;
 use fid_registry::{
@@ -273,17 +275,23 @@ pub struct LifeResult {
     pub version: u32,
     #[fid(description = "SHA-256 of the version's canonical bytes: its identity.", pattern = Digest::PATTERN)]
     pub digest: String,
+    #[fid(description = "Of a program: the files every run shares, each as its handle, a blank and its digest.")]
+    pub shared_files: Option<Vec<String>>,
 }
 
 impl LifeResult {
     fn from_event(e: &LifeEvent) -> LifeResult {
-        LifeResult { state: e.state, version: e.version, digest: e.digest.as_str().to_owned() }
+        LifeResult { state: e.state, version: e.version, digest: e.digest.as_str().to_owned(), shared_files: None }
     }
 
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("digest".to_owned(), CValue::Str(self.digest.clone()));
+        if let Some(files) = &self.shared_files {
+            let files = files.iter().map(|f| CValue::Str(f.clone())).collect();
+            o.insert("shared_files".to_owned(), CValue::Arr(files));
+        }
         o.insert("state".to_owned(), CValue::Str(self.state.as_str().to_owned()));
         o.insert("version".to_owned(), CValue::Num(f64::from(self.version)));
         CValue::Obj(o)
@@ -617,6 +625,60 @@ fn check_note(note: Option<&str>) -> Result<Option<String>, LifeError> {
     }
 }
 
+/// AUTO.REC.ADOPT: script registration records who authored the version, so an agent's version
+/// needs a person's adoption before release. Registering is not authoring: if any non-human
+/// authorship of this content is on record, a person who registers (or re-registers) it is not
+/// recorded as its author, so it stays unadopted until a person adopts it with
+/// `script.adopt_version@1`.
+pub(crate) fn registered_by(
+    provenance: &mut ProvenanceStore,
+    script: &ScriptId,
+    digest: Digest,
+    by: &PrincipalRef,
+    entry: u64,
+) {
+    let target = Target::ScriptVersion { script: script.clone(), version: digest };
+    let non_human = provenance.authorships().iter().any(|a| a.target == target && !is_person(a.principal_kind));
+    if !(non_human && is_person(by.kind)) {
+        provenance.record_author(target, digest, by, entry);
+    }
+}
+
+/// Checks one call against `view` and returns the event to commit and the result, changing
+/// nothing: the form a bus handler needs, whose commit comes after it returns. With `before_request` the caller only
+/// wants to ask a person for it, so whether the caller itself may do it does not count.
+pub(crate) fn plan(
+    view: &View<'_>,
+    principal: &Principal,
+    branch: &str,
+    before_request: bool,
+    call: &LifeCall,
+) -> Result<(LifeEvent, LifeResult), LifeError> {
+    if !before_request {
+        authorise(principal, branch, &def_for(call.verb, call.kind))?;
+    }
+    let id = ArtifactId::parse(call.kind, &call.artifact)?;
+    let expected = Digest::parse(&call.expected_digest)
+        .map_err(|_| LifeError::bad("expected_digest is not sha256:<64 lowercase hex>"))?;
+    let note = check_note(call.note.as_deref())?;
+    let actor = Actor { by: principal.id().as_str(), branch };
+    let prepared = prepare(view, call.verb, &id, &expected, &actor, note)?;
+    let mut result = LifeResult::from_event(&prepared.event);
+    if let (Verb::Release, ArtifactId::Program(_)) = (call.verb, &id) {
+        let program = view.store.frozen_bytes(&id, result.version).and_then(|b| Program::parse(b).ok());
+        let pins = program.and_then(|p| Some(shared_files(&p, &Elements::read(&p.meta).ok()?))).unwrap_or_default();
+        result.shared_files = Some(pins.iter().map(|(file, d)| format!("{file} {}", d.as_str())).collect());
+    }
+    Ok((prepared.event, result))
+}
+
+/// Reads the parameters of `command` (`name@major`) strictly.
+pub(crate) fn call_of(command: &str, params: &CValue) -> Result<LifeCall, LifeError> {
+    let (kind, verb) = Verb::from_command(command).ok_or(LifeError::bad("unknown command"))?;
+    let CValue::Obj(o) = params else { return Err(LifeError::bad("params is not an object")) };
+    call_from(kind, verb, o)
+}
+
 fn run(
     ctx: &mut LifeCtx<'_>,
     verb: Verb,
@@ -638,18 +700,7 @@ fn run(
     let entry = ctx.journal.commit(&prepared.event).map_err(|reason| LifeError::Journal { reason: echo(&reason) })?;
     ctx.store.apply(&prepared.change, entry);
     if let (Verb::Register, ArtifactId::Script(script)) = (verb, &id) {
-        // AUTO.REC.ADOPT: script registration records who authored the version, so an agent's
-        // version needs a person's adoption before release. Registering is not authoring: if
-        // any non-human authorship of this content is on record, a person who registers (or
-        // re-registers) it is not recorded as its author, so it stays unadopted until a person
-        // adopts it with `script.adopt_version@1`.
-        let digest = prepared.event.digest;
-        let target = Target::ScriptVersion { script: script.clone(), version: digest };
-        let non_human = ctx.provenance.authorships().iter().any(|a| a.target == target && !is_person(a.principal_kind));
-        let person_over_non_human = non_human && is_person(ctx.principal.kind());
-        if !person_over_non_human {
-            ctx.provenance.record_authorship(target, digest, ctx.principal, entry);
-        }
+        registered_by(ctx.provenance, script, prepared.event.digest, &ctx.principal.reference(), entry);
     }
     Ok(LifeResult::from_event(&prepared.event))
 }
@@ -660,7 +711,7 @@ fn run(
     id = "program.register",
     major = 1,
     title = "Register program",
-    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch.",
+    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch. In this version an agent cannot run a program nor try it out: a person starts the run, with fid program run.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,

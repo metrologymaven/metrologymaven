@@ -25,6 +25,7 @@ mod poly;
 mod quantities;
 mod recompute;
 mod record;
+mod refusals;
 mod repair;
 mod scans;
 mod sect;
@@ -61,7 +62,7 @@ pub struct Error {
 }
 impl Error {
     fn new(code: &'static str) -> Self {
-        Self { code, detail: String::new() }
+        Self { code, detail: refusals::words(code).to_owned() }
     }
     fn with(code: &'static str, detail: String) -> Self {
         Self { code, detail }
@@ -70,6 +71,10 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 fn bad() -> Error {
     Error::new("scan.cloud.invalid_parameter")
+}
+/// A refusal of the parameters that says which and why.
+fn wrong(why: impl Into<String>) -> Error {
+    Error::with("scan.cloud.invalid_parameter", why.into())
 }
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
@@ -115,7 +120,7 @@ impl Registration {
         let doubt = |code, words: &str| PairFit {
             warnings: vec![code],
             condition_number: None,
-            pose_uncertainty: None,
+            pose_uncertainty_at_least: None,
             weakness: Some(words.into()),
         };
         let unknown = "it is not known how well this registration fixes the pose of the scans";
@@ -132,8 +137,9 @@ impl Registration {
 pub struct PairFit {
     pub warnings: Vec<&'static str>,
     pub condition_number: Option<f64>,
-    /// Predicted standard deviation in metres of the point that the pose places worst.
-    pub pose_uncertainty: Option<f64>,
+    /// At least so large is the standard deviation in metres of the point that the pose places worst. It is a lower
+    /// bound and no uncertainty.
+    pub pose_uncertainty_at_least: Option<f64>,
     /// The warning about a weak pose in words, with the direction it is weak in.
     pub weakness: Option<String>,
 }

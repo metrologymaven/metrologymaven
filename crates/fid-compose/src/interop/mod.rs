@@ -98,6 +98,11 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
         };
         io.insert(RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?, access, r.path());
     }
+    if let Some(guard) = roots.guard().cloned() {
+        let told = guard.clone();
+        io.guard_reads(move |handle, file| guard.pass(&handle.replacen("root://", "root:", 1), file));
+        io.tell_lost_reads(move |handle, why| told.lost(&handle.replacen("root://", "root:", 1), why));
+    }
     Ok(io)
 }
 /// Direct IO.REG uses root://id/..., while policy::fs uses root:id/....
@@ -278,7 +283,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     } else {
         let input = records::rows(tree, view)?;
         let range = text(args, "stages")?;
-        let (stages, run) = records::stages(tree, &input, range)?;
+        let (stages, run) = records::stages(host.namespace, tree, &input, range)?;
         let (writer, params, rows) = command::export_plan(&host.id, &Obj(values), &run, &stages)
             .map_err(|e| bad(format!("{} {} {}", e.code, e.at, e.column)))?;
         // PiWeb names a directory. Authorize the exact, derived DFQ against

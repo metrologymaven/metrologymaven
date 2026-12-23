@@ -642,6 +642,22 @@ fn a_doubtful_pose_decides_nothing() {
     }
     let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
     assert_eq!(verdict(&report, &point), clean());
+    // A scan whose registration did not settle is not judged, and it gives no value: neither alone nor merged with
+    // one that is judged.
+    let line = format!("cloud register-pair --moving {} --fixed {}", id(3), id(2));
+    let (made, _) =
+        cli(&mut w.state.project, &format!("{line} --accept-not-converged --max-iterations 1 --max-samples 1000"))
+            .unwrap();
+    let marker = |c: Uuid| w.state.project.cloud(c).unwrap().registration.clone().unwrap().marker;
+    assert_eq!(marker(made[0]).status().as_str(), "not_converged");
+    let line = format!("cloud merge-clouds --clouds {} {}", made[0], made[1]);
+    let merged = cli(&mut w.state.project, &line).unwrap().0[0];
+    for actual in [made[0], merged] {
+        let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
+        let r = row(&report, &point);
+        assert_eq!(verdict(&report, &point), said("NONE", "no_match"), "{r:?}");
+        assert!(num(field(field(field(r, "statement"), "not_judged"), "scan_in_doubt")) > 0., "{r:?}");
+    }
 }
 
 /// AC-10: the +x face is 0.2 mm out with a tolerance of 0.1 mm; nothing makes it pass.

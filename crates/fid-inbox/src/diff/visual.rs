@@ -22,7 +22,8 @@ impl VisualDiffDescriptor {
         let ids = |rows: &[EntityDelta]| rows.iter().map(|d| d.id.clone()).collect();
         let mut out = Self {
             source_head: diff.source.head.ok_or_else(journal_error)?,
-            target_head: diff.target.head.ok_or_else(journal_error)?,
+            // A target without an entry has the head that the journal gives for that.
+            target_head: diff.target.head.unwrap_or(Digest::TOMBSTONE),
             added: ids(&diff.added),
             changed: ids(&diff.changed),
             removed: ids(&diff.removed),

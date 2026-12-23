@@ -19,20 +19,38 @@
 //!    classified.
 //! 3. **Boundary polygons.** Loops in face order, coedges in loop order, each coedge's samples
 //!    in its own direction ([`CoedgeUv`](super::edge::CoedgeUv)): a mesh point is a shared
-//!    vertex index plus its uv. A coedge without uv is [`FaceFailReason::Uv`]; a loop that winds a period
-//!    in TRIM's lifted chart (a band without a seam edge) is [`FaceFailReason::WindingLoop`]. Chart copies follow GEO.CAD.TOPO.TRIM: in a periodic
-//!    direction `P` each coedge after the first is shifted by `-round((s - e) / P) P` (`s` its
-//!    first uv, `e` the previous coedge's last uv), and on a face with one periodic direction
-//!    TRIM's seam lifts are added (the second use of an edge whose two uses coincide on a period
-//!    line, a sphere's meridian or a cone's side line up to its apex, goes one period to the
-//!    material side). Consecutive points with the
+//!    vertex index plus its uv. A coedge without uv is [`FaceFailReason::Uv`]. On a face with one
+//!    periodic direction every coedge is moved by the whole periods GEO.CAD.TOPO.TRIM gave it (its
+//!    neighbour's copy, a half turn at a pole or an apex to the material side, and the seam
+//!    lifts: the second use of an edge whose two uses coincide on a period line, a sphere's
+//!    meridian or a cone's side line up to its apex, goes one period to the material side); with
+//!    two, each coedge after the first by `-round((s - e) / P) P` (`s` its first uv, `e` the
+//!    previous coedge's last uv). Consecutive points with the
 //!    same vertex index whose uv agree within [`JOIN_REL`] relative per coordinate are one
 //!    point, the first one's uv kept (coedge joints, loop closure: a closed edge's two ends
 //!    differ by rounding); any other pair of points with the same uv is
-//!    [`FaceFailReason::SelfIntersectingBoundary`] (a pinch or slit). Consecutive points with different uv are joined by a segment: a
+//!    [`FaceFailReason::SelfIntersectingBoundary`] (a pinch), except along a slit, an edge the
+//!    face uses twice in the same chart copy: its two sides are the same vertices, and the
+//!    face lies on both sides of it. Consecutive points with different uv are joined by a segment: a
 //!    TESS.EDGE segment when they are consecutive samples of one coedge, else a connector
 //!    (a pole of a sphere, a joint whose two pcurves disagree). A loop with fewer than three
 //!    distinct points is [`FaceFailReason::DegenerateLoop`].
+//!
+//!    3a. **Periodic faces** (`tess::cut`). At a pole or an apex a loop goes on along the pole's line
+//!    towards the material side (`-u` when the material lies below it), a period more or less
+//!    than TRIM's chart has it. If then a loop winds a period, or the loops bound no polygon
+//!    that holds the face (a clockwise loop alone, a hole in another copy than its outer loop),
+//!    the face is cut open along chart lines into one polygon. The points of a cut are new
+//!    points `S(u, v)`, once for each side ([`FaceMesh::twins`]), at the seed spacing, and each
+//!    of its segments is checked to be an edge of exactly one triangle on each side. A face that
+//!    cannot be cut is [`FaceFailReason::Cut`].
+//!
+//!    3b. **Another axis.** Near a pole a straight line of the chart is far from the short way
+//!    between two samples. When the face of a sphere fails a check of rules 3a, 6 or 8, it is
+//!    meshed once more in the chart of the same sphere about that one of twelve other axes whose
+//!    poles keep farthest from the boundary ([`FaceNote::ChartTurned`]), with the same checks and
+//!    with a work bound of its own. Vertices are still given in the face's own chart, each in
+//!    `[0, 2 pi)`. When that fails too, the first reason is returned.
 //! 4. **Metric chart.** `S_u` and `S_v` at the centre of the boundary's uv box give
 //!    `su = 2^round(log2 |S_u|)` and `sv = 2^round(log2 |S_v|)` (mantissa compared with
 //!    `sqrt 2`). Only these two lengths at that one point are used: the shear `S_u . S_v`
@@ -44,8 +62,8 @@
 //!    [`CURVATURE_GRID`]^2 grid of the uv box (degenerate points skipped and counted; that the
 //!    grid maximum bounds the face is \[unverified\] for NURBS). The spacing is
 //!    `h = sqrt(8 t / kappa)`, the chord of an arc of radius `1 / kappa` whose sagitta is `t`;
-//!    `kappa = 0` (a plane) gives no seeds. `t` (`chordal_m`) only sets this seed spacing: the
-//!    mesh is not claimed to meet a chordal bound, which GEO.CAD.TESS.REFINE owns. The metric box `W x H` gets `nx = ceil(W / h)`,
+//!    `kappa = 0` (a plane) gives no seeds. `t` (`chordal_m`) only sets this seed spacing; what
+//!    the mesh is held to is rule 9. The metric box `W x H` gets `nx = ceil(W / h)`,
 //!    `ny = ceil(H / h)` cells and the seeds `x0 + (W i) / nx`, `y0 + (H j) / ny` for
 //!    `0 < i < nx`, `0 < j < ny`, row-major (`j` outer). More than `max_seeds` seeds widens
 //!    `h` by 5/4 until they fit ([`FaceNote::SeedSpacingWidened`]). A seed closer than
@@ -56,7 +74,9 @@
 //!    ([`FaceFailReason::Budget`] `{ what: "buckets" }` before the next one is stored). Since
 //!    `(nx - 1)(ny - 1) <= max_seeds` with `nx, ny >= 2`, `nx * ny <= 4 max_seeds`, so the
 //!    bucket list holds at most `4 REG_PER_CELL max_seeds` entries of 16 bytes (32 MiB at the
-//!    default 2^16 seeds).
+//!    default 2^16 seeds). On a cone whose apex belongs to the face there are no seeds, because
+//!    two of them on one ruling and the apex lie on a line; there, and on a face cut open, the
+//!    line of a pole or apex is divided at the columns of the seed grid.
 //! 6. **Triangulation.** Four box corners (outside every loop), then the boundary points in
 //!    list order, then the seeds in row-major order are inserted one at a time (walk from the
 //!    last triangle, split, Lawson flips while the opposite vertex is strictly inside the
@@ -66,11 +86,8 @@
 //!    open segment, is [`FaceFailReason::SelfIntersectingBoundary`] (AC-4). The new edges are
 //!    flipped back to constrained Delaunay.
 //! 7. **Region.** Triangles are coloured by parity of boundary segments crossed from the box
-//!    corner; odd parity is the face (outer loop minus holes, AC-2). On a periodic chart
-//!    GEO.CAD.TOPO.TRIM puts the material on the left of each loop, which for a clockwise
-//!    non-winding loop is the rest of the period band, not the polygon; such a face (the
-//!    meridian hemisphere and the cone sector of `fixtures/geo/cad/topo`) fails the centroid
-//!    check below rather than being meshed on the wrong side.
+//!    corner; odd parity is the face (outer loop minus holes, AC-2). Rule 3a
+//!    has made the polygon the face on a periodic chart.
 //! 8. **Output and checks.** A triangle with two corners on the same shared vertex index (a
 //!    sphere pole: two chart points of one surface point) has zero area in 3-D and is dropped
 //!    ([`FaceNote::PoleTrianglesDropped`]). Triangles are counterclockwise in uv for a `Same`
@@ -80,15 +97,24 @@
 //!    `(B - A) x (C - A)` must agree with the face's outward normal `+-(S_u x S_v)` at the
 //!    centroid by more than [`ORIENT_MARGIN`] times the product of their lengths
 //!    ([`FaceFailReason::OrientationMismatch`]); every TESS.EDGE segment must be an edge of
-//!    exactly one triangle ([`FaceFailReason::BoundaryNotConforming`], REQ-002). Near a
-//!    singular chart point (a cone apex, where every `u` maps to one point) a triangle that
-//!    fans from the point to two vertices of one parameter line is collinear in 3-D; the
-//!    orientation check refuses it, so such faces fail rather than return a degenerate
-//!    triangle.
+//!    exactly one triangle (of two on a slit), and no two triangles may run from one point to another (the two sides
+//!    of a cut being one point) ([`FaceFailReason::BoundaryNotConforming`], REQ-002). A triangle
+//!    of the apex and two boundary points on one ruling (a hole with a straight side towards the
+//!    apex) is collinear in 3-D and refused here.
 //!    [`FaceChecks`] counts every check made. Vertices are listed boundary points first (list
 //!    order), then seeds (row-major), only those a triangle uses; each triangle starts at its
 //!    smallest vertex number (orientation kept) and the list is sorted, so the output does not
 //!    depend on memory layout (REQ-006).
+//! 9. **Distance from the surface.** The centroid and the three side midpoints of every triangle
+//!    are measured against the untrimmed surface: an analytic one in closed form, a NURBS one by
+//!    projection from the parameters of the point, which never gives less than the true distance.
+//!    The largest is [`FaceMesh::deviation_m`]. It may be [`FAR_CHORDS`]` * t`, or as many times
+//!    the sagitta of the spacing used, where the grid of rule 5 is least curved, if `max_seeds`
+//!    widened it, and twice the distance of the
+//!    midpoints of the boundary segments, which the caller sampled. Beyond that the face is meshed again with seeds as much closer ([`FaceNote::SeedsCloser`]), as long as that
+//!    helps; a face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle
+//!    that runs through the inside of a part never comes out. Points between the four are not
+//!    measured: a guaranteed bound is GEO.CAD.TESS.REFINE's.
 //!
 //! # Bounds
 //!
@@ -105,14 +131,15 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use super::cut::{self, Chart};
 use super::edge::{EdgeTess, UvError};
 use super::predicates::{incircle, orient};
 use crate::topo::model::{Body, CoedgeIx, FaceIx, LoopIx, Sense, TopologyId};
 use crate::topo::pcurve::{hypot, larger, Pcurves, Surf, DEFAULT_TOL_M};
 use crate::topo::trim::{classify_uv, TrimClass, TrimError, TrimIndex, Undecidable};
-use fid_geo_nurbs::Surface;
+use fid_geo_nurbs::{AnalyticSurface, Surface};
 
 /// Default bound on the interior seeds of one face: 2^16.
 pub const DEFAULT_MAX_SEEDS: usize = 65_536;
@@ -133,6 +160,14 @@ pub const ORIENT_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
 /// Bucket registrations allowed per seed cell (the memory bound of the seed clearance test).
 pub const REG_PER_CELL: usize = 8;
+/// Rule 9: how many chordal tolerances a triangle may lie from the surface. A right triangle of the
+/// seed grid has a circumradius of `h / sqrt 2` and stays within `kappa h^2 / 4 = 2 t`; this allows
+/// one of twice that radius.
+pub const FAR_CHORDS: f64 = 8.0;
+/// Most times a face is meshed again with closer seeds.
+const MAX_CLOSER: usize = 5;
+/// Newton steps of the projection onto a NURBS surface.
+const FOOT_STEPS: usize = 8;
 /// Seed spacing growth when the seeds exceed `max_seeds`.
 const WIDEN: f64 = 1.25;
 /// Cells of the seed grid per direction above which the grid is refused (2^24).
@@ -145,9 +180,9 @@ const NONE: u32 = u32::MAX;
 /// Tolerances and limits of [`mesh_face`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FaceMeshParams {
-    /// Chordal tolerance `t`, metres; finite and positive. It only sets the seed spacing
-    /// `sqrt(8 t / kappa)`; the mesh is not claimed to be within `t` of the surface
-    /// (GEO.CAD.TESS.REFINE owns that).
+    /// Chordal tolerance `t`, metres; finite and positive. It sets the seed spacing
+    /// `sqrt(8 t / kappa)`; the mesh can be some [`FAR_CHORDS`]` * t` from the surface (rule 9), and
+    /// [`FaceMesh::deviation_m`] says how far it is. (A bound of `t` is GEO.CAD.TESS.REFINE's.)
     pub chordal_m: f64,
     /// Boundary band of the REQ-003 centroid classification, metres; finite and positive.
     pub trim_tol_m: f64,
@@ -204,8 +239,9 @@ pub enum FaceFailReason {
     Trim(TrimError),
     /// The coedge has no uv samples.
     Uv { coedge: CoedgeIx, error: UvError },
-    /// The loop winds a period in the chart (no seam edge closes it).
-    WindingLoop { r#loop: LoopIx },
+    /// The loops bound no polygon of the chart and the face could not be cut open into one
+    /// (module docs, rule 3a).
+    Cut,
     /// The loop has fewer than three distinct points.
     DegenerateLoop { r#loop: LoopIx },
     /// The boundary polygons cross, touch or repeat a point (AC-4).
@@ -216,12 +252,15 @@ pub enum FaceFailReason {
     MetricDegenerate,
     /// `max_work` was exceeded (or the seed grid is too large to index).
     Budget { what: &'static str },
-    /// A TESS.EDGE segment is not an edge of exactly one triangle (REQ-002).
+    /// A TESS.EDGE segment is not an edge of exactly one triangle (REQ-002), or two triangles run
+    /// along one edge in the same direction.
     BoundaryNotConforming,
     /// A triangle's centroid is not classified Inside (REQ-003).
     CentroidNotInside { class: TrimClass },
     /// A triangle's normal does not agree with the face's outward normal (REQ-003).
     OrientationMismatch,
+    /// A triangle lies farther from the surface than rule 9 allows, and closer seeds do not help.
+    FarFromSurface { deviation_m: f64, limit_m: f64 },
     /// The triangulation lost an invariant (never expected; fails closed).
     Triangulation,
 }
@@ -236,7 +275,7 @@ impl FaceFailReason {
             FaceFailReason::NoLoops => "NoLoops",
             FaceFailReason::Trim(_) => "Trim",
             FaceFailReason::Uv { .. } => "Uv",
-            FaceFailReason::WindingLoop { .. } => "WindingLoop",
+            FaceFailReason::Cut => "Cut",
             FaceFailReason::DegenerateLoop { .. } => "DegenerateLoop",
             FaceFailReason::SelfIntersectingBoundary => "SelfIntersectingBoundary",
             FaceFailReason::SurfaceEval => "SurfaceEval",
@@ -245,6 +284,7 @@ impl FaceFailReason {
             FaceFailReason::BoundaryNotConforming => "BoundaryNotConforming",
             FaceFailReason::CentroidNotInside { .. } => "CentroidNotInside",
             FaceFailReason::OrientationMismatch => "OrientationMismatch",
+            FaceFailReason::FarFromSurface { .. } => "FarFromSurface",
             FaceFailReason::Triangulation => "Triangulation",
         }
     }
@@ -253,16 +293,23 @@ impl FaceFailReason {
 impl fmt::Display for FaceFailReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FaceFailReason::BadParams { what } => write!(f, "face mesh parameter {what} is out of range"),
+            FaceFailReason::BadParams { what } => {
+                write!(f, "face mesh parameter {what} is out of range")
+            }
             FaceFailReason::Trim(e) => write!(f, "trimming: {e}"),
-            FaceFailReason::Uv { coedge, error } => write!(f, "coedge {} has no uv: {}", coedge.index(), error.code()),
-            FaceFailReason::WindingLoop { r#loop } => write!(f, "loop {} winds a period", r#loop.index()),
+            FaceFailReason::Uv { coedge, error } => {
+                write!(f, "coedge {} has no uv: {}", coedge.index(), error.code())
+            }
+            FaceFailReason::Cut => write!(f, "the face could not be cut open into one polygon of its chart"),
             FaceFailReason::DegenerateLoop { r#loop } => {
                 write!(f, "loop {} has fewer than three distinct points", r#loop.index())
             }
             FaceFailReason::Budget { what } => write!(f, "face meshing exceeded its {what} bound"),
             FaceFailReason::CentroidNotInside { class } => {
                 write!(f, "a triangle centroid is classified {} by the trimming", class.letter())
+            }
+            FaceFailReason::FarFromSurface { deviation_m, limit_m } => {
+                write!(f, "a triangle lies {deviation_m:e} m from the surface, more than {limit_m:e} m")
             }
             other => f.write_str(other.code()),
         }
@@ -294,7 +341,8 @@ pub enum VertexRef {
     /// A boundary point: the shared vertex index of [`EdgeTess::points`] and its uv in this
     /// face's chart (a seam sample appears once per chart side, with the same index).
     Boundary { index: u64, uv: [f64; 2] },
-    /// An interior seed: its uv and `S(u, v)` (REQ-001).
+    /// An interior seed, a point of a cut or a pole inside the face: its uv and `S(u, v)`
+    /// (REQ-001). A cut point occurs once per side; see [`FaceMesh::twins`].
     Interior { uv: [f64; 2], xyz: [f64; 3] },
 }
 
@@ -321,6 +369,13 @@ pub enum FaceNote {
     /// Consecutive samples of one coedge with bit-identical uv, merged (zero-length segments
     /// that cannot be triangle edges; excluded from the REQ-002 count).
     ZeroLengthSegments { count: usize },
+    /// The face was cut open along this many lines (rule 3a).
+    CutOpen { cuts: usize },
+    /// A sphere was meshed about another axis (rule 3b).
+    ChartTurned,
+    /// The seeds were set for this chordal tolerance, because those for `chordal_m` left triangles
+    /// too far from the surface (rule 9).
+    SeedsCloser { chordal_m: f64 },
 }
 
 /// How many checks [`mesh_face`] made on its result.
@@ -364,9 +419,17 @@ pub struct FaceMesh {
     checks: FaceChecks,
     seeds: SeedReport,
     metric: [f64; 2],
+    twins: Vec<[u64; 2]>,
+    deviation_m: f64,
 }
 
 impl FaceMesh {
+    /// The largest distance from the surface of a triangle's centroid or a side's midpoint, metres
+    /// (rule 9).
+    pub fn deviation_m(&self) -> f64 {
+        self.deviation_m
+    }
+
     /// The source face's ID, carried by every triangle (REQ-004).
     pub fn face(&self) -> &TopologyId {
         &self.face
@@ -402,6 +465,14 @@ impl FaceMesh {
         self.seeds
     }
 
+    /// Pairs `[first, other]` of [`VertexRef::Interior`] vertices that are one point of the
+    /// surface in two copies of the chart (rule 3a), with bit-identical `xyz`. `first` is the
+    /// smallest vertex of the point; joining every pair closes the mesh along the cuts.
+    /// Boundary vertices are joined by their shared index instead.
+    pub fn twins(&self) -> &[[u64; 2]] {
+        &self.twins
+    }
+
     /// The power-of-two metric factors `[su, sv]` of the chart.
     pub fn metric(&self) -> [f64; 2] {
         self.metric
@@ -410,9 +481,9 @@ impl FaceMesh {
 
 // ---------------------------------------------------------------- small helpers
 
-type Fail = FaceFailReason;
+pub(super) type Fail = FaceFailReason;
 
-fn abs(x: f64) -> f64 {
+pub(super) fn abs(x: f64) -> f64 {
     if x < 0.0 {
         -x
     } else {
@@ -420,7 +491,7 @@ fn abs(x: f64) -> f64 {
     }
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -428,17 +499,17 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
-fn norm3(a: [f64; 3]) -> Option<f64> {
+pub(super) fn norm3(a: [f64; 3]) -> Option<f64> {
     let n = hypot(hypot(a[0], a[1])?, a[2])?;
     n.is_finite().then_some(n)
 }
 
 /// `floor(x + 0.5)` as an integer; `None` when not finite or beyond `2^40`.
-fn round_k(x: f64) -> Option<i64> {
+pub(super) fn round_k(x: f64) -> Option<i64> {
     let k = (x + 0.5).floor();
     (k.is_finite() && abs(k) <= 1_099_511_627_776.0).then_some(k as i64)
 }
@@ -485,6 +556,48 @@ fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
     }
 }
 
+/// How far `q`, a point of a flat triangle whose place in the chart is `uv`, is from the surface;
+/// infinite when that cannot be told. On a NURBS surface never less than the true distance.
+fn distance(s: Surf<'_>, q: [f64; 3], uv: [f64; 2]) -> f64 {
+    let n = match s {
+        Surf::A(a) => return a.invert(q).map_or(f64::INFINITY, |i| i.distance),
+        Surf::N(n) => n,
+    };
+    let ((u0, u1), (v0, v1)) = n.domain();
+    let into = |x: f64, lo: f64, hi: f64| if x < lo { lo } else { smaller(x, hi) };
+    let mut at = s.param(uv);
+    let mut best = f64::INFINITY;
+    for _ in 0..FOOT_STEPS {
+        let Ok((p, su, sv)) = eval1(s, at) else { break };
+        let e = sub3(q, p);
+        let Some(d) = norm3(e).filter(|&d| d < best) else { break };
+        let settled = best - d <= 1e-3 * d;
+        best = d;
+        // The step to the foot on the tangent plane.
+        let (a, b, c) = (dot3(su, su), dot3(su, sv), dot3(sv, sv));
+        let (x, y, det) = (dot3(e, su), dot3(e, sv), a * c - b * b);
+        let step = [(x * c - y * b) / det, (y * a - x * b) / det];
+        if settled || !(step[0].is_finite() && step[1].is_finite()) {
+            break;
+        }
+        at = [into(at[0] + step[0], u0, u1), into(at[1] + step[1], v0, v1)];
+    }
+    best
+}
+
+fn smaller(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// The point halfway.
+fn mid<const N: usize>(a: [f64; N], b: [f64; N]) -> [f64; N] {
+    core::array::from_fn(|i| 0.5 * (a[i] + b[i]))
+}
+
 /// Largest `|k1|`, `|k2|` at `uv`; `None` at a degenerate point or on failure.
 fn kappa_at(s: Surf<'_>, uv: [f64; 2]) -> Option<f64> {
     let [u, v] = s.param(uv);
@@ -520,7 +633,7 @@ fn seg_dist2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 /// Adds `n` to the work counter; [`FaceFailReason::Budget`] beyond `max`.
-fn spend(work: &mut u64, n: u64, max: u64) -> Result<(), Fail> {
+pub(super) fn spend(work: &mut u64, n: u64, max: u64) -> Result<(), Fail> {
     *work = work.saturating_add(n);
     if *work > max {
         return Err(Fail::Budget { what: "max_work" });
@@ -824,7 +937,9 @@ impl Cdt {
 
     /// `t = (a, b, c)` counterclockwise with `{b, c} = {u, w}`, its neighbour `n` and `d`.
     fn quad(&mut self, u: u32, w: u32) -> Result<Option<(u32, u32, [u32; 4])>, Fail> {
-        let Some(t) = self.find_edge(u, w)? else { return Ok(None) };
+        let Some(t) = self.find_edge(u, w)? else {
+            return Ok(None);
+        };
         let i = self.edge_ix(t, u, w)?;
         let x = self.t(t)?;
         let (a, b, c) = (x[i], x[(i + 1) % 3], x[(i + 2) % 3]);
@@ -849,7 +964,9 @@ impl Cdt {
     }
 
     fn mark(&mut self, u: u32, w: u32) -> Result<bool, Fail> {
-        let Some(t) = self.find_edge(u, w)? else { return Ok(false) };
+        let Some(t) = self.find_edge(u, w)? else {
+            return Ok(false);
+        };
         let i = self.edge_ix(t, u, w)?;
         let n = self.nb(t)?[i];
         if let Some(c) = self.con.get_mut(t as usize) {
@@ -865,7 +982,9 @@ impl Cdt {
     }
 
     fn is_marked(&mut self, u: u32, w: u32) -> Result<bool, Fail> {
-        let Some(t) = self.find_edge(u, w)? else { return Ok(false) };
+        let Some(t) = self.find_edge(u, w)? else {
+            return Ok(false);
+        };
         let i = self.edge_ix(t, u, w)?;
         Ok(self.cn(t)?[i])
     }
@@ -932,7 +1051,9 @@ impl Cdt {
                 t = n;
             }
         }
-        let Some((mut t, mut x_r, mut y_l)) = first else { return Err(Fail::Triangulation) };
+        let Some((mut t, mut x_r, mut y_l)) = first else {
+            return Err(Fail::Triangulation);
+        };
         let mut out = Vec::new();
         loop {
             self.tick(1)?;
@@ -971,7 +1092,9 @@ impl Cdt {
         let mut stall = 0usize;
         while let Some((u, w)) = queue.pop_front() {
             self.tick(4)?;
-            let Some((t, n, [a, b, c, d])) = self.quad(u, w)? else { return Err(Fail::Triangulation) };
+            let Some((t, n, [a, b, c, d])) = self.quad(u, w)? else {
+                return Err(Fail::Triangulation);
+            };
             let convex = self.orient(a, b, d)? == Ordering::Greater && self.orient(a, d, c)? == Ordering::Greater;
             if !convex {
                 queue.push_back((u, w));
@@ -1000,11 +1123,15 @@ impl Cdt {
             changed = false;
             for k in 0..fresh.len() {
                 self.tick(4)?;
-                let Some(&(u, w)) = fresh.get(k) else { continue };
+                let Some(&(u, w)) = fresh.get(k) else {
+                    continue;
+                };
                 if (u == va && w == vb) || (u == vb && w == va) {
                     continue;
                 }
-                let Some((t, n, [a, b, c, d])) = self.quad(u, w)? else { continue };
+                let Some((t, n, [a, b, c, d])) = self.quad(u, w)? else {
+                    continue;
+                };
                 let i = self.edge_ix(t, b, c)?;
                 if self.cn(t)?[i] {
                     continue;
@@ -1022,7 +1149,8 @@ impl Cdt {
     }
 
     /// Parity of boundary segments crossed from the box corner, per triangle (1: inside).
-    fn parity(&mut self) -> Result<Vec<u8>, Fail> {
+    /// `slits` (sorted, smaller vertex first) have the face on both sides.
+    fn parity(&mut self, slits: &[(u32, u32)]) -> Result<Vec<u8>, Fail> {
         let mut par = vec![2u8; self.tri.len()];
         let start = *self.vt.first().ok_or(Fail::Triangulation)?;
         if let Some(s) = par.get_mut(start as usize) {
@@ -1034,10 +1162,13 @@ impl Cdt {
             let pt = *par.get(t as usize).ok_or(Fail::Triangulation)?;
             let nb = self.nb(t)?;
             let cn = self.cn(t)?;
-            for (&n, &c) in nb.iter().zip(&cn) {
+            let x = self.t(t)?;
+            for (i, (&n, &c)) in nb.iter().zip(&cn).enumerate() {
                 if n == NONE {
                     continue;
                 }
+                let (a, b) = (x[(i + 1) % 3], x[(i + 2) % 3]);
+                let c = c && slits.binary_search(&if a < b { (a, b) } else { (b, a) }).is_err();
                 let want = pt ^ u8::from(c);
                 let slot = par.get_mut(n as usize).ok_or(Fail::Triangulation)?;
                 if *slot == 2 {
@@ -1058,11 +1189,11 @@ impl Cdt {
 // ---------------------------------------------------------------- boundary polygons
 
 #[derive(Clone, Copy)]
-struct BPt {
-    ix: u64,
-    uv: [f64; 2],
+pub(super) struct BPt {
+    pub ix: u64,
+    pub uv: [f64; 2],
     /// Coedge part and sample position the point last stood for.
-    tag: (usize, usize),
+    pub tag: (usize, usize),
 }
 
 struct Part {
@@ -1075,12 +1206,11 @@ fn same(a: &BPt, ix: u64, uv: [f64; 2]) -> bool {
     a.ix == ix && (0..2).all(|i| abs(a.uv[i] - uv[i]) <= JOIN_REL * larger(1.0, larger(abs(a.uv[i]), abs(uv[i]))))
 }
 
-/// The loops of the face as polygons (see the module docs, rule 3), with for every segment
-/// `m -> m + 1` (cyclic) whether it is a TESS.EDGE segment.
 /// One loop's points and, per point `m`, whether the segment ending at `m` (from `m - 1`,
 /// cyclically) is a TESS.EDGE segment.
-type Poly = (Vec<BPt>, Vec<bool>);
+pub(super) type Poly = (Vec<BPt>, Vec<bool>);
 
+/// The loops of the face as polygons (module docs, rule 3), each with the periods it winds.
 fn polygons(
     body: &Body,
     edges: &EdgeTess,
@@ -1088,7 +1218,7 @@ fn polygons(
     s: Surf<'_>,
     trim: &TrimIndex,
     notes: &mut Vec<FaceNote>,
-) -> Result<Vec<Poly>, Fail> {
+) -> Result<Vec<(Poly, [i64; 2])>, Fail> {
     let f = body.face(face).ok_or(Fail::UnknownFace)?;
     let per = s.periods();
     let periodic: Vec<usize> = (0..2).filter(|&i| per[i].is_some()).collect();
@@ -1107,7 +1237,10 @@ fn polygons(
                 return Err(Fail::Mismatch);
             }
             let mut shift = [0.0f64; 2];
-            if let (Some(e), Some(st)) = (prev_end, uv.first()) {
+            if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
+                // The chart copies of GEO.CAD.TOPO.TRIM, seam lifts and turns at a pole included.
+                shift[*p] = trim.shift(j, k) as f64 * period;
+            } else if let (Some(e), Some(st)) = (prev_end, uv.first()) {
                 for &i in &periodic {
                     if let Some(pp) = per[i] {
                         let k = round_k((st[i] - e[i]) / pp)
@@ -1130,15 +1263,6 @@ fn polygons(
                 pts.push((ix, w));
             }
             prev_end = pts.last().map(|x| x.1);
-            // The seam lifts of GEO.CAD.TOPO.TRIM (one periodic direction).
-            if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
-                let lift = trim.lift(j, k);
-                if lift != 0 {
-                    for q in pts.iter_mut() {
-                        q.1[*p] += lift as f64 * period;
-                    }
-                }
-            }
             parts.push(Part { pts });
         }
         loops.push((lx, parts));
@@ -1146,7 +1270,7 @@ fn polygons(
     // Flatten into polygons.
     let mut out = Vec::with_capacity(loops.len());
     let mut zero = 0usize;
-    for (lx, parts) in &loops {
+    for (j, (lx, parts)) in loops.iter().enumerate() {
         let mut poly: Vec<BPt> = Vec::new();
         let mut kinds: Vec<bool> = Vec::new();
         for (pi, part) in parts.iter().enumerate() {
@@ -1168,10 +1292,18 @@ fn polygons(
                 kinds.push(kind);
             }
         }
-        // Closure: the last point is the first again, or a connector closes the loop.
+        // Closure: the last point is the first again, as many periods on as the loop winds, or
+        // a connector closes the loop.
+        let wind = trim.turns(j);
         if poly.len() >= 2 {
             if let (Some(first), Some(last)) = (poly.first().copied(), poly.last().copied()) {
-                if same(&first, last.ix, last.uv) {
+                let mut end = first.uv;
+                for i in 0..2 {
+                    if let Some(p) = per[i] {
+                        end[i] += wind[i] as f64 * p;
+                    }
+                }
+                if same(&BPt { uv: end, ..first }, last.ix, last.uv) {
                     let k = kinds.pop().unwrap_or(false);
                     poly.pop();
                     if let Some(k0) = kinds.first_mut() {
@@ -1183,7 +1315,7 @@ fn polygons(
         if poly.len() < 3 {
             return Err(Fail::DegenerateLoop { r#loop: *lx });
         }
-        out.push((poly, kinds));
+        out.push(((poly, kinds), wind));
     }
     if zero > 0 {
         notes.push(FaceNote::ZeroLengthSegments { count: zero });
@@ -1204,17 +1336,253 @@ pub fn mesh_face(
     params: &FaceMeshParams,
 ) -> Result<FaceMesh, FaceFailed> {
     let id = body.face(face).map(|f| f.id().clone());
-    run(body, pcurves, edges, face, params).map_err(|reason| FaceFailed { face, id, reason })
+    let first = match close(body, pcurves, edges, face, params, None) {
+        Err(
+            reason @ (Fail::Cut
+            | Fail::SelfIntersectingBoundary
+            | Fail::CentroidNotInside { .. }
+            | Fail::OrientationMismatch
+            | Fail::FarFromSurface { .. }
+            | Fail::BoundaryNotConforming),
+        ) => reason,
+        r => return r.map_err(|reason| FaceFailed { face, id, reason }),
+    };
+    // Once more about another axis (rule 3b).
+    let turned = body.face(face).and_then(|f| {
+        let mut chords = Vec::new();
+        for &c in f.loops().iter().filter_map(|&l| body.r#loop(l)).flat_map(|l| l.coedges()) {
+            for w in edges.coedges.get(c.index())?.vertex_ix.windows(2) {
+                let &[a, b] = w else { continue };
+                let p = |i: u64| usize::try_from(i).ok().and_then(|i| edges.points.get(i)).copied();
+                chords.push([p(a)?, p(b)?]);
+            }
+        }
+        cut::turned(Surf::of(f.surface())?, &chords)
+    });
+    if let Some(s) = turned {
+        if let Ok(m) = close(body, pcurves, edges, face, params, Some(&s)) {
+            return Ok(m);
+        }
+    }
+    Err(FaceFailed { face, id, reason: first })
 }
 
-fn run(
+/// [`run`], again with closer seeds while triangles lie too far from the surface (rule 9).
+fn close(
     body: &Body,
     pcurves: &Pcurves,
     edges: &EdgeTess,
     face: FaceIx,
     params: &FaceMeshParams,
+    turned: Option<&AnalyticSurface>,
 ) -> Result<FaceMesh, Fail> {
-    params.check()?;
+    let mut seeded = *params;
+    let mut far = None;
+    let mut last = f64::INFINITY;
+    for _ in 0..=MAX_CLOSER {
+        match run(body, pcurves, edges, face, [params, &seeded], turned) {
+            Err(Fail::FarFromSurface { deviation_m, limit_m }) => {
+                far = Some(Fail::FarFromSurface { deviation_m, limit_m });
+                if deviation_m.is_infinite() || deviation_m > 0.75 * last {
+                    break;
+                }
+                last = deviation_m;
+                seeded.chordal_m *= 0.5 * (limit_m / deviation_m);
+            }
+            Ok(mut m) if far.is_some() => {
+                m.notes.push(FaceNote::SeedsCloser { chordal_m: seeded.chordal_m });
+                return Ok(m);
+            }
+            Err(e) => return Err(far.unwrap_or(e)),
+            ok => return ok,
+        }
+    }
+    Err(far.unwrap_or(Fail::Triangulation))
+}
+
+/// The edges that loops run out and back along, in the same copy of the chart.
+struct Slits {
+    /// For each boundary point the first one of the same place on a slit, itself otherwise.
+    of: Vec<usize>,
+    /// Their segments as triangulation vertices, smaller first, sorted.
+    edges: Vec<(u32, u32)>,
+}
+
+/// The sample segments (vertex indices, smaller first) of the edges that the face uses twice.
+fn used_twice(body: &Body, edges: &EdgeTess, face: FaceIx) -> BTreeSet<(u64, u64)> {
+    let mut seen = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    let loops = body.face(face).map_or(&[][..], |f| f.loops());
+    for &c in loops.iter().filter_map(|&l| body.r#loop(l)).flat_map(|l| l.coedges()) {
+        let Some(e) = body.coedge(c).map(|c| c.edge()) else {
+            continue;
+        };
+        if seen.insert(e) {
+            continue;
+        }
+        for w in edges.coedges.get(c.index()).map_or(&[][..], |c| &c.vertex_ix[..]).windows(2) {
+            if let &[a, b] = w {
+                out.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    out
+}
+
+/// Finds the slits, whose segments are among `doubles`, and makes `segs` name the first side's
+/// points.
+fn slits(bpts: &[BPt], segs: &mut [(usize, usize, bool)], doubles: &BTreeSet<(u64, u64)>) -> Slits {
+    let mut out = Slits { of: (0..bpts.len()).collect(), edges: Vec::new() };
+    // Zero of either sign is one place.
+    let at = |i: usize| bpts.get(i).map(|b| (b.ix, b.uv.map(|x| (x + 0.0).to_bits())));
+    let mut seen = BTreeMap::new();
+    let double = |a: usize, b: usize| match (bpts.get(a), bpts.get(b)) {
+        (Some(a), Some(b)) => doubles.contains(&if a.ix < b.ix { (a.ix, b.ix) } else { (b.ix, a.ix) }),
+        _ => false,
+    };
+    for &(a, b, kind) in segs.iter() {
+        if kind && double(a, b) {
+            seen.insert((at(a), at(b)), (a, b));
+        }
+    }
+    let mut twice = Vec::new();
+    for &(a, b, kind) in segs.iter() {
+        let Some(&(c, d)) = seen.get(&(at(b), at(a))).filter(|_| kind) else {
+            continue;
+        };
+        for (x, y) in [(a, d), (b, c)] {
+            let to = if x < y { x } else { y };
+            for z in [x, y] {
+                if let Some(o) = out.of.get_mut(z) {
+                    if to < *o {
+                        *o = to;
+                    }
+                }
+            }
+        }
+        twice.push((a, b));
+    }
+    // A place that a loop passes more than twice: follow to the first.
+    for i in 0..out.of.len() {
+        let o = out.of.get(i).copied().unwrap_or(i);
+        let root = out.of.get(o).copied().unwrap_or(o);
+        if let Some(x) = out.of.get_mut(i) {
+            *x = root;
+        }
+    }
+    let first = |i: usize| out.of.get(i).copied().unwrap_or(i);
+    for (a, b, _) in segs.iter_mut() {
+        (*a, *b) = (first(*a), first(*b));
+    }
+    for (a, b) in twice {
+        let (a, b) = (first(a) as u32 + 4, first(b) as u32 + 4);
+        out.edges.push(if a < b { (a, b) } else { (b, a) });
+    }
+    out.edges.sort_unstable();
+    out.edges.dedup();
+    out
+}
+
+/// Smallest and largest coordinates.
+pub(super) fn uv_box(points: impl Iterator<Item = [f64; 2]>) -> ([f64; 2], [f64; 2]) {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in points {
+        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(&p) {
+            if x < *l {
+                *l = x;
+            }
+            if x > *h {
+                *h = x;
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// The metric factors of a uv box (rule 4).
+pub(super) fn metric_at(s: Surf<'_>, lo: [f64; 2], hi: [f64; 2]) -> Result<[f64; 2], Fail> {
+    let centre = [lo[0] * 0.5 + hi[0] * 0.5, lo[1] * 0.5 + hi[1] * 0.5];
+    let (_, su_v, sv_v) = eval1(s, centre)?;
+    let su = norm3(su_v).and_then(pow2_near).ok_or(Fail::MetricDegenerate)?;
+    let sv = norm3(sv_v).and_then(pow2_near).ok_or(Fail::MetricDegenerate)?;
+    Ok([su, sv])
+}
+
+/// The seed grid of a uv box (rule 5).
+pub(super) struct SeedGrid {
+    kappa: f64,
+    /// The least of the samples it is the largest of.
+    least: f64,
+    /// Curvature samples skipped.
+    skipped: usize,
+    /// Spacing used and spacing wanted; `None` on a plane.
+    pub spacing: Option<(f64, f64)>,
+    /// Cells per direction.
+    n: [usize; 2],
+}
+
+pub(super) fn seed_grid(
+    s: Surf<'_>,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    metric: [f64; 2],
+    params: &FaceMeshParams,
+) -> Result<SeedGrid, Fail> {
+    let mut out = SeedGrid { kappa: 0.0, least: 0.0, skipped: 0, spacing: None, n: [1, 1] };
+    let mut least = f64::INFINITY;
+    let g = CURVATURE_GRID;
+    for j in 0..g {
+        for i in 0..g {
+            let u = lo[0] + ((hi[0] - lo[0]) * i as f64) / (g - 1) as f64;
+            let v = lo[1] + ((hi[1] - lo[1]) * j as f64) / (g - 1) as f64;
+            match kappa_at(s, [u, v]) {
+                Some(k) => {
+                    out.kappa = larger(out.kappa, k);
+                    least = smaller(least, k);
+                }
+                None => out.skipped += 1,
+            }
+        }
+    }
+    if out.kappa > 0.0 {
+        out.least = smaller(least, out.kappa);
+        let w = hi[0] * metric[0] - lo[0] * metric[0];
+        let h_box = hi[1] * metric[1] - lo[1] * metric[1];
+        let q = (8.0 * params.chordal_m) / out.kappa;
+        let wanted = fid_num::f::sqrt(q).map_err(|_| Fail::Budget { what: "seed spacing" })?;
+        let mut h = wanted;
+        loop {
+            if !(h.is_finite() && h > 0.0) {
+                return Err(Fail::Budget { what: "seed spacing" });
+            }
+            let fx = (w / h).ceil();
+            let fy = (h_box / h).ceil();
+            if !(fx.is_finite() && fy.is_finite()) || fx > MAX_CELLS_PER_DIM || fy > MAX_CELLS_PER_DIM {
+                h *= WIDEN;
+                continue;
+            }
+            out.n = [fx as usize, fy as usize];
+            if out.n[0].saturating_sub(1).saturating_mul(out.n[1].saturating_sub(1)) <= params.max_seeds {
+                break;
+            }
+            h *= WIDEN;
+        }
+        out.spacing = Some((h, wanted));
+    }
+    Ok(out)
+}
+
+/// One attempt; `params` are the caller's and those the seeds are set for.
+fn run(
+    body: &Body,
+    pcurves: &Pcurves,
+    edges: &EdgeTess,
+    face: FaceIx,
+    [asked, params]: [&FaceMeshParams; 2],
+    turned: Option<&AnalyticSurface>,
+) -> Result<FaceMesh, Fail> {
+    asked.check()?;
     let f = body.face(face).ok_or(Fail::UnknownFace)?;
     if pcurves.curves.len() != body.coedges().len()
         || pcurves.charts.len() != body.faces().len()
@@ -1231,14 +1599,55 @@ fn run(
         return Err(Fail::Trim(TrimError::Undecidable(u)));
     }
     let s = Surf::of(f.surface()).ok_or(Fail::SurfaceEval)?;
-    for (j, &lx) in f.loops().iter().enumerate() {
-        if !trim.closes(j) {
-            return Err(Fail::WindingLoop { r#loop: lx });
-        }
-    }
     let reversed = f.sense() == Sense::Reversed;
     let mut notes: Vec<FaceNote> = Vec::new();
-    let polys = polygons(body, edges, face, s, &trim, &mut notes)?;
+    let mut work = 0u64;
+    let mut loops = polygons(body, edges, face, s, &trim, &mut notes)?;
+    let chart = match turned {
+        Some(t) => Chart { s: Surf::A(t), own: Some(s) },
+        None => Chart { s, own: None },
+    };
+    let s = chart.s;
+    if turned.is_some() {
+        cut::rewrite(s, &mut loops, &edges.points)?;
+        notes.push(FaceNote::ChartTurned);
+    }
+    let mut new_points: Vec<[f64; 3]> = Vec::new();
+    let first_new = edges.points.len() as u64;
+    let mut cuts = 0;
+    let mut polys: Vec<Poly> = if s.periods() == [None, None] {
+        loops.into_iter().map(|l| l.0).collect()
+    } else {
+        cut::turn_at_poles(s, &mut loops, reversed);
+        for l in loops.iter_mut() {
+            cut::join_slits(s, &mut l.0, false);
+        }
+        if cut::is_polygon(&loops, reversed) {
+            loops.into_iter().map(|l| l.0).collect()
+        } else {
+            for l in loops.iter_mut() {
+                cut::join_slits(s, &mut l.0, true);
+            }
+            let job = cut::Job { chart, trim: &trim, reversed, first_new, params };
+            let mut open = cut::open(job, &loops, &mut work)?;
+            // Moved by whole periods, the two sides of a slit may differ by rounding again.
+            cut::join_slits(s, &mut open.poly, false);
+            new_points = open.new_points;
+            cuts = open.cuts;
+            notes.push(FaceNote::CutOpen { cuts });
+            vec![open.poly]
+        }
+    };
+    let (lo, hi) = uv_box(polys.iter().flat_map(|p| p.0.iter().map(|b| b.uv)));
+    let [su, sv] = metric_at(s, lo, hi)?;
+    let grid = seed_grid(s, lo, hi, [su, sv], params)?;
+    // The apex of a cone: every point of the pole line gets columns, and there are no seeds.
+    let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_))) && cut::meets_pole(s, &polys);
+    if apex || cuts > 0 {
+        for p in polys.iter_mut() {
+            cut::divide_pole_lines(s, p, lo[0] * su, (hi[0] - lo[0]) * su, grid.n[0], su);
+        }
+    }
 
     // Boundary list, duplicates refused.
     let mut bpts: Vec<BPt> = Vec::new();
@@ -1252,7 +1661,8 @@ fn run(
         }
         bpts.extend_from_slice(poly);
     }
-    let mut order: Vec<usize> = (0..bpts.len()).collect();
+    let slits = slits(&bpts, &mut segs, &used_twice(body, edges, face));
+    let mut order: Vec<usize> = (0..bpts.len()).filter(|&i| slits.of.get(i) == Some(&i)).collect();
     let key = |i: &usize| bpts.get(*i).map(|b| (b.uv[0], b.uv[1]));
     order.sort_by(|a, b| match (key(a), key(b)) {
         (Some(x), Some(y)) => x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)),
@@ -1269,22 +1679,6 @@ fn run(
     }
 
     // Metric chart.
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    for b in &bpts {
-        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(&b.uv) {
-            if x < *l {
-                *l = x;
-            }
-            if x > *h {
-                *h = x;
-            }
-        }
-    }
-    let centre = [lo[0] * 0.5 + hi[0] * 0.5, lo[1] * 0.5 + hi[1] * 0.5];
-    let (_, su_v, sv_v) = eval1(s, centre)?;
-    let su = norm3(su_v).and_then(pow2_near).ok_or(Fail::MetricDegenerate)?;
-    let sv = norm3(sv_v).and_then(pow2_near).ok_or(Fail::MetricDegenerate)?;
     let scale = |uv: [f64; 2]| -> Result<[f64; 2], Fail> {
         let x = [uv[0] * su, uv[1] * sv];
         let back_ok = (x[0] / su).to_bits() == uv[0].to_bits() && (x[1] / sv).to_bits() == uv[1].to_bits();
@@ -1301,51 +1695,18 @@ fn run(
     let (xlo, xhi) = (scale(lo)?, scale(hi)?);
 
     // Seeds.
-    let mut work = 0u64;
-    let mut kappa = 0.0f64;
-    let mut skipped = 0usize;
-    let g = CURVATURE_GRID;
-    for j in 0..g {
-        for i in 0..g {
-            let u = lo[0] + ((hi[0] - lo[0]) * i as f64) / (g - 1) as f64;
-            let v = lo[1] + ((hi[1] - lo[1]) * j as f64) / (g - 1) as f64;
-            match kappa_at(s, [u, v]) {
-                Some(k) => kappa = larger(kappa, k),
-                None => skipped += 1,
-            }
-        }
-    }
-    if skipped > 0 {
-        notes.push(FaceNote::CurvatureSamplesSkipped { count: skipped });
+    if grid.skipped > 0 {
+        notes.push(FaceNote::CurvatureSamplesSkipped { count: grid.skipped });
     }
     let (w, h_box) = (xhi[0] - xlo[0], xhi[1] - xlo[1]);
-    let mut report = SeedReport { kappa, ..SeedReport::default() };
+    let mut report = SeedReport { kappa: grid.kappa, ..SeedReport::default() };
     let mut seeds: Vec<[f64; 2]> = Vec::new();
-    if kappa > 0.0 {
-        let q = (8.0 * params.chordal_m) / kappa;
-        let wanted = fid_num::f::sqrt(q).map_err(|_| Fail::Budget { what: "seed spacing" })?;
-        let mut h = wanted;
-        let (nx, ny) = loop {
-            if !(h.is_finite() && h > 0.0) {
-                return Err(Fail::Budget { what: "seed spacing" });
-            }
-            let fx = (w / h).ceil();
-            let fy = (h_box / h).ceil();
-            if !(fx.is_finite() && fy.is_finite()) || fx > MAX_CELLS_PER_DIM || fy > MAX_CELLS_PER_DIM {
-                h *= WIDEN;
-                continue;
-            }
-            let (nx, ny) = (fx as usize, fy as usize);
-            let count = nx.saturating_sub(1).saturating_mul(ny.saturating_sub(1));
-            if count <= params.max_seeds {
-                break (nx, ny);
-            }
-            h *= WIDEN;
-        };
+    if let Some((h, wanted)) = grid.spacing {
+        let [nx, ny] = grid.n;
         if h.to_bits() != wanted.to_bits() {
             notes.push(FaceNote::SeedSpacingWidened { wanted_m: wanted, used_m: h });
         }
-        if nx >= 2 && ny >= 2 {
+        if nx >= 2 && ny >= 2 && !apex {
             report.spacing_m = Some(h);
             let (hx, hy) = (w / nx as f64, h_box / ny as f64);
             let r = SEED_CLEARANCE * if hx < hy { hx } else { hy };
@@ -1364,7 +1725,9 @@ fn run(
             let reg_cap = REG_PER_CELL.saturating_mul(nx).saturating_mul(ny);
             let mut reg: Vec<(usize, u32)> = Vec::new();
             for (k, &(a, b, _)) in segs.iter().enumerate() {
-                let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b)) else { return Err(Fail::Triangulation) };
+                let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b)) else {
+                    return Err(Fail::Triangulation);
+                };
                 let (x0, x1) = if pa[0] < pb[0] { (pa[0], pb[0]) } else { (pb[0], pa[0]) };
                 let (y0, y1) = if pa[1] < pb[1] { (pa[1], pb[1]) } else { (pb[1], pa[1]) };
                 let (i0, i1) = (cell(x0 - r, xlo[0], hx, nx), cell(x1 + r, xlo[0], hx, nx));
@@ -1448,14 +1811,19 @@ fn run(
     let first_seed = 4 + bx.len();
     let n_pts = u32::try_from(cdt.pts.len()).map_err(|_| Fail::Budget { what: "points" })?;
     for v in 4..n_pts {
-        cdt.insert(v)?;
+        // The second side of a slit is the first one's vertices.
+        if slits.of.get(v as usize - 4).is_none_or(|&k| k + 4 == v as usize) {
+            cdt.insert(v)?;
+        }
     }
     for &(a, b, _) in &segs {
         let (a, b) = (u32::try_from(a + 4), u32::try_from(b + 4));
-        let (Ok(a), Ok(b)) = (a, b) else { return Err(Fail::Budget { what: "points" }) };
+        let (Ok(a), Ok(b)) = (a, b) else {
+            return Err(Fail::Budget { what: "points" });
+        };
         cdt.recover(a, b)?;
     }
-    let par = cdt.parity()?;
+    let par = cdt.parity(&slits.edges)?;
 
     // Output.
     let mut kept: Vec<[u32; 3]> = Vec::new();
@@ -1499,16 +1867,42 @@ fn run(
     let mut number = vec![NONE as u64; cdt.pts.len()];
     let mut verts: Vec<VertexRef> = Vec::new();
     let mut xyz: Vec<[f64; 3]> = Vec::new();
+    // The vertices in the chart of the mesh, and where they are: a shared index, or a seed's.
+    let mut chart_uv: Vec<[f64; 2]> = Vec::new();
+    let mut place: Vec<u64> = Vec::new();
     let mut checks = FaceChecks::default();
+    let mut firsts = vec![NONE as u64; new_points.len()];
+    let mut twins: Vec<[u64; 2]> = Vec::new();
     for (v, &u) in used.iter().enumerate() {
         if !u {
             continue;
         }
         let vr = if v < first_seed {
             let b = v.checked_sub(4).and_then(|k| bpts.get(k)).ok_or(Fail::Triangulation)?;
+            if let Some(q) = b.ix.checked_sub(first_new).and_then(|k| new_points.get(k as usize)) {
+                let me = verts.len() as u64;
+                match firsts.get_mut((b.ix - first_new) as usize) {
+                    Some(f) if *f == NONE as u64 => {
+                        *f = me;
+                        checks.interior_vertices += 1;
+                    }
+                    Some(f) => twins.push([*f, me]),
+                    None => return Err(Fail::Triangulation),
+                }
+                if let Some(slot) = number.get_mut(v) {
+                    *slot = me;
+                }
+                xyz.push(*q);
+                chart_uv.push(b.uv);
+                place.push(b.ix);
+                verts.push(VertexRef::Interior { uv: chart.own_uv(b.uv)?, xyz: *q });
+                continue;
+            }
             let p = *edges.points.get(usize::try_from(b.ix).map_err(|_| Fail::Mismatch)?).ok_or(Fail::Mismatch)?;
             xyz.push(p);
-            VertexRef::Boundary { index: b.ix, uv: b.uv }
+            chart_uv.push(b.uv);
+            place.push(b.ix);
+            VertexRef::Boundary { index: b.ix, uv: chart.own_uv(b.uv)? }
         } else {
             let q = cdt.pts.get(v).ok_or(Fail::Triangulation)?;
             let uv = [q[0] / su, q[1] / sv];
@@ -1519,16 +1913,43 @@ fn run(
             checks.interior_vertices += 1;
             report.used += 1;
             xyz.push(p);
-            VertexRef::Interior { uv, xyz: p }
+            chart_uv.push(uv);
+            place.push(first_new + (new_points.len() + v) as u64);
+            VertexRef::Interior { uv: chart.own_uv(uv)?, xyz: p }
         };
         if let Some(slot) = number.get_mut(v) {
             *slot = verts.len() as u64;
         }
         verts.push(vr);
     }
+    // Rule 9: what the boundary and the seed spacing leave open.
+    let mut chord = asked.chordal_m;
+    if let Some((h, _)) = grid.spacing.filter(|(h, wanted)| h > wanted && !apex) {
+        chord = larger(chord, ((h * h) * grid.least) / 8.0);
+    }
+    let mut rim = 0.0;
+    for &(a, b, _) in segs.iter().filter(|s| s.2) {
+        let at = |i: usize| Some((bpts.get(i)?.uv, *edges.points.get(usize::try_from(bpts.get(i)?.ix).ok()?)?));
+        if let (Some((ua, pa)), Some((ub, pb))) = (at(a), at(b)) {
+            let d = distance(s, mid(pa, pb), mid(ua, ub));
+            rim = if d.is_finite() { larger(rim, d) } else { rim };
+        }
+    }
+    let mut deviation_m = 0.0;
     let sign = if reversed { -1.0 } else { 1.0 };
     let mut tris: Vec<[u64; 3]> = Vec::with_capacity(kept.len());
     let mut edge_list: Vec<(u32, u32)> = Vec::with_capacity(3 * kept.len());
+    let mut directed: Vec<(Option<u64>, Option<u64>)> = Vec::with_capacity(3 * kept.len());
+    // At a pole every chart point of the vertex is the same end of an edge.
+    let poles = s.poles();
+    let mut at_pole: BTreeMap<u64, u32> = BTreeMap::new();
+    let ends: Vec<u32> = (0..n_pts)
+        .map(|v| match (v as usize).checked_sub(4).and_then(|k| bpts.get(k)) {
+            Some(b) if cut::at_pole(&poles, b.uv) => *at_pole.entry(b.ix).or_insert(v),
+            _ => v,
+        })
+        .collect();
+    let end = |v: u32| ends.get(v as usize).copied().unwrap_or(v);
     for x in &kept {
         cdt.tick(u64::try_from(trim.segments().len()).unwrap_or(u64::MAX).saturating_add(4))?;
         let mut t = [0u64; 3];
@@ -1537,14 +1958,14 @@ fn run(
         for (k, &v) in x.iter().enumerate() {
             let nmb = *number.get(v as usize).ok_or(Fail::Triangulation)?;
             let at = usize::try_from(nmb).map_err(|_| Fail::Triangulation)?;
-            let vr = verts.get(at).ok_or(Fail::Triangulation)?;
             t[k] = nmb;
-            uvs[k] = vr.uv();
+            uvs[k] = *chart_uv.get(at).ok_or(Fail::Triangulation)?;
             ps[k] = *xyz.get(at).ok_or(Fail::Triangulation)?;
         }
         let cu = [(uvs[0][0] + uvs[1][0]) + uvs[2][0], (uvs[0][1] + uvs[1][1]) + uvs[2][1]];
         let c = [cu[0] / 3.0, cu[1] / 3.0];
-        match classify_uv(&trim, c[0], c[1], params.trim_tol_m).map_err(Fail::Trim)? {
+        let own = chart.own_uv(c)?;
+        match classify_uv(&trim, own[0], own[1], params.trim_tol_m).map_err(Fail::Trim)? {
             TrimClass::Inside => checks.centroids_inside += 1,
             class => return Err(Fail::CentroidNotInside { class }),
         }
@@ -1552,15 +1973,25 @@ fn run(
         let nf = cross(dsu, dsv);
         let nf = [sign * nf[0], sign * nf[1], sign * nf[2]];
         let nt = cross(sub3(ps[1], ps[0]), sub3(ps[2], ps[0]));
-        let (Some(lf), Some(lt)) = (norm3(nf), norm3(nt)) else { return Err(Fail::OrientationMismatch) };
+        let (Some(lf), Some(lt)) = (norm3(nf), norm3(nt)) else {
+            return Err(Fail::OrientationMismatch);
+        };
         let agree = dot3(nt, nf);
         if agree.is_nan() || agree <= ORIENT_MARGIN * (lt * lf) {
             return Err(Fail::OrientationMismatch);
         }
         checks.orientations += 1;
+        let centre = core::array::from_fn(|i| ((ps[0][i] + ps[1][i]) + ps[2][i]) / 3.0);
+        deviation_m = larger(deviation_m, distance(s, centre, c));
         for k in 0..3 {
-            let (a, b) = (x[k], x[(k + 1) % 3]);
+            let j = (k + 1) % 3;
+            deviation_m = larger(deviation_m, distance(s, mid(ps[k], ps[j]), mid(uvs[k], uvs[j])));
+        }
+        for k in 0..3 {
+            let (a, b) = (end(x[k]), end(x[(k + 1) % 3]));
             edge_list.push(if a < b { (a, b) } else { (b, a) });
+            let at = |k: usize| usize::try_from(t[k % 3]).ok().and_then(|i| place.get(i)).copied();
+            directed.push((at(k), at(k + 1)));
         }
         // Start at the smallest vertex number, orientation kept.
         let r = if t[1] < t[0] && t[1] < t[2] {
@@ -1574,22 +2005,84 @@ fn run(
     }
     tris.sort_unstable();
     edge_list.sort_unstable();
+    // Two chords of the chart between the same two points would be one edge of the mesh.
+    directed.sort_unstable();
+    if directed.windows(2).any(|w| w.first() == w.last()) {
+        return Err(Fail::BoundaryNotConforming);
+    }
     for &(a, b, kind) in &segs {
-        if !kind {
+        // A cut is checked like an edge, but not counted as one; a pole line has no length.
+        let ends = (bpts.get(a).map(|p| p.ix), bpts.get(b).map(|p| p.ix));
+        if !kind && (cuts == 0 || ends.0 == ends.1) {
             continue;
         }
         let (a, b) = (a as u32 + 4, b as u32 + 4);
+        let both = slits.edges.binary_search(&if a < b { (a, b) } else { (b, a) }).is_ok();
+        let (a, b) = (end(a), end(b));
         let e = if a < b { (a, b) } else { (b, a) };
         let lo_ix = edge_list.partition_point(|x| *x < e);
         let hi_ix = edge_list.partition_point(|x| *x <= e);
-        if hi_ix - lo_ix != 1 {
+        if hi_ix - lo_ix != 1 + usize::from(both) {
             return Err(Fail::BoundaryNotConforming);
         }
-        checks.boundary_segments += 1;
+        checks.boundary_segments += usize::from(kind);
+    }
+    let limit_m = FAR_CHORDS * chord + 2.0 * rim;
+    if deviation_m > limit_m {
+        return Err(Fail::FarFromSurface { deviation_m, limit_m });
     }
     if tris.is_empty() {
         // Only reachable for a face whose every segment merged away: no mesh, with a reason.
         return Err(Fail::Triangulation);
     }
-    Ok(FaceMesh { face: f.id().clone(), face_ix: face, verts, tris, notes, checks, seeds: report, metric: [su, sv] })
+    Ok(FaceMesh {
+        face: f.id().clone(),
+        face_ix: face,
+        verts,
+        tris,
+        notes,
+        checks,
+        seeds: report,
+        metric: [su, sv],
+        twins,
+        deviation_m,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use fid_geo_nurbs::{NurbsSurface, NurbsSurfaceParts};
+
+    /// Rule 9 on a NURBS surface: a quarter of a cylinder of radius 2, whose parameter does not run
+    /// evenly. From a start that is off, the distance comes out right, and never too small.
+    #[test]
+    fn distance_from_a_nurbs_surface() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let ctrl = [[2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let n = NurbsSurface::new(NurbsSurfaceParts {
+            degree_u: 2,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            n_u: 3,
+            n_v: 2,
+            ctrl: ctrl.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 5.0]]).collect(),
+            weights: Some(vec![1.0, 1.0, w, w, 1.0, 1.0]),
+            periodic_u: false,
+            periodic_v: false,
+        })
+        .unwrap();
+        for (i, off) in [0.0, 1e-6, -1e-3, 0.3, -1.0].into_iter().enumerate() {
+            for k in 1..8 {
+                let (s, c) = (f64::from(k) * 0.19).sin_cos();
+                let q = [(2.0 + off) * c, (2.0 + off) * s, 0.5 + i as f64];
+                let u = f64::from(k) * 0.19 / core::f64::consts::FRAC_PI_2;
+                let d = distance(Surf::N(&n), q, [u + 0.05, 0.3]);
+                assert!(d >= abs(off) - 1e-15 && d <= abs(off) * 1.001 + 1e-9, "{off} {k}: {d:e}");
+            }
+        }
+    }
 }

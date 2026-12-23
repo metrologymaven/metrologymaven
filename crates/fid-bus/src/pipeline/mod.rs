@@ -10,7 +10,7 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`check_raw_paths`] (CORE.BUS.POL.FS REQ-001), then
+//! 3. **authorise**: [`check_raw_paths`] and [`check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -116,6 +116,7 @@ mod head_move;
 mod hooks;
 mod jobs;
 mod outputs;
+mod promote;
 mod rebuild;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
@@ -135,9 +136,10 @@ use crate::handler::{
     ExecCaps, HandlerCtx, HandlerSet, StateView,
 };
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::check_raw_paths;
+use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
-    authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
+    authorise, authorise_projection, is_mcp_channel, Decision, EntryOrigin, Filing, Projected, RecordContext,
+    RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
 use crate::route::{
@@ -504,7 +506,8 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
-        | JournalError::ReadOnly(_) => AppendOutcome::NotAppended,
+        | JournalError::ReadOnly(_)
+        | JournalError::NotOpened { .. } => AppendOutcome::NotAppended,
     }
 }
 
@@ -532,7 +535,8 @@ pub fn journal_error(e: &JournalError) -> BusError {
         JournalError::AppendFailed(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)
-        | JournalError::EmptyStream(_) => BusError::Internal(InternalReason::JournalUnavailable, d),
+        | JournalError::EmptyStream(_)
+        | JournalError::NotOpened { .. } => BusError::Internal(InternalReason::JournalUnavailable, d),
     }
 }
 
@@ -642,10 +646,20 @@ pub(crate) struct BusHandle {
     pub(crate) sync: Arc<BusSync>,
 }
 
+/// See [`Bus::set_decision_state`].
+pub trait DecisionState: Send + Sync {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError>;
+}
+
 /// The command bus of one open project.
 pub struct Bus {
     pub(crate) handle: BusHandle,
     long_running: BTreeSet<CommandId>,
+    /// See [`Bus::check_before_filing`].
+    checked_before_filing: BTreeSet<CommandId>,
+    /// See [`Bus::no_requests_for`].
+    without_handler: BTreeSet<CommandId>,
+    decision_state: Option<Arc<dyn DecisionState>>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
 }
@@ -1451,6 +1465,9 @@ impl BusHandle {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
         }
+        if let Some(source_head) = promote::source_of(events, branch)? {
+            draft.logical_parent = Some(source_head);
+        }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
         }
@@ -1623,7 +1640,15 @@ impl Bus {
                 poisoned: AtomicBool::new(false),
             }),
         };
-        Bus { handle, long_running: BTreeSet::new(), scheduler: None, snapshot_provider: None }
+        Bus {
+            handle,
+            long_running: BTreeSet::new(),
+            checked_before_filing: BTreeSet::new(),
+            without_handler: BTreeSet::new(),
+            decision_state: None,
+            scheduler: None,
+            snapshot_provider: None,
+        }
     }
 
     /// Registers a commit hook; hooks run in registration order. Call [`Bus::rebuild_hooks`]
@@ -1684,6 +1709,29 @@ impl Bus {
     /// [`StateView::snapshot`] are not present.
     pub fn set_snapshot_provider(&mut self, provider: Arc<dyn StateSnapshotProvider>) {
         self.snapshot_provider = Some(provider);
+    }
+
+    /// The state that a person decides on: that of the working branch. Without it a request is only looked at on the
+    /// state of the call.
+    pub fn set_decision_state(&mut self, state: Arc<dyn DecisionState>) {
+        self.decision_state = Some(state);
+    }
+
+    /// Says that this program cannot run `command`. A person could not approve a request for it, so where a call would
+    /// file one, the command is unknown, in the words for one that does not exist.
+    pub fn no_requests_for(&mut self, command: CommandId) {
+        self.without_handler.insert(command);
+    }
+
+    /// Has a request for `command` refused whose parameters rule it out. For that its handler makes a dry run, for the
+    /// one who asks, before the request is filed. For no other command a handler runs then. One that needs the network
+    /// or a machine is refused with `internal/invariant_violated`: it has no dry run without them. So is one that this bus does not have.
+    pub fn check_before_filing(&mut self, command: CommandId) -> Result<(), BusError> {
+        if self.handle.table.def_by_id(&command).is_none_or(|def| permits_network(def.side_effect)) {
+            return Err(invariant(&format!("{} has no dry run that stays on this computer", command.as_str())));
+        }
+        self.checked_before_filing.insert(command);
+        Ok(())
     }
 
     /// Marks `command` as long-running (`REQ-004`, `AC-4`): live calls passing Stage 5 are
@@ -1774,6 +1822,12 @@ impl Bus {
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
         let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
         let def = resolved.def();
+        if self.without_handler.contains(&inv.command)
+            && (is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent)
+            && authorise_projection(ChannelKind::Mcp, def)? == Projected::PendingRequest
+        {
+            return Err(crate::validate::unknown_command(&def.id, def.major));
+        }
         // 2. validate
         self.enter(at, Stage::Validate)?;
         let validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
@@ -1784,6 +1838,7 @@ impl Bus {
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
         check_raw_paths(&derived, def, &inv.params)?;
+        check_handles(def, &inv.params)?;
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
@@ -1797,7 +1852,9 @@ impl Bus {
                 self.handle.env.as_ref(),
             )?;
             match decision {
-                EgressDecision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
+                EgressDecision::File(filing) => {
+                    return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
+                }
                 EgressDecision::Send(cleared) => {
                     let idem_kind = match cleared.request_approval() {
                         Some(a) => {
@@ -1827,7 +1884,9 @@ impl Bus {
                 authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
-                Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
+                Decision::File(filing) => {
+                    return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
+                }
                 Decision::RunApproved(a) => {
                     let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
                     (
@@ -1913,7 +1972,8 @@ impl Bus {
                     self.handle.router.review_branch(call.channel)?
                 } else {
                     None
-                });
+                })
+                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -1971,13 +2031,13 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?.with_review_branch(
-            if principal.kind() == PrincipalKind::Agent {
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?
+            .with_review_branch(if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
                 None
-            },
-        );
+            })
+            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
@@ -2240,6 +2300,67 @@ impl Bus {
         })))
     }
 
+    /// Refuses a request whose own parameters rule it out: they name something that does not exist, do not fit, or are
+    /// in conflict with what there is, such as another digest. They never change. The command makes its dry run for
+    /// this, for the one who asks, on the state that the one who asks sees and on the state that a person decides on
+    /// ([`Bus::set_decision_state`]): what one of them has is there. No other error is a reason: that the one who asks
+    /// may not do it is why there is a request, and what still has to happen first, such as an adoption, a person can
+    /// do. The approval checks everything again.
+    fn can_be_approved(
+        &self,
+        call: &Call<'_>,
+        inv: &Invocation,
+        principal: &Principal,
+        (resolved, validated): (&crate::Resolved, &Validated),
+        branch: &str,
+    ) -> Result<(), BusError> {
+        if !self.checked_before_filing.contains(&inv.command) {
+            return Ok(());
+        }
+        let look = |view: &dyn StateView, branch: Option<&str>, review| {
+            let ctx = HandlerCtx::derive(call.sessions, call.channel, self.handle.env.seed(), call.channel.cancel())?
+                .with_review_branch(review)
+                .with_commit_branch(branch)
+                .for_request();
+            let ran = run_stage_with_permits(
+                &self.handle.handlers,
+                inv.command.as_str(),
+                resolved.def(),
+                view,
+                validated.params(),
+                &ctx,
+                true,
+                None,
+                &Cell::new(false),
+            );
+            match ran {
+                Err(
+                    e @ (BusError::NotFound(..)
+                    | BusError::Validation(..)
+                    | BusError::Conflict(..)
+                    | BusError::Cancelled(..)),
+                ) => Err(e),
+                Ok(_) | Err(_) => Ok(()),
+            }
+        };
+        let review = match principal.kind() {
+            PrincipalKind::Agent => self.handle.router.review_branch(call.channel)?,
+            _ => None,
+        };
+        let refused = match look(call.view, Some(branch), review) {
+            Err(e) if !matches!(e, BusError::Cancelled(..)) => e,
+            done => return done,
+        };
+        match &self.decision_state {
+            Some(state) => look(state.view()?.as_ref(), None, None).map_err(|e| match e {
+                BusError::Cancelled(..) => e,
+                // The state that the one who asks knows.
+                _ => refused,
+            }),
+            None => Err(refused),
+        }
+    }
+
     /// REQ-003: a pending request instead of the command. A dry run stops after the route
     /// stage, so it reports the same route refusal or conflict a real filing would.
     fn file(
@@ -2248,7 +2369,7 @@ impl Bus {
         inv: &Invocation,
         principal: &Principal,
         filing: &Filing,
-        validated: &Validated,
+        (resolved, validated): (&crate::Resolved, &Validated),
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
         self.enter(at, Stage::Route)?;
@@ -2279,11 +2400,16 @@ impl Bus {
             }
         };
         self.handle.refuse_if_poisoned()?;
+        self.can_be_approved(call, inv, principal, (resolved, validated), target.branch.as_str())?;
         if inv.dry_run {
             return Ok(CommandResult::WouldFile { command: filing.command().clone() });
         }
         self.enter(at, Stage::Commit)?;
         self.handle.refuse_if_poisoned()?;
+        if call.channel.cancel().is_cancelled() {
+            let detail = Detail::new("cancel requested before the request was filed");
+            return Err(BusError::Cancelled(crate::error::CancelledReason::Requested, detail));
+        }
         let id = self.handle.env.request_id()?;
         let ctx = RecordContext {
             stream: self.handle.stream.to_string(),

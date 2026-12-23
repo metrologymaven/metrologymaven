@@ -223,6 +223,7 @@ fn make_surface_projection(
                 items: None,
                 presets: vec![],
                 array_input: None,
+                schema: CValue::Null,
             })
             .collect(),
         result: "object".to_string(),
@@ -715,6 +716,7 @@ fn requires_human_and_policy_gates_keep_fixes_visible_without_agent_bypass() {
             .expect("palette index");
 
     let manifest = Projection {
+        guides: Vec::new(),
         manifest_digest: Digest::from_bytes([0xcc; 32]),
         commands: vec![
             make_surface_projection("decide.bind_rule@1", SideEffect::W1, false, McpProjection::Exposed, &["chars"]),
@@ -1353,6 +1355,7 @@ fn finding2_command_requires_human_enforces_x1_and_d1_for_agents_without_manifes
 
     // Manifest ceiling .max(...) combines strictly: W1 tightened to RequestOnly in manifest still blocks Agent.
     let stricter_manifest = Projection {
+        guides: Vec::new(),
         manifest_digest: Digest::from_bytes([0x57; 32]),
         commands: vec![make_surface_projection(
             "decide.local_write@1",

@@ -6,6 +6,8 @@ Writes, from the spec's rules and never from the Rust code:
 - fixtures/manifest/motion-request.json  (AC-2: cmm.request_run@1 request-only with a run-ticket effect)
 - fixtures/mcp/calls.json                (AC-3/AC-4 commands demo.release_plan@1 W3, demo.set_offset@1 W2)
 - fixtures/mcp/cases.json                (generation cases: manifest text and the expected tool list or error)
+- fixtures/manifest/params-described.json (AC-6 to AC-8: parameters with texts and limits)
+- fixtures/mcp/params-described.tools.json (AC-6 golden, as the next one)
 - fixtures/mcp/min-classes.tools.json    (AC-1 golden: mcp/mcp-tools.json as the generator writes it
                                           for fixtures/manifest/min-classes.json)
 
@@ -20,11 +22,14 @@ Pinned rules (mirrored by crates/fid-mcp, stated in the PR):
   description is empty);
 - input schema: {additionalProperties: false, properties, required (byte order), type: object};
   a parameter with x-unit but no x-quantity is schema_unrepresentable; a parameter with x-quantity is
-  {value: string, unit: string} (type must be number) with x-unit copied, description QUANTITY_TEMPLATE
-  with the kind, no x-quantity and no default, type object, or [null, object] when declared number or null;
+  {value: string, unit: string} (type must be number) with x-unit copied, no x-quantity and no default,
+  type object, or [null, object] when declared number or null; its description is the registry's, then
+  QUANTITY_TEMPLATE with the kind, then with an x-unit UNIT_TEMPLATE, the bounds and the default in it;
   otherwise {type: T}, {type: [T...]} for a union of JSON
-  types, {} for no type or a "#..." $ref, plus "default" when declared; anything else is
-  schema_unrepresentable;
+  types, {} for no type or a "#..." $ref, plus the keywords of COPIED, and the
+  schemas under items, additionalProperties, properties, allOf, anyOf, oneOf and prefixItems by the same
+  rule; a number inside with x-quantity and x-unit is told as PLAIN_TEMPLATE or UNITLESS after its text;
+  anything else is schema_unrepresentable;
 - output schema: schema/envelope-v1.json without $id and $schema, properties.result = the result type
   mapped the same way;
 - annotations: read_only_hint for R0 R1; request_only; destructive_hint = direct and not read-only;
@@ -48,7 +53,16 @@ MAN = ROOT / "fixtures" / "manifest"
 QCD = "sha256:" + "ab" * 32
 
 REQUEST_ONLY_SENTENCE = "Calling this tool only files a request for a human to review; it performs nothing itself."
-QUANTITY_TEMPLATE = "A {kind} quantity: the value as a decimal string and its unit."
+QUANTITY_TEMPLATE = "A quantity ({kind}): the value as a decimal string and its unit."
+UNIT_TEMPLATE = "The unit is for example {unit}."
+UNIT_ONE = "The unit is 1."
+PLAIN_TEMPLATE = "A plain number in {unit} ({kind})."
+UNITLESS = "A plain number without a unit."
+COPIED = {
+    "description", "default", "enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems",
+    "minProperties", "maxProperties", "required",
+}
 MOTION_EFFECTS = {"run_ticket.create", "run_ticket.approve", "run_ticket.release"}
 MOTION_ALLOWLIST = {"cmm.request_hold@1"}
 JSON_TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
@@ -161,6 +175,49 @@ def type_schema(ty):
     return {"type": parts[0]} if len(parts) == 1 else {"type": parts}
 
 
+def sentences(*parts):
+    return " ".join(p for p in parts if p)
+
+
+def with_unit(number, unit):
+    text = canon(number).decode("ascii")
+    return text if unit == "1" else f"{text} {unit}"
+
+
+def quantity_text(p):
+    unit, limits = p.get("x-unit"), []
+    if unit is not None:
+        limits.append(UNIT_ONE if unit == "1" else UNIT_TEMPLATE.replace("{unit}", unit))
+        for key, before, after in (("minimum", "At least ", "."), ("exclusiveMinimum", "More than ", "."),
+                                   ("maximum", "At most ", "."), ("exclusiveMaximum", "Less than ", "."),
+                                   ("default", "", " if omitted.")):
+            if isinstance(p.get(key), (int, float)) and not isinstance(p[key], bool):
+                limits.append(before + with_unit(p[key], unit) + after)
+    return sentences(p.get("description"), QUANTITY_TEMPLATE.replace("{kind}", p["x-quantity"]), *limits)
+
+
+def shown(p, cid):
+    if isinstance(p, bool):
+        return p
+    out = type_schema(type_of(p))
+    if out is None or ("x-unit" in p and "x-quantity" not in p):
+        raise Refused("schema_unrepresentable", cid)
+    for key, v in p.items():
+        if key in COPIED:
+            out[key] = v
+        elif key in ("items", "additionalProperties"):
+            out[key] = shown(v, cid)
+        elif key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+            out[key] = [shown(x, cid) for x in v]
+        elif key == "properties":
+            out[key] = {k: shown(x, cid) for k, x in v.items()}
+    if "x-quantity" in p and "x-unit" in p:
+        plain = UNITLESS if p["x-unit"] == "1" else (
+            PLAIN_TEMPLATE.replace("{kind}", p["x-quantity"]).replace("{unit}", p["x-unit"]))
+        out["description"] = sentences(p.get("description"), plain)
+    return out
+
+
 def kind_of(d):
     declared = d["mcp_projection"]
     if d.get("human_only", False) and RANK[declared] > RANK["request_only"]:
@@ -194,8 +251,6 @@ def tool_of(d):
     props = {}
     for pname, p in ps.get("properties", {}).items():
         ty = type_of(p)
-        if "x-unit" in p and "x-quantity" not in p:
-            raise Refused("schema_unrepresentable", cid)
         if "x-quantity" in p:
             if ty not in ("number", "null|number"):
                 raise Refused("schema_unrepresentable", cid)
@@ -204,17 +259,12 @@ def tool_of(d):
                 "additionalProperties": False, "required": ["unit", "value"],
                 "properties": {"unit": {"type": "string"}, "value": {"type": "string"}},
             }
-            q["description"] = QUANTITY_TEMPLATE.replace("{kind}", p["x-quantity"])
+            q["description"] = quantity_text(p)
             if "x-unit" in p:
                 q["x-unit"] = p["x-unit"]
             props[pname] = q
             continue
-        s = type_schema(ty)
-        if s is None:
-            raise Refused("schema_unrepresentable", cid)
-        if "default" in p:
-            s["default"] = p["default"]
-        props[pname] = s
+        props[pname] = shown(p, cid)
     result = type_schema(type_of(d["result_schema"]))
     if result is None:
         raise Refused("schema_unrepresentable", cid)
@@ -295,6 +345,43 @@ def calls():
     ])
 
 
+UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def params_described():
+    """Every form a parameter text or limit takes, and the keywords that only the program reads."""
+    point = {"type": "array", "minItems": 3, "maxItems": 3,
+             "items": {"type": "number", "x-quantity": "length", "x-unit": "m"}}
+    return manifest([
+        definition("demo.fit_shape", 1, "W2", "exposed", description="Fits a shape.", required=("id", "points"), params={
+            "id": {"type": "string", "pattern": UUID, "description": "The new element's ID.", "x-ref": "feature"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Its name, in µm if a size.",
+                     "x-untrusted": True},
+            "method": {"type": ["string", "null"], "enum": ["fast", "exact", None], "default": "exact",
+                       "description": "How it is fitted."},
+            "count": {"type": "integer", "minimum": 1, "maximum": 100},
+            "radius": {"type": "number", "x-quantity": "length", "x-unit": "m", "minimum": 0.00025,
+                       "maximum": 1000000, "description": "Fixed radius, positive."},
+            "angle": {"type": "number", "x-quantity": "angle", "x-unit": "rad", "exclusiveMinimum": 0,
+                      "exclusiveMaximum": 3.141592653589793, "default": 0.001},
+            "scale": {"type": ["number", "null"], "x-quantity": "dimensionless", "x-unit": "1", "minimum": 0},
+            "margin": {"type": "number", "x-quantity": "length", "minimum": 0},
+            "points": {"type": "array", "minItems": 1, "maxItems": 10000, "items": point,
+                       "description": "The points as [x, y, z]."},
+            "toward": {"type": "array", "uniqueItems": False, "items": {
+                "type": "number", "x-quantity": "dimensionless", "x-unit": "1", "description": "One component."}},
+            "shift": {"type": "array", "items": {"type": "number", "x-quantity": "length"}},
+            "where": {"description": "A name or a point.", "oneOf": [{"type": "string", "const": "origin"}, point]},
+            "frame": {"$ref": "#/$defs/frame", "description": "The frame."},
+            "file": {"type": "string", "path_like": True, "description": "A file to read."},
+            "options": {"type": "object", "additionalProperties": False, "required": ["mode"], "x-ui": {"a": 1},
+                        "x-extensions": {"b": 2}, "properties": {
+                            "mode": {"type": "string", "enum": ["a", "b"], "description": "The mode."},
+                            "step": {"type": "number", "multipleOf": 0.5, "x-quantity": "length", "x-unit": "m"}}},
+        }),
+    ])
+
+
 def cases():
     plain = lambda n, c, decl, **kw: definition(n, 1, c, decl, **kw)  # noqa: E731
     out = {
@@ -329,6 +416,24 @@ def cases():
         "text-newline": manifest([plain("demo.show_b", "R0", "exposed", title="Two\nlines")]),
         "text-tag": manifest([plain("demo.show_c", "R0", "exposed", description="tag \U000E0041")]),
         "text-param": manifest([plain("demo.show_d", "R0", "exposed", params={"x​": {"type": "string"}})]),
+        # The same characters in what a parameter says and may be, at every depth.
+        "text-param-description": manifest([plain("demo.show_f", "R0", "exposed", params={
+            "x": {"type": "string", "description": "up \u202egnihton"}})]),
+        "text-param-enum": manifest([plain("demo.show_g", "R0", "exposed", params={
+            "x": {"type": "string", "enum": ["a", "b\u200b"]}})]),
+        "text-param-member": manifest([plain("demo.show_h", "R0", "exposed", params={
+            "x": {"type": "object", "properties": {"y": {"type": "array", "items": {
+                "type": "object", "properties": {"z\u2066": {"type": "string"}}}}}}})]),
+        "text-param-quantity": manifest([plain("demo.show_i", "R0", "exposed", params={
+            "x": {"type": "number", "x-quantity": "length", "description": "a\u2028b"}})]),
+        # What a client is not shown cannot mislead it.
+        "text-param-hidden": manifest([plain("demo.show_j", "R0", "exposed", params={
+            "x": {"type": "string", "x-ui": {"label": "a\u202eb"}}})]),
+        # An unknown type and a unit without a quantity deeper down.
+        "schema-inner-type": manifest([plain("demo.set_v", "W1", "exposed", params={
+            "v": {"type": "array", "items": {"type": "decimal"}}})]),
+        "schema-inner-unit": manifest([plain("demo.set_w", "W1", "exposed", params={
+            "w": {"type": "object", "properties": {"a": {"type": "number", "x-unit": "mm"}}}})]),
         "text-ok": manifest([plain("demo.show_e", "R0", "exposed", description="Offset in µm, é")]),
         # Schema: a quantity that is not a number, an unknown type and an external $ref.
         "schema-quantity": manifest([plain("demo.set_q", "W1", "exposed",
@@ -358,6 +463,8 @@ def outputs():
         MCP / "calls.json": calls(),
         MCP / "cases.json": cases(),
         MCP / "min-classes.tools.json": tools_file(min_classes),
+        MAN / "params-described.json": params_described(),
+        MCP / "params-described.tools.json": tools_file(params_described()),
     }
     assert expectation(files[MAN / "motion-request.json"]) == {"error": "motion_tool_forbidden",
                                                               "command": "cmm.request_run@1"}

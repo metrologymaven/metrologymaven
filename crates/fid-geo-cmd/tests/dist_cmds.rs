@@ -162,3 +162,24 @@ fn subset_and_point_selection_are_resolved_before_projection() {
     assert_eq!(result.len(), 1);
     assert_eq!(field(&result[0], "entity_id"), &V::Num(1.));
 }
+
+/// Without a sign there is no number that could be read as a signed distance: a query beside
+/// the free edge of an open mesh, and one far from it beside a point inside.
+#[test]
+fn an_undefined_sign_is_null_with_its_reason() {
+    let mut p = Project::new();
+    let id = p.add(G::Mesh(mesh())).to_string();
+    let v = p.cli(&["project-points", "--target", &id, "--points", "[[-3,0.5,4],[0.25,0.25,-2]]"]).unwrap();
+    let hits = rows(field(&v, "results"));
+    let get = |i: usize, name: &str| field(&hits[i], name).clone();
+    assert_eq!(get(0, "distance_m"), V::Num(5.0));
+    assert_eq!(get(0, "signed_distance_m"), V::Null);
+    assert_eq!(get(0, "sign_defined"), V::Bool(false));
+    assert_eq!(get(0, "sign_undefined_reason"), V::Str("boundary".into()));
+    assert_eq!(get(1, "distance_m"), V::Num(2.0));
+    assert_eq!(get(1, "signed_distance_m"), V::Num(-2.0));
+    assert_eq!(get(1, "sign_defined"), V::Bool(true));
+    assert_eq!(get(1, "sign_undefined_reason"), V::Null);
+    let V::Obj(summary) = field(&v, "summary") else { panic!() };
+    assert_eq!((&summary["sign_undefined"], &summary["max_signed"]), (&V::Num(1.0), &V::Num(-2.0)));
+}

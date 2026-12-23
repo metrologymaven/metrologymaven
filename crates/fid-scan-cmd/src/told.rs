@@ -21,7 +21,7 @@ pub struct Told {
 }
 
 /// Every code against a value with its sentence and what helps, in the order in which they are told.
-pub const AGAINST: [(&str, &str, Option<&str>); 9] = [
+pub const AGAINST: [(&str, &str, Option<&str>); 10] = [
     (
         "no_match",
         "nothing was measured at the place that the value can be taken from",
@@ -38,6 +38,11 @@ pub const AGAINST: [(&str, &str, Option<&str>); 9] = [
             "look at the points that statement.unclear names. If they are dirt or belong to a fixture, leave them \
              out by name with a reason; else the part may have a defect there",
         ),
+    ),
+    (
+        "part_thinner_than_limits",
+        "the limits reach through the part here, so that what lies behind it can be taken for the part",
+        Some("give limits that are narrower than the part is thick, or scan the part without anything behind it"),
     ),
     ("surroundings_not_looked_at", "nobody looked at the measured points around the place", None),
     (
@@ -58,6 +63,10 @@ pub const AGAINST: [(&str, &str, Option<&str>); 9] = [
     ("no_uncertainty", "no uncertainty was evaluated", None),
 ];
 
+/// Rounded up: for a size of which no more may be claimed than is known.
+fn up_to(metres: f64) -> String {
+    format!("{:.2} mm", (metres * 1e5 - 1e-6).ceil() / 100. + 0.)
+}
 fn mm(metres: f64) -> String {
     format!("{:.2} mm", metres * 1e3 + 0.)
 }
@@ -92,13 +101,14 @@ fn words(around: Option<&Around>, radius: f64) -> String {
         (_, out) => format!("{out} of {all} measured points of this face are outside the limits."),
     });
     if a.nothing_here && all > 0 {
-        said.push("None of them was measured right at the place.".to_owned());
+        let how = if a.unplaced > 0 { "No point that could be judged" } else { "None of them" };
+        said.push(format!("{how} was measured right at the place."));
     }
     if a.unclear > 0 {
         said.push(format!(
             "{} up to {} off, and the program cannot tell whether {} to this face.",
             if a.unclear == 1 { "1 point lies".to_owned() } else { format!("{} points lie", a.unclear) },
-            mm(a.unclear_farthest),
+            up_to(a.unclear_farthest),
             if a.unclear == 1 { "it belongs" } else { "they belong" }
         ));
     }
@@ -123,10 +133,17 @@ fn words(around: Option<&Around>, radius: f64) -> String {
     said.push(match a.could_miss {
         // Rounded up, so that it never says more than is known.
         Some(size) => {
-            format!("A defect smaller than about {:.2} mm could be missed.", (size * 1e5).ceil() / 100.)
+            format!("A defect narrower than about {} could be missed.", up_to(size))
         }
         None => "How large a defect could be missed here is not known.".to_owned(),
     });
+    if let Some(t) = a.thin {
+        said.push(format!(
+            "The part is only {} thick here and the limits reach through it: something right behind it, such as a \
+             table, could have been measured in its place.",
+            mm(t)
+        ));
+    }
     said.join(" ")
 }
 
@@ -237,6 +254,7 @@ impl Told {
                 ),
                 ("could_miss", a.could_miss.map_or(CValue::Null, CValue::Num)),
                 ("measured_at_the_place", CValue::Bool(!a.nothing_here)),
+                ("thinner_than_limits", a.thin.map_or(CValue::Null, CValue::Num)),
             ];
             out.extend(members.into_iter().map(|(k, v)| (k.to_owned(), v)));
         }
@@ -279,6 +297,7 @@ impl Told {
                     left_out_outside: n(other, "left_out_outside_limits")?,
                     left_out_worst: read(other.get("left_out_worst")).unwrap_or(0.),
                     could_miss: read(o.get("could_miss")),
+                    thin: read(o.get("thinner_than_limits")),
                     nothing_here: o.get("measured_at_the_place") != Some(&CValue::Bool(true)),
                 })
             }
@@ -317,6 +336,7 @@ mod tests {
             behind: 34,
             behind_farthest: 0.01,
             could_miss: Some(0.000591),
+            thin: None,
             ..Around::default()
         };
         let mut told = Told { around: Some(around), radius: 0.001, pose: None, against: vec!["points_unclear".into()] };
@@ -329,7 +349,7 @@ mod tests {
             told.words(),
             "1 of 212 measured points of this face is outside the limits. 1 point lies up to 0.30 mm off, and the \
              program cannot tell whether it belongs to this face. 34 points were not judged: they lie beside or \
-             behind the part. A defect smaller than about 0.60 mm could be missed. The alignment states neither an \
+             behind the part. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
              uncertainty nor whether the part also fits another way."
         );
         told.pose = Some(vec!["fits_another_way".to_owned()]);

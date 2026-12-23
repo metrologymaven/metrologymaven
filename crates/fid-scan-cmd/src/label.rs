@@ -283,7 +283,10 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
     if let Some(r) = p.record(id, point::POINT_RESULT) {
         // It has one place and one value.
         if a.has("at") || a.has("snap") {
-            return Err(invalid());
+            return Err(Error::with(
+                "scan.cmp.invalid_parameter",
+                "a comparison point has its place; leave out --at and --snap".into(),
+            ));
         }
         let member = |k: &str| r.get(k).cloned().ok_or_else(invalid);
         let value = member("value")?;
@@ -303,10 +306,13 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         return Ok(Pending { inputs: vec![id], outputs, report: value, effect: None });
     }
     let field = p.scalar(id).ok_or_else(missing)?;
-    let at: [f64; 3] = a.numbers("at")?.try_into().map_err(|_| invalid())?;
+    let at: [f64; 3] = a
+        .numbers("at")?
+        .try_into()
+        .map_err(|_| Error::with("scan.cmp.invalid_parameter", "--at needs three numbers x,y,z".into()))?;
     let snap = if a.has("snap") { a.num("snap")? } else { DEFAULT_SNAP };
     if snap < 0. {
-        return Err(invalid());
+        return Err(Error::with("scan.cmp.invalid_parameter", "--snap is below 0".into()));
     }
     let points = points(p, field.source, field.values.len())?;
     let mut hit = None;

@@ -17,6 +17,7 @@ use fid_geo_cad::{
     FaceFailReason, FaceIx, FaceMesh, FaceMeshParams, FaceNote, Frame, Label, Pcurves, Sense, SurfaceDef,
     SurfaceParams, TopologyId, TrimClass, TrimError, TrimIndex, Undecidable, UvError, VertexRef, DEFAULT_TOL_M,
 };
+use fid_geo_nurbs::Surface;
 
 const SET: &str = "../tess/analytic_set/";
 const TESS: &str = "../tess/";
@@ -110,6 +111,15 @@ fn analytic_check(surface: &J, sense: &str, p: [f64; 3]) -> (f64, [f64; 3]) {
             let n = unit(d);
             ((norm(d) - surface.get("radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
         }
+        "torus" => {
+            // From the nearest point of the centre circle.
+            let h = dot(d, z);
+            let radial = unit(sub(d, [h * z[0], h * z[1], h * z[2]]));
+            let big = surface.get("major_radius").f();
+            let t = sub(d, [big * radial[0], big * radial[1], big * radial[2]]);
+            let n = unit(t);
+            ((norm(t) - surface.get("minor_radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
+        }
         t => panic!("no closed form for {t}"),
     }
 }
@@ -156,9 +166,7 @@ fn boundary_edges(m: &FaceMesh) -> BTreeMap<(u64, u64), usize> {
 
 /// AC-1: every face the spec rules let be meshed is meshed at t = 1e-5 m: interior vertices
 /// within 1e-9 m of the closed-form surface, every TESS.EDGE segment an edge of exactly one
-/// triangle (per chart side), every centroid Inside, every normal outward. The torus fails
-/// closed (GEO.CAD.TOPO.TRIM cannot decide a seamed doubly periodic face): the AC-1 gap the
-/// leaf records under Open questions.
+/// triangle (per chart side), every centroid Inside, every normal outward.
 #[test]
 fn ac1_analytic_set() {
     let e = expected();
@@ -580,13 +588,16 @@ fn a_comb_boundary_hits_the_bucket_bound() {
     assert_eq!(err.reason, FaceFailReason::Budget { what: "buckets" });
 }
 
-/// A cylinder band bounded by two circles and no seam edge winds a period.
+/// A cylinder band bounded by two circles and no seam edge winds a period: it is cut once.
 #[test]
-fn a_winding_loop_fails() {
+fn a_winding_loop_is_cut_open() {
     let script = common::load("cylinder_band.json");
     let r = run_script(script);
-    let err = mesh(&r, "f-band", &params()).unwrap_err();
-    assert!(matches!(err.reason, FaceFailReason::WindingLoop { .. }), "{:?}", err.reason);
+    let m = mesh(&r, "f-band", &params()).unwrap();
+    assert!(m.notes().contains(&FaceNote::CutOpen { cuts: 1 }), "{:?}", m.notes());
+    assert!(!m.twins().is_empty());
+    let f = face_ix(&r.body, "f-band");
+    assert_eq!(m.checks().boundary_segments, face_segments(&r, f).values().sum::<usize>());
 }
 
 #[test]
@@ -623,15 +634,47 @@ fn a_centroid_in_the_band_fails() {
     assert_eq!(err.reason, FaceFailReason::CentroidNotInside { class: TrimClass::OnBoundary });
 }
 
-/// Without interior seeds the sphere's pole triangles take seam samples; dropping them (they
-/// have zero area) leaves a seam segment without a triangle, which REQ-002's check refuses.
+/// Two samples of a rim on one shared point: the triangle at their segment has no area and is
+/// dropped, and the segment without a triangle is refused by REQ-002's check.
 #[test]
 fn a_lost_boundary_segment_fails() {
+    let r = analytic("washer");
+    let f = face_ix(&r.body, "f-top");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let cx = r.body.r#loop(lx).unwrap().coedges()[0];
+    let mut et = r.et.clone();
+    let c = &mut et.coedges[cx.index()];
+    c.vertex_ix[4] = c.vertex_ix[3];
+    let err = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::BoundaryNotConforming);
+}
+
+/// Without interior seeds the sphere's pole triangles take seam samples; dropping them (they
+/// have zero area) leaves a seam segment without a triangle, which REQ-002's check refuses. The
+/// sphere is then meshed about another axis, whose poles are no seam samples.
+#[test]
+fn a_sphere_is_tried_about_another_axis() {
     let r = analytic("sphere");
     let mut p = params();
     p.max_seeds = 0;
-    let err = mesh(&r, "f-sphere", &p).unwrap_err();
-    assert_eq!(err.reason, FaceFailReason::BoundaryNotConforming);
+    let m = mesh(&r, "f-sphere", &p).unwrap();
+    assert!(m.notes().contains(&FaceNote::ChartTurned), "{:?}", m.notes());
+    let f = face_ix(&r.body, "f-sphere");
+    assert_eq!(m.checks().boundary_segments, face_segments(&r, f).values().sum::<usize>());
+    // Every vertex is given in the face's own chart.
+    let s = r.body.face(f).unwrap().surface().as_analytic().unwrap();
+    for v in m.verts() {
+        let (uv, at) = (
+            v.uv(),
+            match *v {
+                VertexRef::Boundary { index, .. } => r.et.points[index as usize],
+                VertexRef::Interior { xyz, .. } => xyz,
+            },
+        );
+        let q = s.eval(uv[0], uv[1], 0).unwrap().p;
+        let d = (0..3).map(|i| (q[i] - at[i]) * (q[i] - at[i])).sum::<f64>().sqrt();
+        assert!(d < 1e-12, "{uv:?}: {d:e}");
+    }
 }
 
 /// A repeated sample inside one coedge is merged and reported, never a zero-length triangle
@@ -688,23 +731,24 @@ fn reason_codes_and_display() {
         (FaceFailReason::BoundaryNotConforming, "BoundaryNotConforming"),
         (FaceFailReason::CentroidNotInside { class: TrimClass::Outside }, "CentroidNotInside"),
         (FaceFailReason::OrientationMismatch, "OrientationMismatch"),
+        (FaceFailReason::Cut, "Cut"),
         (FaceFailReason::Triangulation, "Triangulation"),
     ];
     for (r, code) in reasons {
         assert_eq!(r.code(), code);
         assert!(!r.to_string().is_empty());
     }
-    let r = analytic("torus");
-    let err = mesh(&r, "f-torus", &params()).unwrap_err();
-    assert!(err.to_string().contains("f-torus"), "{err}");
+    let r = analytic("plate_offset");
+    let err = mesh(&r, "f-plate", &params()).unwrap_err();
+    assert!(err.to_string().contains("f-plate"), "{err}");
 }
 
 /// The GEO.CAD.TOPO fixtures beyond the analytic set: a seam-crossing window on a cylinder
 /// and a plate whose hole is one closed circle edge are meshed (the circle's two ends differ
-/// by rounding and are joined, not dropped); bands without a seam edge wind; a face whose
-/// material GEO.CAD.TOPO.TRIM puts outside its non-winding loop on a periodic chart (the
-/// meridian hemisphere, the cone sector) is refused by the REQ-003 check, never meshed on
-/// the wrong side.
+/// by rounding and are joined, not dropped); a band without a seam edge is cut open; a face
+/// whose loop runs clockwise in TRIM's chart (the meridian hemisphere) goes on along the line of
+/// its poles towards the material and is meshed on that side; the cone sector is the rest of
+/// an endless cone, which no polygon bounds, and is refused.
 #[test]
 fn topo_fixtures() {
     let topo = |n: &str| run_script(common::load(&format!("{n}.json")));
@@ -721,22 +765,22 @@ fn topo_fixtures() {
         assert!(mesh(&r, lab, &params()).is_ok(), "{lab}");
     }
     let r = topo("capped_band");
-    assert!(matches!(mesh(&r, "f-band", &params()).unwrap_err().reason, FaceFailReason::WindingLoop { .. }));
-    for (n, lab) in [("sphere_meridian", "f-hemisphere"), ("cone_apex_sector", "f-cone")] {
-        let r = topo(n);
-        let err = mesh(&r, lab, &params()).unwrap_err();
-        assert_eq!(err.reason, FaceFailReason::CentroidNotInside { class: TrimClass::Outside }, "{n}");
-    }
+    assert!(mesh(&r, "f-band", &params()).unwrap().notes().contains(&FaceNote::CutOpen { cuts: 1 }));
+    let r = topo("sphere_meridian");
+    let m = mesh(&r, "f-hemisphere", &params()).unwrap();
+    let f = face_ix(&r.body, "f-hemisphere");
+    assert_eq!(m.checks().boundary_segments, face_segments(&r, f).values().sum::<usize>());
+    assert_eq!(m.checks().centroids_inside, m.tris().len());
+    let r = topo("cone_apex_sector");
+    assert_eq!(mesh(&r, "f-cone", &params()).unwrap_err().reason, FaceFailReason::Cut);
 }
 
 /// With the cone sector's face reversed, its material is the quarter sector inside the loop.
-/// Its generators are straight edges with no interior samples, so the triangulation fans from
-/// the apex (a singular chart point: every u maps to it) to seeds on one parameter line u =
-/// const, which are collinear with the apex in 3-D: zero-area triangles that the REQ-003
-/// orientation check refuses. The face fails closed with OrientationMismatch (the apex
-/// limitation recorded under Open questions) and is never returned with degenerate triangles.
+/// Every u at the apex is one point, so two seeds on one ruling and the apex would be a
+/// triangle without area: a cone up to its apex has no seeds, and its triangles are the rulings'
+/// fan.
 #[test]
-fn cone_apex_fans_fail_closed() {
+fn a_cone_is_a_fan_from_its_apex() {
     let mut script = common::load("cone_apex_sector.json");
     if let J::Obj(top) = &mut script {
         if let Some(J::Arr(faces)) = top.get_mut("faces") {
@@ -746,6 +790,8 @@ fn cone_apex_fans_fail_closed() {
         }
     }
     let r = run_script(script);
-    let err = mesh(&r, "f-cone", &params()).unwrap_err();
-    assert_eq!(err.reason, FaceFailReason::OrientationMismatch);
+    let m = mesh(&r, "f-cone", &params()).unwrap();
+    assert_eq!((m.seeds().used, m.checks().orientations), (0, m.tris().len()));
+    let f = face_ix(&r.body, "f-cone");
+    assert_eq!(m.checks().boundary_segments, face_segments(&r, f).values().sum::<usize>());
 }

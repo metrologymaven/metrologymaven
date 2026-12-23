@@ -65,6 +65,8 @@ pub struct Uncertainty {
     claimed: bool,
     declared_input: bool,
     uncharacterized_input: bool,
+    /// What is doubtful about the numbers (`fid_kunc::Mark`).
+    marks: Vec<&'static str>,
 }
 
 impl Uncertainty {
@@ -82,6 +84,7 @@ impl Uncertainty {
             claimed: stmt.is_claimed(),
             declared_input: stmt.rests_on_declared_input(),
             uncharacterized_input: stmt.rests_on_uncharacterized_input(),
+            marks: stmt.marks().iter().map(|m| m.wire()).collect(),
         }
     }
 
@@ -99,7 +102,13 @@ impl Uncertainty {
             claimed: false,
             declared_input: false,
             uncharacterized_input: false,
+            marks: Vec::new(),
         }
+    }
+
+    /// What is doubtful about the numbers. Whoever shows one has to show this too.
+    pub fn marks(&self) -> &[&'static str] {
+        &self.marks
     }
 
     /// The evidence class.
@@ -154,6 +163,11 @@ impl Uncertainty {
         m.insert("claimed".to_owned(), CValue::Bool(self.claimed));
         m.insert("declared_input".to_owned(), CValue::Bool(self.declared_input));
         m.insert("uncharacterized_input".to_owned(), CValue::Bool(self.uncharacterized_input));
+        // Written only if there is one, so the record of an uncertainty without doubts keeps its bytes.
+        if !self.marks.is_empty() {
+            let marks = self.marks.iter().map(|m| CValue::Str((*m).to_owned()));
+            m.insert("marks".to_owned(), CValue::Arr(marks.collect()));
+        }
         CValue::Obj(m)
     }
 }

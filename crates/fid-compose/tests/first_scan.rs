@@ -150,7 +150,7 @@ fn a_first_scan_with_only_the_program() {
     assert_eq!(number(report, "no_match"), 0.);
     let field = text(&items(&compared, "outputs")[0], "element");
 
-    let bands = ["--field", field.as_str(), "--bands", "-0.1mm,0.1mm", "--summary-only", "true"];
+    let bands = ["--field", field.as_str(), "--bands", "-0.1mm,0.1mm"];
     let bands = run(&[&["compare", "surface-bin"], &bands[..]].concat());
     let counts: Vec<f64> = items(&bands, "summary").iter().map(|b| number(b, "count")).collect();
     assert!(counts.len() == 3 && counts[0] == 0. && counts[2] > 10. && counts[1] > 50. * counts[2], "{counts:?}");
@@ -213,7 +213,7 @@ fn a_first_scan_with_only_the_program() {
         "Top at 15.000, 15.000, 20.000 mm",
         "above the upper limit",
         "All ",
-        " measured points of this face are within the limits. A defect smaller than about ",
+        " measured points of this face are within the limits. A defect narrower than about ",
         "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
         "A scan samples a surface, so no place is decided.",
     ] {

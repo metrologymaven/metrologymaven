@@ -71,7 +71,8 @@ The "record" button. Starting a recording journals a start mark on the current b
 
 ## Open questions
 
-- None.
+- Partial build (2026-12-22): `fid-program-rec` module `record`. AC-1 (with a group for each step instead of the fixture project), AC-2 and AC-3 (reopened between commands, with an undone command in between) have passing tests. Open: AC-4, which needs `journal.replay_exact@1`.
+- A second pause, or a resume of a recording that runs, is refused with `not_recording`. A stop with nothing recorded is refused with `range_empty`, and the recording goes on. Undoing back over the start mark ends the recording.
 
 ## Children
 

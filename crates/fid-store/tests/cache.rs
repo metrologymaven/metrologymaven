@@ -231,7 +231,8 @@ fn ac1_deleting_the_cache_changes_no_document_state() {
 
     // The fixture project: its journal stand-in (the session) is a blob in the project.
     let addr = {
-        let (loc, _lock) = ProjectLocation::create(&project_dir).unwrap();
+        let (loc, lock) = ProjectLocation::create(&project_dir).unwrap();
+        drop(fid_store::schema::open_write(&loc, &lock).unwrap());
         BlobStore::for_project(&loc).unwrap().put_bytes(session_text.as_bytes(), PutOpts { durable: true }).unwrap()
     };
     let (loc, none) = ProjectLocation::open(&project_dir, OpenMode::Read).unwrap();

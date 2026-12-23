@@ -112,6 +112,7 @@ fn step(
         by: e.by.clone(),
         branch: e.branch.clone(),
         kernel_manifest_digest: release.manifest_digest(),
+        kernel_unreleased: release.is_unreleased(),
     };
     if derived.to_canonical_bytes().ok().as_deref() != Some(recorded.event.as_slice()) {
         return ReplayOutcome::Divergent;

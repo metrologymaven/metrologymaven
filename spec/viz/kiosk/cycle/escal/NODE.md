@@ -71,6 +71,7 @@ What the kiosk does when a run ends `failed` or a step fails. It offers the oper
 - AUTO has no per-step error declarations (`AUTO.PROG.INTERP.CALL` and `AUTO.PROG.FLOW` note `on_error` as a possible additive FMT change); until it exists, REQ-001 is satisfied by an empty set and every failure escalates [cross-domain].
 - `AUTO.RUN.PLAY.SESSION`'s channel allow-list would refuse this command from the kiosk channel; it must be added there or issued on a separate supervisor channel [cross-domain].
 - Confirming a second person's OS account inside an operator's desktop session may not be possible on every OS [unverified]; PLAT should confirm.
+- Partial build (2026-12-22): the blocked state, its record and its return after a restart are in `fid-kiosk` module `host` (AC-1 and AC-4 without a window). Open: `view.resolve_kiosk_escalation@1` and `kiosk.supervisors`, which need a presence provider that says which account was confirmed.
 
 ## Children
 

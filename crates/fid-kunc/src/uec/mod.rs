@@ -385,8 +385,8 @@ impl AssignOutput {
     pub fn unverified_claims(&self) -> &[(SourceKind, Digest)] {
         &self.unverified
     }
-    /// The contributor input IDs the statement must carry (sorted; empty unless the basis
-    /// is evaluated, since a claim carries no contributors).
+    /// The contributor input IDs the statement must carry, if it states shares at all (sorted; empty unless
+    /// the basis is evaluated, since a claim carries no contributors).
     pub fn contributor_ids(&self) -> &[String] {
         &self.inputs
     }
@@ -398,7 +398,8 @@ impl AssignOutput {
     /// (`inconsistent_input{method}`); a source whose (kind, digest) is not one of
     /// [`Self::citable_sources`], or, for a source marked `unverified`, not one of
     /// [`Self::unverified_claims`] or on an assignment above UEC-1 (`source_not_verified`); contributor input IDs other than
-    /// [`Self::contributor_ids`] (`contributor_mismatch`); any statement error
+    /// [`Self::contributor_ids`] (`contributor_mismatch`), except none at all for an evaluated basis, which
+    /// says that no shares can be stated, as after a Monte Carlo run; any statement error
     /// (`statement_refused`); a statement whose labels are weaker than this assignment's
     /// (`label_dropped{is_claimed | rests_on_declared_input |
     /// rests_on_uncharacterized_input}`), for example one that leaves out an unverified input.
@@ -419,7 +420,8 @@ impl AssignOutput {
         }
         let mut ids: Vec<&str> = parts.contributors.iter().map(|c| c.input_id.as_str()).collect();
         ids.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        if !ids.iter().copied().eq(self.inputs.iter().map(String::as_str)) {
+        let none_stated = ids.is_empty() && !self.claimed;
+        if !none_stated && !ids.iter().copied().eq(self.inputs.iter().map(String::as_str)) {
             return Err(AssignError::ContributorMismatch);
         }
         parts.class = self.class;
