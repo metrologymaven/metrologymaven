@@ -522,10 +522,12 @@ pub(super) fn judge_limits(
         let [low, high] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, f));
         let given: Vec<f64> = [low, high].into_iter().flatten().collect();
         let n = value(r, Field::Nominal).filter(|n| *n != 0.0)?;
-        if given.is_empty() || low.is_some_and(|l| l == 0.0) && high.is_some_and(|h| h >= n) {
+        if given.is_empty() || n > 0.0 && low.is_some_and(|l| l == 0.0) && high.is_some_and(|h| h >= n) {
             return None;
         }
-        if low.is_none_or(|l| l <= n) && high.is_none_or(|h| n <= h) && !low.is_some_and(|l| l < 0.0 && n > 0.0) {
+        // A limit on the other side of zero than the nominal.
+        let across = low.is_some_and(|l| l < 0.0 && n > 0.0) || high.is_some_and(|h| h > 0.0 && n < 0.0);
+        if low.is_none_or(|l| l <= n) && high.is_none_or(|h| n <= h) && !across {
             // One limit alone, such as 1.6 for a nominal of 0.8, says little.
             return (given.len() == 2).then_some(false);
         }
@@ -533,53 +535,60 @@ pub(super) fn judge_limits(
         if around.is_some_and(|(l, h)| n > l && n < h) {
             return None;
         }
+        if let ([one], true) = (given.as_slice(), across) {
+            return (n.abs() > 10.0 * one.abs()).then_some(true);
+        }
         Some(around.is_some() || given.iter().all(|l| l.abs() < (l - n).abs()))
     };
-    // Without one only the values can show it: how many limits, whether the value is far beyond them, and whether it
-    // is outside of limits around zero.
-    let alone = |r: &Row| -> Option<(usize, bool, bool, bool)> {
+    // Without one only the values can show it.
+    let alone = |r: &Row| -> Option<Alone> {
         if value(r, Field::Nominal).is_some() {
             return None;
         }
-        let [low, high] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, f));
-        let given: Vec<f64> = [low, high].into_iter().flatten().collect();
-        let largest = given.iter().copied().map(f64::abs).reduce(f64::max)?;
         let v = value(r, Field::Actual)?;
-        let around = low.zip(high).filter(|(l, h)| *l < 0.0 && *h > 0.0);
-        let outside = around.is_some_and(|(l, h)| v < l || v > h);
-        let from_zero = low.zip(high).is_some_and(|(l, _)| l == 0.0) || around.is_some();
-        Some((given.len(), v.abs() > 10.0 * largest, outside, from_zero))
+        let limits = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, f));
+        let largest = limits.iter().flatten().copied().map(f64::abs).reduce(f64::max)?;
+        let far = |times: f64| v.abs() > times * largest;
+        Some(match limits {
+            // A flatness of 0.01 below 0.05: limits, and allowed deviations from 0 as well.
+            [Some(low), Some(high)] if (low..=high).contains(&v) && low <= 0.0 && high >= 0.0 => Alone::Fits,
+            [Some(low), Some(high)] if (low..=high).contains(&v) => Alone::Limits,
+            // 10.01 with 0 and 0.05. A flatness that is 100 times too large is none.
+            [Some(_), Some(_)] if far(100.0) => Alone::Deviations,
+            [Some(low), Some(high)] if far(10.0) || low < 0.0 && high > 0.0 => Alone::Either,
+            [Some(0.0), Some(_)] => Alone::Nothing,
+            [Some(_), Some(_)] => Alone::Limits,
+            // One limit: 0.21 with an upper limit of 0.02 is a flatness that is out of tolerance.
+            _ if far(10.0) => Alone::Either,
+            _ => Alone::Nothing,
+        })
     };
     let line_of = |shows: &dyn Fn(&Row) -> bool| data.iter().find(|r| shows(r)).map(|r| r.line);
-    let conflict = |deviation: usize, limit: usize| {
-        format!(
-            "the limits in line {deviation} look like allowed deviations, and those in line {limit} like limits.\nWrite the \
-             limits themselves in every row"
-        )
-    };
+    let deviation = line_of(&|r| by_nominal(r) == Some(true) || alone(r) == Some(Alone::Deviations));
+    let limit = line_of(&|r| by_nominal(r) == Some(false) || alone(r) == Some(Alone::Limits));
     let nominals = data.iter().any(|r| value(r, Field::Nominal).is_some());
-    let limit = if nominals {
-        line_of(&|r| by_nominal(r) == Some(false))
-    } else {
-        // Limits that are not around zero and near the value.
-        line_of(&|r| alone(r).is_some_and(|(n, far, _, from_zero)| n == 2 && !far && !from_zero))
-    };
-    let far = |r: &Row| alone(r).is_some_and(|(n, far, _, _)| n == 2 && far);
-    let outside = |r: &Row| alone(r).is_some_and(|(n, _, outside, _)| n == 2 && outside);
-    // Around zero and the value outside: allowed deviations, or a result far off. In a table without any nominal
-    // that is not guessed, and beside rows with one it is said.
-    let deviation = line_of(&|r| by_nominal(r) == Some(true) || far(r) || !nominals && outside(r));
-    // One limit alone: 0.21 with an upper limit of 0.02 is a flatness that is out of tolerance.
-    let one = |r: &Row| alone(r).is_some_and(|(n, far, _, _)| n == 1 && far);
+    let either: Vec<usize> = data.iter().filter(|r| alone(r) == Some(Alone::Either)).map(|r| r.line).collect();
+    let fits = data.iter().any(|r| alone(r) == Some(Alone::Fits));
     match (deviation, limit) {
-        (Some(deviation), Some(limit)) => Err(conflict(deviation, limit)),
+        (Some(deviation), Some(limit)) => Err(format!(
+            "the limits in line {deviation} look like allowed deviations, and those in line {limit} like limits.\nWrite the \
+             limits themselves in every row, or correct the value of line {deviation}"
+        )),
         (Some(_), None) => Ok(Limits { are_deviations: true, unclear: Vec::new() }),
-        (None, None) if !nominals && data.iter().any(one) => Ok(Limits { are_deviations: true, unclear: Vec::new() }),
-        (None, _) => {
-            let unclear = data.iter().filter(|r| one(r) || outside(r)).map(|r| r.line).collect();
-            Ok(Limits { are_deviations: false, unclear })
-        }
+        // Nothing in the whole table shows limits.
+        (None, None) if !nominals && !either.is_empty() && !fits => Ok(Limits { are_deviations: true, unclear: Vec::new() }),
+        (None, _) => Ok(Limits { are_deviations: false, unclear: either }),
     }
+}
+
+/// What the limits of a row without a nominal look like beside its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alone {
+    Limits,
+    Deviations,
+    Fits,
+    Either,
+    Nothing,
 }
 
 /// The map of a table whose rows were split at `delimiter`.

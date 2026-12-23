@@ -635,8 +635,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         Ok(limits) if !limits.are_deviations => {
             if let Some(first) = limits.unclear.first() {
                 let text = format!(
-                    "{} rows have no nominal, and their limits can be allowed deviations from one, the first in line \
-                     {first}. They are read as limits",
+                    "{} rows have no nominal and a value far outside of their limits, which can be allowed deviations from \
+                     one, the first in line {first}. They are read as limits",
                     limits.unclear.len()
                 );
                 warnings.push(("limits_unclear", text));
@@ -844,7 +844,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 let whole = format!("{} {second}", feature.trim()).trim().to_owned();
                 fields.insert(Field::CharacteristicName, whole);
             }
-            if let (true, Some(heading), Some(given)) = (no_unit, &unit_of_headings, input.unit) {
+            let given = input
+                .unit
+                .filter(|given| no_unit && !unit_of_headings.as_ref().is_some_and(|u| headings::same_unit(u, given)));
+            if let (Some(heading), Some(given)) = (&unit_of_headings, given) {
                 let column =
                     format!("the row says that it has no unit, the headings name {heading}, and {given} was given");
                 return Err(Error { code: "unit_in_cell", at: row.line.to_string(), column });

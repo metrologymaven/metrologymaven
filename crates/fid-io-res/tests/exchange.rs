@@ -1303,3 +1303,36 @@ fn units_of_made_kinds_are_known_and_a_none_is_not_overruled() {
     let none = b"Characteristic;Actual [mm];Unit\nT;1.5;-\n";
     assert_eq!(csv::import(none, None, None, false, &given).unwrap_err().code, "unit_in_cell");
 }
+
+/// A bad part is no reason to refuse a table or to take the limits from the others.
+#[test]
+fn a_bad_part_keeps_the_limits_of_the_table() {
+    let with = "Characteristic;Nominal;Lower limit;Upper limit;Actual [mm]";
+    let without = "Characteristic;Lower limit;Upper limit;Actual [mm]";
+    for (head, rows, unclear) in [
+        (without, "Len;19.9;20.1;20.0\nFlat;0;0.02;0.25", true),
+        (with, "Len;20;19.9;20.1;20.0\nFlat;;0;0.02;0.25", true),
+        (with, "Len;10;9.9;10.1;254\nPin;;9.9;10.1;254", true),
+        (without, "Flat;0;0.02;0.01\nFlat 2;0;0.02;0.25", true),
+        (without, "Len;19.9;20.1;20.0\nY;-0.1;0.1;0.15", true),
+        (without, "Len;19.9;20.1;20.0\nY;-0.1;0.1;0.05", false),
+        (with, "Len;-10;-10.1;-9.9;-10.2", false),
+        (with, "Y;-0.02;-0.07;0.03;0.01", false),
+    ] {
+        let batch = csv::import(format!("{head}\n{rows}\n").as_bytes(), None, None, false, &shop()).unwrap();
+        assert!(notes(&batch, "tolerances_not_read").is_empty(), "{rows}: {:?}", batch.warnings);
+        assert_eq!(notes(&batch, "limits_unclear").len(), usize::from(unclear), "{rows}: {:?}", batch.warnings);
+        let rows_shown = batch.shown.unwrap().rows;
+        assert!(rows_shown.iter().all(|r| r.contains("limits ")), "{rows_shown:?}");
+    }
+    // Allowed deviations from a negative nominal.
+    for row in ["A;-10;0;0.05;-9.98", "A;-10;;0.05;-9.98", "A;-10;-0.05;;-9.98", "A;10;-0.05;;9.98"] {
+        let batch = csv::import(format!("{with}\n{row}\n").as_bytes(), None, None, false, &shop()).unwrap();
+        assert_eq!(notes(&batch, "tolerances_not_read").len(), 1, "{row}: {:?}", batch.warnings);
+    }
+    let mixed = format!("{with}\nA;10;-0.05;0.05;10.01\nB;;9.9;10.1;10.0\n");
+    assert_eq!(csv::import(mixed.as_bytes(), None, None, false, &shop()).unwrap_err().code, "headings_unclear");
+    // A row without a unit goes beside a unit of the caller that is the one of the heading.
+    let given = Input { unit: Some("mm"), ..shop() };
+    csv::import(b"Characteristic;Actual [mm];Unit\nT;1.5;-\nU;2;mm\n", None, None, false, &given).unwrap();
+}
