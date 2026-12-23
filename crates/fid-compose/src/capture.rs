@@ -58,7 +58,10 @@ use fid_project_cmd::SharedSource;
 use fid_render::{
     headless::{HeadlessError, Renderer},
     scene::idtab::IdTable,
-    shade::real::{self, Instead, Look, Material},
+    shade::{
+        back,
+        real::{self, Instead, Look, Material},
+    },
 };
 use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
@@ -181,10 +184,13 @@ impl<'a> Args<'a> {
             Some(_) => Err(bad("InvalidParams")),
         }
     }
-    fn contact_shadow(&self) -> Result<bool, BusError> {
-        match (self.flag("contact_shadow")?, self.look()?) {
-            (true, Look::Measuring) => Err(bad("contact_shadow needs look realistic")),
-            (on, _) => Ok(on),
+    /// Whether the realistic look has a shadow below the part. Where nobody chooses, a part alone has one, and
+    /// beside the values of a comparison nothing is added.
+    fn contact_shadow(&self, mapped: bool) -> Result<bool, BusError> {
+        let chosen = self.0.contains_key("contact_shadow").then(|| self.flag("contact_shadow")).transpose()?;
+        match (chosen, self.look()?) {
+            (Some(true), Look::Measuring) => Err(bad("contact_shadow needs look realistic")),
+            (chosen, look) => Ok(chosen.unwrap_or(look == Look::Realistic && !mapped)),
         }
     }
     /// Whether the realistic look has all colours of the key, and no metal within the middle band.
@@ -460,7 +466,11 @@ impl Subject {
             self.metal.values_mut().for_each(|m| *m = Metal::Nothing);
         }
         metal::dress(&mut self.scene, &self.metal);
-        said.extend(real::has_hollows(&self.scene, HOLLOWS).then(|| hollow::WORDS.to_owned()));
+        if real::has_hollows(&self.scene, HOLLOWS) {
+            // One line says both.
+            said.retain(|line| line != real::UNLIT);
+            said.push(hollow::WORDS.to_owned());
+        }
         match (&mut self.legend, &mut self.notes) {
             (Some((legend, _)), _) => {
                 if let Some(metal) = self.metal.values().next() {
@@ -493,13 +503,66 @@ impl Subject {
         if !format.contact_shadow || !views.iter().any(|v| real::has_shadow(&self.scene, v, alpha)) {
             return Ok(());
         }
+        self.remark(real::SHADOW_WORDS)
+    }
+
+    /// Says how the back of a surface is drawn when a comparison shows one in these views. Of a long flight around a
+    /// large scan only some frames are looked at, evenly spread, and it is said too when a part has a border.
+    fn backs_in(&mut self, views: &[ViewState], cancelled: &dyn Fn() -> bool) -> Result<(), HandlerError> {
+        const MOST: usize = 50_000_000;
+        if !self.mapped {
+            return Ok(());
+        }
+        let all = &self.scene.meshes;
+        let one = all.iter().map(|m| m.triangles.len()).sum::<usize>();
+        let every = views.len().saturating_mul(one).div_ceil(MOST).clamp(1, views.len().max(1));
+        let mut is_seen = false;
+        for view in views.iter().step_by(every) {
+            let panel = self.panel(view)?;
+            is_seen = back::is_seen(all, view, panel, cancelled).ok_or(HandlerError::Cancelled)?;
+            if is_seen {
+                break;
+            }
+        }
+        for part in all.iter().filter(|_| every > 1) {
+            is_seen = is_seen || back::has_border(part, cancelled).ok_or(HandlerError::Cancelled)?;
+        }
+        if is_seen {
+            // A picture that has room for its key without this line is not refused for it.
+            let fits = |s: &Self| views.first().is_none_or(|v| s.panel(v).is_ok());
+            let had_room = fits(self);
+            self.remark(back::WORDS)?;
+            if had_room && !fits(self) {
+                self.take_back_remark()?;
+                self.hint(&format!("no room in the key to say \"{}\"; a larger picture says it", back::WORDS));
+            }
+        }
+        Ok(())
+    }
+
+    fn take_back_remark(&mut self) -> Result<(), Refusal> {
         match (&mut self.legend, &mut self.notes) {
             (Some((legend, _)), _) => {
-                legend.remarks.push(real::SHADOW_WORDS.to_owned());
+                legend.remarks.pop();
                 self.about.insert("legend".into(), legend.to_value());
                 self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
             }
-            (None, Some(notes)) => notes.facts.push(real::SHADOW_WORDS.to_owned()),
+            (None, notes) => {
+                notes.as_mut().and_then(|n| n.facts.pop());
+            }
+        }
+        Ok(())
+    }
+
+    /// One more line in the key, or in the notes of a picture without one.
+    fn remark(&mut self, line: &str) -> Result<(), Refusal> {
+        match (&mut self.legend, &mut self.notes) {
+            (Some((legend, _)), _) => {
+                legend.remarks.push(line.to_owned());
+                self.about.insert("legend".into(), legend.to_value());
+                self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+            }
+            (None, Some(notes)) => notes.facts.push(line.to_owned()),
             (None, None) => {}
         }
         Ok(())
@@ -996,7 +1059,7 @@ impl Animation {
             supersample: args.count("supersample")?.unwrap_or(1),
             look: args.look()?,
             hollows: HOLLOWS,
-            contact_shadow: args.contact_shadow()?,
+            contact_shadow: args.contact_shadow(false)?,
         };
         let all_colours = args.all_colours(format.look)?;
         if !size.iter().all(|v| shot::SIDE_PX.contains(v)) {
@@ -1087,11 +1150,15 @@ impl Animation {
             }
         };
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
-        if format.look == Look::Realistic {
-            for (i, part) in parts.iter_mut().enumerate() {
-                let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
-                part.realistic_in(cameras.get(begin(i)..end).unwrap_or_default(), &format)?;
+        // The same in the whole film, also when only one of its parts is compared.
+        format.contact_shadow = args.contact_shadow(parts.iter().any(|p| p.mapped))?;
+        for (i, part) in parts.iter_mut().enumerate() {
+            let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
+            let seen = cameras.get(begin(i)..end).unwrap_or_default();
+            if format.look == Look::Realistic {
+                part.realistic_in(seen, &format)?;
             }
+            part.backs_in(seen, &|| ctx.cancel().is_cancelled())?;
         }
         let named = match &path {
             None => !framed,

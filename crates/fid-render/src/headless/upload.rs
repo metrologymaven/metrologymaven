@@ -114,7 +114,7 @@ pub(super) fn prepare(
         let mode = mesh.mode;
         let lines = matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
         // Unlit colours show no shape, so their outline is drawn, with the other lines or alone.
-        let unlit = mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
+        let unlit = mesh.triangles.iter().any(|t| !t.paint.is_lit());
         let outlined = unlit && matches!(mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges);
         let edges = if lines || outlined { Some(edges.edges_at(place, mesh)?) } else { None };
         let features = edges.filter(|_| lines).map(|e| e.features.as_slice()).unwrap_or_default();
@@ -123,7 +123,7 @@ pub(super) fn prepare(
         let mut current = centre;
         for (at, t) in mesh.triangles.iter().enumerate() {
             let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
-            let mut mask = outline.get(at).copied().filter(|_| t.paint != Paint::Lit).unwrap_or(0);
+            let mut mask = outline.get(at).copied().filter(|_| !t.paint.is_lit()).unwrap_or(0);
             for k in 0..3 {
                 let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
                 pair.sort();

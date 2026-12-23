@@ -41,6 +41,8 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **REQ-VIZ.RENDER.SHADE.MESH-004** The renderer shall publish displayed and total triangle counts for every presented frame.
 - **REQ-VIZ.RENDER.SHADE.MESH-005** While displaying a mesh of 10^7 triangles on the reference mid-range profile, the renderer shall sustain at least 30 fps through GPU-driven meshlet cluster LOD culling and indirect drawing on T0/T1 [unverified].
 - **REQ-VIZ.RENDER.SHADE.MESH-006** When display-only deviation exaggeration (`1×` to `500×`) is enabled for a deviation-mapped mesh, the shader shall displace vertices along kernel-supplied normals for visual inspection only, emit an active-exaggeration HUD flag, and never alter CPU f64 pick resolution.
+- **REQ-VIZ.RENDER.SHADE.MESH-007** When the back of a triangle is seen (the side from which its corners run with the clock), the renderer shall shade it like the front but duller, and shall draw none of the colours of a comparison on it but hatched grey, in both looks, also where the realistic look shows a band as metal.
+- **REQ-VIZ.RENDER.SHADE.MESH-008** Where a picture of a comparison shows the back of a surface, its key shall say how a back is drawn, and where nothing of a back is seen it shall not. Where the key fits into the picture without that line and not with it, the answer of the command shall say it in place of the key. Of a flight around a large scan, where only some frames are looked at, evenly spread, it shall go by those, and also say so when a part has a border.
 
 ## Acceptance criteria
 
@@ -50,6 +52,8 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **AC-4** Given a 10^7-triangle synthetic mesh on reference hardware, then meshlet culling stats and frame time are reported against REQ-005 [unverified until measured].
 - **AC-5** Given deviation exaggeration set to `100×`, then the HUD state reports `exaggerated = 100` and picking resolves to the undisplaced f64 surface.
 - **AC-6** Given an open sheet, a ball with its triangles turned inwards and a ball cut open, in as many triangles as are drawn in clusters, when seen from behind or into, then each covers the pixels that its shape covers.
+- **AC-7** Given a ball with its triangles turned inwards in each kind of paint, then its near side has no colour but grey where the paint is of a comparison, is duller than the front where it is of a material, and a second renderer draws the same; what is drawn to face the viewer (panels, lines, marks of machines) shows its front.
+- **AC-8** Given a comparison of a scan of one side, when it is seen from below, then the picture has no colour of the key right of the key and the key names the back, in both looks; seen from above, it has the colours and the key does not name it. Given a back behind another surface or under the key, then it counts as seen only when that surface is cut away or seen through; given a front that reaches behind the eye, then no back is named; given a whole part that the near end of the view cuts open, or a small body turned inwards beside a large one, then it is.
 
 ## Design
 

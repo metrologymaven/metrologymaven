@@ -46,6 +46,7 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 - **AC-3** Given frame 9 of AC-1, then its camera equals the start camera rotated by exactly 90° (f64 comparison within 1e-12 m on position).
 - **AC-4** Given a path through NamedViews `front` and `iso` with 10 frames, then the first and last cameras equal the saved cameras exactly.
 - **AC-5** (error path) Given `--frames 5000`, then the command fails with `AnimationTooLarge` and journals nothing.
+- **AC-6** Given `--axis 10mm,0,-0.5in:0,0,1`, then the axis is that of the same place in metres to the bit; given `--axis 0.01,0,0:0,0,1` on the command line, then the call is refused with the missing unit and an example.
 
 ## Design
 

@@ -267,8 +267,12 @@ fn marked(v: Varying) -> vec3f {
     let nl = max(dot(n, l), 0.);
     let reach = select(0., reached(v.local, normal, v.pos.xy), nl > 0.);
     o.shares = vec4f(nl * reach, nl, 0., 1.);
-    if ((v.info.z & 8u) != 0u) {
-        o.plain = vec4f(mix(vec3f(0.02), marked(v), lines(v, face)), 0.);
+    // Bit 9: data that is shown as metal, whose back is that of data.
+    if ((v.info.z & 8u) != 0u || (front < 0. && (v.info.z & 512u) != 0u)) {
+        // No colour of a key on the back of a surface: shaded grey and hatched, as in the measuring look.
+        let hatch = (u32(v.pos.x) + 8u - u32(v.pos.y) % 8u) % 8u < 2u;
+        let back = vec3f(select(0.3, 0.12, hatch) * (0.35 + 0.65 * abs(n.z)));
+        o.plain = vec4f(mix(vec3f(0.02), select(back, marked(v), front > 0.), lines(v, face)), 0.);
         o.shares.z = v.dark;
         return o;
     }
@@ -296,6 +300,11 @@ fn marked(v: Varying) -> vec3f {
     let mirror = once * (1. + f0 * (1. / kept - 1.));
     o.spread = vec4f(base * (1. - metal) * (1. - mirror) * diffuse_light(n), 1.);
     o.mirror = vec4f(mirror * studio(r, max(0.03, 1.4 * rough * rough)), 0.);
+    // The back of a surface is duller than its front.
+    if (front < 0.) {
+        o.spread = vec4f(o.spread.xyz * 0.4, 1.);
+        o.mirror = vec4f(o.mirror.xyz * 0.4, 0.);
+    }
     // How much of what is mirrored here comes from about there.
     let lobe = nl * exp(-(1. - dot(r, l)) / (0.06 + rough * rough));
     o.mirror.w = lobe * reach;
