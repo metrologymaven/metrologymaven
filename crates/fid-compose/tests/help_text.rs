@@ -1,6 +1,9 @@
 //! `fid <domain> <command> --help` says everything that the registry says of the parameters.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_bus::error::BusError;
+use fid_bus::unit::Normalised;
+use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::CValue;
 use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::ArgParser;
@@ -83,7 +86,14 @@ fn every_example_can_be_typed() {
             for part in line.split(" --").skip(1) {
                 let (flag, value) = part.split_once(' ').unwrap_or((part, ""));
                 let name = flag.replace('-', "_");
-                let Some(param) = major.params.iter().find(|p| p.name == name) else { continue };
+                // Behind `--params` are the values that no shell takes: they are read below, like all others.
+                if flag == "params" {
+                    continue;
+                }
+                let Some(param) = major.params.iter().find(|p| p.name == name) else {
+                    wrong.push(format!("{id}: {line}: there is no --{flag}"));
+                    continue;
+                };
                 if let Err(e) = args.array_items(param, value.trim_matches('"')) {
                     wrong.push(format!("{id}: {line}: {}", e.error.unwrap().message));
                 }
@@ -93,6 +103,68 @@ fn every_example_can_be_typed() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(seen > 100, "{seen}");
+}
+
+/// The example of every command is a call that the bus takes, whether it is typed or in a file. What the words in
+/// capitals stand for cannot be known, so they are named here and not passed over.
+#[test]
+fn every_example_is_a_call() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let CValue::Obj(m) = fid_canon::parse(&manifest.bytes).unwrap() else { panic!() };
+    let CValue::Arr(commands) = &m["commands"] else { panic!() };
+    let (mut seen, mut wrong) = (0, Vec::new());
+    for c in commands {
+        let CValue::Obj(c) = c else { panic!() };
+        let (CValue::Str(id), CValue::Obj(schema)) = (&c["id"], &c["params_schema"]) else { panic!() };
+        let Some(CValue::Arr(all)) = schema.get("examples") else { continue };
+        let compiled = Compiled::compile(&without_refs(&c["params_schema"])).unwrap();
+        for example in all {
+            seen += 1;
+            if let Err(e) = compiled.evaluate(&filled(example), &Units(&catalogue)) {
+                wrong.push(format!("{id}: {}: {} {}", json(example), e.pointer, e.message));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {seen}: {wrong:#?}", wrong.len());
+    assert!(seen > 40, "{seen}");
+}
+
+fn json(v: &CValue) -> String {
+    String::from_utf8(fid_canon::to_canonical_bytes(v).unwrap()).unwrap()
+}
+
+/// `v` with an ID in the place of each word that stands for one, such as `ELEMENT_ID`.
+fn filled(v: &CValue) -> CValue {
+    match v {
+        CValue::Str(s) if s.ends_with("_ID") => CValue::Str("0190aaaa-0000-7000-8000-000000000001".into()),
+        CValue::Str(s) if s.ends_with("_DIGEST") => CValue::Str(format!("sha256:{}", "0".repeat(64))),
+        CValue::Arr(all) => CValue::Arr(all.iter().map(filled).collect()),
+        CValue::Obj(o) => CValue::Obj(o.iter().map(|(k, v)| (k.clone(), filled(v))).collect()),
+        v => v.clone(),
+    }
+}
+
+/// A schema that does not ask whether the project has the things that are named: an example has no project.
+fn without_refs(v: &CValue) -> CValue {
+    match v {
+        CValue::Arr(all) => CValue::Arr(all.iter().map(without_refs).collect()),
+        CValue::Obj(o) => {
+            CValue::Obj(o.iter().filter(|(k, _)| *k != "x-ref").map(|(k, v)| (k.clone(), without_refs(v))).collect())
+        }
+        v => v.clone(),
+    }
+}
+
+struct Units<'a>(&'a fid_registry::Catalogue);
+
+impl Hooks for Units<'_> {
+    fn literal(&self, kind: &str, value: &CValue) -> Result<Normalised, BusError> {
+        fid_bus::unit::normalise_value(value, kind, self.0)
+    }
+    fn entity(&self, _: &str) -> RefLookup {
+        RefLookup::Missing
+    }
 }
 
 struct NoFiles;

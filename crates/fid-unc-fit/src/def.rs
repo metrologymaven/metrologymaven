@@ -323,23 +323,27 @@ fn typed(value: &str, unit: &str) -> CValue {
 
 /// A first call, for the help. The words in capitals stand for the caller's own values.
 fn example(id: &str) -> CValue {
-    let pair = |more: [(&str, CValue); 3]| {
-        let mut call = vec![("first", text("ELEMENT_ID")), ("name", text("NAME")), ("second", text("ELEMENT_ID"))];
+    let pair = |name: &str, more: [(&str, CValue); 3]| {
+        let mut call = vec![("first", text("ELEMENT_ID")), ("name", text(name)), ("second", text("ELEMENT_ID"))];
         call.extend(more);
         CValue::Obj(call.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     };
     match id {
         "unc.derive_circle_model" => {
-            obj([("element", text("ELEMENT_ID")), ("name", text("NAME")), ("u_point", typed("1", "um"))])
+            obj([("element", text("ELEMENT_ID")), ("name", text("bore-diameter")), ("u_point", typed("1", "um"))])
         }
-        "unc.derive_distance_model" => {
-            pair([("correlation", num(0.0)), ("u_first", typed("1", "um")), ("u_second", typed("1", "um"))])
-        }
-        "unc.derive_angle_model" => pair([
-            ("correlation", num(0.0)),
-            ("tilt_first", typed("0.00001", "rad")),
-            ("tilt_second", typed("0.00001", "rad")),
-        ]),
+        "unc.derive_distance_model" => pair(
+            "hole-distance",
+            [("correlation", num(0.0)), ("u_first", typed("1", "um")), ("u_second", typed("1", "um"))],
+        ),
+        "unc.derive_angle_model" => pair(
+            "face-angle",
+            [
+                ("correlation", num(0.0)),
+                ("tilt_first", typed("0.00001", "rad")),
+                ("tilt_second", typed("0.00001", "rad")),
+            ],
+        ),
         "unc.compute_stack" => obj([
             ("chain", text("+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1")),
             ("lower", text("0.2")),
@@ -347,7 +351,7 @@ fn example(id: &str) -> CValue {
         ]),
         _ => obj([
             ("e0", text("1.5 + L/333")),
-            ("name", text("NAME")),
+            ("name", text("cmm-length")),
             ("task", text("length")),
             ("u_repeat", typed("0.2", "um")),
         ]),
