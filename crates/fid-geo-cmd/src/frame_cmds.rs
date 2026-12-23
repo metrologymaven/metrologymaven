@@ -1024,6 +1024,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);
     let entity_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("entity"))]);
     let scale_schema = || obj([("type", text("string"))]);
+    let given_scale = || {
+        let says = "How many units of the parent one unit of this frame is; 1 when it is left out. Under the world, \
+                    which counts in metres, 0.001 makes a frame in millimetres and 0.0254 one in inches.";
+        obj([("type", text("string")), ("description", text(says))])
+    };
 
     let create_params = obj([
         ("type", text("object")),
@@ -1036,7 +1041,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("name", obj([("type", text("string"))])),
                 ("parent", obj([("type", text("string"))])),
                 ("rotation", rot_schema.clone()),
-                ("scale", scale_schema()),
+                ("scale", given_scale()),
                 ("translation", trans_arr.clone()),
             ]),
         ),
@@ -1067,7 +1072,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("frame", obj([("type", text("string"))])),
                 ("parent", obj([("type", text("string"))])),
                 ("rotation", rot_schema),
-                ("scale", scale_schema()),
+                ("scale", given_scale()),
                 ("translation", trans_arr),
             ]),
         ),
