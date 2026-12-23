@@ -48,7 +48,7 @@ Exposes the doctor to users, IT departments, scripts and agents as two registry 
 - **REQ-PLAT.DOCTOR.CMD-002** When run with `--json`, the command shall print exactly one report JSON document on stdout and nothing else on stdout.
 - **REQ-PLAT.DOCTOR.CMD-003** Both commands shall be declared with side-effect class R0, shall write no file and shall make no network request.
 - **REQ-PLAT.DOCTOR.CMD-004** The `run-check` command shall exit with the assessment outcome's code: 0 meets recommended, 1 meets minimum, 2 below minimum, 3 unsupported platform, 4 indeterminate; usage errors shall exit 64 and internal errors 70.
-- **REQ-PLAT.DOCTOR.CMD-005** Without `--check-install`, the `run-check` command shall return within 10 seconds on the minimum hardware profile, marking any probe still running at an 8-second overall deadline as `unknown(timeout)` [unverified: target to be measured].
+- **REQ-PLAT.DOCTOR.CMD-005** The `run-check` command shall return within 10 seconds on the minimum hardware profile, marking any probe still running at an 8-second overall deadline as `unknown(timeout)` [unverified: target to be measured].
 - **REQ-PLAT.DOCTOR.CMD-006** When `--include-identifying` is passed on the CLI, the report shall not be redacted; the MCP projection shall not offer this parameter.
 - **REQ-PLAT.DOCTOR.CMD-007** When `fid doctor show-report` is given a report document (CLI: a file argument or `-` for stdin; MCP: the document as a JSON parameter), the command shall validate it and print its text rendering, or with `--json` the normalised JSON.
 - **REQ-PLAT.DOCTOR.CMD-008** If the matrix or profile file shipped with the install is missing or invalid, then `run-check` shall still produce a report with the affected verdicts `indeterminate` and the reason, and exit 4.
@@ -91,7 +91,7 @@ All fixtures from `PLAT.DOCTOR.PROBE`, `LOOKUP` and `REPORT` under `fixtures/pla
 
 ## Open questions
 
-- **`--check-install` is outside the 10 seconds (2026-12-23).** It hashes every installed file after the probes: 79 MB in 0.06 s on a Linux machine that had the files in memory. A slow disk needs longer; that is not measured.
+- **`--check-install` within the 10 seconds (REQ-005, measured 2026-12-23).** It hashes every installed file after the probes. An installed `fid` of 83 MB, nothing of it in memory, on a Linux machine with 4 cores of 2.1 GHz: 0.4 s; with the disk held at 100, 50 and 20 MB/s: 0.8, 1.6 and 4.1 s. Not measured on the minimum hardware profile.
 - Bare `fid doctor` needs AUTO's CLI generator to honour a registry-declared single-verb form (CONSTITUTION §3.1); not yet in AUTO's spec.
 - Whether R0 runs are journaled follows CORE; AC-8 is conditional on that rule.
 
