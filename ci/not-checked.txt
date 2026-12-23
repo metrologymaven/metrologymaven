@@ -5,4 +5,7 @@
 #
 # Systems: linux, macos, windows, with commas between them. Sorted by test. Give the machine what it needs first;
 # a line here means that nobody checks this on that system.
-linux | fid-ctrl::acceptance | ipv6_loopback_is_accepted_where_the_host_has_it | no IPv6
+linux,windows | fid-golden::bin/fid-golden | tests::registered_paths | one of its ways to draw needs 64-bit image atomics; the others and the reference are checked
+windows | fid-render::point_paths | compact_grid_all_available_paths_match_independent_cpu_oracle | the software adapter of Windows has no 64-bit image atomics
+windows | fid-render::point_paths | intersecting_surfels_resolve_each_visible_pixel_on_every_path | the software adapter of Windows has no 64-bit image atomics
+macos,windows | fid-xtask::rel_ossign | rpm_accepts_the_packaging_key_and_no_other | gpg and rpm are not there; .rpm packages are made and signed on Linux
