@@ -218,3 +218,36 @@ fn a_trial_with_the_reference_kernel() {
     assert!(lines.next().unwrap().contains("a trial with a kernel that the project did not name"), "{said}");
     assert!(lines.next().unwrap().contains("1 of 1 value"), "{said}");
 }
+
+/// D-076, 9: an export is made again byte for byte from the entries, although the session that made it left its
+/// header in the journal only with it, and although its file is gone. `replay_record.rs` relies on this.
+#[test]
+fn an_export_replays_from_its_entry() {
+    assert!(fid_compose::observe::AUDITED.contains(&EXPORT));
+    let mut p = Project::new("package-replay");
+    let (_, bore) = p.bore("bore");
+    let first = p.export(&[&bore], "first.fidpkg");
+    assert_eq!(first.outcome, Outcome::Committed, "{first:?}");
+    // The first command of a session: its header comes into the journal with this entry.
+    let roots = CValue::Arr(vec![
+        obj(&[("id", s("work")), ("kind", s("export")), ("path", s(p.base.to_str().unwrap()))]),
+        obj(&[("id", s("out")), ("kind", s("export")), ("path", s(p.base.join("out").to_str().unwrap()))]),
+    ]);
+    p.t = tracker(host(plain_host(), PortKind::Cli, Default::default()).into_transport());
+    let mut h = host(plain_host(), PortKind::Cli, fid_bus::policy::fs::Roots::from_value(&roots).unwrap());
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    p.t = tracker(h.into_transport());
+    let second = p.export(&[&bore], "second.fidpkg");
+    assert_eq!(second.outcome, Outcome::Committed, "{second:?}");
+    let last = text_at(first.result.as_ref().unwrap(), &["sha256"]);
+    assert_ne!(last, text_at(second.result.as_ref().unwrap(), &["sha256"]), "it holds the entry of the first one");
+    p.t = tracker(host(plain_host(), PortKind::Cli, Default::default()).into_transport());
+    std::fs::remove_dir_all(p.base.join("out")).unwrap();
+    let report = worker(&p.base.join("p"), &p.base.join("fid-replay-0"), &[]).unwrap();
+    let CValue::Obj(o) = &report else { panic!() };
+    let CValue::Arr(entries) = &o["entries"] else { panic!("{report:?}") };
+    let of = |e: &&CValue| text_at(e, &["command"]).as_deref() == Some(EXPORT);
+    let found: Vec<_> =
+        entries.iter().filter(of).map(|e| (text_at(e, &["outcome"]), text_at(e, &["reason"]))).collect();
+    assert_eq!(found, [(Some("IDENTICAL".to_owned()), None), (Some("IDENTICAL".to_owned()), None)]);
+}

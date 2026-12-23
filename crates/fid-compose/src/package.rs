@@ -10,9 +10,12 @@
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
 use crate::reporting::{obj, placed};
 use crate::ProjectParts;
-use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason};
+use fid_bus::error::{
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+};
 use fid_bus::handler::{
-    Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
+    CancelToken, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView,
+    ValidParams,
 };
 use fid_bus::policy::fs::{self, Roots};
 use fid_canon::CValue::{self, Arr, Bool, Obj, Str};
@@ -33,14 +36,12 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// What a package says of itself.
-const CREATED_BY: &str = concat!("fid ", env!("CARGO_PKG_VERSION"));
-
 struct Host {
     def: CommandDef,
     roots: Arc<Roots>,
     tree: Option<TreeSnapshot>,
     scan: Option<Arc<crate::scan::Host>>,
+    version: Arc<str>,
 }
 
 fn own(d: fid_canon::Digest) -> Digest {
@@ -72,11 +73,14 @@ struct Places<'a> {
     sessions: Vec<u64>,
     fitted: BTreeMap<String, Vec<Fitted>>,
     points: BTreeMap<String, Digest>,
+    /// The newest entry that changes the project.
     last: Option<Digest>,
 }
 
 impl<'a> Places<'a> {
-    fn new(store: &'a Store) -> Result<Places<'a>, BusError> {
+    fn new(store: &'a Store, cancel: &CancelToken) -> Result<Places<'a>, BusError> {
+        let newest = crate::compose::newest_state(store)?;
+        crate::observe::journal_read(|| Ok(newest.clone()))?;
         let mut p = Places {
             store,
             at: BTreeMap::new(),
@@ -86,17 +90,26 @@ impl<'a> Places<'a> {
             last: None,
         };
         let read = Journal::visit_verified_store(store, crate::RECORD_STREAM, |e| {
+            if cancel.is_cancelled() {
+                return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("while the journal was read")));
+            }
             p.note(&e);
-            Ok::<(), BusError>(())
+            Ok(())
         });
         read.map_err(storage)??;
+        // The entry of the export names the newest one as it was before the reading.
+        if p.last.map(|d| d.as_str().to_owned()) != newest {
+            crate::observe::journal_moved()?;
+        }
         Ok(p)
     }
 
     fn note(&mut self, e: &VerifiedEntry) {
         let h = e.header();
         let hash = own(h.hash);
-        self.last = Some(hash);
+        if matches!(h.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
+            self.last = Some(hash);
+        }
         self.at.insert(hash, EntryPosition { stream: h.stream.clone(), branch: h.branch.clone(), seq: h.seq });
         if matches!(h.body, HeaderBody::SessionHeader(_)) {
             self.sessions.push(h.seq);
@@ -234,26 +247,32 @@ impl Host {
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let name = text(args, "name")?;
         // The policy of the bus: the folder is approved for exports, takes this kind of file and does not have it yet.
-        match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{name}"), &self.roots) {
-            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => {
-                return Err(refused(format!("pkg.exists: there is already a file {name} in the folder {id}")))
+        // The recorded call has passed it, and a replay reaches no root of this computer.
+        if crate::observe::replay_roots().is_none() {
+            match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{name}"), &self.roots) {
+                Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => {
+                    return Err(refused(format!("pkg.exists: there is already a file {name} in the folder {id}")))
+                }
+                checked => drop(checked?),
             }
-            checked => drop(checked?),
         }
         let store = self.scan.as_ref().ok_or_else(|| bad("no project store"))?.store();
-        let places = Places::new(store)?;
+        let places = Places::new(store, ctx.cancel())?;
         let (values, kernel) = self.values(view, args, &places)?;
         let last = places.last.ok_or_else(|| refused("the journal is empty"))?;
         // The reserved digest of nothing, as for the kernel: the journal does not name a profile yet.
         let about = About {
-            created_by: CREATED_BY.to_owned(),
+            created_by: format!("fid {}", crate::observe::program_version(&self.version)),
             profile_digest: own(NO_KERNEL_MANIFEST),
             kernel_manifest_digest: kernel,
         };
         let (package, entries) = assemble(&places, &values, last, &about).map_err(|e| package_refused(&e))?;
 
         let roots = root_set(&self.roots)?;
-        let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
+        let local: BTreeSet<RootId> = match crate::observe::replay_roots() {
+            Some(folders) => folders.keys().filter_map(|id| RootId::new(id)).collect(),
+            None => self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect(),
+        };
         let sink = ExportSink::new(&roots, &local);
         let root = format!("root://{id}");
         let dry = dry || args.get("preview") == Some(&Bool(true));
@@ -322,6 +341,7 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
             roots: Arc::clone(&parts.free.roots),
             tree: parts.tree.clone(),
             scan: parts.scan.clone(),
+            version: Arc::clone(&parts.free.version),
         };
         set.register(def, Box::new(host))?;
     }

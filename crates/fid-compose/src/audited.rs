@@ -198,6 +198,7 @@ pub const AUDITED: &[&str] = &[
     "report.set_style@1",
     "request.reject_request@1",
     "request.withdraw_request@1",
+    "sign.export_package@1",
     "unc.adopt_model@1",
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
