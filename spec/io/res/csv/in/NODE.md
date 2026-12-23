@@ -100,7 +100,7 @@ updated: 2026-12-23
 - **REQ-IO.RES.CSV.IN-056** Where a map or a reading names a column `deviation` and none for the measured value, the import shall take the sum of the nominal and that deviation as the value, and keep the deviation of the file beside it.
 - **REQ-IO.RES.CSV.IN-057** If a row states a deviation of REQ-055 or REQ-056 and no nominal, or a lower deviation that is not below the upper one and has no minus, then the import shall refuse the row (`nominal_missing`, `deviations_unsigned`).
 - **REQ-IO.RES.CSV.IN-058** If the headings or numbers of a table without a map say that its tolerances are deviations, then the import shall take them as no limits; beside a nominal, its answer names what to add to the reading (`lower_deviation`, `upper_deviation`).
-- **REQ-IO.RES.CSV.IN-059** If every stated tolerance of a row other than 0, or its value, is given as a deviation and is a number within a tenth of the nominal, then the import shall refuse the row (`deviations_are_sizes`).
+- **REQ-IO.RES.CSV.IN-059** If every stated tolerance of a row other than 0, or its value, is given as a deviation and is nearer to a nominal other than 0 than to 0, then the import shall refuse the row (`deviations_are_sizes`).
 - **REQ-IO.RES.CSV.IN-060** Where a map or a reading says of all limits, or a column of it for a row, that they are `sizes` or `deviations` (`limits_are`), the import shall take them for that without judging their numbers, and the word of a row shall go before that of the table.
 - **REQ-IO.RES.CSV.IN-061** If the column of `limits_are` has another word in a row, then the import shall refuse the row (`limits_are_unknown`).
 
