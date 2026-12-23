@@ -63,7 +63,7 @@ Three keys: one for releases, one for nightly builds, one for the Linux `.rpm`.
 |---|---|
 | **Without them** | Nobody can check that a download is ours, updates cannot be trusted, and the gate stops releases. |
 | **Cost** | None. |
-| **Time** | About an hour for you, once the signing tool exists. It is not built yet. |
+| **Time** | About an hour for you. The tool that signs releases is built, with test keys only. It cannot use a hardware key yet, and it does not sign updates for installed programs or the change to a new key; those need another tool that is not built. |
 
 A person has to make them, and never in a chat or on a shared computer. Decide first where the spare is kept
 and who can reach it if you cannot. If the release key is lost without a spare, installed programs cannot
@@ -73,8 +73,10 @@ take over a new one by themselves.
 
 ### 5. Who approves a release
 
-Name at least one person, better two; a computer account is not allowed. GitHub's approval step is
-[free for public repositories][gh-env]. Two people also allow the rule that nobody approves their own release.
+Name two people; a computer account is not allowed. The signing tool refuses a release that was approved by the
+person who started it, so with one person nothing can be signed. Tell us if you want to start alone: that rule
+then has to change. GitHub's approval step is
+[free for public repositories][gh-env].
 **Without it** nothing is signed.
 
 ### 6. Names
@@ -121,6 +123,25 @@ measurement, and time. **Without it** the uncertainty calculation stays switched
 
 All tests on Windows and macOS ran on rented test machines. Before the first beta, somebody should install,
 upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 26 computer. About an hour each.
+macOS 26 comes first: it has not been tried at all, since no test machine with it was free on 22 December 2026.
+
+### 13. Speed on the reference computer
+
+One promise about speed has never been measured on the computer that it is made for (`platform/ref-machines.toml`):
+listing all 100,000 elements of a large project in under 500 ms (CORE.PRJ.TREE.QUERY, REQ-003). Somebody with
+such a computer has to run it once before the first beta. If it is slower, the promise or the program changes.
+
+## After the release exists
+
+### 14. The first film
+
+The present film 1 is a preview: the program has changed since, so its record cannot be replayed with the same
+result. When the release has its tag:
+
+1. Record film 1 again with the programs of this release (about 13 minutes on a four-core machine) and replay its
+   record on the release. The result has to be IDENTICAL.
+2. A person who is not the author watches the film and checks captions and transcript.
+3. After that nothing in the package of the film may change, and it goes online only with your yes.
 
 ## What each kind of release needs
 
@@ -137,6 +158,8 @@ upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 2
 | 10 Licence texts | advised | yes | yes | yes |
 | 11 Reference data | no | only for uncertainty | only for uncertainty | only for uncertainty |
 | 12 Real computers | no | yes | yes | yes |
+| 13 Speed | no | yes | yes | yes |
+| 14 The film | no | only to publish it | only to publish it | only to publish it |
 
 The release gate asks for more than this list, for example a security scan and a validation report. Those are
 work for the project and not for the owner; see [the runbook](../../release/RUNBOOK.md).

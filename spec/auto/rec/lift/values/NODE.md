@@ -73,7 +73,8 @@ The lifted draft of `AUTO.REC.LIFT.PASS` AC-1 on `fixtures/projects/align-and-ch
 
 ## Open questions
 
-- None.
+- Partial build (2026-12-22): `fid-program-rec` module `values`. AC-3 and AC-4 have passing tests, and AC-1 on other data. Open: AC-2, which needs `journal.replay_exact@1`; the identity check is the comparison of arguments of `AUTO.REC.LIFT.PASS`, and a project test compares the entries of a run with the recorded ones. The result names the rewritten steps, not a lift report.
+- Refused with `not_liftable`: a value of record, because an expression may not compute one (C1), so the `nominal` of AC-1 stays a literal; a choice, a list or an object, which no parameter type holds; and a quantity recorded as a bare number, which would be sent in another form.
 
 ## Children
 

@@ -52,7 +52,10 @@ fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned
 fn software() -> Option<Renderer> {
     match Renderer::new(true) {
         Ok(r) => Some(r),
-        Err(HeadlessError::NoAdapter) if !cfg!(windows) => None,
+        Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of the colour map").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }

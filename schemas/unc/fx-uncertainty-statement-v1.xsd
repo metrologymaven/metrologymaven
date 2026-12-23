@@ -145,6 +145,17 @@
         </xs:complexType>
       </xs:element>
       <xs:element name="SamplesDigest" type="fx:Sha256DigestType" minOccurs="0"/>
+      <xs:element name="Binding" type="xs:string" minOccurs="0"/>
+      <xs:element name="Marks" minOccurs="0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="Mark" type="xs:string" maxOccurs="unbounded"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Bias" type="fx:Hex64Type" minOccurs="0"/>
+      <xs:element name="KernelManifest" type="fx:Sha256DigestType" minOccurs="0"/>
+      <xs:element name="Evaluation" type="fx:Sha256DigestType" minOccurs="0"/>
       <xs:element name="SelectionRule" type="xs:string" minOccurs="0"/>
       <xs:element name="EstimateConvention" type="xs:string" minOccurs="0"/>
       <xs:element name="Provenance">

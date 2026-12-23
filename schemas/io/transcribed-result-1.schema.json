@@ -219,6 +219,12 @@
         "upper_limit"
       ],
       "properties": {
+        "nominal": {
+          "$ref": "#/$defs/text"
+        },
+        "measured_at": {
+          "$ref": "#/$defs/text"
+        },
         "value": {
           "$ref": "#/$defs/text"
         },

@@ -75,6 +75,13 @@ fn shade(v: Varying) -> vec4f {
     // Bit 5: no data, chequered.
     let blank=(v.info.w&32u)!=0u && (u32(v.pos.x)/4u+u32(v.pos.y)/4u)%2u==0u;
     rgb=select(rgb,vec3f(0.11697067),blank); // NO_DATA_SECOND of fid-view-state
+    // Bit 6: outside the tolerance limits, under crossed lines (outside_mark of fid-view-state).
+    let x=u32(v.pos.x)%12u;
+    let y=u32(v.pos.y)%12u;
+    let across=vec2u((x+y)%12u,(x+12u-y)%12u);
+    let dark=any(across<vec2u(2u));
+    let light=any(across==vec2u(2u)) || any(across==vec2u(11u));
+    if((v.info.w&64u)!=0u && (dark || light)) {rgb=select(vec3f(1.),vec3f(0.),dark);}
     let lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,unlit);
     switch mode {
         case 0u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}

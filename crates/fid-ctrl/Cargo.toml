@@ -18,6 +18,8 @@ repository.workspace = true
 [dependencies]
 fid-canon = { path = "../fid-canon" }
 fid-surface = { path = "../fid-surface" }
+# Command IDs, classes and principal kinds of AUTO.CTRL.EXEC. Layer num.
+fid-types = { path = "../fid-types" }
 fid-uuid = { path = "../fid-uuid" }
 getrandom = "0.2"
 hmac = "0.13"
@@ -29,10 +31,6 @@ zeroize = "1"
 # Unix: rustix 1 (safe wrappers, Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, already in
 # the lock through tempfile and others) for the directory-relative token file operations:
 # open(O_DIRECTORY|O_NOFOLLOW), openat, statat, linkat, renameat, unlinkat, and geteuid.
-# Tests drive the client through the AUTO.SURF.JOBS tracker, whose command IDs are fid-types'.
-[dev-dependencies]
-fid-types = { path = "../fid-types" }
-
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 

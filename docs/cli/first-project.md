@@ -1,10 +1,12 @@
 # Your first project
 
+New here? [From installation to the first report](first-report.md) takes you through one small job.
+
 `fid` reads and writes only in folders that the administrator of the computer has approved. So there is one step to do once, with administrator rights, before the first project.
 
 ## 1. Approve a folder
 
-Choose the folder that will hold your projects, and create it. Then add it to the settings file of the computer:
+Choose the folder that will hold your projects and a second one for the files that you want to import, and create both. Then add them to the settings file of the computer:
 
 | System | File |
 |---|---|
@@ -17,30 +19,45 @@ Choose the folder that will hold your projects, and create it. Then add it to th
   "format": "fid-settings/1",
   "values": {
     "bus.fs_roots": [
-      { "id": "work", "kind": "export", "path": "/home/ada/metrology" }
+      { "id": "work", "kind": "export", "path": "/home/ada/metrology" },
+      { "id": "in", "kind": "import", "path": "/home/ada/incoming" }
     ]
   }
 }
 ```
 
 - `id` is the name you use for the folder. A project in it is then `root:work/<name>`.
-- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder.
+- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder. Files that you import, such as scans and CAD models, are read from an `import` folder: `root:in/<file>`. One folder does not serve both, so approve two if you want to import.
 - `path` is the full path of a folder that exists.
 
-If the file exists already, add your folder to its list.
+If the file exists already, add your folders to its list.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
 
 The setting is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
 
-**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. Files that `root` creates are like that as a rule. If they are not (on macOS write `/Library/Application Support` in place of `/etc`):
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
 
 ```sh
-sudo chown root /etc/fiducial /etc/fiducial/settings.json
-sudo chmod go-w /etc/fiducial /etc/fiducial/settings.json
+sudo mkdir /etc/fiducial
+sudo nano /etc/fiducial/settings.json
 ```
 
-**Windows:** this version does not read the settings file on Windows, because it cannot check yet that only an administrator can change it. So `fid` cannot create or open a project there. A file in `C:\ProgramData` will not be used later either: ordinary users can put files there.
+**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew:
+
+1. Move the old folder away: `sudo mv /etc/fiducial /etc/fiducial.old`
+2. Create the folder and the file as above. Look at the old file, and take over only the folders and destinations that you know and want. Do not copy or move the file itself.
+3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
+4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
+
+**Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
+
+```bat
+mkdir "C:\Program Files\Fiducial"
+notepad "C:\Program Files\Fiducial\settings.json"
+```
+
+Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
 
 ## 2. Create the project
 
@@ -67,6 +84,35 @@ fid project list-elements
 
 `--dry-run` shows what a command would do and writes nothing.
 
+### Compare a scan with its nominal
+
+Files are read only from a folder of kind `import`, so approve a second folder as in step 1, for example with the `id` `scans`. This version reads meshes as 3MF.
+
+```sh
+fid import mesh-3mf --source root:scans/nominal.3mf
+fid import mesh-3mf --source root:scans/scan.3mf
+fid project list-elements
+```
+
+The list shows both meshes with the name they have in their file, which can be the same. If you list the elements after each import, you see which one is new.
+
+```sh
+fid align run-prealign --measured <scan> --reference <nominal>
+fid align run-bestfit --measured <scan> --reference <nominal> --parent <alignment> --metric point_to_plane
+fid align set-active --alignment <best fit>
+```
+
+`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right.
+
+```sh
+fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg
+fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm --summary-only true
+fid compare extreme-search --field <comparison> --count 1 --separation 5mm
+fid compare point-add-labels-extremes --extremes <extremes>
+```
+
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+
 ## 4. Undo and check
 
 ```sh
@@ -86,8 +132,45 @@ fid project close-project
 fid project list-projects
 ```
 
+`create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
+
+```text
+project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
+```
+
 `open-project` checks the project and shows what it is. It does not change which project the next command uses: `FID_PROJECT` and `--project` do. Every command opens the project and closes it again, so `close-project` is only needed to add a checkpoint before you copy or archive the folder.
 
 `list-projects` shows the projects that you created, opened or copied on this computer, the latest first.
 
 A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.
+
+## 6. If a project stays locked
+
+Only one process at a time writes to a project. If `fid` says that the project is open for writing in a process, close that program or wait for it.
+
+If `fid` says that the project is locked and names a different computer, it cannot see whether the project is still open there. Close it there. If the program ended there without closing the project, run `fid project close-project` for the project on that computer: that clears the lock.
+
+If that computer no longer exists, if it is this one under an older name, or if it has no name of its own but only `localhost`, a person can clear the lock by hand. No command does it.
+
+1. Make sure that no computer has the project open. Think of shared disks, and of computers that are started again from a backup.
+2. Copy the project folder to a safe place.
+3. Delete the file `lock` in the project folder. Do not change any other file there.
+4. Run `fid journal verify-chain` for the project.
+
+**Keep projects on a local disk of one computer.** `fid` does not write to a project on a network drive that it recognises. It does not recognise every kind; for some it says, once per project, that it does not know the drive. It cannot recognise a folder that a program such as Dropbox, OneDrive or Syncthing keeps the same on several computers. The lock does not reach the other computers there, so two of them can write at the same time and damage the project. If you use such a folder, only one computer may use the project, and only after the folder has finished copying. To pass a project on, close it and copy its folder.
+
+## 7. If a project does not open
+
+`fid` names the cause, and it does not change the folder. Keep the folder as it is until you know the cause: also a file that looks left over can belong to the project.
+
+| The message contains | What it means | What to do |
+|---|---|---|
+| `not_a_project` | The folder has neither a file `format` nor a `project.db`. | Check the name of the folder. If the message names a folder `blobs`, a project may not have been copied completely: copy it again. |
+| `not_permitted` | The operating system does not let you open the part that the message names. The project itself may be sound. | Ask the owner of the folder for access. |
+| `part_missing` | A part of the project is not there, or `project.db` is empty. | If the project is still being copied, wait. If not, copy the whole project again. |
+| `format_invalid` | Another program changed the file `format`. | Copy the file `format` again from where the project came from. |
+| `leftover_journal` | Another program wrote to the database, or was interrupted while it did. Whether the project is damaged is not known. | Close that program and keep the file with the project. Use an earlier copy of the project. If there is none, copy the folder, let that program repair the copy, and run `fid journal verify-chain` for it. |
+| `read_only_unavailable` | You may read the project but not write in its folder, and reading needs a small file there. | Copy the project to a folder of your own. |
+| `schema_invalid` | `fid` read the database, and it is damaged, was changed by another program or was not copied completely. | Copy the whole project again, or use an earlier copy. |
+
+The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it opens the project for writing. It says so for `kernels`: this version puts nothing there, but if a later version did, those files are missing after the copy.

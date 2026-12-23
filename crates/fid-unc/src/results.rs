@@ -131,6 +131,16 @@ pub enum Basis {
 pub struct ResultFacts {
     /// Its ID.
     pub id: String,
+    /// Digest of what is stored of it.
+    pub digest: Digest,
+    /// By which digests a change of a rule can have named this measurement: [`Results::digests`] of everything that
+    /// is stored of it. Importing a file again stores something else, but measures nothing.
+    pub known_as: Vec<Digest>,
+    /// What the project knows about which part was measured, beyond its plan: two results that say different
+    /// things may be of different parts. Empty if there is nothing to say.
+    pub part: String,
+    /// Which measurement it is of, as the host names it: a stage, that is one part or one repetition.
+    pub measurement: String,
     /// The characteristic it is a result of.
     pub characteristic: Characteristic,
     /// The value, or why it is no number.
@@ -141,6 +151,8 @@ pub struct ResultFacts {
     pub limits: Result<(Option<Si>, Option<Si>), ResultsError>,
     /// The stored uncertainty statement.
     pub statement: Option<UncertaintyStatement>,
+    /// The file that it comes from says something about its uncertainty, which is in no statement.
+    pub uncertainty_reported: bool,
     /// Why there is no uncertainty, for a result without a statement.
     pub missing: Uec0Reason,
     /// Where it comes from.
@@ -228,9 +240,17 @@ pub trait Results {
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError>;
     /// The result `id` (see the module docs), or [`ResultsError::ResultNotFound`].
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError>;
+    /// The result of `characteristic` that is of the same measurement as `other`
+    /// ([`ResultFacts::measurement`]), or [`ResultsError::ResultNotFound`]. What is active does not matter.
+    fn result_beside(&self, characteristic: &str, other: &ResultFacts) -> Result<ResultFacts, ResultsError>;
     /// The statement with this digest that came with a result.
     fn stored_statement(&self, _digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
         Ok(None)
+    }
+    /// What names the measurements that are stored under exactly this ID: a file imported into two stages gives two
+    /// results with one ID.
+    fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
+        Ok(self.result(id)?.known_as)
     }
     /// Whether the result with exactly this ID comes from another program. A host with many results
     /// answers this without reading the result.

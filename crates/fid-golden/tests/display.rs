@@ -27,7 +27,7 @@ fn software() -> Option<Renderer> {
     match Renderer::new(true) {
         Ok(g) => Some(g),
         Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
-            eprintln!("software adapter unavailable");
+            fid_render_oracle::gate::unchecked("a test of the display modes").unwrap();
             None
         }
         Err(e) => panic!("{e:?}"),

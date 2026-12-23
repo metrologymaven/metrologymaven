@@ -186,6 +186,32 @@ fn six_extremes_give_six_labels() {
     let found = cli(&mut p, &format!("compare extreme-search --field {f} --count 3 --separation 0.01")).unwrap().0[0];
     let (made, report) = cli(&mut p, &format!("compare point-add-labels-extremes --extremes {found}")).unwrap();
     assert_eq!((made.len(), num(field(&report, "labels"))), (6, 6.));
+    for (row, k) in list(field(&report, "placed")).iter().zip(&made) {
+        let label = p.label(*k).unwrap();
+        assert_eq!(Some(num(field(row, "value"))), label.value);
+        assert_eq!(list(field(row, "anchor")).iter().map(num).collect::<Vec<_>>(), label.anchor);
+    }
+    assert_eq!(list(field(&report, "placed")).len(), 6);
+    // The comparison says its smallest and largest value, and the bands do without one number for each point.
+    let line = format!(
+        "compare surface-cad --actual {} --nominal {} --method shortest --max-distance 0.002 --max-angle 0.5",
+        id(1),
+        id(5)
+    );
+    let copy = p.elements[&id(1)].clone();
+    p.elements.insert(id(5), copy);
+    let (own, report) = cli(&mut p, &line).unwrap();
+    let itself = line.replace(&id(5).to_string(), &id(1).to_string());
+    assert!(cli(&mut p, &itself).unwrap_err().detail.contains("the same element"));
+    for k in ["min", "max", "mean"] {
+        assert!(num(field(&report, k)).abs() < 1e-12, "{k}");
+    }
+    let own = own[0].to_string();
+    let bands = ["--field", own.as_str(), "--bands", "-0.0001,0.0001", "--summary-only"];
+    let mut bin = |n: usize| p.invoke_cli("compare", "surface-bin", &bands[..n]).unwrap();
+    let (V::Obj(mut whole), short) = (bin(4), bin(5)) else { panic!() };
+    assert!(whole.remove("bins").is_some());
+    assert_eq!(V::Obj(whole), short);
     let values: Vec<f64> = made.iter().map(|k| p.label(*k).unwrap().value.unwrap()).collect();
     assert_eq!(values.iter().filter(|v| **v > 0.).count(), 3);
     // Of a thickness as well, with its own name.

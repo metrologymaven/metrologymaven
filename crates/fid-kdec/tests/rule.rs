@@ -267,10 +267,10 @@ fn ac4_not_decidable_requires_a_reason_at_the_parse_boundary() {
     assert_eq!(Outcome::from_wire("CONFORMS", Some("u_missing")), Err(DecError::UnexpectedReason));
     assert_eq!(Outcome::from_wire("conforms", None), Err(DecError::UnknownOutcome));
     assert_eq!(Outcome::from_wire("PASS", None), Err(DecError::UnknownOutcome));
-    // REQ-002: exactly four values and four reasons.
+    // REQ-002: exactly four values and five reasons, the last one by D-108.
     assert_eq!(Outcome::WIRE, ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"]);
     let reasons: Vec<&str> = NotDecidableReason::ALL.iter().map(|r| r.wire()).collect();
-    assert_eq!(reasons, ["u_missing", "rule_missing", "pdf_unavailable", "label_only"]);
+    assert_eq!(reasons, ["u_missing", "rule_missing", "pdf_unavailable", "label_only", "kernel_unreleased"]);
     assert_eq!(Outcome::NotDecidable(NotDecidableReason::LabelOnly).to_string(), "NOT_DECIDABLE(label_only)");
     assert!(Outcome::Conforms.is_decided() && Outcome::Nonconforms.is_decided());
     assert!(!Outcome::Indeterminate.is_decided());
@@ -391,6 +391,20 @@ fn decision_outcomes_must_fit_rule_and_basis() {
     assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&u)), None);
     assert_eq!(check(Some(label), Outcome::Conforms, Some(&u)), mismatch("label_only"));
     assert_eq!(check(Some(iso), nd(NotDecidableReason::LabelOnly), Some(&u)), mismatch("label_only"));
+    // D-108: with an uncertainty of a program that is not released there is no verdict, also not in a record that is
+    // read back, and with any other one that is no reason.
+    let mut parts = statement("uec1_lpu_marks").to_parts();
+    parts.marks = vec![fid_kunc::Mark::KernelUnreleased];
+    let marked = EvidenceBasis::of(&UncertaintyStatement::new(parts).unwrap()).unwrap();
+    for o in [Outcome::Conforms, Outcome::Nonconforms, Outcome::Indeterminate, nd(NotDecidableReason::PdfUnavailable)] {
+        assert_eq!(check(Some(simple), o, Some(&marked)), mismatch("kernel_unreleased"), "{o}");
+    }
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::KernelUnreleased), Some(&marked)), None);
+    assert_eq!(check(None, nd(NotDecidableReason::RuleMissing), Some(&marked)), None);
+    assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&marked)), None);
+    for basis in [Some(&u), Some(&u0), None] {
+        assert_eq!(check(Some(simple), nd(NotDecidableReason::KernelUnreleased), basis), mismatch("kernel_unreleased"));
+    }
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u0)), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), None), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u)), mismatch("u_missing"));

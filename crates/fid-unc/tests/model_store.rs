@@ -133,6 +133,10 @@ impl RunningKernel for FailingKernel {
     fn evaluate(&self, _call: &KernelCall) -> Result<KernelResult, KernelError> {
         Err(self.0.clone())
     }
+
+    fn with_table(&self, _: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        Err(self.0.clone())
+    }
 }
 
 /// Import handles name files under `fixtures/unc/model/graph/`.
@@ -334,7 +338,7 @@ impl Drop for TempDir {
 #[test]
 fn ac6_production_kernel_refuses_create_and_validate() {
     // The committed constant of the assembly crate holds no digest until a real release.
-    let constant = std::fs::read_to_string(root().join("crates/fid-kernel-wasm/src/manifest_core_digest.rs")).unwrap();
+    let constant = std::fs::read_to_string(root().join("crates/fid-kernel/src/manifest_core_digest.rs")).unwrap();
     assert!(constant.contains("pub const MANIFEST_CORE_DIGEST: Option<&str> = None;"), "{constant}");
     assert_eq!(running_core_digest(&production_kernel()).unwrap_err(), StoreError::KernelManifestUnset);
 

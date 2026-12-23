@@ -17,6 +17,8 @@ fn make_view_state(camera: Camera, viewport: Viewport) -> Result<ViewState, View
         viewport,
         clips: Vec::new(),
         visibility: Vec::new(),
+        filters: Vec::new(),
+        layers: Vec::new(),
         transparency: Vec::new(),
         colormap: None,
         legend: None,

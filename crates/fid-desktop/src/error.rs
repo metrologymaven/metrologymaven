@@ -14,6 +14,8 @@ pub enum DesktopError {
     Shell(String),
     /// The 3D view could not be drawn.
     Render(String),
+    /// The scene itself cannot be drawn, on any device: too large, or not finite.
+    Scene(String),
     /// The OS window or its surface failed.
     Window(String),
     /// A file could not be written.
@@ -31,6 +33,7 @@ impl DesktopError {
             Self::Open { code, .. } => code,
             Self::Shell(_) => "shell",
             Self::Render(_) => "render",
+            Self::Scene(_) => "scene",
             Self::Window(_) => "window",
             Self::Io(_) => "io",
             Self::Usage(_) => "usage",
@@ -43,7 +46,13 @@ impl fmt::Display for DesktopError {
         match self {
             Self::Open { code, detail } => write!(f, "{code}: {detail}"),
             Self::Size { width, height } => write!(f, "size: {width}x{height} cannot be drawn"),
-            Self::Font(d) | Self::Shell(d) | Self::Render(d) | Self::Window(d) | Self::Io(d) | Self::Usage(d) => {
+            Self::Font(d)
+            | Self::Shell(d)
+            | Self::Render(d)
+            | Self::Scene(d)
+            | Self::Window(d)
+            | Self::Io(d)
+            | Self::Usage(d) => {
                 write!(f, "{}: {d}", self.code())
             }
         }

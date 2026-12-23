@@ -51,7 +51,10 @@ fn sphere() -> Mesh {
 fn software() -> Option<Renderer> {
     match Renderer::new(true) {
         Ok(g) => Some(g),
-        Err(HeadlessError::NoAdapter) if !cfg!(windows) => None,
+        Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of picking").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }

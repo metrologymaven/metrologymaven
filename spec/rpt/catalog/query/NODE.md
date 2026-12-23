@@ -13,7 +13,7 @@ satisfies: [REQ-RPT.CATALOG-004, REQ-RPT.CATALOG-008]
 covers: []
 depends_on: [RPT.CATALOG.STORE, CORE.STO.SET]
 cli: [fid stats query-results, fid stats save-query-catalog]
-mcp: [stats_query_results, stats_save_query_catalog]
+mcp: []
 journal: [stats.save_query_catalog@1]
 updated: 2026-11-17
 ---
@@ -57,6 +57,7 @@ MODEL (query type and SQL translation), ORDER (ordering and cursor), PERF (index
 
 ## Open questions
 
+- 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list is empty for that reason.
 - Resolved: saved queries live in the user's catalog settings (user scope), also when a shared catalog is attached (`RPT.CATALOG.QUERY.SAVE`). Queries across local and attached catalogs are `RPT.CATALOG.SHARE.FED`, built on the per-catalog executor of `RPT.CATALOG.QUERY.EXEC`.
 
 ## Children

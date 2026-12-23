@@ -3,12 +3,12 @@
 //! Numbers are those of the kernel, in the coherent SI unit, as the shortest decimal that reads
 //! back as the same binary64; the limits are exact decimals.
 
-use crate::coverage::{guard_uncertainty, GuardU};
+use crate::coverage::{guard_uncertainty, GuardU, U_FROM_INTERVAL};
 use crate::resolve::{resolve, Level, RuleBook};
 use crate::store::{ChangeMark, Rules};
 use crate::DecError;
 use fid_canon::CValue;
-use fid_kdec::eval::DEFAULT_WARN_RATIO;
+use fid_kdec::eval::{PSource, DEFAULT_WARN_RATIO};
 use fid_kdec::rule::RuleRef;
 use fid_kdec::{
     compute_risk, Authored, Catalog, Decision, DecisionRecord, DecisionRule, EvalInput, EvidenceBasis, Flag,
@@ -18,6 +18,7 @@ use fid_kunc::UncertaintyStatement;
 use fid_num::kdec::Decimal;
 use fid_registry::FidSchema;
 use fid_types::Digest;
+use fid_unc::propagate::InForceRow;
 use fid_unc::results::{shortest, Basis, ResultFacts, Si};
 use fid_unc::uec::{Declarations, InForce};
 use std::collections::BTreeMap;
@@ -103,6 +104,18 @@ pub struct DecisionView {
     pub source_status: Option<String>,
     #[fid(description = "provisional: no metrologist has reviewed how the rules read their standards.")]
     pub interpretation: String,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
+    #[fid(
+        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+    )]
+    pub proposed: Option<InForceRow>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
 }
@@ -114,6 +127,8 @@ pub struct Fix {
     pub command: String,
     #[fid(description = "Message key of the hint.")]
     pub hint: String,
+    #[fid(description = "What to look out for.")]
+    pub note: Option<String>,
 }
 
 /// The answer of `decide.explain_decision@1`.
@@ -171,6 +186,7 @@ impl DecisionView {
                 ("coverage_p", &self.coverage_p),
                 ("k", &self.k),
                 ("u_used", &self.u_used),
+                ("notice", &self.notice),
                 ("limits_checked", &self.limits_checked),
                 ("lower_limit", &self.lower_limit),
                 ("p", &self.p),
@@ -183,6 +199,12 @@ impl DecisionView {
                 ("value", &self.value),
             ],
         );
+        if let Some(c) = &self.calculated_not_used {
+            o.insert("calculated_not_used".to_owned(), c.to_value());
+        }
+        if let Some(p) = &self.proposed {
+            o.insert("proposed".to_owned(), p.to_value());
+        }
         if let Some(r) = &self.risk {
             let mut risk = BTreeMap::from([("flags".to_owned(), texts(&r.flags))]);
             put(&mut risk, &[("specific_consumer", &r.specific_consumer), ("specific_producer", &r.specific_producer)]);
@@ -196,7 +218,9 @@ impl DecisionExplanation {
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
         let fixes = self.fixes.iter().map(|f| {
-            CValue::Obj([("command".to_owned(), text(&f.command)), ("hint".to_owned(), text(&f.hint))].into())
+            let mut o = BTreeMap::from([("command".to_owned(), text(&f.command)), ("hint".to_owned(), text(&f.hint))]);
+            put(&mut o, &[("note", &f.note)]);
+            CValue::Obj(o)
         });
         CValue::Obj(BTreeMap::from([
             ("decision".to_owned(), self.decision.to_value()),
@@ -219,6 +243,10 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
+/// Whether people answer for the model with this digest, and for the binding that connected it to the
+/// characteristic, if the statement names one: characteristic, model, binding.
+pub type ModelAnswered<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
+
 /// What the decisions rest on.
 pub struct Inputs<'a> {
     /// The rules chosen on the branch.
@@ -227,9 +255,8 @@ pub struct Inputs<'a> {
     pub book: &'a RuleBook,
     /// The declared uncertainties.
     pub declarations: &'a Declarations,
-    /// Whether people answer for the model with this digest and for what connected it to the
-    /// characteristic. It is asked for an evaluated uncertainty.
-    pub model_answered: &'a dyn Fn(&str, &Digest) -> bool,
+    /// It is asked for an evaluated uncertainty.
+    pub model_answered: &'a ModelAnswered<'a>,
 }
 
 fn limit(si: &Option<Si>) -> Option<Decimal> {
@@ -325,8 +352,9 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let InForce { statement, coverage_p, k_assumed } = inputs.declarations.in_force(result)?;
-    let guard = guard_uncertainty(&statement, coverage_p)?;
+    let InForce { statement, coverage_p, k_assumed, not_used, proposed } = inputs.declarations.in_force(result)?;
+    let measured = result.value.as_ref().ok().map(|v| v.nearest);
+    let guard = guard_uncertainty(&statement, coverage_p, measured)?;
     let resolution = resolve(inputs.rules, result)?;
     let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
         (Some(rule), _) => (Some(rule.clone()), None),
@@ -335,7 +363,10 @@ pub fn evaluate(
     };
     let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref())?;
     let risk = match (&record, &tolerance, &rule) {
-        (Some(record), Some(tolerance), Some(rule)) if with_risk => {
+        // A risk is a verdict in numbers, so there is none either without a decision (D-108 rule 5).
+        (Some(record), Some(tolerance), Some(rule))
+            if with_risk && !statement.marks().contains(&fid_kunc::Mark::KernelUnreleased) =>
+        {
             // Without a declared prior only the specific risk is computed, which does not read u.
             let figures = compute_risk(record, tolerance, rule, statement.u_std().unwrap_or(0.0), None)
                 .map_err(|_| DecError::NotEvaluable { code: "risk" })?;
@@ -351,8 +382,9 @@ pub fn evaluate(
     let answered = !provenance.proposal || provenance.adopted_by.is_some();
     // A claimed uncertainty was not computed by its model, so there is no binding to answer for.
     let computed = statement.class() != fid_kunc::EvidenceClass::Uec0 && !statement.is_claimed();
-    let model_answered =
-        !computed || statement.model().is_some_and(|m| (inputs.model_answered)(&result.characteristic.id, &m.digest));
+    let ask =
+        |m: &fid_kunc::ModelRef| (inputs.model_answered)(&result.characteristic.id, &m.digest, statement.binding());
+    let model_answered = !computed || statement.model().is_some_and(ask);
     if !model_answered {
         flags.push("model_not_answered_for".to_owned());
     }
@@ -372,10 +404,33 @@ pub fn evaluate(
     if k_assumed {
         flags.push("k_assumed".to_owned());
     }
+    if not_used.is_some() {
+        flags.push("calculated_not_used".to_owned());
+    }
+    if statement.expanded().is_none() && matches!(guard, GuardU::Known { .. }) {
+        flags.push(U_FROM_INTERVAL.to_owned());
+    }
+    // Linear propagation says nothing about the shape of the distribution; the comparison with trials does.
+    let normal = record.as_ref().and_then(DecisionRecord::p_source) == Some(PSource::NormalApproximation);
+    let normal_assumed = normal && statement.lpu_validated_by_mc() != Some(true);
+    if normal_assumed {
+        flags.push(NORMAL_ASSUMED.to_owned());
+    }
+    let not_above = not_used.as_ref().is_some_and(|c| not_above(&statement, c, measured));
+    if not_above {
+        flags.push(NOT_ABOVE_CALCULATED.to_owned());
+    }
     let part_unclear = result.characteristic.part_unclear;
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
     }
+    // What the statement says of its own inputs. `part_unclear` can come from either.
+    for mark in statement.marks() {
+        if !flags.iter().any(|f| f == mark.wire()) {
+            flags.push(mark.wire().to_owned());
+        }
+    }
+    let inputs_clear = !statement.marks().iter().any(|m| m.blocks_release());
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -386,6 +441,9 @@ pub fn evaluate(
         what_if: what_if.is_some(),
         releasable: what_if.is_none()
             && !part_unclear
+            && inputs_clear
+            && !not_above
+            && !(normal_assumed && rule.as_ref().is_some_and(|r| r.kind() == RuleKind::ConformanceProbability))
             && !limits_differ
             && model_answered
             && !resolution.proposal
@@ -409,25 +467,50 @@ pub fn evaluate(
         p: record.as_ref().and_then(DecisionRecord::p_conformance).map(shortest),
         flags,
         interpretation: PROVISIONAL.to_owned(),
+        notice: fid_unc::propagate::notice_of(&statement),
+        calculated_not_used: not_used.as_ref().map(InForceRow::of),
+        proposed: proposed.as_ref().map(InForceRow::of),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),
             Basis::Evaluated => None,
         },
-        rule_changes: inputs.rules.marks(&result.id).iter().map(change).collect(),
+        rule_changes: inputs.rules.marks(&result.id, &result.known_as).map(change).collect(),
     };
     Ok((view, rule))
 }
 
+const KERNEL_UNRELEASED: &str = "kernel_unreleased";
+/// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
+const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";
+/// The flag of a probability from a normal distribution that nothing has confirmed. `unc.compare_methods@1` does.
+pub const NORMAL_ASSUMED: &str = "normal_assumed";
+/// The flag of a declared uncertainty that is not larger than a calculated one that was passed over.
+pub const NOT_ABOVE_CALCULATED: &str = "declared_not_above_calculated";
+
+/// Whether `declared` says less than `calculated`, which it goes before only because a program that is not released
+/// calculated it. Both U and the standard uncertainty have to be larger, so that a large coverage factor hides nothing.
+/// After a Monte Carlo run the farther end of the interval stands for U. What cannot be compared is not larger.
+fn not_above(declared: &UncertaintyStatement, calculated: &UncertaintyStatement, value: Option<f64>) -> bool {
+    let Some(of) = declared.expanded() else { return true };
+    let ends = |v: f64| calculated.interval().map(|i| if i.high - v > v - i.low { i.high - v } else { v - i.low });
+    let whole = calculated.expanded().map(|e| e.value).or_else(|| value.and_then(ends));
+    let one = calculated.u_std().or_else(|| calculated.expanded().map(|e| e.value / e.k));
+    let above = whole.is_some_and(|u| of.value > u) && one.is_some_and(|u| of.value / of.k > u);
+    !above
+}
+
 /// What helps a result that is not decidable, by reason. A result exists, so a rule is chosen with
 /// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet. Only
-/// commands that exist are named, which `unc.propagate_auto@1` does not yet (REQ-UNC.DEC.DEFAULT-005).
-pub const FIXES: [(&str, &[&str]); 5] = [
+/// commands that exist are named (REQ-UNC.DEC.DEFAULT-005).
+pub const FIXES: [(&str, &[&str]); 6] = [
     ("rule_missing", &["decide.bind_rule@1", "decide.change_rule@1"]),
-    ("u_missing", &["unc.declare_uncertainty@1"]),
+    ("u_missing", &["unc.propagate_auto@1", "unc.declare_uncertainty@1"]),
     // A probability needs a distribution, which a claimed U does not have. A guard band needs U only.
     ("pdf_unavailable", &["decide.change_rule@1"]),
     ("label_only", &["decide.change_rule@1"]),
+    // A declaration goes before what an unreleased program calculated.
+    (KERNEL_UNRELEASED, &["unc.declare_uncertainty@1"]),
     // Declared again with its coverage probability, or for k = 2.
     (COVERAGE_UNKNOWN, &["unc.declare_uncertainty@1"]),
 ];
@@ -438,7 +521,8 @@ fn fixes(reason: Option<&str>) -> Vec<Fix> {
         let name = c.split('@').next().and_then(|n| n.split('.').nth(1)).unwrap_or(c);
         format!("fix.decide.{}.{name}", reason.unwrap_or_default())
     };
-    commands.iter().map(|c| Fix { command: (*c).to_owned(), hint: hint(c) }).collect()
+    let note = (reason == Some(KERNEL_UNRELEASED)).then(|| OTHER_SOURCE.to_owned());
+    commands.iter().map(|c| Fix { command: (*c).to_owned(), hint: hint(c), note: note.clone() }).collect()
 }
 
 /// Explains the decision on `result`.

@@ -479,3 +479,24 @@ fn fifo_is_refused_without_blocking() {
     assert_eq!(a.unwrap_err().code(), "io");
     assert_eq!(h.unwrap_err().code(), "io");
 }
+
+/// A guard sees every file opened by a handle, under the handle as given, before its reader does: it
+/// may refuse it or put another one in its place, and it lets nothing in that the roots refuse.
+#[test]
+fn a_guard_stands_before_every_import() {
+    let t = Tmp::with_part("guard");
+    let other = t.root().join("other.bin");
+    fs::write(&other, b"other").unwrap();
+    let mut s = set(&t, "imp", RootAccess::Import);
+    s.guard_reads(move |handle, file| match handle {
+        "root://imp/a/part.stl" => fs::File::open(&other),
+        "root://imp/other.bin" => Err(std::io::Error::from(std::io::ErrorKind::InvalidData)),
+        _ => Ok(file),
+    });
+    for who in [Principal::Agent, Principal::Human] {
+        assert_eq!(read_all(&s, who, "root://imp/a/part.stl").unwrap(), b"other");
+        assert_eq!(code(read_all(&s, who, "root://imp/other.bin")), "io");
+        assert_eq!(read_all(&s, who, "root://imp/./a/part.stl").unwrap(), PART);
+        assert_eq!(code(read_all(&s, who, "root://imp/../x")), "path_outside_root");
+    }
+}

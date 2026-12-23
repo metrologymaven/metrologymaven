@@ -851,6 +851,31 @@ fn the_answer_says_that_a_stray_point_makes_the_part_small() {
         std::fs::remove_dir_all(base).unwrap();
     }
 }
+/// A viewport that hides the scan shows nothing of it, so nothing is said of its comparison either. A flight
+/// has one scene: views that hide different elements are refused.
+#[test]
+fn a_picture_leaves_out_what_its_view_hides() {
+    let base = temp_dir("capture-hidden");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let said = |what: &[(&str, V)]| notes(&base, what).contains(&"not aligned".to_owned());
+    assert!(said(&[("start_view", text("main"))]));
+    let only = obj(&[("viewport", text("main")), ("op", text("isolate")), ("entities", V::Arr(vec![text(&nominal)]))]);
+    done(&base, "view.set_visibility@1", only);
+    assert!(!said(&[("start_view", text("main"))]));
+    // A `fit:` view shows everything, and a comparison that is asked for by name is shown anyway.
+    assert!(said(&[]) && said(&[("start_view", text("main")), ("field", text(&field))]));
+    let command = CommandId::parse(RENDER).unwrap();
+    let views = V::Arr(vec![text("main"), text("fit:top")]);
+    let params = obj(&[("views", views), ("frames_per_segment", n(3.)), ("width", n(320.)), ("height", n(240.))]);
+    let reply = files_host(&base).into_port().call(&BusCall { command, params, dry_run: true });
+    assert!(format!("{reply:?}").contains("the views hide different elements"), "{reply:?}");
+    std::fs::remove_dir_all(base).unwrap();
+}
 fn notes(base: &Path, what: &[(&str, V)]) -> Vec<String> {
     let mut shown = vec![("start_view", text("fit:top"))];
     shown.extend(what.iter().cloned());

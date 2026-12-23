@@ -96,7 +96,10 @@ use crate::expr::types::{check_types, param_types, DiagCode, Site, Type, TypeRep
 use crate::family::{BindingError, Family};
 use crate::flow::{analyse_flow, iteration_limits, FlowCode, FlowDiag, Severity};
 use crate::fmt::{Arg, Program, ProgramError, Step, StepKind, Uuid7};
+use crate::interp::links::Elements;
 use crate::oper::{FieldError, OperatorDescriptor};
+use crate::output;
+use crate::stage::{self, Given, NOT_STAGE_BOUND};
 use crate::Span;
 use fid_bus::error::BusError;
 use fid_bus::unit::{normalise_value, Normalised};
@@ -176,6 +179,49 @@ pub const UNKNOWN_COMMAND: &str = "unknown_command";
 pub const BAD_ARGUMENTS: &str = "bad_arguments";
 /// See [`UNKNOWN_COMMAND`].
 pub const DEPRECATED_COMMAND: &str = "deprecated_command";
+
+/// See [`UNKNOWN_COMMAND`]. A command no run may issue ([`run_may_issue`]).
+pub const COMMAND_NOT_ALLOWED: &str = "command_not_allowed";
+
+/// See [`UNKNOWN_COMMAND`]. A step writes the same file in every run, and no file is ever replaced,
+/// so a second run stops there ([`output`]).
+pub const FIXED_OUTPUT: &str = "fixed_output";
+/// A step has coordinates or a reading written into it. They are the same in every run: right for a nominal
+/// point, wrong for a point measured on the recorded part, and only a person knows which it is.
+pub const RECORDED_DATA: &str = "recorded_data";
+
+/// The parameters that take coordinates as they are, by command.
+const DATA: [(&str, &[&str]); 7] = [
+    ("align.run_321", &["points"]),
+    ("align.set_matrix", &["matrix", "rotation", "translation"]),
+    ("construct.build_point", &["x", "y", "z"]),
+    ("geo.create_point_set", &["coordinates", "points"]),
+    ("report.enter_reading", &["value"]),
+    ("report.enter_series_reading", &["values"]),
+    ("unc.declare_uncertainty", &["U"]),
+];
+
+/// Whether `v` holds coordinates of something measured, as the pairs of an alignment can:
+/// `"measured": [x, y, z]`.
+fn measured_here(v: &CValue) -> bool {
+    match v {
+        CValue::Obj(o) => o.iter().any(|(k, v)| {
+            k == "measured" && matches!(v, CValue::Arr(p) if matches!(p.first(), Some(CValue::Num(_))))
+                || measured_here(v)
+        }),
+        CValue::Arr(items) => items.iter().any(measured_here),
+        _ => false,
+    }
+}
+
+/// Whether a step of a run may issue the command `name`: never one of the domains `journal`,
+/// `program` and `script` (a run manages no branches, starts no other run and changes no program),
+/// nor one that writes a run's or a batch's own record.
+pub fn run_may_issue(name: &str) -> bool {
+    let domain = name.split('.').next().unwrap_or_default();
+    let record = ["project.create_run", "project.finalise_run", "project.record_batch_run"].contains(&name);
+    !(["journal", "program", "script"].contains(&domain) || record)
+}
 
 /// Why an argument of an `invoke` is offending (REQ-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -283,12 +329,14 @@ pub struct CheckResult {
     pub program_class: Option<SideEffect>,
     /// Every `invoke`, in document order.
     pub steps: Vec<StepClass>,
+    /// The files every run shares, with their digests.
+    pub shared_files: BTreeMap<String, Digest>,
     pub diagnostics: Vec<CheckDiag>,
 }
 
 impl CheckResult {
     /// `{"diagnostics", "manifest_digest", "passed", "program_class", "program_digest",
-    /// "steps"}`; serialise with `fid-canon` for byte-identical output.
+    /// "shared_files", "steps"}`; serialise with `fid-canon` for byte-identical output.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("diagnostics".into(), CValue::Arr(self.diagnostics.iter().map(CheckDiag::to_value).collect()));
@@ -296,6 +344,8 @@ impl CheckResult {
         o.insert("passed".into(), CValue::Bool(self.passed));
         o.insert("program_class".into(), self.program_class.map_or(CValue::Null, |c| CValue::Str(c.as_str().into())));
         o.insert("program_digest".into(), CValue::Str(self.program_digest.to_string()));
+        let shared = self.shared_files.iter().map(|(f, d)| (f.clone(), CValue::Str(d.to_string())));
+        o.insert("shared_files".into(), CValue::Obj(shared.collect()));
         o.insert("steps".into(), CValue::Arr(self.steps.iter().map(StepClass::to_value).collect()));
         CValue::Obj(o)
     }
@@ -382,6 +432,9 @@ pub fn check_program(
         }
         c.push(at(d.step), flow_diag(d.clone()));
     }
+    for (step, code, names) in crate::refs::check_refs(&parsed, manifest, &flow) {
+        c.push(at(step), diag(step, None, None, Module::Check, code, Severity::Error, names));
+    }
     if let Err(errors) = Family::from_program(&parsed, catalogue) {
         for e in errors {
             c.push(0, family_diag(&e));
@@ -434,7 +487,11 @@ pub fn check_program(
             }
         }))
     };
-    c.finish(program_digest, manifest_digest, program_class, steps)
+    let mut result = c.finish(program_digest, manifest_digest, program_class, steps);
+    if let Ok(elements) = Elements::read(&parsed.meta) {
+        result.shared_files = output::shared_files(&parsed, &elements);
+    }
+    result
 }
 
 /// [`check_program`] against the manifest in force, as `audience` sees it (D-035): a person gets
@@ -475,7 +532,8 @@ impl Collector {
         self.items.sort_by(|(pa, a), (pb, b)| (pa, a.module, a.code).cmp(&(pb, b.module, b.code)));
         let diagnostics: Vec<CheckDiag> = self.items.into_iter().map(|(_, d)| d).collect();
         let passed = !diagnostics.iter().any(|d| d.severity == Severity::Error);
-        CheckResult { program_digest, manifest_digest, passed, program_class, steps, diagnostics }
+        let shared_files = BTreeMap::new();
+        CheckResult { program_digest, manifest_digest, passed, program_class, steps, shared_files, diagnostics }
     }
 }
 
@@ -529,7 +587,7 @@ fn oper_diag(step: Uuid7, e: &FieldError) -> CheckDiag {
 }
 
 /// Every step in document order (`main`, then subroutines; depth first).
-fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
+pub fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
     fn walk(steps: &[Step], f: &mut dyn FnMut(&Step)) {
         for s in steps {
             f(s);
@@ -641,6 +699,34 @@ impl Checker<'_> {
             }
         };
         let mut out = Vec::new();
+        if !run_may_issue(command) {
+            let names = vec![label.clone()];
+            out.push(diag(Some(step), None, None, Module::Check, COMMAND_NOT_ALLOWED, Severity::Error, names));
+        }
+        let given = |name: &str| match args.get(name) {
+            None => Given::Missing,
+            Some(Arg::Expr(_)) => Given::Later,
+            Some(Arg::Literal(v)) => Given::Value(v),
+        };
+        if let Some(why) = stage::unbound(command, &given) {
+            let names = vec![label.clone(), why.to_owned()];
+            out.push(diag(Some(step), None, None, Module::Check, NOT_STAGE_BOUND, Severity::Error, names));
+        }
+        for (name, a) in args.iter().filter(|(name, _)| output::writes_file(def, name)) {
+            if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
+                let names = vec![name.clone()];
+                out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
+            }
+        }
+        let data = DATA.iter().find(|(c, _)| *c == key.id).map_or(&[][..], |d| d.1);
+        let typed = args.iter().filter(|(name, a)| match a {
+            Arg::Literal(v) => data.contains(&name.as_str()) || measured_here(v),
+            _ => false,
+        });
+        let typed: Vec<String> = typed.map(|(name, _)| name.clone()).collect();
+        if !typed.is_empty() {
+            out.push(diag(Some(step), None, None, Module::Check, RECORDED_DATA, Severity::Warning, typed));
+        }
         if state == Some(State::Deprecated) {
             let mut names = vec![label];
             if let Some(CValue::Str(r)) = def.lifecycle.get("replaced_by") {
@@ -961,7 +1047,18 @@ fn result_schema() -> CValue {
     ob([
         ("type", s("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["diagnostics", "manifest_digest", "passed", "program_class", "program_digest", "steps"])),
+        (
+            "required",
+            strs(&[
+                "diagnostics",
+                "manifest_digest",
+                "passed",
+                "program_class",
+                "program_digest",
+                "shared_files",
+                "steps",
+            ]),
+        ),
         (
             "properties",
             ob([
@@ -976,6 +1073,14 @@ fn result_schema() -> CValue {
                     ]),
                 ),
                 ("program_digest", digest()),
+                (
+                    "shared_files",
+                    ob([
+                        ("type", s("object")),
+                        ("additionalProperties", digest()),
+                        ("description", s("The files every run shares, by handle, and what each must hold.")),
+                    ]),
+                ),
                 ("steps", ob([("type", s("array")), ("items", step)])),
             ]),
         ),

@@ -12,11 +12,12 @@ const LENGTHS: &[(&str, &str)] = &[
         "changed_inputs[].max_displacement changed_inputs[].steps[].max_displacement \
          changed_inputs[].steps[].removed_distance",
     ),
-    ("compare.surface_actual", "not_judged.largest_distance"),
-    ("compare.surface_cad", "not_judged.largest_distance"),
+    ("compare.surface_actual", "max mean min not_judged.largest_distance"),
+    ("compare.surface_cad", "max mean min not_judged.largest_distance"),
     ("compare.surface_bin", "summary[].lower summary[].upper"),
     ("compare.extreme_search", "negative[].position[] negative[].value positive[].position[] positive[].value"),
     ("compare.point_add_label", "anchor[] value"),
+    ("compare.point_add_labels_extremes", "placed[].anchor[] placed[].value"),
     ("compare.thickness_wall", "max mean min min_with_edges"),
     ("compare.thickness_material", "max mean min min_with_edges"),
     ("compare.thickness_stats", "limits[] regions[].max regions[].mean regions[].min regions[].min_with_edges"),
@@ -35,7 +36,7 @@ const LENGTHS: &[(&str, &str)] = &[
     ),
     (
         "compare.point_evaluate",
-        "points[].displacement points[].value points[].points_outside.worst[].deviation \
+        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation \
          points[].points_outside.not_judged.largest_distance",
     ),
     ("cloud.register_pair", "max_corr_distance overlap_distance pose_uncertainty"),

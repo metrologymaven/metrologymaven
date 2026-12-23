@@ -69,3 +69,18 @@ The cone has its axis from the apex into the cone, so its own sign does not chan
 **Option C as recommended**, accepted 2026-12-22 after the review of an independent agent ([D-052](D-052-autonomous-zero-human-bottlenecks.md)). To do: change REQ-KRN.LSQ.TRAIT-007 and the function in one state with the regenerated fixtures, make `tan_plane` and `disclose` use the one function, look into the four failures above, and add a test that turns faces along the axes and at 30, 45 and 60 degrees by noise.
 
 **Done 2026-12-22.** `contract::sign_turns` is the one rule; `tan_plane` and `disclose` use it. The generators of the reference data have the rule in code of their own, and their numbers agree with the kernel's. Of the four failures: the order of the two places where a line cuts a cone follows the direction of the line, and the regenerated reference has the same order; `disclose` and `tan_plane` had copies of the old rule; the width of 4e-32 is the rounding of 0, which the minimum-zone line and plane now take for 0 below 64 machine epsilons of the spread (it was 0 before by the luck of a sign). The test is `crates/fid-fit/tests/sense.rs`.
+
+### What was renewed, and with what
+
+For a branch that has pins or fixtures of its own from before the rule. The first three rows compute the reference data anew; run them before the pins.
+
+| What | Command |
+|---|---|
+| `fixtures/cons`: `intlin-v1`, `intquad-v1`, `mid-v1`, `offs-v1`, `proj-v1`, `prim-defs-v1`, `shape-defs-v1` | `python3 fixtures/cons/make_<intlin, intquad, mid, offs, proj>_fixtures.py`, `python3 fixtures/cons/prim-defs-v1/make_prim_fixtures.py`, `python3 fixtures/cons/shape-defs-v1/make_shape_fixtures.py` |
+| `fixtures/fit`: `axis-cyl-v1`, `ell-v1`, `lin-synth-v1`, `mcc-cyl-v1`, `mic-tr-v1`, `mz-flat-v1`, `rnd-partial-v1`; `slot-v1` and `rect-v1` | `python3 fixtures/fit/make_<axis_cyl, ell, lin, mcc_cyl, mic_tr, mz_flat, rnd, plan2d>_fixtures.py` |
+| `fixtures/out/disc-record-v1` | `python3 fixtures/out/make_disc_fixtures.py` |
+| `fixtures/man/asm/golden-v1.txt` | `KRN_MAN_ASM_WRITE=1 cargo test -p fid-kernel --test calls golden` |
+| Digests in the tests of `fid-fit` (`init`, `ls_cone`, `ls_cyl`, `ls_ell`, `ls_plan2d`, `ls_rnd`, `mcc_cyl`, `mic_cyl`, `mz_cyl`, `mz_flat`, `tan_line`), `fid-construct` (`ops_intlin`, `ops_intquad`, `ops_offs`, `ops_proj`) and `fid-gps` (`form_cyl`, `form_derived_line`: two in one test, so twice) | `cargo test --no-fail-fast -p <crate> > run.txt 2>&1`, then `python3 tools/repin.py run.txt --write` |
+| Expectations written by hand | `fid-construct` `contract`, `ops_table`; `fid-construct-cmd` `shape_inputs`, `value`; `fid-filter` `disclose`; `fid-fit` `contract`, `tan_plane`: take them from commit 6e156200 |
+
+A generator that signs directions with code of its own needs the rule there: of the components taken from the last to the first, the first one of at least 0.4375 in magnitude is positive.

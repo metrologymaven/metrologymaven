@@ -78,6 +78,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"
+# Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH) and the machine settings that
+# fid-store reads (CORE.STO.SET, D-101): the named `unsafe` exception. Depends on no workspace crate.
+"fid-ctrl-acl" = "model"
 # PLAT.GPU.POLICY schemas and validators, below the tool layer for PLAT.GPU.DETECT (fid-platform re-exports them).
 "fid-gpu-policy" = "model"
 # PLAT.MATRIX.FILE and PLAT.HW.PROFILE schemas, below the tool layer for PLAT.DOCTOR.LOOKUP (fid-platform re-exports them).
@@ -197,8 +200,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-qif" = "services"
 "fid-qif-model" = "services"
 "fid-ctrl" = "services"
-# Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
-"fid-ctrl-acl" = "services"
 # Key store contract (TRUST.SIGN.KEYSTORE.TRAIT): KeyStore trait, test backend and conformance suite
 # over fid-sign-core and fid-canon (model).
 "fid-keystore" = "services"
@@ -275,6 +276,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-capture" = "viewer"
 # Video segments of a recording and the interface of their encoder (VIZ.CAPTURE.VIDEO.PIPE, D-073).
 "fid-capture-video" = "viewer"
+# Kiosk logic without a UI toolkit (VIZ.KIOSK): over fid-program (services) and fid-overlay (viewer).
+"fid-kiosk" = "viewer"
 # App manifest schema, validation and start-up loader (ECO.APPS.MANIFEST.SCHEMA): shared app
 # machinery below the `app` crates; over fid-registry and fid-store (model).
 "fid-app-manifest" = "viewer"

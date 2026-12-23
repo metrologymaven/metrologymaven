@@ -37,6 +37,33 @@ const HELP_FAR: &str =
     "points below the part, such as those of a table, have to be excluded by name, or use a nominal \
      with two sides";
 
+/// What helps where the shape was changed.
+const HELP_SHAPE: &str =
+    "compare the cloud before it was meshed, smoothed or thinned, or repeat that step with smaller cells or a \
+     smaller deviation";
+/// What helps where the face was not measured all around the place.
+const HELP_GAP: &str =
+    "the scan has no points of this face at the place, or a gap beside it wider than 0.3 times the search radius; \
+     a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
+     were removed";
+/// What helps while the program decides no place of a scan.
+const HELP_NOT_RELEASED: &str =
+    "not decided: decisions on scans are not released yet. comparison says whether the value lies within the \
+     limits, which is no decision; points_outside, displacement and speaks_against say what was measured around it";
+/// What a comparison of a value with its limits is.
+const COMPARISON_IS: &str = "a comparison of the value with the limits, not a decision";
+/// What helps where another face is near and the sides of the points were guessed.
+const HELP_SIDE: &str =
+    "another face is within reach of the search radius, and the program guessed the directions of the points. Give \
+     the position of the scanner with cloud orient-normals --origin, use a scan file with normals, scan again \
+     with a scanner that stores its position, or use a smaller search radius";
+
+/// What helps where a point can have come from this face to another.
+const HELP_SWAPPED: &str =
+    "look at the points that points_outside.swapped names: each lies on another face where this one has a hole. If \
+     it is an outlier, exclude it by name with a reason; else scan the place again, or give the position of the \
+     scanner with cloud orient-normals --origin";
+
 pub(crate) struct Item {
     pub char: CharId,
     /// The element that holds the latest result: the characteristic's own ID.
@@ -53,6 +80,8 @@ pub(crate) struct Item {
     pub record: Option<ResultRecordBuilder<Interpreted>>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// While decisions are not released: the reason that would have withheld this one anyway.
+    pub against: Option<String>,
     /// The record with an empty journal entry.
     pub trial: Option<ResultRecord>,
     /// How far earlier steps displaced the measured surface at the point.
@@ -71,6 +100,8 @@ pub(crate) struct Evaluated {
     pub traces: Vec<(Uuid, Trace)>,
     pub items: Vec<Item>,
     pub exclusion_reason: Option<String>,
+    /// Triangles of the mesh that was read which are joined wrongly and were not used.
+    pub not_used: u64,
 }
 
 fn optional(v: Option<f64>) -> CValue {
@@ -80,7 +111,15 @@ fn optional(v: Option<f64>) -> CValue {
 fn outside(o: &Outside) -> CValue {
     let worst =
         o.worst.iter().map(|(id, i, d)| obj([("deviation", CValue::Num(*d)), ("point", text(&format!("{id}:{i}")))]));
+    let from = o.swapped_points.iter().map(|(id, i)| text(&format!("{id}:{i}")));
+    let note = "the face of the place has a hole here and another face a point too many, so these points can belong \
+                here";
+    let swapped =
+        [("count", CValue::Num(o.swapped as f64)), ("note", text(note)), ("points", CValue::Arr(from.collect()))];
     obj([
+        ("gap", CValue::Bool(o.gap)),
+        ("side_guessed", CValue::Bool(o.side_guessed)),
+        ("swapped", if o.swapped > 0 { obj(swapped) } else { CValue::Null }),
         ("count", CValue::Num(o.count as f64)),
         ("excluded", CValue::Num(o.excluded as f64)),
         ("not_judged", fid_scan_cmd::behind(o.far, o.farthest)),
@@ -121,6 +160,7 @@ impl Item {
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
             ("help", self.help.map_or(CValue::Null, text)),
             ("lower", CValue::Num(self.limits[0])),
+            ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("quantity", text(self.quantity)),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
@@ -133,6 +173,19 @@ impl Item {
             ("value", optional(self.value)),
         ])
     }
+    /// Whether the value lies within the limits. This decides nothing.
+    fn inside(&self) -> Option<bool> {
+        let [lower, upper] = self.limits;
+        self.value.map(|v| (lower..=upper).contains(&v))
+    }
+    fn comparison(&self) -> CValue {
+        obj([
+            ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
+            ("lower", CValue::Num(self.limits[0])),
+            ("note", text(COMPARISON_IS)),
+            ("upper", CValue::Num(self.limits[1])),
+        ])
+    }
     fn row(&self) -> BTreeMap<String, CValue> {
         let reason = self.reason.as_deref().map_or(CValue::Null, text);
         let mut row: BTreeMap<String, CValue> = [
@@ -140,6 +193,8 @@ impl Item {
             ("decision", text(&self.outcome)),
             ("help", self.help.map_or(CValue::Null, text)),
             ("reason", reason),
+            ("comparison", self.comparison()),
+            ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
             ("value", optional(self.value)),
         ]
         .into_iter()
@@ -206,6 +261,12 @@ impl Evaluated {
         ];
         report.insert("not_decidable_shape_changed".to_owned(), obj(row));
         report.insert("displacement_is".to_owned(), text(DISPLACEMENT_IS));
+        if self.not_used > 0 {
+            let note = "these triangles of the mesh are joined wrongly, so that one of them faces inwards, and were \
+                        not used; mesh check-defects says where they are and mesh repair mends them";
+            let row = [("count", CValue::Num(self.not_used as f64)), ("note", text(note))];
+            report.insert("triangles_not_used".to_owned(), obj(row));
+        }
         CValue::Obj(report)
     }
 }
@@ -485,13 +546,19 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             limits: [q.point.lower, q.point.upper],
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
+            against: None,
             trial: None,
             displaced: displaced.unwrap_or_default(),
             outside,
             left_out,
             help: None,
         };
-        let Some(value) = value else {
+        // Points that a user left out are a reason of their own.
+        let nothing = item.outside.as_ref().is_some_and(|o| o.nothing_here && o.excluded == 0);
+        let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
+        let Some(value) = value.filter(|v| !(nothing && within(v))) else {
+            item.value = None;
+            item.help = item.outside.as_ref().map(|_| HELP_GAP);
             items.push(item);
             continue;
         };
@@ -517,7 +584,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let displaced = displaced.unwrap_or(Displacement { metres: whole, whole_mesh: whole > 0. });
         item.displaced = displaced;
         let mut known = named(&before);
-        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded + o.far > 0);
+        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded + o.far + o.swapped > 0);
         if let Some(o) = beside {
             known.push(("points_outside".into(), self::outside(o)));
             if let Ok(reason) = a.string("exclusion_reason") {
@@ -576,14 +643,32 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                     } else if decision.outcome() == Outcome::Conforms {
                         if beside.is_some_and(|o| o.count > 0) {
                             doubt = Some(NotDecidableReason::PointsOutsideTolerance);
+                        } else if item.outside.as_ref().is_some_and(|o| o.side_guessed) {
+                            doubt = Some(NotDecidableReason::SideNotMeasured);
+                        } else if beside.is_some_and(|o| o.swapped > 0) {
+                            doubt = Some(NotDecidableReason::PointsSwapped);
                         } else if left_out.is_some_and(|l| l.by != Principal::Human) {
                             doubt = Some(NotDecidableReason::ExclusionNotAccepted);
                         }
                     }
                 }
+                if !s.decides {
+                    let own =
+                        matches!(decision.outcome(), Outcome::NotDecidable(_)).then(|| decision.outcome().reason());
+                    item.against = doubt.map(|d| d.wire().to_owned()).or(own.flatten().map(|r| r.wire().to_owned()));
+                    doubt = Some(NotDecidableReason::DecisionNotReleased);
+                }
                 doubt.is_none().then_some(decision)
             }
         };
+        // Good is only what was measured all around.
+        let good = decision.as_ref().is_some_and(|d| d.outcome() == Outcome::Conforms);
+        if good && item.outside.as_ref().is_some_and(|o| !o.proves()) {
+            item.value = None;
+            item.help = Some(HELP_GAP);
+            items.push(item);
+            continue;
+        }
         let missing = || Error::NoChain("UNRESOLVED");
         let row = env.table.and_then(|t| t.get(chain.row().as_str())).ok_or_else(missing)?;
         let wrong = |e| Error::Chain(CommandError::Spec(e));
@@ -608,6 +693,10 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             Some(NotDecidableReason::PointsOutsideTolerance) => {
                 beside.and_then(|o| o.worst.first()).filter(|w| w.2.abs() > radius).map(|_| HELP_FAR)
             }
+            Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE),
+            Some(NotDecidableReason::SideNotMeasured) => Some(HELP_SIDE),
+            Some(NotDecidableReason::DecisionNotReleased) => Some(HELP_NOT_RELEASED),
+            Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED),
             _ => None,
         };
         let record = match left_out {
@@ -626,5 +715,6 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         items.push(item);
     }
     let exclusion_reason = a.string("exclusion_reason").ok().map(str::to_owned);
-    Ok(Evaluated { run, inputs, traces, items, exclusion_reason })
+    let not_used = if a.has("actual") { s.project.badly_joined(a.id("actual")?) } else { 0 };
+    Ok(Evaluated { run, inputs, traces, items, exclusion_reason, not_used })
 }

@@ -1,6 +1,7 @@
 //! Linux and macOS: directory handles with the `openat` family, `flock`, `fstatfs`, `uname`.
 
-use rustix::fs::{self as rfs, AtFlags, FileType, FlockOperation, Mode, OFlags};
+use super::Drive;
+use rustix::fs::{self as rfs, Access, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -161,6 +162,37 @@ impl Dir {
         Ok(out)
     }
 
+    /// Whether the user may read the file `name`, and write it too if `write`; nothing is opened.
+    pub(super) fn may_open(&self, name: &str, write: bool) -> io::Result<bool> {
+        self.may(name, if write { Access::READ_OK | Access::WRITE_OK } else { Access::READ_OK })
+    }
+
+    /// Whether the user may make files in this directory.
+    pub(super) fn may_write(&self) -> io::Result<bool> {
+        self.may(".", Access::WRITE_OK | Access::EXEC_OK)
+    }
+
+    fn may(&self, name: &str, access: Access) -> io::Result<bool> {
+        match rfs::accessat(&self.fd, name, access, AtFlags::EACCESS) {
+            Ok(()) => Ok(true),
+            Err(e) if [Errno::ACCESS, Errno::PERM, Errno::ROFS].contains(&e) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The length of the regular file `name`, or `None` if it is something else.
+    pub(super) fn file_len(&self, name: &str) -> io::Result<Option<u64>> {
+        let st = rfs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let regular = FileType::from_raw_mode(st.st_mode) == FileType::RegularFile;
+        Ok(regular.then(|| u64::try_from(st.st_size).unwrap_or(0)))
+    }
+
+    /// Whether `name` is a regular file; a link is not, whatever it leads to.
+    pub(super) fn is_file(&self, name: &str) -> io::Result<bool> {
+        let st = rfs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok(FileType::from_raw_mode(st.st_mode) == FileType::RegularFile)
+    }
+
     pub(super) fn read_file(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
         let mut f = open_regular(&self.fd, name, OFlags::RDONLY, Mode::empty())?;
         read_bounded(&mut f, limit)
@@ -174,9 +206,13 @@ impl Dir {
         f.sync_all()
     }
 
-    pub(super) fn is_network(&self) -> io::Result<bool> {
+    pub(super) fn drive(&self) -> io::Result<Drive> {
         let st = rfs::fstatfs(&self.fd)?;
-        Ok(statfs_is_network(&st))
+        Ok(drive_of(&st, || rfs::fstat(&self.fd)))
+    }
+
+    pub(super) fn is_network(&self) -> io::Result<bool> {
+        Ok(self.drive()? == Drive::OtherComputer)
     }
 
     /// Whether another open file description holds an exclusive `flock` on `name`, probed
@@ -220,24 +256,45 @@ impl Dir {
 }
 
 pub(super) fn path_is_network(path: &Path) -> io::Result<bool> {
-    Ok(statfs_is_network(&rfs::statfs(path)?))
+    Ok(drive_of(&rfs::statfs(path)?, || rfs::stat(path)) == Drive::OtherComputer)
+}
+
+fn network_or_not(network: bool) -> Drive {
+    if network {
+        Drive::OtherComputer
+    } else {
+        Drive::ThisComputer
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::unnecessary_cast)]
-fn statfs_is_network(st: &rfs::StatFs) -> bool {
-    super::is_network_fs_magic(st.f_type as u64)
+fn drive_of(st: &rfs::StatFs, stat: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
+    /// More than any list of mounts needs.
+    const MAX_MOUNTINFO: u64 = 8 * 1024 * 1024;
+    let kind = st.f_type as u64;
+    if kind & 0xFFFF_FFFF != super::FUSE_MAGIC {
+        return network_or_not(super::is_network_fs_magic(kind));
+    }
+    // One type stands for all FUSE file systems. Which one it is, only the list of mounts says. If that or
+    // the device number cannot be read, no mount is found in it.
+    let mut list = Vec::new();
+    if let Ok(file) = File::open("/proc/self/mountinfo") {
+        let _ = file.take(MAX_MOUNTINFO).read_to_end(&mut list);
+    }
+    let (major, minor) = stat().map_or((0, 0), |s| (rfs::major(s.st_dev), rfs::minor(s.st_dev)));
+    super::fuse_drive(&String::from_utf8_lossy(&list), major, minor)
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn statfs_is_network(st: &rfs::StatFs) -> bool {
+fn drive_of(st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
     let name: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-    super::is_network_fs_name(&String::from_utf8_lossy(&name))
+    network_or_not(super::is_network_fs_name(&String::from_utf8_lossy(&name)))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-fn statfs_is_network(_st: &rfs::StatFs) -> bool {
-    false
+fn drive_of(_: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
+    network_or_not(false)
 }
 
 impl LockHandle {

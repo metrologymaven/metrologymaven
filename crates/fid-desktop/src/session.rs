@@ -1,0 +1,2391 @@
+//! One open project in the shell: its bus, its panels, the scene and the camera
+//! (REQ-VIZ.SHELL.DOCK.WINDOW-001, -002, -006, -008).
+use crate::details::{self, Selected, DETAILS_PANEL_ID};
+use crate::dialog::{self, Dialogs, Step};
+use crate::input::{Key, Mods};
+use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
+use crate::view3d::View3d;
+use crate::worker::{Worker, WorkerPort};
+use crate::DesktopError;
+use crate::{names, triad, worst};
+use fid_bus_api::PortKind;
+use fid_canon::CValue;
+use fid_compose::{
+    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NO_DATA_COLOURS,
+};
+use fid_geo_frame::{FrameId, FrameTree};
+use fid_render::scene::idtab::Slot;
+use fid_shell::{
+    Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementState, ElementTree,
+    EntityRef, FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext,
+    PanelUi, ProblemSeverity, ProblemsPanel, RailSpec, ResultOutcome, ResultRow, ResultsPanel, Rgb8, ScriptFontTable,
+    SelectMode, ShellBus, SplitAxis, StatusBar, ThemeId, ThemeRuntime, ThemeSetting, TreeRowModel, UiNode, UiNumber,
+    UiStyleToken, UiText, WhyPanel, WidgetId, WindowRect, WorkflowRail, EXPLAIN_RESULT_CMD, PROBLEMS_PANEL_ID,
+    RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
+};
+use fid_store::OpenMode;
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use fid_types::{CommandId, Digest};
+use fid_uuid::Uuid;
+use fid_view::draw::{dot, sub, unit, MeshDisplayMode, Point, Scene};
+use fid_view::nav::{fit_camera, BoundingSphere, CameraController, StdView};
+use fid_view::state::{default_view_state, Camera, ViewState};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The panel with the 3D view.
+pub const VIEWPORT_PANEL_ID: &str = "viz.viewport";
+/// The viewport whose frames the bus publishes.
+pub(crate) const VIEWPORT: &str = "main";
+/// The ID of the colour key at a place in the list, and the start of the IDs of its lines.
+fn key_id(at: usize) -> String {
+    if at == 0 {
+        "key".into()
+    } else {
+        format!("key_{}", at + 1)
+    }
+}
+const HIGHLIGHT_CMD: &str = "view.highlight@1";
+/// Physical pixels that a drag turns by one radian.
+const PIXELS_PER_RADIAN: f64 = 220.;
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+fn msg(id: &str) -> Result<MessageId, DesktopError> {
+    Ok(MessageId::parse(id)?)
+}
+fn panel(id: &str) -> Result<PanelId, DesktopError> {
+    Ok(PanelId::parse(id)?)
+}
+
+/// What the viewport panel shows besides the scene.
+#[derive(Debug, Clone, Default)]
+struct ViewportChrome {
+    mode: MeshDisplayMode,
+    cpu: bool,
+    empty: bool,
+    /// Whether the elements behind a coloured surface are shown; none where there are none.
+    reference: Option<bool>,
+    /// Why the scene cannot be drawn.
+    fault: Option<String>,
+    /// The deviation whose place cannot be seen from any direction.
+    hidden: Option<String>,
+    /// The last refresh failed: the panels show the project as it was before.
+    stale: bool,
+    /// The deviation fields whose colours are shown.
+    keys: Vec<Key3d>,
+    /// The viewport is too small for a key.
+    key_missing: bool,
+    /// What runs, for how many seconds, and whether it can be cancelled.
+    running: Option<(String, u64, bool)>,
+    /// Something was asked for that must wait for that command.
+    wait: bool,
+    /// The window closes when nothing runs any more.
+    closing: bool,
+}
+
+/// The key of a colour map.
+#[derive(Debug, Clone, PartialEq)]
+struct Key3d {
+    element: String,
+    field: String,
+    /// The names in the tree of the scan and of the field.
+    scan: String,
+    name: String,
+    unit: &'static str,
+    rows: Vec<KeyRow>,
+    no_data: u64,
+    /// The field colours a surface, not points.
+    surface: bool,
+    /// The tolerance limits, or none when none were given.
+    limits: Option<[Option<String>; 2]>,
+    /// How many of all samples are outside the limits, when there are any.
+    outside: Option<[u64; 2]>,
+    /// The alignment of the comparison has changed since, and whether there were doubts about it.
+    outdated: bool,
+    doubtful: bool,
+    /// The highest and the lowest deviation as text, and their places.
+    extremes: Vec<(String, Extreme)>,
+}
+
+/// The buttons of a key that show an extreme, after the ID of the key.
+const EXTREMES: [&str; 2] = ["_highest", "_lowest"];
+
+/// What a call is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// Someone asked for it.
+    Command,
+    /// The view is published.
+    View,
+    /// Has the project changed elsewhere?
+    Look,
+}
+
+/// A call whose reply comes later.
+#[derive(Debug, Clone)]
+struct Waiting {
+    ticket: u64,
+    command: CommandId,
+    since: Instant,
+    what: What,
+    /// The form of the command is kept, to come back if the command fails.
+    form: bool,
+    cancelled: bool,
+}
+
+/// Gives the heads of the branches of the project.
+const HEADS_CMD: &str = "journal.list_branches@1";
+/// How often the window looks for changes that others make.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// The head of the working branch in an answer of [`HEADS_CMD`].
+fn head_in(reply: &Envelope) -> Option<String> {
+    let member = |v: &CValue, key: &str| match v {
+        CValue::Obj(o) => o.get(key).cloned(),
+        _ => None,
+    };
+    let Some(CValue::Arr(rows)) = reply.result.as_ref().and_then(|r| member(r, "branches")) else { return None };
+    let main = rows.iter().find(|r| member(r, "name") == Some(CValue::Str(fid_compose::WORKING_BRANCH.into())));
+    match main.and_then(|r| member(r, "head")) {
+        Some(CValue::Str(head)) => Some(head),
+        _ => None,
+    }
+}
+
+/// The most characters of an answer that the window shows.
+const MAX_RESULT_CHARS: usize = 400;
+
+/// How the pointer moves the camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    Orbit,
+    Pan,
+}
+
+/// The names of the messages the viewport panel uses, checked once at start.
+struct ViewportText {
+    title: MessageId,
+    tools: MessageId,
+    canvas: MessageId,
+    cpu: MessageId,
+    empty: MessageId,
+    fault: MessageId,
+    stale: MessageId,
+    buttons: Vec<(&'static str, MessageId)>,
+    modes: [(&'static str, MeshDisplayMode, MessageId); 2],
+    reference: MessageId,
+    key_missing: MessageId,
+    running: MessageId,
+    wait: MessageId,
+    closing: MessageId,
+    cancel: MessageId,
+    /// Title, above, at, below, up to, between, with a count, no value.
+    key: [MessageId; 8],
+    /// No tolerance, a tolerance, and how a triangle is coloured.
+    limits: [MessageId; 3],
+    /// A place that nothing shows.
+    hidden: MessageId,
+    /// A comparison that is out of date, and one in a doubtful alignment.
+    doubt: [MessageId; 2],
+    /// The count outside the limits, the highest and the lowest deviation.
+    worst: [MessageId; 3],
+}
+
+/// An open project, its panels and its camera. It draws nothing on a screen itself:
+/// [`Session::paint`] gives the window's pixels and the slots of the 3D view.
+pub struct Session {
+    bus: ShellBus,
+    worker: Worker,
+    /// Whether commands run while the window goes on.
+    background: bool,
+    /// The calls that have not answered yet, in order.
+    waiting: VecDeque<Waiting>,
+    /// The view must be published again when nothing waits any more.
+    publish_again: bool,
+    /// The rows of the project that the tree does not show yet.
+    listed: Option<Vec<TreeRowModel>>,
+    displays: Displays,
+    namespace: Option<Uuid>,
+    dock: DockHost,
+    theme: ThemeRuntime,
+    text: Arc<CatalogUiText>,
+    tree: Arc<Mutex<ElementTree>>,
+    results: Arc<Mutex<ResultsPanel>>,
+    problems: Arc<Mutex<ProblemsPanel>>,
+    status: Arc<Mutex<StatusBar>>,
+    chrome: Arc<Mutex<ViewportChrome>>,
+    frame: Option<Arc<DisplayFrame>>,
+    scene: Scene,
+    revision: u64,
+    /// The bounds of the scene, measured once for each scene.
+    extent: Option<BoundingSphere>,
+    camera: CameraController,
+    /// The size of the viewport in the last painted frame, in physical pixels.
+    viewport: [u32; 2],
+    scroll: BTreeMap<PanelId, [f32; 2]>,
+    /// The scale of the last painting.
+    scale: f32,
+    focus: Option<WidgetId>,
+    /// The widgets of the last accessibility tree that take the focus, in order.
+    focusable: Vec<WidgetId>,
+    /// The commands of its widgets.
+    commands: BTreeMap<WidgetId, CommandId>,
+    hover: Option<String>,
+    dialogs: Dialogs,
+    /// The dialog over the window, which takes every key and press while it is open.
+    dialog: Option<PanelId>,
+    why: Arc<Mutex<WhyPanel>>,
+    rail: Arc<Mutex<WorkflowRail>>,
+    read_only: bool,
+    /// Elements whose saved visibility flag is off, which no viewport shows.
+    saved_off: BTreeSet<String>,
+    /// The camera waits for the first painted size to fit the scene.
+    unfitted: bool,
+    /// What the coloured surfaces were made from and compared with, which the view leaves out
+    /// until it is asked for: it would cover the colours.
+    behind: BTreeSet<String>,
+    /// The elements of `behind` that are shown.
+    uncovered: BTreeSet<String>,
+    /// The part of the width of the viewport that the colour key covers.
+    key_share: f64,
+    details: Arc<Mutex<details::Shown>>,
+    /// The new name of an element while the bus decides about it.
+    naming: Option<(String, String)>,
+    /// The journal head that is shown, and when the window last looked at it.
+    head: Option<String>,
+    looked: Instant,
+    /// The view is marked as old only because that look failed.
+    unseen: bool,
+    /// The place in the 3D view that has a ring.
+    mark: Option<Point>,
+    /// The mapped elements that were left out of the last highlight.
+    unlit: BTreeSet<String>,
+    /// The last answer of a command, whole.
+    answer: Option<(String, String)>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").field("bus", &self.bus).field("revision", &self.revision).finish_non_exhaustive()
+    }
+}
+
+fn open_error(e: &HostError) -> DesktopError {
+    let detail = match e {
+        HostError::Bus(e) => e.detail().to_string(),
+        HostError::Store { detail, .. } => detail.clone(),
+        HostError::Internal(detail) => detail.clone(),
+    };
+    let code = match e {
+        HostError::Bus(e) => e.reason().to_string(),
+        other => other.code().to_string(),
+    };
+    DesktopError::Open { code, detail }
+}
+
+impl Session {
+    /// Opens a project below an approved root of this machine, as the user of this process. The
+    /// session is a `script` one: no code can start it as `human` (REQ-CORE.BUS.PORT-001).
+    pub fn open(handle: &str, write: bool) -> Result<Self, DesktopError> {
+        let mut host = InProcessHost::for_process(PortKind::Cli).map_err(|e| open_error(&e))?;
+        let mode = if write { OpenMode::Write } else { OpenMode::Read };
+        host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
+        let mut session = Self::over(host)?;
+        session.read_only = !write;
+        Ok(session)
+    }
+
+    /// The application over a host that may have a project open.
+    pub fn over(host: InProcessHost) -> Result<Self, DesktopError> {
+        let fault = |what: &str, e: &dyn std::fmt::Display| DesktopError::Shell(format!("{what}: {e}"));
+        let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| fault("catalogue", &e))?;
+        let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
+        let (displays, namespace) = (host.displays(), host.project_namespace());
+        let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
+        let (port, worker) = WorkerPort::start(host.into_port()).map_err(|e| fault("thread", &e))?;
+        let bus = ShellBus::new(Box::new(port)).with_manifest_bytes(&manifest.bytes)?;
+
+        let mut catalogs = CatalogSet::bundled_english();
+        let own = Catalog::parse_json(include_bytes!("../l10n/catalog-en.json"), "fid-desktop")
+            .map_err(|e| fault("text", &e))?;
+        catalogs.insert(own);
+        let text = Arc::new(CatalogUiText::new(Arc::new(catalogs), LanguageTag::english(), ScriptFontTable::bundled()));
+
+        let tree = Arc::new(Mutex::new(ElementTree::default()));
+        let results = Arc::new(Mutex::new(ResultsPanel::with_shipped_fixes()));
+        let problems = Arc::new(Mutex::new(ProblemsPanel::with_shipped_fixes()));
+        let status = Arc::new(Mutex::new(StatusBar::new()));
+        // A mapped surface is drawn unlit, so that it has the colours of the key. Its creases give it
+        // shape.
+        let mode = MeshDisplayMode::ShadedEdges;
+        let chrome = Arc::new(Mutex::new(ViewportChrome { mode, ..ViewportChrome::default() }));
+        let mut dock = DockHost::new(1);
+        dock.register(viewport_panel(Arc::clone(&chrome))?)?;
+        dock.register(ElementTree::panel_decl(Arc::clone(&tree))?)?;
+        dock.register(ResultsPanel::panel_decl(Arc::clone(&results))?)?;
+        dock.register(ProblemsPanel::panel_decl(Arc::clone(&problems))?)?;
+        let mut why = WhyPanel::new(Arc::clone(lock(&results).fix_service()));
+        why.set_branch(Some(fid_compose::WORKING_BRANCH.into()));
+        let why = Arc::new(Mutex::new(why));
+        dock.register(WhyPanel::panel_decl(Arc::clone(&why))?)?;
+        for panel in dialogs.panels()? {
+            dock.register(panel)?;
+        }
+        let details = Arc::new(Mutex::new(details::Shown::default()));
+        dock.register(details::panel(Arc::clone(&details), Arc::clone(&status))?)?;
+        lock(&status).set_brief(true);
+        let steps = RailSpec::from_json_bytes(include_bytes!("../rail-scan.json")).map_err(|e| fault("steps", &e))?;
+        let rail = Arc::new(Mutex::new(WorkflowRail::new(steps)));
+        dock.register(WorkflowRail::panel_decl(Arc::clone(&rail))?)?;
+        dock.set_status_bar(Arc::clone(&status));
+        dock.apply_dock_snapshot(Some(default_layout()?), Vec::new())?;
+        // The bar across the window is no part of the dock layout.
+        dock.float_panel(&panel(RAIL_PANEL_ID)?, 0, WindowRect { x: 0, y: 0, width: 640, height: 48 })?;
+
+        let theme = ThemeRuntime::load_or_fallback(None, ThemeSetting::Light, ThemeId::Light);
+        let camera = default_view_state(1280, 720).camera;
+        let mut session = Self {
+            bus,
+            worker,
+            background: false,
+            waiting: VecDeque::new(),
+            publish_again: false,
+            listed: None,
+            displays,
+            namespace,
+            dock,
+            theme,
+            text,
+            tree,
+            results,
+            problems,
+            status,
+            chrome,
+            frame: None,
+            scene: Scene::default(),
+            revision: 0,
+            extent: None,
+            camera: CameraController::new(camera),
+            viewport: [1280, 720],
+            scroll: BTreeMap::new(),
+            scale: 1.,
+            focus: None,
+            focusable: Vec::new(),
+            commands: BTreeMap::new(),
+            hover: None,
+            dialogs,
+            dialog: None,
+            why,
+            rail,
+            read_only: false,
+            saved_off: BTreeSet::new(),
+            unfitted: true,
+            behind: BTreeSet::new(),
+            uncovered: BTreeSet::new(),
+            key_share: 0.,
+            details,
+            naming: None,
+            head: None,
+            looked: Instant::now(),
+            unseen: false,
+            mark: None,
+            unlit: BTreeSet::new(),
+            answer: None,
+        };
+        session.look_along(StdView::Isometric);
+        session.refresh();
+        Ok(session)
+    }
+
+    // ------------------------------------------------------------------ reading the project
+
+    /// Reads everything the panels and the view show from the project again. A read that fails
+    /// is a row in the problems panel, and what was shown before stays.
+    pub fn refresh(&mut self) {
+        {
+            let mut status = lock(&self.status);
+            status.set_project_open(self.namespace.is_some());
+            status.sync_manifest_from_bus_projection(&self.bus);
+            status.sync_head_from_bus(&self.bus);
+            status.refresh_display_units_from_bus(&mut self.bus);
+        }
+        if self.namespace.is_none() {
+            return;
+        }
+        self.read_head();
+        self.looked = Instant::now();
+        lock(&self.chrome).stale = false;
+        self.unseen = false;
+        match ElementTree::read(&mut self.bus) {
+            Ok(rows) => {
+                self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
+                self.listed = Some(rows);
+                self.publish();
+            }
+            Err(e) => self.out_of_date(e.code(), &e.to_string()),
+        }
+    }
+
+    /// Gives the tree and the workflow bar the rows of the project as the view shows them.
+    fn place_rows(&mut self) {
+        let Some(rows) = &self.listed else { return };
+        let (rows, labels) = self.with_view(rows.clone());
+        lock(&self.rail).update(&rows);
+        let set = {
+            let mut tree = lock(&self.tree);
+            tree.set_labels(labels);
+            tree.set_rows(rows)
+        };
+        if let Err(e) = set {
+            self.out_of_date(e.code(), &e.to_string());
+        }
+        self.name_keys();
+    }
+
+    /// A read failed: what is shown may not be the project any more.
+    fn out_of_date(&self, code: &str, detail: &str) {
+        lock(&self.chrome).stale = true;
+        self.report(code, detail);
+    }
+
+    /// The journal head that the window shows from now on.
+    fn read_head(&mut self) {
+        let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
+        let Ok(reply) = self.bus.query(command, CValue::Obj(BTreeMap::new())) else { return };
+        self.head = head_in(&reply);
+        lock(&self.status).apply_journal_head(self.head.as_deref().and_then(|h| Digest::parse(h).ok()));
+    }
+
+    /// Asks now and then whether someone else has changed the project. Returns whether it asked.
+    pub fn look_for_changes(&mut self) -> bool {
+        if self.namespace.is_none() || self.is_waiting() || self.looked.elapsed() < LOOK_EVERY {
+            return false;
+        }
+        self.looked = Instant::now();
+        self.ask_for_head();
+        true
+    }
+    pub(crate) fn ask_for_head(&mut self) {
+        let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
+        let empty = CValue::Obj(BTreeMap::new());
+        let reply = self.later(|s| s.bus.submit(command, empty));
+        match Worker::ticket(&reply) {
+            Some(ticket) => self.wait_for(ticket, HEADS_CMD, What::Look, false),
+            None => {
+                self.compare_head(&reply);
+            }
+        }
+    }
+    /// Reads the project again when its head is not the one shown. While the head cannot be read,
+    /// what is shown is marked: it may be old. Returns whether there is something new to show.
+    fn compare_head(&mut self, reply: &Envelope) -> bool {
+        match head_in(reply) {
+            Some(head) if self.head.as_ref() == Some(&head) => {
+                // Only the look itself had failed.
+                self.unseen && {
+                    self.unseen = false;
+                    lock(&self.chrome).stale = false;
+                    true
+                }
+            }
+            Some(_) => {
+                self.refresh();
+                true
+            }
+            None => {
+                let mut chrome = lock(&self.chrome);
+                let news = !chrome.stale;
+                self.unseen |= news;
+                chrome.stale = true;
+                drop(chrome);
+                if news {
+                    self.note(reply);
+                }
+                news
+            }
+        }
+    }
+
+    /// The rows with what the viewport does not show marked, and one for each element that scan
+    /// commands made, which the element list does not have.
+    fn with_view(&self, rows: Vec<TreeRowModel>) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
+        let Some(frame) = &self.frame else { return (rows, BTreeMap::new()) };
+        let (mut rows, labels) = names::with_made(rows, &frame.made, self.text.as_ref());
+        let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
+        for row in &mut rows {
+            let id = &row.entity_id;
+            row.visible &= !hidden.contains(id) && (!self.behind.contains(id) || self.uncovered.contains(id));
+        }
+        (rows, labels)
+    }
+
+    /// Gives each colour key the names that its scan and its field have in the tree. Where two would
+    /// read alike, the groups of the scan come before it, and then the coloured element after it.
+    fn name_keys(&self) {
+        let tree = lock(&self.tree);
+        let keys = &mut lock(&self.chrome).keys;
+        // The scan, the groups above it from the outside in, and the element itself.
+        let place = |id: &str| {
+            let row = tree.row(id)?;
+            let scan = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group").unwrap_or(row);
+            let mut groups = Vec::new();
+            let mut above = scan.parent.as_deref();
+            while let Some(group) = above.and_then(|p| tree.row(p)).filter(|_| groups.len() < 64) {
+                groups.insert(0, tree.label(&group.entity_id)?);
+                above = group.parent.as_deref();
+            }
+            Some((groups, tree.label(&scan.entity_id)?, tree.label(id)?))
+        };
+        let places: Vec<_> = keys.iter().map(|k| place(&k.element)).collect();
+        for how in 0..3 {
+            for (key, place) in keys.iter_mut().zip(&places) {
+                let Some((groups, scan, element)) = place else { continue };
+                let mut words = if how > 0 { groups.clone() } else { Vec::new() };
+                words.push(scan.clone());
+                if how == 2 && element != scan {
+                    words.push(element.clone());
+                }
+                key.scan = words.join(" / ");
+                key.name = tree.label(&key.field).unwrap_or_default();
+            }
+            let titles: BTreeSet<_> = keys.iter().map(|k| &k.scan).collect();
+            if titles.len() == keys.len() {
+                break;
+            }
+        }
+    }
+
+    /// Asks the bus to publish the viewport with the selection highlighted, and takes the frame.
+    /// A selected element that shows a colour map keeps its colours.
+    fn publish(&mut self) {
+        if self.namespace.is_none() {
+            return;
+        }
+        // One view at a time: what changes meanwhile is in the next one.
+        if !self.waiting.is_empty() {
+            self.publish_again = true;
+            return;
+        }
+        let mapped: BTreeSet<String> =
+            self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string()).collect();
+        self.unlit.clone_from(&mapped);
+        let selected: Vec<CValue> = {
+            let tree = lock(&self.tree);
+            // Fields, alignments, sections and other results have no shape to highlight.
+            let shape = |id: &String| tree.row(id).is_some_and(|r| r.kind == "scan.cad" || !names::shapeless(&r.kind));
+            let chosen = tree.selection().iter().filter(|id| !mapped.contains(*id) && shape(id));
+            chosen.cloned().map(CValue::Str).collect()
+        };
+        let args = CValue::Obj(BTreeMap::from([
+            ("viewport".to_string(), CValue::Str(VIEWPORT.into())),
+            ("entities".to_string(), CValue::Arr(selected)),
+        ]));
+        let Ok(command) = CommandId::parse(HIGHLIGHT_CMD) else { return };
+        self.worker.later(self.background);
+        let reply = self.bus.submit(command.clone(), args);
+        self.worker.later(false);
+        match Worker::ticket(&reply) {
+            Some(ticket) => self.wait_for(ticket, command.as_str(), What::View, false),
+            None => self.published(&reply),
+        }
+    }
+
+    /// Takes the frame that the bus has published.
+    fn published(&mut self, reply: &Envelope) {
+        let Some(namespace) = self.namespace else { return };
+        if reply.outcome != Outcome::Computed {
+            lock(&self.chrome).stale = true;
+            self.note(reply);
+            // The rows are still those of the project.
+            self.place_rows();
+            return;
+        }
+        match self.displays.frame(namespace, VIEWPORT) {
+            Ok(Some(frame)) => {
+                // The colour of a selection must not cover a map that has just been set.
+                let covered = {
+                    let tree = lock(&self.tree);
+                    let mut mapped = frame.fields.iter().map(|f| f.element.to_string());
+                    mapped.any(|id| tree.selection().contains(&id) && !self.unlit.contains(&id))
+                };
+                self.frame = Some(frame);
+                if covered {
+                    return self.publish();
+                }
+                self.take_scene();
+            }
+            Ok(None) => {}
+            Err(e) => self.out_of_date(&e.code().to_string(), &e.to_string()),
+        }
+        self.place_rows();
+    }
+
+    /// Takes the scene of the frame, without what would cover a coloured surface.
+    fn take_scene(&mut self) {
+        let Some(frame) = &self.frame else { return };
+        // A coloured surface that the view hides has no colours to cover.
+        let shown = || frame.fields.iter().filter(|f| !frame.hidden.contains_key(&f.element));
+        let ids = |of: fn(&fid_compose::MappedField) -> Uuid| shown().map(|f| of(f).to_string()).collect();
+        self.behind = names::behind(&frame.made, &ids(|f| f.element), &ids(|f| f.field));
+        self.uncovered.retain(|id| self.behind.contains(id));
+        let mut scene = frame.scene.clone();
+        let mut left_out = 0_usize;
+        let mut keep = |id: &Uuid| {
+            let id = id.to_string();
+            let covers = self.behind.contains(&id);
+            left_out += usize::from(covers);
+            !covers || self.uncovered.contains(&id)
+        };
+        scene.meshes.retain(|m| keep(&m.entity));
+        scene.points.retain(|(id, _)| keep(id));
+        lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
+        self.scene = scene;
+        self.restyle();
+    }
+
+    /// Shows or leaves out elements behind the coloured surfaces. The project does not change.
+    fn uncover(&mut self, ids: &[String], show: bool) {
+        for id in ids {
+            if show {
+                self.uncovered.insert(id.clone());
+            } else {
+                self.uncovered.remove(id);
+            }
+        }
+        self.take_scene();
+        self.place_rows();
+    }
+
+    /// Applies the display mode to the scene, which makes it a new one.
+    fn restyle(&mut self) {
+        let mut chrome = lock(&self.chrome);
+        for mesh in &mut self.scene.meshes {
+            mesh.mode = chrome.mode;
+        }
+        // Every field whose colours are in the view has a key of its own.
+        let mut keys = Vec::new();
+        for f in self.frame.iter().flat_map(|f| f.fields.iter()) {
+            let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
+                || self.scene.points.iter().any(|(e, _)| *e == f.element);
+            if let Some((rows, limits)) = f.key().ok().zip(f.limits().ok()).filter(|_| shown) {
+                let surface = self.scene.meshes.iter().any(|m| m.entity == f.element);
+                let (element, field) = (f.element.to_string(), f.field.to_string());
+                let (scan, name) = Default::default();
+                let made = self.frame.iter().flat_map(|w| w.made.iter()).rfind(|m| m.element == f.field);
+                let applied = made.and_then(|m| m.alignment.as_ref());
+                keys.push(Key3d {
+                    element,
+                    field,
+                    scan,
+                    name,
+                    unit: f.unit(),
+                    rows,
+                    no_data: f.no_data,
+                    surface,
+                    limits,
+                    outdated: applied.is_some_and(|a| a.current == Some(false)),
+                    doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
+                    // A point without a value is neither inside nor outside.
+                    outside: f.outside.map(|n| [n, f.samples.saturating_sub(f.no_data)]),
+                    extremes: f.extremes.iter().filter_map(|e| Some((f.text(e.value).ok()?, e.clone()))).collect(),
+                });
+            }
+        }
+        // A ring stays only on a place that a key still names.
+        let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
+        self.mark = self.mark.filter(named);
+        if chrome.keys != keys {
+            chrome.hidden = None;
+        }
+        chrome.keys = keys;
+        chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
+        self.revision += 1;
+        drop(chrome);
+        self.name_keys();
+        self.extent = self.measure();
+    }
+
+    /// Shows a failed reply in the problems panel.
+    fn note(&self, reply: &Envelope) {
+        let pushed = lock(&self.problems).push_bus_envelope(reply, None, FixContext::new());
+        if let Err(e) = pushed {
+            self.report("problems", &e.to_string());
+        }
+    }
+    pub(crate) fn report(&self, code: &str, detail: &str) {
+        self.tell(ProblemSeverity::Error, code, detail);
+    }
+    fn tell(&self, severity: ProblemSeverity, code: &str, detail: &str) {
+        let diagnostic = fid_shell::ProblemDiagnostic::new(code, "fid-desktop", detail);
+        // The panel holds a bounded number of rows; a full one already asks for attention.
+        let _ = lock(&self.problems).push_diagnostic(severity, None, diagnostic);
+    }
+
+    /// Submits a command and shows the project as it is afterwards.
+    pub fn submit(&mut self, command: &str, params: CValue) -> Result<Envelope, DesktopError> {
+        let command = CommandId::parse(command).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let reply = self.bus.submit(command, params);
+        self.after(&reply);
+        Ok(reply)
+    }
+    fn after(&mut self, reply: &Envelope) {
+        if let Some(ticket) = Worker::ticket(reply) {
+            return self.wait_for(ticket, &reply.command_id, What::Command, false);
+        }
+        match reply.outcome {
+            Outcome::Committed => self.refresh(),
+            Outcome::Failed => {
+                self.note(reply);
+                // After a fault inside the bus the entry may be written or not: read the project.
+                if reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError) {
+                    self.refresh();
+                }
+            }
+            _ => self.say_result(reply),
+        }
+    }
+
+    /// Says what a command answered that changed nothing in the project.
+    fn say_result(&mut self, reply: &Envelope) {
+        let Ok(command) = CommandId::parse(&reply.command_id) else { return };
+        let name = self.dialogs.title(&command, self.text.as_ref());
+        let args = Args::new().with_text("name", &name);
+        let (id, args) = match &reply.request_id {
+            Some(request) => ("desktop.requested", args.with_text("id", request)),
+            None => {
+                let whole =
+                    reply.result.as_ref().and_then(|r| fid_canon::to_canonical_bytes(r).ok()).unwrap_or_default();
+                let whole = String::from_utf8_lossy(&whole);
+                let mut short: String = whole.chars().take(MAX_RESULT_CHARS).collect();
+                if short.len() < whole.len() {
+                    short.push_str("...");
+                }
+                match reply.result.as_ref().map(details::written) {
+                    Some((text, left_out)) => {
+                        self.answer = Some((name, text));
+                        // What Details holds is said as it is.
+                        let id = if left_out { "desktop.done_part" } else { "desktop.done" };
+                        (id, args.with_text("result", short))
+                    }
+                    None => ("desktop.done_plain", args),
+                }
+            }
+        };
+        self.tell(ProblemSeverity::Info, "result", &names::say(self.text.as_ref(), id, &args));
+    }
+
+    // ------------------------------------------------------------------ commands that take time
+
+    /// From now on commands run while the window goes on. `wake` is called, on another thread,
+    /// when [`Session::poll`] has something to take.
+    pub fn run_in_background(&mut self, wake: impl Fn() + Send + 'static) {
+        self.background = true;
+        self.worker.on_done(Box::new(wake));
+    }
+
+    fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
+        // A command that was submitted has a valid name.
+        let Ok(command) = CommandId::parse(command) else { return };
+        self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), what, form, cancelled: false });
+        self.show_running();
+    }
+
+    /// Whether calls have not answered yet.
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Whether a command runs, so that nothing else can be started. The window then says so.
+    pub(crate) fn is_busy(&mut self) -> bool {
+        let busy = self.is_closing() || self.waiting.iter().any(|w| w.what == What::Command);
+        lock(&self.chrome).wait |= busy;
+        busy
+    }
+
+    /// Runs a part of the session whose first command may take time.
+    pub(crate) fn later<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.worker.later(self.background);
+        let done = run(self);
+        self.worker.later(false);
+        done
+    }
+
+    /// Shows what runs. A view is named only when it takes long. Returns whether that is news.
+    pub fn show_running(&mut self) -> bool {
+        // A cancel that came before the call began is asked again.
+        for w in self.waiting.iter().filter(|w| w.cancelled) {
+            self.worker.cancel(w.ticket);
+        }
+        let shown = self.waiting.iter().find(|w| match w.what {
+            What::Command => true,
+            What::View => w.since.elapsed().as_millis() > 400,
+            What::Look => false,
+        });
+        let shown = shown.map(|w| {
+            let name = if w.what == What::View {
+                names::say(self.text.as_ref(), "desktop.view.updating", &Args::new())
+            } else {
+                self.dialogs.title(&w.command, self.text.as_ref())
+            };
+            (name, w.since.elapsed().as_secs(), w.what == What::Command)
+        });
+        let mut chrome = lock(&self.chrome);
+        let news = chrome.running != shown;
+        chrome.running = shown;
+        news
+    }
+
+    /// Begins to close: asks a running command to stop. Returns whether the window can go at once;
+    /// if not, it says what it waits for, because the project stays locked until then.
+    pub fn begin_close(&mut self) -> bool {
+        self.cancel();
+        let busy = self.waiting.iter().any(|w| w.what == What::Command);
+        lock(&self.chrome).closing = busy;
+        !busy
+    }
+    pub(crate) fn is_closing(&self) -> bool {
+        lock(&self.chrome).closing
+    }
+
+    /// Asks the command that runs to stop.
+    pub fn cancel(&mut self) {
+        if let Some(w) = self.waiting.iter_mut().find(|w| w.what == What::Command) {
+            w.cancelled = true;
+            self.worker.cancel(w.ticket);
+        }
+    }
+
+    /// Takes the replies that have come. Returns whether there were any.
+    pub fn poll(&mut self) -> bool {
+        let mut any = false;
+        while let Some((ticket, reply)) = self.worker.done() {
+            let Some(at) = self.waiting.iter().position(|w| w.ticket == ticket) else { continue };
+            let Some(waited) = self.waiting.remove(at) else { continue };
+            let reply = self.bus.answered(&waited.command, &reply);
+            any |= waited.what != What::Look;
+            match waited.what {
+                What::View => self.published(&reply),
+                What::Look => any |= self.compare_head(&reply),
+                What::Command => {
+                    lock(&self.chrome).wait = false;
+                    self.answered(&waited, &reply);
+                }
+            }
+            if self.waiting.is_empty() && std::mem::take(&mut self.publish_again) {
+                self.publish();
+            }
+        }
+        if any {
+            self.show_running();
+        }
+        any
+    }
+
+    /// Takes every reply, for tests and still images.
+    pub fn finish(&mut self) {
+        while self.is_waiting() {
+            if !self.poll() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn answered(&mut self, waited: &Waiting, reply: &Envelope) {
+        let stopped = reply.outcome == Outcome::Cancelled;
+        let failed = stopped || reply.outcome == Outcome::Failed;
+        if stopped {
+            let name = self.dialogs.title(&waited.command, self.text.as_ref());
+            let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
+            self.tell(ProblemSeverity::Info, "cancelled", &said);
+        }
+        // Only what was written is news: a failure has its own row, and an answer changed nothing.
+        if waited.cancelled && reply.outcome == Outcome::Committed {
+            let name = self.dialogs.title(&waited.command, self.text.as_ref());
+            // Undo takes back what an undo did only as a redo, so it is not offered there.
+            let steps = ["journal.undo@1", "journal.redo@1"].contains(&waited.command.as_str());
+            let id = if steps { "desktop.view.too_late" } else { "desktop.view.too_late_undo" };
+            let said = names::say(self.text.as_ref(), id, &Args::new().with_text("name", name));
+            self.tell(ProblemSeverity::Info, "cancelled", &said);
+        }
+        // What was typed is not lost: the form comes back, with what the bus says about it.
+        if waited.form && failed && self.dialog.is_none() {
+            self.dialogs.refused(reply, self.text.as_ref());
+            self.show_dialog(dialog::FORM);
+        } else if waited.form && self.dialog.is_none() {
+            self.dialogs.close();
+        }
+        if !stopped {
+            self.after(reply);
+        }
+        // A name that was refused comes back to be corrected.
+        if let Some((id, name)) = self.naming.take().filter(|_| failed) {
+            let mut tree = lock(&self.tree);
+            if tree.begin_rename(&id).is_ok() {
+                tree.set_rename_text(&name);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the camera
+
+    pub fn camera(&self) -> &CameraController {
+        &self.camera
+    }
+    fn view_port(&self) -> fid_view::state::Viewport {
+        fid_view::state::Viewport { width_px: self.viewport[0], height_px: self.viewport[1] }
+    }
+
+    /// The bounding sphere of what is shown.
+    fn bounds(&self) -> Option<BoundingSphere> {
+        self.extent
+    }
+    fn measure(&self) -> Option<BoundingSphere> {
+        let meshes = self.scene.meshes.iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+        let points = self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position));
+        BoundingSphere::from_points(&meshes.chain(points).collect::<Vec<_>>())
+    }
+
+    /// Turns the view to the extreme that a button of a key names, and marks its place.
+    fn show_extreme(&mut self, button: &str) {
+        let place = {
+            let chrome = lock(&self.chrome);
+            let of = |(k, key): (usize, &Key3d)| {
+                let at = EXTREMES.iter().position(|e| button == format!("{}{e}", key_id(k)))?;
+                key.extremes.get(at).cloned()
+            };
+            chrome.keys.iter().enumerate().find_map(of)
+        };
+        let (Some((value, place)), Some(bounds)) = (place, self.bounds()) else { return };
+        let (now, view_port) = (self.camera.live, self.view_port());
+        let towards = unit(sub(now.eye_m, now.target_m));
+        let from = worst::eye_direction(&self.scene, place.at, place.facing, towards, bounds.radius_m);
+        // A ring on what lies before the place would name the wrong one.
+        lock(&self.chrome).hidden = from.is_none().then_some(value);
+        let Some(from) = from else {
+            self.mark = None;
+            return;
+        };
+        // The present view, seen from there: the up direction is Z, or Y when the eye looks along Z.
+        let up = if from == towards {
+            now.up
+        } else if from[2].abs() > 0.99 {
+            [0., 1., 0.]
+        } else {
+            [0., 0., 1.]
+        };
+        let eye_m = std::array::from_fn(|k| place.at[k] + from[k]);
+        let turned = Camera { eye_m, target_m: place.at, up, ..now };
+        // Near enough to see the spot, far enough to see where on the part it is.
+        let around = BoundingSphere { center_m: place.at, radius_m: bounds.radius_m * 0.35 };
+        self.camera.fit_bounds(around, view_port, false);
+        if let Some(anim) = &mut self.camera.anim {
+            anim.end = fit_camera(&turned, around, view_port);
+        }
+        self.mark = Some(place.at);
+    }
+
+    fn unmark(&mut self) {
+        self.mark = None;
+        lock(&self.chrome).hidden = None;
+    }
+    pub fn fit(&mut self) {
+        self.unmark();
+        if let Some(bounds) = self.bounds() {
+            self.camera.fit_bounds(bounds, self.view_port(), false);
+            self.fill_view();
+        }
+    }
+    pub fn look_along(&mut self, view: StdView) {
+        self.unmark();
+        let (tree, world) = (FrameTree::new(), None::<FrameId>);
+        self.camera.apply_std_view(view, &tree, world, self.bounds(), self.view_port(), false);
+        self.fill_view();
+    }
+
+    /// Moves the end of the camera transition so that what is shown fills the part of the view
+    /// beside the colour key. A sphere around a flat part would leave most of the view empty.
+    fn fill_view(&mut self) {
+        let (Some(bounds), Some(anim)) = (self.bounds(), &mut self.camera.anim) else { return };
+        let meshes = self.scene.meshes.iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+        let points = self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position));
+        let aspect = f64::from(self.viewport[0]) / f64::from(self.viewport[1].max(1));
+        let key = if self.key_share < 0.4 { self.key_share } else { 0. };
+        if let Some(end) = fill(&anim.end, bounds.center_m, meshes.chain(points), aspect, key) {
+            anim.end = end;
+            self.camera.set_pivot(bounds.center_m);
+        }
+    }
+    /// Moves the camera with the pointer. Nothing is journaled (REQ-008).
+    pub fn drag(&mut self, how: Drag, dx: f64, dy: f64) {
+        match how {
+            Drag::Orbit => self.camera.orbit(dx / PIXELS_PER_RADIAN, dy / PIXELS_PER_RADIAN),
+            Drag::Pan => self.camera.pan(dx, dy, self.view_port()),
+        }
+    }
+    /// Zooms by wheel steps towards a point of the viewport in pixels.
+    pub fn zoom(&mut self, steps: f64, at: Option<[f64; 2]>) {
+        let [w, h] = self.viewport.map(f64::from);
+        let ndc = at.map(|[x, y]| [2. * x / w - 1., 1. - 2. * y / h]);
+        self.camera.zoom(1.15_f64.powf(steps.clamp(-10., 10.)), ndc, self.view_port());
+    }
+    /// Advances a camera transition. Returns whether the camera moved.
+    pub fn step(&mut self, dt_ms: f64) -> bool {
+        self.camera.step(dt_ms)
+    }
+    /// Ends a camera transition at once, for a still image.
+    pub fn settle(&mut self) {
+        self.camera.step(1e6);
+    }
+
+    /// The scene and its revision, and the view of it at a size.
+    pub fn scene(&self) -> (&Scene, u64) {
+        (&self.scene, self.revision)
+    }
+    pub fn view_state(&self, size: [u32; 2]) -> ViewState {
+        let mut view = self.frame.as_ref().map_or_else(|| default_view_state(size[0], size[1]), |f| f.view.clone());
+        view.viewport = fid_view::state::Viewport { width_px: size[0], height_px: size[1] };
+        view.camera = self.camera.live;
+        // Zooming in moves the eye into the range that the last fit gave, so the range follows.
+        if let Some(b) = self.bounds() {
+            let forward = fid_view::draw::unit(sub(view.camera.target_m, view.camera.eye_m));
+            let depth = dot(sub(b.center_m, view.camera.eye_m), forward);
+            let radius = b.radius_m.max(1e-4) * 1.1;
+            let far = (depth + radius).max(radius);
+            view.camera.near_m = (depth - radius).max(far * 1e-4);
+            view.camera.far_m = far.max(view.camera.near_m * 2.);
+        }
+        view
+    }
+
+    /// The colour behind the scene.
+    pub(crate) fn backdrop(&self) -> Result<fid_shell::Rgb8, DesktopError> {
+        let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
+        // Every map stands on the same background, whatever the theme (D-094).
+        let mapped = !lock(&self.chrome).keys.is_empty();
+        Ok(hex(MAP_BACKGROUND).filter(|_| mapped).unwrap_or(tokens.color_of(UiStyleToken::SurfaceSunken)))
+    }
+
+    /// The element shown at a point of the viewport, in its pixels, at the live camera.
+    pub fn element_at(&self, view: &mut View3d, at: [f64; 2]) -> Result<Option<String>, DesktopError> {
+        let size = self.viewport;
+        let pixel = at.map(|v| v.max(0.) as u32);
+        let id = view.pick(self.scene(), &self.view_state(size), size, self.backdrop()?, pixel)?;
+        let Some(([id, _], frame)) = id.zip(self.frame.as_ref()) else { return Ok(None) };
+        // A retired ID is a miss; a drawable made from an element, such as a glyph, stands for it.
+        let slot = frame.table.resolve(id).map_err(|e| DesktopError::Render(e.to_string()))?;
+        Ok(match slot {
+            Some(Slot::Live(identity)) => Some(identity.entity().to_string()),
+            _ => None,
+        })
+    }
+
+    /// Selects what a click in the viewport points at. A plain click beside everything clears
+    /// the selection.
+    pub fn pick(&mut self, view: &mut View3d, at: [f64; 2], mode: SelectMode) -> Result<(), DesktopError> {
+        self.dock.focus(&panel(VIEWPORT_PANEL_ID)?)?;
+        match self.element_at(view, at)? {
+            // A range of rows has no meaning between points of a picture: Shift adds.
+            Some(entity) if mode == SelectMode::Extend => {
+                if !self.selection().contains(&entity) {
+                    self.press_tree(&entity, false, SelectMode::Toggle)?;
+                }
+            }
+            Some(entity) => self.press_tree(&entity, false, mode)?,
+            None if mode == SelectMode::Replace && !self.selection().is_empty() => {
+                lock(&self.tree).set_selection([]);
+                self.publish();
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Notes that the scene cannot be drawn, or that it can. Returns whether that is news.
+    pub(crate) fn view_failed(&self, why: Option<String>) -> bool {
+        let mut chrome = lock(&self.chrome);
+        let news = chrome.fault != why;
+        chrome.fault = why;
+        news
+    }
+
+    // ------------------------------------------------------------------ painting
+
+    pub fn theme(&self) -> &ThemeRuntime {
+        &self.theme
+    }
+    pub fn set_theme(&mut self, theme: ThemeId) {
+        self.theme = ThemeRuntime::load_or_fallback(None, setting(theme), theme);
+        lock(&self.status).sync_layout_mode_from_theme(theme);
+    }
+    /// What the renderer reports, for the status bar and the notice of the CPU fallback. Returns
+    /// whether a panel shows something else now.
+    pub fn set_renderer(&mut self, view: &View3d, now_ms: u64) -> bool {
+        let before = std::mem::replace(&mut lock(&self.chrome).cpu, view.is_cpu());
+        let counted = view.render_info().is_some_and(|mut info| {
+            // The renderer leaves out only triangles that face away or lie outside the view. The bar
+            // would warn that the part is not shown whole.
+            info.triangles.displayed = info.triangles.total;
+            lock(&self.status).apply_render_info(&info, now_ms)
+        });
+        counted || before != view.is_cpu()
+    }
+
+    fn scale_context(&self) -> PanelScaleContext {
+        self.theme.panel_scale_context().unwrap_or_default()
+    }
+
+    /// Paints the window at a size and a scale. Panels that scroll by rows get as many rows as
+    /// fit, so a second pass runs when the number changes.
+    pub fn paint(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
+        self.scale = scale;
+        self.fill_details();
+        let mut frame = self.paint_once(fonts, size, scale)?;
+        // A coloured surface without its key can be misread, so the window says that it is missing.
+        let missing = {
+            let mut chrome = lock(&self.chrome);
+            let missing = key_bounds(&frame).count() < chrome.keys.len();
+            std::mem::replace(&mut chrome.key_missing, missing) != missing
+        };
+        if self.fit_rows(&frame, scale) || missing {
+            frame = self.paint_once(fonts, size, scale)?;
+        }
+        for (id, placed) in &frame.panels {
+            if let Some(at) = self.scroll.get_mut(id) {
+                at[0] = at[0].clamp(0., (placed.content[0] - placed.body.w).max(0.));
+                at[1] = at[1].clamp(0., (placed.content[1] - placed.body.h).max(0.));
+            }
+        }
+        if let Some(slot) = frame.viewports.first() {
+            self.viewport = pixels(slot.rect);
+            let right = key_bounds(&frame).map(Rect::right).fold(slot.rect.x, f32::max);
+            let key = right - slot.rect.x;
+            self.key_share = f64::from((key / slot.rect.w).clamp(0., 1.));
+            if self.unfitted && self.bounds().is_some() {
+                self.unfitted = false;
+                self.look_along(StdView::Isometric);
+                self.settle();
+            }
+        }
+        Ok(frame)
+    }
+
+    fn fill_details(&mut self) {
+        let id = |shown: &details::Shown| shown.selected.as_ref().map(|s| s.row.entity_id.clone());
+        let before = id(&lock(&self.details));
+        self.describe_selected();
+        // What must be read about another element is at the top.
+        if before != id(&lock(&self.details)) {
+            self.scroll.retain(|panel, _| panel.as_str() != DETAILS_PANEL_ID);
+        }
+    }
+    fn describe_selected(&self) {
+        let tree = lock(&self.tree);
+        let mut chosen = tree.selection().iter().filter_map(|id| tree.row(id));
+        let row = chosen.next().filter(|_| chosen.next().is_none());
+        let selected = row.map(|row| {
+            let mut made = self.frame.iter().flat_map(|f| f.made.iter());
+            let made = made.rfind(|m| m.element.to_string() == row.entity_id).cloned();
+            let name = |id: &Uuid| names::path(&tree, &id.to_string()).unwrap_or_else(|| id.to_string());
+            let from = made.iter().flat_map(|m| &m.from).map(name).collect();
+            // What a scan command made is known only to be old when its source is.
+            let known = made.is_none() || row.state != ElementState::Current;
+            let state = (known && row.kind != "group").then_some(row.state);
+            let label = tree.label(&row.entity_id).unwrap_or_default();
+            let caveats = self.caveats(&tree, row, made.as_ref());
+            Selected { row: row.clone(), label, state, made, from, caveats }
+        });
+        *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
+    }
+
+    /// What a reader must know about a deviation before trusting its colours, as lines of the
+    /// details: nothing here waits for a click, and what is not known is said.
+    fn caveats(
+        &self,
+        tree: &ElementTree,
+        row: &TreeRowModel,
+        made: Option<&fid_compose::Made>,
+    ) -> Vec<(&'static str, String)> {
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        let mapped = self.frame.iter().flat_map(|f| f.fields.iter());
+        let mapped = mapped.into_iter().find(|f| [f.field, f.element].iter().any(|id| id.to_string() == row.entity_id));
+        let made = match mapped {
+            // The caveats of a coloured element are those of its field.
+            Some(f) => self.frame.iter().flat_map(|w| w.made.iter()).rfind(|m| m.element == f.field),
+            None if row.kind == "scan.field" => made,
+            None => return Vec::new(),
+        };
+        let mut lines = Vec::new();
+        match mapped {
+            Some(f) => {
+                lines.push(("unit", f.unit().to_string()));
+                let limits = match f.limits() {
+                    Ok(Some([lower, upper])) => {
+                        let or = |side: Option<String>| side.unwrap_or_else(|| "...".into());
+                        say("desktop.key.between", &Args::new().with_text("from", or(lower)).with_text("to", or(upper)))
+                    }
+                    _ => say("desktop.details.no_tolerance", &Args::new()),
+                };
+                lines.push(("tolerance", limits));
+                let count = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
+                let args =
+                    Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
+                lines.push(("missing", say("desktop.details.missing_of", &args)));
+            }
+            None => {
+                lines.push(("unit", say("desktop.details.no_map", &Args::new())));
+                lines.push(("tolerance", say("desktop.details.no_tolerance", &Args::new())));
+                lines.push(("missing", say("desktop.details.no_map", &Args::new())));
+            }
+        }
+        match made.and_then(|m| m.alignment.as_ref()) {
+            Some(applied) => {
+                // The tree lists no alignments yet; the line with the inputs has the identifier.
+                let unnamed = || say("desktop.details.alignment_unnamed", &Args::new());
+                let args = Args::new().with_text("name", tree.label(&applied.id).unwrap_or_else(unnamed));
+                let id = match applied.current {
+                    Some(true) => "desktop.details.alignment_current",
+                    Some(false) => "desktop.details.alignment_outdated",
+                    None => "desktop.details.alignment_unknown",
+                };
+                lines.push(("alignment", say(id, &args)));
+                let doubts = match applied.warnings.as_deref() {
+                    None => say("desktop.doubt.unknown", &Args::new()),
+                    Some([]) => say("desktop.doubt.none", &Args::new()),
+                    Some(all) => {
+                        // The same words for two codes are said once.
+                        let words: BTreeSet<_> = all.iter().map(|w| say(names::doubt(w), &Args::new())).collect();
+                        words.into_iter().collect::<Vec<_>>().join("; ")
+                    }
+                };
+                lines.push(("doubts", doubts));
+            }
+            None => lines.push(("alignment", say("desktop.details.no_alignment", &Args::new()))),
+        }
+        lines.push(("decision", say("desktop.details.no_decision", &Args::new())));
+        lines
+    }
+
+    /// The last answer of a command, for the details.
+    pub(crate) fn answer_lines(&self) -> Option<(String, String)> {
+        self.answer.clone()
+    }
+
+    /// The images that lie over the 3D view at a place of the window: the axes, and the ring around a
+    /// place that was asked for.
+    pub(crate) fn over_view(&self, slot: Rect, scale: f32) -> Vec<(Rect, Vec<u8>)> {
+        let ring = self.mark.and_then(|at| {
+            let [x, y] = worst::pixel(&self.camera.live, at, [slot.w.into(), slot.h.into()])?;
+            let side = (36. * scale).round();
+            let corner = |from: f32, v: f64| (from + v as f32 - side / 2.).round();
+            let at = Rect::new(corner(slot.x, x), corner(slot.y, y), side, side);
+            let inside = at.x >= slot.x && at.y >= slot.y && at.right() <= slot.right() && at.bottom() <= slot.bottom();
+            inside.then(|| (at, worst::ring(side as u32)))
+        });
+        ring.into_iter().chain(self.triad(slot, scale)).collect()
+    }
+
+    /// The directions of the project's axes, as an image in the corner of a 3D view.
+    fn triad(&self, slot: Rect, scale: f32) -> Option<(Rect, Vec<u8>)> {
+        let tokens = self.theme.active_tokens()?;
+        let side = (80. * scale).round();
+        let room = slot.w > side * 4. && slot.h > side * 2.;
+        let at = Rect::new((slot.right() - side).round(), (slot.bottom() - side).round(), side, side);
+        let colours = [UiStyleToken::StatusNonconforms, UiStyleToken::StatusConforms, UiStyleToken::BrandAccent];
+        // The colours of the theme are made for its own surfaces, not for the background of a map.
+        let plate = (!lock(&self.chrome).keys.is_empty()).then(|| tokens.color_of(UiStyleToken::SurfaceRaised));
+        let image = || triad::image(&self.camera.live, colours.map(|c| tokens.color_of(c)), plate, side as u32);
+        (room && self.extent.is_some()).then(|| (at, image()))
+    }
+
+    fn row_height(&self, scale: f32) -> f32 {
+        self.theme.active_tokens().map_or(24., |t| t.target_min_px.max(t.body_font_size_px() * 1.6)) * scale
+    }
+
+    fn fit_rows(&mut self, frame: &Frame, scale: f32) -> bool {
+        let row = self.row_height(scale).round().max(1.);
+        let rows = |id: &str, chrome: f32| {
+            let body = frame.panels.iter().find(|(p, _)| p.as_str() == id).map(|(_, p)| p.body)?;
+            Some(((body.h / row - chrome).floor().max(1.)) as usize)
+        };
+        // The rows above the list: the filter of the tree; the counts, filters and header of the
+        // results; the count of the problems.
+        let mut changed = false;
+        if let Some(n) = rows(TREE_PANEL_ID, 1.5) {
+            let mut tree = lock(&self.tree);
+            let before = tree.max_visible_rows();
+            tree.set_max_visible_rows(n);
+            changed |= before != tree.max_visible_rows();
+        }
+        if let Some(n) = rows(RESULTS_PANEL_ID, 4.) {
+            lock(&self.results).set_max_visible_rows(n.max(4));
+        }
+        if let Some(n) = rows(PROBLEMS_PANEL_ID, 1.5) {
+            lock(&self.problems).set_max_visible_rows(n.max(4));
+        }
+        changed
+    }
+
+    fn paint_once(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
+        let context = self.scale_context();
+        let text: Arc<dyn UiText> = self.text.clone();
+        let mut panels = BTreeMap::new();
+        for meta in self.dock.panel_metas() {
+            if self.dock.hidden_panels().contains(&meta.id) {
+                continue;
+            }
+            let title = text.message(&meta.title, &fid_shell::Args::empty()).into_owned();
+            let nodes = self.dock.render_panel_with_l10n(&meta.id, context, Arc::clone(&text))?;
+            let scroll = self.scroll.get(&meta.id).copied().unwrap_or_default();
+            let mut samples = BTreeMap::new();
+            if meta.id.as_str() == VIEWPORT_PANEL_ID {
+                for (k, key) in lock(&self.chrome).keys.iter().enumerate() {
+                    let id = key_id(k);
+                    for (i, r) in key.rows.iter().enumerate() {
+                        let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
+                        samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
+                    }
+                    // The mark lies over any band, so its sample has the background of the map.
+                    if let [Some(ground), Some(dark), Some(light)] = [MAP_BACKGROUND, [0; 3], [255; 3]].map(hex) {
+                        samples.insert(format!("viz.viewport/{id}_outside"), (ground, Pattern::Crossed([dark, light])));
+                    }
+                    if let [Some(first), Some(second)] = NO_DATA_COLOURS.map(hex) {
+                        samples.insert(format!("viz.viewport/{id}_no_data"), (first, Pattern::NoData(second)));
+                    }
+                }
+            }
+            panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
+        }
+        let status: Vec<UiNode> = lock(&self.status).render_chrome_nodes(context, text)?;
+        let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
+        let focus = self.focus.as_ref().map(WidgetId::as_str);
+        let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
+        let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
+        let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
+        let layers =
+            Layers { dock: self.dock.primary_tree(), panels: &panels, top: &top, status: Some(&status), dialog };
+        let mut frame = paint_window(fonts, look, size, layers)?;
+        // The title of the bar takes its whole width.
+        if let Some(bar) = frame.bounds.get("viz.rail/title").copied() {
+            frame.bounds.insert(RAIL_PANEL_ID.into(), bar);
+        }
+        Ok(frame)
+    }
+
+    /// The accessibility tree of the painted window.
+    pub fn ax_tree(&mut self, frame: &Frame) -> Result<AxTree, DesktopError> {
+        let bounds = |r: &Rect| fid_shell::AxBounds::from_sanitized(r.x.into(), r.y.into(), r.w.into(), r.h.into());
+        let by_id = frame.bounds.iter().map(|(id, r)| (id.clone(), bounds(r))).collect();
+        let window = bounds(&frame.canvas.bounds());
+        let (context, text) = (self.scale_context(), self.text.clone());
+        let tree = self.dock.build_ax_tree_with_l10n(context, text, self.focus.as_ref(), &by_id, window)?;
+        self.focusable = tree.focusable_order().into_iter().cloned().collect();
+        let command = |n: &fid_shell::AxNode| Some((n.id.clone(), n.attrs.command.clone()?));
+        self.commands = tree.iter().filter_map(command).collect();
+        Ok(tree)
+    }
+
+    // ------------------------------------------------------------------ input
+
+    /// The widget under the pointer. Returns whether it changed.
+    pub fn set_hover(&mut self, hit: Option<&Hit>) -> bool {
+        let id = hit.and_then(|h| match &h.target {
+            Target::Widget { id, .. } | Target::Expand(id) => Some(id.clone()),
+            Target::Tab(_) | Target::Outside => None,
+        });
+        let changed = self.hover != id;
+        self.hover = id;
+        changed
+    }
+
+    /// Scrolls the panel at a point by text lines.
+    pub fn scroll(&mut self, frame: &Frame, x: f32, y: f32, lines: [f32; 2], scale: f32) {
+        self.scale = scale;
+        if let Some(id) = frame.panel_at(x, y) {
+            self.scroll_panel(id.as_str(), lines);
+        }
+    }
+    pub(crate) fn scroll_panel(&mut self, panel: &str, lines: [f32; 2]) {
+        let Ok(id) = PanelId::parse(panel) else { return };
+        let rows = |offset: usize| {
+            let step = (lines[1].abs().round() as usize).max(usize::from(lines[1] != 0.));
+            if lines[1] < 0. {
+                offset + step
+            } else {
+                offset.saturating_sub(step)
+            }
+        };
+        match id.as_str() {
+            TREE_PANEL_ID => {
+                let mut tree = lock(&self.tree);
+                let to = rows(tree.scroll_offset());
+                return tree.set_scroll_offset(to);
+            }
+            RESULTS_PANEL_ID if lines[1] != 0. => {
+                let mut results = lock(&self.results);
+                let to = rows(results.scroll_offset());
+                results.set_scroll_offset(to);
+            }
+            PROBLEMS_PANEL_ID => {
+                let mut problems = lock(&self.problems);
+                let to = rows(problems.scroll_offset());
+                return problems.set_scroll_offset(to);
+            }
+            _ => {}
+        }
+        let step = self.row_height(self.scale);
+        let at = self.scroll.entry(id.clone()).or_default();
+        at[0] = (at[0] - lines[0] * step).max(0.);
+        if id.as_str() != RESULTS_PANEL_ID {
+            at[1] = (at[1] - lines[1] * step).max(0.);
+        }
+    }
+
+    /// Acts on a press on a region of the window.
+    pub fn press(&mut self, hit: &Hit, mode: SelectMode) -> Result<(), DesktopError> {
+        if let Some(panel) = &hit.panel {
+            self.dock.focus(panel)?;
+        }
+        let id = match &hit.target {
+            Target::Tab(_) => return Ok(()),
+            Target::Outside => {
+                // A press beside a form does not throw away what was typed into it.
+                if self.dialog.as_ref().is_some_and(|d| d.as_str() == dialog::PALETTE) {
+                    self.close_dialog();
+                }
+                return Ok(());
+            }
+            Target::Expand(id) => {
+                if let Some(entity) = tree_entity(id) {
+                    let mut tree = lock(&self.tree);
+                    let open = tree.is_open(entity);
+                    tree.set_open(entity, !open).map_err(|e| DesktopError::Shell(e.to_string()))?;
+                }
+                return Ok(());
+            }
+            Target::Widget { id, .. } => id,
+        };
+        self.focus = WidgetId::parse(id).ok();
+        let command = match &hit.target {
+            Target::Widget { command, .. } => command.clone(),
+            _ => None,
+        };
+        if let Some(part) = id.strip_prefix(&format!("{}/", dialog::FORM)) {
+            if part == "action/submit" && self.is_busy() {
+                return Ok(());
+            }
+            let done = self.later(|s| s.dialogs.press_form(part, &mut s.bus, s.text.as_ref()));
+            self.dialog_step(done);
+        } else if id.starts_with(dialog::PALETTE) {
+            if let Some(command) = command {
+                if self.is_busy() {
+                    return Ok(());
+                }
+                let done = self.later(|s| s.dialogs.run(&command, &mut s.bus));
+                self.dialog_step(done);
+            }
+        } else if let Some(step) = id.strip_prefix("viz.rail/").and_then(|p| p.split('/').next()) {
+            let start = lock(&self.rail).start_of(step).cloned();
+            if let Some(start) = start {
+                self.open_form(&start, &BTreeMap::new());
+            }
+        } else if id.starts_with(PROBLEMS_PANEL_ID) || id.starts_with(WHY_PANEL_ID) {
+            self.press_action(id, command);
+        } else if let Some(name) = id.strip_prefix("viz.viewport/") {
+            self.press_view(name);
+        } else if let Some(entity) = tree_entity(id) {
+            self.press_tree(entity, id.ends_with("/visibility"), mode)?;
+        } else if let Some(name) = id.strip_prefix("viz.results/") {
+            let name = name.to_string();
+            self.press_results(&name, command)?;
+        }
+        Ok(())
+    }
+
+    fn press_view(&mut self, name: &str) {
+        let mode = match name {
+            "commands" => return self.open_palette(),
+            "cancel" => return self.cancel(),
+            "fit" => return self.fit(),
+            "iso" => return self.look_along(StdView::Isometric),
+            "top" => return self.look_along(StdView::Top),
+            "front" => return self.look_along(StdView::Front),
+            "right" => return self.look_along(StdView::Right),
+            "shaded" => MeshDisplayMode::Shaded,
+            "edges" => MeshDisplayMode::ShadedEdges,
+            "reference" => {
+                let all: Vec<String> = self.behind.iter().cloned().collect();
+                return self.uncover(&all, self.uncovered.is_empty());
+            }
+            _ => return self.show_extreme(name),
+        };
+        lock(&self.chrome).mode = mode;
+        self.restyle();
+    }
+
+    fn press_tree(&mut self, entity: &str, eye: bool, mode: SelectMode) -> Result<(), DesktopError> {
+        if !eye {
+            let picked = lock(&self.tree).select(entity, mode);
+            if let Err(e) = picked {
+                self.report(e.code(), &e.to_string());
+            }
+            self.publish();
+            return Ok(());
+        }
+        if lock(&self.tree).row(entity).is_some_and(|r| r.kind == "group") {
+            return self.press_group(entity);
+        }
+        let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
+        if self.behind.contains(entity) && hidden {
+            // Shown by the view and kept back by the colours it would cover: one press does both.
+            self.uncovered.insert(entity.to_string());
+        } else if self.behind.contains(entity) {
+            self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
+            return Ok(());
+        }
+        if self.saved_off.contains(entity) {
+            let ids = CValue::Arr(vec![CValue::Str(entity.into())]);
+            let args = BTreeMap::from([("ids".into(), ids), ("visible".into(), CValue::Bool(true))]);
+            if !self.is_busy() {
+                self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
+            }
+            return Ok(());
+        }
+        if self.is_busy() {
+            return Ok(());
+        }
+        let reply = self.later(|s| {
+            let tree = lock(&s.tree);
+            let visible = tree.row(entity).is_some_and(|r| r.visible);
+            tree.set_visible(&mut s.bus, VIEWPORT, &[entity], !visible)
+        });
+        match reply {
+            Ok(reply) => self.after(&reply),
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+        Ok(())
+    }
+
+    /// Hides everything in a group, or shows all of it, with what colours keep back.
+    fn press_group(&mut self, group: &str) -> Result<(), DesktopError> {
+        let (shapes, visible) = {
+            let tree = lock(&self.tree);
+            (tree.shapes(group), tree.row(group).is_some_and(|r| r.visible))
+        };
+        let hidden: BTreeSet<String> =
+            self.frame.iter().flat_map(|f| f.hidden.keys()).map(ToString::to_string).collect();
+        if !visible {
+            let kept: Vec<String> = shapes.iter().filter(|id| self.behind.contains(*id)).cloned().collect();
+            self.uncover(&kept, true);
+        }
+        let saved: Vec<CValue> =
+            shapes.iter().filter(|id| !visible && self.saved_off.contains(*id)).cloned().map(CValue::Str).collect();
+        let change: Vec<&str> =
+            shapes.iter().filter(|id| hidden.contains(*id) != visible).map(String::as_str).collect();
+        if (change.is_empty() && saved.is_empty()) || self.is_busy() {
+            return Ok(());
+        }
+        // A saved flag is changed first; the next press shows what the view itself hides.
+        if !saved.is_empty() {
+            let args = BTreeMap::from([("ids".into(), CValue::Arr(saved)), ("visible".into(), CValue::Bool(true))]);
+            self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
+            return Ok(());
+        }
+        let reply = self.later(|s| lock(&s.tree).set_visible(&mut s.bus, VIEWPORT, &change, !visible));
+        match reply {
+            Ok(reply) => self.after(&reply),
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+        Ok(())
+    }
+
+    fn press_results(&mut self, name: &str, command: Option<CommandId>) -> Result<(), DesktopError> {
+        let mut results = lock(&self.results);
+        if name == "filter_all" || name == "clear_filters" {
+            results.clear_filters();
+            return Ok(());
+        }
+        if let Some(outcome) = ResultOutcome::ALL.into_iter().find(|o| o.filter_widget_key() == name) {
+            results.toggle_outcome_filter(outcome);
+            return Ok(());
+        }
+        // Everything else belongs to a row, which its first segment names.
+        let key = name.split('/').next().unwrap_or_default();
+        let row = results.visible_rows().position(|r| r.stable_key() == key);
+        let Some((at, row)) = row.and_then(|i| Some((i, results.visible_row_at(i)?.clone()))) else { return Ok(()) };
+        let _ = results.select_visible_row(at);
+        // The Why? panel follows the selected row.
+        lock(&self.why).open(row.clone());
+        match command.as_ref().map(CommandId::as_str) {
+            Some(EXPLAIN_RESULT_CMD) => {
+                drop(results);
+                self.show_why(row)?;
+            }
+            Some(_) if name.contains("/fix_") => {
+                drop(results);
+                if self.is_busy() {
+                    return Ok(());
+                }
+                self.worker.later(self.background);
+                let results = lock(&self.results);
+                let index = fix_number(name);
+                let palette = self.dialogs.palette_index();
+                let done = results.activate_fix(at, index, Some(&palette), None, self.text.as_ref(), &mut self.bus);
+                drop(results);
+                self.worker.later(false);
+                match done {
+                    Ok(done) => self.follow(done),
+                    Err(e) => self.report("results", &e.to_string()),
+                }
+            }
+            _ => {
+                let entity = row.entity_id().as_str().to_string();
+                drop(results);
+                if lock(&self.tree).row(&entity).is_some() {
+                    self.press_tree(&entity, false, SelectMode::Replace)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows where a result comes from, beside the problems.
+    pub fn show_why(&mut self, row: ResultRow) -> Result<(), DesktopError> {
+        lock(&self.why).open(row);
+        self.dock.focus(&panel(WHY_PANEL_ID)?)?;
+        Ok(())
+    }
+
+    /// Runs a fix or replay action of the problems panel or the Why? panel.
+    fn press_action(&mut self, id: &str, command: Option<CommandId>) {
+        if command.is_none() || self.is_busy() {
+            return;
+        }
+        self.worker.later(self.background);
+        let palette = self.dialogs.palette_index();
+        let text = Arc::clone(&self.text);
+        let done = if id == "viz.why/actions/replay" {
+            lock(&self.why).activate_replay(Some(&palette))
+        } else if id.starts_with(WHY_PANEL_ID) {
+            let index = fix_number(id);
+            lock(&self.why).activate_fix(index, Some(&palette), None, text.as_ref(), &mut self.bus)
+        } else {
+            // viz.problems/<row>/fix_<n>_<command>
+            let Some((key, _)) = id.strip_prefix("viz.problems/").and_then(|p| p.split_once("/fix_")) else {
+                return self.worker.later(false);
+            };
+            let done = lock(&self.problems).activate_fix_by_key(
+                key,
+                fix_number(id),
+                Some(&palette),
+                None,
+                text.as_ref(),
+                &mut self.bus,
+            );
+            match done {
+                Ok(done) => Some(done),
+                Err(e) => {
+                    self.report("problems", &e.to_string());
+                    None
+                }
+            }
+        };
+        self.worker.later(false);
+        if let Some(done) = done {
+            self.follow(done);
+        }
+    }
+
+    /// What an activated action asks for: a form, or nothing more than its reply.
+    fn follow(&mut self, done: FixActivation) {
+        match done {
+            FixActivation::Submitted(reply) => self.after(&reply),
+            FixActivation::OpenForm { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
+            FixActivation::Disabled { command, reason } => {
+                self.report("command.disabled", &format!("{command}: {}", reason.text));
+            }
+            // The form tells the person what the command needs; the bus refuses it from here.
+            FixActivation::RequiresHuman { command, prefilled_args, .. } => self.open_form(&command, &prefilled_args),
+            FixActivation::CommandNotInScope { command } => {
+                self.report("command.unavailable", &format!("{command} is not part of this version"));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ dialogs
+
+    /// The kinds and IDs of the selected elements, for pickers and preconditions.
+    fn picked(&self) -> Vec<EntityRef> {
+        let tree = lock(&self.tree);
+        // Every row but a group is an element to the bus, whatever its geometry.
+        let rows = tree.selection().iter().filter_map(|id| tree.row(id));
+        rows.filter(|r| r.kind != "group").map(|r| EntityRef::new(r.entity_id.clone(), "element")).collect()
+    }
+    fn show_dialog(&mut self, id: &str) {
+        let shown = panel(id).and_then(|id| {
+            let rect = WindowRect { x: 0, y: 0, width: 640, height: 480 };
+            self.dock.float_panel(&id, 0, rect)?;
+            Ok(id)
+        });
+        match shown {
+            Ok(id) => {
+                self.focus = WidgetId::parse(&format!("{id}/query")).ok().filter(|_| id.as_str() == dialog::PALETTE);
+                self.dialog = Some(id);
+            }
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+    }
+    pub fn open_palette(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        self.close_dialog();
+        let picked = self.picked();
+        self.dialogs.set_context(picked, self.read_only);
+        self.dialogs.open_palette(self.text.as_ref());
+        self.show_dialog(dialog::PALETTE);
+    }
+    /// Opens the form of a command with some of its arguments filled in.
+    pub fn open_form(&mut self, command: &CommandId, args: &BTreeMap<String, CValue>) {
+        if self.is_busy() {
+            return;
+        }
+        self.close_dialog();
+        let picked = self.picked();
+        self.dialogs.set_context(picked, self.read_only);
+        match self.dialogs.open_form(command, args) {
+            Ok(()) => {
+                self.dialogs.check(self.text.as_ref());
+                self.show_dialog(dialog::FORM);
+            }
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+    }
+    pub fn close_dialog(&mut self) {
+        self.dialogs.close();
+        self.hide_dialog();
+    }
+    fn hide_dialog(&mut self) {
+        if let Some(id) = self.dialog.take() {
+            if let Err(e) = self.dock.close(&id) {
+                self.report("dock", &e.to_string());
+            }
+            self.focus = None;
+        }
+    }
+    /// The open dialog.
+    pub fn dialog(&self) -> Option<&str> {
+        self.dialog.as_ref().map(PanelId::as_str)
+    }
+    /// The form on show, for tests.
+    pub fn form(&self) -> Option<fid_shell::CommandForm> {
+        self.dialogs.form()
+    }
+
+    pub(crate) fn dialog_key(&mut self, key: Key, mods: Mods) {
+        if key == Key::Tab {
+            return self.focus_next(mods.shift);
+        }
+        if key == Key::Enter && self.is_busy() {
+            return;
+        }
+        let in_palette = self.dialog() == Some(dialog::PALETTE);
+        let done = self.later(|s| {
+            if in_palette {
+                return s.dialogs.palette_key(key, &mut s.bus);
+            }
+            let focus = s.focus.as_ref().map(WidgetId::as_str);
+            s.dialogs.form_key(key, mods, focus, &mut s.bus, s.text.as_ref())
+        });
+        self.dialog_step(done);
+    }
+
+    fn dialog_step(&mut self, done: Result<Step, DesktopError>) {
+        match done {
+            // An edit answers what was wrong before, so the form is judged again.
+            Ok(Step::Stay) if self.dialog() == Some(dialog::FORM) => self.dialogs.check(self.text.as_ref()),
+            Ok(Step::Stay | Step::Refused) => {}
+            Ok(Step::Close) => self.close_dialog(),
+            Ok(Step::Form) => {
+                if let Some(id) = self.dialog.take() {
+                    let _ = self.dock.close(&id);
+                }
+                self.show_dialog(dialog::FORM);
+            }
+            Ok(Step::Done(reply)) => {
+                if let Some(ticket) = Worker::ticket(&reply) {
+                    // The dialog makes room for the view, and the form waits for the reply.
+                    let form = self.dialog() == Some(dialog::FORM);
+                    self.hide_dialog();
+                    return self.wait_for(ticket, &reply.command_id, What::Command, form);
+                }
+                self.close_dialog();
+                self.after(&reply);
+            }
+            Err(e) => {
+                self.close_dialog();
+                self.report(e.code(), &e.to_string());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ focus and names
+
+    pub fn focused_widget(&self) -> Option<&str> {
+        self.focus.as_ref().map(WidgetId::as_str)
+    }
+    /// The panel that was pressed last.
+    pub(crate) fn pressed_panel(&self) -> Option<String> {
+        self.dock.focused().map(|p| p.as_str().to_string())
+    }
+    pub(crate) fn focused_panel(&self) -> Option<String> {
+        self.focus.as_ref().map(|f| f.panel_id().to_string())
+    }
+    pub(crate) fn clear_focus(&mut self) {
+        self.focus = None;
+    }
+    /// Moves the keyboard focus to the next widget of the last accessibility tree.
+    pub(crate) fn focus_next(&mut self, back: bool) {
+        let within = self.dialog.as_ref().map(|d| d.as_str().to_string());
+        let order: Vec<&WidgetId> =
+            self.focusable.iter().filter(|w| within.as_deref().is_none_or(|d| w.panel_id() == d)).collect();
+        if order.is_empty() {
+            return;
+        }
+        let at = self.focus.as_ref().and_then(|f| order.iter().position(|o| *o == f));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(i), false) => (i + 1) % order.len(),
+            (Some(i), true) => (i + order.len() - 1) % order.len(),
+        };
+        self.focus = order.get(next).map(|w| (*w).clone());
+    }
+    /// Does what a press on the focused widget does.
+    pub(crate) fn press_focused(&mut self) -> bool {
+        match self.focus.clone() {
+            Some(widget) => self.activate(widget.as_str()),
+            None => false,
+        }
+    }
+    /// Does what a press on a widget does. Returns whether the widget is known.
+    pub fn activate(&mut self, widget: &str) -> bool {
+        let Ok(id) = WidgetId::parse(widget) else { return false };
+        let panel = PanelId::parse(id.panel_id()).ok().filter(|p| self.dock.is_registered(p));
+        let target = Target::Widget { id: widget.to_string(), command: self.commands.get(&id).cloned() };
+        self.press(&Hit { panel, target, rect: Rect::default() }, SelectMode::Replace).is_ok()
+    }
+
+    /// Does what assistive technology asks of a widget. Every action that the accessibility tree
+    /// offers is here. Returns whether anything was done.
+    pub fn accessible_action(&mut self, widget: &str, action: accesskit::Action, value: Option<&str>) -> bool {
+        use accesskit::Action;
+        match action {
+            Action::Click => self.activate(widget),
+            Action::Focus => {
+                self.focus = WidgetId::parse(widget).ok();
+                if let Some(entity) = tree_entity(widget) {
+                    let _ = lock(&self.tree).select(entity, SelectMode::Replace);
+                    self.publish();
+                }
+                self.focus.is_some()
+            }
+            Action::Expand | Action::Collapse => match tree_entity(widget) {
+                Some(entity) => lock(&self.tree).set_open(entity, action == Action::Expand).is_ok(),
+                // A choice has no list to open: opening it takes the next option.
+                None => action == Action::Expand && self.activate(widget),
+            },
+            Action::SetValue => {
+                let Some(value) = value else { return false };
+                self.focus = WidgetId::parse(widget).ok();
+                if widget == "viz.tree/filter" {
+                    lock(&self.tree).set_filter(value).is_ok()
+                } else if widget.starts_with("viz.tree/") && widget.ends_with("/rename") {
+                    lock(&self.tree).set_rename_text(value);
+                    true
+                } else {
+                    let set = self.dialogs.set_text(widget, value);
+                    self.dialogs.check(self.text.as_ref());
+                    set
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn begin_rename(&mut self) {
+        let mut tree = lock(&self.tree);
+        let focused = tree.focused().map(str::to_string);
+        // The project stores no name for what a scan command made.
+        let listed = |id: &str| self.listed.iter().flatten().any(|r| r.entity_id == id);
+        if let Some(id) = focused.as_deref().filter(|id| !listed(id)) {
+            let args = Args::new().with_text("name", tree.label(id).unwrap_or_default());
+            let said = names::say(self.text.as_ref(), "desktop.no_rename", &args);
+            drop(tree);
+            return self.tell(ProblemSeverity::Info, "rename", &said);
+        }
+        if let Some(id) = focused {
+            if let Err(e) = tree.begin_rename(&id) {
+                drop(tree);
+                self.report(e.code(), &e.to_string());
+            }
+        }
+    }
+    pub(crate) fn finish_rename(&mut self) {
+        if self.is_busy() {
+            return;
+        }
+        self.naming = lock(&self.tree).renaming().map(|(id, name)| (id.to_string(), name.to_string()));
+        let done = self.later(|s| lock(&s.tree).commit_rename(&mut s.bus));
+        if !matches!(&done, Ok(Some(reply)) if Worker::ticket(reply).is_some()) {
+            self.naming = None;
+        }
+        match done {
+            Ok(Some(reply)) => self.after(&reply),
+            Ok(None) => {}
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+    }
+    /// Shows a selection made with the keys: the focus follows it, and the view highlights it.
+    pub(crate) fn selection_changed(&mut self) {
+        let id = lock(&self.tree).focused().map(|id| format!("{TREE_PANEL_ID}/{id}"));
+        self.focus = id.and_then(|id| WidgetId::parse(&id).ok());
+        self.publish();
+    }
+
+    /// The selected elements.
+    pub fn selection(&self) -> BTreeSet<String> {
+        lock(&self.tree).selection().clone()
+    }
+    /// The element tree, for keys and for tests.
+    pub fn tree(&self) -> MutexGuard<'_, ElementTree> {
+        lock(&self.tree)
+    }
+    pub fn results(&self) -> MutexGuard<'_, ResultsPanel> {
+        lock(&self.results)
+    }
+    pub fn rail(&self) -> MutexGuard<'_, WorkflowRail> {
+        lock(&self.rail)
+    }
+    pub fn problems(&self) -> MutexGuard<'_, ProblemsPanel> {
+        lock(&self.problems)
+    }
+}
+
+/// Where the colour keys are.
+pub(crate) fn key_bounds(frame: &Frame) -> impl Iterator<Item = Rect> + '_ {
+    (0..).map_while(|k| frame.bounds.get(&format!("viz.viewport/{}", key_id(k))).copied())
+}
+
+/// The number in the last `fix_<n>` of a widget ID.
+fn fix_number(id: &str) -> usize {
+    let after = id.rsplit_once("fix_").map(|(_, n)| n).unwrap_or_default();
+    after.split('_').next().and_then(|n| n.parse().ok()).unwrap_or(usize::MAX)
+}
+
+/// The entity of a widget in the element tree.
+fn tree_entity(widget: &str) -> Option<&str> {
+    let id = widget.strip_prefix("viz.tree/")?.split('/').next()?;
+    Uuid::parse(id).is_ok().then_some(id)
+}
+
+/// Whole pixels of a slot, at least the smallest size the renderer draws.
+pub fn pixels(rect: Rect) -> [u32; 2] {
+    [rect.w, rect.h].map(|v| (v.round() as u32).max(16))
+}
+
+fn setting(theme: ThemeId) -> ThemeSetting {
+    match theme {
+        ThemeId::Light => ThemeSetting::Light,
+        ThemeId::Dark => ThemeSetting::Dark,
+        ThemeId::Hc => ThemeSetting::HighContrast,
+        ThemeId::Floor => ThemeSetting::ShopFloor,
+    }
+}
+
+/// The camera of `camera`'s direction in which `points` fill the view but for a margin and the
+/// share `key` of its width at the left.
+fn fill(
+    camera: &fid_view::state::Camera,
+    centre: [f64; 3],
+    points: impl Iterator<Item = [f64; 3]>,
+    aspect: f64,
+    key: f64,
+) -> Option<fid_view::state::Camera> {
+    use fid_view::draw::{cross, unit};
+    use fid_view::state::Projection;
+    const SHARE: f64 = 0.92;
+    let forward = unit(sub(camera.target_m, camera.eye_m));
+    let right = unit(cross(forward, camera.up));
+    let up = cross(right, forward);
+    // The slopes of the four sides of the room, right and up. All slopes are zero for parallel
+    // rays, and the sides are then lengths in units of the half height.
+    let (parallel, tan) = match camera.projection {
+        Projection::Perspective { fov_y_rad } => (false, (fov_y_rad / 2.).tan()),
+        Projection::Ortho { .. } => (true, 1.),
+    };
+    let sides = [[-(1. - 2. * key) * aspect * tan * SHARE, aspect * tan * SHARE], [-tan * SHARE, tan * SHARE]];
+    let mut reach = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    let mut near = f64::INFINITY;
+    for p in points {
+        let p = sub(p, centre);
+        let depth = dot(p, forward);
+        near = near.min(depth);
+        let bend = if parallel { 0. } else { depth };
+        for ((r, s), axis) in reach.iter_mut().zip(sides).zip([right, up]) {
+            let x = dot(p, axis);
+            *r = [r[0].min(x - s[0] * bend), r[1].max(x - s[1] * bend)];
+        }
+    }
+    let size = reach.iter().zip(sides).map(|(r, s)| (r[1] - r[0]) / (s[1] - s[0])).fold(0., f64::max);
+    if !size.is_finite() || size <= 0. {
+        return None;
+    }
+    // The middle of the room for the eye that is left on each axis.
+    let shift = |k: usize| {
+        let (r, s): ([f64; 2], [f64; 2]) = (reach[k], sides[k]);
+        (r[1] - s[1] * size + r[0] - s[0] * size) / 2.
+    };
+    let [x, y] = [shift(0), shift(1)];
+    let along = |a: f64| std::array::from_fn(|i| centre[i] + right[i] * x + up[i] * y + forward[i] * a);
+    let mut out = *camera;
+    let distance = if parallel { dot(sub(camera.target_m, camera.eye_m), forward) } else { size.max(-near * 1.01) };
+    if parallel {
+        out.projection = Projection::Ortho { height_m: 2. * size };
+    }
+    (out.eye_m, out.target_m) = (along(-distance), along(0.));
+    Some(out)
+}
+
+/// The tree at the left with the details below it, which are always seen: they hold what a reader
+/// must know about a result. The 3D view over the results and the problems, with Why? behind them.
+fn default_layout() -> Result<DockTree, DesktopError> {
+    let leaf = |id: &str| Ok::<_, DesktopError>(DockTree::single(panel(id)?));
+    let split = |axis, ratio_bps, first, second| DockTree::Split {
+        axis,
+        ratio_bps,
+        first: Box::new(first),
+        second: Box::new(second),
+    };
+    let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?];
+    let beside = DockTree::Leaf { tabs, active: 0 };
+    let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, beside);
+    let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
+    let left = split(SplitAxis::Vertical, 5000, leaf(TREE_PANEL_ID)?, leaf(DETAILS_PANEL_ID)?);
+    Ok(split(SplitAxis::Horizontal, 2600, left, main))
+}
+
+fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, DesktopError> {
+    let mut buttons = Vec::new();
+    for name in ["commands", "fit", "iso", "top", "front", "right"] {
+        buttons.push((name, msg(&format!("desktop.view.{name}"))?));
+    }
+    let text = ViewportText {
+        title: msg("desktop.view.title")?,
+        tools: msg("desktop.view.tools")?,
+        canvas: msg("desktop.view.canvas")?,
+        cpu: msg("desktop.view.cpu")?,
+        empty: msg("desktop.view.empty")?,
+        fault: msg("desktop.view.fault")?,
+        stale: msg("desktop.view.stale")?,
+        buttons,
+        reference: msg("desktop.view.reference")?,
+        key_missing: msg("desktop.key.missing")?,
+        running: msg("desktop.view.running")?,
+        wait: msg("desktop.view.wait")?,
+        closing: msg("desktop.view.closing")?,
+        cancel: msg("desktop.view.cancel")?,
+        key: [
+            msg("desktop.key.title")?,
+            msg("desktop.key.above")?,
+            msg("desktop.key.at")?,
+            msg("desktop.key.below")?,
+            msg("desktop.key.up_to")?,
+            msg("desktop.key.between")?,
+            msg("desktop.key.count")?,
+            msg("desktop.key.no_data")?,
+        ],
+        limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
+        hidden: msg("desktop.key.hidden")?,
+        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
+        worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
+        modes: [
+            ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
+            ("edges", MeshDisplayMode::ShadedEdges, msg("desktop.view.mode_edges")?),
+        ],
+    };
+    Ok(PanelDecl {
+        id: panel(VIEWPORT_PANEL_ID)?,
+        owning_crate: "fid-desktop".into(),
+        title: text.title.clone(),
+        default_area: DockArea::Center,
+        is_viewport: true,
+        redact_in_capture: false,
+        render: Box::new(move |ui| draw_viewport(ui, &text, &lock(&chrome))),
+    })
+}
+
+fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome) {
+    let raised = UiStyleToken::SurfaceRaised;
+    ui.heading("title", text.title.clone(), None);
+    ui.ax_group("tools", text.tools.clone(), "group", |ui| {
+        for (name, label) in &text.buttons {
+            ui.button(name, label.clone(), None, "enabled");
+        }
+        let modes = text.modes.iter().map(|(name, mode, label)| (*name, *mode == chrome.mode, label));
+        for (name, on, label) in modes.chain(chrome.reference.map(|on| ("reference", on, &text.reference))) {
+            let (ink, under) = if on {
+                (UiStyleToken::BrandOnAccent, UiStyleToken::BrandAccent)
+            } else {
+                (UiStyleToken::TextPrimary, raised)
+            };
+            let state = if on { "pressed" } else { "enabled" };
+            ui.ax_button_described(name, label.clone(), None, None, None, ink, under, state);
+        }
+        if let Some((name, seconds, can_cancel)) = &chrome.running {
+            let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
+            let args = Args::new().with_text("name", name).with_ui_number("seconds", seconds);
+            let how = match (chrome.closing, chrome.wait) {
+                (true, _) => &text.closing,
+                (_, true) => &text.wait,
+                _ => &text.running,
+            };
+            let line = ui.message(how, &args);
+            if *can_cancel {
+                ui.button("cancel", text.cancel.clone(), None, "enabled");
+            }
+            ui.text("running", line, UiStyleToken::TextPrimary, raised);
+        }
+        if chrome.cpu {
+            ui.text("cpu", text.cpu.clone(), UiStyleToken::StatusIndeterminate, raised);
+        }
+        if chrome.stale {
+            ui.text("stale", text.stale.clone(), UiStyleToken::StatusStale, raised);
+        }
+        if chrome.key_missing {
+            ui.text("key_missing", text.key_missing.clone(), UiStyleToken::StatusStale, raised);
+        }
+        if let Some(why) = &chrome.fault {
+            let why = ui.message(&text.fault, &Args::new().with_text("why", why));
+            ui.text("fault", why, UiStyleToken::StatusNonconforms, raised);
+        }
+        if let Some(value) = &chrome.hidden {
+            let line = ui.message(&text.hidden, &Args::new().with_text("value", value));
+            ui.text("hidden", line, UiStyleToken::StatusStale, raised);
+        }
+        if chrome.empty {
+            ui.text("empty", text.empty.clone(), UiStyleToken::TextSecondary, raised);
+        }
+    });
+    ui.viewport_slot("canvas", text.canvas.clone(), "active");
+    for (k, key) in chrome.keys.iter().enumerate() {
+        draw_key(ui, text, key, &key_id(k));
+    }
+}
+
+fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
+    Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
+}
+
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
+    let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
+    let title = ui.message(
+        title,
+        &Args::new().with_text("scan", &key.scan).with_text("name", &key.name).with_text("unit", key.unit),
+    );
+    let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
+    ui.ax_list(id, title, "legend", |ui| {
+        let line = |ui: &mut PanelUi, name: &str, label| {
+            ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
+        };
+        // Before the colours, what makes them unfit to judge by.
+        for (is, name, message) in [(key.outdated, "outdated", 0), (key.doubtful, "doubtful", 1)] {
+            if let (true, Some(message)) = (is, text.doubt.get(message)) {
+                line(ui, &format!("{id}_{name}"), ui.message(message, &Args::new()));
+            }
+        }
+        // The highest bin first, as on a scale that stands upright.
+        for (i, row) in key.rows.iter().enumerate().rev() {
+            let args = |mut args: Args| {
+                for (name, value) in [("from", &row.from), ("to", &row.to)] {
+                    if let Some(value) = value {
+                        args = args.with_text(name, value);
+                    }
+                }
+                args
+            };
+            let range = match (&row.from, &row.to) {
+                // A kernel bin holds its upper edge; what is beyond a ramp does not.
+                (None, _) if row.hatched => below,
+                (None, _) => up_to,
+                (_, None) => above,
+                (Some(a), Some(b)) if a == b => at,
+                _ => between,
+            };
+            let mut label = ui.message(range, &args(Args::new()));
+            if let Some(count) = row.count {
+                let args = Args::new().with_text("range", label.as_str()).with_ui_number("count", whole(count));
+                label = ui.message(counted, &args);
+            }
+            line(ui, &format!("{id}_bin_{i}"), label);
+        }
+        // Shown at zero too: it says that every point has a value.
+        {
+            let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
+            line(ui, &format!("{id}_no_data"), label);
+        }
+        // Without limits no colour says that the part is good.
+        let label = match &key.limits {
+            None => ui.message(&text.limits[0], &Args::new()),
+            Some([lower, upper]) => {
+                let or = |side: &Option<String>| side.clone().unwrap_or_else(|| "...".into());
+                ui.message(&text.limits[1], &Args::new().with_text("lower", or(lower)).with_text("upper", or(upper)))
+            }
+        };
+        line(ui, &format!("{id}_limits"), label);
+        if let Some([count, all]) = key.outside {
+            let args = Args::new().with_ui_number("count", whole(count)).with_ui_number("all", whole(all));
+            line(ui, &format!("{id}_outside"), ui.message(&text.worst[0], &args));
+        }
+        if key.surface {
+            line(ui, &format!("{id}_worst"), ui.message(&text.limits[2], &Args::new()));
+        }
+        // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
+        for (((value, _), name), message) in key.extremes.iter().zip(EXTREMES).zip(&text.worst[1..]) {
+            let label = ui.message(message, &Args::new().with_text("value", value));
+            ui.button(&format!("{id}{name}"), label, None, "enabled");
+        }
+    });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::still::compose;
+    use fid_view::draw::{Mesh, Paint, Triangle, Vertex};
+
+    /// The project follows no scan results, so they take the state of what they were made from.
+    #[test]
+    fn what_is_made_from_an_old_element_is_not_done() {
+        let session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let id = Uuid::from_u128;
+        let row = |n: u128, state| TreeRowModel {
+            entity_id: id(n).to_string(),
+            parent: None,
+            kind: "geo.mesh".into(),
+            name: format!("Part {n}"),
+            status: fid_shell::ResultOutcome::NotEvaluated,
+            state,
+            within: Vec::new(),
+            visible: true,
+        };
+        let made = |n: u128, from: &[u128]| fid_compose::Made {
+            element: id(n),
+            kind: "scan.field",
+            command: "compare.surface_actual@1".into(),
+            from: from.iter().map(|n| id(*n)).collect(),
+            alignment: None,
+        };
+        let rows = vec![row(1, ElementState::Current), row(2, ElementState::Failed), row(3, ElementState::Current)];
+        let made = [made(4, &[1, 3]), made(5, &[1, 2]), made(6, &[5])];
+        let (rows, _) = names::with_made(rows, &made, session.text.as_ref());
+        let states: Vec<_> = rows.iter().skip(3).map(|r| r.state).collect();
+        assert_eq!(states, [ElementState::Current, ElementState::Outdated, ElementState::Outdated]);
+    }
+
+    /// No command gives limits yet, so the key is made by hand.
+    #[test]
+    fn a_key_with_limits_counts_what_is_outside_and_shows_its_mark() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        lock(&session.chrome).keys = vec![Key3d {
+            element: String::new(),
+            field: String::new(),
+            scan: "Scan".into(),
+            name: "Deviation".into(),
+            unit: "mm",
+            rows: Vec::new(),
+            no_data: 0,
+            surface: true,
+            limits: Some([Some("-0.1".into()), None]),
+            outside: Some([3, 40]),
+            outdated: true,
+            doubtful: true,
+            extremes: Vec::new(),
+        }];
+        let mut fonts = Fonts::bundled().unwrap();
+        let still = compose(&mut session, &mut View3d::cpu(), &mut fonts, [900, 700], 1.).unwrap();
+        let ax = session.ax_tree(&still.frame).unwrap();
+        let line = ax.get_str("viz.viewport/key_outside").unwrap();
+        assert_eq!(line.name, "Outside the tolerance: 3 of 40 points");
+        for (id, text) in [("outdated", "Out of date: compare again"), ("doubtful", "Doubtful alignment, see Details")]
+        {
+            assert_eq!(ax.get_str(&format!("viz.viewport/key_{id}")).unwrap().name, text);
+        }
+        assert_eq!(ax.get_str("viz.viewport/key_limits").unwrap().name, "Tolerance -0.1 to ...");
+        // The sample before the text has the lines and the ground of the map.
+        let at = still.frame.bounds.iter().find(|(w, _)| w.as_str() == "viz.viewport/key_outside").unwrap().1;
+        let row = (at.y + at.h / 2.) as usize * 900;
+        let seen: BTreeSet<[u8; 4]> = still.rgba[(row + at.x as usize) * 4..(row + at.x as usize + 16) * 4]
+            .chunks(4)
+            .map(|p| <[u8; 4]>::try_from(p).unwrap())
+            .collect();
+        let [r, g, b] = MAP_BACKGROUND;
+        assert!([[0, 0, 0, 255], [255; 4], [r, g, b, 255]].iter().all(|c| seen.contains(c)), "{seen:?}");
+    }
+
+    #[test]
+    fn a_failed_look_marks_the_view_until_the_next_one() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let command = CommandId::parse(HEADS_CMD).unwrap();
+        let mut reply = session.bus.submit(command, CValue::Obj(BTreeMap::new()));
+        reply.result = None;
+        assert!(session.compare_head(&reply), "marked");
+        assert!(lock(&session.chrome).stale);
+        assert!(!session.compare_head(&reply), "nothing new");
+        session.head = Some("sha256:1".into());
+        let row = [("name", fid_compose::WORKING_BRANCH), ("head", "sha256:1")];
+        let row = CValue::Obj(row.map(|(k, v)| (k.to_string(), CValue::Str(v.into()))).into());
+        reply.result = Some(CValue::Obj([("branches".to_string(), CValue::Arr(vec![row]))].into()));
+        assert!(session.compare_head(&reply), "the mark goes");
+        assert!(!lock(&session.chrome).stale);
+        assert!(!session.compare_head(&reply), "nothing new");
+        // A mark for another reason stays.
+        session.out_of_date("test", "the read failed");
+        assert!(!session.compare_head(&reply));
+        assert!(lock(&session.chrome).stale);
+    }
+
+    #[test]
+    fn a_scene_that_cannot_be_drawn_and_a_failed_refresh_are_said_and_nothing_ends() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let at = |x: f64, y: f64| Vertex::at([x, y, 0.], [0., 0., 1.]);
+        let good = Mesh {
+            entity: Uuid::from_u128(1),
+            vertices: vec![at(0., 0.), at(1., 0.), at(0., 1.)],
+            triangles: vec![Triangle { id: [1, 0], corners: [0, 1, 2], colour: [1.; 3], paint: Paint::Lit }],
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        };
+        let mut bad = good.clone();
+        bad.triangles[0].corners = [0, 1, 9];
+        let mut fonts = Fonts::bundled().unwrap();
+        let source = fid_render::frame::graph::WgpuSource::new();
+        for mut view in [View3d::cpu(), View3d::new(&source)] {
+            let mut said = |session: &mut Session, mesh: &Mesh| {
+                session.scene.meshes = vec![mesh.clone()];
+                session.restyle();
+                let still = compose(session, &mut view, &mut fonts, [900, 600], 1.).unwrap();
+                let ax = session.ax_tree(&still.frame).unwrap();
+                ["fault", "stale"].map(|id| ax.get_str(&format!("viz.viewport/{id}")).is_some())
+            };
+            assert_eq!(said(&mut session, &bad), [true, false]);
+            session.out_of_date("test", "the read failed");
+            assert_eq!(said(&mut session, &good), [false, true]);
+            lock(&session.chrome).stale = false;
+        }
+    }
+}

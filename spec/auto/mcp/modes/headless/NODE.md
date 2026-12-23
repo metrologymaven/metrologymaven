@@ -17,6 +17,7 @@ determinism: N
 cli: [fid mcp --headless]
 mcp: []
 journal: []
+built_in: [fid-mcp, fid-compose]
 updated: 2026-11-17
 ---
 
@@ -81,6 +82,9 @@ updated: 2026-11-17
 ## Open questions
 
 - The lock rule matches `AUTO.CLI.TARGET.HEADLESS` (write lock for W-classes, read-only otherwise) but is implemented twice; a shared helper may belong in `AUTO.SURF` or `CORE.STO.LAYOUT`.
+
+- **Built 2026-12-22.** `fid-mcp` is a surface crate, so it opens no project itself: the composition root does, behind `HeadlessHost` (`fid-compose`, module `mcp`), which also handles the signals. The workspace has no `demo.*` commands with handlers, so AC-1 and AC-4 are tested with `project.create_group@1`, `program.release@1` and `project.list_elements@1`. AC-6 is tested in two parts, because no in-process command runs as a job yet: a fake bus shows that a stop cancels the running job before the transport is dropped, and a real process shows that SIGTERM frees the project's lock. The Windows console events go through the same crate and are not tested here. The lock record is a fixed file that is emptied, never deleted (`REQ-CORE.STO.LAYOUT-003`), so "no lock file" means an empty record.
+- The start-up budget (300 ms) is not measured.
 
 ## Children
 

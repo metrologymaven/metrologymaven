@@ -194,12 +194,16 @@ pub trait StateView {
 /// Parameters that passed schema validation (`CORE.BUS.PIPE.VALID`). Only this crate builds
 /// one (the validation stage lands in `fid-bus`); the handler reads it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ValidParams(CValue);
+pub struct ValidParams {
+    value: CValue,
+    /// The same as entered, when a value in it states its unit.
+    entered: Option<CValue>,
+}
 
 impl ValidParams {
     /// Wraps parameters the validation stage accepted (`validate`).
-    pub(crate) fn from_validated(value: CValue) -> Self {
-        ValidParams(value)
+    pub(crate) fn from_validated(value: CValue, entered: Option<CValue>) -> Self {
+        ValidParams { value, entered }
     }
 
     /// Test-only constructor for handler tests outside this crate; not part of the API.
@@ -208,12 +212,19 @@ impl ValidParams {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn for_tests(value: CValue) -> Self {
-        ValidParams(value)
+        ValidParams { value, entered: None }
     }
 
-    /// The parameters.
+    /// The parameters. A value that was entered with a unit is a number in the SI unit here, and does not show that
+    /// it had one.
     pub fn value(&self) -> &CValue {
-        &self.0
+        &self.value
+    }
+
+    /// The parameters as they were entered, with `{"value", "unit"}` where a value states its unit. For a command that
+    /// also takes a unit for its plain numbers: it has to know which ones are in SI units already.
+    pub fn entered(&self) -> &CValue {
+        self.entered.as_ref().unwrap_or(&self.value)
     }
 }
 
@@ -299,6 +310,7 @@ impl fmt::Debug for EntryReservation {
 pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
+    commit_branch: Option<String>,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -322,6 +334,7 @@ impl HandlerCtx {
             seed,
             cancel,
             review_branch: None,
+            commit_branch: None,
             reservation: Arc::default(),
             session: channel.session().number(),
         })
@@ -364,6 +377,17 @@ impl HandlerCtx {
     /// router. A read never reserves a branch or infers one from a client name.
     pub fn review_branch(&self) -> Option<&str> {
         self.review_branch.as_ref().map(|b| b.as_str())
+    }
+
+    /// The branch the route stage chose for what this call commits (CORE.BUS.ROUTE), also when
+    /// that is an agent branch its first entry has yet to create. `None` for a read.
+    pub fn commit_branch(&self) -> Option<&str> {
+        self.commit_branch.as_deref()
+    }
+
+    pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {
+        self.commit_branch = branch.map(str::to_owned);
+        self
     }
 
     pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {

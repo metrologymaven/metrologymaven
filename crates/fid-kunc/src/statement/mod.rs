@@ -10,17 +10,17 @@
 //!
 //! 1. **Class.** A UEC-0 statement carries no evaluation output: the first of `method`,
 //!    `u_std`, `expanded`, `interval`, `contributors` (non-empty), `lpu_validated_by_mc`,
-//!    `nonlinearity` and `samples_digest` that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
+//!    `nonlinearity`, `samples_digest`, `binding`, `marks` (non-empty), `bias`, `kernel_manifest` and `evaluation` that is set fails with `uec0_has_value{field}`. A UEC-1..3 statement
 //!    carrying a `uec0_reason` fails with `class_mismatch{uec0_reason}`.
 //! 2. **Numbers**, in declaration order, with `invalid_number{field}`: `u_std`,
 //!    `expanded.U`, `expanded.k`, `interval.low`, `interval.high`, `interval.p`, then per
 //!    contributor `contributors.sensitivity`, `contributors.u_contrib`,
 //!    `contributors.variance_share`, then `nonlinearity.v1`, `nonlinearity.v2`,
-//!    `nonlinearity.ratio`. See [Numbers](#numbers).
+//!    `nonlinearity.ratio` and `bias`. See [Numbers](#numbers).
 //! 3. **Completeness**, with `statement_incomplete{field}`: UEC-0 needs `uec0_reason`;
 //!    UEC-1..3 need `method`, `unit`, `coverage` (an `expanded` `{U, k}` or an `interval`
 //!    with its `p`) and `model`, in that order.
-//! 4. **Text fields**, with `invalid_field{field}`: unit, model ID and semver, source IDs,
+//! 4. **Text fields**, with `invalid_field{field}`: binding, unit, model ID and semver, source IDs,
 //!    contributor input IDs, selection rule, estimate convention, nonlinearity version and
 //!    reason, provenance strings; then vector sizes and duplicate IDs.
 //! 5. **Class consistency**, with `class_mismatch{field}`: claimed methods (`DECLARED`,
@@ -30,8 +30,8 @@
 //!    REQ-UNC.UEC-005) none of them marked `unverified` (`class_mismatch{sources.unverified}`).
 //!    UEC-1..3 with any method but `DECLARED` need at least one source
 //!    (`SPEC_DERIVED` cites its specification). A claimed method carries no `contributors`, `lpu_validated_by_mc`
-//!    or `nonlinearity`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` only with
-//!    `MCM` (`class_mismatch{samples_digest}`), so no claim or non-Monte-Carlo value ever
+//!    or `nonlinearity`, `binding`, `marks`, `kernel_manifest` or `evaluation`; `lpu_validated_by_mc` only with `LPU`; `samples_digest` and `bias` only with
+//!    `MCM` (`class_mismatch{samples_digest}`, `class_mismatch{bias}`), so no claim or non-Monte-Carlo value ever
 //!    points at a sample set. Provenance: `principal` and
 //!    `principal_kind` together; `DECLARED` needs a `principal`; an agent principal or an
 //!    adopter implies a proposal (CONSTITUTION C5).
@@ -47,7 +47,7 @@
 //!    whether stored bytes and records are genuine is owned by `TRUST`.
 //!
 //! Parse-stage errors of [`UncertaintyStatement::parse_canonical`] (`malformed`,
-//! `unknown_method`, `invalid_field` for a bad scalar encoding, enum or digest, and
+//! `unknown_method`, `unknown_mark`, `invalid_field` for a bad scalar encoding, enum or digest, and
 //! `statement_incomplete{class}`) come before all of the above; `non_canonical` comes last.
 //!
 //! # Numbers
@@ -216,6 +216,44 @@ wire_enum! {
     }
 }
 
+wire_enum! {
+    /// What is known to be doubtful about an evaluated uncertainty: how the model was used for this result
+    /// (D-089) and which program calculated it (D-108), not how the uncertainty was propagated.
+    Mark {
+        /// Inputs get the values of different characteristics, and the model does not say how they are
+        /// correlated (rule 7).
+        CorrelationNotDeclared => "correlation_not_declared",
+        /// The model corrects the value, and nobody knows whether the value had the correction already (rule 1).
+        CorrectionsUnknown => "corrections_unknown",
+        /// An input comes from repeated readings, and nobody says how many: with few of them the uncertainty is
+        /// too small.
+        DofUnknown => "dof_unknown",
+        /// A program that has not been released calculated it (D-108).
+        KernelUnreleased => "kernel_unreleased",
+        /// An operator of the model is made for one size (rule 6).
+        OperatorSizeFixed => "operator_size_fixed",
+        /// The values may have been measured on different parts.
+        PartUnclear => "part_unclear",
+        /// A moved distribution has values below zero, which its quantity cannot have (rule 5).
+        ReachesBelowZero => "reaches_below_zero",
+        /// Correlated inputs are not normal, so there are no trials that could check the normal distribution that the
+        /// limits rest on.
+        ShapeNotChecked => "shape_not_checked",
+        /// The value of the model at the estimates is not the measured one: it corrects the value or does not
+        /// use it (rule 1).
+        ValueDiffers => "value_differs",
+        /// The value of another characteristic has no known uncertainty (rule 3).
+        ValueUncertaintyUnknown => "value_uncertainty_unknown",
+    }
+}
+
+impl Mark {
+    /// Whether a result with this mark cannot be released.
+    pub const fn blocks_release(self) -> bool {
+        !matches!(self, Mark::ReachesBelowZero)
+    }
+}
+
 /// Expanded uncertainty `U` with its coverage factor `k`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Expanded {
@@ -345,6 +383,21 @@ pub struct StatementParts {
     /// SHA-256 of the encoded `mcm-samples@1` set the statement was evaluated from
     /// (`UNC.PROP.MCM.SAMP`). `MCM` only; absent when the samples are not retained.
     pub samples_digest: Option<Digest>,
+    /// ID of the binding that connected the model to the characteristic (`UNC.MODEL.BIND`). Only for an
+    /// evaluated uncertainty; statements from before it was recorded have none.
+    pub binding: Option<String>,
+    /// What is doubtful about the inputs (kept sorted by wire name, unique). Only for an evaluated
+    /// uncertainty.
+    pub marks: Vec<Mark>,
+    /// How much the mean of the trials is above the reported value, for a value near the zero that its
+    /// quantity cannot go below (`est-policy@1`). It is disclosed and corrects nothing. `MCM` only.
+    pub bias: Option<f64>,
+    /// Digest of the manifest of the kernel that calculated it, released or not (D-108 rule 2). Only for an evaluated
+    /// uncertainty; statements from before it was recorded have none.
+    pub kernel_manifest: Option<Digest>,
+    /// Digest of what it was calculated from beside model and kernel: the results that were read, the estimates of the
+    /// inputs bit for bit, the seed and how the method was chosen (D-089 rule 1). Only for an evaluated uncertainty.
+    pub evaluation: Option<Digest>,
     pub selection_rule: Option<String>,
     pub estimate_convention: Option<String>,
     pub provenance: Provenance,
@@ -367,6 +420,11 @@ impl StatementParts {
             lpu_validated_by_mc: None,
             nonlinearity: None,
             samples_digest: None,
+            binding: None,
+            marks: Vec::new(),
+            bias: None,
+            kernel_manifest: None,
+            evaluation: None,
             selection_rule: None,
             estimate_convention: None,
             provenance: Provenance::default(),
@@ -383,6 +441,9 @@ pub enum StmtError {
     StatementIncomplete { field: &'static str },
     /// The method tag is not one of the six known tags.
     UnknownMethod,
+    /// The statement has a mark that this version does not know, so nobody can say whether its number may
+    /// be used (D-108 rule 2).
+    UnknownMark,
     /// A number is NaN, infinite, negative zero or out of its range.
     InvalidNumber { field: &'static str },
     /// A text field, enum value, size or ID set is invalid.
@@ -407,6 +468,7 @@ impl StmtError {
             StmtError::Uec0HasValue { .. } => "uec0_has_value",
             StmtError::StatementIncomplete { .. } => "statement_incomplete",
             StmtError::UnknownMethod => "unknown_method",
+            StmtError::UnknownMark => "unknown_mark",
             StmtError::InvalidNumber { .. } => "invalid_number",
             StmtError::InvalidField { .. } => "invalid_field",
             StmtError::ClassMismatch { .. } => "class_mismatch",
@@ -427,6 +489,7 @@ impl StmtError {
             | StmtError::ClassMismatch { field } => Some(field),
             StmtError::Malformed { detail } => Some(detail),
             StmtError::UnknownMethod
+            | StmtError::UnknownMark
             | StmtError::NonCanonical
             | StmtError::ClassRequiresAssignment
             | StmtError::SourceNotVerified => None,
@@ -434,8 +497,15 @@ impl StmtError {
     }
 }
 
+/// What a person has to be told about [`StmtError::UnknownMark`].
+pub const UNKNOWN_MARK: &str = "this uncertainty has a mark that this version of the program does not know, so it \
+    cannot tell whether the uncertainty may be used; open it with a newer version";
+
 impl fmt::Display for StmtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == StmtError::UnknownMark {
+            return write!(f, "{}: {UNKNOWN_MARK}", self.code());
+        }
         match self.field() {
             Some(x) => write!(f, "{}: {x}", self.code()),
             None => f.write_str(self.code()),
@@ -473,6 +543,7 @@ impl UncertaintyStatement {
         parts.sources.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         parts.contributors.sort_by(|a, b| a.input_id.as_bytes().cmp(b.input_id.as_bytes()));
         parts.provenance.rule_sets.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        parts.marks.sort_by_key(|m| m.wire());
         validate(&parts)?;
         if !assigned && matches!(parts.class, EvidenceClass::Uec2 | EvidenceClass::Uec3) {
             return Err(StmtError::ClassRequiresAssignment);
@@ -610,6 +681,29 @@ impl UncertaintyStatement {
     pub fn samples_digest(&self) -> Option<&Digest> {
         self.parts.samples_digest.as_ref()
     }
+    /// The binding that connected the model to the characteristic, if the statement names it.
+    pub fn binding(&self) -> Option<&str> {
+        self.parts.binding.as_deref()
+    }
+    /// What is doubtful about the inputs, sorted by wire name. Every surface has to show them.
+    pub fn marks(&self) -> &[Mark] {
+        &self.parts.marks
+    }
+    /// The disclosed bias ([`StatementParts::bias`]).
+    pub fn bias(&self) -> Option<f64> {
+        self.parts.bias
+    }
+
+    /// Digest of the manifest of the kernel that calculated it.
+    pub fn kernel_manifest(&self) -> Option<&Digest> {
+        self.parts.kernel_manifest.as_ref()
+    }
+
+    /// Digest of what it was calculated from ([`StatementParts::evaluation`]).
+    pub fn evaluation(&self) -> Option<&Digest> {
+        self.parts.evaluation.as_ref()
+    }
+
     /// The selection-rule version.
     pub fn selection_rule(&self) -> Option<&str> {
         self.parts.selection_rule.as_deref()
@@ -669,7 +763,7 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         }
         return Ok(());
     }
-    let set: [(&'static str, bool); 8] = [
+    let set: [(&'static str, bool); 13] = [
         ("method", p.method.is_some()),
         ("u_std", p.u_std.is_some()),
         ("expanded", p.expanded.is_some()),
@@ -678,6 +772,11 @@ fn check_class(p: &StatementParts) -> Result<(), StmtError> {
         ("lpu_validated_by_mc", p.lpu_validated_by_mc.is_some()),
         ("nonlinearity", p.nonlinearity.is_some()),
         ("samples_digest", p.samples_digest.is_some()),
+        ("binding", p.binding.is_some()),
+        ("marks", !p.marks.is_empty()),
+        ("bias", p.bias.is_some()),
+        ("kernel_manifest", p.kernel_manifest.is_some()),
+        ("evaluation", p.evaluation.is_some()),
     ];
     match set.into_iter().find(|(_, s)| *s) {
         Some((field, _)) => Err(StmtError::Uec0HasValue { field }),
@@ -711,6 +810,9 @@ fn check_numbers(p: &StatementParts) -> Result<(), StmtError> {
         if let Some(r) = n.ratio {
             check(non_negative(r), "nonlinearity.ratio")?;
         }
+    }
+    if let Some(b) = p.bias {
+        check(finite(b), "bias")?;
     }
     Ok(())
 }
@@ -781,6 +883,7 @@ fn strictly_sorted<'a>(mut ids: impl Iterator<Item = &'a str>) -> bool {
 }
 
 fn check_text(p: &StatementParts) -> Result<(), StmtError> {
+    opt_token(&p.binding, "binding")?;
     if let Some(u) = &p.unit {
         text(is_unit(u), "unit")?;
     }
@@ -809,6 +912,7 @@ fn check_text(p: &StatementParts) -> Result<(), StmtError> {
     text(p.sources.len() <= MAX_ITEMS, "sources")?;
     text(p.contributors.len() <= MAX_ITEMS, "contributors")?;
     text(pv.rule_sets.len() <= MAX_ITEMS, "provenance.rule_sets")?;
+    text(strictly_sorted(p.marks.iter().map(|m| m.wire())), "marks")?;
     text(strictly_sorted(p.sources.iter().map(|s| s.id.as_str())), "sources.id")?;
     text(strictly_sorted(p.contributors.iter().map(|c| c.input_id.as_str())), "contributors.input_id")?;
     text(strictly_sorted(pv.rule_sets.iter().map(String::as_str)), "provenance.rule_sets")
@@ -831,10 +935,15 @@ fn check_consistency(p: &StatementParts) -> Result<(), StmtError> {
             mismatch(p.contributors.is_empty(), "contributors")?;
             mismatch(p.lpu_validated_by_mc.is_none(), "lpu_validated_by_mc")?;
             mismatch(p.nonlinearity.is_none(), "nonlinearity")?;
+            mismatch(p.binding.is_none(), "binding")?;
+            mismatch(p.marks.is_empty(), "marks")?;
+            mismatch(p.kernel_manifest.is_none(), "kernel_manifest")?;
+            mismatch(p.evaluation.is_none(), "evaluation")?;
         }
         mismatch(p.lpu_validated_by_mc.is_none() || m == Method::Lpu, "lpu_validated_by_mc")?;
         // Only a Monte Carlo evaluation has a sample set; a claim never points at one.
         mismatch(p.samples_digest.is_none() || m == Method::Mcm, "samples_digest")?;
+        mismatch(p.bias.is_none() || m == Method::Mcm, "bias")?;
         // Only a person's declaration may stand without a cited source; every other method
         // (SPEC_DERIVED included, which cites its specification) names at least one.
         mismatch(m == Method::Declared || !p.sources.is_empty(), "sources")?;

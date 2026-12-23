@@ -46,7 +46,7 @@ pub const SPECS: &[Spec] = &[
     Spec {
         id: "compare.surface_bin",
         title: "Assign CPU tolerance bins with area fractions",
-        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id")],
+        fields: &[("field", "id"), ("bands", "numbers"), ("selection?", "id"), ("summary_only?", "boolean")],
     },
 ];
 fn invalid() -> Error {
@@ -136,7 +136,10 @@ fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let binned =
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
-    let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    let mut report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    if let (true, CValue::Obj(members)) = (a.flag("summary_only"), &mut report) {
+        members.remove("bins");
+    }
     Ok(Pending { inputs: vec![], outputs: vec![], report, effect: None })
 }
 /// The faces of a body that `mask` selects, or all of them, as a target for closest points.
@@ -160,6 +163,35 @@ pub(super) fn face_set<'a>(
 }
 /// The least share of a cloud that must have a normal, unless a command says otherwise.
 pub(super) const MIN_NORMALS: f64 = 0.95;
+impl Project {
+    /// How many triangles of a mesh are left out when it is read, because they are joined wrongly.
+    pub fn badly_joined(&self, id: Uuid) -> u64 {
+        self.mesh(id).map_or(0, |m| badly_joined(m.mesh()).len() as u64)
+    }
+}
+
+/// The triangles on an edge that more than two triangles share or along which two run the same way, so that
+/// one of them faces inwards. Ascending; empty for a sound mesh.
+pub(super) fn badly_joined(mesh: &Mesh) -> Vec<u64> {
+    if mesh.facts().oriented {
+        return Vec::new();
+    }
+    let mut edges = Vec::new();
+    for (i, [a, b, c]) in (0u64..).zip(mesh.triangles()) {
+        edges.extend([[a, b], [b, c], [c, a]].map(|[a, b]| if a < b { (a, b, true, i) } else { (b, a, false, i) }));
+    }
+    edges.sort_unstable();
+    let mut out: Vec<u64> = edges
+        .chunk_by(|x, y| (x.0, x.1) == (y.0, y.1))
+        .filter(|e| e.len() > 2 || matches!(e, [x, y] if x.2 == y.2))
+        .flatten()
+        .map(|e| e.3)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub(super) fn run_target<T>(
     p: &Project,
     id: Uuid,
@@ -200,7 +232,18 @@ pub(super) fn run_target<T>(
             let view = p.mesh(id)?;
             let m = view.mesh();
             let restricted;
-            let mesh = if let Some(s) = mask {
+            // One bad edge would otherwise leave the whole surface it is on without a side.
+            let bad = if actual { badly_joined(m) } else { Vec::new() };
+            let mut sound = Vec::new();
+            if !bad.is_empty() {
+                sound = mask.map_or_else(|| vec![true; m.triangle_count() as usize], <[bool]>::to_vec);
+                for t in bad {
+                    if let Some(s) = sound.get_mut(t as usize) {
+                        *s = false;
+                    }
+                }
+            }
+            let mesh = if let Some(s) = if sound.is_empty() { mask } else { Some(sound.as_slice()) } {
                 if s.len() as u64 != m.triangle_count() {
                     return Err(invalid());
                 }
@@ -237,10 +280,16 @@ pub(super) fn surface_field(
 ) -> Result<Pending> {
     let actual = a.id("actual")?;
     let is_actual = id == "compare.surface_actual";
-    let nominal = a.id(if is_actual { "reference" } else { "nominal" })?;
+    let role = if is_actual { "reference" } else { "nominal" };
+    let nominal = a.id(role)?;
+    let refused = |why: String| Error::with("scan.cmp.invalid_parameter", why);
     let mut inputs = a.inputs(actual)?;
     inputs.push(nominal);
-    let element = p.elements.get(&actual).ok_or_else(invalid)?;
+    let missing = |flag: &str, id: Uuid| refused(format!("--{flag}: the project has no scan or part {id}"));
+    let element = p.elements.get(&actual).ok_or_else(|| missing("actual", actual))?;
+    if !p.elements.contains_key(&nominal) {
+        return Err(missing(role, nominal));
+    }
     let stale = "scan.cmp.stale_selection";
     let selected = p.selection(a, "actual_selection", actual, stale, Rows::Points)?;
     let target_sel = p.selection(a, "nominal_selection", nominal, stale, Rows::Faces)?;
@@ -340,9 +389,15 @@ pub(super) fn surface_field(
             Ok((field, far))
         },
     )?;
+    if actual == nominal {
+        return Err(refused(format!("--actual and --{role} are the same element")));
+    }
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let report = obj([
         ("valid", CValue::Num(stats.valid as f64)),
+        ("min", sect::optional(stats.min)),
+        ("max", sect::optional(stats.max)),
+        ("mean", sect::optional(stats.mean)),
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
         ("not_judged", not_judged(far, farthest)),

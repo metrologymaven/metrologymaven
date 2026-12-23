@@ -46,6 +46,7 @@ Records what practising metrologists decide when they review an agent's proposal
 - **REQ-AGENT.HARNESS.PANEL-002** `fid-eval panel report` shall give, per (task, model), the number of reviewed runs, the human-adoption rate as an exact fraction of adopt verdicts over all verdicts, and the median time spent, in a section separate from computed adoptability.
 - **REQ-AGENT.HARNESS.PANEL-003** The review package handed to reviewers shall list runs by a random review ID and shall not name the model or adapter.
 - **REQ-AGENT.HARNESS.PANEL-004** Reviewer notes shall be stored as untrusted text and reviewer labels shall be pseudonyms chosen by the panel organiser.
+- **REQ-AGENT.HARNESS.PANEL-005** If the score of a run cannot be computed again from the archive, then `fid-eval panel report` shall give the number of such runs and say that the score must not be published.
 
 ## Acceptance criteria
 

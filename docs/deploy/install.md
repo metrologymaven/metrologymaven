@@ -37,15 +37,16 @@ old version stays. The last line it prints names the script that removes the pro
 **macOS.** Unpack the `.tar.gz` and follow `docs/INSTALL.md` in it: its commands copy the program to
 `~/.local/opt` and link it in `~/.local/bin`. To upgrade, remove the old version first.
 
-## For everybody on the computer, unattended
+## For everybody on the computer
 
 | System | Install | Remove |
 |---|---|---|
-| Windows | `msiexec /i <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart /l*v install.log` | `msiexec /x <file>.msi ALLUSERS=1 MSIINSTALLPERUSER="" /qn /norestart` |
+| Windows | `msiexec /i <file>.msi ALLUSERS=1 MSIINSTALLPERUSER=""` | Settings, Apps |
 | Ubuntu | `sudo dpkg -i <file>.deb` | `sudo dpkg -r metrologymaven-fid` |
 | Fedora | `sudo rpm -i <file>.rpm` | `sudo rpm -e metrologymaven-fid` |
 
-`msiexec` exits with 0 when it worked. With `/qn` it shows no window.
+To install on many computers with nobody there to answer, with exit codes and logs, see
+[Installing without anybody at the computer](silent-install.md).
 
 An upgrade or removal leaves your projects and settings alone. That includes the settings file of the
 computer, if an administrator made one: it stays after the program is removed. Delete it by hand if you no
@@ -63,34 +64,7 @@ compares every installed file with the list the package came with. Nothing is se
 the report with `fid doctor --json` and pass the file on: your name, the computer's name and your folders are
 left out. `fid doctor --help` lists the exit codes.
 
-## Allow a folder for projects
+## Next
 
-`fid` opens projects only in folders that an administrator has approved, and the command line cannot change
-that list. Write it into the machine settings file:
-
-| System | File |
-|---|---|
-| Windows | `%ProgramData%\fiducial\settings.json` |
-| Linux | `/etc/fiducial/settings.json` |
-| macOS | `/Library/Application Support/fiducial/settings.json` |
-
-```json
-{
-  "format": "fid-settings/1",
-  "values": {
-    "bus.fs_roots": [
-      {"id": "work", "kind": "export", "path": "/srv/measurements"}
-    ]
-  }
-}
-```
-
-`export` allows writing; a project in an `import` folder is never changed. Name a project in the folder
-with `root:` and the `id`, and check it:
-
-```sh
-fid project list-stages --project root:work/bracket
-```
-
-**`fid` cannot create a project yet.** The command is planned as `fid project create-project`. Only the
-Linux file has been tried with an installed program.
+[From installation to the first report](../cli/first-report.md) goes on from here: it allows a folder for your
+projects, which takes an administrator once, and measures a first part.

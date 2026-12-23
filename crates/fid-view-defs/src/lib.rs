@@ -2,6 +2,7 @@
 //! The registry collector and the viewer use exactly the same schemas.
 
 pub mod capture;
+pub mod edits;
 mod inbox;
 pub mod interaction;
 pub mod named;

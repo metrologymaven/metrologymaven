@@ -290,7 +290,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-22.5";
+const REPORTS: &str = "2026-12-22.7";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -856,6 +856,15 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     let on = id(record, "alignment").or_else(|_| id(record, "frame"));
     let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// What each result says about the alignment that it was evaluated in, as it was recorded.
+pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
+    let of = |body: &V| {
+        let record = member(body, "alignment").cloned();
+        evaluated_in(body).into_iter().filter_map(move |(result, _)| Some((result, record.clone()?)))
+    };
+    view.project_events().iter().flat_map(|(_, e)| of(e.body()).collect::<Vec<_>>()).collect()
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).

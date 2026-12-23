@@ -93,6 +93,9 @@ pub enum CommentSyntax {
     /// (`#!`) and/or a coding line (a `#` comment line containing `coding:` or `coding=`, on
     /// line 1, or on line 2 after a shebang), which interpreters honour only at the top.
     LineAfterPrologue(&'static str),
+    /// A Markdown file whose first line opens a front matter (`---`): the header goes in as `#`
+    /// comment lines of the front matter, right below that line, which has to stay the first.
+    FrontMatter,
     /// A JSON object file (JSON has no comments): the header goes in as the object's first
     /// member, `_header`, holding the header lines joined with `; `, as in [`INDEX_FILE`].
     /// The body must be one JSON object starting with `{` and without a top-level `_header`
@@ -117,7 +120,7 @@ impl CommentSyntax {
         let good = match self {
             CommentSyntax::Line(p) | CommentSyntax::LineAfterPrologue(p) => ok(p),
             CommentSyntax::Block(o, c) => ok(o) && ok(c),
-            CommentSyntax::JsonMember => true,
+            CommentSyntax::JsonMember | CommentSyntax::FrontMatter => true,
         };
         if good {
             Ok(())
@@ -131,12 +134,16 @@ impl CommentSyntax {
             CommentSyntax::Line(p) | CommentSyntax::LineAfterPrologue(p) => format!("{p} {text}\n"),
             CommentSyntax::Block(o, c) => format!("{o} {text} {c}\n"),
             CommentSyntax::JsonMember => format!("{text}\n"),
+            CommentSyntax::FrontMatter => format!("# {text}\n"),
         }
     }
 
     /// Byte length of the prologue of a normalised body that stays above the header: zero
-    /// unless the syntax is [`CommentSyntax::LineAfterPrologue`].
+    /// unless the syntax is [`CommentSyntax::LineAfterPrologue`] or [`CommentSyntax::FrontMatter`].
     pub fn prologue_len(self, body: &str) -> usize {
+        if self == CommentSyntax::FrontMatter {
+            return if body.starts_with("---\n") { 4 } else { 0 };
+        }
         if !matches!(self, CommentSyntax::LineAfterPrologue(_)) {
             return 0;
         }
@@ -693,9 +700,46 @@ pub fn generate(manifest: &[u8], emitters: &[&dyn SurfaceEmitter], out: &Path) -
 
 /// The emitter list, in its fixed run order. Each surface node adds its emitter here when it
 /// is built: [`McpEmitter`] (`AUTO.MCP.PROJ`), [`DocsEmitter`] (`AUTO.SURF.DOCS`), [`CliEmitter`] (`AUTO.CLI.TREE`),
-/// [`CompletionsEmitter`] (`AUTO.CLI.COMP`).
+/// [`CompletionsEmitter`] (`AUTO.CLI.COMP`), [`SkillsEmitter`] (`AUTO.MCP.SKILLS`).
 pub fn registered() -> Vec<Box<dyn SurfaceEmitter>> {
-    vec![Box::new(McpEmitter), Box::new(DocsEmitter), Box::new(CliEmitter), Box::new(CompletionsEmitter)]
+    vec![
+        Box::new(McpEmitter),
+        Box::new(DocsEmitter),
+        Box::new(CliEmitter),
+        Box::new(CompletionsEmitter),
+        Box::new(SkillsEmitter::default()),
+    ]
+}
+
+/// The Skills of the manifest's task guides (spec node `AUTO.MCP.SKILLS`):
+/// `skills/<guide-id-with-hyphens>/SKILL.md` from [`fid_mcp::skills::emit`]. No guides, no files.
+#[derive(Debug, Clone, Default)]
+pub struct SkillsEmitter {
+    /// Profiles used in place of the shipped ones, for a manifest with domains of its own.
+    pub profiles: Option<Vec<fid_mcp::ProfileSpec>>,
+}
+
+impl SurfaceEmitter for SkillsEmitter {
+    fn surface(&self) -> &'static str {
+        fid_mcp::skills::SURFACE
+    }
+
+    fn emit(&self, p: &Projection) -> Result<Vec<GeneratedFile>, EmitError> {
+        let fail = |e: String| EmitError { detail: e };
+        let profiles = match &self.profiles {
+            Some(profiles) => profiles.clone(),
+            None => fid_mcp::profiles::shipped_profiles().map_err(|e| fail(e.to_string()))?,
+        };
+        let skills = fid_mcp::skills::emit(p, &profiles).map_err(|e| fail(e.to_string()))?;
+        Ok(skills
+            .into_iter()
+            .map(|s| GeneratedFile { rel_path: s.path, bytes: s.text.into_bytes(), covers: s.commands })
+            .collect())
+    }
+
+    fn comment_syntax(&self, _path: &str) -> CommentSyntax {
+        CommentSyntax::FrontMatter
+    }
 }
 
 /// The shell completion scripts (spec node `AUTO.CLI.COMP`): `completions/fid.bash`, `_fid`,

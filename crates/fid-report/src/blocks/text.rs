@@ -21,6 +21,7 @@ use crate::doc::{
 use crate::fmt::{
     self as rpt_fmt, Characteristic, FmtContext, FmtError, OutcomeText, UncertaintyText, ValueRecord, ValueText,
 };
+use crate::tmpl::starter::is_starter_payload;
 use fid_canon::CValue;
 use fid_io_reg::env::import::BlobSink;
 use fid_io_reg::{Principal, RootSet};
@@ -765,6 +766,9 @@ impl BlockKind for TextBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if is_starter_payload(TEXT_KIND_ID, payload.value()) {
+            return Ok(());
+        }
         RunBlockPayload::from_value(RunBlockKind::Text, payload.value())?;
         Ok(())
     }

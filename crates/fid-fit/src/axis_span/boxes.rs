@@ -34,6 +34,7 @@ use fid_num::red;
 use fid_solv::conic::{solve_lp, Cone, ConicProblemBuilder, Csc};
 
 use super::num;
+use crate::axis_map::Map;
 use crate::contract::FitError;
 use crate::mic_tr::{DIRS2, FACETS_2D, K2};
 use crate::radial::Cloud;
@@ -64,12 +65,14 @@ pub(super) struct Set<'a> {
     pub level: f64,
     /// How far `level` is from the radius of the fit.
     pub gap: f64,
-    /// The axes keep their direction: only `X1 = X2 + const` moves.
-    pub parallel: bool,
+    /// The axes as a function of the variables.
+    pub map: Map,
     /// The axis from which the shift counts.
     pub from: [f64; 4],
     /// Walls `a . x <= b`.
     pub walls: Vec<([f64; 4], f64)>,
+    /// Whether the first box is a limit as the walls are, and not proven to hold the set.
+    pub edge: bool,
     /// The middle and the half side of the first box, in the variables.
     pub start: [f64; 4],
     pub reach: f64,
@@ -98,6 +101,26 @@ pub(super) struct Bounds {
 struct Row {
     a: [f64; 4],
     b: f64,
+}
+
+/// The middle of a box ([`Set::place`]).
+struct Spot {
+    x: [f64; 4],
+    a: Vec<[f64; 4]>,
+    c: [f64; 4],
+    t: [f64; 2],
+    bend: f64,
+}
+
+impl Spot {
+    /// A gradient in the crossings, in the variables.
+    fn vary(&self, g: &[f64; 4]) -> Result<[f64; 4], FitError> {
+        let mut out = [0.0; 4];
+        for (o, a) in out.iter_mut().zip(&self.a) {
+            *o = red::dot(g, a)?;
+        }
+        Ok(out)
+    }
 }
 
 struct Cell {
@@ -151,52 +174,28 @@ struct Work {
 
 impl Set<'_> {
     fn vars(&self) -> usize {
-        if self.parallel {
-            2
-        } else {
-            4
-        }
+        self.map.vars()
     }
 
-    /// A gradient in the crossings, or an axis's shift, in the variables.
-    fn vary(&self, g: [f64; 4]) -> [f64; 4] {
-        if self.parallel {
-            [g[0] + g[2], g[1] + g[3], 0.0, 0.0]
-        } else {
-            g
-        }
-    }
-
-    fn axis(&self, m: &[f64; 4]) -> [f64; 4] {
-        if self.parallel {
-            [self.from[0] + m[0], self.from[1] + m[1], self.from[2] + m[0], self.from[3] + m[1]]
-        } else {
-            *m
-        }
-    }
-
-    /// The largest `|e(s)|` for a change within `h`.
-    fn move_at(&self, s: f64, h: &[f64; 4]) -> Result<f64, FitError> {
-        Ok(if self.parallel {
-            red::norm2(&[h[0], h[1]])?
-        } else {
-            let (p, q) = ((1.0 - s).abs(), s.abs());
-            red::norm2(&[p * h[0] + q * h[2], p * h[1] + q * h[3]])?
-        })
-    }
-
-    fn turn(&self, h: &[f64; 4]) -> Result<f64, FitError> {
-        Ok(if self.parallel { 0.0 } else { red::norm2(&[h[0] + h[2], h[1] + h[3]])? })
+    /// The middle of a box: its crossings, their derivatives in the variables, their largest changes in the box
+    /// and that of their difference, and how far an axis can be off the linear ones.
+    fn place(&self, m: &[f64; 4], h: &[f64; 4]) -> Result<Spot, FitError> {
+        let n = self.vars();
+        let (x, a) = self.map.at(m.get(..n).unwrap_or(m))?;
+        let h = h.get(..n).unwrap_or(h);
+        let (c, t) = Map::change(&a, h);
+        Ok(Spot { x, a, c, t, bend: self.map.bend(h)? })
     }
 
     fn rows(&self, m: &[f64; 4], h: &[f64; 4], ids: &[u32], work: &mut Work) -> Result<Rows, FitError> {
-        let x = self.axis(m);
-        let slack = SLACK * self.size;
+        let at = self.place(m, h)?;
+        let x = at.x;
+        let slack = SLACK * self.size + at.bend;
         let len = 2.0 * self.cloud.h;
-        let (turn, lean) = (self.turn(h)?, red::norm2(&[x[2] - x[0], x[3] - x[1]])?);
+        let (turn, lean) = (red::norm2(&at.t)?, red::norm2(&[x[2] - x[0], x[3] - x[1]])?);
         let mut out = Rows { all: Vec::new(), rows: Vec::new(), loose: 0.0, ids: Vec::new(), none: false };
         for (a, b) in &self.walls {
-            let g = self.vary(*a);
+            let g = at.vary(a)?;
             let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
             let b = b - red::dot(a, &x)? + slack;
             if b < reach {
@@ -217,12 +216,13 @@ impl Set<'_> {
                 out.ids.push(i);
                 continue;
             };
-            let e = self.move_at(ft.s, h)?;
+            let (p, q) = ((1.0 - ft.s).abs(), ft.s.abs());
+            let e = red::norm2(&[p * at.c[0] + q * at.c[2], p * at.c[1] + q * at.c[3]])? + at.bend;
             let over = e * e / (2.0 * ft.rho);
             let c = (ft.rho * turn + e * (lean + turn)) / len;
             let a = ft.rho - e;
             let under = if c < a { c * c / a } else { f64::INFINITY };
-            let g = self.vary(ft.grad());
+            let g = at.vary(&ft.grad())?;
             let (g, b) = if self.inner {
                 (g, (ft.rho - self.level) + over)
             } else {
@@ -230,7 +230,8 @@ impl Set<'_> {
             };
             let b = b + slack;
             let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
-            let loose = over + under;
+            // What the row gives away, on both sides.
+            let loose = over + under + 2.0 * at.bend;
             if b < reach || b - loose < reach || !loose.is_finite() {
                 out.ids.push(i);
             }
@@ -265,9 +266,19 @@ impl Set<'_> {
 
     /// Whether a wall passes through the box.
     fn near_wall(&self, m: &[f64; 4], h: &[f64; 4]) -> Result<bool, FitError> {
-        let x = self.axis(m);
+        if self.edge
+            && m.iter()
+                .zip(&self.start)
+                .zip(h)
+                .take(self.vars())
+                .any(|((m, s), h)| (m - s).abs() + h >= self.reach * (1.0 - 1e-9))
+        {
+            return Ok(true);
+        }
+        let at = self.place(m, h)?;
+        let x = at.x;
         for (a, b) in &self.walls {
-            let g = self.vary(*a);
+            let g = at.vary(a)?;
             let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
             if b - red::dot(a, &x)? < reach + SLACK * self.size {
                 return Ok(true);
@@ -278,52 +289,42 @@ impl Set<'_> {
 
     /// The largest box bound of a target.
     fn far(&self, k: usize, m: &[f64; 4], h: &[f64; 4]) -> Result<f64, FitError> {
-        let off = self.off(m);
+        let at = self.place(m, h)?;
+        let off = self.off(&at);
         let mut most = 0.0;
         for &s in self.targets.get(k).into_iter().flatten() {
             let c = [(1.0 - s) * off[0] + s * off[2], (1.0 - s) * off[1] + s * off[3]];
-            let r = if self.parallel {
-                [h[0], h[1]]
-            } else {
-                let (p, q) = ((1.0 - s).abs(), s.abs());
-                [p * h[0] + q * h[2], p * h[1] + q * h[3]]
-            };
-            most = total_max(most, red::norm2(&[c[0].abs() + r[0], c[1].abs() + r[1]])?)?;
+            let (p, q) = ((1.0 - s).abs(), s.abs());
+            let r = [p * at.c[0] + q * at.c[2], p * at.c[1] + q * at.c[3]];
+            most = total_max(most, red::norm2(&[c[0].abs() + r[0], c[1].abs() + r[1]])? + at.bend)?;
         }
         Ok(most)
     }
 
-    fn off(&self, m: &[f64; 4]) -> [f64; 4] {
-        let x = self.axis(m);
+    fn off(&self, at: &Spot) -> [f64; 4] {
+        let x = &at.x;
         [x[0] - self.from[0], x[1] - self.from[1], x[2] - self.from[2], x[3] - self.from[3]]
     }
 
     fn far_turn(&self, m: &[f64; 4], h: &[f64; 4]) -> Result<f64, FitError> {
-        if self.parallel {
-            return Ok(0.0);
-        }
-        let o = self.off(m);
-        Ok(red::norm2(&[(o[2] - o[0]).abs() + (h[0] + h[2]), (o[3] - o[1]).abs() + (h[1] + h[3])])?)
+        let at = self.place(m, h)?;
+        let o = self.off(&at);
+        Ok(red::norm2(&[(o[2] - o[0]).abs() + at.t[0], (o[3] - o[1]).abs() + at.t[1]])?)
     }
 
     /// The largest `|c + sum of w_k d|` over the polytope: the facets of a polygon of 32 sides.
-    fn polygon(
-        &self,
-        rows: &mut Rows,
-        h: &[f64; 4],
-        at: Place,
-        off: &[f64; 4],
-        work: &mut Work,
-    ) -> Result<f64, FitError> {
+    fn polygon(&self, rows: &mut Rows, h: &[f64; 4], to: Place, at: &Spot, work: &mut Work) -> Result<f64, FitError> {
+        let off = self.off(at);
         let mut most = 0.0;
         for a in DIRS2.iter().take(FACETS_2D) {
-            let w = match at {
+            let w = match to {
                 Place::At(s) => [(1.0 - s) * a[0], (1.0 - s) * a[1], s * a[0], s * a[1]],
                 Place::Turn => [-a[0], -a[1], a[0], a[1]],
             };
-            most = total_max(most, red::dot(&w, off)? + support(rows, h, self.vars(), self.vary(w), work)?)?;
+            most = total_max(most, red::dot(&w, &off)? + support(rows, h, self.vars(), at.vary(&w)?, work)?)?;
         }
-        Ok(most / K2)
+        // Both ends of a turned axis have the deviation from the arc in common.
+        Ok(most / K2 + at.bend)
     }
 }
 
@@ -470,7 +471,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
             }
             Ok(set.far_turn(m, h)? > out.turn)
         };
-        let asks = set.inner && !out.at_wall && set.near_wall(&m, &h)?;
+        let asks = (set.inner || set.edge) && !out.at_wall && set.near_wall(&m, &h)?;
         if !asks && !adds(&out, &m, &h)? {
             out.any = true;
             continue;
@@ -526,7 +527,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
                 // The polytope is as good as the set, and the programs saw it at the size of the box.
                 out.at_wall = out.at_wall || set.near_wall(&to, &half)?;
                 out.any = true;
-                let off = set.off(&m);
+                let at = set.place(&m, &h)?;
                 for k in 0..targets {
                     let far = total_min(set.far(k, &m, &h)?, set.far(k, &to, &half)?)?;
                     let known = out.shift.get(k).copied().unwrap_or(0.0);
@@ -535,7 +536,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
                     }
                     let mut best = 0.0;
                     for &s in set.targets.get(k).into_iter().flatten() {
-                        best = total_max(best, set.polygon(&mut rows, &h, Place::At(s), &off, &mut work)?)?;
+                        best = total_max(best, set.polygon(&mut rows, &h, Place::At(s), &at, &mut work)?)?;
                     }
                     if let Some(s) = out.shift.get_mut(k) {
                         *s = total_max(known, total_min(best, far)?)?;
@@ -543,7 +544,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
                 }
                 let far = total_min(set.far_turn(&m, &h)?, set.far_turn(&to, &half)?)?;
                 if far > out.turn {
-                    let best = set.polygon(&mut rows, &h, Place::Turn, &off, &mut work)?;
+                    let best = set.polygon(&mut rows, &h, Place::Turn, &at, &mut work)?;
                     out.turn = total_max(out.turn, total_min(best, far)?)?;
                 }
                 gone = true;

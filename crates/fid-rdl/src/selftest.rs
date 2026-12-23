@@ -415,6 +415,20 @@ pub struct CaseResult {
     pub verdict: Verdict,
 }
 
+/// What a record says in words that names no kernel manifest, in its member [`KERNEL_NOTE`]. A digest that is missing
+/// tells a person nothing.
+pub const NOT_RELEASED: &str = "no released version was tested: this record names no kernel manifest";
+/// The member of a record for [`NOT_RELEASED`]. A record that names a manifest does not have it.
+pub const KERNEL_NOTE: &str = "kernel_note";
+
+/// `record` with [`NOT_RELEASED`] if it names no manifest.
+pub fn noted(mut record: CValue, manifest: Option<&Digest>) -> CValue {
+    if let (CValue::Obj(o), None) = (&mut record, manifest) {
+        o.insert(KERNEL_NOTE.to_owned(), text(NOT_RELEASED));
+    }
+    record
+}
+
 /// The record of a run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRecord {
@@ -515,7 +529,7 @@ impl RunRecord {
             }
             CValue::Obj(o)
         });
-        obj([
+        let record = obj([
             ("artifact_digest", digest(&self.artifact_digest)),
             ("cases", CValue::Arr(cases.collect())),
             ("kernel_manifest_digest", digest(&self.kernel_manifest_digest)),
@@ -536,7 +550,8 @@ impl RunRecord {
                     ("refused_as_stated", num(self.refused_as_stated_cases())),
                 ]),
             ),
-        ])
+        ]);
+        noted(record, self.kernel_manifest_digest.as_ref())
     }
 
     /// Canonical JSON bytes: what the journal holds.

@@ -150,14 +150,41 @@ pub enum StoreWarning {
     /// The lock file named a holder on this host whose OS lock was gone (a crashed process);
     /// the lock was taken over. Carries the previous holder.
     StaleLockTaken(LockInfo),
+    /// The system does not say whether the files are on this computer ([`Drive::Unknown`]). If they are
+    /// not, the lock may not keep other computers out. Carries the name of the file system.
+    UnknownDrive(String),
+    /// The project had no folder `kernels/`, which a copying program may leave out if it is empty. An empty
+    /// one was made. Nothing in this build puts a file there, so a file that was there is of a later one.
+    KernelsMade,
+    /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
+    /// not put there. It was left as it is. Carries its name.
+    ForeignFolder(String),
 }
 
 impl StoreWarning {
     pub fn code(&self) -> &'static str {
         match self {
             StoreWarning::StaleLockTaken(_) => "stale_lock_taken",
+            StoreWarning::UnknownDrive(_) => "unknown_drive",
+            StoreWarning::ForeignFolder(_) => "foreign_folder",
+            StoreWarning::KernelsMade => "kernels_made",
         }
     }
+}
+
+/// Why a project in a read-only folder cannot be read ([`StoreError::ReadOnlyUnavailable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyCause {
+    /// A process holds the write lock.
+    Writer,
+    /// Commits are in the write-ahead log, or half of one in a rollback journal, and only a write
+    /// open merges or undoes them.
+    Unmerged,
+    /// The path cannot be given to SQLite as an immutable file (not UTF-8, or a UNC path).
+    Path,
+    /// The operating system does not permit writing in the folder, and SQLite has to make a small file
+    /// beside the database to read it together with a writer.
+    Folder,
 }
 
 /// Typed storage errors.
@@ -165,6 +192,10 @@ impl StoreWarning {
 pub enum StoreError {
     /// Another process holds the write lock. `None` if the holder's record could not be read.
     Locked(Option<LockInfo>),
+    /// No process here holds the write lock, but the lock file names a process on another computer. It
+    /// may have the project open, or have ended without closing it; that cannot be told from here, so
+    /// the lock is not taken. The code is `locked` too.
+    LockedElsewhere(LockInfo),
     /// The project folder is on a network file system; write opens are refused.
     NetworkFsUnsupported,
     /// `format` names a newer layout than this build supports.
@@ -176,8 +207,25 @@ pub enum StoreError {
     PathTooLong {
         chars: usize,
     },
-    /// The folder is not a project (missing or malformed `format`, missing areas).
+    /// The folder is not a project: it has no `format` file and no `project.db`, or text that is no layout
+    /// was to be read as one.
     NotAProject(String),
+    /// The operating system does not permit opening `part` to read it, or to write it if `write`. It says
+    /// nothing about the state of the project.
+    NotPermitted {
+        part: &'static str,
+        write: bool,
+    },
+    /// The folder is a project without this part, which cannot be made again.
+    PartMissing(&'static str),
+    /// This part of the project is there without its content. Only a creation starts from an empty database.
+    PartEmpty(&'static str),
+    /// The folder has a `project.db`, but its `format` file was changed or damaged, and how.
+    FormatInvalid(String),
+    /// This file, a rollback journal, lies beside the database. The store does not leave one, so another
+    /// program has written to the database, or was interrupted while it did. Whether the database is sound
+    /// is not known: SQLite would first undo what the journal says.
+    LeftoverJournal(String),
     /// `create` was given a folder that is not empty.
     NotEmpty,
     /// A name failed [`HexName`] validation.
@@ -202,11 +250,17 @@ pub enum StoreError {
     /// `invariant_violated`, because the bus never hands a read-only folder to a write.
     ReadOnlyTarget,
     /// A read-only target whose database cannot be read without creating or writing a
-    /// `-wal` or `-shm` file (REQ-011).
-    ReadOnlyUnavailable,
+    /// `-wal` or `-shm` file (REQ-011), and why.
+    ReadOnlyUnavailable(ReadOnlyCause),
     /// A copied object does not match its digest, or the source lacks an object its database
     /// references (REQ-012).
     BlobCorrupt(String),
+    /// The file system cannot rename a folder without possibly replacing another, so a new project
+    /// or a copy cannot be put in its place safely (REQ-013).
+    RenameUnsupported,
+    /// A creation or a copy failed after its folder was in place, and the folder could not be taken
+    /// back: it is still at the target. The text says why both failed.
+    CopyRemains(String),
     Io(io::Error),
 }
 
@@ -214,11 +268,15 @@ impl StoreError {
     /// Stable snake_case code.
     pub fn code(&self) -> &'static str {
         match self {
-            StoreError::Locked(_) => "locked",
+            StoreError::Locked(_) | StoreError::LockedElsewhere(_) => "locked",
             StoreError::NetworkFsUnsupported => "network_fs_unsupported",
             StoreError::LayoutTooNew { .. } => "layout_too_new",
             StoreError::PathTooLong { .. } => "path_too_long",
             StoreError::NotAProject(_) => "not_a_project",
+            StoreError::NotPermitted { .. } => "not_permitted",
+            StoreError::PartMissing(_) | StoreError::PartEmpty(_) => "part_missing",
+            StoreError::FormatInvalid(_) => "format_invalid",
+            StoreError::LeftoverJournal(_) => "leftover_journal",
             StoreError::NotEmpty => "not_empty",
             StoreError::InvalidName(_) => "invalid_name",
             StoreError::LockFileInvalid => "lock_file_invalid",
@@ -228,8 +286,10 @@ impl StoreError {
             StoreError::LockLost => "lock_lost",
             StoreError::FolderSwapped => "outside_root",
             StoreError::ReadOnlyTarget => "invariant_violated",
-            StoreError::ReadOnlyUnavailable => "read_only_unavailable",
+            StoreError::ReadOnlyUnavailable(_) => "read_only_unavailable",
             StoreError::BlobCorrupt(_) => "blob_corrupt",
+            StoreError::RenameUnsupported => "rename_unsupported",
+            StoreError::CopyRemains(_) => "copy_remains",
             StoreError::Io(_) => "io",
         }
     }
@@ -240,14 +300,44 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Locked(Some(i)) => write!(f, "locked: held by pid {} on host {}", i.pid, i.host),
             StoreError::Locked(None) => write!(f, "locked: held by another process"),
+            StoreError::LockedElsewhere(i) => {
+                write!(f, "locked: the lock file names pid {} on another computer, {}", i.pid, i.host)
+            }
             StoreError::NetworkFsUnsupported => write!(f, "network_fs_unsupported: write opens need a local disk"),
             StoreError::LayoutTooNew { found, supported } => {
-                write!(f, "layout_too_new: layout {found}, this build supports up to {supported}")
+                write!(
+                    f,
+                    "layout_too_new: the project has layout {found}, and this fid knows layouts up to {supported}. \
+                     Nothing was changed. Open it with a newer fid, or use a copy from before a newer fid opened it"
+                )
             }
             StoreError::PathTooLong { chars } => {
                 write!(f, "path_too_long: {chars} characters, limit {MAX_PATH_CHARS}")
             }
             StoreError::NotAProject(why) => write!(f, "not_a_project: {why}"),
+            StoreError::NotPermitted { part, write } => {
+                let what = if *write { "write" } else { "read" };
+                write!(f, "not_permitted: the operating system does not permit this user to {what} {part}")
+            }
+            StoreError::PartMissing(part) => write!(
+                f,
+                "part_missing: {part} is not there; perhaps the project was not copied completely. Nothing was changed"
+            ),
+            StoreError::PartEmpty(part) => write!(
+                f,
+                "part_missing: {part} is empty; perhaps the project was not copied completely, or is still being \
+                 copied. Nothing was changed"
+            ),
+            StoreError::FormatInvalid(why) => {
+                write!(f, "format_invalid: the file `format` of the project is not as the program writes it: {why}")
+            }
+            StoreError::LeftoverJournal(name) => write!(
+                f,
+                "leftover_journal: the file {name} is beside the database, and fid does not leave one there. Another \
+                 program has written to the project, or was interrupted while it did. Whether the database is sound \
+                 is not known. Nothing was changed; keep that file together with the project. Use an earlier copy \
+                 of the project, or let that program repair a copy of this one and run `journal verify-chain` for it"
+            ),
             StoreError::NotEmpty => write!(f, "not_empty: a project is created in an empty folder"),
             StoreError::InvalidName(n) => write!(f, "invalid_name: {n:?}"),
             StoreError::LockFileInvalid => write!(f, "lock_file_invalid: lock file is not readable"),
@@ -259,10 +349,33 @@ impl fmt::Display for StoreError {
             StoreError::ReadOnlyTarget => {
                 write!(f, "invariant_violated: a folder resolved in an import root was opened for writing")
             }
-            StoreError::ReadOnlyUnavailable => {
-                write!(f, "read_only_unavailable: the database cannot be read without writing")
-            }
+            StoreError::ReadOnlyUnavailable(cause) => write!(
+                f,
+                "read_only_unavailable: {}",
+                match cause {
+                    ReadOnlyCause::Writer => "another program is writing to the project; wait until it has finished",
+                    ReadOnlyCause::Unmerged => {
+                        "the project was not closed cleanly, so its last changes are still in a separate file \
+                         and it cannot be read without writing; open it once in a folder that can be written, \
+                         for example with `fid project close-project`, and copy it here again"
+                    }
+                    ReadOnlyCause::Path => "a project on this path cannot be read without writing; use a local folder",
+                    ReadOnlyCause::Folder => {
+                        "reading a project needs a small file beside its database, and the operating system does not \
+                         permit this user to write in the project folder; copy the project to a folder where that is \
+                         permitted"
+                    }
+                }
+            ),
             StoreError::BlobCorrupt(why) => write!(f, "blob_corrupt: {why}"),
+            StoreError::RenameUnsupported => write!(
+                f,
+                "rename_unsupported: the file system of this folder cannot put a new folder in place without \
+                 the risk of replacing another; choose a folder on another disk or file system"
+            ),
+            StoreError::CopyRemains(why) => {
+                write!(f, "copy_remains: the folder is at the target and could not be taken back: {why}")
+            }
             StoreError::Io(e) => write!(f, "io: {e}"),
         }
     }
@@ -313,6 +426,57 @@ fn not_regular() -> io::Error {
     io::Error::other(Refusal::NotRegular)
 }
 
+/// How the parts of a project are named in an error.
+const FOLDER: &str = "the project folder";
+const FORMAT_PART: &str = "the file `format` of the project";
+pub(crate) const DB_PART: &str = "the file `project.db` of the project";
+const LOCK_PART: &str = "the file `lock` of the project";
+
+fn area_part(dir: &str) -> &'static str {
+    match dir {
+        BLOBS_DIR => "the folder `blobs` of the project",
+        KERNELS_DIR => "the folder `kernels` of the project",
+        _ => "the folder `tmp` of the project",
+    }
+}
+
+/// The error of opening `part` to read it, or to write it if `write`.
+fn part_error(e: io::Error, part: &'static str, write: bool) -> StoreError {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => StoreError::NotPermitted { part, write },
+        _ => StoreError::from(e),
+    }
+}
+
+/// What a folder without `format` and `project.db` may still be if it has a folder `blobs`.
+pub const PERHAPS_COPIED: &str = ", but a folder `blobs` as in a project; perhaps a project was not copied completely";
+
+/// Reads and checks the `format` file of the project in `dir`.
+fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
+    let has_database = || dir.is_file(DB_FILE).unwrap_or(false);
+    let text = match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && has_database() => {
+            return Err(StoreError::PartMissing(FORMAT_PART))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let rest = if dir.sub(BLOBS_DIR, false).is_ok() { PERHAPS_COPIED } else { "" };
+            return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file{rest}")));
+        }
+        Err(e) if e.kind() == io::ErrorKind::InvalidData && has_database() => {
+            return Err(StoreError::FormatInvalid("too large".to_owned()))
+        }
+        Err(e) => return Err(part_error(e, FORMAT_PART, false)),
+    };
+    match parse_format(&text) {
+        Err(StoreError::NotAProject(why)) if has_database() => {
+            let why = why.strip_prefix(FORMAT_FILE).and_then(|w| w.strip_prefix(": ")).unwrap_or(&why);
+            Err(StoreError::FormatInvalid(why.to_owned()))
+        }
+        parsed => parsed,
+    }
+}
+
 /// An opened project folder.
 #[derive(Debug)]
 pub struct ProjectLocation {
@@ -320,6 +484,11 @@ pub struct ProjectLocation {
     uuid: String,
     layout_version: u32,
     dir: sys::Dir,
+    /// Made by this process, which has still to put the schema into the empty database. A project that is
+    /// opened with an empty one is an incomplete copy.
+    created: bool,
+    /// The empty folders that a write open makes again once the project has passed its checks.
+    absent: Vec<&'static str>,
 }
 
 /// The write lock of a project. Dropping it clears the holder record and releases the OS lock.
@@ -345,44 +514,83 @@ impl ProjectLocation {
         if !dir.entries()?.is_empty() {
             return Err(StoreError::NotEmpty);
         }
-        if dir.is_network()? {
-            return Err(StoreError::NetworkFsUnsupported);
-        }
-        let locked = acquire(&dir)?;
+        let locked = acquire_on_local_disk(&dir)?;
         Ok((lay_out(root, dir)?, locked))
     }
 
     /// Opens the project in `path`. `Write` takes the write lock and fails with `locked`,
     /// `network_fs_unsupported` or `layout_too_new` as the spec requires; `Read` takes no lock.
+    ///
+    /// Each other cause has its own error too: a part that the user may not open is `not_permitted`, a
+    /// part that is not there `part_missing`, and only a folder with neither `format` nor `project.db` is
+    /// `not_a_project`. `tmp/` and `kernels/` are empty in a sound project of this build, and some copying
+    /// programs leave out empty folders: `Read` does without them, and [`crate::Store::open_locked`] makes
+    /// them again once the database has passed its checks. Until then no file of the folder changes but `lock`.
     pub fn open(path: &Path, mode: OpenMode) -> Result<(ProjectLocation, Option<Locked>), StoreError> {
         let root = absolute_checked(path)?;
-        let dir = sys::Dir::open(&root, false)?;
-        let text = match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
-            Ok(t) => t,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file")))
-            }
-            Err(e) => return Err(StoreError::from(e)),
-        };
-        let (layout_version, uuid) = parse_format(&text)?;
+        let dir = sys::Dir::open(&root, false).map_err(|e| part_error(e, FOLDER, false))?;
+        let (layout_version, uuid) = read_format(&dir)?;
+        let write = mode == OpenMode::Write;
+        let mut absent = Vec::new();
         for d in [BLOBS_DIR, KERNELS_DIR, TMP_DIR] {
-            match dir.sub(d, false).map_err(StoreError::from) {
+            let needed = write || d == BLOBS_DIR;
+            match dir.sub(d, false) {
                 Ok(_) => {}
-                Err(StoreError::SymlinkRefused) => return Err(StoreError::SymlinkRefused),
-                Err(_) => return Err(StoreError::NotAProject(format!("missing {d}/"))),
-            }
-        }
-        let loc = ProjectLocation { root, uuid, layout_version, dir };
-        match mode {
-            OpenMode::Read => Ok((loc, None)),
-            OpenMode::Write => {
-                if loc.dir.is_network()? {
-                    return Err(StoreError::NetworkFsUnsupported);
+                Err(e) if e.kind() == io::ErrorKind::NotFound && d != BLOBS_DIR => absent.push(d),
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                    return Err(StoreError::PartMissing(area_part(d)))
                 }
-                let locked = acquire(&loc.dir)?;
-                Ok((loc, Some(locked)))
+                Err(e) => match part_error(e, area_part(d), false) {
+                    StoreError::NotPermitted { .. } if !needed => {}
+                    e => return Err(e),
+                },
             }
         }
+        // Before the lock is taken, which makes the file `lock` where a copy does not have it yet. Whoever
+        // opens the database learns the other faults of the file.
+        match dir.file_len(DB_FILE) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StoreError::PartMissing(DB_PART)),
+            Ok(Some(0)) => return Err(StoreError::PartEmpty(DB_PART)),
+            _ => {}
+        }
+        let loc = ProjectLocation { root, uuid, layout_version, dir, created: false, absent };
+        let locked = match mode {
+            OpenMode::Read => None,
+            OpenMode::Write => Some(acquire_on_local_disk(&loc.dir)?),
+        };
+        Ok((loc, locked))
+    }
+
+    /// Whether this process created the project, so that its database is still to be filled.
+    pub(crate) fn created(&self) -> bool {
+        self.created
+    }
+
+    /// Makes the empty folders again that the project does not have. For a project that passed its checks.
+    pub(crate) fn make_absent(&self, locked: &mut Locked) -> Result<(), StoreError> {
+        for d in &self.absent {
+            self.dir.sub(d, true).map_err(|e| part_error(e, FOLDER, true))?;
+            if *d == KERNELS_DIR && !locked.warnings.contains(&StoreWarning::KernelsMade) {
+                locked.warnings.push(StoreWarning::KernelsMade);
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails with `not_permitted` if the operating system does not let the user read the file `name` of the
+    /// project, or read and write it if `write`. The file is not opened on Unix: closing it would release the
+    /// locks that SQLite has on it in this process. A file that is not there, or a system that does not
+    /// say, passes; whoever opens the file then learns it.
+    pub(crate) fn check_permitted(&self, name: &str, part: &'static str, write: bool) -> Result<(), StoreError> {
+        match self.dir.may_open(name, write) {
+            Ok(false) => Err(StoreError::NotPermitted { part, write }),
+            Ok(true) | Err(_) => Ok(()),
+        }
+    }
+
+    /// Whether the user may make files in the project folder, as far as the system says.
+    pub(crate) fn may_write_folder(&self) -> bool {
+        self.dir.may_write().unwrap_or(true)
     }
 
     /// Manual recovery for a lock the store will not take over by itself: a record from another
@@ -395,15 +603,7 @@ impl ProjectLocation {
         let root = absolute_checked(path)?;
         let dir = sys::Dir::open(&root, false)?;
         // Only ever touch the lock of something that is a project.
-        match dir.read_file(FORMAT_FILE, SMALL_FILE_LIMIT) {
-            Ok(text) => {
-                parse_format(&text)?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(StoreError::NotAProject(format!("no {FORMAT_FILE} file")))
-            }
-            Err(e) => return Err(StoreError::from(e)),
-        }
+        read_format(&dir)?;
         let mut handle = match dir.try_lock(LOCK_FILE)? {
             sys::TryLock::Acquired(h) => h,
             sys::TryLock::Busy => {
@@ -551,12 +751,40 @@ fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> 
     let uuid = new_uuid();
     // Written last: a folder without `format` is not a project.
     dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir })
+    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir, created: true, absent: Vec::new() })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DRIVE: std::cell::RefCell<Option<Drive>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What [`acquire_on_local_disk`] takes the drive for on this thread, as a test cannot mount one.
+#[cfg(test)]
+fn set_test_drive(drive: Option<Drive>) {
+    TEST_DRIVE.set(drive);
+}
+
+/// [`acquire`], unless the files are on another computer. If the system does not say where they are, the
+/// lock comes with a warning.
+fn acquire_on_local_disk(dir: &sys::Dir) -> Result<Locked, StoreError> {
+    #[cfg(not(test))]
+    let drive = dir.drive()?;
+    #[cfg(test)]
+    let drive = TEST_DRIVE.with_borrow(Clone::clone).map_or_else(|| dir.drive(), Ok)?;
+    if drive == Drive::OtherComputer {
+        return Err(StoreError::NetworkFsUnsupported);
+    }
+    let mut locked = acquire(dir)?;
+    if let Drive::Unknown(name) = drive {
+        locked.warnings.push(StoreWarning::UnknownDrive(name));
+    }
+    Ok(locked)
 }
 
 /// Takes the write lock on `dir/lock` (REQ-003..005).
 fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
-    let mut handle = match dir.try_lock(LOCK_FILE)? {
+    let mut handle = match dir.try_lock(LOCK_FILE).map_err(|e| part_error(e, LOCK_PART, true))? {
         sys::TryLock::Acquired(h) => h,
         sys::TryLock::Busy => {
             let info = dir.read_file(LOCK_FILE, SMALL_FILE_LIMIT).ok().and_then(|b| parse_lock_info(&b).ok());
@@ -575,7 +803,7 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
         };
         if !same_host(&prev.host, &me.host) {
             handle.release();
-            return Err(StoreError::Locked(Some(prev)));
+            return Err(StoreError::LockedElsewhere(prev));
         }
         warnings.push(StoreWarning::StaleLockTaken(prev));
     }
@@ -597,11 +825,17 @@ pub fn host_name() -> String {
     }
 }
 
-/// Whether a lock record names this computer. Two computers without a name are not the same one, so
-/// their locks are never taken over; `(none)` is what Linux says when no name was set.
+/// Whether `host` is no name of a computer's own: many computers have it. `(none)` is what Linux says
+/// when no name was set, and `localhost` is what many systems use then.
+pub fn is_nameless(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    host.is_empty() || host == UNKNOWN_HOST || host == "(none)" || host == "localhost" || host.starts_with("localhost.")
+}
+
+/// Whether a lock record names this computer. Two computers without a name of their own are not the same
+/// one, so their locks are never taken over.
 fn same_host(recorded: &str, here: &str) -> bool {
-    let known = |h: &str| !h.trim().is_empty() && h != UNKNOWN_HOST && h != "(none)";
-    known(here) && recorded == here
+    !is_nameless(here) && recorded == here
 }
 
 fn unix_now() -> u64 {
@@ -799,6 +1033,56 @@ pub fn is_network_fs_magic(f_type: u64) -> bool {
     NETWORK_FS_MAGIC.contains(&(f_type & 0xFFFF_FFFF))
 }
 
+/// Where the files of a folder are, as far as the system tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drive {
+    /// Nothing says that they are elsewhere.
+    ThisComputer,
+    /// On another computer or in a cloud store: no write lock is safe there.
+    OtherComputer,
+    /// A FUSE file system that is not on the list of [`fuse_drive`], by its name.
+    Unknown(String),
+}
+
+/// `f_type` of every FUSE file system on Linux, whether its files are on this computer or on another.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const FUSE_MAGIC: u64 = 0x6573_5546;
+
+/// FUSE file systems on Linux whose files are on another computer or in a cloud store, by the name after
+/// `fuse.` in the list of mounts [unverified, and not complete].
+#[rustfmt::skip]
+pub const NETWORK_FUSE_NAMES: [&str; 18] = [
+    "sshfs", "rclone", "s3fs", "goofys", "gcsfuse", "blobfuse", "blobfuse2", "glusterfs", "ceph-fuse", "ceph",
+    "juicefs", "curlftpfs", "davfs", "smbnetfs", "cvmfs2", "gvfsd-fuse", "kio-fuse", "vmhgfs-fuse",
+];
+
+/// FUSE file systems on Linux that show other folders of this computer, by the name after `fuse.` [unverified]. Such
+/// a folder can itself be on a network drive, which nothing here sees.
+pub const LOCAL_FUSE_NAMES: [&str; 3] = ["mergerfs", "bindfs", "fuse-overlayfs"];
+
+/// Where the files of the FUSE mount with the device number `major:minor` are, by the text of
+/// `/proc/self/mountinfo`. `fuseblk` is on a disk of this computer. Otherwise the name tells, or a URL as
+/// the source; a mount that says neither, or that is not in the text, is [`Drive::Unknown`].
+pub fn fuse_drive(mountinfo: &str, major: u32, minor: u32) -> Drive {
+    let device = format!("{major}:{minor}");
+    let found = mountinfo.lines().find_map(|line| {
+        // `36 35 98:0 /root /mount options optional... - type source options`
+        let (mount, file_system) = line.split_once(" - ")?;
+        let mut fields = file_system.split(' ');
+        let (kind, source) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+        (mount.split(' ').nth(2) == Some(device.as_str()) && kind.starts_with("fuse")).then_some((kind, source))
+    });
+    let Some((kind, source)) = found else { return Drive::Unknown("fuse".to_owned()) };
+    let name = kind.strip_prefix("fuse.").unwrap_or(kind);
+    if NETWORK_FUSE_NAMES.contains(&name) || source.contains("://") {
+        Drive::OtherComputer
+    } else if kind == "fuseblk" || kind.starts_with("fuseblk.") || LOCAL_FUSE_NAMES.contains(&name) {
+        Drive::ThisComputer
+    } else {
+        Drive::Unknown(name.to_owned())
+    }
+}
+
 /// macOS `f_fstypename` values of network file systems.
 pub const NETWORK_FS_NAMES: [&str; 6] = ["nfs", "smbfs", "afpfs", "webdav", "cifs", "ftp"];
 
@@ -859,7 +1143,8 @@ mod tests {
     fn computers_without_a_name_are_never_the_same_one() {
         assert!(same_host("bench-3", "bench-3"));
         assert!(!same_host("bench-4", "bench-3"));
-        for none in ["", " ", UNKNOWN_HOST, "(none)"] {
+        for none in ["", " ", UNKNOWN_HOST, "(none)", "localhost", "LocalHost", "localhost.localdomain"] {
+            assert!(is_nameless(none));
             assert!(!same_host(none, none), "{none:?}");
             assert!(!same_host(none, "bench-3"), "{none:?}");
             assert!(!same_host("bench-3", none), "{none:?}");

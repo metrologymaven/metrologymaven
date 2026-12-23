@@ -2,7 +2,7 @@
 //! painted windows as PNG files.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_desktop::paint::{paint_window, Face, Fonts, Frame, Look, PanelContent, Rect, Target};
+use fid_desktop::paint::{paint_window, Face, Fonts, Frame, Layers, Look, PanelContent, Rect, Target};
 use fid_shell::{
     DensityMode, DockTree, LocalizedText, LogicalSize, MessageId, PanelId, PanelScaleContext, PanelUi, ProblemsPanel,
     ResultsPanel, SplitAxis, ThemeId, ThemeTokens, TokenPackage, UiNode, UiStyleToken, UntrustedText,
@@ -22,7 +22,7 @@ fn nodes(panel: &str, body: impl FnOnce(&mut PanelUi)) -> Vec<UiNode> {
     ui.finish()
 }
 fn content(title: &str, nodes: Vec<UiNode>) -> PanelContent {
-    PanelContent { title: title.into(), nodes, scroll: [0.; 2] }
+    PanelContent { title: title.into(), nodes, ..PanelContent::default() }
 }
 fn raw(s: &str) -> UntrustedText {
     UntrustedText::from_content(s)
@@ -34,7 +34,13 @@ fn paint(size: [u32; 2], scale: f32, theme: ThemeId, dock: &DockTree, panels: &[
     let tokens = tokens(theme);
     let panels: BTreeMap<_, _> = panels.iter().map(|(k, v)| (id(k), v.clone())).collect();
     let look = Look { tokens: &tokens, scale, focus: None, hover: None };
-    paint_window(&mut Fonts::bundled().unwrap(), look, size, Some(dock), &panels, &[], &[]).unwrap()
+    paint_window(
+        &mut Fonts::bundled().unwrap(),
+        look,
+        size,
+        Layers { dock: Some(dock), panels: &panels, top: &[], status: None, dialog: None },
+    )
+    .unwrap()
 }
 fn one(panel: &str, size: [u32; 2], scale: f32, content: PanelContent) -> Frame {
     paint(size, scale, ThemeId::Light, &DockTree::single(id(panel)), &[(panel, content)])

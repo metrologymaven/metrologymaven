@@ -72,7 +72,7 @@ pub struct Options {
     pub read_ids: bool,
     /// For precision sensitivity tests only.
     pub absolute_f32_control: bool,
-    /// Linear RGBA where nothing is drawn.
+    /// Linear RGBA where nothing is drawn by [`Renderer::render`].
     pub background: [f64; 4],
 }
 impl Default for Options {
@@ -105,22 +105,42 @@ pub struct Renderer {
 }
 impl Renderer {
     pub fn new(software: bool) -> Result<Self, HeadlessError> {
+        Self::on(&WgpuSource::new(), software)
+    }
+    /// A renderer on an adapter of `source`. A window host keeps the source, because a surface
+    /// must come from the instance of the device that presents to it.
+    pub fn on(source: &WgpuSource, software: bool) -> Result<Self, HeadlessError> {
         let order: &[Backend] = if software {
             &[Backend::Software]
         } else {
             &[Backend::Dx12, Backend::Vulkan, Backend::Metal, Backend::Software]
         };
-        let graph = FrameGraph::create(&WgpuSource::new(), order, None)?;
+        let graph = FrameGraph::create(source, order, None)?;
         let tier = graph.capability_tier();
         Ok(Self { graph, edge_cache: EdgeCache::default(), targets: None, tier })
     }
-    pub fn render(
+    /// The device, queue and adapter the renderer draws with.
+    pub fn graph(&self) -> &FrameGraph {
+        &self.graph
+    }
+    /// The targets of the last [`Renderer::draw`], to sample on the same device.
+    pub fn targets(&self) -> Option<&FrameTargets> {
+        self.targets.as_ref()
+    }
+    /// Numbers the scene of the next calls, so that an unchanged scene is not read again to find its
+    /// edges. The caller gives another number whenever the scene changes; `None` reads every scene.
+    pub fn follow_scene(&mut self, revision: Option<u64>) {
+        self.edge_cache.follow(revision);
+    }
+    /// Draws into the targets, over `clear`, and reads nothing back.
+    pub fn draw(
         &mut self,
         scene: &Scene,
         view: &ViewState,
         size: [u32; 2],
         opts: Options,
-    ) -> Result<OffscreenImage, HeadlessError> {
+        clear: wgpu::Color,
+    ) -> Result<ShadeStats, HeadlessError> {
         let [width, height] = size;
         validate_size(size, self.graph.device().limits().max_texture_dimension_2d)?;
         if opts.force_software && self.graph.backend() != Backend::Software {
@@ -129,7 +149,6 @@ impl Renderer {
         if view.clips.len() > 8 {
             return Err(HeadlessError::TooManyPlanes);
         }
-        let view_digest = view.digest().map_err(|_| HeadlessError::InvalidView)?;
         let draw = upload::prepare(scene, view, size, opts, &mut self.edge_cache)?;
         let mut stats = draw.stats;
         let visibility = pass::culling::Visibility::default();
@@ -153,8 +172,7 @@ impl Renderer {
             outputs: FRAME_TARGETS.to_vec(),
             run: Box::new(pass::Surface { draw, quality, tier: self.tier, visibility: visibility.clone() }),
         })?;
-        let [r, g, b, a] = opts.background;
-        let submitted = self.graph.render(targets, wgpu::Color { r, g, b, a });
+        let submitted = self.graph.render(targets, clear);
         // The packed vertex arrays belong to this frame only. Keep no CPU
         // duplicate when the next frame repacks a large scene.
         self.graph.reset_passes();
@@ -168,6 +186,32 @@ impl Renderer {
             }
         }
         self.graph.set_displayed_triangles(stats.tri_displayed);
+        Ok(stats)
+    }
+
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        view: &ViewState,
+        size: [u32; 2],
+        opts: Options,
+    ) -> Result<OffscreenImage, HeadlessError> {
+        let [r, g, b, a] = opts.background;
+        self.render_over(scene, view, size, opts, wgpu::Color { r, g, b, a })
+    }
+    /// [`Renderer::render`] over `clear` (linear RGB) in place of the background of `opts`.
+    pub fn render_over(
+        &mut self,
+        scene: &Scene,
+        view: &ViewState,
+        size: [u32; 2],
+        opts: Options,
+        clear: wgpu::Color,
+    ) -> Result<OffscreenImage, HeadlessError> {
+        let [width, height] = size;
+        let view_digest = view.digest().map_err(|_| HeadlessError::InvalidView)?;
+        let stats = self.draw(scene, view, size, opts, clear)?;
+        let targets = self.targets.as_ref().ok_or(HeadlessError::InvalidGeometry)?;
         let mut rgba = Vec::new();
         let mut ids = Vec::new();
         // Keep every staging allocation below both the graph and adapter limits.

@@ -51,6 +51,8 @@ pub struct CreateModelEvent {
     pub branch: String,
     /// The release manifest the model was validated against.
     pub kernel_manifest_digest: Digest,
+    /// That manifest is of a program that has not been released (D-108). Written only if it is.
+    pub kernel_unreleased: bool,
 }
 
 /// Why event bytes were refused.
@@ -80,6 +82,9 @@ impl CreateModelEvent {
         o.insert("digest".to_owned(), text(self.digest.as_str()));
         o.insert("kernel_manifest_digest".to_owned(), text(self.kernel_manifest_digest.as_str()));
         o.insert("model".to_owned(), text(&self.model()));
+        if self.kernel_unreleased {
+            o.insert("kernel_unreleased".to_owned(), CValue::Bool(true));
+        }
         CValue::Obj(o)
     }
 
@@ -134,6 +139,7 @@ impl CreateModelEvent {
             by: name_of("by")?,
             branch: name_of("branch")?,
             kernel_manifest_digest: digest("kernel_manifest_digest")?,
+            kernel_unreleased: o.get("kernel_unreleased") == Some(&CValue::Bool(true)),
         };
         // Strict: the bytes must be exactly what this event writes (no extra keys, canonical).
         if e.to_canonical_bytes()?.as_slice() != bytes {

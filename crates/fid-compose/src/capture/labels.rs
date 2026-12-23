@@ -274,6 +274,7 @@ mod tests {
                 characteristic: "Flatness 1".into(),
                 lower: -0.0001,
                 upper: 0.0001,
+                inside: Some(false),
                 decision: "NONCONFORMS".into(),
                 reason: None,
                 help: None,

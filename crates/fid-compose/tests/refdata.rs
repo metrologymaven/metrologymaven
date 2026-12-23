@@ -8,7 +8,7 @@ use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{inspection, uncertainty, Composition, InProcessHost, ProjectRef};
-use fid_kci::{KernelCall, KernelError, KernelResult};
+use fid_kci::{AlgorithmTable, KernelCall, KernelError, KernelResult};
 use fid_rdl::selftest::{Builtin, ReleaseFiles, BUILTIN_RELEASE};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
@@ -33,7 +33,14 @@ fn toy(key: &str) -> Digest {
 
 impl RunningKernel for Released {
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError> {
-        fid_kci::evaluate(&fid_kernel::table().unwrap().with_manifest_core_digest(toy("toy_core_digest")), call)
+        let mut out = None;
+        self.with_table(&mut |table| out = Some(fid_kci::evaluate(table, call)))?;
+        out.unwrap()
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&fid_kernel::table().unwrap().with_manifest_core_digest(toy("toy_core_digest")));
+        Ok(())
     }
 }
 
@@ -100,6 +107,7 @@ fn ac1_ac6_the_kernel_passes_and_the_journal_keeps_the_record() {
     assert_eq!(summary(&record), [12.0, 0.0, 0.0], "{record:?}");
     let manifest = toy("toy_manifest_digest").as_str().to_owned();
     assert_eq!(text_at(&record, &["kernel_manifest_digest"]), Some(manifest));
+    assert_eq!(text_at(&record, &["kernel_note"]), None, "a released kernel has a digest");
     assert_eq!(text_at(&record, &["mpe_table"]).as_deref(), Some("rdl-mpe@1"));
     let headers = journal_headers(&base.join("p"));
     assert_eq!(headers.len(), before + 1);
@@ -124,6 +132,10 @@ fn ac5_a_dry_run_leaves_the_journal() {
     t.pump(&mut ());
     let e = t.take(id).unwrap().envelope;
     assert_eq!(e.outcome, Outcome::DryRun, "{e:?}");
+    // A dry run answers with the events it would commit, and the record is one of them.
+    let answer = String::from_utf8(fid_canon::to_canonical_bytes(&e.result.unwrap()).unwrap()).unwrap();
+    let note = r#""kernel_note":"no released version was tested: this record names no kernel manifest""#;
+    assert!(answer.contains(note), "{answer}");
     drop(t);
     assert_eq!(journal_headers(&base.join("p")).len(), before);
     std::fs::remove_dir_all(base).unwrap();

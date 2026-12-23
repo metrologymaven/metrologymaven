@@ -132,6 +132,9 @@ pub fn quantities(defs: &[fid_registry::CommandDef], words: &[&str], result: &V)
         }
     }
     walk(&id, "", result, Some(schema));
+    // Only `fid-scan-cpt` can decide anything about a scan, and its own tests look at that.
+    let bytes = String::from_utf8(fid_canon::to_canonical_bytes(result).unwrap()).unwrap();
+    assert!(id.starts_with("compare.point_evaluate") || !bytes.contains("CONFORMS"), "{id}: {bytes}");
 }
 pub fn field<'a>(v: &'a V, k: &str) -> &'a V {
     let V::Obj(o) = v else { panic!("{k} of {v:?}") };

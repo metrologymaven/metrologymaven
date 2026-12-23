@@ -45,12 +45,13 @@ impl Screenshot {
             Some(v) => Args::of(v)?,
         };
         let with = [overlays.flag("legend")?, overlays.flag("labels")?];
-        let mut subject = self.0.subject(args.text("field")?, with, state, ctx, &mut None)?;
         let name = args.text("view")?.unwrap_or("main");
+        let store = self.0.views(state)?;
+        let looks = self.0.named(&[name], &store)?;
+        let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut None)?;
         if name.starts_with("fit:") {
             subject.look_for_strays();
         }
-        let store = self.0.views(state)?;
         let mut view = self.0.view(name, &store, std::slice::from_ref(&subject), size, false)?;
         subject.place_labels(&view)?;
         if !name.starts_with("fit:") {

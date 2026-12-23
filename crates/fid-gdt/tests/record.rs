@@ -298,6 +298,9 @@ fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
         (NotDecidableReason::PointsNotChecked, "points_not_checked"),
         (NotDecidableReason::TooFewPointsLeft, "too_few_points_left"),
         (NotDecidableReason::ExclusionNotAccepted, "exclusion_not_accepted"),
+        (NotDecidableReason::SideNotMeasured, "side_not_measured"),
+        (NotDecidableReason::PointsSwapped, "points_swapped"),
+        (NotDecidableReason::DecisionNotReleased, "decision_not_released"),
     ] {
         let r = base().doubt(&rule, reason).finish().unwrap();
         assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));
@@ -305,9 +308,12 @@ fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
         assert!(r.decision().unc().is_none() && r.decision().basis().is_none());
         assert!(String::from_utf8_lossy(r.canonical_json()).contains(&format!(r#""reason":"{wire}""#)));
         assert!(base().doubt(&rule, reason).bind_decision(Some(&rule), None).finish().is_err());
-        sentences.push(reason.sentence());
+        sentences.push(fid_types::reason_text(wire).unwrap());
     }
-    assert!(sentences[0] != sentences[1] && sentences.iter().all(|s| s.ends_with('.')));
+    let all = sentences.len();
+    sentences.sort_unstable();
+    sentences.dedup();
+    assert!(sentences.len() == all && NotDecidableReason::ALL.len() == all + 2);
     for reason in [NotDecidableReason::NoRuleBound, NotDecidableReason::UncNoDecision] {
         let e = base().doubt(&rule, reason).finish().unwrap_err();
         assert_eq!(e, RecordError::InvalidDecision { reason: "doubt" });
@@ -338,6 +344,15 @@ fn ac12_points_left_out_are_named() {
 #[test]
 fn ac4_uec0_with_a_value_is_refused() {
     let o = inputs();
+    // What is doubtful about a number is in the record, and a record without doubts has no such member.
+    let doubtful = Uncertainty::of(&statement("uec1_lpu_marks.json"));
+    assert_eq!(doubtful.marks(), ["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"]);
+    let written = |u| {
+        String::from_utf8(builder_with(&o, "", Some(u), None, None).finish().unwrap().canonical_json().to_vec())
+            .unwrap()
+    };
+    assert!(written(doubtful).contains(r#""marks":["correlation_not_declared""#));
+    assert!(!written(Uncertainty::of(&statement("uec2_lpu.json"))).contains("\"marks\""));
     let valued = Uncertainty::of(&statement("uec2_lpu.json"));
     for (first, second) in [
         (Uncertainty::uec0(Uec0Reason::UMissing), valued.clone()),
@@ -961,4 +976,23 @@ fn command_definition_is_r0_d0_on_cli_and_mcp() {
     assert_eq!(format!("{}@{}", d.id, d.major), GET_RESULT_COMMAND);
     assert_eq!(d.side_effect.as_str(), "R0");
     assert_eq!(d.determinism.as_str(), "D0");
+}
+
+/// A person never reads a reason code: every code that a record can carry, for a missing decision or
+/// for a missing uncertainty, has its words in the one shared table, and the table has no other code.
+#[test]
+fn every_reason_code_of_a_record_has_plain_words() {
+    let decisions = UncReason::ALL.iter().map(|r| r.wire());
+    // One table makes the enum and `ALL`, so a new reason is in it and needs its words.
+    let own = NotDecidableReason::ALL.iter().map(|r| r.wire());
+    let uncertainties = Uec0Reason::ALL.iter().map(|r| r.wire());
+    let codes: std::collections::BTreeSet<_> = decisions.chain(own).chain(uncertainties).collect();
+    for code in &codes {
+        let text = fid_types::reason_text(code).unwrap_or_else(|| panic!("no words for {code}"));
+        assert!(text.contains(' ') && !text.contains(['_', ',', '(', ')']), "{code}: {text}");
+        assert!(!codes.contains(text), "{code}: {text}");
+    }
+    let known: Vec<_> = fid_types::REASONS.iter().map(|(code, _)| *code).collect();
+    assert_eq!(known, codes.into_iter().collect::<Vec<_>>());
+    assert_eq!(fid_types::reason_text("something_new"), None);
 }

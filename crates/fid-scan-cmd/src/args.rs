@@ -17,14 +17,21 @@ impl Spec {
     }
     pub fn definition(&self) -> std::result::Result<CommandDef, DefError> {
         let read = self.reads();
-        definition(
+        let mut params = schema(self.fields);
+        params::describe(self.id, &mut params);
+        if let (CValue::Obj(schema), Some(example)) = (&mut params, help::example(self)) {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example]));
+        }
+        let mut def = definition(
             self.id,
             self.title,
             if read { "R1" } else { "W2" },
             if self.id == "cloud.subsample_random" { "D2" } else { "D0" },
-            schema(self.fields),
+            params,
             quantities::result_schema(self.id, read),
-        )
+        )?;
+        def.description = help::help(self).to_owned();
+        Ok(def)
     }
     fn kind(&self, key: &str) -> Result<&str> {
         self.fields.iter().find(|(k, _)| k.trim_end_matches('?') == key).map(|(_, kind)| *kind).ok_or_else(bad)

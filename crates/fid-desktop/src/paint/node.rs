@@ -1,6 +1,6 @@
 //! Layout of the nodes of a panel by their role.
 use super::*;
-use fid_shell::{AxRole, UiRole};
+use fid_shell::{AxRole, CheckedState, UiRole};
 
 /// The parts a node is drawn as.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11,6 +11,9 @@ enum Kind {
     Group,
     Leaf,
 }
+
+/// The state of a list whose items are lines to read and not rows to choose from.
+pub(crate) const LINES: &str = "lines";
 
 fn kind(node: &UiNode) -> Kind {
     match node.role {
@@ -25,9 +28,14 @@ fn kind(node: &UiNode) -> Kind {
 /// What a leaf shows: a value of record shows its value.
 pub(super) fn text(node: &UiNode) -> &str {
     match (&node.ax.role_override, &node.ax.value) {
-        (Some(AxRole::ValueOfRecord), Some(v)) if !v.is_empty() => v,
+        (Some(AxRole::ValueOfRecord | AxRole::TextField | AxRole::ComboBox), Some(v)) if !v.is_empty() => v,
         _ => &node.label,
     }
+}
+
+/// A control whose content does not say what it is for.
+fn is_field(node: &UiNode) -> bool {
+    matches!(node.ax.role_override, Some(AxRole::TextField | AxRole::ComboBox))
 }
 
 pub(super) fn is_button(node: &UiNode) -> bool {
@@ -35,6 +43,12 @@ pub(super) fn is_button(node: &UiNode) -> bool {
 }
 pub(super) fn is_chip(node: &UiNode) -> bool {
     node.role == UiRole::Status && node.border.is_some()
+}
+
+/// The colour keys of a viewport, `key` and `key_2` and so on, lie over it.
+fn is_overlay(node: &UiNode) -> bool {
+    let name = node.widget_id.rsplit('/').next().unwrap_or_default();
+    name.strip_prefix("key").is_some_and(|n| n.is_empty() || n.starts_with('_'))
 }
 
 impl Painter<'_> {
@@ -52,7 +66,8 @@ impl Painter<'_> {
             }
         }
         if let Some(slot) = slot {
-            let rest: Vec<&UiNode> = nodes.iter().filter(|n| !n.is_viewport_slot).collect();
+            let (over, rest): (Vec<&UiNode>, Vec<&UiNode>) =
+                nodes.iter().filter(|n| !n.is_viewport_slot).partition(|n| is_overlay(n));
             let inner = Rect::new(body.x + d.pad, body.y, (body.w - 2. * d.pad).max(0.), body.h);
             let used = if rest.is_empty() { 0. } else { self.stack(&rest, inner, body) + d.gap };
             let rect = Rect { y: body.y + used, h: (body.h - used).max(0.), ..body };
@@ -60,6 +75,9 @@ impl Painter<'_> {
             self.place(slot, rect, body);
             if let (Some(panel), false) = (self.panel.clone(), rect.is_empty()) {
                 self.viewports.push(ViewportSlot { panel, widget: slot.widget_id.clone(), rect });
+            }
+            for node in over {
+                self.overlay(node, rect, &panel.samples);
             }
             return [body.w, body.h];
         }
@@ -72,6 +90,90 @@ impl Painter<'_> {
         let width = self.widest.max(body.w);
         self.scrollbar(body, height, panel.scroll[1]);
         [width, height]
+    }
+
+    /// A list in a box at the lower left of a viewport, with a colour sample before each text.
+    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, (Rgb8, Pattern)>) {
+        let d = self.dims;
+        let side = (d.font * 1.1).round();
+        let mut lines = vec![list];
+        lines.extend(&list.children);
+        let widest = lines.iter().map(|n| self.fonts.width(Face::Regular, d.font, &n.label).ceil()).fold(0., f32::max);
+        let tall = |n: &UiNode| if is_button(n) { d.row } else { d.line };
+        let size = [widest + side + 3. * d.pad, lines.iter().map(|n| tall(n)).sum::<f32>() + d.pad];
+        // Beside the keys that are there already.
+        let left = self.beside_keys.max(slot.x);
+        let at = Rect::new(left + d.pad, slot.bottom() - size[1] - d.pad, size[0], size[1]);
+        // A viewport too small for the key shows the scene alone.
+        if at.y < slot.y + d.pad || at.right() > slot.right() {
+            return;
+        }
+        self.beside_keys = at.right();
+        let (edge, under) = (self.colour(UiStyleToken::BorderSubtle), self.colour(UiStyleToken::SurfaceRaised));
+        self.canvas.fill(at.inset(-d.unit.max(1.)), edge, slot);
+        self.canvas.fill(at, under, slot);
+        self.place(list, at, slot);
+        let ink = self.colour(UiStyleToken::TextPrimary);
+        let mut y = at.y + d.pad / 2.;
+        for (i, node) in lines.into_iter().enumerate() {
+            let row = Rect::new(at.x + d.pad, y, at.w - 2. * d.pad, tall(node));
+            y += row.h;
+            if is_button(node) {
+                self.leaf_node(node, row, slot);
+                continue;
+            }
+            let mut text = row;
+            if i > 0 {
+                self.place(node, row, slot);
+                if let Some((colour, pattern)) = samples.get(&node.widget_id) {
+                    let sample = Rect::new(row.x, (row.y + (row.h - side) / 2.).round(), side, side);
+                    self.canvas.fill(sample, *colour, slot);
+                    match pattern {
+                        Pattern::Plain => {}
+                        Pattern::Hatched => self.hatch(sample, slot),
+                        Pattern::Crossed(tones) => self.cross(sample, tones.to_owned(), slot),
+                        Pattern::NoData(second) => self.chequer(sample, *second, slot),
+                    }
+                    self.canvas.frame(sample, d.unit.max(1.), edge, slot);
+                }
+                text.x += side + d.pad;
+                text.w -= side + d.pad;
+            }
+            let face = if i == 0 { Face::Bold } else { Face::Regular };
+            self.label(&node.label, face, d.font, text, ink, slot);
+        }
+    }
+
+    /// Diagonal lines, as the 3D view draws them.
+    fn hatch(&mut self, rect: Rect, clip: Rect) {
+        let ink = self.colour(UiStyleToken::TextPrimary);
+        for y in 0..rect.h as u32 {
+            for x in (0..rect.w as u32).filter(|x| (x + y) % 8 < 2) {
+                self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+            }
+        }
+    }
+
+    /// Crossed lines, as the 3D view draws them in every theme.
+    fn cross(&mut self, rect: Rect, [dark, light]: [Rgb8; 2], clip: Rect) {
+        for y in 0..rect.h as u32 {
+            for x in 0..rect.w as u32 {
+                if let Some(grey) = fid_view::draw::outside_mark(x, y) {
+                    let ink = if grey > 0.5 { light } else { dark };
+                    self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+                }
+            }
+        }
+    }
+
+    /// Squares of the second colour, as the 3D view draws them in every theme.
+    fn chequer(&mut self, rect: Rect, ink: Rgb8, clip: Rect) {
+        for y in (0..rect.h as u32).step_by(4) {
+            for x in (0..rect.w as u32).step_by(4).filter(|x| (x / 4 + y / 4) % 2 == 0) {
+                let square = Rect::new(rect.x + x as f32, rect.y + y as f32, 4., 4.).intersect(rect);
+                self.canvas.fill(square, ink, clip);
+            }
+        }
     }
 
     fn scrollbar(&mut self, body: Rect, content: f32, offset: f32) {
@@ -103,11 +205,18 @@ impl Painter<'_> {
             Kind::Table => self.table(node, at, clip),
             Kind::Tree => {
                 let mut y = at.y;
+                // One rule for the whole tree, so that its chips line up.
+                self.short_chips = node.children.iter().any(|item| self.is_tight(item, at));
                 for item in &node.children {
                     self.tree_item(item, Rect { y, h: d.row, ..at }, clip);
                     y += d.row;
                 }
                 y - at.y
+            }
+            // Lines to read, which take the height they need.
+            Kind::List if node.state_summary == LINES => {
+                let inner: Vec<&UiNode> = node.children.iter().collect();
+                self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
             }
             Kind::List => {
                 let mut y = at.y;
@@ -132,6 +241,21 @@ impl Painter<'_> {
                 let inner: Vec<&UiNode> = node.children.iter().collect();
                 self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
             }
+            Kind::Leaf if self.named_fields && is_field(node) => {
+                let ink = self.colour(UiStyleToken::TextSecondary);
+                let name = if node.ax.required { format!("{} *", node.label) } else { node.label.clone() };
+                self.label(&name, Face::Regular, d.font, Rect { h: d.line, ..at }, ink, clip);
+                // The name is above the field, so an empty field shows nothing.
+                let value = UiNode { label: String::new(), ..node.clone() };
+                let mut line = Rect { y: at.y + d.line, h: d.row, ..at };
+                for side in self.beside.get(&node.widget_id).cloned().unwrap_or_default() {
+                    let w = self.natural(&side).max(3. * d.row).min(line.w / 2.);
+                    line.w -= w + d.gap;
+                    self.leaf_node(&side, Rect { x: line.right() + d.gap, w, ..line }, clip);
+                }
+                self.leaf_node(&value, line, clip);
+                d.line + d.row
+            }
             Kind::Leaf if is_button(node) || is_chip(node) => self.wrap(&[node], at, clip),
             Kind::Leaf if node.interactive => {
                 self.leaf_node(node, Rect { h: d.row, ..at }, clip);
@@ -148,7 +272,8 @@ impl Painter<'_> {
     /// The natural width of a leaf.
     pub(super) fn natural(&self, node: &UiNode) -> f32 {
         let d = self.dims;
-        let w = self.fonts.width(self.face(node), d.font, text(node)).ceil();
+        let mark = if node.ax.checked.is_some() { (d.font * 0.9).round() + d.gap } else { 0. };
+        let w = self.fonts.width(self.face(node), d.font, text(node)).ceil() + mark;
         if is_button(node) {
             (w + 2. * d.pad).max(d.row)
         } else if is_chip(node) {
@@ -231,10 +356,9 @@ impl Painter<'_> {
             let bounds = if is_chip(node) { chip(rect, d) } else { rect.inset(d.unit) };
             let radius = if is_chip(node) { bounds.h / 2. } else { 4. * d.unit };
             let edge = self.colour(node.border.unwrap_or(UiStyleToken::BorderSubtle));
-            let under = match (hover, field) {
-                (true, _) | (_, true) => UiStyleToken::SurfaceSunken,
-                _ => node.bg,
-            };
+            // A filled button keeps its fill: its text is made for it.
+            let plain = matches!(node.bg, UiStyleToken::SurfaceRaised | UiStyleToken::SurfaceBase);
+            let under = if field || (hover && plain) { UiStyleToken::SurfaceSunken } else { node.bg };
             self.canvas.round(bounds, radius, edge, clip);
             let fill = self.colour(under);
             self.canvas.round(bounds.inset(d.unit.max(1.)), radius - d.unit, fill, clip);
@@ -244,8 +368,37 @@ impl Painter<'_> {
             let fill = self.colour(under);
             self.canvas.fill(rect, fill, clip);
         }
+        if let Some(state) = node.ax.checked {
+            let side = (d.font * 0.9).round();
+            let at = Rect::new(inner.x, (rect.y + (rect.h - side) / 2.).round(), side, side);
+            let edge = self.colour(UiStyleToken::BorderStrong);
+            self.canvas.frame(at, d.unit.max(1.), edge, clip);
+            if state != CheckedState::False {
+                let mark = self.colour(UiStyleToken::BrandAccent);
+                // A bar for "not set", a full square for "on".
+                let full = at.inset(3. * d.unit);
+                let bar = Rect::new(full.x, full.y + full.h / 3., full.w, full.h / 3.);
+                self.canvas.fill(if state == CheckedState::True { full } else { bar }, mark, clip);
+            }
+            inner.x += side + d.gap;
+            inner.w = (inner.w - side - d.gap).max(0.);
+        }
         let face = self.face(node);
         self.label(text(node), face, d.font, inner, ink, clip);
+    }
+
+    /// Where the name of a tree item starts.
+    fn name_start(&self, node: &UiNode, rect: Rect) -> f32 {
+        let d = self.dims;
+        let level = node.ax.position.as_ref().and_then(|p| p.level).unwrap_or(1).clamp(1, 32);
+        rect.x + d.pad / 2. + level as f32 * 14. * d.unit + d.unit * 2.
+    }
+    /// Whether the name and the full chips of a tree item do not fit beside each other.
+    fn is_tight(&self, node: &UiNode, rect: Rect) -> bool {
+        let d = self.dims;
+        let name = self.fonts.width(Face::Regular, d.font, text(node)).ceil();
+        let chips: f32 = node.children.iter().map(|c| self.natural(c) + d.gap).sum();
+        self.name_start(node, rect) + name + chips > rect.right()
     }
 
     fn tree_item(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
@@ -263,23 +416,30 @@ impl Painter<'_> {
             let fill = self.colour(under);
             self.canvas.fill(rect, fill, clip);
         }
-        let level = node.ax.position.as_ref().and_then(|p| p.level).unwrap_or(1).clamp(1, 32);
         let step = 14. * d.unit;
-        let x = rect.x + d.pad / 2. + (level - 1) as f32 * step;
+        let at = self.name_start(node, rect);
+        let x = at - step - d.unit * 2.;
         if let Some(open) = node.ax.expanded {
-            self.chevron(Rect::new(x, rect.y, step, rect.h), open, clip);
+            let cell = Rect::new(x, rect.y, step, rect.h);
+            self.chevron(cell, open, clip);
+            let target = Target::Expand(node.widget_id.clone());
+            self.hits.push(Hit { panel: self.panel.clone(), target, rect: cell.intersect(clip) });
         }
         let ink = self.ink(node);
-        let at = x + step + d.unit * 2.;
-        let inner = Rect::new(at, rect.y, (rect.right() - at).max(0.), rect.h);
-        self.label(text(node), Face::Regular, d.font, inner, ink, clip);
-        // Chips and actions that belong to the item stand at its right end.
+        // Chips and actions that belong to the item stand at its right end. Where the name needs
+        // the room, a chip shows its sign only; its text stays in the accessibility tree.
+        let tight = self.short_chips;
         let mut right = rect.right();
         for child in node.children.iter().rev() {
-            let w = self.natural(child);
+            let sign = child.label.split(' ').next().filter(|_| tight && is_chip(child));
+            let short = sign.map(|sign| UiNode { label: sign.to_string(), ..child.clone() });
+            let shown = short.as_ref().unwrap_or(child);
+            let w = self.natural(shown).min((right - at).max(0.));
             right -= w + d.gap;
-            self.leaf_node(child, Rect::new(right, rect.y, w, rect.h), clip);
+            self.leaf_node(shown, Rect::new(right, rect.y, w, rect.h), clip);
         }
+        let inner = Rect::new(at, rect.y, (right - at).max(0.), rect.h);
+        self.label(text(node), Face::Regular, d.font, inner, ink, clip);
     }
 
     /// A small triangle that points right, or down when the item is open.

@@ -24,6 +24,10 @@ fid-canon = { path = "../fid-canon" }
 # Predicate schema and parser shared with fid-eval-suite (AGENT.REDTEAM.PRED).
 fid-eval-pred = { path = "../fid-eval-pred" }
 fid-types = { path = "../fid-types" }
+# The journal of a finished run, from a copy of its project (AGENT.HARNESS.RUN).
+fid-journal = { path = "../fid-journal" }
+fid-replay = { path = "../fid-replay", features = ["store"] }
+fid-store = { path = "../fid-store" }
 # UUID value type for the UUIDv7 run ID.
 fid-uuid = { path = "../fid-uuid" }
 # Operating-system CSPRNG for the random bits of the UUIDv7 run ID (same version as fid-project).

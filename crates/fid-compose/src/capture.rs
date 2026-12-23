@@ -540,7 +540,7 @@ struct Shared {
     ids: SharedSource,
     policy: RecordingPolicy,
     encoder: Option<VideoEncoder>,
-    poses: Poses,
+    poses: Arc<Poses>,
 }
 /// Makes the video encoder of this host. The workspace has none of its own (D-073).
 pub type VideoEncoder = fn() -> Box<dyn SegmentEncoder>;
@@ -559,14 +559,15 @@ fn background(asked: Option<&str>, mapped: bool) -> Result<Background, BusError>
 }
 impl Shared {
     fn new(parts: &ProjectParts, id: String) -> Self {
+        let poses = Arc::new(Poses::of(parts));
         Self {
-            viewer: Interactive::new(parts, id),
+            viewer: Interactive::new(parts, id, Arc::clone(&poses)),
             initial: Arc::clone(&parts.free.viewport),
             scan: parts.scan.clone(),
             ids: Arc::clone(&parts.ids),
             policy: parts.free.capture_policy,
             encoder: parts.free.video_encoder,
-            poses: Poses::of(parts),
+            poses,
         }
     }
 
@@ -574,9 +575,20 @@ impl Shared {
         views::snapshot(state, &self.initial)
     }
 
+    /// The states of the views that a command names. A `fit:` view hides nothing by itself.
+    fn named(&self, names: &[&str], store: &Store) -> Result<Vec<ViewState>, BusError> {
+        let of = |name: &&str| match name.strip_prefix("fit:") {
+            Some(_) => Ok(default_view_state(1, 1)),
+            None => Ok(views::interactive::view_state(store, &obj([("view", text(name))]))?.1),
+        };
+        names.iter().map(of).collect()
+    }
+
+    /// `views` say what is hidden, as in the window. A field that is asked for by name is shown anyway.
     fn subject(
         &self,
         field: Option<&str>,
+        views: &[ViewState],
         [with_legend, with_labels]: [bool; 2],
         state: &dyn StateView,
         ctx: &HandlerCtx,
@@ -606,7 +618,7 @@ impl Shared {
         if with_labels {
             return Err(bad("labels need field: they are drawn on the comparison that they were read from").into());
         }
-        let (targets, colours) = self.viewer.targets(state, ctx, None)?;
+        let (targets, colours) = self.viewer.pictured(state, ctx, views)?;
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
         let mut about = BTreeMap::new();
         // What the colours are drawn on: a field measured on other samples than these is not shown.
@@ -768,9 +780,14 @@ impl Animation {
         }
         let legend = args.flag("legend")?;
         let mut read = None;
+        let store = self.0.views(state)?;
+        let looks = match &path {
+            None => self.0.named(&[args.text("start_view")?.unwrap_or("main")], &store)?,
+            Some(names) => self.0.named(names, &store)?,
+        };
         let mut parts = fields
             .iter()
-            .map(|f| self.0.subject(*f, [legend, false], state, ctx, &mut read))
+            .map(|f| self.0.subject(*f, &looks, [legend, false], state, ctx, &mut read))
             .collect::<Result<Vec<_>, _>>()?;
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
@@ -781,7 +798,6 @@ impl Animation {
         }
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
-        let store = self.0.views(state)?;
         let cameras = match &path {
             None => {
                 let name = args.text("start_view")?.unwrap_or("main");
@@ -1353,7 +1369,7 @@ mod tests {
             let corners = [[0.002, 0.002], [0.008, 0.002], [0.002, 0.008]];
             let points: Vec<Point> = corners.iter().zip(heights).map(|([x, y], z)| [*x, *y, z]).collect();
             let (state, field) = compared_with(3, &points, &[[0, 1, 2]]);
-            let colours = views::interactive::colour::of(&state, &|| false).unwrap();
+            let colours = views::interactive::colour::of(&state, &|| false).unwrap().colours;
             let scan = Uuid::from_u128(2);
             let classes: Vec<Class> = colours[&scan].iter().map(|s| s.class).collect();
             assert_eq!(classes, order.map(|k| [Class::Beyond, Class::Within, Class::NoData][k]));
@@ -1401,7 +1417,7 @@ mod tests {
                 look(&views::interactive::scene(&alone(id, mesh.clone()), &colours).unwrap().0)[0]
             };
             let is = |s: Shade, paint| (views::interactive::colour::rgb(s.colour).map(f32::to_bits), paint);
-            assert_eq!(shown(&shades), is(first(Class::OutsideLimits), Paint::Flat), "{order:?}");
+            assert_eq!(shown(&shades), is(first(Class::OutsideLimits), Paint::Outside), "{order:?}");
             // Without the first, the second.
             let within = first(Class::NoData);
             let rest: Vec<Shade> =

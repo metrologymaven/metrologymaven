@@ -502,16 +502,16 @@
             ]
           }
         },
-        "expected_digest": "sha256:7862985b71bbb4ce6aa09119d2a73dcea274a8a4246762f4ad5101589deb95f0",
+        "expected_digest": "sha256:e0f6c3a04b218bcfccf15394a6daf8176d71b4dbcc5bf6e366217cf65e2ed7b5",
         "expected_result": {
           "diameter_envelope_excess": 0.030000000075983135,
           "interpretation_status": "provisional",
           "least_squares": {
             "algorithm_id": "fit.cylinder.ls@1.0.0",
             "axis_dir": [
-              1.3587502170925183e-14,
-              2.1266185791031717e-15,
-              -1
+              -1.3587502170925183e-14,
+              -2.1266185791031717e-15,
+              1
             ],
             "axis_point": [
               -4.298635312222619e-16,
@@ -524,9 +524,9 @@
           "minimum_circumscribed": {
             "algorithm_id": "fit.cylinder.mc@1.0.0",
             "axis_dir": [
-              2.8799238527139235e-17,
-              5.0388558344399355e-17,
-              -1
+              -2.8799238527139235e-17,
+              -5.0388558344399355e-17,
+              1
             ],
             "axis_point": [
               1.896795859719392e-16,

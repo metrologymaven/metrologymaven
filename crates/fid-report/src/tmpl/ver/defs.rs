@@ -19,6 +19,10 @@ fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
+/// A template ID or the name of a built-in template.
+const TEMPLATE_PATTERN: &str =
+    "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|tmpl:[a-z0-9]+(-[a-z0-9]+)*)$";
+
 fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
@@ -130,6 +134,18 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
 /// The four command definitions, in the order save, apply, show, list.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let template = || id("The template (its template_id, a UUIDv7).");
+    let named_template = || {
+        obj([
+            ("type", text("string")),
+            ("pattern", text(TEMPLATE_PATTERN)),
+            (
+                "description",
+                text(
+                    "The template: its template_id (a UUIDv7) or the name of a built-in one, such as tmpl:char-table.",
+                ),
+            ),
+        ])
+    };
     let summary = object(
         &["pages", "report_digest", "report_id", "template", "title"],
         obj([
@@ -205,7 +221,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: object(
                 &["template", "title"],
                 obj([
-                    ("template", template()),
+                    ("template", named_template()),
                     ("version", version_param()),
                     ("builtin", builtin_param()),
                     (
@@ -229,7 +245,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             description: "Returns one template version's canonical document and its reference.",
             params: object(
                 &["template"],
-                obj([("template", template()), ("version", version_param()), ("builtin", builtin_param())]),
+                obj([("template", named_template()), ("version", version_param()), ("builtin", builtin_param())]),
             ),
             result: object(
                 &["document", "template"],
@@ -267,6 +283,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                                     ("digest", digest()),
                                     ("id", id("Template ID (UUIDv7).")),
                                     ("locked", obj([("type", text("boolean"))])),
+                                    (
+                                        "name",
+                                        obj([
+                                            ("type", text("string")),
+                                            ("description", text("The name of a built-in template in commands.")),
+                                        ]),
+                                    ),
                                     ("version", obj([("type", text("string")), ("pattern", text(VERSION_PATTERN))])),
                                 ]),
                             ),

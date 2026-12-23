@@ -354,7 +354,7 @@ def oval_datum(label, n):
 
 def arbitrary_cylinder(label, source, nominal_local, side):
     """A refusal case's cylinder: the points of `source` with another nominal axis or side
-    (the refusal happens before any fit)."""
+    (refused before a fit, or by what the fit gives)."""
     nom = world_dir(nominal_local)
     DATA[label] = {
         "kind": "cylinder",
@@ -624,7 +624,8 @@ def build():
         # Hand-labelled refusals (the leaf's rules).
         case("h_internal", ["H"], {"error": "unsupported_datum_type_p1a", "label": "H"}),
         case("a_h_internal", ["A", "H"], {"error": "unsupported_datum_type_p1a", "label": "H"}),
-        case("a_l_lying", ["A", "L"], {"error": "orientation_constraint_unsupported", "label": "L"}),
+        # L has the points of the standing boss B and is said to lie: no lying cylinder looks like that.
+        case("a_l_lying", ["A", "L"], {"error": "flagged_fit", "label": "L"}),
         case("a_k_oblique", ["A", "K"], {"error": "oblique_datum_unsupported", "label": "K"}),
         case("abe_parallel", ["A", "B", "E"], {"error": "degenerate_datum_pair", "first": "A", "second": "E"}),
     ]

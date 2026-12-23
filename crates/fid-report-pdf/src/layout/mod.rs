@@ -10,7 +10,7 @@
 //! The report is read from its canonical JSON (`ResolvedReport::to_value`), because the crate that makes
 //! it needs a database and this one also runs on wasm32.
 
-mod content;
+pub mod content;
 mod frames;
 mod lines;
 
@@ -222,16 +222,61 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
     }
     let digest = content::text(report, "digest").map_err(invalid)?;
     let sections = content::list(report, "pages").map_err(invalid)?;
-    let sections = sections.iter().map(|page| Section::read(page, setup, digest)).collect::<Result<Vec<_>, _>>()?;
+    let mut sections = sections.iter().map(|page| Section::read(page, setup, digest)).collect::<Result<Vec<_>, _>>()?;
     if sections.is_empty() {
         return Err(invalid("no pages"));
     }
+    let (layout, missing) = set(&sections, fonts)?;
+    if missing.is_empty() {
+        return Ok(layout);
+    }
+    // A reader of the page has no list of warnings, so the page itself says that it has boxes on it. If a
+    // designer has filled the first page with frames, the text gets a page of its own at the end.
+    let framed = |s: &&Section| s.blocks.iter().any(|b| b.frame.is_some());
+    if let Some(setup) = sections.first().filter(framed).map(|s| s.setup) {
+        sections.push(Section { setup, header: vec![], footer: vec![], blocks: vec![] });
+    }
+    let place = if sections.first().as_ref().is_some_and(framed) { sections.last_mut() } else { sections.first_mut() };
+    if let Some(first) = place {
+        let at = first.blocks.iter().take_while(|b| matches!(b.content, Content::Text { heading: true, .. })).count();
+        let id = missing.values().next().cloned().unwrap_or_default();
+        let content = Content::Text { parts: vec![Part::Text(boxes(&missing))], heading: false, notes: vec![] };
+        first.blocks.insert(at, Block { id, frame: None, content });
+    }
+    Ok(set(&sections, fonts)?.0)
+}
 
+/// Says that a box stands for each of these characters.
+fn boxes(missing: &BTreeMap<u32, String>) -> String {
+    const NAMED: usize = 8;
+    let named: Vec<String> = missing.keys().take(NAMED).map(|c| format!("U+{c:04X}")).collect();
+    let more = missing.len().saturating_sub(NAMED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    // Of these the HTML export has a sign for an unknown character too.
+    let hidden = |c: &u32| match char::from_u32(*c) {
+        Some('\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => true,
+        Some(c) => c.is_control(),
+        None => true,
+    };
+    let html = match missing.keys().filter(|c| hidden(c)).count() {
+        0 => "The HTML export shows them.",
+        n if n == missing.len() => "They control how a text is set and are no letters or signs.",
+        _ => "The HTML export shows them, except those that only control how a text is set.",
+    };
+    format!(
+        "Some characters of this report are not in the fonts of this file, and a box stands for each of them: \
+         {}{more}. {html}",
+        named.join(", ")
+    )
+}
+
+/// The pages of `sections`, and the characters that no font has, each with the first block that has it.
+fn set(sections: &[Section], fonts: &FontSet) -> Result<(Layout, BTreeMap<u32, String>), LayoutError> {
     let mut shaper = Shaper::new(fonts);
     let mut warnings = Vec::new();
     let mut overflow = std::collections::BTreeSet::new();
     let mut pages: Vec<(LaidPage, &Section, Margins)> = Vec::new();
-    for section in &sections {
+    for section in sections {
         // The areas have to be known before the pages are counted. No number is wider than these.
         let mut margins = Margins::default();
         let most = MAX_PAGES - 1;
@@ -299,9 +344,11 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
         }
     }
     warnings.extend(overflow.into_iter().map(|block| LayoutWarning::BlockOverflow { block }));
-    let missing = shaper.missing.into_iter();
-    warnings.extend(missing.map(|(code_point, block)| LayoutWarning::GlyphMissing { block, code_point }));
-    Ok(Layout { pages: pages.into_iter().map(|(page, ..)| page).collect(), warnings })
+    let missing = shaper.missing;
+    warnings.extend(
+        missing.iter().map(|(code_point, b)| LayoutWarning::GlyphMissing { block: b.clone(), code_point: *code_point }),
+    );
+    Ok((Layout { pages: pages.into_iter().map(|(page, ..)| page).collect(), warnings }, missing))
 }
 
 /// A page of the report, which may take several pages of the output.
@@ -584,7 +631,9 @@ impl Flow {
     /// Lays out these columns of all rows.
     fn columns(&mut self, id: &str, table: &Table, columns: &[Column], shaper: &mut Shaper) -> Result<(), LayoutError> {
         let titles = cells(&table.titles, columns, &TITLE, shaper)?;
-        let header = row_height(&titles) + RULE;
+        // A table of facts has no titles, and gets no empty row for them.
+        let bare = table.titles.iter().all(|title| title.text.is_empty());
+        let header = if bare { RULE } else { row_height(&titles) + RULE };
         // Every page has room for the header and for at least one line.
         let page = self.body.height - self.foot_height();
         if page < header + ROW + RULE {
@@ -612,7 +661,9 @@ impl Flow {
                     let within = !open && (r > 0 || from > 0);
                     if !open {
                         shaper.count(repeated)?;
-                        self.row(id, columns, &all_lines(&titles), &TITLE);
+                        if !bare {
+                            self.row(id, columns, &all_lines(&titles), &TITLE);
+                        }
                         self.rule(id, columns);
                         open = true;
                     }
@@ -690,8 +741,9 @@ type Row = Vec<Vec<Vec<ShapedRun>>>;
 /// The cells of `row` in these columns.
 fn cells(row: &[Shown], columns: &[Column], style: &Style, shaper: &mut Shaper) -> Result<Row, LayoutError> {
     let cell = |column: &Column| {
-        let Some(Shown { text, whole }) = row.get(column.number) else { return Ok(Vec::new()) };
+        let Some(Shown { text, whole, strong }) = row.get(column.number) else { return Ok(Vec::new()) };
         let all = 0..text.len();
+        let style = if *strong { &TITLE } else { style };
         shaper.wrap(text, if *whole { std::slice::from_ref(&all) } else { &[] }, style, column.width - 2 * PAD.0)
     };
     columns.iter().map(cell).collect()
@@ -734,8 +786,8 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
     for (number, title) in table.titles.iter().enumerate() {
         let mut widths = Widths { number, least: 0, good: 0, most: 0 };
         let cells = table.groups.iter().flatten().filter_map(|row| row.get(number));
-        for (shown, style, good) in
-            std::iter::once((title, &TITLE, TITLE_WIDTH)).chain(cells.map(|cell| (cell, &CELL, COLUMN)))
+        for (shown, style, good) in std::iter::once((title, &TITLE, TITLE_WIDTH))
+            .chain(cells.map(|cell| (cell, if cell.strong { &TITLE } else { &CELL }, COLUMN)))
         {
             let needs = shaper.needs(&shown.text, style)?;
             let least = if shown.whole { needs.part } else { needs.part.min(NARROW) } + 2 * PAD.0;
