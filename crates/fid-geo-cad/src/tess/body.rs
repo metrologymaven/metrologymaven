@@ -27,7 +27,11 @@
 //!    and in one mesh it would be one edge with four triangles. All but the first of them, in the order of the
 //!    faces, get a point of their surface on the middle and are refined once more; and all of them where the
 //!    edge is a boundary of some face.
-//! 6. The flag to stop is looked at between the steps, before each face and before each point of the
+//! 6. In a face that is narrower than the chordal tolerance, as a ring with a thin wall, the chords of its two
+//!    sides cross. When a face fails with a reason that this can have, its edges are sampled up to [`FINER`]
+//!    times more closely, each time at a sixteenth of the tolerance before, until it has a mesh. When any
+//!    face gets one, the whole body is meshed again with these edges, because the faces beside them share them.
+//! 7. The flag to stop is looked at between the steps, before each face and before each point of the
 //!    refinement; not within the derivation of the trim curves, the sampling of the edges and the first mesh
 //!    of a face.
 //!
@@ -39,7 +43,9 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::BTreeMap;
 
-use super::edge::{curve_point, tessellate_edges, EdgeReport, EdgeTess, EdgeTessError, EdgeTessParams};
+use super::edge::{
+    curve_point, tessellate_edges, tessellate_edges_finer, EdgeReport, EdgeTess, EdgeTessError, EdgeTessParams,
+};
 use super::face::{dot3, mesh_face, norm3, unit_normal, FaceFailReason, FaceMesh, FaceMeshParams, VertexRef};
 use super::refine::{refine_until, RefineParams, ToleranceCause, DEFAULT_MAX_TRIS_FACE};
 use crate::topo::model::{Body, CoedgeIx, FaceIx, Sense, TopologyId};
@@ -54,6 +60,11 @@ pub const ANGULAR_RANGE_RAD: [f64; 2] = [0.01, 1.0];
 pub const MAX_TRIS_BODY: usize = 50_000_000;
 /// The part of the chordal tolerance that the edges get.
 pub const EDGE_SHARE: f64 = 0.5;
+
+/// How often the edges of a face without a mesh are sampled more closely.
+pub const FINER: usize = 3;
+/// No edge is sampled at less than this for the sake of a narrow face, metres.
+const FINEST_M: f64 = 1e-8;
 
 /// The tolerances of a body mesh, with a bound on the triangles of one face and of all of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -172,7 +183,7 @@ struct Done {
 
 struct Job<'a> {
     body: &'a Body,
-    pcurves: Pcurves,
+    pcurves: &'a Pcurves,
     edges: EdgeTess,
     faces: Vec<FaceIx>,
     face: FaceMeshParams,
@@ -231,7 +242,7 @@ impl Job<'_> {
     }
 
     fn one(&self, face: FaceIx) -> Done {
-        let mut mesh = match mesh_face(self.body, &self.pcurves, &self.edges, face, &self.face) {
+        let mut mesh = match mesh_face(self.body, self.pcurves, &self.edges, face, &self.face) {
             Ok(mesh) => mesh,
             Err(e) => return Done { mesh: Err(e.reason), coarse: None, achieved: [0.0; 2] },
         };
@@ -397,19 +408,26 @@ pub fn tessellate(
     };
     let mut faces: Vec<FaceIx> = (0..body.faces().len()).map(FaceIx::at).collect();
     faces.sort_by(|a, b| body.face(*a).map(|f| f.id()).cmp(&body.face(*b).map(|f| f.id())));
-    let job = Job {
+    let max_tris_body = tolerance.max_tris_body;
+    let start = |edges, faces| Job {
         body,
-        pcurves,
+        pcurves: &pcurves,
         edges,
         faces,
         face,
         refine,
         next: AtomicUsize::new(0),
         triangles: AtomicUsize::new(0),
-        max_tris_body: tolerance.max_tris_body,
+        max_tris_body,
         cancel,
     };
+    let mut job = start(edges, faces);
     let mut done = job.all(threads);
+    if let Some(finer) = finer_edges(&job, &done, &edge, &start)? {
+        let edges = tessellate_edges_finer(body, &pcurves, &edge, &finer).map_err(TessError::Edges)?;
+        job = start(edges, job.faces);
+        done = job.all(threads);
+    }
     job.part(&mut done);
     go_on()?;
     if job.triangles.load(Ordering::Relaxed) > tolerance.max_tris_body {
@@ -419,6 +437,73 @@ pub fn tessellate(
         return Err(TessError::Incomplete);
     }
     join(&job, frame, done)
+}
+
+/// Rule 6: the chordal tolerance of each edge that has one of its own, if that gives any more face a mesh.
+fn finer_edges<'a>(
+    job: &Job<'a>,
+    done: &[(usize, Done)],
+    params: &EdgeTessParams,
+    start: &dyn Fn(EdgeTess, Vec<FaceIx>) -> Job<'a>,
+) -> Result<Option<Vec<Option<f64>>>, TessError> {
+    let crossed = |r: &FaceFailReason| {
+        matches!(
+            r,
+            FaceFailReason::SelfIntersectingBoundary
+                | FaceFailReason::CentroidNotInside { .. }
+                | FaceFailReason::BoundaryNotConforming
+                | FaceFailReason::OrientationMismatch
+                | FaceFailReason::Cut
+        )
+    };
+    let mut left: Vec<FaceIx> = Vec::new();
+    for (place, d) in done {
+        if let (Some(&face), Err(reason)) = (job.faces.get(*place), &d.mesh) {
+            if crossed(reason) {
+                left.push(face);
+            }
+        }
+    }
+    let mut out = vec![None; job.body.edges().len()];
+    let mut any = false;
+    let mut chordal_m = params.chordal_m;
+    for _ in 0..FINER {
+        chordal_m *= 0.0625;
+        if left.is_empty() || chordal_m < FINEST_M || job.is_over() {
+            break;
+        }
+        let mut trial = out.clone();
+        for &face in &left {
+            finer(job.body, face, chordal_m, &mut trial);
+        }
+        // More samples than allowed: this face stays without a mesh.
+        let Ok(edges) = tessellate_edges_finer(job.body, job.pcurves, params, &trial) else { break };
+        let attempt = start(edges, left);
+        let mut still = Vec::new();
+        for &face in &attempt.faces {
+            match mesh_face(job.body, job.pcurves, &attempt.edges, face, &job.face) {
+                Ok(_) => {
+                    any = true;
+                    finer(job.body, face, chordal_m, &mut out);
+                }
+                Err(e) if crossed(&e.reason) => still.push(face),
+                Err(_) => {}
+            }
+        }
+        left = still;
+    }
+    Ok(any.then_some(out))
+}
+
+/// Gives the edges of a face a chordal tolerance of their own, unless they have a smaller one.
+fn finer(body: &Body, face: FaceIx, chordal_m: f64, out: &mut [Option<f64>]) {
+    let loops = body.face(face).map_or(&[][..], |f| f.loops());
+    for &c in loops.iter().filter_map(|&l| body.r#loop(l)).flat_map(|l| l.coedges()) {
+        let Some(slot) = body.coedge(c).and_then(|c| out.get_mut(c.edge().index())) else { continue };
+        if slot.is_none_or(|t| chordal_m < t) {
+            *slot = Some(chordal_m);
+        }
+    }
 }
 
 /// One mesh from the faces.

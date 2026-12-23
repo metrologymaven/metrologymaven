@@ -95,7 +95,9 @@
 //!    sphere pole: two chart points of one surface point) has zero area in 3-D and is dropped
 //!    ([`FaceNote::PoleTrianglesDropped`]). Triangles are counterclockwise in uv for a `Same`
 //!    face and reversed for a `Reversed` one. Then, for every triangle: its centroid
-//!    `((a + b) + c) / 3` in uv must be [`TrimClass::Inside`] at `trim_tol_m`
+//!    `((a + b) + c) / 3` in uv must be [`TrimClass::Inside`] at `trim_tol_m`, or lie no farther from a trim
+//!    curve than a boundary segment, which is straight in the chart, is from its edge: beside a curve
+//!    that bows into the face a narrow triangle can lie between the two
 //!    ([`FaceFailReason::CentroidNotInside`], REQ-003), and its 3-D normal
 //!    `(B - A) x (C - A)` must agree with the face's outward normal `+-(S_u x S_v)` at the
 //!    centroid by more than [`ORIENT_MARGIN`] times the product of their lengths
@@ -1753,6 +1755,25 @@ pub(super) fn seed_grid(
     Ok(out)
 }
 
+/// How far the boundary segments, straight lines of the chart, are from the edges they stand for at most.
+fn bow(body: &Body, edges: &EdgeTess, face: FaceIx, s: Surf<'_>, bpts: &[BPt], segs: &[(usize, usize, bool)]) -> f64 {
+    let mut most = 0.0;
+    for &(a, b, _) in segs.iter().filter(|s| s.2) {
+        let at = |i: usize| Some((bpts.get(i)?.uv, *edges.points.get(usize::try_from(bpts.get(i)?.ix).ok()?)?));
+        let (Some((ua, pa)), Some((ub, pb))) = (at(a), at(b)) else { continue };
+        for w in [0.25, 0.5, 0.75] {
+            let on = |a: f64, b: f64| (1.0 - w) * a + w * b;
+            let Ok(p) = s.point([on(ua[0], ub[0]), on(ua[1], ub[1])]) else { continue };
+            let chord = core::array::from_fn(|i| on(pa[i], pb[i]));
+            most = norm3(sub3(p, chord)).map_or(most, |d| larger(most, d));
+        }
+    }
+    let loops = body.face(face).map_or(&[][..], |f| f.loops());
+    let coedges = loops.iter().filter_map(|&l| body.r#loop(l)).flat_map(|l| l.coedges());
+    let edge = coedges.filter_map(|&c| edges.edges.get(body.coedge(c)?.edge().index()));
+    most + edge.map(|e| e.achieved_m).filter(|e| e.is_finite()).fold(0.0, larger)
+}
+
 /// One attempt; `params` are the caller's and those the seeds are set for.
 fn run(
     body: &Body,
@@ -2125,6 +2146,7 @@ fn run(
             rim = if d.is_finite() { larger(rim, d) } else { rim };
         }
     }
+    let bow = bow(body, edges, face, s, &bpts, &segs);
     let hull = match s {
         Surf::N(n) => Some(Hull::of(n)),
         Surf::A(_) => None,
@@ -2159,10 +2181,19 @@ fn run(
         let cu = [(uvs[0][0] + uvs[1][0]) + uvs[2][0], (uvs[0][1] + uvs[1][1]) + uvs[2][1]];
         let c = [cu[0] / 3.0, cu[1] / 3.0];
         let own = chart.own_uv(c)?;
-        match classify_uv(&trim, own[0], own[1], params.trim_tol_m).map_err(Fail::Trim)? {
-            TrimClass::Inside => checks.centroids_inside += 1,
-            class => return Err(Fail::CentroidNotInside { class }),
+        let class = classify_uv(&trim, own[0], own[1], params.trim_tol_m).map_err(Fail::Trim)?;
+        if class != TrimClass::Inside {
+            // Beside a rim that bows into the face (rule 8).
+            if bow <= params.trim_tol_m {
+                return Err(Fail::CentroidNotInside { class });
+            }
+            cdt.tick(trim.effort())?;
+            let near = classify_uv(&trim, own[0], own[1], params.trim_tol_m + bow).map_err(Fail::Trim)?;
+            if near != TrimClass::OnBoundary {
+                return Err(Fail::CentroidNotInside { class });
+            }
         }
+        checks.centroids_inside += 1;
         let (_, dsu, dsv) = eval1(s, c)?;
         let nf = cross(dsu, dsv);
         let nf = [sign * nf[0], sign * nf[1], sign * nf[2]];

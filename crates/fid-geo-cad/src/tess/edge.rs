@@ -860,6 +860,16 @@ fn coedge_uv(
 /// docs). `pcurves` must be [`derive_pcurves`](crate::derive_pcurves) of this body; the
 /// caller chooses its tolerance.
 pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams) -> Result<EdgeTess, EdgeTessError> {
+    tessellate_edges_finer(body, pcurves, params, &[])
+}
+
+/// As [`tessellate_edges`], with a smaller chordal tolerance of their own for edges that have one at their place.
+pub(super) fn tessellate_edges_finer(
+    body: &Body,
+    pcurves: &Pcurves,
+    params: &EdgeTessParams,
+    finer: &[Option<f64>],
+) -> Result<EdgeTess, EdgeTessError> {
     params.check()?;
     let n_edges = body.edges().len();
     if pcurves.curves.len() != body.coedges().len() || pcurves.charts.len() != body.faces().len() {
@@ -887,6 +897,10 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut reports: Vec<EdgeReport> = Vec::new();
     let mut slots: Vec<Option<EdgeSamples>> = vec![None; n_edges];
+    let of = |e: usize| {
+        let chordal_m = finer.get(e).copied().flatten().unwrap_or(params.chordal_m);
+        EdgeTessParams { chordal_m, ..*params }
+    };
     let limit = params.max_samples;
     let too_many = EdgeTessError::Sample(SampleError::TooManySamples { limit });
 
@@ -906,7 +920,7 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
                 reports.push(EdgeReport::NoEdgeCurve { edge: eix });
                 None
             }
-            Some(c) => match sample_curve(c, range, params) {
+            Some(c) => match sample_curve(c, range, &of(e)) {
                 Ok(s) => Some(s),
                 Err(SampleError::CurveEval { t }) => {
                     reports.push(EdgeReport::CurveEval { edge: eix, t });

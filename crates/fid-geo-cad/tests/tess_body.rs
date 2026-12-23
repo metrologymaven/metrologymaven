@@ -115,3 +115,27 @@ fn ac4_tolerances_limits_and_a_stop_are_errors() {
     assert!(matches!(t.coarse_faces[..], [_]) && t.mesh.triangle_count() > 0, "{:?}", t.coarse_faces);
     assert!(t.mesh.facts().closed);
 }
+
+/// A ring with a wall that is thinner than the chordal tolerance: at the chords of the tolerance its two circles
+/// would cross. Its edges are sampled more closely, and it keeps all of its faces.
+#[test]
+fn a_thin_ring_keeps_its_faces() {
+    let text = std::fs::read_to_string("../../fixtures/geo/cad/tess/analytic_set/washer.json").unwrap();
+    for wall in [1e-3, 1e-4, 2e-5, 2e-6] {
+        let inner = format!("{}", 0.02 - wall);
+        let ring = text.replace(" 0.008", &format!(" {inner}"));
+        let b = common::builder(&common::parsed(ring.as_bytes())).build().unwrap();
+        for chordal in [1e-3, 1e-4, 1e-5] {
+            let tolerance = TessTolerance::new(chordal, 1.0);
+            let t = tessellate(&b, FrameRef::from_bytes([7; 16]), tolerance, 2, &AtomicBool::new(false)).unwrap();
+            assert!(t.is_closed() && t.failed_faces.is_empty(), "{wall} {chordal}: {:?}", t.failed_faces);
+            assert!(
+                t.achieved_chordal_m <= chordal && t.coarse_faces.is_empty(),
+                "{wall} {chordal}: {:?}",
+                t.coarse_faces
+            );
+            let want = std::f64::consts::PI * (0.02_f64.powi(2) - (0.02_f64 - wall).powi(2)) * 0.01;
+            assert!((volume(&t) - want).abs() < 0.3 * want, "{wall} {chordal}: {} {want}", volume(&t));
+        }
+    }
+}

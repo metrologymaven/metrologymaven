@@ -170,11 +170,15 @@ impl J {
 }
 
 pub fn load(rel: &str) -> J {
-    let text = std::fs::read(format!("{DIR}{rel}")).unwrap();
-    let mut p = Parser { s: &text, i: 0 };
+    parsed(&std::fs::read(format!("{DIR}{rel}")).unwrap())
+}
+
+/// The value that a JSON text holds.
+pub fn parsed(text: &[u8]) -> J {
+    let mut p = Parser { s: text, i: 0 };
     let v = p.value();
     p.ws();
-    assert_eq!(p.i, text.len(), "trailing bytes in {rel}");
+    assert_eq!(p.i, text.len(), "trailing bytes");
     v
 }
 

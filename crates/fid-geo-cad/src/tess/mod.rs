@@ -29,7 +29,7 @@ mod span;
 
 pub use body::{
     tessellate, FaceIssue, FaceProblem, TessError, TessTolerance, Tessellation, ANGULAR_RANGE_RAD, CHORDAL_RANGE_M,
-    EDGE_SHARE, MAX_TRIS_BODY,
+    EDGE_SHARE, FINER, MAX_TRIS_BODY,
 };
 pub use edge::{
     sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess, EdgeTessError,
