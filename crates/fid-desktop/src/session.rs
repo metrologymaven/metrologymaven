@@ -17,7 +17,8 @@ use crate::{names, triad, worst};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{
-    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NO_DATA_COLOURS,
+    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NEIGHBOUR_COLOUR,
+    NO_DATA_COLOURS,
 };
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
@@ -91,6 +92,8 @@ struct ViewportChrome {
     read_only: bool,
     /// The deviation fields whose colours are shown.
     keys: Vec<Key3d>,
+    /// Something without a colour map is drawn beside one that has a map.
+    neighbour: bool,
     /// The viewport is too small for a key.
     key_missing: bool,
     /// How little of the keys is on show, see [`KEY_LEVELS`].
@@ -111,6 +114,9 @@ struct Key3d {
     /// The names in the tree of the scan and of the field.
     scan: String,
     name: String,
+    /// The same for the title, cut where they are too long.
+    short_scan: String,
+    short_name: String,
     unit: &'static str,
     rows: Vec<KeyRow>,
     no_data: u64,
@@ -288,6 +294,8 @@ struct ViewportText {
     unsigned: MessageId,
     /// The other keys have other scales, and what a key without room leaves out.
     other_scale: MessageId,
+    /// What the colour of a body without a map is.
+    neighbour: MessageId,
     more: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
@@ -388,7 +396,19 @@ pub struct Session {
     /// What the coloured surfaces were made from and compared with, which the view leaves out
     /// until it is asked for: it would cover the colours.
     behind: BTreeSet<String>,
-    /// The elements of `behind` that are shown.
+    /// The scans that would lie in another one of the same part, see [`Moves::aside`].
+    aside: BTreeSet<String>,
+    /// The names of those that have just gone from the view for it.
+    gone: Vec<String>,
+    /// What was selected when a fit was made: that is not chosen for the comparison after it.
+    before_fit: Option<BTreeSet<String>>,
+    /// The names of the rows of the tree, alone and with what they stand in, to tell cut ones apart.
+    names: Vec<String>,
+    /// Something was committed in this window.
+    has_changed: bool,
+    /// The commands that were refused and have not succeeded since.
+    refused: BTreeSet<String>,
+    /// The elements of `behind` and `aside` that are shown.
     uncovered: BTreeSet<String>,
     /// The size of the view, the scale and the fields for which the keys were last made to fit.
     key_room: Option<KeyRoom>,
@@ -634,6 +654,12 @@ impl Session {
             saved_off: BTreeSet::new(),
             unfitted: true,
             behind: BTreeSet::new(),
+            aside: BTreeSet::new(),
+            gone: Vec::new(),
+            before_fit: None,
+            names: Vec::new(),
+            has_changed: false,
+            refused: BTreeSet::new(),
             uncovered: BTreeSet::new(),
             key_room: None,
             key_share: 0.,
@@ -688,6 +714,8 @@ impl Session {
         let (rows, labels) = self.with_view(rows.clone());
         let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits)).unwrap_or_default();
         lock(&self.rail).update_without(&rows, &replaced);
+        self.list_failed_fits(&labels, &replaced);
+        self.names = labels.values().cloned().collect();
         let set = {
             let mut tree = lock(&self.tree);
             tree.set_labels(labels);
@@ -695,6 +723,11 @@ impl Session {
         };
         if let Err(e) = set {
             self.out_of_date(e.code(), &e.to_string());
+        }
+        {
+            let tree = lock(&self.tree);
+            let paths = tree.rows().filter(|r| r.parent.is_some()).filter_map(|r| names::path(&tree, &r.entity_id));
+            self.names.extend(paths);
         }
         self.name_missing();
         self.name_keys();
@@ -810,7 +843,7 @@ impl Session {
         let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
         for row in &mut rows {
             let id = &row.entity_id;
-            row.visible &= !hidden.contains(id) && (!self.behind.contains(id) || self.uncovered.contains(id));
+            row.visible &= !hidden.contains(id) && (!self.is_kept_back(id) || self.uncovered.contains(id));
         }
         (rows, labels)
     }
@@ -848,6 +881,12 @@ impl Session {
             if titles.len() == keys.len() {
                 break;
             }
+        }
+        // Names that leave room for the part, and still tell one from the other. The tree and the details have
+        // them whole.
+        let short = |name: &str| names::cut(name, &self.names, "...", |t| t.chars().count() <= KEY_NAME_CHARS);
+        for key in keys.iter_mut() {
+            (key.short_scan, key.short_name) = (short(&key.scan), short(&key.name));
         }
     }
 
@@ -942,10 +981,30 @@ impl Session {
     /// Says what the alignment that was just made came to: the row in the tree alone is easy to miss.
     fn tell_fit(&mut self) {
         let Some(frame) = &self.frame else { return };
-        let Some(fit) = self.fitted.and_then(|id| frame.fits.iter().find(|f| f.id == id)) else { return };
-        let said = fits::told(frame, fit, &lock(&self.tree), self.text.as_ref());
-        self.fitted = None;
-        self.say(&said);
+        let fit = self.fitted.take().and_then(|id| frame.fits.iter().find(|f| f.id == id));
+        if fit.is_some_and(fits::is_usable) {
+            self.before_fit = Some(lock(&self.tree).selection().clone());
+        }
+        let mut said: Vec<String> =
+            fit.map(|fit| fits::told(frame, fit, &lock(&self.tree), self.text.as_ref())).into_iter().collect();
+        let gone = std::mem::take(&mut self.gone);
+        let names: BTreeSet<String> = {
+            let tree = lock(&self.tree);
+            let scan = |id: &String| {
+                let row = tree.row(id)?;
+                let above = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group");
+                names::path(&tree, &above.unwrap_or(row).entity_id)
+            };
+            gone.iter().filter_map(scan).collect()
+        };
+        // Opening a project shows it as it is: only what went just now is told.
+        if !names.is_empty() && self.has_changed {
+            let names = names.into_iter().collect::<Vec<_>>().join(", ");
+            said.push(names::say(self.text.as_ref(), "desktop.view.aside", &Args::new().with_text("name", names)));
+        }
+        if !said.is_empty() {
+            self.say(&said.join(". "));
+        }
     }
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
@@ -955,7 +1014,6 @@ impl Session {
         let shown = || frame.fields.iter().filter(|f| !frame.hidden.contains_key(&f.element));
         let ids = |of: fn(&fid_compose::MappedField) -> Uuid| shown().map(|f| of(f).to_string()).collect();
         self.behind = names::behind(&frame.made, &ids(|f| f.element), &ids(|f| f.field));
-        self.uncovered.retain(|id| self.behind.contains(id));
         let mut scene = frame.scene.clone();
         let mut left_out = 0_usize;
         let mut keep = |id: &Uuid| {
@@ -966,9 +1024,41 @@ impl Session {
         };
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
-        lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
         let moves = Moves::of(frame);
         moves.apply(&mut scene);
+        let mut aside: BTreeSet<String> = moves.aside(&scene).iter().map(ToString::to_string).collect();
+        // One that the view hides has no place now, and is still the one that was asked for.
+        let hidden = |id: &&String| frame.hidden.keys().any(|h| h.to_string() == **id);
+        aside.extend(self.aside.iter().filter(hidden).cloned());
+        let is_new = |id: &&String| !self.aside.contains(*id);
+        let mut gone: Vec<String> = aside.iter().filter(is_new).cloned().collect();
+        self.aside = aside;
+        // Who has asked for one sees it, until another scan is put in the same place.
+        self.uncovered.retain(|id| self.behind.contains(id) || (self.aside.contains(id) && !gone.contains(id)));
+        gone.retain(|id| !self.uncovered.contains(id));
+        self.gone = gone;
+        let shows = |id: &Uuid| {
+            let id = id.to_string();
+            !self.aside.contains(&id) || self.uncovered.contains(&id)
+        };
+        scene.meshes.retain(|m| shows(&m.entity));
+        scene.points.retain(|(id, _)| shows(id));
+        scene.lines.retain(|l| shows(&l.entity));
+        // Without a coloured part in the view nothing has to stand back from it.
+        let is_drawn =
+            |id: &Uuid| scene.meshes.iter().any(|m| m.entity == *id) || scene.points.iter().any(|(e, _)| e == id);
+        if !frame.fields.iter().any(|f| is_drawn(&f.element)) {
+            let grey = fid_compose::neighbour_colour();
+            let own = |c: &mut [f32; 3]| {
+                if *c == grey {
+                    *c = fid_compose::BODY;
+                }
+            };
+            scene.meshes.iter_mut().flat_map(|m| &mut m.triangles).for_each(|t| own(&mut t.colour));
+            scene.points.iter_mut().flat_map(|(_, all)| all).for_each(|p| own(&mut p.colour));
+        }
+        let target_shown = self.uncovered.iter().any(|id| self.behind.contains(id));
+        lock(&self.chrome).reference = (left_out > 0).then_some(target_shown);
         // Another set of bodies can hide a place that was seen, or show one that was hidden; and one that
         // has moved is somewhere else.
         let has_moved = self.moves.as_ref().is_some_and(|before| *before != moves);
@@ -986,6 +1076,11 @@ impl Session {
         if let Some(button) = again {
             self.show_extreme(&button);
         }
+    }
+
+    /// Whether an element is left out of the view although it is switched on.
+    fn is_kept_back(&self, id: &str) -> bool {
+        self.behind.contains(id) || self.aside.contains(id)
     }
 
     /// Shows or leaves out elements behind the coloured surfaces. The project does not change.
@@ -1027,6 +1122,8 @@ impl Session {
                     field,
                     scan,
                     name,
+                    short_scan: String::new(),
+                    short_name: String::new(),
                     unit: f.unit(),
                     rows,
                     no_data: f.no_data,
@@ -1059,6 +1156,9 @@ impl Session {
         self.mark = self.mark.filter(named);
         self.content += u64::from(!same_colours(&chrome.keys, &keys));
         chrome.keys = keys;
+        let plain = |id: &Uuid| !chrome.keys.iter().any(|k| k.element == id.to_string());
+        let beside = self.scene.meshes.iter().map(|m| &m.entity).chain(self.scene.points.iter().map(|(id, _)| id));
+        chrome.neighbour = !chrome.keys.is_empty() && beside.into_iter().any(plain);
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
         drop(chrome);
@@ -1079,14 +1179,32 @@ impl Session {
         let _ = lock(&self.problems).push_diagnostic(ProblemSeverity::Error, None, diagnostic);
     }
 
+    /// Lists the fits that failed and were not replaced by a better one, as long as that is so.
+    fn list_failed_fits(&self, labels: &BTreeMap<String, String>, replaced: &BTreeSet<String>) {
+        lock(&self.problems).clear_source(fid_shell::ProblemSource::CataloguedState);
+        for fit in self.frame.iter().flat_map(|f| f.fits.iter()) {
+            let failed = !matches!(fit.status.as_str(), "ok" | "outdated") && !replaced.contains(&fit.id.to_string());
+            if !failed {
+                continue;
+            }
+            let name = |id: Option<Uuid>| id.and_then(|id| labels.get(&id.to_string()).cloned()).unwrap_or_default();
+            let args = Args::new().with_text("scan", name(fit.measured)).with_text("target", name(fit.reference));
+            let id = if fit.status == "not_converged" { "desktop.fit.failed_to_settle" } else { "desktop.fit.failed" };
+            let said = names::say(self.text.as_ref(), id, &args);
+            self.list("fit", &said, fid_shell::ProblemSource::CataloguedState);
+        }
+    }
+
     /// Says something to the person in the problems panel: a sentence, without a code.
     fn remark(&self, key: &str, text: &str) {
+        self.list(key, text, fid_shell::ProblemSource::Diagnostic);
+    }
+    fn list(&self, key: &str, text: &str, source: fid_shell::ProblemSource) {
         let (Ok(reason), Ok(message)) =
             (fid_shell::ReasonCode::parse(&format!("desktop.{key}")), MessageId::parse("desktop.note"))
         else {
             return;
         };
-        let source = fid_shell::ProblemSource::Diagnostic;
         let args = Args::new().with_text("text", text);
         let severity = ProblemSeverity::Info;
         let note =
@@ -1167,11 +1285,17 @@ impl Session {
                     },
                     _ => None,
                 };
+                self.has_changed = true;
+                // What was refused and is done now is no problem any more.
+                if self.refused.remove(&reply.command_id) && self.refused.is_empty() {
+                    lock(&self.problems).clear_source(fid_shell::ProblemSource::BusError);
+                }
                 // What was listed before may not hold, also when the new head cannot be read.
                 lock(&self.findings).project_changed();
                 self.refresh();
             }
             Outcome::Failed => {
+                self.refused.insert(reply.command_id.clone());
                 self.note(reply);
                 // A form that came back says it itself.
                 if self.dialog.is_none() {
@@ -2026,6 +2150,9 @@ impl Session {
                         let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
                         samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
                     }
+                    if let Some(grey) = hex(NEIGHBOUR_COLOUR) {
+                        samples.insert(format!("viz.viewport/{id}_neighbour"), (grey, Pattern::Plain));
+                    }
                     // The mark lies over any band, so its sample has the background of the map.
                     if let [Some(ground), Some(dark), Some(light)] = [MAP_BACKGROUND, [0; 3], [255; 3]].map(hex) {
                         samples.insert(format!("viz.viewport/{id}_outside"), (ground, Pattern::Crossed([dark, light])));
@@ -2042,7 +2169,7 @@ impl Session {
         let status: Vec<UiNode> = lock(&self.status).render_chrome_nodes(context, text)?;
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
         let focus = self.focus.as_ref().map(WidgetId::as_str);
-        let look = Look { tokens, scale, focus, hover: self.hover.as_deref(), whole: self.whole };
+        let look = Look { tokens, scale, focus, hover: self.hover.as_deref(), whole: self.whole, names: &self.names };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
         let near = lock(&self.notice).near.clone();
@@ -2234,7 +2361,8 @@ impl Session {
             "edges" => MeshDisplayMode::ShadedEdges,
             "reference" => {
                 let all: Vec<String> = self.behind.iter().cloned().collect();
-                return self.uncover(&all, self.uncovered.is_empty());
+                let shown = self.uncovered.iter().any(|id| self.behind.contains(id));
+                return self.uncover(&all, !shown);
             }
             _ => return self.show_extreme(name),
         };
@@ -2255,10 +2383,10 @@ impl Session {
             return self.press_group(entity);
         }
         let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
-        if self.behind.contains(entity) && hidden {
+        if self.is_kept_back(entity) && hidden {
             // Shown by the view and kept back by the colours it would cover: one press does both.
             self.uncovered.insert(entity.to_string());
-        } else if self.behind.contains(entity) {
+        } else if self.is_kept_back(entity) {
             self.uncover(&[entity.to_string()], !self.uncovered.contains(entity));
             return Ok(());
         }
@@ -2294,10 +2422,17 @@ impl Session {
             let tree = lock(&self.tree);
             (tree.shapes(group), tree.row(group).is_some_and(|r| r.visible))
         };
+        // A scan that made room for another one comes back alone: what it was made from would cover it.
+        let aside: Vec<String> =
+            shapes.iter().filter(|id| self.aside.contains(*id) && !self.uncovered.contains(*id)).cloned().collect();
+        if !visible && !aside.is_empty() {
+            self.uncover(&aside, true);
+            return Ok(());
+        }
         let hidden: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.hidden.keys()).map(ToString::to_string).collect();
         if !visible {
-            let kept: Vec<String> = shapes.iter().filter(|id| self.behind.contains(*id)).cloned().collect();
+            let kept: Vec<String> = shapes.iter().filter(|id| self.is_kept_back(id)).cloned().collect();
             self.uncover(&kept, true);
         }
         let saved: Vec<CValue> =
@@ -2501,17 +2636,26 @@ impl Session {
         self.dialogs.set_context(picked, self.read_only);
         let elements: Vec<Offered> = {
             let tree = lock(&self.tree);
+            // Who has fitted a scan and goes on to compare means that one, and not what was selected before.
+            let compares = command.name().starts_with("compare.") || command.name() == "align.run_bestfit";
+            let is_old = compares && self.before_fit.as_ref() == Some(tree.selection());
             let offered = |r: &fid_shell::TreeRowModel| Offered {
                 id: r.entity_id.clone(),
                 // After those of all that it stands in, as "Surface" alone can be any.
                 label: names::path(&tree, &r.entity_id).unwrap_or_else(|| r.name.clone()),
                 kind: r.kind.clone(),
-                selected: tree.selection().contains(&r.entity_id),
+                selected: !is_old && tree.selection().contains(&r.entity_id),
             };
             tree.rows().map(offered).collect()
         };
         let mut units = self.units();
         let mut args = args.clone();
+        // What a fit that failed advises is about the same two parts.
+        let failed = self.frame.iter().flat_map(|f| f.fits.last()).find(|f| f.status != "ok");
+        if let Some(fit) = failed.filter(|_| command.name() == "align.run_prealign" && args.is_empty()) {
+            let parts = [("measured", fit.measured), ("reference", fit.reference)];
+            args.extend(parts.into_iter().filter_map(|(n, id)| Some((n.to_string(), CValue::Str(id?.to_string())))));
+        }
         if command.name() == crate::scale::COMMAND {
             // The scale that is on show: of the field that is given or selected, or else of the only one.
             let fields = || self.frame.iter().flat_map(|f| f.fields.iter());
@@ -2965,6 +3109,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
         unsigned: msg("desktop.key.unsigned_target")?,
         other_scale: msg("desktop.key.other_scale")?,
+        neighbour: msg("desktop.key.neighbour")?,
         more: msg("desktop.key.more")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
@@ -3062,7 +3207,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
     });
     ui.viewport_slot("canvas", text.canvas.clone(), "active");
     for (k, key) in chrome.keys.iter().enumerate() {
-        draw_key(ui, text, key, &key_id(k), chrome.key_level);
+        let beside = chrome.neighbour && k + 1 == chrome.keys.len();
+        draw_key(ui, text, key, &key_id(k), chrome.key_level, beside);
     }
 }
 
@@ -3070,29 +3216,20 @@ fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
     Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
 }
 
-/// A name that leaves room for the part: a long one without its middle. The tree and the details have it whole.
-fn short(name: &str) -> String {
-    const MOST: usize = 44;
-    let letters: Vec<char> = name.chars().collect();
-    if letters.len() <= MOST {
-        return name.to_string();
-    }
-    let half = (MOST - 3) / 2;
-    let end = letters.len() - half;
-    letters[..half].iter().chain(&['.'; 3]).chain(&letters[end..]).collect()
-}
+/// The most characters of a name in the title of a key.
+const KEY_NAME_CHARS: usize = 44;
 
 /// How much of the keys is on show: everything; no notes and counts; of the bands only the ends and the middle;
 /// short names; nothing but these bands, and a word where the rest is; and without that word.
 const KEY_LEVELS: u8 = 6;
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8) {
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, neighbour: bool) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
     let small = &text.small;
-    let (scan, name) = (short(&key.scan), short(&key.name));
+    let (scan, name) = (&key.short_scan, &key.short_name);
     let title = if level < 3 { title } else { small };
     let title =
-        ui.message(title, &Args::new().with_text("scan", &scan).with_text("name", &name).with_text("unit", key.unit));
+        ui.message(title, &Args::new().with_text("scan", scan).with_text("name", name).with_text("unit", key.unit));
     // In the title, where it takes no line from the other key.
     let title = match key.other_scale {
         true => ui.message(&text.other_scale, &Args::new().with_text("title", title.as_str())),
@@ -3159,6 +3296,9 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         if others > 0 || (level == 0 && not_judged == 0) {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(others)));
             line(ui, &format!("{id}_no_data"), label);
+        }
+        if neighbour {
+            line(ui, &format!("{id}_neighbour"), ui.message(&text.neighbour, &Args::new()));
         }
         // Which side is which. On the key itself, because the wrong way round looks as good.
         if level < 4 {
@@ -3247,6 +3387,8 @@ mod tests {
             field: String::new(),
             scan: "Scan".into(),
             name: "Deviation".into(),
+            short_scan: "Scan".into(),
+            short_name: "Deviation".into(),
             unit: "mm",
             rows: Vec::new(),
             no_data: 0,

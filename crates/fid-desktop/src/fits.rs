@@ -40,6 +40,7 @@ pub(crate) fn offered(frame: Option<&DisplayFrame>) -> Vec<Fitted> {
     };
     fits.map(|f| Fitted {
         id: f.id.to_string(),
+        coarse: f.coarse,
         kin: f.measured.as_ref().map(kin).unwrap_or_default(),
         measured: f.measured.as_ref().map(id),
         reference: f.reference.as_ref().map(id),
@@ -114,28 +115,50 @@ pub(crate) struct Moves {
     /// The alignments that the picture cannot show, because the two stand on each other the other way round
     /// already or come from one scan.
     circles: BTreeSet<Uuid>,
+    /// The scans that were put somewhere: what each began with, what it stands on in the end, what it was put onto
+    /// on the way, and when. The newest of each only.
+    put: Vec<Put>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Put {
+    start: Uuid,
+    root: Uuid,
+    onto: BTreeSet<Uuid>,
+    at: (usize, usize),
 }
 
 impl Moves {
     pub fn of(frame: &DisplayFrame) -> Self {
         let coloured = frame.fields.iter().map(|f| f.element).collect();
-        let mut out = Self { of: BTreeMap::new(), from: beginnings(&frame.made), coloured, circles: BTreeSet::new() };
+        let mut out = Self {
+            of: BTreeMap::new(),
+            from: beginnings(&frame.made),
+            coloured,
+            circles: BTreeSet::new(),
+            put: Vec::new(),
+        };
         let mut onto = Onto::default();
         // Colours belong to the place in which they were computed. Of two parts that were put onto each other the
         // newer comparison or alignment says which stands still.
         let mut places: Vec<_> = Vec::new();
+        // The scans by the time in which each was put somewhere.
+        let mut when: Vec<(Uuid, usize)> = Vec::new();
         for field in frame.fields.iter() {
             let against = frame.made.iter().rfind(|m| m.element == field.field).and_then(|m| m.from.get(1));
             let place = against.zip(field.placed).map(|(target, pose)| (out.body(target), pose));
+            when.push((out.start(&field.element), field.at));
             places.push(((true, field.at), Body::Coloured(field.element), place, None));
             places.push(((false, field.at), Body::From(out.start(&field.element)), place, None));
         }
         for fit in frame.fits.iter().filter(|f| is_usable(f)) {
             if let (Some(measured), Some(target), Some(pose)) = (&fit.measured, &fit.reference, fit.pose) {
                 let place = Some((out.body(target), pose));
+                when.push((out.start(measured), fit.at));
                 places.push(((false, fit.at), Body::From(out.start(measured)), place, Some(fit.id)));
             }
         }
+        when.sort_by_key(|(_, at)| *at);
         // The newest first, and of what is as new the last.
         places.sort_by_key(|(order, ..)| *order);
         for (_, body, place, fit) in places.into_iter().rev() {
@@ -144,6 +167,24 @@ impl Moves {
             }
         }
         out.of = onto.places();
+        let begin = |body: &Body| match body {
+            Body::Coloured(id) => out.start(id),
+            Body::From(id) => *id,
+        };
+        let mut put: Vec<Put> = Vec::new();
+        for (order, (start, at)) in when.into_iter().enumerate() {
+            let mut on = BTreeSet::new();
+            let mut body = Body::From(start);
+            while let Some((next, _)) = onto.0.get(&body).copied().flatten() {
+                on.insert(begin(&next));
+                body = next;
+            }
+            put.retain(|p: &Put| p.start != start);
+            if !on.is_empty() {
+                put.push(Put { start, root: begin(&body), onto: on, at: (at, order) });
+            }
+        }
+        out.put = put;
         out
     }
 
@@ -159,6 +200,56 @@ impl Moves {
     }
     fn pose(&self, id: &Uuid) -> Option<&Transform> {
         self.of.get(&self.body(id))
+    }
+
+    /// The elements that would lie in another scan of the same part, or cover its colours: of the scans that stand on one target and take
+    /// the same room there, only the one that was fitted or compared last is shown. `scene` has them in their places.
+    pub fn aside(&self, scene: &Scene) -> BTreeSet<Uuid> {
+        type Box = [Point; 2];
+        let mut boxes: BTreeMap<Uuid, (Uuid, Box)> = BTreeMap::new();
+        let mut add = |id: &Uuid, at: &mut dyn Iterator<Item = Point>| {
+            let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let b = at.fold(none, |[lo, hi], p| {
+                [std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))]
+            });
+            boxes.insert(*id, (self.start(id), b));
+        };
+        scene.meshes.iter().for_each(|m| add(&m.entity, &mut m.vertices.iter().map(|v| v.position)));
+        scene.points.iter().for_each(|(id, all)| add(id, &mut all.iter().map(|p| p.position)));
+        // Two views of one side share little; two scans of the whole part nearly all.
+        let same_room = |a: &Box, b: &Box| {
+            (0..3).all(|k| {
+                let shared = a[1][k].min(b[1][k]) - a[0][k].max(b[0][k]);
+                let least = (a[1][k] - a[0][k]).min(b[1][k] - b[0][k]);
+                shared >= 0.5 * least
+            })
+        };
+        let mut out = BTreeSet::new();
+        for newest in &self.put {
+            let last = |p: &Put| p.root == newest.root && p.at > newest.at;
+            if self.put.iter().any(last) {
+                continue;
+            }
+            let own: Vec<&Box> = boxes.values().filter(|(start, _)| *start == newest.start).map(|(_, b)| b).collect();
+            for old in self.put.iter().filter(|p| p.root == newest.root && p.start != newest.start) {
+                if newest.onto.contains(&old.start) {
+                    continue;
+                }
+                let covered = |b: &Box| own.iter().any(|a| same_room(a, b));
+                let of = boxes.iter().filter(|(_, (start, b))| *start == old.start && covered(b));
+                out.extend(of.map(|(id, _)| *id));
+            }
+            // Beside colours nothing is drawn into them that was not even put there.
+            let is_coloured = |id: &Uuid| self.coloured.contains(id);
+            if boxes.iter().any(|(id, (start, _))| *start == newest.start && is_coloured(id)) {
+                let other = |(id, (start, b)): &(&Uuid, &(Uuid, Box))| {
+                    let known = self.put.iter().any(|p| p.start == *start) || newest.onto.contains(start);
+                    *start != newest.start && !known && !is_coloured(id) && own.iter().any(|a| same_room(a, b))
+                };
+                out.extend(boxes.iter().filter(other).map(|(id, _)| *id));
+            }
+        }
+        out
     }
 
     /// Moves what a scene shows. A point that cannot be moved stays where it is.
@@ -238,6 +329,17 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
             }
         }
         (false, ..) if fit.status == "ambiguous" => "desktop.fit.ambiguous",
+        (false, ..) if fit.status == "not_converged" && fit.rms_m.is_some() => {
+            // It began from where an earlier one had put the scan, so the same advice would lead in a circle.
+            let from = beginnings(&frame.made);
+            let start = |id: Option<Uuid>| id.map(|id| from.get(&id).copied().unwrap_or(id));
+            let same = |f: &&Fit| start(f.measured) == start(fit.measured) && f.reference == fit.reference;
+            if frame.fits.iter().filter(same).any(|f| f.at < fit.at && is_usable(f)) {
+                "desktop.fit.not_settled_again"
+            } else {
+                "desktop.fit.not_settled"
+            }
+        }
         (false, ..) => "desktop.fit.not_usable",
         (_, true, _) => "desktop.fit.coarse",
         (_, _, true) => "desktop.fit.poor",

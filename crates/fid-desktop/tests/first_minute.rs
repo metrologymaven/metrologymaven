@@ -394,7 +394,7 @@ fn a_file_that_is_refused_is_said_in_words() {
     let whole = files.join("block.3mf").to_string_lossy().into_owned();
     for (file, words) in [
         ("root:part/block.3mf", ""),
-        ("root:part/block.3mf", "This file is in the project already"),
+        ("root:part/block.3mf", "This file is in the project already, as block.3mf"),
         ("root:part/none.3mf", "There is no such file"),
         ("root:other/block.3mf", "No folder with this name is approved"),
         ("root:part/broken.3mf", "This file cannot be read"),

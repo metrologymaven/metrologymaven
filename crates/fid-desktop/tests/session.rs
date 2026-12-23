@@ -606,9 +606,9 @@ fn every_coloured_scan_has_its_own_key() {
     assert_eq!(keys(&mut session, "two-keys-hidden"), vec![left.clone()]);
     assert!(session.activate(&format!("viz.tree/{second}/visibility")));
     // Undo takes back showing, hiding and the second map, one after the other. Without its map the second scan has
-    // the usual scale, to 2 mm here.
-    let usual = of("Right", "-0.5000 to 0.5000");
-    for want in [vec![left.clone()], vec![own(&left), own(&right)], vec![own(&usual), own(&left)]] {
+    // that of the first, which was compared with the same.
+    let same = of("Right", "-0.1000 to 0.1000");
+    for want in [vec![left.clone()], vec![own(&left), own(&right)], vec![same.clone(), left.clone()]] {
         session.submit("journal.undo@1", obj(&[])).unwrap();
         assert_eq!(keys(&mut session, "two-keys-undone"), want);
     }
@@ -616,7 +616,7 @@ fn every_coloured_scan_has_its_own_key() {
     let again = compare(&mut session, &first, 0.0015);
     map(&mut session, &again, "0.0002");
     let shown = keys(&mut session, "two-keys-again");
-    assert_eq!((shown.len(), &shown[0]), (2, &own(&usual)));
+    assert_eq!((shown.len(), &shown[0]), (2, &of("Right", "-0.2000 to 0.2000")));
     assert_eq!(shown[1].1, "-0.2000 to 0.2000");
     assert!(shown[1].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
 }
@@ -861,7 +861,11 @@ fn keys_of_scans_with_one_name_say_which_scan() {
     let group = session.tree().row(&scans[0].0).and_then(|r| r.parent.clone());
     let group = session.tree().row(&group.unwrap()).and_then(|r| r.parent.clone()).unwrap();
     let all = |session: &fid_desktop::Session| session.scene().0.points.len();
+    // The second scan took the place of the first, whose group brings it back, and nothing that would cover it.
+    let one = all(&session);
+    session.activate(&format!("viz.tree/{group}/visibility"));
     let before = all(&session);
+    assert_eq!(before, one + 1);
     let mut seen = Vec::new();
     for _ in 0..3 {
         session.activate(&format!("viz.tree/{group}/visibility"));

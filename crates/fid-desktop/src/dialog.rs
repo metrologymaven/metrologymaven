@@ -26,7 +26,8 @@ pub const FORM: &str = "viz.palette.form";
 /// Commands that the palette shows at once.
 const PALETTE_ROWS: usize = 12;
 const NAMELESS_FIT: &str = "Check: this fit does not say which parts it was made for.";
-const OTHER_FIT: &str = "Check: this fit was made for other parts than these.";
+const OTHER_FIT: &str = "This fit was made for other parts, so it cannot be used here. Choose another one, or None";
+const ROUGH_FIT: &str = "Only a rough position: the distances have its error too. Better fit the scan first";
 const KIN_FIT: &str = "This fit was made for another part of the same scan.";
 const SAME: &str = "Check: the scan and its target are the same element here.";
 
@@ -47,7 +48,7 @@ pub(crate) enum Step {
 }
 
 /// Says why a file was not taken in, in words and at its field. Every other refusal keeps the words that it has.
-fn explain(form: &mut CommandForm, reply: &Envelope, text: &dyn UiText) {
+fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)], text: &dyn UiText) {
     use fid_surface::ErrorCode;
     let Some(error) = reply.error.as_ref().filter(|_| form.command().name().starts_with("import.")) else { return };
     let said = |words: &str| error.message.contains(words);
@@ -61,7 +62,16 @@ fn explain(form: &mut CommandForm, reply: &Envelope, text: &dyn UiText) {
         _ if said("handle names no file") => "path",
         _ => return,
     };
-    let words = crate::names::say(text, &format!("desktop.import.{id}"), &fid_shell::Args::new());
+    // The element that the file made before, by the name that the person knows.
+    let typed = typed(form, "source");
+    let file = typed.as_deref().and_then(|t| t.rsplit('/').next()).unwrap_or_default().to_string();
+    let known = names.iter().find(|(of, name)| id == "already_there" && (error.message.contains(of) || *name == file));
+    let words = match known {
+        Some((_, name)) => {
+            crate::names::say(text, "desktop.import.already_there_as", &fid_shell::Args::new().with_text("name", name))
+        }
+        None => crate::names::say(text, &format!("desktop.import.{id}"), &fid_shell::Args::new()),
+    };
     form.explain_refusal("source", &words);
 }
 
@@ -110,9 +120,21 @@ pub(crate) struct Dialogs {
     writing: std::collections::BTreeSet<CommandId>,
     /// The alignments of the project when the form was opened.
     fits: Vec<Fitted>,
+    /// The elements of the project then, with their names.
+    names: Vec<(String, String)>,
+    /// The scan and the target of the form for which its alignment was chosen last.
+    pair: Mutex<Option<[Option<String>; 2]>>,
 }
 
 use crate::session::lock;
+
+/// The scan and the target that a form has now.
+fn pair(form: &CommandForm) -> [Option<String>; 2] {
+    [["actual", "measured"], ["nominal", "reference"]].map(|names| {
+        let of = |name: &str| form.choices(name).get(form.chosen(name)?).map(|c| c.value.clone());
+        names.into_iter().find_map(of)
+    })
+}
 
 impl Dialogs {
     pub fn new(manifest: &[u8], units: &Catalogue) -> Result<Self, DesktopError> {
@@ -144,6 +166,8 @@ impl Dialogs {
             known,
             writing,
             fits: Vec::new(),
+            names: Vec::new(),
+            pair: Mutex::default(),
         })
     }
 
@@ -256,6 +280,8 @@ impl Dialogs {
         }
         form.set_help(help);
         self.fits = fits.to_vec();
+        self.names = elements.iter().map(|e| (e.id.clone(), e.label.clone())).collect();
+        *lock(&self.pair) = Some(pair(&form));
         self.warn(&mut form);
         drop(palette);
         *lock(&self.form) = Some(form);
@@ -278,7 +304,7 @@ impl Dialogs {
     pub fn refused(&self, reply: &Envelope, text: &dyn UiText) {
         if let Some(form) = lock(&self.form).as_mut() {
             form.apply_bus_envelope(reply, text);
-            explain(form, reply, text);
+            explain(form, reply, &self.names, text);
         }
     }
 
@@ -332,13 +358,22 @@ impl Dialogs {
         let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         let mut form = lock(&self.form);
         let Some(form) = form.as_mut() else { return Ok(Step::Close) };
+        self.follow(form);
+        self.warn(form);
+        // Distances in the place of another part look like results.
+        if self.is_of_others(form) {
+            return Ok(Step::Focus(format!("{FORM}/{}/alignment", form.command())));
+        }
         let mut palette = lock(&self.palette);
         if form.command().name() == scale::COMMAND {
             let Ok(entries) = form.validate(text, Some(&self.selection), Some(&evaluator)) else {
                 return Ok(Step::Refused);
             };
             let Some(params) = scale::parameters(&entries) else {
-                form.set_hint("limit", Some("A scale needs a length above zero, for example 0.1 mm".into()));
+                form.set_hint(
+                    "limit",
+                    Some("A scale needs a length above zero and up to 1000 m, for example 0.1 mm".into()),
+                );
                 return Ok(Step::Refused);
             };
             let sent = palette.execute_with_params(&form.command().clone(), params, bus);
@@ -353,12 +388,49 @@ impl Dialogs {
         Ok(match sent.map_err(|e| DesktopError::Shell(e.to_string()))? {
             FormSubmitOutcome::Submitted(reply) => Step::Done(Box::new(reply)),
             FormSubmitOutcome::BusFailed { envelope, .. } => {
-                explain(form, &envelope, text);
+                explain(form, &envelope, &self.names, text);
                 Step::Refused
             }
             // The form shows what is wrong with it and stays open.
             _ => Step::Refused,
         })
+    }
+
+    /// Takes the alignment of the scan and the target that are chosen now, when one of them has changed.
+    fn follow(&self, form: &mut CommandForm) {
+        let now = pair(form);
+        if lock(&self.pair).replace(now.clone()).is_none_or(|before| before == now) {
+            return;
+        }
+        let of = |f: &&Fitted| now[0].as_deref().is_some_and(|s| f.kin.contains(s)) && f.reference == now[1];
+        let fit = self.fits.iter().rev().find(of);
+        for name in ["alignment", "parent"] {
+            let choices = form.choices(name);
+            let chosen = form.chosen(name).and_then(|at| choices.get(at)).map(|c| c.value.clone());
+            let nameless = |id: &String| self.fits.iter().any(|f| f.id == *id && f.kin.is_empty());
+            // One that names no parts was chosen by hand, and may be of these.
+            if choices.is_empty() || chosen.as_ref().is_some_and(nameless) {
+                continue;
+            }
+            let at = |id: &str| choices.iter().position(|c| c.value == id);
+            let _ = match fit.and_then(|f| at(&f.id)).or_else(|| at("none")) {
+                Some(at) => form.choose(name, at),
+                None if chosen.is_some() => form.unchoose(name),
+                None => Ok(()),
+            };
+        }
+    }
+
+    /// Whether a comparison would use an alignment that was made for other parts than the chosen ones.
+    fn is_of_others(&self, form: &CommandForm) -> bool {
+        let [scan, target] = pair(form);
+        let Some(id) =
+            form.chosen("alignment").and_then(|at| form.choices("alignment").get(at).map(|c| c.value.clone()))
+        else {
+            return false;
+        };
+        let fit = self.fits.iter().find(|f| f.id == id && !f.kin.is_empty() && f.reference.is_some());
+        fit.is_some_and(|f| scan.is_some_and(|s| !f.kin.contains(&s)) || (target.is_some() && f.reference != target))
     }
 
     /// Says it where the scan and its target seem to have changed places: one of the two was the other in an
@@ -396,11 +468,17 @@ impl Dialogs {
         let said = match fit {
             Some(f) if f.measured.is_none() || f.reference.is_none() => NAMELESS_FIT,
             Some(f) if !is_of(f) => OTHER_FIT,
+            Some(f) if f.coarse => ROUGH_FIT,
             Some(f) if is_scan.is_some() && f.measured != is_scan => KIN_FIT,
             _ => crate::guide::FIT_HINT,
         };
+        let begins = chosen("parent").is_some();
         if !form.choices("alignment").is_empty() {
             form.set_hint("alignment", Some(said.into()));
+        }
+        if !form.choices("parent").is_empty() {
+            let hint = if begins { crate::guide::START_HINT } else { crate::guide::START_IN_FILE };
+            form.set_hint("parent", Some(hint.into()));
         }
         form.set_hint(
             scan,
@@ -444,7 +522,12 @@ impl Dialogs {
         let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         let mut form = lock(&self.form);
         let Some(now) = form.as_mut() else { return };
+        self.follow(now);
         self.warn(now);
+        // It cannot run like that, so it is not called ready.
+        if self.is_of_others(now) {
+            return;
+        }
         let mut tried = now.clone();
         match tried.validate(text, Some(&self.selection), Some(&evaluator)) {
             Ok(_) => *now = tried,

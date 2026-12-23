@@ -87,6 +87,8 @@ pub(crate) struct Fitted {
     pub reference: Option<String>,
     /// What was moved, and all that was made from the same scan.
     pub kin: BTreeSet<String>,
+    /// It was made only to begin from.
+    pub coarse: bool,
 }
 
 /// Whether a parameter of a command takes an element of this type. The registry has no type for it.
@@ -143,6 +145,15 @@ pub(crate) fn entries(command: &CommandId, units: &DisplayUnitPrefs) -> Vec<(&'s
 
 /// What the form says below the choice of a fit.
 pub(crate) const FIT_HINT: &str = "Where the scan is put before the distances are taken";
+/// The same for the place that a fit begins from.
+pub(crate) const START_HINT: &str = "The fit begins where the scan is shown now";
+pub(crate) const START_IN_FILE: &str =
+    "The fit begins where the file has the scan. Move it roughly first if that is far off";
+
+/// The alignment that a form uses for a scan and its target: the newest one of the two.
+pub(crate) fn fit_of<'a>(fits: &'a [Fitted], scan: &str, target: &str) -> Option<&'a Fitted> {
+    fits.iter().rev().find(|f| f.kin.contains(scan) && f.reference.as_deref() == Some(target))
+}
 
 /// Parameters that name one of the elements.
 const ELEMENTS: &[&str] =
@@ -176,7 +187,9 @@ pub(crate) fn help(
         _ => None,
     };
     let only_selected = || {
-        let mut chosen = elements.iter().filter(|e| e.selected && takes(command.name(), "actual", &e.kind));
+        let mut chosen = elements
+            .iter()
+            .filter(|e| e.selected && ["actual", "measured"].iter().any(|n| takes(command.name(), n, &e.kind)));
         chosen.next().filter(|_| chosen.next().is_none()).map(|e| e.id.as_str())
     };
     if compares && !args.contains_key("alignment") {
@@ -271,7 +284,33 @@ pub(crate) fn help(
         help.choices.insert("metric".into(), ways.into());
         filled.insert("metric".into(), "point_to_plane".into());
         help.given.insert("metric".into());
-        help.order = ["measured", "reference"].map(String::from).into();
+        help.order = ["measured", "reference", "parent"].map(String::from).into();
+        // A part that others were fitted to is the target, and a selected one that never was is the scan.
+        let once = |of: fn(&Fitted) -> &Option<String>| -> BTreeSet<&str> {
+            fits_made.iter().filter_map(|f| of(f).as_deref()).collect()
+        };
+        let (targets, scans) = (once(|f| &f.reference), once(|f| &f.measured));
+        let mut known = targets.iter().filter(|t| !scans.contains(*t));
+        // Who has just moved a scan roughly goes on with that one.
+        let begun = fits_made.last().filter(|f| f.coarse && only_selected().is_none_or(|id| f.kin.contains(id)));
+        let is_free = !args.contains_key("measured") && !args.contains_key("reference");
+        if let Some((scan, target)) =
+            begun.filter(|_| is_free).and_then(|f| f.measured.clone().zip(f.reference.clone()))
+        {
+            filled.insert("measured".into(), scan);
+            filled.insert("reference".into(), target);
+        } else if let (Some(target), None, false) = (known.next(), known.next(), args.contains_key("reference")) {
+            let selected = only_selected().filter(|id| id != target);
+            if let Some(scan) = selected.filter(|_| !args.contains_key("measured")) {
+                filled.insert("measured".into(), scan.to_string());
+                filled.insert("reference".into(), target.to_string());
+            }
+        }
+        let entry = |name: &str| given_as(name).map(str::to_string).or_else(|| filled.get(name).cloned());
+        let start = entry("measured").zip(entry("reference")).and_then(|(s, t)| fit_of(fits_made, &s, &t).cloned());
+        if let Some(start) = start.filter(|_| !args.contains_key("parent")) {
+            filled.insert("parent".into(), start.id);
+        }
     }
     (help, filled)
 }

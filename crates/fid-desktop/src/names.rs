@@ -130,7 +130,13 @@ pub(crate) fn with_made(
         let moved = fit.measured.map(|m| m.to_string());
         let onto = fit.reference.and_then(|r| labels.get(&r.to_string()));
         let label = match onto {
-            Some(onto) => say(text, "desktop.made.aligned", &Args::new().with_text("name", onto)),
+            Some(onto) if fit.coarse && fit.status == "ok" => {
+                say(text, "desktop.made.roughly", &Args::new().with_text("name", onto))
+            }
+            Some(onto) if matches!(fit.status.as_str(), "ok" | "outdated") => {
+                say(text, "desktop.made.aligned", &Args::new().with_text("name", onto))
+            }
+            Some(onto) => say(text, "desktop.made.not_aligned", &Args::new().with_text("name", onto)),
             None => say(text, kind("scan.alignment"), &Args::new()),
         };
         labels.insert(id.clone(), label);
@@ -196,6 +202,60 @@ fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &d
     }
 }
 
+/// Where a name begins to differ from the one of `all` that is most like it, in characters.
+fn telling(name: &[char], all: &[String]) -> Option<usize> {
+    let shared = |other: &String| {
+        let same = name.iter().zip(other.chars()).take_while(|(a, b)| **a == *b).count();
+        // Itself, however often it is there.
+        (same < name.len() || other.chars().nth(same).is_some()).then_some(same)
+    };
+    all.iter().filter_map(shared).max()
+}
+
+/// A name that is too long, as much of it as `fits`: its beginning, and where it differs from the name that is
+/// most like it. Two names that differ only behind a long beginning would look the same otherwise.
+pub(crate) fn cut(name: &str, all: &[String], dots: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    let letters: Vec<char> = name.chars().collect();
+    let at = telling(&letters, all).unwrap_or(0).min(letters.len().saturating_sub(1));
+    let text = |part: &[char]| part.iter().collect::<String>();
+    // What tells them apart has to be seen with a little of what follows.
+    let shown = |keep: usize| {
+        if at + 3 <= keep {
+            return format!("{}{dots}", text(&letters[..keep]).trim_end());
+        }
+        let head = keep / 3;
+        let rest = keep - head;
+        let from = at.saturating_sub(rest / 4).clamp(head, letters.len() - rest);
+        let end = if from + rest < letters.len() { dots } else { "" };
+        format!("{}{dots}{}{end}", text(&letters[..head]).trim_end(), text(&letters[from..from + rest]))
+    };
+    // The more is kept the wider it is, so the most that fits is found by halving. A form with two cuts is a
+    // little wider than one with a single cut, so the last steps are tried one by one.
+    let (mut low, mut high) = (0, letters.len());
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if fits(&shown(middle)) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    for keep in (1..=(low + 3).min(letters.len().saturating_sub(1))).rev().take(8) {
+        let shown = shown(keep);
+        if fits(&shown) {
+            return shown;
+        }
+    }
+    if fits(dots) {
+        dots.to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// What the elements with a colour map were made from and compared with, all the way back. Their
 /// shapes lie on or in the coloured surface and would cover its colours.
 pub(crate) fn behind(made: &[Made], coloured: &BTreeSet<String>, fields: &BTreeSet<String>) -> BTreeSet<String> {
@@ -211,4 +271,30 @@ pub(crate) fn behind(made: &[Made], coloured: &BTreeSet<String>, fields: &BTreeS
     }
     out.retain(|id| !coloured.contains(id));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_cut_still_tells_it_from_the_others() {
+        let all: Vec<String> =
+            ["Gehaeuse_Oberteil_Messung_2026_A.stl", "Gehaeuse_Oberteil_Messung_2027_A.stl", "Deckel.stl"]
+                .map(String::from)
+                .into();
+        let cut_to = |name: &str, most: usize| cut(name, &all, "\u{2026}", |t| t.chars().count() <= most);
+        for most in 9..36 {
+            let [a, b] = [0, 1].map(|i| cut_to(&all[i], most));
+            assert!(a != b && a.contains("26") && b.contains("27") && a.starts_with("Ge"), "{most}: {a} {b}");
+            assert!(a.chars().count() <= most);
+        }
+        assert_eq!(cut_to(&all[0], 36), all[0]);
+        // One that is like no other loses its end.
+        assert_eq!(cut_to("Deckel.stl", 8), "Deckel.\u{2026}");
+        assert_eq!(cut_to(&all[0], 0), "");
+        // The same name twice is no difference.
+        let twice = ["Gehaeuse".to_string(), "Gehaeuse".to_string()];
+        assert_eq!(cut("Gehaeuse", &twice, "...", |t| t.len() <= 6), "Geh...");
+    }
 }

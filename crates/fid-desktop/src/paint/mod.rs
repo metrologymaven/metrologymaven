@@ -135,6 +135,8 @@ pub struct Look<'a> {
     pub whole: bool,
     /// The widget under the pointer.
     pub hover: Option<&'a str>,
+    /// The names in the project, so that one that is cut can still be told from the others.
+    pub names: &'a [String],
 }
 
 /// What a window shows, from the bottom up.
@@ -234,6 +236,8 @@ struct Painter<'a> {
     signed: bool,
     /// The form fields with an entry that is missing or wrong.
     wrong: BTreeSet<String>,
+    /// The texts that were cut, whole, and where they stand.
+    cut: Vec<(Rect, String)>,
 }
 
 impl Painter<'_> {
@@ -268,7 +272,14 @@ impl Painter<'_> {
 
     /// Text on one line, centred in the height of `rect` and cut with an ellipsis.
     fn label(&mut self, text: &str, face: Face, px: f32, rect: Rect, colour: Rgb8, clip: Rect) {
-        let shown = self.fonts.fit(face, px, text, rect.w + 0.5);
+        let most = rect.w + 0.5;
+        let shown = if self.fonts.width(face, px, text) <= most {
+            text.to_string()
+        } else {
+            self.cut.push((rect.intersect(clip), text.to_string()));
+            let fonts = &*self.fonts;
+            crate::names::cut(text, self.look.names, fonts.dots(face), |t| fonts.width(face, px, t) <= most)
+        };
         let (ascent, descent) = self.fonts.line(face, px);
         let y = rect.y + (rect.h - ascent - descent) / 2.;
         let sign = signs::sign(&shown).filter(|_| self.signed);
@@ -404,6 +415,31 @@ impl Painter<'_> {
         self.bounds.insert(id.as_str().to_string(), rect);
     }
 
+    /// The whole text of what is under the pointer, below it, when it was cut.
+    fn tip(&mut self, window: Rect) {
+        let Some(at) = self.look.hover.and_then(|id| self.bounds.get(id)).copied() else { return };
+        let within =
+            |r: &Rect| r.y >= at.y - 1. && r.bottom() <= at.bottom() + 1. && r.x >= at.x - 1. && r.x < at.right();
+        let Some(text) = self.cut.iter().rfind(|(r, _)| within(r)).map(|(_, text)| text.clone()) else { return };
+        let d = self.dims;
+        let most = (window.w - 4. * d.pad).max(0.);
+        let lines = self.fonts.lines(Face::Regular, d.font, &text, most);
+        let wide = lines.iter().map(|l| self.fonts.width(Face::Regular, d.font, l)).fold(0., f32::max).min(most);
+        let (w, h) = (wide + 2. * d.pad, lines.len() as f32 * d.line + d.pad);
+        let x = at.x.min(window.right() - w - d.pad).max(d.pad).round();
+        let below = at.bottom() + 2. * d.unit;
+        let y = if below + h <= window.bottom() { below } else { (at.y - h - 2. * d.unit).max(0.) }.round();
+        let rect = Rect::new(x, y, w.round(), h.round());
+        let [edge, under, ink] = [UiStyleToken::BorderStrong, UiStyleToken::SurfaceRaised, UiStyleToken::TextPrimary]
+            .map(|t| self.colour(t));
+        self.canvas.fill(rect.inset(-d.unit), edge, window);
+        self.canvas.fill(rect, under, window);
+        for (i, line) in lines.iter().enumerate() {
+            let at = [rect.x + d.pad, rect.y + d.pad / 2. + i as f32 * d.line];
+            self.fonts.draw(&mut self.canvas, Face::Regular, d.font, at, line, ink, rect);
+        }
+    }
+
     fn tree(
         &mut self,
         tree: &DockTree,
@@ -473,6 +509,7 @@ pub fn paint_window(
         beside: BTreeMap::new(),
         wrong: BTreeSet::new(),
         signed: false,
+        cut: Vec::new(),
     };
     let mut area = window;
     if !top.is_empty() {
@@ -499,6 +536,7 @@ pub fn paint_window(
         let apart = p.colour(UiStyleToken::SurfaceRaised);
         p.canvas.frame(rect.inset(2. * dims.unit), dims.unit.max(1.), apart, window);
     }
+    p.tip(window);
     if let Some((id, content, near)) = notice {
         p.notice(id, content, near, window);
     }
