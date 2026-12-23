@@ -177,6 +177,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
     defs.extend(fid_report::layout::edit::command_defs()?);
+    defs.extend(fid_report::excl::command_defs()?);
     Ok(defs)
 }
 

@@ -200,11 +200,13 @@ fn catalog(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 }
 
 /// `fid-report`: reports with their templates and styles, and the drawings with their balloons,
-/// the readings from hand gauges and the page layout.
+/// the readings from hand gauges, the page layout, and the results
+/// that the reports leave out.
 fn report(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::inspection::report(set, parts)?;
     crate::balloons::register(set, parts)?;
     crate::readings::register(set, parts)?;
+    crate::reporting::excluded(set, parts)?;
     crate::page_layout::register(set, parts)
 }
 

@@ -18,6 +18,7 @@ pub mod balloon;
 pub mod bind;
 pub mod blocks;
 pub mod doc;
+pub mod excl;
 pub mod fmt;
 mod json_num;
 pub mod layout;

@@ -29,7 +29,12 @@ pub(super) struct RunPart {
 }
 
 impl RunPart {
-    pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
+    pub(super) fn read(
+        run: OwnRun,
+        tree: &Tree,
+        view: &dyn StateView,
+        out: &BTreeSet<Uuid>,
+    ) -> Result<RunPart, BusError> {
         let features = crate::run_results::elements(tree, view, &run)?;
         // Clouds are in no stage: what a scan command made before the run is another part's or shared.
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
@@ -44,7 +49,7 @@ impl RunPart {
             let made = crate::scan::outputs(event.body());
             remarks.extend(handed_on(&of, &made));
         }
-        let missing = missing(tree, view, &run.stage)?;
+        let missing = missing(tree, view, &run.stage, out)?;
         Ok(RunPart { run, features: listed(features), remarks, missing })
     }
 
@@ -132,16 +137,17 @@ impl RunPart {
 }
 
 /// The characteristics with a value in another stage and none in `stage`, in the order in which a person
-/// counts. A run without any imported value measures something else, so nothing is missing in it.
-fn missing(tree: &Tree, view: &dyn StateView, stage: &Uuid) -> Result<Vec<String>, BusError> {
-    let names = |stage: &Uuid| -> Result<BTreeSet<String>, BusError> {
-        let rows = crate::interop::records::measured(tree, view, stage)?;
+/// counts. A run without any imported value measures something else, so nothing is missing in it. What the reports
+/// leave out (`out`) was measured all the same, and is named of no other part.
+fn missing(tree: &Tree, view: &dyn StateView, stage: &Uuid, out: &BTreeSet<Uuid>) -> Result<Vec<String>, BusError> {
+    let names = |stage: &Uuid, out: &BTreeSet<Uuid>| -> Result<BTreeSet<String>, BusError> {
+        let rows = crate::interop::records::measured_but(tree, view, stage, out)?;
         Ok(rows.into_iter().map(|row| row.characteristic).collect())
     };
-    let own = names(stage)?;
+    let own = names(stage, &BTreeSet::new())?;
     let mut all = BTreeSet::new();
     for other in tree.live_stages().iter().filter(|other| *other != stage && !own.is_empty()) {
-        all.extend(names(other)?);
+        all.extend(names(other, out)?);
     }
     let mut missing: Vec<String> = all.difference(&own).cloned().collect();
     missing.sort_by_cached_key(|name| super::data::natural(name));

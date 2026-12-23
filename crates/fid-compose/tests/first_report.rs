@@ -93,7 +93,10 @@ impl Drop for Computer {
 }
 
 fn text(v: &CValue, path: &[&str]) -> String {
-    text_at(v, path).unwrap_or_else(|| panic!("{path:?}: {v:?}"))
+    match at(v, path) {
+        CValue::Str(text) => text.clone(),
+        other => panic!("{path:?}: {other:?}"),
+    }
 }
 
 /// The lines of each page as a reader sees them, joined by blanks: a table may break a long text.
@@ -936,4 +939,139 @@ fn the_guide_to_the_first_program_works_as_written() {
     }
     assert_eq!((worked, refused), (9, 8));
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
+}
+
+fn at<'a>(v: &'a CValue, path: &[&str]) -> &'a CValue {
+    path.iter().fold(v, |v, key| match (v, key.parse::<usize>()) {
+        (CValue::Arr(all), Ok(i)) => &all[i],
+        (CValue::Obj(all), _) => all.get(*key).unwrap_or_else(|| panic!("{key}: {all:?}")),
+        _ => panic!("{key}: {v:?}"),
+    })
+}
+
+/// The ID of the result `name`.
+fn result_id(pc: &Computer, name: &str) -> String {
+    let all = pc.done(&["project", "list-elements"]);
+    let is = |e: &&CValue| text(e, &["name", "text"]) == name && text(e, &["id"]).len() == 36;
+    let CValue::Arr(all) = at(&all, &["elements"]) else { panic!("{all:?}") };
+    text(all.iter().find(is).unwrap_or_else(|| panic!("{name}: {all:?}")), &["id"])
+}
+
+/// Five results: one above its upper limit, one without limits, three inside.
+fn five_results(pc: &Computer) -> String {
+    let rows = [
+        "C1,25.000,25.012,24.980,25.020,mm,OK",
+        "C2,10.000,9.988,9.980,10.020,mm,OK",
+        "C3,5.000,5.007,4.990,5.010,mm,OK",
+        "C4,3.000,3.456,,,mm,OK",
+        "C10,8.000,8.031,7.975,8.025,mm,NOK",
+    ];
+    write_file(pc, "five", &rows.map(str::to_owned));
+    import(pc, "five", &[]);
+    new_report(pc)
+}
+
+/// RPT.MODEL.EXCL, AC-1 to AC-3 and AC-14: what is left out is nowhere among the results of any format, and every
+/// format says so.
+#[test]
+fn a_result_that_is_left_out_is_named_and_counts_nowhere() {
+    let pc = Computer::new("excluded-report");
+    let report = five_results(&pc);
+    let before =
+        pc.done(&["report", "export-pdf", "--resolved", &report, "--root", "root:out", "--name", "before.pdf"]);
+    let id = result_id(&pc, "C10");
+    let out = pc.done(&["report", "exclude-result", "--results", &id, "--results", "C4", "--reason", "clamped badly"]);
+    assert_eq!(at(&out, &["total"]), &CValue::Num(2.0));
+    assert_eq!(text(&out, &["excluded", "0", "outcome"]), "above the upper limit");
+    for (format, shown) in all_formats(&pc, &report, "two") {
+        for number in ["8.031", "3.456"] {
+            assert_eq!(shown.matches(number).count(), 1, "{format}: {number}: {shown}");
+        }
+        let table = shown.find("clamped badly").unwrap();
+        assert!(table > shown.find("25.012").unwrap() && shown[..table].contains("8.031"), "{format}: {shown}");
+        assert!(shown.contains("Results left out of this report"), "{format}: {shown}");
+        assert!(!shown.contains("All ") && !shown.contains("The only value"), "{format}: {shown}");
+        if ["PDF", "HTML"].contains(&format) {
+            for line in [
+                "2 results of this project are not in this report, 1 of them outside its limits and 1 of them not \
+                 compared with limits. They are named at the end.",
+                "3 values in this report are inside their limits.",
+            ] {
+                assert!(shown.contains(line), "{format}: {line}: {shown}");
+            }
+            assert!(shown.find("2 results of this").unwrap() < shown.find("25.012").unwrap(), "{format}: {shown}");
+        }
+    }
+    // Back again, and one step undone.
+    pc.done(&["report", "include-result", "--results", &id]);
+    let [_, (_, shown), ..] = all_formats(&pc, &report, "one");
+    assert!(
+        shown.contains("1 result of this project is not in this report. It is not compared with limits."),
+        "{shown}"
+    );
+    assert!(shown.contains("1 of the 4 values in this report is outside its limits"), "{shown}");
+    pc.done(&["journal", "undo"]);
+    let list = pc.done(&["report", "list-excluded-results"]);
+    assert_eq!(at(&list, &["total"]), &CValue::Num(2.0));
+    assert_eq!(
+        (text(&list, &["results", "0", "name"]), text(&list, &["results", "1", "name"])),
+        ("C10".into(), "C4".into())
+    );
+    assert_eq!(text(&list, &["results", "0", "reason"]), "clamped badly");
+    assert!(text(&list, &["results", "0", "at"]).starts_with("20"), "{list:?}");
+    // The report of before is the file of before.
+    let digest = text(&before, &["report"]);
+    pc.done(&["report", "export-pdf", "--resolved", &digest, "--root", "root:out", "--name", "again.pdf"]);
+    let read = |name: &str| std::fs::read(pc.base.join("out").join(name)).unwrap();
+    assert_eq!(pdf_words(&read("before.pdf")), pdf_words(&read("again.pdf")));
+}
+
+/// AC-7: a report without any result says why.
+#[test]
+fn a_report_of_which_everything_is_left_out_says_so() {
+    let pc = Computer::new("excluded-all");
+    let report = five_results(&pc);
+    let all = ["C1", "C2", "C3", "C4", "C10"].map(|name| ["--results", name]).concat();
+    pc.done(&[&["report", "exclude-result"], &all[..]].concat());
+    for (format, shown) in all_formats(&pc, &report, "none") {
+        for wrong in ["No value was imported", "no results", "not named in the source file"] {
+            assert!(!shown.contains(wrong), "{format}: {wrong}: {shown}");
+        }
+        assert_eq!(shown.matches("no reason given").count(), 5, "{format}: {shown}");
+        if ["PDF", "HTML"].contains(&format) {
+            let line = "All 5 results of this project are left out of this report, 1 of them outside its limits and 1 \
+                        of them not compared with limits.";
+            assert!(shown.contains(line), "{format}: {shown}");
+        }
+    }
+}
+
+/// AC-4: a call with one bad name does nothing, and says which one it is.
+#[test]
+fn a_choice_that_cannot_be_right_is_refused() {
+    let pc = Computer::new("excluded-refused");
+    five_results(&pc);
+    let exclude = |more: &[&str]| pc.refused(&[&["report", "exclude-result", "--results", "C1"], more].concat());
+    pc.done(&["report", "exclude-result", "--results", "C2", "--results", "C2"]);
+    let entries = pc.entries();
+    let file = result_id(&pc, "five.csv");
+    let (long, other) = ("x".repeat(501), "018ee362-73fa-7000-8000-000000000001");
+    for (more, code, names) in [
+        (["--results", "C77"], "report.result_unknown", "\"C77\""),
+        (["--results", other], "report.result_unknown", other),
+        (["--results", &file], "report.result_unknown", &file),
+        (["--results", "C2"], "report.already_excluded", "\"C2\""),
+        (["--reason", &long], "report.reason_invalid", "500"),
+        (["--reason", "a\nb"], "report.reason_invalid", "control character"),
+    ] {
+        let why = exclude(&more);
+        assert!(why.contains(code) && why.contains(names), "{more:?}: {why}");
+    }
+    let why = pc.refused(&["report", "include-result", "--results", "C2", "--results", "C1"]);
+    assert!(why.contains("report.not_excluded") && why.contains("\"C1\""), "{why}");
+    let many: Vec<String> = (0..1001).map(|n| format!("X{n}")).collect();
+    let many: Vec<&str> = many.iter().flat_map(|name| ["--results", name.as_str()]).collect();
+    let why = pc.refused(&[&["report", "exclude-result"], &many[..]].concat());
+    assert!(why.contains("report.too_many_results"), "{why}");
+    assert_eq!(pc.entries(), entries);
 }

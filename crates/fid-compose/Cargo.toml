@@ -18,6 +18,8 @@ name = "ors-ci"
 path = "src/bin/ors-ci.rs"
 
 [dependencies]
+# The composed form of a name that somebody types, as the names in a project have it.
+unicode-normalization = "0.1.24"
 fid-view = { path = "../fid-view" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.

@@ -2,6 +2,7 @@
 //! nobody can leave it out of a template.
 
 use super::data::{natural, Data, Imported, Place, SourceFile};
+use super::excluded::{self, Choice};
 use super::run::{self, RunPart};
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
@@ -164,6 +165,28 @@ fn by_name(payload: &mut CValue) {
     }
 }
 
+/// A result that is left out was measured, so its place in a table does not say that there is none.
+fn say_left_out(payload: &mut CValue, left_out: &BTreeSet<(Uuid, Uuid)>) {
+    let CValue::Obj(table) = payload else { return };
+    let Some(Arr(rows)) = table.get_mut("rows") else { return };
+    let id = |o: &BTreeMap<String, CValue>, key: &str| match o.get(key) {
+        Some(Str(s)) => Uuid::parse(s).ok(),
+        _ => None,
+    };
+    for row in rows {
+        let CValue::Obj(row) = row else { continue };
+        let Some(characteristic) = id(row, "characteristic_id") else { continue };
+        let Some(Arr(cells)) = row.get_mut("cells") else { continue };
+        for cell in cells {
+            let CValue::Obj(cell) = cell else { continue };
+            let Some(stage) = id(cell, "stage_id") else { continue };
+            if cell.contains_key("status") && left_out.contains(&(characteristic, stage)) {
+                cell.insert("status".to_owned(), string("left out of this report"));
+            }
+        }
+    }
+}
+
 fn said(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or("none")
 }
@@ -302,11 +325,15 @@ fn says(status: Option<&str>) -> Option<String> {
 ///
 /// The lines about the limits have every value once, so their numbers add up. A value without limits to compare with is never said
 /// to be inside of them.
-fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
+///
+/// If results are left out (`partial`), no line speaks of all there are.
+fn first_facts(all: &[Imported], files: &[SourceFile], partial: bool) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
     let outside = |i: &&Imported| matches!(i.place, Place::Above | Place::Below);
     let at = |place: Place, bad: bool| move |i: &&Imported| i.place == place && not_ok(i) == bad;
     let how_many = |n: usize, first: bool| match n {
+        _ if partial && first && n < all.len() => format!("{n} of the {} values in this report", all.len()),
+        _ if partial => format!("{} in this report", count(n, "value")),
         1 if all.len() == 1 => "The only value".to_owned(),
         _ if n == all.len() => format!("All {n} values"),
         _ if first => format!("{n} of {} values", all.len()),
@@ -421,7 +448,7 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
             count(by_row, "source file")
         ));
     }
-    if all.is_empty() && !files.is_empty() {
+    if all.is_empty() && !files.is_empty() && !partial {
         lines.push("No value was imported.".to_owned());
     }
     let skipped: usize = files.iter().map(|f| f.skipped_count).sum();
@@ -468,20 +495,29 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 }
 
 /// What the report is about, and of when.
-fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
+fn subject(data: &Data, run: Option<&RunPart>, state: &State, partial: bool) -> String {
     let parts = data.imported.iter().filter_map(|i| i.part.as_deref()).collect();
     let mut measured: Vec<&str> = data.imported.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
     let mut lines = vec![format!("Project: {}", state.label)];
     lines.extend(run.map(RunPart::subject));
-    if !data.files.is_empty() {
+    // Of what is left out this says nothing, and not that the files do not say it.
+    let of = if partial { " (of the results in this report)" } else { "" };
+    let (no_part, no_time) = if partial {
+        ("not named by the results in this report", "Measured: the results in this report do not say when")
+    } else {
+        ("not named in the source file", "Measured: the source file does not say when")
+    };
+    if !data.files.is_empty() && !(partial && data.imported.is_empty()) {
         let parts: BTreeSet<&str> = parts;
         let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
-        lines.push(format!("Part: {}{other}", one_of(parts, "parts", "not named in the source file")));
+        let named = !parts.is_empty();
+        let of_parts = if named { of } else { "" };
+        lines.push(format!("Part: {}{other}{of_parts}", one_of(parts, "parts", no_part)));
         lines.push(match (measured.first(), measured.last()) {
-            (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
-            (Some(first), Some(last)) => format!("Measured: {first} to {last}"),
-            _ => "Measured: the source file does not say when".to_owned(),
+            (Some(first), Some(last)) if first == last => format!("Measured: {first}{of}"),
+            (Some(first), Some(last)) => format!("Measured: {first} to {last}{of}"),
+            _ => no_time.to_owned(),
         });
         let imported: Vec<String> = data.files.iter().map(|f| time(&f.imported_at)).collect();
         let (first, last) = (imported.iter().min(), imported.iter().max());
@@ -578,6 +614,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
+    choice: &Choice,
     comparisons: &Comparisons,
     run: Option<&RunPart>,
     view: &dyn StateView,
@@ -591,6 +628,7 @@ pub(super) fn add(
     let mut blocks = Blocks { project, head: state.head, made: vec![] };
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
         by_name(&mut block.payload);
+        say_left_out(&mut block.payload, &data.left_out);
         label_stages(&mut block.payload, &labels);
     }
 
@@ -609,11 +647,16 @@ pub(super) fn add(
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
     }
 
-    blocks.add_text("subject", &subject(data, run, state))?;
-    let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first = run.map(RunPart::first).unwrap_or_default();
+    let partial = !choice.is_empty();
+    blocks.add_text("subject", &subject(data, run, state, partial))?;
+    let stage = run.map(|part| &part.run.stage);
+    let known =
+        !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0) || choice.in_stage(stage) > 0;
+    // Before everything else about results, whatever the template is.
+    let mut first = choice.sentences(data.imported.len(), stage);
+    first.extend(run.map(RunPart::first).unwrap_or_default());
     first.extend(comparisons.first());
-    first.extend(first_facts(&data.imported, &data.files));
+    first.extend(first_facts(&data.imported, &data.files, partial));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
     first.push(match (known, comparisons.all.is_empty()) {
@@ -624,6 +667,11 @@ pub(super) fn add(
         (true, _) => undecided("value"),
     });
     blocks.add_text("uncertainty", &first.join("\n"))?;
+    if partial {
+        // CSV and XLSX have only the tables of a report.
+        let (header, counts) = choice.counts();
+        blocks.add_table("excluded.count", &header, vec![counts.iter().map(|n| number(&n.to_string())).collect()])?;
+    }
     let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
@@ -661,7 +709,11 @@ pub(super) fn add(
             note.push_str(" The deviation is the value minus the nominal.");
         }
         if data.imported.iter().all(|i| i.uncertainty.is_none()) {
-            note.push_str(" The files state no uncertainty.");
+            note.push_str(if partial {
+                " The files state no uncertainty for these values."
+            } else {
+                " The files state no uncertainty."
+            });
         }
         blocks.add_text("source.note", &note)?;
     }
@@ -696,6 +748,18 @@ pub(super) fn add(
         let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    }
+    if partial {
+        blocks.add_text("excluded.heading", "Left out of this report")?;
+        let (header, rows) = choice.table(time);
+        let row = |r: &excluded::Row| {
+            let mut row = vec![cell(&r.name)];
+            row.extend(r.stage.as_deref().map(cell));
+            row.push(number(&r.value));
+            row.extend([cell(&r.limits), cell(r.outcome), cell(&r.reason), cell(&r.by), number(&r.at)]);
+            row
+        };
+        blocks.add_table("excluded", &header, rows.iter().map(row).collect())?;
     }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![
@@ -835,13 +899,13 @@ mod tests {
             ),
         ] {
             let all: Vec<_> = values.iter().map(|(name, place, status)| value(name, *place, *status)).collect();
-            assert_eq!(first_facts(&all, &[]), lines);
+            assert_eq!(first_facts(&all, &[], false), lines);
         }
         let names = ["a", "b", "c", "d", "e", "f", "g"];
         let all = names.map(|name| value(name, Above, None));
-        assert_eq!(first_facts(&all, &[]), ["All 7 values are outside their limits: a, b, c, d, e and 2 more."]);
+        assert_eq!(first_facts(&all, &[], false), ["All 7 values are outside their limits: a, b, c, d, e and 2 more."]);
         let all = names.map(|status| value("A", NoLimits, Some(status)));
-        assert!(first_facts(&all, &[])[0].ends_with("than OK: A (7 values, a, b, c, d, e, 2 more)."));
+        assert!(first_facts(&all, &[], false)[0].ends_with("than OK: A (7 values, a, b, c, d, e, 2 more)."));
         assert_eq!(claim(&"long\n word ".repeat(9)).chars().count(), MAX_CLAIM + 1);
     }
 
@@ -863,11 +927,11 @@ mod tests {
             skipped_count: 4,
             limits_by_row: false,
         };
-        let none = first_facts(&[], &[file()]);
+        let none = first_facts(&[], &[file()], false);
         assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));
         let old = Imported { unit_unchecked: Some("dm".to_owned()), ..value("Bore", Place::Inside, None) };
         assert_eq!(
-            first_facts(&[old, value("Pin", Place::Inside, None)], &[]),
+            first_facts(&[old, value("Pin", Place::Inside, None)], &[], false),
             [
                 "1 value was imported by an earlier version that did not compare the unit with the headings of the file: \
                  Bore (dm). Import the file again to be certain.",
@@ -876,13 +940,48 @@ mod tests {
         );
         let hidden = Imported { shown: false, ..value("Hardness", Place::Inside, None) };
         assert_eq!(
-            first_facts(&[hidden], &[file()]),
+            first_facts(&[hidden], &[file()], false),
             [
                 "4 rows were not imported and are missing here: Step (file says NOK), no name in the file (file says \
                  NOK) and 2 more.",
                 "The only value is inside its limits.",
                 "1 value has a unit or a number that the other tables cannot show, so it is only in the tables of \
                  the source file and not counted as an outcome: Hardness.",
+            ]
+        );
+    }
+
+    /// What is left out is not here, so no line speaks of all, of the only one or of none.
+    #[test]
+    fn beside_what_is_left_out_no_line_speaks_of_all() {
+        let places = [Place::Inside, Place::Above, Place::NoLimits, Place::Contradiction, Place::UnitUnknown];
+        for place in places {
+            for status in [None, Some("OK"), Some("NOK")] {
+                for n in 0..4 {
+                    let all: Vec<Imported> = (0..n).map(|i| value(&format!("V{i}"), place, status)).collect();
+                    let file = SourceFile {
+                        software: String::new(),
+                        sha256: String::new(),
+                        imported_at: String::new(),
+                        skipped: vec![],
+                        skipped_count: 0,
+                        limits_by_row: false,
+                    };
+                    let lines = first_facts(&all, &[file], true);
+                    assert_eq!(lines.is_empty(), n == 0, "{lines:?}");
+                    for line in lines {
+                        let line = line.replace("only in the tables of the source file", "");
+                        assert!(!["All ", "only", "The only", "No "].iter().any(|w| line.contains(w)), "{line}");
+                    }
+                }
+            }
+        }
+        let mixed = [value("A", Place::Above, None), value("B", Place::Inside, None)];
+        assert_eq!(
+            first_facts(&mixed, &[], true),
+            [
+                "1 of the 2 values in this report is outside its limits: A.",
+                "1 value in this report is inside its limits."
             ]
         );
     }

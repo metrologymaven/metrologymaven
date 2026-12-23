@@ -105,15 +105,34 @@ pub(crate) fn planned(
 }
 
 pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
-    rows_in(tree, view, None)
+    let left_out = crate::reporting::left_out(view, tree)?;
+    rows_in(tree, view, None, &|id| if left_out.contains(id) { Use::Mark } else { Use::Take })
+}
+
+/// What becomes of a result.
+#[derive(Clone, Copy, PartialEq)]
+enum Use {
+    Take,
+    /// Taken, and it says that the reports leave it out.
+    Mark,
+    Skip,
 }
 
 /// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
-fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
+fn rows_in(
+    tree: &Tree,
+    view: &dyn StateView,
+    only: Option<&Uuid>,
+    what: &dyn Fn(&Uuid) -> Use,
+) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
     let (mut values, mut places) = (Vec::new(), Vec::new());
     for id in tree.tree_order() {
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
+        let becomes = what(id);
+        if becomes == Use::Skip {
+            continue;
+        }
         for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
             let Some(digest) = slot.digest else { continue };
             let stored = payload(view, &digest)?;
@@ -163,6 +182,9 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
             }
             let has_limits = row.get(Field::LowerLimit).or(row.get(Field::UpperLimit)).is_some();
             values.push(Value { element: *id, file: d, unit: row.get(Field::Unit).map(str::to_owned), has_limits });
+            if becomes == Use::Mark {
+                row.left_out_of_reports();
+            }
             let rows = rows.entry(*stage).or_default();
             places.push((*stage, rows.len()));
             rows.push(row);
@@ -181,6 +203,16 @@ pub(crate) fn measured(
     view: &dyn StateView,
     stage: &Uuid,
 ) -> Result<Vec<fid_run::play::results::Measured>, BusError> {
+    measured_but(tree, view, stage, &BTreeSet::new())
+}
+
+/// [`measured`] without the results in `but`.
+pub(crate) fn measured_but(
+    tree: &Tree,
+    view: &dyn StateView,
+    stage: &Uuid,
+    but: &BTreeSet<Uuid>,
+) -> Result<Vec<fid_run::play::results::Measured>, BusError> {
     let one = |r: ResultRow| {
         let get = |f: Field| r.get(f).map(str::to_owned);
         fid_run::play::results::Measured {
@@ -195,7 +227,12 @@ pub(crate) fn measured(
             source_software: get(Field::SourceSoftware),
         }
     };
-    Ok(rows_in(tree, view, Some(stage))?.remove(stage).unwrap_or_default().into_iter().map(one).collect())
+    Ok(rows_in(tree, view, Some(stage), &|id| if but.contains(id) { Use::Skip } else { Use::Take })?
+        .remove(stage)
+        .unwrap_or_default()
+        .into_iter()
+        .map(one)
+        .collect())
 }
 
 pub(super) fn stages<'a>(

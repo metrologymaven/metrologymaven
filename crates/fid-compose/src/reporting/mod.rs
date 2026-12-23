@@ -5,11 +5,14 @@
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
 //!
+//! Results that somebody left out are in no part of it but the one that names them ([`excluded`]).
+//!
 //! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-125).
 
 mod about;
 mod data;
 mod defaults;
+mod excluded;
 mod placement;
 mod refusals;
 mod run;
@@ -231,9 +234,11 @@ impl Host {
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let own = crate::run_stage::own_run(view, self.namespace)?;
-        let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
+        let choice = excluded::read(view, state.tree(), self.scan.as_ref())?;
+        let out = choice.ids();
+        let own = own.map(|run| run::RunPart::read(run, state.tree(), view, &out)).transpose()?;
         let stage = own.as_ref().map(|own| own.run.stage);
-        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, stage)?;
+        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, stage, &out)?;
         // A person knows the part by its serial. The label of the stage is the ID of the run.
         if let Some(own) = &own {
             let part = own.run.record.serial().unwrap_or("This run");
@@ -241,23 +246,30 @@ impl Host {
         }
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
-        let mut env = GenerateCmdEnv {
-            backend: &book.backend,
-            builtins: &book.builtins,
-            kinds: &book.kinds,
-            resolvers: &resolvers,
-            model: &data.model,
-            journal: &data,
-            catalog: &catalog,
-            default_decimals: DefaultDecimals::initial(),
-            kernel_version: VERSION.to_owned(),
-            metadata: &data.metadata,
-            query_provider: None,
-            field_sources: vec![],
-            custom_locales: BTreeMap::new(),
-            scratch: &mut scratch,
+        let mut report = loop {
+            let mut env = GenerateCmdEnv {
+                backend: &book.backend,
+                builtins: &book.builtins,
+                kinds: &book.kinds,
+                resolvers: &resolvers,
+                model: &data.model,
+                journal: &data,
+                catalog: &catalog,
+                default_decimals: DefaultDecimals::initial(),
+                kernel_version: VERSION.to_owned(),
+                metadata: &data.metadata,
+                query_provider: None,
+                field_sources: vec![],
+                custom_locales: BTreeMap::new(),
+                scratch: &mut scratch,
+            };
+            match generate_report(params, &mut env) {
+                Ok(report) => break report,
+                // A template can name a characteristic of which every result is left out. Its row says so.
+                Err(e) if e.code() == "report.not_found" && data.ask_for(&e.to_string()) => {}
+                Err(e) => return Err(bad(format!("{}: {e}", e.code()))),
+            }
         };
-        let mut report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
         let mut placement = Placement::default();
         if let Some(id) = params.report.as_deref().and_then(|id| ReportId::new(Uuid::parse(id).ok()?)) {
             let document = book.backend.stored(&id).ok_or_else(|| bad("report not found"))?;
@@ -283,7 +295,8 @@ impl Host {
             _ => None,
         };
         let own = own.as_ref();
-        Ok((about::add(report, of.clone(), &data, &comparisons, own, view, &at, self.namespace)?, of, placement))
+        let report = about::add(report, of.clone(), &data, &choice, &comparisons, own, view, &at, self.namespace)?;
+        Ok((report, of, placement))
     }
 
     /// The report that `resolved` names, or without it the one that was made or changed last.
@@ -566,6 +579,16 @@ fn register(
 /// `report.generate_report@1` of `fid-report`.
 pub(crate) fn generate(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     register(set, parts, fid_registry_build::report_generation_defs())
+}
+
+/// The commands of `fid-report` about results that the reports leave out.
+pub(crate) fn excluded(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    excluded::register(set, parts)
+}
+
+/// The results that no report shows at the head of `view`.
+pub(crate) fn left_out(view: &dyn StateView, tree: &fid_project::Tree) -> Result<BTreeSet<Uuid>, BusError> {
+    excluded::ids(view, tree)
 }
 
 /// The exports of `fid-report-out`: a whole report, and its tables.

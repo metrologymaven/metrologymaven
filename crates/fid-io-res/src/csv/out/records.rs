@@ -32,6 +32,8 @@ pub struct ResultRow {
     pub(crate) unit_given: bool,
     // An earlier version imported it and did not compare its unit with the headings of the file.
     pub(crate) unit_unchecked: bool,
+    // Somebody left it out of the reports of the project.
+    pub(crate) left_out_of_reports: bool,
     // Raw field strings cannot attest that a GD&T record is signed off.
     gdt: Option<crate::ilabel::Interpretation>,
 }
@@ -52,6 +54,17 @@ pub(crate) fn units_not_compared(rows: &[ResultRow]) -> Option<(&'static str, St
     Some(("unit_not_compared", text))
 }
 
+/// What an export says of results that the reports of the project do not show, so that nobody hands on two sets
+/// without knowing it.
+pub(crate) fn left_out_of_reports(rows: &[ResultRow]) -> Option<(&'static str, String)> {
+    let text = match rows.iter().filter(|r| r.left_out_of_reports).count() {
+        0 => return None,
+        1 => "contains 1 result that is left out of the reports".to_owned(),
+        n => format!("contains {n} results that are left out of the reports"),
+    };
+    Some(("results_left_out_of_reports", text))
+}
+
 impl ResultRow {
     /// A row with no values yet.
     pub fn new(result_id: &str) -> ResultRow {
@@ -63,6 +76,7 @@ impl ResultRow {
             recorded_at: None,
             unit_given: false,
             unit_unchecked: false,
+            left_out_of_reports: false,
         }
     }
 
@@ -81,6 +95,11 @@ impl ResultRow {
     /// An earlier version of this program imported the row and did not compare its unit with that of its limits.
     pub fn unit_not_compared(&mut self) {
         self.unit_unchecked = true;
+    }
+
+    /// The reports of the project do not show the result. An export writes it all the same and says so.
+    pub fn left_out_of_reports(&mut self) {
+        self.left_out_of_reports = true;
     }
 
     /// When the result came into the project. Only the name of a file goes by it, no column does.

@@ -127,6 +127,11 @@ pub(super) struct Data {
     pub stages: Vec<(Uuid, String)>,
     pub imported: Vec<Imported>,
     pub files: Vec<SourceFile>,
+    /// The characteristics and stages of the results that are left out.
+    pub left_out: BTreeSet<(Uuid, Uuid)>,
+    /// Those of these characteristics that have no other result. They are not in the model, unless a template asks for
+    /// one by its ID.
+    absent: Vec<CharacteristicItem>,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -247,6 +252,11 @@ fn name(result: &Fields) -> Result<String, BusError> {
         name = format!("{name}, reading {reading}");
     }
     Ok(name)
+}
+
+/// What the source file says of a result, without its file.
+pub(super) fn result_in(result: &Fields, stage: Uuid) -> Result<Imported, BusError> {
+    imported(result, 0, &name(result)?, stage)
 }
 
 /// The value as a quantity, unless it cannot be shown as one.
@@ -464,7 +474,7 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
-    /// The results at the head of `view`, of every stage or of `only` one.
+    /// The results at the head of `view`, of every stage or of `only` one, but for those in `out`.
     pub(super) fn read(
         view: &dyn StateView,
         tree: &Tree,
@@ -472,6 +482,7 @@ impl Data {
         namespace: Uuid,
         project: Uuid,
         only: Option<Uuid>,
+        out: &BTreeSet<Uuid>,
     ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
@@ -505,16 +516,25 @@ impl Data {
             stages: labels,
             imported: vec![],
             files: vec![],
+            left_out: BTreeSet::new(),
+            absent: vec![],
             namespace,
             project,
             entities: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        data.results(view, tree, head)?;
+        data.results(view, tree, head, out)?;
         Ok(data)
     }
 
-    fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
+    /// The results that are not in `out`. Those have a place in the names and numbers of the others.
+    fn results(
+        &mut self,
+        view: &dyn StateView,
+        tree: &Tree,
+        head: &Digest,
+        out: &BTreeSet<Uuid>,
+    ) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
         let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
         let by_row = limits_by_row(view)?;
@@ -536,6 +556,8 @@ impl Data {
         // One for each of `self.imported`, in its order.
         let mut values = Vec::new();
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
+        // Of `self.imported` too.
+        let (mut left_out, mut absent) = (Vec::new(), Vec::new());
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else {
                 continue;
@@ -559,12 +581,17 @@ impl Data {
                     while !taken.insert((*stage, one.requirement.clone())) {
                         one.requirement.copy += 1;
                     }
-                    found.push((one, record, self.imported.len()));
+                    if out.contains(id) {
+                        absent.push(one);
+                    } else {
+                        found.push((one, record, self.imported.len()));
+                    }
                 }
                 let one = imported(result, file, &name, *stage)?;
                 let unit = optional(fields(get(result, "value")?)?, "unit").map(str::to_owned);
                 values.push(Value { element: *id, file: digest, unit, has_limits: !one.limits.is_empty() });
                 self.imported.push(one);
+                left_out.push(out.contains(id));
             }
         }
         for i in unchecked(view, &values)? {
@@ -586,6 +613,8 @@ impl Data {
                 imported.shown = true;
             }
         }
+        let mut left_out = left_out.into_iter();
+        self.imported.retain(|_| !left_out.next().unwrap_or(false));
         let position: BTreeMap<Uuid, usize> = self.stages.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
         self.imported.sort_by_cached_key(|i| (i.file, natural(&i.name), position.get(&i.stage).copied()));
 
@@ -595,11 +624,30 @@ impl Data {
             self.model.characteristics.push(item);
             characteristics.insert(requirement, id);
         }
+        absent.retain(|one| one.decimals + one.whole as usize <= MAX_DIGITS as usize);
+        for one in absent {
+            let id = match characteristics.get(&one.requirement) {
+                Some(id) => *id,
+                None => {
+                    let (id, item) = self.characteristic(&one.requirement, one.decimals)?;
+                    self.absent.push(item);
+                    characteristics.insert(one.requirement, id);
+                    id
+                }
+            };
+            self.left_out.insert((id, one.stage));
+        }
         for (one, record, _) in found {
             let Some(characteristic) = characteristics.get(&one.requirement) else { continue };
             self.result(&one, record, *characteristic, head)?;
         }
         Ok(())
+    }
+
+    /// Takes the characteristic that `why` does not find into the model, if all its results are left out.
+    pub(super) fn ask_for(&mut self, why: &str) -> bool {
+        let at = self.absent.iter().position(|item| why.contains(&item.id.to_string()));
+        at.map(|at| self.model.characteristics.push(self.absent.swap_remove(at))).is_some()
     }
 
     fn characteristic(&mut self, r: &Requirement, decimals: usize) -> Result<(Uuid, CharacteristicItem), BusError> {
@@ -730,6 +778,48 @@ mod tests {
         let value = "not comparable, the value looks like a deviation";
         assert_eq!(place("0.5", "INSIDE", r#""upper_limit":"300.01""#), value);
         assert_eq!(place("300.02", "ABOVE_UPPER", r#""upper_limit":"300.01""#), "above the upper limit");
+    }
+
+    /// No command of the program makes a template that names a characteristic yet, so this is not seen from outside.
+    #[test]
+    fn a_characteristic_that_is_left_out_comes_when_it_is_asked_for() {
+        use super::*;
+        let id = |n: u128| Uuid::from_u128(n);
+        let head = JournalHead::new(Digest::TOMBSTONE);
+        let model = MemoryModel {
+            head,
+            characteristics: vec![],
+            elements: vec![],
+            stages: vec![],
+            runs: vec![],
+            results: vec![],
+        };
+        let item = |n| CharacteristicItem {
+            id: id(n),
+            name: format!("C{n}"),
+            char_type: String::new(),
+            balloon: None,
+            element: None,
+            tags: vec![],
+        };
+        let mut data = Data {
+            model,
+            metadata: MemoryGenMetadata::default(),
+            stages: vec![],
+            imported: vec![],
+            files: vec![],
+            left_out: BTreeSet::new(),
+            absent: vec![item(1), item(2)],
+            namespace: id(9),
+            project: id(9),
+            entities: BTreeMap::new(),
+            statements: BTreeMap::new(),
+        };
+        assert!(!data.ask_for(&format!("report.not_found: {}", id(3))));
+        assert!(data.ask_for(&format!("report.not_found: {}", id(2))));
+        assert_eq!(data.model.characteristics.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["C2"]);
+        // Once: a second refusal is one for another reason.
+        assert!(!data.ask_for(&format!("report.not_found: {}", id(2))));
     }
 
     #[test]

@@ -64,6 +64,22 @@ Forms and positions have the nominal 0. `fid` knows them by their names, such as
 
 Two limits without a nominal, or with the nominal 0, are compared, and the answer and the report say that nothing confirms them (`limits_not_confirmed`). A table with nominals is safer.
 
+## Leaving a result out of the reports
+
+A result that does not belong into a report, because the part was clamped badly or the customer did not ask for it, does not have to be deleted:
+
+```sh
+fid report exclude-result --results "Bore, part 7" --reason "clamped badly"
+fid report list-excluded-results
+fid report include-result --results "Bore, part 7"
+```
+
+Name it as `fid project list-elements` shows it, or by its ID; repeat `--results` for more. If several results have the name, nothing is left out, and the answer shows each ID with value, part and stage. It holds for every report of the project from now on, in every format, until you put the result back or undo the step. Reports that were made before stay as they are.
+
+Nobody can overlook it. Every report says before its results how many are missing and how many of them are outside their limits, and lists them behind the results with the reason and with who left them out. Without `--reason` it says "no reason given". No template takes that away. The values that are left count for themselves: no report says that all values are inside when one was left out.
+
+The result stays in the project. The statistics keep it, and so do the exports for other programs, whose answer says how many of the results in the file are left out of the reports.
+
 ## Headings that are recognised
 
 Capital and small letters do not matter. The headings may stand in one of the first 30 rows.
@@ -180,4 +196,4 @@ fid stats import-history --folder root:in/history --source-software PC-DMIS
 
 It reads all tables and DFQ files of a folder in the order of their names, by the same rules. It too shows first how each kind of table is read, and stores nothing before you say so.
 
-Tables with the same headings are read in one way. If one of them would be read otherwise, for example with another unit, it is named as faulty and you import it by itself. `--skip-faulty` stores the others. The project keeps the names of the files that were left out and none of their values, so subgroups can close up over them. The statistics say how many there are (`files_left_out`); a file counts until one with the same name is imported from the same folder, also if it is deleted. A file with other readings under a name that is in already is not imported either; the answer lists it under `changed`, and it counts too, once however often it changed, until these readings come in under a new name or the file is imported by itself with `import results-csv`. One that only gets its old content back goes on counting. Give the files of a new day new names. If no file of the folder can be read, nothing is imported and nothing is kept (`faulty_kept`). If one of the tables with these headings changes after they were shown, nothing is stored.
+Tables with the same headings are read in one way. If one of them would be read otherwise, for example with another unit, it is named as faulty and you import it by itself. `--skip-faulty` stores the others. The project keeps the names of the files that were left out and none of their values, so subgroups can close up over them. The statistics say how many there are (`files_left_out`); a file counts until one with the same name is imported from the same folder, also if it is deleted. A file with other readings under a name that is in already is not imported either; the answer lists it under `changed`, and it counts too, once however often it changed, until these readings come in under a new name or the file is imported by itself with `import results-csv`. A corrected file counts for every stage and run that lacked it. One that only gets its old content back goes on counting. Give the files of a new day new names. If no file of the folder can be read, nothing is imported and nothing is kept (`faulty_kept`). If one of the tables with these headings changes after they were shown, nothing is stored.
