@@ -356,15 +356,16 @@ impl<'a> Site<'a> {
             .map_err(cmp)
     }
     /// Whether a point of the nominal is one of that face and not one behind it.
-    fn is_face(&self, foot: V3, normal: V3) -> Result<bool> {
+    /// `None` where the search did not come to an end.
+    fn is_face(&self, foot: V3, normal: V3) -> Result<Option<bool>> {
         let (beside, up) = self.seen(foot);
         if dot(normal, self.probe.direction) < self.least || up.abs() > self.probe.search_radius {
-            return Ok(false);
+            return Ok(Some(false));
         }
         Ok(match self.face(beside, up.abs() - TOGETHER)? {
-            Crossing::Nothing => true,
-            Crossing::At(t) => (t - up).abs() <= TOGETHER,
-            Crossing::Unknown => false,
+            Crossing::Nothing => Some(true),
+            Crossing::At(t) => Some((t - up).abs() <= TOGETHER),
+            Crossing::Unknown => None,
         })
     }
     /// How thick the part is behind a point of the face, where it is thinner than `reach`.
@@ -398,8 +399,11 @@ impl<'a> Site<'a> {
         let (d, off) = (n.distance, n.distance.abs());
         if facing != Facing::Other && off <= self.probe.search_radius {
             if let Some(out) = n.normal {
-                if self.is_face(n.foot, out)? {
-                    return Ok((n.foot, Of::Face(d, out)));
+                match self.is_face(n.foot, out)? {
+                    Some(true) => return Ok((n.foot, Of::Face(d, out))),
+                    Some(false) => {}
+                    // It may be one of the face, and outside the limits: never one of another face.
+                    None => return Ok((at, Of::Nothing(off))),
                 }
             }
         }
@@ -409,7 +413,8 @@ impl<'a> Site<'a> {
             let astray = facing == Facing::Same
                 && match self.face(beside, self.probe.search_radius)? {
                     Crossing::At(t) => (height - t).abs() > near && off > BESIDE * (height - t).abs(),
-                    _ => false,
+                    Crossing::Nothing => false,
+                    Crossing::Unknown => true,
                 };
             return Ok((at, if astray { Of::Nothing(off) } else { Of::Another }));
         }
@@ -418,7 +423,8 @@ impl<'a> Site<'a> {
         }
         let below = match self.face(beside, self.probe.search_radius)? {
             Crossing::At(t) => height < t,
-            _ => true,
+            Crossing::Nothing => true,
+            Crossing::Unknown => false,
         };
         Ok((at, if d > 0. && below { Of::Behind(d) } else { Of::Nothing(off) }))
     }
