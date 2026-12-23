@@ -285,6 +285,7 @@ fn summary_schema() -> CValue {
                 ("active", obj([("type", text("boolean"))])),
                 ("coarse", obj([("type", text("boolean"))])),
                 ("poor_fit", obj([("type", text("boolean"))])),
+                (crate::OLD_321_ORIGIN, obj([("type", text("string"))])),
                 (
                     "custody",
                     obj([
