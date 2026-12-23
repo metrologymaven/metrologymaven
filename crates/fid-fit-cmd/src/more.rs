@@ -423,8 +423,8 @@ impl FitCommand {
 
     pub(crate) fn run(&self, pts: &PointsView<'_>, params: &FitParams, extra: &Extra) -> Result<Found, FitError> {
         if let Some(a) = extra.axis {
-            let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
-            return Ok(Found { axis: Some(span), ..Found::of(result) });
+            let (result, flag, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
+            return Ok(Found { flag, axis: Some(span), ..Found::of(result) });
         }
         if let Some(options) = &extra.dish {
             let made = ls_parab::fit_paraboloid(pts, params, options, extra.seed)?;

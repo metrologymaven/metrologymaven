@@ -325,7 +325,8 @@ def words_of(name, out):
     if not good:
         return "not proven to be the best one"
     held = method.startswith("tan_") and feature == "cylinder"
-    near = " within the searched region" if method == "mi" or (feature, method) == ("sphere", "mz") or held else ""
+    mc = (feature, method) == ("cylinder", "mc")  # its call gives no direction
+    near = " within the searched region" if method == "mi" or (feature, method) == ("sphere", "mz") or held or mc else ""
     return "proven to be the best one" + near
 
 

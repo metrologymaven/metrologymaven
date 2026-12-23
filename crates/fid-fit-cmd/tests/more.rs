@@ -11,7 +11,7 @@ use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_fit::axis_span::{mcc_axis_span, mic_axis_span};
 use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView, Primitive};
-use fid_fit::mcc_cyl::fit_mcc_cylinder;
+use fid_fit::mcc_cyl::fit_round_the_feature;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinderFit, MicParams};
 use fid_fit_cmd::more::{DEFAULT_BOUNDARY_TOL, MORE};
 use fid_fit_cmd::{command_defs, commands, run_fit, run_until, value_of, FitCommand, FEATURE_FITTED};
@@ -640,7 +640,7 @@ fn how_far_the_axis_can_be() {
             let m = fit_mic_cylinder(&pts, &params, &t, Some(7)).unwrap();
             mic_axis_span(&pts, &params, &m, Some(zone)).unwrap()
         } else {
-            let m = fit_mcc_cylinder(&pts, &params, Some(7)).unwrap();
+            let (m, _) = fit_round_the_feature(&pts, &params, Some(7)).unwrap();
             mcc_axis_span(&pts, &params, &m, Some(zone)).unwrap()
         };
         let b = span.bound().unwrap();

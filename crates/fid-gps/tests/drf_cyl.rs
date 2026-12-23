@@ -3,7 +3,7 @@
 //! order (tangential planes; minimum circumscribed cylinders of `KRN.ENV.MCC.CYL` through the
 //! `Fit` trait's gate). AC-2 (plane A, axis B perpendicular to it: B {tx, ty}, free {rz}), AC-4
 //! (a single primary axis: free {tz, rz}), the other precedences of an axis datum, the seeded
-//! precedence faults, and the typed refusals (internal cylinder, oval cross-section, an
+//! precedence faults, and the typed refusals (internal cylinder, an
 //! orientation the envelope cannot hold, flagged fits). Expected frames, DoF tables, radii and
 //! contacts come from the independent exact reference `fixtures/gdt/drf/cyl/make_cases.py`
 //! (`cases.json`); refusals are hand-labelled. Synthetic data only.
@@ -423,4 +423,25 @@ fn the_accepted_envelope_is_the_fit_traits_result() {
         }
     }
     assert!(n >= 10, "{n}");
+}
+
+/// A short pilot, 100 mm in diameter and 5 mm long with an oval form of 20 um: a smaller cylinder lies across it, and it
+/// was refused for that. The datum is the one that goes round it, and the evidence says where that is proven.
+#[test]
+fn a_short_pilot_is_a_datum() {
+    let mut q = Vec::new();
+    for k in 0..3 {
+        for i in 0..120 {
+            let t = core::f64::consts::TAU * f64::from(i) / 120.0;
+            let r = 0.05 + 1e-5 * (2.0 * t).cos() + 1e-7 * f64::from((7 * i + 3 * k) % 11);
+            q.extend([0.2 + r * t.cos(), r * t.sin(), 0.0025 * f64::from(k)]);
+        }
+    }
+    let whole = fit_mcc_cylinder(&PointsView::new(&q, None).unwrap(), &cylinder_params(None), Some(MCC_SEED));
+    assert!(whole.map_or(true, |m| !m.cross_check_passed), "nothing smaller lies across it");
+    let (r, ev) = simulate_cylinder("B", &q, None).unwrap();
+    let FittedFeature::Cylinder { d, r, .. } = r.feature else { panic!() };
+    assert!((r - 0.050_010_9).abs() < 3e-7 && d[2].abs() > 0.999_99, "{r} {d:?}");
+    assert_eq!((ev.optimality, ev.cross_check, ev.certificate), ("global_in_region", Some("passed"), None));
+    assert!(ev.gap < 0.02 * 2.1e-5 && !ev.local_optimum_only, "{}", ev.gap);
 }

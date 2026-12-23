@@ -511,8 +511,21 @@ pub(crate) fn search_limited(
     contacts: &[u32],
     r: f64,
     tol: f64,
+    limits: (u32, u32),
+    known: (V3, f64),
+) -> Result<Search, FitError> {
+    search_region((q, stop), contacts, r, tol, limits, known, None)
+}
+
+/// The search among the axes within a chord of a direction, if `region` names them; `better` is one of these then.
+pub(crate) fn search_region(
+    (q, stop): (&[f64], Stop<'_>),
+    contacts: &[u32],
+    r: f64,
+    tol: f64,
     (max_caps, max_full): (u32, u32),
     (axis, near): (V3, f64),
+    region: Option<(V3, f64)>,
 ) -> Result<Search, FitError> {
     let n = q.len() / 3;
     let pt = |k: usize| -> Result<V3, FitError> {
@@ -558,9 +571,20 @@ pub(crate) fn search_limited(
             h = f::total_max(h, norm3([v[0] - c[0], v[1] - c[1], v[2] - c[2]])?)?;
         }
         let h = h * (1.0 + 1e-12) + 1e-15;
-        let away = |s: f64| norm3([c[0] - s * axis[0], c[1] - s * axis[1], c[2] - s * axis[2]]);
-        if near > 0.0 && f::total_min(away(1.0)?, away(-1.0)?)? + h <= near {
+        let chord = |a: &V3| -> Result<f64, FitError> {
+            let away = |s: f64| norm3([c[0] - s * a[0], c[1] - s * a[1], c[2] - s * a[2]]);
+            Ok(f::total_min(away(1.0)?, away(-1.0)?)?)
+        };
+        if near > 0.0 && chord(&axis)? + h <= near {
             continue;
+        }
+        let mut inside = true;
+        if let Some((centre, reach)) = &region {
+            let off = chord(centre)?;
+            if off - h > *reach {
+                continue;
+            }
+            inside = off <= *reach;
         }
         let e = init::basis(c)?;
         let (lb_w, mc_w) = set_bound(q, &w, e, r, h, &mut wp, &mut all, &mut order)?;
@@ -598,7 +622,7 @@ pub(crate) fn search_limited(
                 ub2 = f::total_max(ub2, d2(*p, centre))?;
             }
             let ub = sqrt(ub2)?;
-            if gt(target, ub)? {
+            if inside && gt(target, ub)? {
                 st.outcome = CrossOutcome::Better;
                 st.better = Some((c, ub));
                 return Ok(st);

@@ -163,6 +163,8 @@ fn zones_and_envelopes_of_a_shaft_section_and_a_shaft() {
             // The search of the minimum-zone cylinder leaves up to a hundredth of the zone open.
             let words = match command.as_str() {
                 "mz_cylinder" => "not proven to be the best one",
+                // A shaft can fit into a smaller cylinder that lies across it, so its words are about those round it.
+                "mc_cylinder" => "proven to be the best one within the searched region",
                 c if c.starts_with("mi_") => "proven to be the best one within the searched region",
                 _ => "proven to be the best one",
             };

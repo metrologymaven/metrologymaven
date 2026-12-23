@@ -69,7 +69,7 @@ fn claim(value: &Members) -> Option<Claim<'_>> {
 
 /// The schema of the member `optimum` of a result.
 pub(crate) fn schema() -> (&'static str, CValue) {
-    let d = "Whether a better answer is ruled out, everywhere or within the region that was searched: for an inscribed fit the trust region of `tr_fraction`, for a minimum-zone sphere one radius and for a tangential cylinder of a given direction half a radius about the least-squares feature. An answer that is not proven can still be the best one: pass these words on with it. A zone or an envelope counts as proven when what is left open (`gap`) is at most a ten-thousandth of the spread of the residuals, or 0.1 nm.";
+    let d = "Whether a better answer is ruled out, everywhere or within the region that was searched: for an inscribed fit the trust region of `tr_fraction`, for a minimum-zone sphere one radius, for a tangential cylinder of a given direction half a radius about the least-squares feature, and for a circumscribed cylinder the axes that still go through the feature and not across it. An answer that is not proven can still be the best one: pass these words on with it. A zone or an envelope counts as proven when what is left open (`gap`) is at most a ten-thousandth of the spread of the residuals, or 0.1 nm.";
     (
         "optimum",
         obj([

@@ -57,7 +57,9 @@ use super::plane_sim::{
 };
 use crate::dmt::{AlgId, DmtKey};
 use fid_fit::contract::{Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
-use fid_fit::mcc_cyl::{fit_mcc_cylinder, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality};
+use fid_fit::mcc_cyl::{
+    fit_mcc_cylinder, fit_round_the_feature, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality,
+};
 use fid_fit::tan_rock::TanVariant;
 use fid_types::Digest;
 
@@ -210,6 +212,17 @@ pub(super) fn fit_error(label: &str, e: FitError) -> SimError {
 /// unchecked or failed cross-check, or an optimality that does not match the orientation is
 /// `flagged_fit{label}`.
 pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(FitResult, DatumEvidence), SimError> {
+    accept(label, m, fixed, "strict_local_cross_checked")
+}
+
+/// [`accept_cylinder`] with the words for the optimality of a free one: its cross-check was among every axis or in a
+/// region.
+fn accept(
+    label: &str,
+    m: &MccCylinder,
+    fixed: bool,
+    checked: &'static str,
+) -> Result<(FitResult, DatumEvidence), SimError> {
     let accepted = to_fit_result(m.clone()).map_err(|e| fit_error(label, e))?;
     let flagged = || SimError::FlaggedFit { label: label.to_owned() };
     if m.local_optimum_only || m.suspect_axis || m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only) {
@@ -218,7 +231,7 @@ pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(Fit
     let (orientation, optimality, check) = match (fixed, m.optimality) {
         (false, MccOptimality::StrictLocal) => match m.cross_check {
             Some(c) if m.cross_check_passed && c.outcome == CrossOutcome::Passed => {
-                (Orientation::Free, "strict_local_cross_checked", Some(c))
+                (Orientation::Free, checked, Some(c))
             }
             _ => return Err(flagged()),
         },
@@ -328,8 +341,17 @@ pub fn cylinder_params(fixed: Option<V3>) -> FitParams {
 /// parameters and seed; pinned by a test).
 pub fn simulate_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
-    let m = fit_mcc_cylinder(&pts, &cylinder_params(fixed), Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
-    accept_cylinder(label, &m, fixed.is_some())
+    let params = cylinder_params(fixed);
+    let first = fit_mcc_cylinder(&pts, &params, Some(MCC_SEED)).map_err(|e| fit_error(label, e));
+    let taken = first.and_then(|m| accept_cylinder(label, &m, fixed.is_some()));
+    if taken.is_ok() || fixed.is_some() {
+        return taken;
+    }
+    // A short shaft also fits into a smaller cylinder that lies across it: the one that counts goes round it.
+    match fit_round_the_feature(&pts, &params, Some(MCC_SEED)) {
+        Ok((m, true)) => accept(label, &m, false, "global_in_region"),
+        _ => taken,
+    }
 }
 
 fn fit_cylinder(

@@ -21,9 +21,9 @@ use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_fit::axis_span::{mcc_axis_span, mic_axis_span, AxisSpan};
 use fid_fit::contract::{FitError, FitParams, FitResult, Method, PointsView, Primitive};
-use fid_fit::mcc_cyl::{self, fit_mcc_cylinder};
+use fid_fit::mcc_cyl::{self, fit_round_the_feature};
 use fid_fit::mic_cirsph::MicParams;
-use fid_fit::mic_cyl::{self, fit_mic_cylinder};
+use fid_fit::mic_cyl::{self, fit_mic_cylinder_flagged};
 use fid_project::TreeError;
 
 use crate::defs::{angle, described, length, limited, object, saying, strs, three};
@@ -86,15 +86,15 @@ impl AxisBound {
         params: &FitParams,
         trust: Option<&MicParams>,
         seed: Option<u64>,
-    ) -> Result<(FitResult, AxisSpan), FitError> {
+    ) -> Result<(FitResult, bool, AxisSpan), FitError> {
         if let Some(t) = trust {
-            let m = fit_mic_cylinder(pts, params, t, seed)?;
-            let r = mic_cyl::to_fit_result(m.clone())?;
-            return Ok((r, mic_axis_span(pts, params, &m, self.zone)?));
+            let m = fit_mic_cylinder_flagged(pts, params, t, seed)?;
+            let (r, flag) = mic_cyl::with_flag(m.clone())?;
+            return Ok((r, flag, mic_axis_span(pts, params, &m, self.zone)?));
         }
-        let m = fit_mcc_cylinder(pts, params, seed)?;
-        let r = mcc_cyl::to_fit_result(m.clone())?;
-        Ok((r, mcc_axis_span(pts, params, &m, self.zone)?))
+        let (m, _) = fit_round_the_feature(pts, params, seed)?;
+        let (r, flag) = mcc_cyl::with_flag(m.clone())?;
+        Ok((r, flag, mcc_axis_span(pts, params, &m, self.zone)?))
     }
 }
 

@@ -130,7 +130,8 @@ pub struct DatumEvidence {
     /// Planes: `strict_local` (free normal, certified), `closed_form` (fixed normal) or
     /// `closed_form_enumerated` (perpendicular to `z`, best of the hull-edge candidates).
     /// Cylinders: `strict_local_cross_checked` (free direction, certified, global cross-check
-    /// passed) or `global` (fixed direction, a convex problem). Bores: `global_in_region`, nothing
+    /// passed), `global_in_region` (free: the smallest that goes through a short shaft and not across it) or `global`
+    /// (fixed direction, a convex problem). Bores: `global_in_region`, nothing
     /// better in the trust region (`bore_sim`).
     pub optimality: &'static str,
     /// The `fid.cert@1` certificate digest (free plane normal, and every cylinder).

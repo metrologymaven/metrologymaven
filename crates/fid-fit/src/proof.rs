@@ -11,8 +11,9 @@
 //!    so without one a zone wider than [`ABS`] is not proven.
 //! 5. Some proofs are about a region and no more: an inscribed fit has its trust region, the minimum-zone
 //!    sphere a cube of one radius, a tangential cylinder of a given direction half a radius, all about the
-//!    least-squares feature. Farther away there can be a better answer: a keyhole has a larger circle in its
-//!    other part. The words say so.
+//!    least-squares feature, and the circumscribed cylinder the axes that still go through the feature
+//!    (`mcc_cyl`, rule 14). Farther away there can be a better answer: a keyhole has a larger circle in its
+//!    other part, and a short part fits into a smaller cylinder that lies across it. The words say so.
 
 use crate::contract::{FitParams, FitResult};
 
@@ -67,6 +68,7 @@ pub fn words(c: &Claim<'_>) -> &'static str {
     let near = match c.method {
         "mi" => true,
         "mz" => c.feature == "sphere",
+        "mc" => c.feature == "cylinder" && !c.held,
         _ => tangential && c.feature == "cylinder" && c.held,
     };
     match (proven, near) {
@@ -106,7 +108,9 @@ mod tests {
             assert_eq!(words(&claim(f, "ls")), NOT_PROVEN);
         }
         // One per cent of the form, 0.2 um, is not what a user takes for proven.
-        for (f, m, best) in [("cylinder", "mz", PROVEN), ("cylinder", "mi", PROVEN_NEAR), ("cylinder", "mc", PROVEN)] {
+        for (f, m, best) in
+            [("cylinder", "mz", PROVEN), ("cylinder", "mi", PROVEN_NEAR), ("cylinder", "mc", PROVEN_NEAR)]
+        {
             let with = |gap| Claim { gap: Some(gap), ..claim(f, m) };
             assert_eq!(
                 [words(&with(2e-9)), words(&with(2e-7)), words(&with(f64::NAN))],

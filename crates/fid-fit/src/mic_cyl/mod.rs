@@ -66,7 +66,7 @@ use crate::contract::{
     FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, Stop, StopReason, Weights, V3,
 };
 use crate::ls_lin::projection_frame;
-use crate::mic_cirsph::{fit_mic_circle2d, CROSS_TOL, MAX_RESCUES};
+use crate::mic_cirsph::{self, CROSS_TOL, MAX_RESCUES};
 use crate::mic_tr::TrustRegion;
 use crate::radial::{AxisFrame, Cloud, Found, Goal, Radial, Region, Shape};
 use crate::{ls_cyl, mic_tr};
@@ -205,11 +205,37 @@ pub fn fit_mic_cylinder(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
+    fit(pts, params, mic, seed, false)
+}
+
+/// [`fit_mic_cylinder`] for whoever takes an answer with its words: a fit without a certificate and a proof is given with
+/// its flag and not refused.
+///
+/// # Errors
+///
+/// As [`fit_mic_cylinder`].
+pub fn fit_mic_cylinder_flagged(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    mic: &MicParams,
+    seed: Option<u64>,
+) -> Result<MicCylinder, FitError> {
+    fit(pts, params, mic, seed, true)
+}
+
+/// [`fit_mic_cylinder`]; if `open`, a fit that has neither a certificate nor a proof is given with its flag.
+fn fit(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    mic: &MicParams,
+    seed: Option<u64>,
+    open: bool,
+) -> Result<MicCylinder, FitError> {
     check_params(pts, params, mic)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     match params.fixed_axis_direction() {
-        Some(d) => fixed(pts, &c, params, mic, d, seed),
-        None => free(pts, &c, params, mic, seed.unwrap_or(DEFAULT_SEED)),
+        Some(d) => fixed(pts, &c, params, (mic, open), d, seed),
+        None => free(pts, &c, params, (mic, open), seed.unwrap_or(DEFAULT_SEED)),
     }
 }
 
@@ -218,14 +244,14 @@ fn fixed(
     pts: &PointsView<'_>,
     c: &Centred,
     params: &FitParams,
-    mic: &MicParams,
+    (mic, open): (&MicParams, bool),
     d: V3,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
     let centroid = c.map().centroid();
     let mut p = params.clone();
     p.constraints = vec![Constraint::ProjectionPlane { p: centroid, n: d }];
-    let m = fit_mic_circle2d(pts, &p, mic, seed)?;
+    let m = mic_cirsph::circle(pts, &p, mic, seed, open)?;
     let FittedFeature::Circle2 { c: [u, v], r } = m.feature else { return Err(num("circle")) };
     let (o, e1, e2) = projection_frame(&p)?;
     let at = [0, 1, 2].map(|k| o[k] + (u * e1[k] + v * e2[k]));
@@ -370,7 +396,7 @@ fn free(
     pts: &PointsView<'_>,
     c: &Centred,
     params: &FitParams,
-    mic: &MicParams,
+    (mic, open): (&MicParams, bool),
     seed: u64,
 ) -> Result<MicCylinder, FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
@@ -520,8 +546,11 @@ fn free(
         let flagged = !passed || ls_flagged;
         let (mut certificate, gap) = match s.best {
             Best::Certified(b) => (Some(b.into_certificate()), if passed { tol } else { bound }),
-            Best::Found(_, cause) if !passed => return Err(FitError::SeqFailed { cause, starts: at.len() as u32 }),
-            Best::Found(..) => (None, tol),
+            Best::Found(_, cause) if !passed && !open => {
+                return Err(FitError::SeqFailed { cause, starts: at.len() as u32 })
+            }
+            // Without a proof a better one can have its axis anywhere in the region.
+            Best::Found(..) => (None, if passed { tol } else { tr_s.radius_m() }),
         };
         if let Some(c) = certificate.as_mut().filter(|c| flagged && !c.flags().local_optimum_only) {
             c.set_local_optimum_only().map_err(|_| num("cert_flag"))?;
@@ -554,6 +583,20 @@ pub fn to_fit_result(m: MicCylinder) -> Result<FitResult, FitError> {
     if m.local_optimum_only {
         return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 });
     }
+    assemble(m)
+}
+
+/// The contract summary of `m` with its flag.
+///
+/// # Errors
+///
+/// The contract's assembly errors.
+pub fn with_flag(m: MicCylinder) -> Result<(FitResult, bool), FitError> {
+    let flag = m.local_optimum_only;
+    assemble(m).map(|r| (r, flag))
+}
+
+fn assemble(m: MicCylinder) -> Result<FitResult, FitError> {
     let diagnostics = FitDiagnostics {
         grad_norm: 0.0,
         rank: NP,
@@ -573,6 +616,16 @@ impl Fit for MicCylinderFit {
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         to_fit_result(fit_mic_cylinder(pts, params, &self.mic, seed)?)
+    }
+
+    /// An answer without a proof is given with its flag.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        with_flag(fit_mic_cylinder_flagged(pts, params, &self.mic, seed)?)
     }
 }
 

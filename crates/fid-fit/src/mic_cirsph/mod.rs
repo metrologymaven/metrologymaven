@@ -401,6 +401,17 @@ pub fn fit_mic_circle2d(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicFit, FitError> {
+    circle(pts, params, mic, seed, false)
+}
+
+/// [`fit_mic_circle2d`]; if `open`, a fit that has neither a certificate nor a proof is given with its flag and not refused.
+pub(crate) fn circle(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    mic: &MicParams,
+    seed: Option<u64>,
+    open: bool,
+) -> Result<MicFit, FitError> {
     check_params(Primitive::Circle2, pts, params, mic)?;
     let (p0, e1, e2) = projection_frame(params)?;
     let mut buf = alloc(pts.xyz().len())?;
@@ -411,7 +422,7 @@ pub fn fit_mic_circle2d(
         buf.push(0.0);
     }
     let view = PointsView::new(&buf, None)?.asking_as(pts);
-    run(Primitive::Circle2, &view, params, mic, seed)
+    run(Primitive::Circle2, &view, params, (mic, open), seed)
 }
 
 /// The maximum inscribed sphere (rules 1 to 12), with its record.
@@ -426,7 +437,7 @@ pub fn fit_mic_sphere(
     seed: Option<u64>,
 ) -> Result<MicFit, FitError> {
     check_params(Primitive::Sphere, pts, params, mic)?;
-    run(Primitive::Sphere, pts, params, mic, seed)
+    run(Primitive::Sphere, pts, params, (mic, false), seed)
 }
 
 /// Rule 3: the least-squares feature.
@@ -548,7 +559,7 @@ fn run(
     prim: Primitive,
     view: &PointsView<'_>,
     params: &FitParams,
-    mic: &MicParams,
+    (mic, open): (&MicParams, bool),
     seed: Option<u64>,
 ) -> Result<MicFit, FitError> {
     let dim = if prim == Primitive::Circle2 { 2 } else { 3 };
@@ -631,7 +642,7 @@ fn run(
                     let cause = errs.first().map_or("no_starts", seq_cause);
                     let per_start = errs.into_iter().map(StartSummary::Failed).collect();
                     let refused = FitError::SeqFailed { cause, starts: mic.starts };
-                    let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop() };
+                    let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop(), open };
                     return uncertified(&at, starts, per_start, refused);
                 }
                 Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
@@ -687,7 +698,7 @@ fn run(
         }
         if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
             let refused = FitError::SideViolation { index: worst.0, violation: worst.1 };
-            let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop() };
+            let at = Setting { prim, c: &c, tr, tr_s, tol: mic.boundary_tol, r0, stop: view.stop(), open };
             return uncertified(&at, out.starts, out.per_start, refused);
         }
         let feature_s =
@@ -772,6 +783,8 @@ struct Setting<'a> {
     /// The empty radius about the least-squares centre, scaled.
     r0: f64,
     stop: Stop<'a>,
+    /// A fit without a proof is given with its flag.
+    open: bool,
 }
 
 /// Rule 14. `refused` is the error of the certified path, returned when this one proves nothing.
@@ -810,7 +823,8 @@ fn uncertified(
             from = m;
             continue;
         }
-        if s.outcome != CrossOutcome::Passed {
+        let passed = s.outcome == CrossOutcome::Passed;
+        if !passed && !at.open {
             return Err(refused);
         }
         let feature =
@@ -826,10 +840,11 @@ fn uncertified(
             contacts: b.inner,
             max_violation: 0.0,
             certificate: None,
-            gap: map.inverse_length(tol)?,
-            optimality: Optimality::Global,
+            // Without a proof a better one can have its centre anywhere in the region.
+            gap: map.inverse_length(if passed { tol } else { at.tr_s.radius_m() })?,
+            optimality: if passed { Optimality::Global } else { Optimality::StrictLocal },
             agreement: false,
-            local_optimum_only: false,
+            local_optimum_only: !passed,
             cross_check: CrossCheck { outcome: s.outcome, cells: s.cells, work: s.work, depth: s.depth, better: None },
             rescue_starts,
             trust_region: at.tr,
@@ -858,6 +873,16 @@ pub fn to_fit_result(m: MicFit) -> Result<FitResult, FitError> {
     if m.local_optimum_only || m.optimality != Optimality::Global {
         return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 });
     }
+    assemble(m)
+}
+
+/// The contract summary of `m`, whatever its flag, with that flag.
+fn with_flag(m: MicFit) -> Result<(FitResult, bool), FitError> {
+    let flag = m.local_optimum_only || m.optimality != Optimality::Global;
+    assemble(m).map(|r| (r, flag))
+}
+
+fn assemble(m: MicFit) -> Result<FitResult, FitError> {
     let diagnostics = FitDiagnostics {
         grad_norm: 0.0,
         rank: if m.feature.primitive() == Primitive::Circle2 { 3 } else { 4 },
@@ -881,6 +906,16 @@ impl Fit for MicCircle2Fit {
         let m = fit_mic_circle2d(pts, params, &self.mic, seed)?;
         to_fit_result(m)
     }
+
+    /// An answer without a proof is given with its flag.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        with_flag(circle(pts, params, &self.mic, seed, true)?)
+    }
 }
 
 impl Fit for MicSphereFit {
@@ -892,6 +927,19 @@ impl Fit for MicSphereFit {
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mic_sphere(pts, params, &self.mic, seed)?;
         to_fit_result(m)
+    }
+
+    /// An answer without a proof is given with its flag.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        with_flag({
+            check_params(Primitive::Sphere, pts, params, &self.mic)?;
+            run(Primitive::Sphere, pts, params, (&self.mic, true), seed)
+        }?)
     }
 }
 
