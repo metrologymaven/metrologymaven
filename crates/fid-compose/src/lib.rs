@@ -69,7 +69,8 @@ pub use compose::{
     SystemUpgradeClock, NO_KERNEL_MANIFEST, RECORD_STREAM, REPLAY_WORKER, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
 pub use control::CallControl;
-pub use fid_bus::port::CallCanceller;
+/// What stops a call of a port from another thread.
+pub use control::CallControl as CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{
     open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,

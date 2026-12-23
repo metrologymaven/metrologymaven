@@ -43,7 +43,7 @@ use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
 };
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
-use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
+use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
     SessionTable, UpgradeGrant,
@@ -670,7 +670,7 @@ impl InProcessHost {
     /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
     pub fn into_port(self) -> HostPort {
         let (port, closed, project) = self.split();
-        let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
+        let canceller = port.as_ref().map(|p| p.control.clone()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
@@ -711,7 +711,6 @@ impl InProcessHost {
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
         let open = project.as_ref().and_then(ProjectGuard::open).filter(|p| p.is_writable());
         let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
-        let control = port.as_ref().map(|p| CallControl::new(p.canceller())).unwrap_or_default();
         let scoped = port.map(|port| ScopedPort {
             port,
             ordinary,
@@ -720,7 +719,7 @@ impl InProcessHost {
             directory: catalog_settings,
             settings: None,
             on_settings: false,
-            control,
+            control: CallControl::default(),
             desk,
             unavailable: closed,
         });
@@ -775,6 +774,7 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        let _entered = self.control.enter();
         // Whoever announced the call may stop it, and so may whoever makes it.
         let cancel = self.control.or(cancel);
         // The catalog belongs to the person and holds the results of every project they registered. An agent
@@ -852,13 +852,13 @@ impl BusPort for ClosedPort {
 /// and then releases the project and its lock (REQ-013): fields drop in declaration order.
 pub struct HostPort {
     port: Box<dyn BusPort + Send>,
-    canceller: CallCanceller,
+    canceller: CallControl,
     _project: Option<ProjectGuard>,
 }
 
 impl HostPort {
     /// What cancels a call of this port from another thread.
-    pub fn canceller(&self) -> CallCanceller {
+    pub fn canceller(&self) -> CallControl {
         self.canceller.clone()
     }
 }

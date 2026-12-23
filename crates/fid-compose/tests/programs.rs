@@ -4917,3 +4917,152 @@ fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
     let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
     assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
 }
+
+// ------------------------------------------------------------------ cancelling a batch
+
+/// How a call is asked to stop: after the wait, once or again and again until it has answered.
+#[derive(Clone, Copy, Debug)]
+struct Stop {
+    after: std::time::Duration,
+    again: Option<std::time::Duration>,
+}
+
+/// What a surface does with a batch: runs a command to its end, asked to stop as `Stop` says.
+trait Surface {
+    /// The result of a call that was carried out, `None` for one that was cancelled before it did anything.
+    fn call(&mut self, command: &str, params: CValue, stop: Option<Stop>) -> Option<CValue>;
+}
+
+/// As `fid mcp` has it: the bus on a thread, the wish to stop as a message.
+struct OverWorker(
+    fid_surface::jobs::Tracker<
+        fid_mcp::modes::worker::WorkerTransport,
+        fid_surface::jobs::InstantClock,
+        fid_surface::jobs::SystemKeySource,
+    >,
+);
+
+impl Surface for OverWorker {
+    fn call(&mut self, command: &str, params: CValue, stop: Option<Stop>) -> Option<CValue> {
+        use fid_surface::jobs::State;
+        let t = &mut self.0;
+        let id = t.submit(command.parse().unwrap(), params, std::time::Duration::from_secs(120)).unwrap();
+        let begun = std::time::Instant::now();
+        let mut next = stop.map(|s| s.after);
+        while !matches!(t.state(id), Some(State::Finished(_)) | None) {
+            t.pump(&mut ());
+            if next.is_some_and(|at| begun.elapsed() >= at) {
+                let _ = t.request_cancel(id);
+                next = stop.and_then(|s| s.again).map(|every| begun.elapsed() + every);
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        let e = t.take(id).unwrap().envelope;
+        match e.outcome {
+            Outcome::Cancelled => None,
+            Outcome::Committed | Outcome::Computed => e.result,
+            Outcome::Failed if detail(&e, "bus_code").as_deref() == Some("cancelled") => None,
+            _ => panic!("{command} {stop:?}: {e:?}"),
+        }
+    }
+}
+
+/// As the desktop has it: the port on a thread, and a canceller of the port.
+struct OverPort(fid_compose::HostPort);
+
+impl Surface for OverPort {
+    fn call(&mut self, command: &str, params: CValue, stop: Option<Stop>) -> Option<CValue> {
+        use fid_bus_api::{ApiReply, BusCall, BusPort};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (canceller, over) = (self.0.canceller(), AtomicBool::new(false));
+        let call = BusCall { command: command.parse().unwrap(), params, dry_run: false };
+        let reply = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let Some(stop) = stop else { return };
+                std::thread::sleep(stop.after);
+                while !over.load(Ordering::SeqCst) {
+                    canceller.cancel();
+                    let Some(every) = stop.again else { return };
+                    std::thread::sleep(every);
+                }
+            });
+            let reply = self.0.call(&call);
+            over.store(true, Ordering::SeqCst);
+            reply
+        });
+        match reply {
+            ApiReply::Committed { result, .. } | ApiReply::Computed { result } => result,
+            ApiReply::Failed(e) if e.code() == "cancelled" => None,
+            other => panic!("{command} {stop:?}: {other:?}"),
+        }
+    }
+}
+
+/// Cancels a batch of three good parts at moments spread over its whole time. Whenever it comes, no part is
+/// recorded as failed, for none did; what was left out runs when the batch is resumed; and the journal is whole.
+fn cancelled_at_any_moment(t: &mut dyn Surface, id: &str) {
+    let ms = |n: f64| std::time::Duration::from_secs_f64(n / 1000.0);
+    let start = || {
+        let stop = ("stop_on_failure", CValue::Bool(false));
+        obj(&[("program", s(id)), stop, ("table", s("root:in/batch.csv"))])
+    };
+    let begun = std::time::Instant::now();
+    let whole = t.call("program.run_batch@1", start(), None).unwrap();
+    assert_eq!(states(&whole), ["succeeded"; 3]);
+    let whole = begun.elapsed().as_secs_f64() * 1000.0;
+    let (mut stopped, mut refused) = (0, 0);
+    for n in 0..36 {
+        let after = ms(whole * f64::from(n / 3) / 11.0);
+        let again = [None, Some(ms(3.0)), Some(ms(16.0))][n as usize % 3];
+        let stop = Stop { after, again };
+        let Some(cut) = t.call("program.run_batch@1", start(), Some(stop)) else {
+            refused += 1;
+            continue;
+        };
+        let was = states(&cut);
+        assert!(was.iter().all(|s| ["succeeded", "cancelled", "pending"].contains(&s.as_str())), "{stop:?}: {was:?}");
+        assert!(was.iter().filter(|s| *s == "cancelled").count() <= 1, "{stop:?}: {was:?}");
+        if was.iter().any(|s| s != "succeeded") {
+            stopped += 1;
+            let batch = obj(&[("batch", s(&text(&cut, "batch_id")))]);
+            // The resume is cut off as well, and then left alone.
+            let mut now = t.call("program.resume_batch@1", batch.clone(), Some(stop)).unwrap_or(cut);
+            assert!(!states(&now).contains(&"failed".to_string()), "{stop:?}: {:?}", states(&now));
+            if states(&now).iter().any(|s| s != "succeeded") {
+                now = t.call("program.resume_batch@1", batch, None).unwrap();
+            }
+            assert_eq!(states(&now), ["succeeded"; 3], "{stop:?} after {was:?}");
+        }
+        t.call("journal.verify_chain@1", obj(&[]), None).unwrap();
+    }
+    println!("a whole batch {whole:.0} ms; {stopped} of 36 stopped on the way, {refused} before they began");
+    assert!(stopped >= 12, "only {stopped} cancels came while the batch ran");
+}
+
+fn for_cancelling(name: &str) -> (std::path::PathBuf, String) {
+    let base = temp_dir(name);
+    new_project(&base);
+    let id = three_parts(&base, "part2.csv");
+    (base, id)
+}
+
+fn script_host(base: &Path) -> InProcessHost {
+    let mut h = host(plain_host(), PortKind::Cli, both_roots(base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    h
+}
+
+#[test]
+fn a_batch_that_a_client_cancels_records_nothing_false() {
+    use fid_mcp::modes::worker::WorkerTransport;
+    use fid_surface::jobs::{InstantClock, SystemKeySource, Tracker};
+    let (base, id) = for_cancelling("programs-cancel-worker");
+    let bus = WorkerTransport::new(script_host(&base).into_transport()).unwrap();
+    cancelled_at_any_moment(&mut OverWorker(Tracker::new(bus, InstantClock::new(), SystemKeySource::new())), &id);
+}
+
+#[test]
+fn a_batch_that_the_app_cancels_records_nothing_false() {
+    let (base, id) = for_cancelling("programs-cancel-port");
+    cancelled_at_any_moment(&mut OverPort(script_host(&base).into_port()), &id);
+}

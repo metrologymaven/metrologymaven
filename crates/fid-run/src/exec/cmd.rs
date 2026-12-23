@@ -633,6 +633,12 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             Ok(outcome) => (outcome, None, None),
             Err((code, detail)) => (FinalOutcome::Failed, None, Some((code.to_owned(), detail))),
         },
+        // The step that ran was stopped with the run. It did nothing, so nothing failed.
+        RunEnd::Stopped(code, _) | RunEnd::Failed(code, _)
+            if cancel.is_cancelled() && code.split('/').next() == Some("cancelled") =>
+        {
+            (FinalOutcome::Cancelled, None, None)
+        }
         RunEnd::Stopped(code, key) | RunEnd::Failed(code, key) => {
             let error = desk.last.take().unwrap_or((code, CValue::Null));
             (FinalOutcome::Failed, Some(key), Some(error))
