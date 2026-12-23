@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats import-history]
 mcp: [stats_import_history]
 journal: [stats.import_history@1, import.results_csv@1, import.results_aqdef@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # RPT.CATALOG.IMPORT.BATCH: Historical import command, duplicates and limits
@@ -49,7 +49,8 @@ updated: 2026-12-22
 - **REQ-RPT.CATALOG.IMPORT.BATCH-013** When the folder has tables and neither a column map nor readings are given, the command shall store nothing and shall answer with one reading for each kind of headings, with the first file that has it, its rows as REQ-IO.RES.CSV.IN-011 has them, and the complete command that stores exactly that.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-014** If two tables with the same headings would be read in different ways, then the command shall name the second one, in the order of the names, as faulty, both when it shows the readings and when it stores by them.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-015** If readings are given and the tables of the folder are others than those they were made for, or a table has headings that none of them has, then the command shall fail and store nothing.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-016** When faulty files are left out, the journal entry of the import shall keep their number and, for the first 100, the place, the SHA-256 of the content where it could be read, and the reason, and for the others, as far as the entry has room, a mark of the place; the answer shall say whether the project keeps all of them (`faulty_kept`), which it does not where no file was imported.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-016** When files are imported and faulty or changed ones are not, the journal entry shall keep the number of these, for the first 100 faulty ones the place, the SHA-256 of the content where it could be read, and the reason, and for all others a mark of the place, for changed ones also of the content, as far as the entry has room.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-017** The answer shall say whether the project keeps every file that this call left out, from this import or an earlier one (`faulty_kept`).
 
 ## Acceptance criteria
 
@@ -61,10 +62,11 @@ updated: 2026-12-22
 - **AC-6** (replay) Given the journal after AC-1, when it is read again, then the state of the project is the same.
 - **AC-7** Given two tables with the same headings, one with other headings and no map, when the command runs, then nothing is journaled and the answer has two readings and the command; when that command runs, then the three files are imported.
 - **AC-8** (error path) Given tables with the same headings in millimetres and in inch, with limits and with allowed deviations, also after an earlier import with other columns, when the shown readings are stored with `skip_faulty`, then only the files that were counted for them are imported; when one of the tables has changed since, then nothing is.
+- **AC-9** Given 1,800 good files and 300 faulty ones that go in with several calls, then the project keeps all 300; given a folder with only faulty files that no import kept, then `faulty_kept` is false, and true when an earlier import has them.
 
 ## Design
 
-- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, reading?: [String], unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { dry_run, readings, imported, results, units_filled, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
+- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, reading?: [String], unit?, limit_unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { dry_run, readings, imported, results, units_filled, duplicates, changed, faulty, faulty_kept, ignored, unnamed, left, next }`, W2, reads files. Characteristics that the project does not have are created.
 - **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
 - **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
 - **Readings:** tables are grouped by their headings, and the one with the most columns says how a group is read, because allowed deviations are not read as limits. A table belongs to the group if by these columns it has the same reading, its unit included, and is recognised like the first clear one in the order of the names. `file=` of a reading is made of the marks of all tables of its group, so that no table can be added, changed or removed between showing and storing. Showing and storing decide by the same function, from the files and the shown reading alone, which tables belong to it. Where a person takes `file=` out, every table with the headings is read by the reading, and nothing is recognised or compared.
@@ -78,7 +80,7 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 
 ## Build prompt
 
-> In crate `fid-catalog`, module `import::batch`, declare `stats.import_history@1` and implement the pure part: natural order of names, sorting out duplicates and changed files, the answer and the next command. In `fid-compose` read the folder through the held folder of the file policy, read each file with the results readers of `fid-io-res`, and return their import events in one outcome. Read everything before the first event. Tests AC-1 to AC-6. CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/import/batch/NODE.md`, D-115.
+> In crate `fid-catalog`, module `import::batch`, declare `stats.import_history@1` and implement the pure part: natural order of names, sorting out duplicates and changed files, the answer and the next command. In `fid-compose` read the folder through the held folder of the file policy, read each file with the results readers of `fid-io-res`, and return their import events in one outcome. Read everything before the first event. Tests AC-1 to AC-9. CONSTITUTION §8 and C6 apply. Spec: `spec/rpt/catalog/import/batch/NODE.md`, D-115.
 
 ## Open questions
 

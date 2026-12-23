@@ -57,8 +57,9 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-011** In the order of time, where the place of such a row is not known, `without_place` shall count it.
 - **REQ-RPT.STATS.DSET.MAT-012** The answers of `stats.compute_dataset@1`, `stats.compute_capability@1` and `stats.build_control_chart@1`, and the chart and capability tiles of a dashboard, shall give the number of such rows beside the readings (`rows_left_out`).
 - **REQ-RPT.STATS.DSET.MAT-013** A stated value whose unit is a word that is no known unit shall be excluded like one without a unit.
-- **REQ-RPT.STATS.DSET.MAT-014** If a data set comes from a saved catalog query and subgroups or moving ranges are asked for, in a chart, limits, a capability or a dashboard tile, then the system shall refuse with `stats.catalog_subgroups` and name the project as the source that works, because a catalog does not know every row that an import left out; the answers over such a data set shall give no number of rows or files left out.
-- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages and of which none with the same place has been imported since (`files_left_out`), also where the file is no longer in its folder, and of the files that were not imported because an earlier content under the same place was, until that content is.
+- **REQ-RPT.STATS.DSET.MAT-014** If a data set comes from a saved catalog query and subgroups or moving ranges are asked for, in a chart, limits, a capability or a dashboard tile, then the system shall refuse with `stats.catalog_subgroups` and name the project as the source that works, because a catalog does not know every row that an import left out.
+- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files whose readings the imports into the selected runs and stages left out (`files_left_out`): each faulty file until one with the same place is imported, and each file that came again with other readings, once for its place, until the content that an import saw there last is imported under any name, or any content from that place; also where the file is no longer in its folder or has its earlier content again. The number is no part of the digest.
+- **REQ-RPT.STATS.DSET.MAT-016** The answers over a data set from a saved catalog query shall give no number of rows or files left out.
 
 ## Acceptance criteria
 
@@ -71,6 +72,8 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **AC-7** Given 125 stated values in groups of five and one row that the import left out, then the group of that row is `INCOMPLETE_SUBGROUP`, every other group keeps its members, no moving range spans the place, and `rows_left_out` is 1; with the order of time `without_place` is 1.
 - **AC-8** (error path) Given a data set from a saved catalog query, when a chart, limits, frozen limits or a capability with subgroups are asked for, with single values, `fixed:5` or `piece:5`, then each is refused with `stats.catalog_subgroups`; a capability without subgroups gives Pp and Ppk and no judgement of stability.
 - **AC-9** Given a folder with ten good files and 120 unreadable ones that a person left out, then `files_left_out` is 120, 115 after five were corrected and imported, and 0 after all were; given an unreadable file that is deleted before the next import from the same folder, then it still counts.
+- **AC-10** Given an imported file that is changed three times, with an import of the folder after each change, then `files_left_out` counts it once, and no longer when its last content is imported under a new name, or a corrected one under the old name.
+- **AC-11** Given 30 values in `Hundertstel`, then none of them is in the capability index.
 
 ## Design
 
@@ -86,7 +89,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
   3. Sort entries with a stable sort on (key, record-ID bytes); sort characteristics by ID; use `BTreeMap` only (no std HashMap, for deterministic iteration).
   4. Canonicalise (`fid-canon`, values as `F64Bits`) and hash with SHA-256.
 - **Characteristic unit:** the unit declared on the characteristic; when a catalog source spans projects, the unit of the first project in project-ID order, with the others checked against it by DSET.EXCL.
-- **Errors:** `stats.dataset_not_found`, `stats.dataset_too_large`, `stats.query_failed{cause}`, `stats.project_unavailable{project}`.
+- **Errors:** `stats.dataset_not_found`, `stats.dataset_too_large`, `stats.query_failed{cause}`, `stats.project_unavailable{project}`, `stats.catalog_subgroups`.
 - **Determinism:** D0; sorting and hashing only, no arithmetic on values.
 - **Performance budget:** 1 000 characteristics × 1 000 records materialised in under 1 s from a warm catalog [unverified until measured].
 - **Crate:** `fid-stats-cmd`.
@@ -106,12 +109,13 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 >
 > **Behaviour:** resolve candidates from project runs and stages or from a saved catalog query; for each candidate call `auto_exclusion` (module DSET.EXCL) and record the first automatic reason; else apply a `USER` exclusion from the definition; else keep it as an `Entry { record, piece: (project, run), key, value, unit, outcome }`. Every candidate appears exactly once. Order entries by key (`STAGE`: stage position then run start time; `RUN_TIME`: UTC start time; `PART_SEQUENCE`: part sequence number), then record-ID bytes; order characteristics by ID. Record the source journal heads and catalog snapshot. Digest = SHA-256 of RFC 8785 canonical JSON (`fid-canon`) of {def digest, ordered entries with values as IEEE 754 bit patterns, exclusions sorted by record ID}. Fail with `stats.dataset_too_large` above a configurable limit (default 10 000 000). Expose `trait DataSetReader` for the statistics modules.
 >
-> **Tests:** AC-1 to AC-6 above with fixtures `three_part_run` (and golden `three_part_run.dsdigest`), `order_ties` and `catalog_two_projects` under `fixtures/rpt/stats/`; run the digest test on x86-64, ARM64 and wasm32.
+> **Tests:** AC-1 to AC-11 above with fixtures `three_part_run` (and golden `three_part_run.dsdigest`), `order_ties` and `catalog_two_projects` under `fixtures/rpt/stats/`; run the digest test on x86-64, ARM64 and wasm32.
 >
 > **Constraints:** CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`, bounded inputs, fail closed); no std HashMap or HashSet; never modify records. Spec: `spec/rpt/stats/dset/mat/NODE.md`.
 
 ## Open questions
 
+- **Parent requirement (2026-12-23).** No requirement of `RPT.STATS.DSET` speaks of rows and files that an import left out (REQ-010 to 016). The parent has to follow; it is not changed here.
 - Piece identity as (project, run) assumes one part instance per run. If a run can measure several part instances (fixtures with many parts), the piece ID needs a part-instance field from `CORE.PRJ`.
 - Run start time and part sequence number are assumed to be run metadata in `CORE.PRJ.CONT`; confirm field names when that node is a leaf.
 - **Not marked built (2026-12-22):** the project handler exists, for projects and for saved catalog queries. Pieces, order and exclusions of transcribed results follow D-104. A `STALE` entry is shown in the library only. Equal digests on ARM64 and wasm32 are not shown: the tests ran on x86-64 only.
