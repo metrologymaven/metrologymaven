@@ -189,6 +189,11 @@ pub const WEAK_POSE: &str = "weak_pose";
 /// The `leverage` from which it is given [unverified: a choice of this program].
 pub const MAX_LEVERAGE: f64 = 1.0;
 
+/// The warning that the pose is pulled by points of the moving scan outside the fixed one.
+pub const BORDER_PAIRS: &str = "border_pairs";
+/// The share of all pairs from which it is given [unverified: a choice of this program].
+pub const MAX_BORDER_SHARE: f64 = 0.002;
+
 /// [`SPACING_FACTOR`] times the median nearest-neighbour distance of `c`; coincident points count.
 fn default_distance(c: &PointCloud) -> Result<f64, RegError> {
     let index = PointIndex::build(c.buffer(), 1).map_err(RegError::Index)?;
@@ -332,6 +337,16 @@ pub fn register_pair(
     if weak {
         warnings.push(WEAK_POSE);
     }
+    let (outside, pairs) = beyond_border(&rows, &pose, &target, limit)?;
+    let pulled = (outside as f64 > MAX_BORDER_SHARE * pairs as f64).then(|| {
+        format!(
+            "{outside} of the {pairs} pairs are of points of the moving scan just outside the fixed one, each with a \
+             point on its border: they pull on the pose, which can be off by many times what the residuals show"
+        )
+    });
+    if pulled.is_some() {
+        warnings.push(BORDER_PAIRS);
+    }
     Ok(PairRegistered {
         report,
         versions,
@@ -342,8 +357,33 @@ pub fn register_pair(
         condition_number: seen.condition_number(),
         leverage,
         pose_uncertainty: leverage.map(|l| l * residuals.rms_m),
-        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)),
+        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)).or(pulled),
     })
+}
+
+/// How many points of `rows` lie outside the area of the fixed scan and are paired with a point on its border all
+/// the same, and how many pairs there are.
+fn beyond_border(
+    rows: &[[f64; 3]],
+    pose: &Rigid,
+    target: &OrientedCloudTarget,
+    limit: f64,
+) -> Result<(u64, u64), PairError> {
+    let place = Transform::Rigid(*pose);
+    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
+    let (mut outside, mut pairs) = (0, 0);
+    for p in rows {
+        let q = place.apply_point(p).map_err(|_| RegError::Inconsistent)?;
+        let hit = OrientedCloudTarget::closest(target, q, &opts).map_err(|_| RegError::Inconsistent)?;
+        let CloudProjection::Hit(h) = hit else { continue };
+        pairs += 1;
+        let Some(border) = target.border(h.entity_id).map_err(RegError::Index)? else { continue };
+        // The foot is on the plane through the paired point, straight below `q`.
+        let paired = target.placed(h.entity_id).ok_or(RegError::Inconsistent)?;
+        let away: [f64; 3] = std::array::from_fn(|k| q[k] - paired[k]);
+        outside += u64::from(super::target::dot3(&away, &border.out) > 0.5 * border.spacing);
+    }
+    Ok((outside, pairs))
 }
 
 /// The codes of what a run of the solver warned about: motions that its data hardly fix.

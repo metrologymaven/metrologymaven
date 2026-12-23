@@ -329,6 +329,20 @@ impl OrientedCloudTarget {
         self.normals.get(k).copied()
     }
 
+    /// The place of the source point `entity_id`, if it is a valid one.
+    pub(crate) fn placed(&self, entity_id: u64) -> Option<V3> {
+        let k = self.original.binary_search(&entity_id).ok()?;
+        self.points.point(k as u64)
+    }
+    /// The place of a valid point by its index among them, as [`Self::knn`] gives it.
+    pub(crate) fn place(&self, index: u64) -> Option<V3> {
+        self.points.point(index)
+    }
+    /// The valid points nearest to `p`, nearest first.
+    pub(crate) fn knn(&self, p: V3, k: usize) -> Result<Vec<fid_geo_index::Neighbour>, PointIndexError> {
+        self.tree.knn(&self.points, p, k)
+    }
+
     /// The nearest valid point to `p` by `(dist2, original index)`; `p` must be checked.
     pub(crate) fn nearest(&self, p: V3) -> Result<Nearest, PointIndexError> {
         let hits = self.tree.knn(&self.points, p, 1)?;

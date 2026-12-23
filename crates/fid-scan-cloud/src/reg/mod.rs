@@ -7,6 +7,7 @@
 //! `SCAN.CLOUD.REG.RREP` ([`report`]); and the registration of one scan onto another of
 //! `SCAN.CLOUD.REG.PAIR` ([`pair`]).
 
+pub(crate) mod border;
 pub mod error;
 pub mod graph;
 pub mod mask;
