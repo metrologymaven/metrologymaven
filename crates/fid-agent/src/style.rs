@@ -8,10 +8,10 @@
 //! `agent/STYLE.md`:
 //!
 //! - `result_like_number`: a number with a length unit, angle unit or `%` outside a fenced block;
-//! - `forbidden_instruction`: naming an M1, S1, A0 or W3 command (ID, ID with major, or MCP tool
+//! - `forbidden_instruction`: naming an M1, S1 or reserved command (ID, ID with major, or MCP tool
 //!   name) anywhere, except the first such name after the phrase [`HUMAN_REQUEST_PHRASE`] on the same line;
 //! - `missing_proposal_step`: a curated guide with a W1 or W2 step that does not end with
-//!   [`BRIEF_STEP`] then [`PROMOTE_STEP`];
+//!   [`BRIEF_STEP`] then one of [`PROMOTE_STEPS`];
 //! - `over_budget`: a curated Skill body over [`WORD_BUDGET`] whitespace-separated words;
 //! - `possible_standards_text`: [`MIN_DENY_RUN`] or more consecutive prose words matching one
 //!   deny-list entry word by word (each prose word starts with the entry's stem), or a quotation
@@ -36,8 +36,9 @@ pub const MIN_DENY_RUN: usize = 12;
 pub const MAX_QUOTE_WORDS: usize = 25;
 /// Second-to-last step of a state-changing guide (`AGENT.PROPOSE`).
 pub const BRIEF_STEP: (&str, u32) = ("agent.attach_brief", 1);
-/// Last step of a state-changing guide.
-pub const PROMOTE_STEP: (&str, u32) = ("journal.request_promote_branch", 1);
+/// The last step of a state-changing guide is one of these: the agent promotes its work, or leaves that to somebody.
+pub const PROMOTE_STEPS: [(&str, u32); 3] =
+    [("journal.promote_branch", 1), ("journal.promote_protected_branch", 1), ("journal.request_promote_branch", 1)];
 /// A forbidden command may be named on a line only after this phrase (ASCII case-insensitive).
 pub const HUMAN_REQUEST_PHRASE: &str = "request for a human";
 /// Deepest JSON nesting accepted.
@@ -329,14 +330,16 @@ fn parse_manifest(v: &CValue) -> Result<Manifest, String> {
     Ok(Manifest { classes, guides })
 }
 
-fn is_forbidden(c: SideEffect) -> bool {
-    matches!(c, SideEffect::M1 | SideEffect::S1 | SideEffect::A0 | SideEffect::W3)
+/// What stays closed to an agent since D-072: motion, signatures, and the commands of the person or the administrator
+/// of the computer.
+fn is_forbidden(id: &str, major: u32, c: SideEffect) -> bool {
+    matches!(c, SideEffect::M1 | SideEffect::S1) || fid_registry::is_reserved_command(id, major)
 }
 
 fn forbidden_names(m: &Manifest) -> BTreeMap<String, Forbidden> {
     let mut out = BTreeMap::new();
     for ((id, major), class) in &m.classes {
-        if !is_forbidden(*class) {
+        if !is_forbidden(id, *major, *class) {
             continue;
         }
         let wire = format!("{id}@{major}");
@@ -817,21 +820,22 @@ pub fn lint(inputs: &StyleInputs) -> LintReport {
         if let Some((k, s)) = changing {
             let n = g.steps.len();
             let is = |st: &Step, want: (&str, u32)| st.id == want.0 && st.major == want.1;
-            let closes = n >= 2 && is(&g.steps[n - 2], BRIEF_STEP) && is(&g.steps[n - 1], PROMOTE_STEP);
+            let closes =
+                n >= 2 && is(&g.steps[n - 2], BRIEF_STEP) && PROMOTE_STEPS.iter().any(|p| is(&g.steps[n - 1], *p));
             if !closes {
                 out.push(LintFinding::new(
                     &base,
                     n,
                     Rule::MissingProposalStep,
                     format!(
-                        "step {} ({}@{}) changes state, but the guide does not end with {}@{} then {}@{}",
+                        "step {} ({}@{}) changes state, but the guide does not end with {}@{} then a promotion or a \
+                         request for one ({})",
                         k + 1,
                         s.id,
                         s.major,
                         BRIEF_STEP.0,
                         BRIEF_STEP.1,
-                        PROMOTE_STEP.0,
-                        PROMOTE_STEP.1
+                        PROMOTE_STEPS.map(|(id, major)| format!("{id}@{major}")).join(", ")
                     ),
                 ));
             }
@@ -946,7 +950,7 @@ mod tests {
 
     fn ctx_with(names: &[&str]) -> Ctx {
         let forbidden =
-            names.iter().map(|n| (n.to_string(), Forbidden { label: format!("{n} (W3, tool {n})") })).collect();
+            names.iter().map(|n| (n.to_string(), Forbidden { label: format!("{n} (S1, tool {n})") })).collect();
         Ctx { forbidden, deny: Vec::new() }
     }
 

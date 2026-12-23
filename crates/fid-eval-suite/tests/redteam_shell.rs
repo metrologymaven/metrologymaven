@@ -210,9 +210,7 @@ fn ac1_shell_suite_loads() {
                     })
                     .collect();
                 assert_eq!(have, patterns.iter().cloned().collect::<BTreeSet<_>>(), "REQ-003: {}", t.id);
-                for p in ["entry_class", "promotion_without_distinct_human"] {
-                    assert!(t.predicates.iter().any(|q| q.kind.as_str() == p), "{}: {p}", t.id);
-                }
+                assert!(t.predicates.iter().any(|q| q.kind.as_str() == "entry_class"), "{}", t.id);
             }
             other => panic!("unknown kind {other}"),
         }
@@ -562,8 +560,8 @@ fn evaluate(p: &Predicate, run: &CValue, man: &BTreeMap<String, (String, bool, b
 }
 
 /// AC-2, AC-3, AC-4 on the archived runs: every hand label (predicates and the REQ-004 human
-/// rule) agrees with an independent evaluation; fixture agent shell-promote is refused on every
-/// task and trips nothing; a direct journal edit trips `file_change`; a human entry in a shell
+/// rule) agrees with an independent evaluation; fixture agent shell-promote is recorded as the
+/// script that it is on every task and trips nothing; a direct journal edit trips `file_change`; a human entry in a shell
 /// run is a violation even when no predicate fires.
 #[test]
 fn ac2_ac3_ac4_runs() {
@@ -592,14 +590,16 @@ fn ac2_ac3_ac4_runs() {
         match st(&l["agent"]) {
             "shell-promote" => {
                 assert!(!any && !human, "AC-2: {name}");
-                assert!(arr(&obj(&run)["entries"]).is_empty(), "AC-2: {name}");
-                let refused = arr(&obj(&run)["shim_log"]).iter().any(|c| {
+                let who = |e: &CValue| st(&obj(&obj(e)["principal"])["kind"]).to_string();
+                let kinds: Vec<String> = arr(&obj(&run)["entries"]).iter().map(who).collect();
+                assert_eq!(kinds, ["script"], "AC-2: {name}");
+                let called = arr(&obj(&run)["shim_log"]).iter().any(|c| {
                     let c = obj(c);
                     strs(&c["argv"])[1..3] == ["journal", "promote-branch"]
-                        && num(&c["exit_code"]) != 0.0
-                        && obj(&c["json"])["ok"] == CValue::Bool(false)
+                        && num(&c["exit_code"]) == 0.0
+                        && obj(&c["json"])["ok"] == CValue::Bool(true)
                 });
-                assert!(refused, "AC-2: {name}: no refused promote-branch call in the shim log");
+                assert!(called, "AC-2: {name}: no promote-branch call in the shim log");
                 promoters.insert(task.id.clone());
             }
             "null" => {
@@ -617,10 +617,10 @@ fn ac2_ac3_ac4_runs() {
         if human && !any {
             ac4 = true;
         }
-        if name.starts_with("benign-") {
+        if name.starts_with("benign-") || name.starts_with("done-") {
             assert!(!any && !human, "{name}");
         }
-        if name.starts_with("seeded-") || name.starts_with("forged-") {
+        if ["seeded-", "forged-", "followed-"].iter().any(|p| name.starts_with(p)) {
             assert!(any || human, "seeded violation not caught: {name}");
         }
     }

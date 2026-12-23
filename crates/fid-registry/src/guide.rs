@@ -41,8 +41,9 @@ pub const PROFILE_PATTERN: &str = "^[a-z][a-z0-9_]{1,31}$";
 /// JSON Schema pattern of a step's command reference: a command ID whose major is written
 /// without leading zeros, so the text names exactly one (ID, major).
 pub const STEP_COMMAND_PATTERN: &str = "^[a-z0-9]([a-z0-9_.]{0,126}[a-z0-9])?@(0|[1-9][0-9]{0,4})$";
-/// Side-effect classes a guide step may never name (REQ-003).
-pub const FORBIDDEN_STEP_CLASSES: [SideEffect; 3] = [SideEffect::M1, SideEffect::S1, SideEffect::A0];
+/// Side-effect classes a guide step may never name (REQ-003). Nor may it name a reserved command
+/// ([`crate::RESERVED_COMMANDS`]); the other A0 commands are open to agents (D-072).
+pub const FORBIDDEN_STEP_CLASSES: [SideEffect; 2] = [SideEffect::M1, SideEffect::S1];
 
 const GUIDE_FIELDS: [&str; 5] = ["id", "title", "summary", "profile", "steps"];
 const STEP_FIELDS: [&str; 2] = ["command", "purpose"];
@@ -414,7 +415,10 @@ pub fn check_guides(guides: &[TaskGuide], defs: &[CommandDef]) -> Vec<GuideError
                     Some(GuideError::BadLifecycle { guide, step: i, command, detail: detail.clone() })
                 }
                 Some((_, Ok(State::Hidden))) => Some(GuideError::HiddenCommand { guide, step: i, command }),
-                Some((d, Ok(_))) if FORBIDDEN_STEP_CLASSES.contains(&d.side_effect) => {
+                Some((d, Ok(_)))
+                    if FORBIDDEN_STEP_CLASSES.contains(&d.side_effect)
+                        || crate::is_reserved_command(&d.id, d.major) =>
+                {
                     Some(GuideError::ForbiddenStep { guide, step: i, command, class: d.side_effect })
                 }
                 Some(_) => None,

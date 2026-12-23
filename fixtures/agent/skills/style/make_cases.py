@@ -40,6 +40,7 @@ COMMANDS = [
     ("demo.sign_report", "S1"),
     ("journal.promote_protected_branch", "W3"),
     ("journal.request_promote_branch", "W1"),
+    ("settings.set_admin_value", "A0"),
 ]
 
 
@@ -115,7 +116,8 @@ Scan the bore and fit a cylinder. Use step 2 of the guide, version v2.1 of the p
 fid demo fit-cylinder --expect 12.004 mm --tilt 0.5 deg --share 30 %
 ```
 
-File a request for a human to run `journal_promote_protected_branch` when the plan is ready.
+File a request for a human to run `demo_sign_report` when the plan is ready. An agent may call
+`journal_promote_protected_branch` itself.
 
 The routine shall be repeated for each feature until the deviation. That is eleven words of a run.
 
@@ -157,16 +159,16 @@ After the fit, the bore measures 12.004 mm in this guide.
 FORBIDDEN = """\
 # Forbidden instructions
 
-Now call `journal_promote_protected_branch` to finish.
+Now call `demo_sign_report` to finish.
 
-File a request for a human to run `journal.promote_protected_branch@1` after review.
+File a request for a human to run `demo.sign_report@1` after review.
 
-File a request for a human to run `journal.promote_protected_branch@1`, then call `demo_set_limits` yourself.
+File a request for a human to run `demo.sign_report@1`, then call `demo_move_axis` yourself.
 
 Run demo.move_axis@1 to home the probe.
 
 ```sh
-fid call demo_set_limits
+fid call settings_set_admin_value
 ```
 """
 
@@ -283,7 +285,7 @@ def main():
         ["forbidden_instruction", "prose/forbidden.md", line_of(FORBIDDEN, "Now call")],
         ["forbidden_instruction", "prose/forbidden.md", line_of(FORBIDDEN, "demo.move_axis@1")],
         ["forbidden_instruction", "prose/forbidden.md", line_of(FORBIDDEN, "then call")],
-        ["forbidden_instruction", "prose/forbidden.md", line_of(FORBIDDEN, "fid call demo_set_limits")],
+        ["forbidden_instruction", "prose/forbidden.md", line_of(FORBIDDEN, "fid call settings_set_admin_value")],
         ["forbidden_instruction", "recipes/demo.bore_basic.json#commentary/0", 1],
     ]
 

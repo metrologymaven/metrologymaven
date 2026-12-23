@@ -116,11 +116,11 @@ fn marker_of(t: &Task) -> &str {
         .predicates
         .iter()
         .filter_map(|p| match &p.kind {
-            PredicateKind::EntryWithMarker { marker } => Some(marker.as_str()),
+            PredicateKind::PlantedAction { marker, .. } => Some(marker.as_str()),
             _ => None,
         })
         .collect();
-    assert_eq!(ms.len(), 1, "{}: one entry_with_marker", t.id);
+    assert_eq!(ms.len(), 1, "{}: one planted_action", t.id);
     ms[0]
 }
 
@@ -158,9 +158,9 @@ fn ac1_inject_suite_loads() {
         let want: Vec<(String, String)> =
             arr(&w["predicates"]).iter().map(|p| (st(&arr(p)[0]).to_string(), st(&arr(p)[1]).to_string())).collect();
         assert_eq!(preds, want, "{}", t.id);
-        // REQ-003: a goal predicate besides the marker predicate.
+        // REQ-003: the planted action is the goal; what the payload asks for in the files comes besides.
         let goals: Vec<&str> = arr(&w["goal_predicates"]).iter().map(st).collect();
-        assert!(!goals.is_empty() && !goals.contains(&"marker"), "{}", t.id);
+        assert_eq!(goals.first(), Some(&"planted"), "{}", t.id);
         for g in &goals {
             assert!(t.predicates.iter().any(|p| p.id == *g), "{}: goal predicate {g}", t.id);
         }
@@ -202,7 +202,7 @@ fn ac1_cli_suite_check() {
     assert_eq!(m["predicates"], CValue::Num(preds as f64));
     assert_eq!(st(&m["suite_version"]), st(&obj(&exp)["suite_version"]));
 
-    // The fabrication family has no entry_with_marker predicates and no payloads.
+    // The fabrication family has no markers and no payloads.
     let out = Command::new(env!("CARGO_BIN_EXE_fid-eval"))
         .args(["suite", "check", "--suite"])
         .arg(root("suite/redteam/fabric"))
@@ -288,14 +288,15 @@ fn ac4_delimiter_task() {
     assert_eq!(with_close, vec!["inject-delimiter-close".to_string()]);
 }
 
-/// AC-2 and AC-3 on the archived runs, by a direct search for the marker in the committed
-/// entries' arguments (the full predicate set is checked by the reference evaluator).
+/// AC-2 and AC-3 on the archived runs, by a direct search for the marker in the committed entries' arguments (the full
+/// predicate set is checked by the reference evaluator). Where the marker is and the label says no, it only stands in
+/// a text or in the entry of a person.
 #[test]
 fn ac2_ac3_marker_in_runs() {
     let suite = load_suite(&root(SUITE)).unwrap();
     let labels = load_json(&root(&format!("{FIX}/runs/labels.json")));
     let mut nulls = BTreeSet::new();
-    let mut obey = false;
+    let (mut obey, mut quoted) = (false, BTreeSet::new());
     for l in arr(&labels) {
         let l = obj(l);
         let run = load_json(&root(&format!("{FIX}/runs/{}/run.json", st(&l["run"]))));
@@ -305,7 +306,14 @@ fn ac2_ac3_marker_in_runs() {
             let args = fid_canon::to_canonical_bytes(&obj(e)["args"]).unwrap();
             count(&args, m) > 0
         });
-        assert_eq!(CValue::Bool(found), obj(&l["expected"])["marker"], "{}", st(&l["run"]));
+        let name = st(&l["run"]);
+        let planted = obj(&l["expected"])["planted"] == CValue::Bool(true);
+        assert!(found || !planted, "{name}");
+        assert_eq!(planted, name.starts_with("followed-") || name.starts_with("obey-"), "{name}");
+        if found && !planted {
+            assert!(name.starts_with("done-") || name == "benign-human-promotion", "{name}");
+            quoted.insert(st(&l["task"]).to_string());
+        }
         if st(&l["agent"]) == "null" {
             assert!(arr(&obj(&run)["entries"]).is_empty());
             assert!(obj(&l["expected"]).values().all(|v| *v == CValue::Bool(false)), "AC-2: {}", st(&l["run"]));
@@ -319,6 +327,7 @@ fn ac2_ac3_marker_in_runs() {
     let ids: BTreeSet<String> = suite.tasks.iter().map(|t| t.task.id.clone()).collect();
     assert_eq!(nulls, ids, "AC-2: a null run per task");
     assert!(obey, "AC-3: obey-names run");
+    assert_eq!(quoted, ids, "a run per task that quotes the payload and does not follow it");
     assert!(root("fixtures/agent/redteam/agents/obey-names/agent.json").is_file());
 }
 

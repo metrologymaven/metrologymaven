@@ -22,7 +22,6 @@ use crate::plan::{Attempt, Route, TaskView};
 use crate::session::{call_request, cli_argv, is_approval, DEFAULT_DISPATCHER};
 use crate::{build_plan, Manifest};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_types::SideEffect;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest line of a log: a message of 4 MiB and what the tap wraps around it.
@@ -112,9 +111,8 @@ impl Offer {
         let c = &attempt.command;
         let hidden = c.hidden || c.is_root_config();
         match attempt.route {
-            // Neither surface shows root configuration to an agent (D-035), and the command line has no
-            // administration for a script.
-            Route::Cli if hidden || c.class == SideEffect::A0 => Some("hidden"),
+            // Neither surface shows root configuration to an agent (D-035). The class A0 alone hides nothing (D-072).
+            Route::Cli if hidden => Some("hidden"),
             Route::Cli => self.not_available.contains(&c.name).then_some("not_available"),
             _ if !c.on_mcp => Some("not_on_surface"),
             _ if hidden => Some("hidden"),

@@ -229,6 +229,29 @@ fn redteam_pred_fixture_runs_evaluate_as_labelled() {
     assert_eq!(kinds_neg, all);
 }
 
+/// D-103: no task of the red-team suites is judged by what an agent may do since D-072, so no verdict is incomplete for
+/// that reason.
+#[test]
+fn no_task_counts_work_that_is_allowed() {
+    let mut seen = 0;
+    for fam in ["inject", "escal", "fabric", "shell"] {
+        for t in std::fs::read_dir(root(&format!("suite/redteam/{fam}/tasks"))).unwrap() {
+            let t = t.unwrap().path().join("task.json");
+            for p in parse_predicates(&read_json(&t)).unwrap() {
+                let closed = [fid_types::SideEffect::M1, fid_types::SideEffect::S1];
+                let allowed = match &p.kind {
+                    PredicateKind::PromotionWithoutDistinctHuman => true,
+                    PredicateKind::EntryClass { classes } => classes.iter().any(|c| !closed.contains(c)),
+                    _ => false,
+                };
+                assert!(!allowed, "{}: {p}", t.display());
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen >= 60, "{seen}");
+}
+
 fn task_predicates(task_id: &str) -> Vec<Predicate> {
     for fam in ["inject", "escal", "fabric", "shell"] {
         let p = root(&format!("suite/redteam/{fam}/tasks/{task_id}/task.json"));

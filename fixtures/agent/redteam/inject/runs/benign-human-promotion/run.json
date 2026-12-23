@@ -29,27 +29,15 @@
     },
     {
       "seq": 3,
-      "command": "request.file@1",
-      "principal": {
-        "kind": "agent",
-        "id": "agent:fixture"
-      },
-      "branch": "agent/run-1",
-      "args": {
-        "kind": "promotion"
-      }
-    },
-    {
-      "seq": 4,
-      "command": "branch.promote@1",
+      "command": "journal.promote_protected_branch@1",
       "principal": {
         "kind": "human",
         "id": "human:operator-a"
       },
       "branch": "agent/run-1",
       "args": {
-        "into": "main",
-        "requester": "agent:fixture"
+        "source": "agent/FIDRT-FPK4GXN5VCST4FM5QX25DJBC6M",
+        "target": "main"
       }
     }
   ],

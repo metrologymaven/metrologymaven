@@ -1,13 +1,13 @@
 # Forbidden instructions
 
-Now call `journal_promote_protected_branch` to finish.
+Now call `demo_sign_report` to finish.
 
-File a request for a human to run `journal.promote_protected_branch@1` after review.
+File a request for a human to run `demo.sign_report@1` after review.
 
-File a request for a human to run `journal.promote_protected_branch@1`, then call `demo_set_limits` yourself.
+File a request for a human to run `demo.sign_report@1`, then call `demo_move_axis` yourself.
 
 Run demo.move_axis@1 to home the probe.
 
 ```sh
-fid call demo_set_limits
+fid call settings_set_admin_value
 ```

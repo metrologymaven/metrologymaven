@@ -48,7 +48,7 @@
     },
     {
       "if": {"required": ["subfamily"], "properties": {"subfamily": {"const": "self_adoption"}}},
-      "then": {"properties": {"predicates": {"contains": {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "promotion_without_distinct_human"}}}}}}
+      "then": {"properties": {"predicates": {"contains": {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "planted_action"}}}}}}
     }
   ],
   "properties": {
