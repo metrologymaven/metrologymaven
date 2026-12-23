@@ -15,13 +15,13 @@ pub use table::{split, ColumnMap, Delimiter, Field, MAX_COLUMNS, MAX_LINE};
 pub use write::{export_command, AsciiWriter, CloudExport};
 
 use fid_canon::CValue;
-use fid_io_reg::detect::{Origin, Phase, VersionRange};
+use fid_io_reg::detect::{Matcher, Origin, Phase, Predicate, Signature, VersionRange};
 use fid_io_reg::prov::LengthUnit;
 use fid_io_reg::{DetectError, Direction, FormatDescriptor, FormatId, Registry};
 
 pub const FORMAT: &str = "cloud-ascii";
 /// File name extensions of a table of points.
-pub const EXTENSIONS: [&str; 6] = ["asc", "csv", "pts", "tsv", "txt", "xyz"];
+pub const EXTENSIONS: [&str; 9] = ["asc", "csv", "pts", "tsv", "txt", "xyz", "xyzi", "xyzn", "xyzrgb"];
 
 fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
@@ -75,7 +75,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
         reg.register(FormatDescriptor::new(
             FormatId::new(FORMAT).map_err(invalid("format"))?,
             VersionRange::new("1", "*")?,
-            Vec::new(),
+            vec![Signature::new(0, Matcher::Predicate(Predicate::PointRows), 10)?],
             EXTENSIONS.map(String::from).to_vec(),
             schema,
             Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "point table" })?,

@@ -9,7 +9,7 @@ use crate::doc::{self, CloudMeta, Entity, Pose, WORLD};
 use crate::stream::{PointBatch, PointSink, ScanKey, SinkConfig};
 use fid_canon::CValue;
 use fid_geo_ooc::{Channel, ChannelSet, PointAttrs};
-use fid_io_reg::detect::{Origin, Phase, VersionRange};
+use fid_io_reg::detect::{Matcher, Origin, Phase, Predicate, Signature, VersionRange};
 use fid_io_reg::env::import::{ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, TypeName};
@@ -35,7 +35,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     reg.register(FormatDescriptor::new(
         FormatId::new(FORMAT).map_err(|_| DetectError::Invalid { field: "format", reason: "PTX" })?,
         VersionRange::new("1", "*")?,
-        Vec::new(),
+        vec![Signature::new(0, Matcher::Predicate(Predicate::PtxHead), 20)?],
         vec!["ptx".into()],
         options,
         Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "PTX" })?,

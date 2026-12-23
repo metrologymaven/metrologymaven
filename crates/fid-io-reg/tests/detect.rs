@@ -558,3 +558,45 @@ fn hostile_prefixes_never_panic() {
         }
     }
 }
+
+/// Text files without a mark are known by their lines, and each by one test only.
+#[test]
+fn obj_ptx_and_point_tables_are_told_apart() {
+    let kind = |text: &str| {
+        let is = |p: &&Predicate| p.eval(text.as_bytes(), text.len() as u64);
+        let found: Vec<_> = Predicate::ALL.iter().filter(is).map(|p| p.as_str()).collect();
+        assert!(found.len() < 2, "{found:?}: {text}");
+        found.first().copied().unwrap_or("")
+    };
+    let head = "2\n1\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
+    for (text, want) in [
+        ("# by hand\nmtllib a.mtl\no part\nv 0 0 0\nv 1 0 0 0.5 0.5 0.5\nvn 0 0 1\nf 1//1 2//1 1//1\n", "obj_text"),
+        ("\u{feff}v -1e-3 2 3\r\n", "obj_text"),
+        ("v 0 0\n", ""),
+        ("v 0 0 0\nsolid\n", ""),
+        ("vn 0 0 1\n", ""),
+        (&format!("{head}1 2 3 0.5\n4 5 6 0.5\n"), "ptx_head"),
+        (&head.replace('\n', "\r\n"), "ptx_head"),
+        (&head.replacen("2\n1\n", "2\n", 1), ""),
+        ("1 2 3\n4 5 6\n", "point_rows"),
+        ("// scan\n2\n1 2 3 10 255 0 0\n4 5 6 11 255 0 0\n", "point_rows"),
+        ("\"X\",\"Y\",\"Z\",\"I\"\n1,2,3,4\n", "point_rows"),
+        ("1,5;2,25;3\n1;2;3;\n", "point_rows"),
+        ("1,5 2,25 3\n", "point_rows"),
+        ("x;y;z\n", ""),
+        ("1 2\n3 4\n", ""),
+        ("1 2 3\n4 5\n", ""),
+        ("1 2 3\nend\n", ""),
+        ("name,nominal,actual\na,1,2\n", ""),
+        ("x,y,z,name\n1,2,3,a\n", ""),
+        ("1 2 nan\n", ""),
+        ("", ""),
+    ] {
+        assert_eq!(kind(text), want, "{text}");
+    }
+    // The prefix ends within the last row.
+    assert!(Predicate::PointRows.eval(b"1 2 3\n4 5", 900));
+    assert!(!Predicate::PointRows.eval(b"1 2 3\n4 5", 9));
+    assert!(!Predicate::PointRows.eval(b"1 2 3 4 5", 900));
+    assert!(!Predicate::ObjText.eval(b"v 1 2 3\n\xff\xfe\n", 11));
+}

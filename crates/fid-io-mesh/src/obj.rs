@@ -22,7 +22,7 @@ use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
-use fid_io_reg::detect::{FormatDescriptor, Origin, Phase, Registry, VersionRange};
+use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
@@ -58,6 +58,8 @@ pub struct ObjImportResult {
     pub triangulated_faces: u64,
     /// Parsed `vn` vertex normals in file order.
     pub normals: Vec<[f64; 3]>,
+    /// Vertices with a colour behind their coordinates. The colours are not kept.
+    pub coloured_vertices: u64,
     /// Object (`o`) names as untrusted metadata.
     pub object_names: Vec<UntrustedText>,
     /// Group (`g`) names as untrusted metadata.
@@ -205,6 +207,7 @@ pub fn read_obj_bytes(
     let scale = unit_scale_to_metres(unit);
     let mut builder = MeshBuilder::new(SourcePrecision::F64);
     let mut normals: Vec<[f64; 3]> = Vec::new();
+    let mut coloured_vertices = 0u64;
     let mut object_names: Vec<UntrustedText> = Vec::new();
     let mut group_names: Vec<UntrustedText> = Vec::new();
     let mut ignored_statements: BTreeMap<String, u64> = BTreeMap::new();
@@ -252,12 +255,17 @@ pub fn read_obj_bytes(
                 let (Some(sx), Some(sy), Some(sz)) = (iter.next(), iter.next(), iter.next()) else {
                     return Err(IoError::Malformed { at, reason: "expected_three_vertex_coords" });
                 };
-                // Optional 4th homogeneous coordinate `w` is accepted if finite; >4 numbers refused.
-                if let Some(sw) = iter.next() {
-                    let _ = parse_f64_coord(sw, at)?;
-                    if iter.next().is_some() {
-                        return Err(IoError::Malformed { at, reason: "too_many_vertex_coords" });
-                    }
+                // More numbers are the homogeneous coordinate `w` (one) or, as MeshLab and Open3D write
+                // it, a colour (three, or four with its opacity).
+                let mut more = 0;
+                for field in iter {
+                    let _ = parse_f64_coord(field, at)?;
+                    more += 1;
+                }
+                match more {
+                    0 | 1 => {}
+                    3 | 4 => coloured_vertices += 1,
+                    _ => return Err(IoError::Malformed { at, reason: "too_many_vertex_coords" }),
                 }
                 let x = parse_f64_coord(sx, at)? * scale;
                 let y = parse_f64_coord(sy, at)? * scale;
@@ -344,6 +352,7 @@ pub fn read_obj_bytes(
         built,
         triangulated_faces,
         normals,
+        coloured_vertices,
         object_names,
         group_names,
         ignored_statements,
@@ -490,7 +499,7 @@ pub fn obj_import_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
     FormatDescriptor::new(
         format,
         VersionRange::new("1.0", "1.0")?,
-        Vec::new(),
+        vec![Signature::new(0, Matcher::Predicate(Predicate::ObjText), 20)?],
         vec!["obj".to_string()],
         opts_schema,
         Phase::new(1).ok_or(fid_io_reg::DetectError::Invalid { field: "phase", reason: "bad phase" })?,
@@ -631,6 +640,7 @@ impl Reader for ObjReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, decoded.built.counts.vertices);
         }
+        crate::staged::warn_of_faults(&decoded.built.counts, report);
         if decoded.triangulated_faces > 0 {
             if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
                 report.count(&tn, decoded.triangulated_faces);
@@ -663,13 +673,16 @@ impl Reader for ObjReader {
                 report.drop_item(&tn, pos, &code, &UntrustedText::new(&detail));
             }
         }
-        // The staged payload carries coordinates and faces only: parsed `vn` normals (and
-        // the faces' references to them) are reported as dropped, not lost silently.
-        if !decoded.normals.is_empty() {
-            if let (Ok(tn), Ok(pos), Ok(code)) =
-                (TypeName::new("obj.vn"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-            {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("vn:{}", decoded.normals.len())));
+        // The staged payload carries coordinates and faces only: parsed `vn` normals (and the faces'
+        // references to them) and the colours of vertices are reported as dropped, not lost silently.
+        for (kind, count) in [("vn", decoded.normals.len() as u64), ("vertex_colour", decoded.coloured_vertices)] {
+            if let (1.., Ok(tn), Ok(pos), Ok(code)) = (
+                count,
+                TypeName::new(&format!("obj.{kind}")),
+                ReportPos::new(Position::byte(0)),
+                Code::new("property_not_staged"),
+            ) {
+                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("{kind}:{count}")));
             }
         }
 

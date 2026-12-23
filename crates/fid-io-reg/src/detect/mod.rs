@@ -18,6 +18,7 @@
 
 mod json;
 pub mod list;
+mod text;
 
 use crate::error::{IoError, Position};
 use crate::report::FormatId;
@@ -215,6 +216,14 @@ pub enum Predicate {
     /// anything in `3D/` or in `Metadata/`, where slicers keep the pictures that they put in front of the
     /// model. Office files, which are ZIP archives as well, have none of these.
     ThreeMfPackage,
+    /// Wavefront OBJ: every line looked at is a comment or begins with a word of the format, and one is
+    /// a vertex of three numbers.
+    ObjText,
+    /// The head of a PTX scan: two counts, then four rows of three numbers and four of four.
+    PtxHead,
+    /// Rows with the same number of numbers, three or more, after comments and a count or the headings x,
+    /// y and z.
+    PointRows,
 }
 
 /// The names of the entries of a ZIP archive that start in `prefix`, from their local headers.
@@ -227,13 +236,22 @@ fn zip_names(prefix: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 impl Predicate {
     /// Every predicate, in declaration order.
-    pub const ALL: &'static [Predicate] = &[Predicate::StlBinarySize, Predicate::ThreeMfPackage];
+    pub const ALL: &'static [Predicate] = &[
+        Predicate::StlBinarySize,
+        Predicate::ThreeMfPackage,
+        Predicate::ObjText,
+        Predicate::PtxHead,
+        Predicate::PointRows,
+    ];
 
     /// The stable wire name.
     pub fn as_str(self) -> &'static str {
         match self {
             Predicate::StlBinarySize => "stl_binary_size",
             Predicate::ThreeMfPackage => "three_mf_package",
+            Predicate::ObjText => "obj_text",
+            Predicate::PtxHead => "ptx_head",
+            Predicate::PointRows => "point_rows",
         }
     }
 
@@ -245,6 +263,9 @@ impl Predicate {
     /// Evaluates the predicate. Pure, bounded, never panics.
     pub fn eval(self, prefix: &[u8], total_len: u64) -> bool {
         match self {
+            Predicate::ObjText => text::obj(prefix, total_len),
+            Predicate::PtxHead => text::ptx(prefix, total_len),
+            Predicate::PointRows => text::points(prefix, total_len),
             Predicate::StlBinarySize => match prefix.get(80..84) {
                 Some(&[a, b, c, d]) => {
                     let n = u64::from(u32::from_le_bytes([a, b, c, d]));
