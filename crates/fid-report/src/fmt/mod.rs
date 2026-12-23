@@ -335,7 +335,8 @@ fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Un
 }
 
 /// Formats the signed deviation (`measured - nominal`) of `record` against `ch` through
-/// the kernel formatter (`RPT.MODEL.BLOCKS.TABLE`, REQ-005).
+/// the kernel formatter (`RPT.MODEL.BLOCKS.TABLE`, REQ-005). It has at least as many decimals as the value beside it:
+/// a value that needs `20.0500004` to show that it is above its limit has the deviation `0.0500004`, not `0.050`.
 pub fn fmt_deviation(
     record: &ValueRecord<'_>,
     ch: &Characteristic,
@@ -354,7 +355,12 @@ pub fn fmt_deviation(
     }
     let lbls = labels(record)?;
     let unit = display_unit(rid, kind, ch, ctx)?;
-    let decimals = precision(rid, ch, unit, ctx)?;
+    let mut decimals = precision(rid, ch, unit, ctx)?;
+    // In degrees, minutes and seconds the decimals are those of the seconds, which only the display shows.
+    if let Some(shown) = fmt_value(record, ch, ctx).ok().filter(|_| unit != Unit::Dms) {
+        let of_value = shown.canonical.split_once('.').map_or(0, |(_, digits)| digits.len());
+        decimals = decimals.max(u8::try_from(of_value).unwrap_or(0));
+    }
     let spec = FormatSpec { formatter: kind.formatter(), unit, precision: Precision::Decimals(decimals), limits: None };
     let rep = call(rid, &kfmt::format, deviation, &spec)?;
     let side = side_of(rep.side);
