@@ -38,6 +38,7 @@ pub mod face;
 pub mod mesh;
 pub mod places;
 pub mod sign;
+pub mod surface;
 
 pub use batch::{
     encode, map_indexed, project_batch, summary, BatchConfig, BatchError, BatchSummary, HitSign, MapError,

@@ -48,6 +48,10 @@ Imports the mesh objects of a 3MF package (ZIP with OPC parts and a 3D model XML
 - **REQ-IO.MESH.TMF-003** If the model XML contains a DOCTYPE or external entity, then the import shall fail with `xml_forbidden_construct`.
 - **REQ-IO.MESH.TMF-004** Build-item and component transforms shall be recorded as frames on the imported meshes and shall not be baked into coordinates.
 - **REQ-IO.MESH.TMF-005** When a mesh is exported, the writer shall declare the unit `millimeter` unless the caller names another, and re-import shall reproduce coordinates within one ulp of the declared-unit decimal values written.
+- **REQ-IO.MESH.TMF-006** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
+- **REQ-IO.MESH.TMF-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie as a whole in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.TMF-008** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
+- **REQ-IO.MESH.TMF-009** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
 
 ## Acceptance criteria
 
@@ -57,6 +61,7 @@ Imports the mesh objects of a 3MF package (ZIP with OPC parts and a 3D model XML
 - **AC-4** (error path) Given `fixtures/io/mesh/tmf/doctype.3mf`, then fails `xml_forbidden_construct`.
 - **AC-5** Given `fixtures/io/mesh/tmf/two_items_transformed.3mf`, then two meshes are imported, each with a frame equal to its build transform, and raw vertex coordinates equal the file's.
 - **AC-6** Given AC-1's mesh exported and re-imported, then coordinates match within one ulp.
+- **AC-7** Given an object whose triangles face inwards, when it is imported, then they face outwards and the import warns `mesh_turned`.
 
 ## Design
 

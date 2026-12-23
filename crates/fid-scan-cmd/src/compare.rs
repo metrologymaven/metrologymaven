@@ -206,17 +206,32 @@ impl Project {
 /// The triangles on an edge that more than two triangles share or along which two run the same way, so that
 /// one of them faces inwards. Ascending; empty for a sound mesh.
 pub(super) fn badly_joined(mesh: &Mesh) -> Vec<u64> {
-    if mesh.facts().oriented {
+    // The surface, also where the file splits it. An edge where parts only touch is no fault of its triangles.
+    let joined = fid_geo_dist::surface::joined(mesh).filter(|j| j.in_pieces());
+    if joined.is_none() && mesh.facts().oriented {
         return Vec::new();
     }
+    let one = |v: u64| {
+        let same = joined.as_ref().and_then(|j| j.same.get(usize::try_from(v).ok()?));
+        same.map_or(v, |s| u64::from(*s))
+    };
+    let touch = |a: u64, b: u64| {
+        let key = |d: &(u32, u32)| (u64::from(d.0), u64::from(d.1));
+        joined.as_ref().is_some_and(|j| j.doubtful.binary_search_by_key(&(a, b), key).is_ok())
+    };
     let mut edges = Vec::new();
-    for (i, [a, b, c]) in (0u64..).zip(mesh.triangles()) {
+    for (i, t) in (0u64..).zip(mesh.triangles()) {
+        let [a, b, c] = t.map(one);
+        if joined.is_some() && (a == b || b == c || c == a) {
+            continue;
+        }
         edges.extend([[a, b], [b, c], [c, a]].map(|[a, b]| if a < b { (a, b, true, i) } else { (b, a, false, i) }));
     }
     edges.sort_unstable();
     let mut out: Vec<u64> = edges
         .chunk_by(|x, y| (x.0, x.1) == (y.0, y.1))
         .filter(|e| e.len() > 2 || matches!(e, [x, y] if x.2 == y.2))
+        .filter(|e| e.first().is_some_and(|e| !touch(e.0, e.1)))
         .flatten()
         .map(|e| e.3)
         .collect();
@@ -289,11 +304,16 @@ pub(super) fn run_target<T>(
             };
             let ids = (0..mesh.triangle_count()).collect::<Vec<_>>();
             let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|_| invalid())?;
-            let target = SignTarget::new(MeshTarget::new(mesh, &bvh).map_err(|_| invalid())?).map_err(|_| invalid())?;
+            let target =
+                SignTarget::of_surface(MeshTarget::new(mesh, &bvh).map_err(|_| invalid())?).map_err(|_| invalid())?;
             run(if actual { NominalRef::ActualMesh(&target) } else { NominalRef::Mesh(&target) })
         }
     }
 }
+
+/// What a comparison with a nominal says that was imported before the import looked at this.
+const INSIDE_OUT: &str = "The nominal mesh is inside out: its triangles face into the material, so every deviation \
+                          has the opposite sign. Import its file again, which turns it round, and compare with that";
 
 /// An object of any number of entries.
 fn object(entries: Vec<(&str, CValue)>) -> CValue {
@@ -501,7 +521,7 @@ pub(super) fn surface_field(
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
     let aligned = alignment.transform;
-    let (field, far, edges_off) = run_target(
+    let (field, far, edges_off, (inside_out, no_side, triangles)) = run_target(
         p,
         nominal,
         target_sel,
@@ -540,7 +560,11 @@ pub(super) fn surface_field(
             let far = beyond(p, &field, positions, &aligned, target, a.num("max_distance")?)?;
             let told = !field.at_loose_edges().is_empty();
             let off = edges.filter(|_| told).and_then(|c| c.largest_gap()).map(|g| g.0);
-            Ok((field, far, off))
+            let of_mesh = match target {
+                NominalRef::Mesh(m) => (m.inside_out(), m.without_side(), m.target().mesh().triangle_count()),
+                _ => (false, 0, 0),
+            };
+            Ok((field, far, off, of_mesh))
         },
     )?;
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
@@ -592,6 +616,16 @@ pub(super) fn surface_field(
     if let Some((text, told)) = loose_edges(&field, edges_off) {
         attention.push(text);
         entries.push(("loose_edges", told));
+    }
+    if inside_out {
+        attention.push(INSIDE_OUT.into());
+    }
+    if no_side > 0 {
+        attention.push(format!(
+            "{no_side} of the {triangles} triangles of the nominal have no outer side, because some of them are the \
+             wrong way round or more than two meet at an edge. Points over them have no value. Repair the mesh, or \
+             import a sound one; `mesh check-defects` names the places"
+        ));
     }
     if !attention.is_empty() {
         entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));

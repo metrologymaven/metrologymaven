@@ -68,6 +68,12 @@
 //! across its edges does not visit them all) is `NonManifoldVertex`. Severity, most first:
 //! `Degenerate`, `NonManifold`, `Misoriented`, `NonManifoldVertex`, `Boundary`.
 //!
+//! [`PseudoNormals::of_surface`] first joins a mesh whose file splits its surface into pieces with vertices of their
+//! own ([`crate::surface::joined`]): the topology is that of the surface, and the mesh, its numbers and its triangles
+//! stay as they are. [`PseudoNormals::vertex`] and [`PseudoNormals::edge`] take the numbers of the mesh;
+//! [`PseudoNormals::edges`] names an edge by the first vertices at its ends. An edge at which the pieces of several
+//! bodies meet, so that it cannot be told which belong together, is `NonManifold`, and only it and its ends are.
+//!
 //! # Running error arithmetic (pinned)
 //!
 //! A value is `(v, e)` with `|exact - v| <= e`. Inputs are exact (`e = 0`). With
@@ -324,6 +330,8 @@ pub struct PseudoNormals {
     vertex: Vec<FeatureNormal>,
     edge: Vec<EdgeNormal>,
     triangle: Vec<Topology>,
+    /// For each vertex of the mesh the one that stands for it, when its file splits the surface.
+    same: Option<Vec<u32>>,
 }
 
 // ------------------------------------------------------------------ running error arithmetic
@@ -561,8 +569,38 @@ const ZERO_NORMAL: FeatureNormal = FeatureNormal { normal: [0.0; 3], error: [0.0
 impl PseudoNormals {
     /// Precomputes the pseudo-normals and topology statuses of `mesh` (rules in the
     /// [module documentation](self)). Cost `O(T log T)` for `T` triangles; deterministic (D0).
-    #[allow(clippy::needless_range_loop)] // per-axis and per-corner indexing of parallel arrays, as pinned
     pub fn build(mesh: &Mesh) -> Result<PseudoNormals, SignError> {
+        PseudoNormals::of_numbers(mesh, &[])
+    }
+
+    /// The same of the surface that the mesh is, also where its file splits it into pieces with vertices of their
+    /// own ([`crate::surface::joined`]). What [`build`](PseudoNormals::build) takes for a border between two pieces
+    /// has an inside here.
+    pub fn of_surface(mesh: &Mesh) -> Result<PseudoNormals, SignError> {
+        // A mesh with more vertices than can be counted there is taken by its numbers.
+        let Some(found) = crate::surface::joined(mesh).filter(crate::surface::Joined::in_pieces) else {
+            return PseudoNormals::of_numbers(mesh, &[]);
+        };
+        let one = |v: u64| at(&found.same, v).map(u64::from);
+        let mut faces: Vec<[u64; 3]> = Vec::new();
+        reserve(&mut faces, mesh.triangle_count())?;
+        for [a, b, c] in mesh.triangles() {
+            faces.push([one(a)?, one(b)?, one(c)?]);
+        }
+        let surface = Mesh::new(mesh.frame(), mesh.vertices().clone(), Default::default(), faces)
+            .map_err(|_| SignError::Inconsistent)?;
+        let built = PseudoNormals::of_numbers(&surface, &found.doubtful)?;
+        Ok(PseudoNormals { same: Some(found.same), ..built })
+    }
+
+    /// The vertex that stands for `v`.
+    fn one(&self, v: u64) -> u64 {
+        self.same.as_ref().and_then(|s| at(s, v).ok()).map_or(v, u64::from)
+    }
+
+    /// The same with the topology that the numbers of the vertices give. The `doubtful` edges are no borders.
+    #[allow(clippy::needless_range_loop)] // per-axis and per-corner indexing of parallel arrays, as pinned
+    fn of_numbers(mesh: &Mesh, doubtful: &[(u32, u32)]) -> Result<PseudoNormals, SignError> {
         let nt = mesh.triangle_count();
         let nv = mesh.vertex_count();
         // Triangle geometry, in index order.
@@ -610,11 +648,13 @@ impl PseudoNormals {
         let mut parent: Vec<u64> = Vec::new();
         reserve(&mut parent, nt)?;
         parent.extend(0..nt);
+        let doubt = |h: &[u64; 3]| doubtful.binary_search_by_key(&(h[0], h[1]), |d| (d.0.into(), d.1.into())).is_ok();
         let mut edges: Vec<EdgeNormal> = Vec::new();
         reserve(&mut edges, half.len() as u64)?;
         for run in half.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
             let (first, rest) = run.split_first().ok_or(SignError::Inconsistent)?;
             let status = match run {
+                [h, ..] if doubt(h) => Some(SignUndefined::NonManifold),
                 [_] => Some(SignUndefined::Boundary),
                 [x, y] if (x[2] & 1) == (y[2] & 1) => Some(SignUndefined::Misoriented),
                 [_, _] => None,
@@ -622,7 +662,8 @@ impl PseudoNormals {
             };
             let t0 = first[2] >> 1;
             let t1 = rest.first().map_or(t0, |h| h[2] >> 1);
-            for h in rest {
+            // What only touches there keeps a side of its own.
+            for h in rest.iter().filter(|_| !doubt(first)) {
                 union(&mut parent, t0, h[2] >> 1);
             }
             let feature = FeatureNormal { status, ..ZERO_NORMAL };
@@ -635,6 +676,7 @@ impl PseudoNormals {
         for run in half.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
             let status = match run {
                 [_] => None,
+                [h, ..] if doubt(h) => None,
                 [x, y] if (x[2] & 1) == (y[2] & 1) => Some(SignUndefined::Misoriented),
                 [_, _] => None,
                 _ => Some(SignUndefined::NonManifold),
@@ -714,12 +756,12 @@ impl PseudoNormals {
             }
             *at_mut(&mut vertex, v)? = feature;
         }
-        Ok(PseudoNormals { vertex, edge: edges, triangle: tri_status })
+        Ok(PseudoNormals { vertex, edge: edges, triangle: tri_status, same: None })
     }
 
     /// The pseudo-normal and status of vertex `v`.
     pub fn vertex(&self, v: u64) -> Option<&FeatureNormal> {
-        usize::try_from(v).ok().and_then(|i| self.vertex.get(i))
+        usize::try_from(self.one(v)).ok().and_then(|i| self.vertex.get(i))
     }
 
     /// The edge table, sorted by `(lo, hi)`.
@@ -729,7 +771,7 @@ impl PseudoNormals {
 
     /// The pseudo-normal and status of the edge between vertices `a` and `b`.
     pub fn edge(&self, a: u64, b: u64) -> Option<&EdgeNormal> {
-        edge_of(&self.edge, a, b).ok()
+        edge_of(&self.edge, self.one(a), self.one(b)).ok()
     }
 
     /// The status of triangle `t`'s interior.
@@ -951,7 +993,7 @@ fn analyse(
         if tv.side[k].pos() || tv.tn[k].neg() || tv.tm[k].pos() {
             continue;
         }
-        let en = edge_of(&pn.edge, tri[k], tri[(k + 1) % 3])?;
+        let en = edge_of(&pn.edge, pn.one(tri[k]), pn.one(tri[(k + 1) % 3]))?;
         let r = tv.tn[k].div(tv.ee[k]).map(|t| {
             [tv.w[k][0].sub(t.mul(tv.ev[k][0])), tv.w[k][1].sub(t.mul(tv.ev[k][1])), tv.w[k][2].sub(t.mul(tv.ev[k][2]))]
         });
@@ -987,9 +1029,40 @@ pub struct SignTarget<'m> {
 
 impl<'m> SignTarget<'m> {
     /// Builds the pseudo-normals of `target`'s mesh.
+    pub fn of_surface(target: MeshTarget<'m>) -> Result<SignTarget<'m>, SignError> {
+        let normals = PseudoNormals::of_surface(target.mesh())?;
+        Ok(SignTarget { target, normals })
+    }
+
+    /// Precomputes the pseudo-normals of the target's mesh, with the borders that the numbers of its vertices give.
     pub fn new(target: MeshTarget<'m>) -> Result<SignTarget<'m>, SignError> {
         let normals = PseudoNormals::build(target.mesh())?;
         Ok(SignTarget { target, normals })
+    }
+
+    /// How many triangles have no side, because they or others of their surface contradict each other about it.
+    pub fn without_side(&self) -> u64 {
+        let bad = |t: &&Topology| matches!(t, Some(SignUndefined::NonManifold | SignUndefined::Misoriented));
+        self.normals.triangle.iter().filter(bad).count() as u64
+    }
+
+    /// Whether the mesh is closed and its triangles face into it, so that every sign is the opposite of what the
+    /// surface of a body has. Six times the volume is summed as it comes; what rounding could turn is not said.
+    pub fn inside_out(&self) -> bool {
+        let closed = |e: &EdgeNormal| matches!(e.feature.status, None | Some(SignUndefined::Degenerate));
+        let mesh = self.target.mesh();
+        let Some(o) = mesh.vertex(0).filter(|_| self.normals.edge.iter().all(closed)) else { return false };
+        let (mut volume, mut size) = (0.0, 0.0);
+        for t in mesh.triangles() {
+            let [Some(a), Some(b), Some(c)] = t.map(|v| mesh.vertex(v)) else { return false };
+            let [a, b, c] = [a, b, c].map(|p| [p[0] - o[0], p[1] - o[1], p[2] - o[2]]);
+            let x = a[0] * (b[1] * c[2] - b[2] * c[1]);
+            let y = a[1] * (b[2] * c[0] - b[0] * c[2]);
+            let z = a[2] * (b[0] * c[1] - b[1] * c[0]);
+            volume += (x + y) + z;
+            size += (x.abs() + y.abs()) + z.abs();
+        }
+        volume < -1e-9 * size
     }
 
     /// The pseudo-normals.
