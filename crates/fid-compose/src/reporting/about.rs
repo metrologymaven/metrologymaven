@@ -67,6 +67,14 @@ fn verdict(text: &str) -> CValue {
     number(text)
 }
 
+/// Where a value is, such as `0.024 mm above the upper limit`. The number follows the decimal mark of the file.
+fn compared(i: &Value) -> CValue {
+    if i.beyond.is_none() {
+        return verdict(&i.compared());
+    }
+    obj([("kind", string("text")), ("text", string(&i.compared())), ("quantities", CValue::Bool(true))])
+}
+
 /// The limits of a value. In a file with decimal commas these numbers have them too.
 fn limits(text: &str) -> CValue {
     if text.is_empty() {
@@ -214,6 +222,42 @@ fn say_not_used(of: &mut CValue) {
     }
 }
 
+/// What the record of a result calls a decision that nobody made, and what a person reads instead.
+const NO_VERDICT: [(&str, &str); 2] = [
+    ("rule_missing", "no verdict: no uncertainty and no decision rule was applied here"),
+    ("label_only", "no verdict here: taken over from another program"),
+];
+
+/// Says in plain words why there is no verdict, and puts the names that only a specialist knows at the end of a note.
+fn plainly(of: &mut CValue) {
+    let plain = |s: &mut String| {
+        let known = |code: &str| fid_types::reason_text(code).map(|why| format!("not decidable ({why})"));
+        if let Some((_, words)) = NO_VERDICT.iter().find(|(code, _)| known(code).as_deref() == Some(s)) {
+            (*words).clone_into(s);
+        }
+    };
+    let technical =
+        |label: &CValue| matches!(label, Str(s) if s.starts_with("interpretation: ") || s.starts_with("dr:"));
+    match of {
+        CValue::Obj(o) => {
+            if let Some(Str(text)) = o.get_mut("text") {
+                plain(text);
+            }
+            if let Some(Arr(labels)) = o.get_mut("labels") {
+                labels.iter_mut().for_each(|label| {
+                    if let Str(s) = label {
+                        plain(s)
+                    }
+                });
+                labels.sort_by_key(technical);
+            }
+            o.values_mut().for_each(plainly);
+        }
+        Arr(all) => all.iter_mut().for_each(plainly),
+        _ => {}
+    }
+}
+
 /// The starter templates sort by the ID of the characteristic. The IDs here come from a digest, so a person
 /// would see no order in them. Such a table gets the order of the values instead, which is the one of the names.
 fn as_listed(payload: &mut CValue, order: &BTreeMap<Uuid, usize>) {
@@ -306,7 +350,7 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([limits(&i.limits), bold(verdict(i.compared()))]);
+        row.extend([limits(&i.limits), bold(compared(i))]);
         row.extend(status.then(|| if i.imported() { bold(verdict(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
@@ -681,6 +725,7 @@ pub(super) fn add(
         as_listed(&mut block.payload, &data.order);
         label_stages(&mut block.payload, &labels);
         not_used(&mut block.payload, &data.evaluated);
+        plainly(&mut block.payload);
     }
 
     let undecided = match run {
@@ -915,6 +960,7 @@ mod tests {
             value: "8.4 mm".to_owned(),
             nominal: None,
             deviation: None,
+            beyond: None,
             limits: String::new(),
             place,
             status: status.map(str::to_owned),

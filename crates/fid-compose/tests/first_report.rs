@@ -419,7 +419,12 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         let deviation = millimetres(micrometres(actual) - micrometres(nominal));
         let numbers = format!(",{name},{nominal},{lower},{upper},");
         assert!(line.contains(&numbers), "{line}");
-        assert!(line.contains(&format!(",{actual},{deviation},not evaluated,not decidable (taken over from another program and not decided here),")), "{line}");
+        assert!(
+            line.contains(&format!(
+                ",{actual},{deviation},not evaluated,no verdict here: taken over from another program,"
+            )),
+            "{line}"
+        );
     }
     let sheet = run(export("export-spreadsheet", &digest, "housing.xlsx", &[]));
     assert_eq!(text(&sheet, &["report"]), digest);
@@ -468,8 +473,8 @@ fn the_first_page_says_what_stands_out() {
         "State of the project: 20",
         "2 of 62 values are outside their limits: Z9, Z10 (file says OK).",
         "60 values are inside their limits.",
-        "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
-        "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
+        "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm 0.006 mm above the upper limit NOK",
+        "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm 0.007 mm above the upper limit OK",
     ] {
         assert!(first.contains(fact), "{fact}: {first}");
     }
@@ -492,7 +497,10 @@ fn the_first_page_says_what_stands_out() {
     // Neither line of a characteristic repeats what holds for all of them.
     let once = |text: &str| cells.iter().filter(|c| c.contains(text)).count();
     assert_eq!(
-        (once("Uncertainty of every value: not evaluated."), once("Decision of every value: not decidable (")),
+        (
+            once("Uncertainty of every value: not evaluated."),
+            once("Decision of every value: no verdict here: taken over from another program")
+        ),
         (1, 1),
         "{cells:?}"
     );

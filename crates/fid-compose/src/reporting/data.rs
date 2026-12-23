@@ -70,6 +70,8 @@ pub(super) struct Value {
     pub deviation: Option<String>,
     pub limits: String,
     pub place: Place,
+    /// How far the value is beyond the limit, if that can be calculated.
+    pub beyond: Option<String>,
     pub status: Option<String>,
     pub uncertainty: Option<String>,
     /// Whether the project has an uncertainty for the value, which the report does not show yet.
@@ -101,10 +103,11 @@ impl Value {
     }
 
     /// Where the value is, in words.
-    pub(super) fn compared(&self) -> &'static str {
-        match self.place {
-            Place::NoLimits if self.imported() => "no limits in the file",
-            place => place.words(),
+    pub(super) fn compared(&self) -> String {
+        match (self.place, &self.beyond) {
+            (Place::NoLimits, _) if self.imported() => "no limits in the file".to_owned(),
+            (place, Some(beyond)) => format!("{beyond} {}", place.words()),
+            (place, None) => place.words().to_owned(),
         }
     }
 }
@@ -337,6 +340,16 @@ pub(super) fn difference(a: &str, b: &str) -> Option<String> {
     Some(if places == 0 { format!("{sign}{before}") } else { format!("{sign}{before}.{after}") })
 }
 
+/// How far `value` is beyond the limit that `place` names. Nothing if the digits do not show it.
+fn beyond(place: Place, value: &str, [lower, upper]: [Option<&str>; 2]) -> Option<String> {
+    let by = match place {
+        Place::Above => difference(value, upper?)?,
+        Place::Below => difference(lower?, value)?,
+        _ => return None,
+    };
+    (!by.starts_with('-') && by.chars().any(|c| ('1'..='9').contains(&c))).then_some(by)
+}
+
 /// `number` with the other sign.
 pub(super) fn negated(number: &str) -> String {
     match number.strip_prefix('-') {
@@ -414,6 +427,8 @@ fn measured(relation: &Relation, name: &str, how: String, stage: Uuid) -> Value 
         deviation: relation.deviation.as_ref().map(with_unit),
         limits: relation.asked.clone().unwrap_or_else(|| limits(sums)),
         place: relation.place,
+        beyond: beyond(relation.place, &relation.value, [relation.lower.as_deref(), relation.upper.as_deref()])
+            .map(|by| with_unit(&by)),
         status: None,
         uncertainty: None,
         evaluated: false,
@@ -449,6 +464,8 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
             .map(|n| with_unit(&n)),
         limits,
         place,
+        beyond: beyond(place, text(value, "text")?, ["lower_limit", "upper_limit"].map(|key| optional(reported, key)))
+            .map(|by| with_unit(&by)),
         status: optional(reported, "status").map(str::to_owned),
         uncertainty: optional(reported, "uncertainty").map(str::to_owned),
         evaluated: false,
@@ -954,6 +971,22 @@ mod tests {
             ("oval", "8", None),
         ] {
             assert_eq!(super::difference(value, nominal).as_deref(), deviation, "{value} {nominal}");
+        }
+    }
+
+    #[test]
+    fn how_far_a_value_is_beyond_a_limit_is_said_only_if_its_digits_show_it() {
+        use super::Place::{Above, Below, Inside};
+        for (place, value, lower, upper, by) in [
+            (Above, "20.074", Some("19.95"), Some("20.05"), Some("0.024")),
+            (Below, "-0.3", Some("0.1"), None, Some("0.4")),
+            (Above, "20.05", None, Some("20.05"), None),
+            (Above, "20.04", None, Some("20.05"), None),
+            (Below, "19", None, Some("20"), None),
+            (Inside, "20", Some("19"), Some("21"), None),
+            (Above, "oval", None, Some("20"), None),
+        ] {
+            assert_eq!(super::beyond(place, value, [lower, upper]).as_deref(), by, "{value}");
         }
     }
 }
