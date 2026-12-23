@@ -110,11 +110,12 @@
 //! with that kind among the others, looked up 1/64 of the edge away from it. A foot inside a face counts as on the
 //! knife when it is nearer to it than 64 [`DEFAULT_TOL_M`]: both faces are equally near there up to rounding.
 //!
-//! [`Incid::incident_from`] gives the direction ahead of the knife, to which the weighted normal tends as the angle
-//! becomes 0; the side is told by the kind. Where the steps do not tell the kind, or the point is nearer than 16 gaps
-//! and [`DEFAULT_TOL_M`], the status is [`SignStatus::Undecidable`], and so it is wherever the normals add up to less
-//! than 1e-12 of their sizes. That the faces do not cross between two steps is \[unverified\]. A vertex where a face
-//! itself has a corner of angle 0 stays [`SignUndefined::Degenerate`].
+//! The side is told by the kind. Over one of the two faces its own normal is the outward direction, as anywhere. A
+//! point ahead of the knife has none: [`Incid::incident_from`] then gives the side alone, [`FootSide::Known`].
+//! Where the steps do not tell the kind, or the point is nearer than 16 gaps and [`DEFAULT_TOL_M`], the status is
+//! [`SignStatus::Undecidable`], and so it is wherever the normals add up to less than 1e-12 of their sizes. That the
+//! faces do not cross between two steps is \[unverified\]. A vertex where a face itself has a corner of angle 0
+//! stays [`SignUndefined::Degenerate`].
 //!
 //! # Degenerate normals (surface poles and apexes)
 //!
@@ -241,6 +242,21 @@ pub struct Incident {
     /// edge how far that lies off the face there. The distance at such a foot is uncertain by this much.
     /// [`Incid::incident_from`] gives twice the gap for a point nearer than the gap.
     pub gap_m: f64,
+}
+
+/// What tells the side of a point at its foot ([`Incid::incident_from`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FootSide {
+    /// The angle-weighted normal of these faces: it is the outward direction there.
+    Normals(Vec<Incident>),
+    /// The point is ahead of a knife (module docs). There is no outward direction there, but the side is known.
+    Known {
+        /// Outside of the material.
+        outside: bool,
+        /// The faces at the foot. Their normals cancel, or say something else than the side: they must not be
+        /// added up.
+        faces: Vec<Incident>,
+    },
 }
 
 /// Why one point has no answer although the target and the query are sound: other points can have one.
@@ -596,8 +612,12 @@ struct Judged {
     clear: bool,
     /// The point is nearer than the gap of an edge there.
     near: bool,
-    /// Beside a knife the side, outside or not, which the list does not tell.
+    /// Beside a knife the side, outside or not.
     told: Option<bool>,
+    /// The point is ahead of the knife: no normal of the list is the outward direction.
+    ahead: bool,
+    /// How far something lies off its place there.
+    gap: f64,
 }
 
 fn largest_gap_of(list: &[Incident]) -> f64 {
@@ -701,8 +721,12 @@ impl<'b> Incid<'b> {
     /// error.
     pub fn signed(&self, p: [f64; 3], hit: &FaceHit) -> Result<Signed, IncidError> {
         match self.judged(p, hit) {
-            Ok(Judged { list, clear, near, told }) => {
-                let pairs: Vec<(V3, f64)> = list.iter().map(|i| (i.normal, i.angle)).collect();
+            Ok(Judged { list, clear, near, told, .. }) => {
+                // With `told` only the distance and its bound are asked for: they do not depend on the normals.
+                let pairs: Vec<(V3, f64)> = match told {
+                    Some(_) => vec![([0.0, 0.0, 1.0], PI)],
+                    None => list.iter().map(|i| (i.normal, i.angle)).collect(),
+                };
                 let mut s = cad_sign(p, hit.foot, FOOT_ERROR_M, &pairs).map_err(IncidError::Sign)?;
                 let gap = largest_gap_of(&list);
                 if gap > DEFAULT_TOL_M {
@@ -741,43 +765,77 @@ impl<'b> Incid<'b> {
         self.around(hit).map(|a| a.list)
     }
 
-    /// The incident faces that tell the side of `p`, whose closest point is `hit`: those of
-    /// [`Incid::incident_at`], or the one of them that `p` lies over when the edge or vertex at the foot lies
-    /// off its faces (module docs). [`IncidError::Mapping`] where they do not tell the side.
-    pub fn incident_from(&self, p: [f64; 3], hit: &FaceHit) -> Result<Vec<Incident>, Undefined> {
-        let Judged { list, clear, .. } = self.judged(p, hit)?;
+    /// What tells the side of `p`, whose closest point is `hit`: the faces of [`Incid::incident_at`], or the one of
+    /// them that `p` lies over when the edge or vertex at the foot lies off its faces, or beside a knife the side
+    /// itself (module docs). [`IncidError::Mapping`] where they do not tell it.
+    pub fn incident_from(&self, p: [f64; 3], hit: &FaceHit) -> Result<FootSide, Undefined> {
+        let Judged { list, clear, told, ahead, gap, .. } = self.judged(p, hit)?;
         if clear {
-            return Ok(list);
+            return Ok(match told {
+                Some(outside) if ahead => FootSide::Known { outside, faces: list },
+                _ => FootSide::Normals(list),
+            });
         }
-        if largest_gap_of(&list) <= DEFAULT_TOL_M {
+        if gap <= DEFAULT_TOL_M {
             let entity = match &hit.feature {
                 FaceFeature::Interior => hit.face.clone(),
                 FaceFeature::Edge(id) | FaceFeature::Vertex(id) => id.clone(),
             };
             return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity });
         }
-        Err(IncidError::Mapping { face: hit.face.clone(), deviation_m: largest_gap_of(&list) }.into())
+        Err(IncidError::Mapping { face: hit.face.clone(), deviation_m: gap }.into())
     }
 
     /// The faces that tell the side of `p`, and whether they do.
     fn judged(&self, p: V3, hit: &FaceHit) -> Result<Judged, Undefined> {
-        let around = self.around(hit)?;
-        let around = self.beside_a_knife(hit)?.unwrap_or(around);
+        let own = self.around(hit)?;
+        let (around, inside) = match self.beside_a_knife(hit)? {
+            Some(knife) => (knife, own.list.first().copied()),
+            None => (own, None),
+        };
         let own_gap = around.gap();
         let told = match around.judge(p, hit.foot) {
             Judge::Told(outside) => Some(outside),
             _ => None,
         };
-        let (mut list, clear) = match told {
-            Some(_) => (around.at_the_knife(), true),
+        let mut ahead = false;
+        let (mut list, clear, wall) = match told {
+            Some(outside) => {
+                // Over one of the faces its normal is the direction, as anywhere else.
+                let over = match inside {
+                    Some(own) => self.over_from_inside(sub3(p, hit.foot), hit, own, &around, outside),
+                    None => around.nearest(p, hit.foot, outside, true).and_then(|k| around.list.get(k).copied()),
+                };
+                ahead = over.is_none();
+                (over.map_or(around.list, |i| vec![i]), true, 0.0)
+            }
             None => self.telling(p, hit, around)?,
         };
         let clear = clear && (told.is_some() || !side::cancel(&list, CANCELS));
-        let gap = self.gap_beyond(hit, own_gap)?;
-        if let Some(gap) = gap {
+        let near = self.gap_beyond(hit, own_gap)?;
+        if let Some(gap) = near {
             list.iter_mut().for_each(|i| i.gap_m = 2.0 * gap);
         }
-        Ok(Judged { list, clear, near: gap.is_some(), told })
+        let gap = [own_gap, wall].into_iter().fold(largest_gap_of(&list), |g, x| if x > g { x } else { g });
+        Ok(Judged { list, clear, near: near.is_some(), told, ahead, gap })
+    }
+
+    /// The face that `v` leads away from at a foot inside a face beside a knife: that face, or the other one, which
+    /// is as near, when it is on the other side of the material.
+    fn over_from_inside(&self, v: V3, hit: &FaceHit, own: Incident, a: &Around, outside: bool) -> Option<Incident> {
+        let agrees = |i: &Incident| if outside { dot3(v, i.normal) > 0.0 } else { dot3(v, i.normal) < 0.0 };
+        if agrees(&own) {
+            return Some(own);
+        }
+        let k = a.clearest(v, outside)?;
+        let (at_edge, f) = (*a.list.get(k)?, *a.faces.get(k)?);
+        let here = || {
+            let (surf, _, id) = self.surface(f).ok()?;
+            let (uv, _) = self.inversion(&surf, id, hit.foot).ok()?;
+            Some(self.outward(f, uv).ok()??.0)
+        };
+        let there = here().map_or(at_edge, |normal| Incident { normal, ..at_edge });
+        Some(if agrees(&there) { there } else { at_edge })
     }
 
     /// What lies around the knife that a foot inside a face is beside, within the first step from it. The other face
@@ -825,8 +883,9 @@ impl<'b> Incid<'b> {
         Ok(most)
     }
 
-    /// The faces that tell the side of `p` among those around its foot, and whether they do.
-    fn telling(&self, p: V3, hit: &FaceHit, a: Around) -> Result<(Vec<Incident>, bool), Undefined> {
+    /// The faces that tell the side of `p` among those around its foot, and whether they do. The last is the gap of
+    /// the walls when it is them that keep it open.
+    fn telling(&self, p: V3, hit: &FaceHit, a: Around) -> Result<(Vec<Incident>, bool, f64), Undefined> {
         let one = |a: &Around, k: usize| a.list.get(k).copied().into_iter().collect::<Vec<_>>();
         let v = sub3(p, hit.foot);
         let (list, clear) = if matches!(hit.feature, FaceFeature::Interior) && a.list.len() == 1 {
@@ -840,12 +899,12 @@ impl<'b> Incid<'b> {
         };
         let side = side::weighted(&list, v);
         if !clear || side == 0.0 {
-            return Ok((list, clear));
+            return Ok((list, clear, 0.0));
         }
         match self.wall(hit.foot, &a.faces, a.gap())? {
-            None => Ok((list, true)),
-            Some(Wall::Unclear) => Ok((list, false)),
-            Some(Wall::Crossed { outside, .. }) if outside == (side > 0.0) => Ok((list, true)),
+            None => Ok((list, true, 0.0)),
+            Some(Wall::Unclear) => Ok((list, false, self.loose_edges().largest)),
+            Some(Wall::Crossed { outside, .. }) if outside == (side > 0.0) => Ok((list, true, 0.0)),
             Some(Wall::Crossed { outside, around }) => {
                 let face = self.face_ix(&hit.face)?;
                 self.within(face, around.gap(), self.gap_limit_m)?;
@@ -853,7 +912,7 @@ impl<'b> Incid<'b> {
                 let clear = told.is_some();
                 let mut list = told.unwrap_or(around.list.clone());
                 list.iter_mut().for_each(|i| i.gap_m = around.gap());
-                Ok((list, clear))
+                Ok((list, clear, around.gap()))
             }
         }
     }
@@ -1610,10 +1669,14 @@ impl<'b> Incid<'b> {
                 let edge = self.coedge(c).ok()?.1;
                 let [t0, t1] = edge.param_range();
                 let Some(curve) = edge.curve() else { continue };
-                for k in 0..5 {
-                    let p = curve_point(curve, t0 + (t1 - t0) * (f64::from(k) / 4.0))?;
-                    let d = dot3(sub3(p, at), into);
-                    far = if d > far { d } else { far };
+                // The edges that begin at the knife can turn away after a short while.
+                let mut part = 1.0;
+                for _ in 0..12 {
+                    for t in [t0 + (t1 - t0) * part, t1 - (t1 - t0) * part] {
+                        let d = dot3(sub3(curve_point(curve, t)?, at), into);
+                        far = if d > far { d } else { far };
+                    }
+                    part *= 0.5;
                 }
             }
         }

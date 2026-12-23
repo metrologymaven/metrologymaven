@@ -45,7 +45,7 @@ pub use batch::{
 };
 
 pub use face::body::{BodyError, BodyTarget, FaceBounds, FaceSetTarget, FaceTarget, InstanceTarget};
-pub use face::incid::{Incid, IncidError, Incident, Unanswered, Undefined, FOOT_ERROR_M, GAP_REL, MAP_TOL_M};
+pub use face::incid::{FootSide, Incid, IncidError, Incident, Unanswered, Undefined, FOOT_ERROR_M, GAP_REL, MAP_TOL_M};
 pub use face::one::{
     project_face, FaceError, FaceFeature, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Unsupported,
 };

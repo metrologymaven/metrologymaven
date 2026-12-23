@@ -11,7 +11,8 @@ mod prism;
 
 use fid_geo_cad::{Body, BodyBuilder, Curve2, CurveDef, CurveParams, FaceIx, Frame, Sense, SurfaceDef, SurfaceParams};
 use fid_geo_dist::{
-    FaceSetTarget, HitSign, ProjectError, Projection, ProjectionOptions, ProjectionTarget, SignStatus, Unanswered,
+    FaceSetTarget, FootSide, HitSign, ProjectError, Projection, ProjectionOptions, ProjectionTarget, SignStatus,
+    Unanswered,
 };
 use fid_geo_types::FrameRef;
 use prism::{notch, tip, Part, Side, H, L};
@@ -182,7 +183,9 @@ fn nearer_than_the_gap_no_side_is_sure() {
     ] {
         let (_, hit) = set.closest(p, &ProjectionOptions::default()).unwrap().unwrap();
         let s = set.incidence().signed(p, &hit).unwrap();
-        let told = set.incidence().incident_from(p, &hit).unwrap().iter().fold(0.0, |g: f64, i| g.max(i.gap_m));
+        let (FootSide::Normals(faces) | FootSide::Known { faces, .. }) =
+            set.incidence().incident_from(p, &hit).unwrap();
+        let told = faces.iter().fold(0.0, |g: f64, i| g.max(i.gap_m));
         assert_eq!(s.status == SignStatus::Undecidable, near, "{p:?}: {s:?}");
         assert_eq!(told > 1.99 * gap && s.bound > 1.99 * gap, near, "{p:?}: {told} {s:?}");
     }

@@ -314,3 +314,19 @@ fn a_smooth_seam_stays_one_face_at_its_vertex() {
     angles.sort_by(f64::total_cmp);
     assert!(angles.len() == 2 && angles.iter().all(|a| (a - 180.0).abs() < 1e-7), "{angles:?}");
 }
+
+/// A corner of (nearly) no angle on the seam is a knife, or a slit: the wall turns away from it soon.
+#[test]
+fn a_knife_on_the_seam() {
+    for tooth in [true, false] {
+        for degrees in [0.01, 0.04] {
+            for along_v in [false, true] {
+                for halves in [false, true] {
+                    let w = Wall { degrees, tooth, along_v, trims: Trims::Same, halves };
+                    let [wrong, open, ..] = count(&w);
+                    assert_eq!((wrong, open), (0, 0), "{tooth} {degrees} {along_v} {halves}");
+                }
+            }
+        }
+    }
+}
