@@ -2,7 +2,8 @@
 Type=Application
 Name=@TITLE@
 Comment=@SUMMARY@
-Exec="@EXE@" %f
+Exec="@EXE@"@FILE@
+Icon=@ICON@
 Terminal=false
 Categories=Science;Engineering;
-MimeType=application/x-metrologymaven-project;
+@TYPES@

@@ -322,7 +322,7 @@ fn a_definition_holds_no_measured_data() {
 
     // REQ-005: a definition of a version that this build does not have is not run with another one.
     let saved = w.journal().iter().find(|e| String::from_utf8_lossy(e).contains(SAVE_ALIGNMENT)).unwrap().clone();
-    assert!(String::from_utf8(saved).unwrap().contains("@1.0.0"));
+    assert!(String::from_utf8(saved).unwrap().contains("align.rps.classic@1.1.0"));
 }
 
 /// A definition below another one: the parent is recalled first, and is found by its definition.
