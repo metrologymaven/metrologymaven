@@ -32,11 +32,12 @@ A review found fits with `ok` that were centimetres off, without a word: scans o
 
 ## Decision
 
-_Proposed, and built like this,_ after a first version was rejected in review (below). A best-fit has version 1.2.0; events of earlier versions are solved as they were.
+_Proposed, and built like this,_ after two versions were rejected in review (below). A best-fit has version 1.2.0; events of earlier versions are solved as they were.
 
 **After a fit to a whole mesh has settled,** it tries other places with 150 points: turns of 5 degrees all the way round about the directions of the large faces and the main axes of the part, moves along them by a sixtieth of its size, and every way to put the box of the scan into that of the part. The best 8 of each kind are fitted for some steps with 1,000 points and compared.
 
-- **One that fits clearly better** (less than 0.6 of the distances, RMS): the fit goes there, says so, and names the place that it left in `replaced`. With a lock or with `stay` it stays and says that another place is better.
+- **One that fits clearly better** (less than 0.6 of the distances, RMS), **from a start that nobody chose:** the fit goes there, says so, and names the place that it left in `replaced`. A comparison and a report say it before the figures, because a fault of the part can look like none after that.
+- **The same from a start that somebody chose,** a person or an agent, by picked points, known elements, numbers, or by taking one of the positions of a search: the fit stays, and asks. Either the start is the wrong way round, or the part is made differently; the answer says where the two places differ most. `stay` false goes there, `stay` true stays always. Fits below a chosen place count as chosen.
 - **One that fits as well** (at most a tenth more): the fit stays, and says in how many other places the part fits.
 - A turn about an axis about which every turn fits is no other place: that is a direction that nothing holds.
 - On a CAD body, on chosen faces and on chosen points this is not tried yet, and the answer says so (`other_places_not_tried`). A wrong place that fits well, and a wrong value of a lock, do not show there.
@@ -50,10 +51,9 @@ _Proposed, and built like this,_ after a first version was rejected in review (b
 | Doubt | When | Cleared by |
 |---|---|---|
 | `poor_fit` | More than 2 % of the points lie on a face that looks more than 30 degrees elsewhere than the scan does there, or more than 20 % are further off than 0.2 % of the size of the scan and 6 times its noise | A later best-fit that was checked and lies well, whatever was locked |
-| `better_place` | Another place fits clearly better, and a lock or `stay` kept the fit from it | A later best-fit that found its whole place itself and tried other places |
-| `moved_to_better_place` (note) | The fit went to a better place than its first one | The same |
-| `left_given_place` | The same, and the new place is turned by more than 30 degrees from that of its parent, which somebody or a search had given | The same |
-| `lock_holds_beside` | Without the locks the points settle beside the place, by 0.2 % of the size with a mean squared distance 1.1 times smaller, or by 0.03 % with one 4 times smaller | A later best-fit without the lock |
+| `better_place` | Another place fits clearly better, and a chosen start, a lock or `stay` kept the fit from it. `poor_fit` is not said then: the question explains it | A later best-fit that found its whole place itself and tried other places |
+| `moved_to_better_place` (note, but before the figures) | The fit went to a better place than its first one | The same |
+| `lock_holds_beside` | Without the locks the points settle beside the place, by 0.2 % of the size with a mean squared distance 1.1 times smaller, or by 0.05 mm and three times the distances with one 4 times smaller | A later best-fit without the lock |
 | `lock_not_shown` | Less than 0.2 % of the points hold what a lock holds, and the part has something that would show it: its ends for a shift, a hole or a groove for a turn | A later best-fit without the lock |
 | `held_by_lock` (note) | The same for a turn, and the part has nothing that would show it, or it is a CAD body and nobody looked | The same |
 | `symmetric_part` (note) | The part fits in other places as well, and the whole reference, not only what was scanned, looks the same in all of them, to 0.1 % of its size | Nothing |
@@ -62,13 +62,19 @@ _Proposed, and built like this,_ after a first version was rejected in review (b
 | `few_directions` (note) | Fewer than 50 of the points show a direction, but at most 2 % are far off and the tries of other places say nothing against it | A later best-fit that was checked |
 | `other_places_not_tried` (note) | A CAD body, chosen faces or chosen points, and no search or fit before it tried them for the same scan and reference | A later best-fit or search that did |
 | `fit_not_checked` | Fewer than 50 of the points show a direction, or the alignment was calculated again after its data changed | A later best-fit that was checked |
-| `not_judged` | A best-fit or a search of an earlier version, which did not look | A later best-fit that found its whole place itself |
+| `not_judged` (note) | A best-fit or a search of an earlier version, which did not look | A later best-fit that found its whole place itself |
 | `weakly_held` | The condition number of [ALN.QA.COND](../spec/aln/qa/cond/NODE.md) is above 50; or less than 0.2 % of the points hold the motion that is held worst; or less than 5 % hold a shift and a place 0.2 % of the size beside fits as well | A later best-fit that is held without a lock |
 | `few_points_hold` (note) | Less than 5 % of the points hold the motion that is held worst: the walls of one groove, the edges of a sheet. No fault, and worth knowing | The same |
 | `covers_part` | A search whose scan covers less than 60 % of the reference | Nothing |
+| `can_slide` (note) | Less than 5 % of the points hold a shift, and up to 0.1 % of the size beside the place, but more than 0.05 mm and three times the noise, the scan lies about as well. It says along what and how far. From 0.2 % on it is `weakly_held` | A later best-fit that is held without a lock |
+| `part_not_scanned` (note) | The scan of a fit to a whole mesh has points on less than 90 % of it. Gaps of 4 % of the size do not count | A later best-fit that found its whole place itself |
+| `other_unit` | The sizes of the scan and the reference differ 25.4, 304.8 or 1000 times, or the scan is 10 times larger, to a fourth of that | The same |
+| `points_without_answer` | A CAD body has no nearest place for some of the points, and these lie together, or few points hold some motion | The same |
 | `faces_not_scanned` | Of faces that were chosen, those that look one way have points on less than half | A later best-fit that found its whole place itself |
 
 - What a scan shows at a point comes from the points around it, and that is not always its face: they reach round an edge, to the back of a sheet, to the next line of the scan. So it is compared with what the feet of the same points show, not with the normal of the face.
+- Two places that fit alike are one when no point differs by more than 1 % of the size: a sheet that can slide a little is in no other place. For one that fits clearly better, 0.05 mm or three times the distances are enough.
+- On a CAD body a point whose nearest place is known counts in the fit also where no face gives a normal. One without an answer is left out and counted (`n_without_answer`), and more than one in twenty refuse the fit.
 - At most 2,000 points are looked at, spread irregularly but always the same ones.
 - A doubt goes along to whatever takes its place from the alignment: a child, a frame, a comparison, a report. That does not change when an alignment in between is deleted. A report names comparisons in a poor or worse place before all figures.
 - A best-fit to **chosen faces** finds the points that belong to them itself: those that lie nearer to them than to all other faces. It looks again after each fit until they stay the same.
@@ -77,6 +83,10 @@ _Proposed, and built like this,_ after a first version was rejected in review (b
 ## What the review of the first version showed
 
 The first version tried half and quarter turns about the centre of the surface, compared without a fit, and only warned. Its figures here came from seven parts, and the same parts had been used to choose its limits. A reader with other parts found 23 of 270 wrong fits without a word (a flange 60 degrees off, ribs one pitch off) and 49 of 523 right ones called poor (sheets, scans in lines, small parts with noise). All nine cases that they gave are now a test (`doubt_cases.rs`): seven end in the right place, and two, a scan of a piece and a shaft with a lock, say what is doubtful.
+
+## What the review of the second version showed
+
+A second version went to every place that fits clearly better, also from picked points. On parts with one real fault that breaks a symmetry, a groove on the wrong side for example, it left the true place in 35 of 36 and hid the fault: 2.01 mm became 0.10. With `stay` it called 21 of 22 right places "most likely wrong". So whoever chose the start decides, and the answer is a question. It also missed locks that were 2 mm off on parts of more than 200 mm, because 1 % of the size counted as the same place, and had one level of doubts only. A third reader found that a part was said to look the same when only the corners of its holes had been asked, and that a fit which did not look for other places took back what one before it had found.
 
 ## Measured
 

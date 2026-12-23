@@ -199,6 +199,11 @@ pub trait OrientedReference: fmt::Debug + Sync {
     fn frame(&self) -> fid_geo_types::FrameRef;
     /// The number of entities a query can return.
     fn entity_count(&self) -> u64;
+    /// Whether a point without a foot is a failure, as on a body: more than one in twenty refuse the search then, when no
+    /// maximum distance is set.
+    fn must_answer(&self) -> bool {
+        false
+    }
     /// The closest foot to `p`, `None` when there is none within `max_distance`; the error is a
     /// stable code. The same inputs give the same bytes on every thread.
     fn closest(&self, p: V3, max_distance: Option<f64>) -> Result<Option<OrientedFoot>, &'static str>;
@@ -932,7 +937,12 @@ pub(crate) fn correspond_within(
     let mut items: Vec<Item> = Vec::new();
     reserve(&mut items, n)?;
     // A mesh answers for every point. On a body each twentieth is looked at before the next one begins.
-    let part = if matches!(reference, Reference::Cad(_)) { n.div_ceil(MOST_WITHOUT).max(BLOCK) } else { n };
+    let must = match reference {
+        Reference::Mesh(_) => false,
+        Reference::Cad(_) => true,
+        Reference::Oriented(o) => o.must_answer(),
+    };
+    let part = if must { n.div_ceil(MOST_WITHOUT).max(BLOCK) } else { n };
     let mut without = 0;
     for ((x, y), z) in xs.chunks(part).zip(ys.chunks(part)).zip(zs.chunks(part)) {
         let first = items.len() as u64;
@@ -941,7 +951,7 @@ pub(crate) fn correspond_within(
             e => e,
         })?;
         without += found.iter().filter(|i| i.reason == CorrReason::NoHit).count();
-        if without * MOST_WITHOUT > n {
+        if must && opts.max_distance.is_none() && without * MOST_WITHOUT > n {
             return Err(CorrError::WithoutAnswer { points: without as u64, of: n as u64 });
         }
         items.extend(found);

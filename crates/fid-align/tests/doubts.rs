@@ -869,3 +869,39 @@ fn a_scan_of_another_part_is_a_poor_fit() {
     assert!(codes(&made).contains(&POOR_FIT) && w.is_poor_fit(key(0x10)), "{made:?}");
     assert!(w.stamp(key(0x10)).unwrap().warnings().contains(&POOR_FIT));
 }
+
+/// A sheet that only some points at its rim hold: how far it can slide without lying worse is said, as a warning from
+/// 0.2 % of its size on and as a note below.
+#[test]
+fn how_far_a_sheet_can_slide_is_said() {
+    let all = scan(&plate(0.0016), 12000, 44, 2e-6);
+    let size = {
+        let b = plate(0.0016).mesh.aabb().unwrap();
+        (0..3).map(|k| (b.max()[k] - b.min()[k]).powi(2)).sum::<f64>().sqrt()
+    };
+    let slides = |bent: f64| {
+        let warp = |p: &P3| [p[0], p[1], p[2] + bent * (p[0] / 0.05 - 1.0).powi(2)];
+        let mut few: Vec<P3> = all.iter().filter(|p| p[2] > 0.00158).map(warp).collect();
+        few.extend(all.iter().filter(|p| p[2] < 0.0015 && p[2] > 1e-4).take(20).map(warp));
+        let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(plate(0.0016), &few));
+        let doubt = &list(&made, "doubts")[0];
+        let by = match doubt {
+            V::Obj(o) => o.get("beside_m").map_or(0.0, |x| if let V::Num(x) = x { *x } else { panic!() }),
+            _ => panic!(),
+        };
+        (
+            string(doubt, "code").to_owned(),
+            string(doubt, "level").to_owned(),
+            by / size,
+            string(doubt, "text").to_owned(),
+        )
+    };
+    // The more a sheet is bent against its reference, the less a few points at the rim tell.
+    let (code, level, by, text) = slides(1e-4);
+    assert_eq!((code.as_str(), level.as_str(), (by * 1e4).round()), ("can_slide", "note", 10.0), "{text}");
+    assert!(text.contains("move by up to 0.12 mm") && text.contains("shift along ("), "{text}");
+    let (code, level, by, text) = slides(4e-4);
+    assert_eq!((code.as_str(), level.as_str(), (by * 1e4).round()), (WEAKLY_HELD, "warning", 50.0), "{text}");
+    assert!(text.contains("0.58 mm beside this place"), "{text}");
+    assert_eq!(slides(1e-5).0, "few_points_hold");
+}

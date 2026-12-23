@@ -612,7 +612,9 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         let weak = hold.as_ref().is_some_and(|d| crate::doubts::code(d) == crate::doubts::WEAKLY_HELD);
         // That a place beside fits as well says more than that few points hold it.
         let slide = crate::doubts::of_slide(&looked).filter(|_| asked && !weak);
-        doubts.extend(slide.or(hold));
+        // A little slide says more than how many points hold it.
+        let little = crate::doubts::of_little_slide(&looked).filter(|_| call.looks_around && asked && !weak);
+        doubts.extend(slide.or(little).or(hold));
         // What a lock holds needs no points, and then the lock decides what they do not tell. A part always has ends that
         // show a shift; whether it has something that shows a turn, the tries tell.
         let alone = looked.locked.filter(|_| call.looks_around && looked.poor() != Some(true));

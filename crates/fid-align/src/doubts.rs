@@ -51,6 +51,8 @@ pub const LOCK_UNSEEN: &str = "lock_not_shown";
 pub const OTHER_UNIT: &str = "other_unit";
 /// A CAD body has no answer for points that could change the fit.
 pub const NO_ANSWER: &str = "points_without_answer";
+/// The scan can slide a little along the part and lie about as well.
+pub const CAN_SLIDE: &str = "can_slide";
 /// A part of the reference has no points of the scan.
 pub const PART_NOT_SCANNED: &str = "part_not_scanned";
 /// Too few points show a direction, but their distances and the tries of other places say nothing against the place.
@@ -63,7 +65,7 @@ const FEW: f64 = 0.05;
 const NONE: f64 = 0.002;
 
 /// The doubts that a frame and a comparison show besides `poor_fit`.
-pub const CARRIED: [&str; 21] = [
+pub const CARRIED: [&str; 22] = [
     BETTER_PLACE,
     LOCK_BESIDE,
     LOCK_UNSEEN,
@@ -80,6 +82,7 @@ pub const CARRIED: [&str; 21] = [
     PLACE_IGNORED,
     // The notes, see [`is_note`].
     MOVED,
+    CAN_SLIDE,
     PART_NOT_SCANNED,
     NOT_TRIED,
     SYMMETRIC,
@@ -91,7 +94,7 @@ pub const CARRIED: [&str; 21] = [
 /// Whether `code` is a note: true and worth a line, and by itself no reason to act. All others are warnings: the part
 /// probably lies wrong, or nobody can tell, and there is something to do about it.
 pub fn is_note(code: &str) -> bool {
-    [MOVED, PART_NOT_SCANNED, NOT_JUDGED, NOT_TRIED, SYMMETRIC, FEW_POINTS, HELD_BY_LOCK, FEW_DIRECTIONS]
+    [MOVED, CAN_SLIDE, PART_NOT_SCANNED, NOT_JUDGED, NOT_TRIED, SYMMETRIC, FEW_POINTS, HELD_BY_LOCK, FEW_DIRECTIONS]
         .contains(&code)
 }
 /// Whether a comparison says it before its figures: a warning, and that the fit left the place where it settled first,
@@ -181,17 +184,35 @@ pub(crate) fn of_hold(d: &AlignmentDiagnostics, held: Option<(f64, f64)>) -> Opt
     Some(V::Obj(doubt.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
 }
 
+/// A motion in words: a shift along a direction, or, for none, the one held worst.
+fn along([x, y, z]: [f64; 3]) -> String {
+    if [x, y, z] == [0.0; 3] {
+        return "turn together with a shift".to_string();
+    }
+    format!("shift along ({x:.2}, {y:.2}, {z:.2})")
+}
+
 /// The same for a shift that hardly any point holds. The condition number takes the pairs of points for right; this asks
 /// whether a place beside fits about as well.
 pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
     let l = f.slides()?;
-    let [x, y, z] = l.direction;
     Some(obj([
         ("code", text(WEAKLY_HELD)),
-        ("weakest", text(&format!("shift along ({x:.2}, {y:.2}, {z:.2})"))),
+        ("weakest", text(&along(l.direction))),
         ("holding_part", V::Num(l.share)),
-        ("beside_m", V::Num(f.beside_m())),
+        ("beside_m", V::Num(l.free_m)),
         ("lock", V::Null),
+    ]))
+}
+
+/// The note that a scan can slide a little: its deviations hold only up to that.
+pub(crate) fn of_little_slide(f: &Fitted) -> Option<V> {
+    let l = f.slides_little()?;
+    Some(obj([
+        ("code", text(CAN_SLIDE)),
+        ("weakest", text(&along(l.direction))),
+        ("holding_part", V::Num(l.share)),
+        ("beside_m", V::Num(l.free_m)),
     ]))
 }
 
@@ -420,8 +441,13 @@ pub fn words(doubt: &Fields) -> Option<String> {
              were left out, and with them the part could lie elsewhere. Compare with a fit to a mesh of the part",
             num("points")
         ),
+        CAN_SLIDE => format!(
+            "The scan can move by up to {:.2} mm without lying worse, by a {}, so its place in that way is known only to that",
+            1e3 * num("beside_m"),
+            said("weakest").unwrap_or("shift")
+        ),
         PART_NOT_SCANNED => format!(
-            "The scan has points on some {} of the reference; about the rest it says nothing",
+            "The scan has points on some {} of the reference; the rest was not scanned, or is missing on the part",
             part("covered_part")
         ),
         LOCK_BESIDE => format!(

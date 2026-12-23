@@ -59,17 +59,22 @@ const LITTLE: f64 = 0.05;
 /// A point holds a motion when this part of its way goes into the face or out of it. The facets of a mesh of a round part
 /// give less from 16 of them on.
 const HOLDS: f64 = 0.2;
+/// So far beside the place it is asked whether the scan lies about as well there, as parts of its size.
+const SLIDES: [f64; 7] = [1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2];
 /// The place has to be better than one beside it by this in the mean squared distance.
 const CLEARLY: f64 = 1.1;
 
 /// A direction in which few points hold the scan, and how the place compares with one beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loose {
+    /// That of a shift; zero for a motion that is a turn as well.
     pub direction: [f64; 3],
     /// The part of the points that hold it.
     pub share: f64,
     /// The mean squared distance beside the place, by [`FAR`] of the size of the scan, over that in the place.
     pub gain: f64,
+    /// How far it can slide and lie about as well.
+    pub free_m: f64,
 }
 
 /// A group of points far off: a defect of the part, something that lies on it, or the sign of a wrong place.
@@ -187,7 +192,7 @@ pub fn look(
     // On a mesh those are the points beyond an open border, which are left out on purpose.
     let gone = |r: &CorrReason| match target {
         Reference::Cad(_) => matches!(r, CorrReason::NoHit | CorrReason::NormalUndefined(SignUndefined::Degenerate)),
-        _ => false,
+        _ => *r == CorrReason::NoHit,
     };
     let lost: Vec<_> = points.iter().zip(&c.reason).filter(|(_, r)| gone(r)).map(|(p, _)| (1.0, *p)).collect();
     // How much of the points looks along each direction.
@@ -252,17 +257,47 @@ pub fn look(
     };
     let turned = part(turned, asked) * part(elsewhere.len(), with);
     let mut loose: Option<Loose> = None;
-    for (share, d) in ways(held, seen).into_iter().filter(|(share, _)| *share < LITTLE) {
-        for by in [FAR * size_m, -FAR * size_m] {
-            let moved: Vec<_> = on.iter().map(|p| [p[0] + by * d[0], p[1] + by * d[1], p[2] + by * d[2]]).collect();
-            let there = mean(feet(&moved)?.correspondences());
-            let gain = if sum > 0.0 { there / (sum / seen.max(1) as f64) } else { f64::INFINITY };
-            if loose.as_ref().is_none_or(|l| gain < l.gain) {
-                loose = Some(Loose { direction: d, share, gain });
+    let here = sum / seen.max(1) as f64;
+    let holds = holding(&held_by, held_by_lock);
+    // The three shifts, and the motion that is held worst, which can be a turn or both together.
+    let shifts = ways(held, seen).into_iter().map(|(share, d)| (share, d, Motion::shift(d)));
+    let worst = holds.iter().map(|h| (h.free, [0.0; 3], h.worst));
+    for (share, direction, motion) in shifts.chain(worst).filter(|w| w.0 < LITTLE) {
+        // A shift is easier to understand, so the other one is asked only where no shift says anything.
+        if direction == [0.0; 3] && loose.as_ref().is_some_and(|l| l.free_m > 0.0) {
+            break;
+        }
+        let most = on.iter().map(|p| length(motion.of(p))).fold(0.0, f64::max);
+        if most <= 0.0 {
+            continue;
+        }
+        // The point that moves most moves by this much.
+        let gain = |by: f64| -> R<f64> {
+            let to = |p: &[f64; 3]| {
+                let d = motion.of(p);
+                [0, 1, 2].map(|k| p[k] + by / most * d[k])
+            };
+            let there = mean(feet(&on.iter().map(to).collect::<Vec<_>>())?.correspondences());
+            Ok(if here > 0.0 { there / here } else { f64::INFINITY })
+        };
+        for way in [1.0, -1.0] {
+            let worst = gain(way * FAR * size_m)?;
+            // How far it goes before the scan lies worse.
+            let mut free_m = 0.0;
+            for part in SLIDES {
+                if gain(way * part * size_m)? >= CLEARLY {
+                    break;
+                }
+                free_m = part * size_m;
+            }
+            if worst < CLEARLY {
+                free_m = free_m.max(FAR * size_m);
+            }
+            if loose.as_ref().is_none_or(|l| (free_m, -worst) > (l.free_m, -l.gain)) {
+                loose = Some(Loose { direction, share, gain: worst, free_m });
             }
         }
     }
-    let holds = holding(&held_by, held_by_lock);
     Ok(Fitted {
         points: seen,
         directed: with,
@@ -271,8 +306,8 @@ pub fn look(
         rms_m: fid_num::f::sqrt(sum / seen.max(1) as f64).unwrap_or(0.0),
         size_m,
         loose,
-        holding: holds.map(|h| h.0),
-        locked: holds.and_then(|h| h.1),
+        holding: holds.map(|h| h.free),
+        locked: holds.and_then(|h| h.locked),
         noise_m,
         lost: cluster(&lost, points.len(), size_m).is_some(),
         cluster: cluster(&off, seen, size_m),
@@ -284,9 +319,11 @@ impl Fitted {
     pub fn slides(&self) -> Option<&Loose> {
         self.loose.as_ref().filter(|l| l.gain < CLEARLY)
     }
-    /// How far beside the place that other one was tried.
-    pub fn beside_m(&self) -> f64 {
-        FAR * self.size_m
+    /// The same for a place so near that it is no other one, and further than the noise moves a fit.
+    pub fn slides_little(&self) -> Option<&Loose> {
+        /// Nobody asks about less.
+        const LEAST_M: f64 = 5e-5;
+        self.loose.as_ref().filter(|l| l.gain >= CLEARLY && l.free_m > LEAST_M.max(3.0 * self.noise_m))
     }
     /// Whether the scan lies badly on its reference; `None` when too few points show a direction to tell, and none are
     /// far either.
@@ -437,10 +474,37 @@ pub struct Dof {
     pub along: [f64; 3],
 }
 
+/// A small motion: a shift, and a turn about a direction through a place.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    t: [f64; 3],
+    turn: [f64; 3],
+    at: [f64; 3],
+}
+impl Motion {
+    fn shift(t: [f64; 3]) -> Motion {
+        Motion { t, turn: [0.0; 3], at: [0.0; 3] }
+    }
+    /// The way of a point.
+    fn of(&self, p: &[f64; 3]) -> [f64; 3] {
+        let q = [0, 1, 2].map(|k| p[k] - self.at[k]);
+        let [a, b, c] = self.turn;
+        [self.t[0] + b * q[2] - c * q[1], self.t[1] + c * q[0] - a * q[2], self.t[2] + a * q[1] - b * q[0]]
+    }
+}
+
+/// See [`holding`].
+#[derive(Debug, Clone, Copy)]
+struct Holding {
+    free: f64,
+    locked: Option<f64>,
+    worst: Motion,
+}
+
 /// Of the motions that are free, the part of the `faces`, given as a point and its normal each, that holds the one held
 /// worst: a round part with one groove can turn but for the walls of that. And of the locked ones the part that would hold
 /// the one held worst, if the free ones could follow it.
-fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<(f64, Option<f64>)> {
+fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<Holding> {
     let n = faces.len() as f64;
     let sum = faces.iter().fold([0.0; 3], |c, (p, _)| [c[0] + p[0], c[1] + p[1], c[2] + p[2]]);
     let middle = sum.map(|x| x / n);
@@ -496,6 +560,13 @@ fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<(f64, Option<f
         worst.push((*d, v.get(i, 0).ok()?));
     }
     let free = share(&worst);
+    let mut motion = Motion { t: [0.0; 3], turn: [0.0; 3], at };
+    for (d, by) in &worst {
+        let (to, by) = if d.turn { (&mut motion.turn, by / wide) } else { (&mut motion.t, *by) };
+        for (x, a) in to.iter_mut().zip(d.along) {
+            *x += by * a;
+        }
+    }
     let most = eig.values().iter().fold(0.0f64, |a, x| a.max(*x));
     let mut locked: Option<f64> = None;
     for (d, b) in held.locked.iter().zip(&b) {
@@ -513,7 +584,7 @@ fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<(f64, Option<f
         let part = share(&all);
         locked = Some(locked.map_or(part, |l| l.min(part)));
     }
-    Some((free, locked))
+    Some(Holding { free, locked, worst: motion })
 }
 
 /// The group of the points `off`, of `seen` ones, about the one that is furthest off.
@@ -521,4 +592,57 @@ fn cluster(off: &[(f64, [f64; 3])], seen: usize, size: f64) -> Option<Cluster> {
     let (largest_m, at) = off.iter().copied().fold((0.0, [0.0; 3]), |m, p| if p.0 > m.0 { p } else { m });
     let near = |p: &&(f64, [f64; 3])| length([p.1[0] - at[0], p.1[1] - at[1], p.1[2] - at[2]]) < 0.1 * size;
     (off.iter().filter(near).count() >= GROUP).then(|| Cluster { part: part(off.len(), seen), largest_m, at })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_align_solve::{OrientedFoot, OrientedReference};
+
+    /// The plane z = 0 that has no answer above a round place, whatever the reason.
+    #[derive(Debug)]
+    struct Gap(f64);
+    impl OrientedReference for Gap {
+        fn frame(&self) -> FrameRef {
+            FrameRef::from_bytes([0; 16])
+        }
+        fn entity_count(&self) -> u64 {
+            1
+        }
+        fn must_answer(&self) -> bool {
+            true
+        }
+        fn closest(&self, p: [f64; 3], _: Option<f64>) -> Result<Option<OrientedFoot>, &'static str> {
+            let foot =
+                OrientedFoot { foot: [p[0], p[1], 0.0], normal: [0.0, 0.0, 1.0], entity: 0, distance: p[2].abs() };
+            Ok((p[0] * p[0] + p[1] * p[1] > self.0 * self.0).then_some(foot))
+        }
+    }
+
+    /// Points that lie together and have no answer are noticed, and more than one in twenty refuse the search, with any
+    /// number of threads.
+    #[test]
+    fn points_without_an_answer_are_noticed_whatever_the_reason() {
+        let points: Vec<[f64; 3]> =
+            (0..4900).map(|i| [f64::from(i % 70 - 35) * 1e-3, f64::from(i / 70 - 35) * 1e-3, 1e-6]).collect();
+        let cloud = PointSet::from_points(FrameRef::from_bytes([0; 16]), &points).unwrap();
+        let go = AtomicBool::new(false);
+        let look_at = |gap: f64| {
+            let target = Gap(gap);
+            let to = (Reference::Oriented(&target), cloud.frame(), None);
+            look((&cloud, None), to, (&Rigid::IDENTITY, &Held::free()), &go).map(|f| f.lost)
+        };
+        assert_eq!((look_at(0.0).unwrap(), look_at(5e-3).unwrap()), (false, true));
+        for threads in [1, 4] {
+            let target = Gap(12e-3);
+            let options = CorrOptions { max_distance: None, patches: None, threads };
+            let e = correspond(&cloud, Reference::Oriented(&target), &options, &go).unwrap_err();
+            assert_eq!(e.code(), "points_without_answer");
+            let target = Gap(5e-3);
+            let found = correspond(&cloud, Reference::Oriented(&target), &options, &go).unwrap();
+            let gone = points.iter().filter(|p| p[0] * p[0] + p[1] * p[1] <= 25e-6).count() as u64;
+            assert_eq!((found.summary().no_hit, found.summary().hits), (gone, 4900 - gone));
+        }
+    }
 }
