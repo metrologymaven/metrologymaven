@@ -286,6 +286,18 @@ impl<'a> Transcribed<'a> {
         rows.into_iter().flatten().filter_map(|i| self.rows.get(*i)).collect()
     }
 
+    /// The rows with this ID in every plan.
+    fn rows_of(&self, id: &str) -> impl Iterator<Item = &Row<'a>> {
+        self.by_id.get(id).into_iter().flat_map(|p| p.values()).flatten().filter_map(|i| self.rows.get(*i))
+    }
+
+    /// Whether a result of this stage is stored with this digest.
+    fn is_stored(&self, stage: Uuid, id: &str, digest: &Digest) -> bool {
+        let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
+        let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
+        rows.iter().any(|r| r.stage == stage && r.digest == *digest)
+    }
+
     fn quantity(&self, row: &Row<'_>) -> Option<Quantity> {
         text(row.body, &["value", "unit"]).and_then(|u| Quantity::of_unit(u, self.catalogue))
     }
@@ -303,23 +315,34 @@ impl<'a> Transcribed<'a> {
         &self,
         row: &Row<'_>,
     ) -> Result<(Option<UncertaintyStatement>, Vec<UncertaintyStatement>), ResultsError> {
-        let is_stored = |id: &str, digest: &Digest| {
-            let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
-            let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
-            rows.iter().any(|r| r.stage == row.stage && r.digest == *digest)
-        };
+        let is_stored = |id: &str, digest: &Digest| self.is_stored(row.stage, id, digest);
         let (id, measurement) = (wide(&row.plan, row.id), row.stage.to_string());
+        let mut earlier = self.attached_elsewhere(row)?;
         match self.attached.of(&id, &measurement, &is_stored) {
             Err(why) => Err(ResultsError::Host(format!("the uncertainty attached to {}: {why}", row.id))),
             Ok(Some(attached)) => {
                 // One of the file that cannot be read is no reason to withhold what is in force.
-                let mut earlier: Vec<_> = self.statement(row).ok().flatten().into_iter().collect();
+                earlier.extend(self.statement(row).ok().flatten());
                 let history = self.attached.history(&id, &measurement, &is_stored);
                 earlier.extend(history.into_iter().filter(|s| s != attached));
                 Ok((Some(attached.clone()), earlier))
             }
-            Ok(None) => Ok((self.statement(row)?, Vec::new())),
+            Ok(None) => Ok((self.statement(row)?, earlier)),
         }
+    }
+
+    /// What was attached to the same measurement in another stage: the same file, imported there again (D-118).
+    fn attached_elsewhere(&self, row: &Row<'_>) -> Result<Vec<UncertaintyStatement>, ResultsError> {
+        let measured = Self::measured(row)?;
+        let mut out = Vec::new();
+        for other in self.rows_of(row.id).filter(|r| r.stage != row.stage) {
+            if Self::measured(other)? != measured {
+                continue;
+            }
+            let is_stored = |id: &str, digest: &Digest| self.is_stored(other.stage, id, digest);
+            out.extend(self.attached.history(&wide(&other.plan, other.id), &other.stage.to_string(), &is_stored));
+        }
+        Ok(out)
     }
 
     /// The statement that came with a result.

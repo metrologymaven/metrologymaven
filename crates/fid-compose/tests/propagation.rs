@@ -833,12 +833,30 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
-    p.done(false, COMMIT, &attach("C01", &digest));
-    let class = |p: &Project| text(&p.done(false, "unc.explain_result@1", &[("result", s("C01"))]), "class");
+    let first = text(get(&p.done(false, COMMIT, &attach("C01", &digest)), "attached"), "statement_digest");
+    let explain = |p: &Project| p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let class = |p: &Project| text(&explain(p), "class");
     assert_eq!(class(&p), "UEC-1");
     p.stage(&run, "SN-2");
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     assert_eq!(class(&p), "UEC-0");
+    // It is the same measurement, so what was attached there stays in sight, also behind a much smaller one.
+    let shown = |v: &CValue| text(get(v, "replaced"), "statement_digest");
+    assert_eq!(shown(&explain(&p)), first);
+    p.bound(
+        false,
+        &p.store(budget("small", "C01", &[(1.0, input("a", "length", normal(0.0, 1e-9, M)))], None)),
+        &["a:value"],
+    );
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    let done = p.done(false, COMMIT, &attach("C01", &digest));
+    for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
+        assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
+    }
+    // A file with another value is another measurement.
+    p.stage(&run, "SN-3");
+    p.import("other", &[("C01", "10.003"), ("C02", "10.001")]);
+    assert!(text_at(&explain(&p), &["replaced", "U"]).is_none());
 }
 
 /// D-108: the shipped program attaches its uncertainty with the mark. Nothing is decided by it, a declared one goes

@@ -488,11 +488,13 @@ fn a_product_is_linear_only_if_the_uncertainties_are_small() {
 /// `2 u / sqrt(8)`; a roundness is not smooth and never below zero.
 #[test]
 fn a_fitted_circle_is_linear_only_with_least_squares() {
-    let model = |method, output, kind: &str| {
-        let ports: Vec<String> = (0..8).map(port).collect();
+    let with = |points: u8, method, output, kind: &str| {
+        let ports: Vec<String> = (0..points).map(usize::from).map(port).collect();
         let inputs: Vec<_> = ports.iter().map(|p| (p.as_str(), "length", normal(0.0, 1e-6, M))).collect();
         let mut parts = budget(&inputs);
-        let directions = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(y, x)| [x, y]);
+        let directions = (0..points)
+            .map(|i| (std::f64::consts::TAU * f64::from(i) / f64::from(points)).sin_cos())
+            .map(|(y, x)| [x, y]);
         let params = CircleParams::new(directions.collect(), method, output).unwrap();
         let (id, version) = fid_kunc::contrib::circle::ALGORITHM_ID.split_once('@').unwrap();
         let op = &mut parts.operators[0];
@@ -501,31 +503,35 @@ fn a_fitted_circle_is_linear_only_with_least_squares() {
         parts.outputs[0].quantity_kind = kind.into();
         World::new(parts, &[])
     };
+    let model = |method, output, kind: &str| with(8, method, output, kind);
     let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
     let made = statement(&got);
     assert_eq!((texts(&got, "why").len(), made.method()), (0, Some(Method::Lpu)));
     assert!((made.u_std().unwrap() / (2e-6 / 8f64.sqrt()) - 1.0).abs() < 1e-14);
 
-    let got = auto(&model(FitMethod::MinimumZone, Output::Roundness, "form"));
+    let got = auto(&with(4, FitMethod::MinimumZone, Output::Roundness, "form"));
     let made = statement(&got);
     assert_eq!((texts(&got, "why"), made.method()), (vec!["no_derivative".into()], Some(Method::Mcm)));
     assert_eq!((get(&got, "bias_disclosed"), number(&got, "y").to_bits()), (&CValue::Bool(true), 0));
     let interval = made.interval().unwrap();
-    assert!(made.bias().unwrap() > 1e-6 && interval.low > 0.0 && made.expanded().is_none(), "{:?}", made.bias());
+    // Four points around a square: the roundness is half of |r1 - r2 + r3 - r4|, with the mean u sqrt(2 / pi).
+    let bias = 1e-6 * std::f64::consts::FRAC_2_PI.sqrt();
+    assert!((made.bias().unwrap() / bias - 1.0).abs() < 0.01, "{:?}", made.bias());
+    assert!(interval.low > 0.0 && made.expanded().is_none());
 
     // Which points carry any other circle depends on the form of the part, which no model has. Such a number holds back
     // a release and says why, by every command.
     assert!(texts(&got, "held_back_by").contains(&"form_not_in_model".to_owned()));
     for method in [FitMethod::MinimumZone, FitMethod::Circumscribed, FitMethod::Inscribed] {
         let few = [("result", CValue::Str("R-1".into())), ("seed", CValue::Num(7.0)), ("max_trials", CValue::Num(2e4))];
-        let got = model(method, Output::Diameter, "length").call(PROPAGATE_MCM, &few).unwrap();
+        let got = with(4, method, Output::Diameter, "length").call(PROPAGATE_MCM, &few).unwrap();
         for list in ["marks", "held_back_by"] {
             assert!(texts(&got, list).contains(&"form_not_in_model".to_owned()), "{method:?}: {list}");
         }
         let [advice] = texts(&got, "advice").try_into().unwrap();
         assert!(advice.contains("form of the part") && advice.contains("unc.derive_circle_model@1"), "{advice}");
     }
-    let got = auto(&model(FitMethod::MinimumZone, Output::Diameter, "length"));
+    let got = auto(&with(4, FitMethod::MinimumZone, Output::Diameter, "length"));
     // No input has the measured value here, which is a doubt of its own.
     assert_eq!(texts(&got, "held_back_by"), ["form_not_in_model", "value_differs"]);
     assert_eq!(statement(&got).marks(), [Mark::FormNotInModel, Mark::ValueDiffers]);
