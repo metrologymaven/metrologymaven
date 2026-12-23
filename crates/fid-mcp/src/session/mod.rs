@@ -2361,6 +2361,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             .filter(|id| matches!(self.tracker.state(*id), Some(State::Finished(_))))
             .collect();
 
+        // A client that is gone cannot be told, but every job is closed and has its report first.
+        let mut told = Ok(());
         for inv_id in finished_active {
             let Some(job) = self.active_jobs_by_inv.remove(&inv_id) else { continue };
             self.active_req_to_inv.remove(&job.req_id);
@@ -2391,7 +2393,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             // the client supplied a progress token (REQ-AUTO.MCP.SESS-004).
             if job.cancel_requested {
                 if let Some(ref tok) = job.progress_token {
-                    write_progress_notification(out, tok, job.last_progress, report.envelope.outcome.as_str())?;
+                    let outcome = report.envelope.outcome.as_str();
+                    told = told.and_then(|()| write_progress_notification(out, tok, job.last_progress, outcome));
                 }
             }
 
@@ -2416,7 +2419,8 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 if job.cancel_requested {
                     self.note_cancelled(job.command.as_str(), &envelope);
                     if let Some(ref tok) = job.progress_token {
-                        write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
+                        let outcome = envelope.outcome.as_str();
+                        told = told.and_then(|()| write_progress_notification(out, tok, job.last_progress, outcome));
                     }
                 }
                 self.push_job_report(CompletedJob {
@@ -2428,7 +2432,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 });
             }
         }
-        Ok(())
+        told
     }
 
     fn reap_finished_jobs_silent(&mut self) {
