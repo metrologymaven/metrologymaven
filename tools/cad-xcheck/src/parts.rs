@@ -13,6 +13,8 @@ use springrep::{
     topo::Brep,
 };
 
+#[path = "../../../crates/fid-geo-cad/tests/common/notch.rs"]
+pub mod notch;
 #[path = "../../../crates/fid-geo-cad/tests/common/solids.rs"]
 mod solids;
 #[path = "../../../crates/fid-geo-cad/tests/common/torus.rs"]

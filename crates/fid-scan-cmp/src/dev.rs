@@ -144,11 +144,12 @@ impl Method {
     }
 
     /// The algorithm ID a field computed with this method records. Its version goes up with
-    /// every change that can change a value.
+    /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
+    /// cut away in part, GEO.CAD.TOPO.TRIM).
     pub fn algorithm(self) -> &'static str {
         match self {
-            Method::Normal => "scan.cmp_dev.normal@1.0.0",
-            Method::Shortest => "scan.cmp_dev.shortest@1.0.0",
+            Method::Normal => "scan.cmp_dev.normal@1.0.1",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.1",
         }
     }
 }
