@@ -245,7 +245,7 @@ pub(crate) struct Placed {
 const NOT_AN_INPUT: &str = "actual_not_an_input";
 /// A feature that the alignment was made from is in doubt: not proven to be the best one, made by an older method that
 /// did not look at everything, or made from such a one. `project.show_value` of the feature says which.
-const IN_DOUBT: &str = "input_in_doubt";
+pub(crate) const IN_DOUBT: &str = "input_in_doubt";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
 const NO_INPUTS: &str = "alignment_without_inputs";
 
@@ -283,6 +283,8 @@ pub(crate) struct Behind {
     pub current: bool,
     /// The alignment or frame itself is not in the project any more.
     pub deleted: bool,
+    /// A feature that it was made from is in doubt ([`IN_DOUBT`]), whether or not the result recorded that.
+    pub in_doubt: bool,
 }
 
 /// How a person says what `command` makes.
@@ -410,7 +412,8 @@ impl Poses {
                 None => false,
             };
             let current = !deleted && state.is_some_and(|state| state == fid_project::ElementState::Current);
-            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted });
+            let in_doubt = ws.data_behind(on).iter().any(|r| in_doubt(view, r));
+            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted, in_doubt });
         }
         Ok(out)
     }
