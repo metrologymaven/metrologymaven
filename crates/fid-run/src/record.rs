@@ -39,6 +39,7 @@
 //! `AUTO.RUN.EXEC.CMD` takes exactly this object as its parameters, so the bus's parameters
 //! commitment of the entry binds the run to the program, binding, inputs and flags asked for.
 
+use crate::recalc::{Calculated, ALGORITHM_CHANGED};
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_program::output::is_serial;
@@ -49,11 +50,13 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 17] = [
+pub const RECORD_KEYS: [&str; 23] = [
     "binding",
     "branch",
     "inputs",
+    "last_calculated",
     "lifecycle_state",
+    "other_names",
     "outcome",
     "override_deprecated",
     "principal",
@@ -61,17 +64,106 @@ pub const RECORD_KEYS: [&str; 17] = [
     "program_id",
     "program_version",
     "run_id",
+    "same_files",
+    "seen_parts",
     "serial",
+    "serial_names",
     "shared_files",
     "step_files",
     "trial",
     "use_recorded_inputs",
+    "usual_parts",
     "variant",
 ];
 
-/// The members that records of older builds do not have: they gave no serial, shared no files that
-/// they knew of, and nobody said that recorded files may be read.
-const LATER_KEYS: [&str; 4] = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
+/// The members that records of older builds do not have: they gave no serial, shared no files that they knew of,
+/// and nobody said that recorded files may be read. A record has [`NamesBefore`] and `same_files` only if there is
+/// something to say.
+const LATER_KEYS: [&str; 10] = [
+    "last_calculated",
+    "other_names",
+    "same_files",
+    "seen_parts",
+    "serial",
+    "serial_names",
+    "shared_files",
+    "step_files",
+    "use_recorded_inputs",
+    "usual_parts",
+];
+
+/// Most names in one list of [`NamesBefore`].
+const MAX_NAMES: usize = 20;
+
+/// What the files of the earlier runs of the program, for the same variant, called their parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamesBefore {
+    /// A run had its serial there, so that a name can be a serial (`serial_names`).
+    pub serials: bool,
+    /// The names that most of the runs had: the kind of part (`usual_parts`).
+    pub usual: BTreeSet<String>,
+    /// Every name that is no serial of a run (`seen_parts`).
+    pub seen: BTreeSet<String>,
+}
+
+impl NamesBefore {
+    /// Of the runs `earlier`, each of which has ended.
+    pub(crate) fn of<'a>(earlier: impl Iterator<Item = &'a RunRecord>) -> NamesBefore {
+        let runs: Vec<&RunRecord> = earlier.filter(|r| !r.part_names.is_empty()).collect();
+        let is_serial = |name: &str| runs.iter().any(|r| r.serial.as_deref().is_some_and(|s| s.trim() == name.trim()));
+        let kinds = |r: &RunRecord| -> BTreeSet<String> {
+            r.part_names.iter().filter(|name| !is_serial(name)).map(|name| name.trim().to_owned()).collect()
+        };
+        let fine = || runs.iter().filter(|r| r.notes.iter().all(|n| n.code != OTHER_PART));
+        let own =
+            |r: &&&RunRecord| r.serial.as_ref().is_some_and(|s| r.part_names.iter().any(|n| n.trim() == s.trim()));
+        let few = |names: BTreeSet<String>| names.into_iter().take(MAX_NAMES).collect();
+        let named: Vec<BTreeSet<String>> = runs.iter().map(|r| kinds(r)).filter(|names| !names.is_empty()).collect();
+        let usual = most(&named, fine().next().is_some());
+        let seen = runs.iter().filter(|r| r.serial.is_some()).flat_map(|r| kinds(r)).collect();
+        NamesBefore { serials: fine().any(|r| own(&r)), usual: few(usual), seen: few(seen) }
+    }
+
+    fn members(&self) -> impl Iterator<Item = (&'static str, CValue)> {
+        let list = |names: &BTreeSet<String>| {
+            (!names.is_empty()).then(|| CValue::Arr(names.iter().cloned().map(CValue::Str).collect()))
+        };
+        let serials = self.serials.then_some(CValue::Bool(true));
+        [("seen_parts", list(&self.seen)), ("serial_names", serials), ("usual_parts", list(&self.usual))]
+            .into_iter()
+            .filter_map(|(key, v)| Some((key, v?)))
+    }
+
+    fn read(o: &BTreeMap<String, CValue>) -> Result<NamesBefore, RecordError> {
+        let list = |key: &'static str| match o.get(key) {
+            None => Ok(BTreeSet::new()),
+            Some(CValue::Arr(names)) if (1..=MAX_NAMES).contains(&names.len()) => {
+                let name = |v: &CValue| if let CValue::Str(s) = v { Some(s.clone()) } else { None };
+                names.iter().map(name).collect::<Option<_>>().ok_or(RecordError(key))
+            }
+            Some(_) => Err(RecordError(key)),
+        };
+        let serials = match o.get("serial_names") {
+            None => false,
+            Some(CValue::Bool(b)) => *b,
+            Some(_) => return Err(RecordError("serial_names")),
+        };
+        Ok(NamesBefore { serials, usual: list("usual_parts")?, seen: list("seen_parts")? })
+    }
+}
+
+/// The names that at least half of the runs had. What was said about a run does not count: after one wrong file,
+/// each good one is told to be of another kind. One of two runs is no more usual than the other.
+/// A single run counts only if it was `fine`.
+fn most(runs: &[BTreeSet<String>], fine: bool) -> BTreeSet<String> {
+    let mut count: BTreeMap<&String, usize> = BTreeMap::new();
+    runs.iter().flatten().for_each(|name| *count.entry(name).or_default() += 1);
+    let usual = |n: usize| (runs.len() == 1 && fine) || (n > 1 && n.saturating_mul(2) >= runs.len());
+    count.into_iter().filter(|(_, n)| usual(*n)).map(|(name, _)| name.clone()).collect()
+}
+
+/// The code of the note that a file is of another part than the run.
+pub const OTHER_PART: &str = "other_part";
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -117,6 +209,68 @@ pub struct InputDigest {
     pub sha256: Digest,
 }
 
+/// A file of the run that was in the project before under another serial, or that somebody imported without a
+/// run: by mistake one part is then in the results twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameFile {
+    /// The data handle of this run.
+    pub file: String,
+    /// The run that read the same bytes; `None` for an import that no run made, such as that of the recorded part.
+    pub run: Option<Uuid7>,
+    pub serial: Option<String>,
+}
+
+impl SameFile {
+    fn to_value(&self) -> CValue {
+        let run = self.run.map_or(CValue::Null, |r| s(&r.to_string()));
+        let of = [("file", s(&self.file)), ("run", run), ("serial", opt_str(&self.serial))];
+        CValue::Obj(of.map(|(k, v)| (k.to_owned(), v)).into())
+    }
+
+    fn read(v: &CValue) -> Option<SameFile> {
+        let CValue::Obj(o) = v else { return None };
+        let CValue::Str(file) = o.get("file")? else { return None };
+        let text = |k: &str| match o.get(k)? {
+            CValue::Null => Some(None),
+            CValue::Str(t) => Some(Some(t.clone())),
+            _ => None,
+        };
+        let run = match text("run")? {
+            Some(run) => Some(Uuid7::parse(&run)?),
+            None => None,
+        };
+        (o.len() == 3).then_some(SameFile { file: file.clone(), run, serial: text("serial")? })
+    }
+}
+
+/// Something to know of a run that ended all the same, from its outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// One of [`NOTES`].
+    pub code: &'static str,
+    /// Untrusted text.
+    pub text: String,
+}
+
+/// The codes of a [`Note`]: a warning of an import, and a file that names another part than the serial.
+pub const NOTES: [&str; 3] = [ALGORITHM_CHANGED, "import_warning", "other_part"];
+/// Most notes of one outcome, and the most characters of one.
+pub const MAX_NOTES: usize = 50;
+pub const MAX_NOTE: usize = 500;
+
+impl Note {
+    pub(crate) fn to_value(&self) -> CValue {
+        let text: String = self.text.chars().take(MAX_NOTE).collect();
+        CValue::Obj([("code", s(self.code)), ("text", s(&text))].map(|(k, v)| (k.to_owned(), v)).into())
+    }
+
+    pub(crate) fn read(v: &CValue) -> Option<Note> {
+        let CValue::Obj(o) = v else { return None };
+        let (CValue::Str(code), CValue::Str(text)) = (o.get("code")?, o.get("text")?) else { return None };
+        Some(Note { code: NOTES.into_iter().find(|n| n == code)?, text: text.clone() })
+    }
+}
+
 /// Why a run failed, as its outcome says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -150,6 +304,21 @@ pub struct RunRecord {
     pub(crate) serial: Option<String>,
     pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) step_files: BTreeMap<String, Digest>,
+    pub(crate) same_files: Vec<SameFile>,
+    pub(crate) names_before: NamesBefore,
+    /// The part is measured again, and the names of its files may be taken: each file that is known before the run
+    /// starts, with the name that this run gives it.
+    pub(crate) other_names: Option<BTreeMap<String, String>>,
+    /// What the runs of the program before this one calculated with ([`crate::recalc`]).
+    pub(crate) last_calculated: Option<Calculated>,
+    /// What this one calculated with, from its outcome or, before that, from what it noted; no member of the record.
+    pub(crate) calculated: Option<Calculated>,
+    /// What of that is not as before, in words, from what the run noted before a report; no member of the record.
+    pub(crate) changed: Option<String>,
+    /// The names of parts and pieces in the results, from its outcome; no member of the record.
+    pub(crate) part_names: BTreeSet<String>,
+    /// The notes of its outcome; no member of the record.
+    pub(crate) notes: Vec<Note>,
     /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
     /// member of the record.
     pub(crate) unrecorded: BTreeSet<String>,
@@ -160,6 +329,8 @@ pub struct RunRecord {
     pub(crate) failure: Option<Failure>,
     /// Why its outcome has no list of steps; no member of the record either.
     pub(crate) steps_missing: Option<String>,
+    /// The elements that came from an input ([`crate::inputs`]); `None` if nobody recorded it.
+    pub(crate) from_inputs: Option<Vec<crate::inputs::FromInput>>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -229,9 +400,52 @@ impl RunRecord {
         &self.step_files
     }
 
+    /// The files of the run that were in the project before, for another part or without a run.
+    pub fn same_files(&self) -> &[SameFile] {
+        &self.same_files
+    }
+
+    /// The names this run gives its files because their own may be taken, by the name each would have.
+    pub fn other_names(&self) -> Option<&BTreeMap<String, String>> {
+        self.other_names.as_ref()
+    }
+
+    /// What the files of the earlier runs of the program called their parts.
+    pub fn names_before(&self) -> &NamesBefore {
+        &self.names_before
+    }
+
+    /// The notes of the outcome, once the run has ended.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
     /// The row of the last step that wrote an entry, once the run has ended.
     pub fn last_row(&self) -> Option<&CValue> {
         self.last_row.as_ref()
+    }
+
+    /// The record with what `event`, the last of the run so far, says: the elements that came from an input, and what
+    /// the steps calculated with.
+    pub fn with_inputs_of(mut self, event: &CValue) -> Result<RunRecord, RecordError> {
+        let CValue::Obj(event) = event else { return Err(RecordError("from_inputs")) };
+        let read = |rows| crate::inputs::FromInput::rows(rows).ok_or(RecordError("from_inputs"));
+        self.from_inputs = event.get("from_inputs").map(read).transpose()?;
+        let read = |v| Calculated::read(v).ok_or(RecordError("calculated"));
+        self.calculated = event.get("calculated").map(read).transpose()?;
+        self.changed = if let Some(CValue::Str(s)) = event.get("changed") { Some(s.clone()) } else { None };
+        Ok(self)
+    }
+
+    /// What its steps so far calculate otherwise than before, in words, if a report is made in the run.
+    pub fn changed(&self) -> Option<&str> {
+        self.changed.as_deref()
+    }
+
+    /// The elements that steps made from an input of the run; `None` for a run of an older build, which did not
+    /// record it, and for one with too many.
+    pub fn from_inputs(&self) -> Option<&[crate::inputs::FromInput]> {
+        self.from_inputs.as_deref()
     }
 
     /// Why the outcome does not list the steps, so that the run cannot be compared, if it says so.
@@ -242,6 +456,14 @@ impl RunRecord {
     /// Why the run failed. `None` for any other run, and for a failed one of an older build.
     pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
+    }
+
+    /// Whether the run failed because it could not write a file: the disk was full, the folder closed or the name
+    /// taken. That says nothing of the part, so a batch that is resumed measures it again (decision D-125, 15).
+    pub fn could_not_write(&self) -> bool {
+        const CODES: [&str; 3] = ["internal/storage", "policy/would_overwrite", "scratch_copy_failed"];
+        let code = self.failure.as_ref().map(|f| f.code.split(": ").next().unwrap_or_default());
+        self.outcome == Outcome::Failed && code.is_some_and(|c| CODES.contains(&c))
     }
 
     /// The files that steps read and that the record does not name, once the run has ended.
@@ -322,7 +544,16 @@ impl RunRecord {
             ("use_recorded_inputs", CValue::Bool(self.use_recorded_inputs)),
             ("variant", opt_str(&self.variant)),
         ];
-        CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        let same = self.same_files.iter().map(SameFile::to_value).collect();
+        let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
+        let last = self.last_calculated.as_ref().map(|c| ("last_calculated", c.to_value()));
+        let other = self.other_names.as_ref().map(|names| {
+            ("other_names", CValue::Obj(names.iter().map(|(file, name)| (file.clone(), s(name))).collect()))
+        });
+        let more = same.into_iter().chain(last).chain(other);
+        CValue::Obj(
+            pairs.into_iter().chain(more).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
+        )
     }
 
     /// The canonical bytes (RFC 8785).
@@ -415,10 +646,41 @@ impl RunRecord {
             },
             shared_files: read_files(o, "shared_files")?,
             step_files: read_files(o, "step_files")?,
+            same_files: match o.get("same_files") {
+                None => Vec::new(),
+                Some(CValue::Arr(all)) => {
+                    all.iter().map(SameFile::read).collect::<Option<_>>().ok_or(RecordError("same_files"))?
+                }
+                Some(_) => return Err(RecordError("same_files")),
+            },
+            names_before: NamesBefore::read(o)?,
+            other_names: match o.get("other_names") {
+                None => None,
+                Some(CValue::Obj(names)) => {
+                    let one = |(f, n): (&String, &CValue)| {
+                        if let CValue::Str(n) = n {
+                            Some((f.clone(), n.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    Some(names.iter().map(one).collect::<Option<_>>().ok_or(RecordError("other_names"))?)
+                }
+                Some(_) => return Err(RecordError("other_names")),
+            },
+            last_calculated: match o.get("last_calculated") {
+                None => None,
+                Some(v) => Some(Calculated::read(v).ok_or(RecordError("last_calculated"))?),
+            },
+            calculated: None,
+            changed: None,
+            part_names: BTreeSet::new(),
+            notes: Vec::new(),
             unrecorded: BTreeSet::new(),
             last_row: None,
             failure: None,
             steps_missing: None,
+            from_inputs: None,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,
@@ -451,6 +713,10 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
     let plain = record.serial.is_none()
         && !record.use_recorded_inputs
         && record.shared_files.is_empty()
+        && record.same_files.is_empty()
+        && record.names_before == NamesBefore::default()
+        && record.last_calculated.is_none()
+        && record.other_names.is_none()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
@@ -471,7 +737,8 @@ pub fn run_params(record: &RunRecord) -> CValue {
         ("use_recorded_inputs", CValue::Bool(record.use_recorded_inputs)),
         ("variant", opt_str(&record.variant)),
     ];
-    CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    let other = record.other_names.as_ref().map(|_| ("other_names", CValue::Bool(true)));
+    CValue::Obj(pairs.into_iter().chain(other).map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// The journal branch of run `run_id`: exactly `run/<run_id>`.
@@ -528,6 +795,47 @@ pub const RECORD_SCHEMA: &str = r#"{
     "shared_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "step_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
     "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},
+    "same_files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "run", "serial"],
+        "properties": {
+          "file": {"type": "string", "minLength": 1},
+          "run": {"type": ["string", "null"]},
+          "serial": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "other_names": {"type": "object", "additionalProperties": {"type": "string"}},
+    "last_calculated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps"],
+      "properties": {
+        "older": {"type": "array", "maxItems": 100000, "items": {"type": "string"}},
+        "steps": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["algorithms", "steps", "unnamed"],
+            "properties": {
+              "algorithms": {"type": "array", "maxItems": 1000, "items": {"type": "string"}},
+              "fid": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+              "steps": {"type": "array", "minItems": 1, "maxItems": 100000, "items": {"type": "string"}},
+              "unnamed": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
+    "seen_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},
+    "serial_names": {"type": "boolean"},
+    "usual_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},
     "trial": {"type": "boolean"},
     "use_recorded_inputs": {"type": "boolean"},
     "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 64}
@@ -537,4 +845,50 @@ pub const RECORD_SCHEMA: &str = r#"{
 /// [`RECORD_SCHEMA`] as a value.
 pub fn record_schema() -> Result<CValue, RecordError> {
     parse(RECORD_SCHEMA.as_bytes()).map_err(|_| RecordError("schema is not JSON"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only what says nothing of the part leaves its row open. The code is the one that the outcome of a run has.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_run_that_could_not_write_says_so_by_its_code() {
+        let expected = parse(include_bytes!("../../../fixtures/auto/run/bind/expected.json")).unwrap();
+        let CValue::Obj(expected) = expected else { unreachable!() };
+        let CValue::Str(record) = &expected["ac1_record"] else { unreachable!() };
+        let record = RunRecord::from_canonical_bytes(record.as_bytes()).unwrap();
+        let failed = |code: &str, outcome: Outcome| {
+            let mut run = record.clone().with_outcome(outcome);
+            run.failure = Some(Failure { code: code.to_owned(), text: String::new(), step: None });
+            run.could_not_write()
+        };
+        for code in ["internal/storage", "policy/would_overwrite", "scratch_copy_failed", "internal/storage: io"] {
+            assert!(failed(code, Outcome::Failed), "{code}");
+            assert!(!failed(code, Outcome::Succeeded), "{code}");
+        }
+        for code in ["validation/schema", "input_changed", "precondition/false: output_unusable", "internal/other"] {
+            assert!(!failed(code, Outcome::Failed), "{code}");
+        }
+        assert!(!record.with_outcome(Outcome::Failed).could_not_write());
+    }
+
+    #[test]
+    fn the_usual_name_is_that_of_most_runs() {
+        let usual = |runs: &[&str]| {
+            let runs: Vec<_> = runs.iter().map(|r| r.split(' ').map(str::to_owned).collect()).collect();
+            most(&runs, true).into_iter().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(usual(&[]), "");
+        assert_eq!(usual(&["HOUSING"]), "HOUSING");
+        assert!(most(&[BTreeSet::from(["HOUSING".to_owned()])], false).is_empty());
+        assert_eq!(usual(&["HOUSING", "BRACKET"]), "");
+        // One wrong file at the start is soon outvoted.
+        assert_eq!(usual(&["HOUSING", "BRACKET", "BRACKET"]), "BRACKET");
+        assert_eq!(usual(&["BRACKET 1", "BRACKET 2", "BRACKET 3"]), "BRACKET");
+        // Names that change with every part are no kind, also if one part was measured twice.
+        assert_eq!(usual(&["1", "2", "3"]), "");
+        assert_eq!(usual(&["1", "1", "2", "3", "4"]), "");
+    }
 }

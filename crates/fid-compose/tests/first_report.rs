@@ -1890,8 +1890,7 @@ fn typed_in(guide: &str) -> Vec<Vec<String>> {
 }
 
 /// docs/cli/first-program.md, every command typed as it is written there, with the IDs that the answers before
-/// gave. What the guide says needs a confirmed person is refused with the reason that it names, and nothing else
-/// is refused but what needs the released program.
+/// gave: a program is recorded, released and run for other parts with the shipped `fid` alone.
 #[test]
 fn the_guide_to_the_first_program_works_as_written() {
     let pc = Computer::new("first-program");
@@ -1905,8 +1904,7 @@ fn the_guide_to_the_first_program_works_as_written() {
     let guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli/first-program.md");
     let commands = typed_in(&std::fs::read_to_string(guide).unwrap());
     assert_eq!(commands.len(), 17, "{commands:#?}");
-    let mut known = std::collections::BTreeMap::from([("run_id", "0190d000-0000-7000-8000-000000000001".to_owned())]);
-    let (mut worked, mut refused) = (0, 0);
+    let mut known = std::collections::BTreeMap::<&str, String>::new();
     for words in commands {
         let fill = |word: &String| {
             let word =
@@ -1917,34 +1915,20 @@ fn the_guide_to_the_first_program_works_as_written() {
         let words: Vec<String> = words.iter().skip(1).map(fill).collect();
         let args: Vec<&str> = words.iter().map(String::as_str).collect();
         let (code, envelope) = pc.fid(&args);
-        let said = envelope.error.as_ref().map(|e| e.message.clone()).unwrap_or_default();
-        if args.contains(&"--confirm-human") {
-            assert!(
-                code != 0 && said.contains("cannot ask a person at the command line yet"),
-                "{args:?}: {envelope:?}"
-            );
-            refused += 1;
-        } else if ["run", "run-batch", "show-results", "show-batch"].contains(&args[1]) {
-            assert!(
-                code != 0 && ["not_found", "no_batch", "unknown"].iter().any(|c| said.contains(c)),
-                "{args:?}: {said}"
-            );
-            refused += 1;
-        } else {
-            assert_eq!(code, 0, "{args:?}: {envelope:?}");
-            worked += 1;
-            for key in ["draft_digest", "program_id", "report_id"] {
-                known.extend(envelope.result.as_ref().and_then(|r| text_at(r, &[key])).map(|v| (key, v)));
-            }
-            if args[1] == "check" {
-                assert_eq!(
-                    envelope.result.as_ref().map(|r| format!("{r:?}").contains("\"passed\": Bool(true)")),
-                    Some(true)
-                );
-            }
+        assert_eq!(code, 0, "{args:?}: {envelope:?}");
+        let result = envelope.result.unwrap_or(CValue::Null);
+        for key in ["draft_digest", "program_id", "report_id", "run_id"] {
+            known.extend(text_at(&result, &[key]).map(|v| (key, v)));
+        }
+        let shown = format!("{result:?}");
+        match args[1] {
+            "check" => assert!(shown.contains("\"passed\": Bool(true)"), "{shown}"),
+            "run" => assert_eq!(text_at(&result, &["outcome"]).as_deref(), Some("succeeded"), "{shown}"),
+            "run-batch" => assert!(shown.contains("Str(\"succeeded\")") && !shown.contains("failed"), "{shown}"),
+            "show-results" => assert!(shown.contains("0.0345") || shown.contains("34.5"), "{shown}"),
+            _ => {}
         }
     }
-    assert_eq!((worked, refused), (9, 8));
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
 }
 

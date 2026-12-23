@@ -121,6 +121,8 @@ pub struct FreeParts {
     /// The version of the program, for session headers and for the texts that name it. A handler asks
     /// [`crate::observe::program_version`], because a replay has the recorded one.
     pub(crate) version: Arc<str>,
+    /// The digest of the sources of this program, by which a run tells it from another ([`fid_run::recalc`]).
+    pub(crate) sources: Option<fid_types::Digest>,
 }
 
 /// Registers a crate's handlers for an open project.

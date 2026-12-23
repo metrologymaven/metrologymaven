@@ -15,8 +15,7 @@ use fid_journal::{EntryDraft, EntryTime, Manifests};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::adopt::{self, AdoptCtx, AdoptEvent, AdoptJournal, Programs, ProvenanceStore, ScriptId};
 use fid_program_rec::life::{
-    invoke_cli, CheckVerdict, Drafts, LifeCtx, LifeEvent, LifeJournal, LifeRequest, LifeRequests, LifeStore,
-    ProgramChecker, ScriptBundle,
+    invoke_cli, CheckVerdict, Drafts, LifeCtx, LifeEvent, LifeJournal, LifeStore, ProgramChecker, ScriptBundle,
 };
 use fid_registry::Catalogue;
 use fid_run::{prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan};
@@ -105,14 +104,6 @@ impl LifeJournal for Log {
     }
 }
 
-struct NoRequests;
-
-impl LifeRequests for NoRequests {
-    fn file(&mut self, _request: &LifeRequest) -> Result<String, String> {
-        Err("no requests in these tests".into())
-    }
-}
-
 struct Pass;
 
 impl ProgramChecker for Pass {
@@ -161,7 +152,6 @@ impl World {
             provenance: &mut self.prov,
             checker: &Pass,
             journal: &mut self.log,
-            requests: &mut NoRequests,
         };
         invoke_cli(&mut ctx, &["program", verb, "--program", &id, "--expected-digest", d.as_str(), "--json"])
             .unwrap_or_else(|e| panic!("program {verb}: {e}"));
@@ -235,6 +225,15 @@ pub fn window(subject: &str) -> Principal {
     let c = TestChannel { window: true, ..channel(&mut table, ChannelKind::Gui, subject) };
     let p = table.derive_principal(&c).unwrap();
     assert_eq!((p.kind(), p.rights()), (PrincipalKind::Human, PrincipalKind::Script));
+    p
+}
+
+/// A script of the account `subject`.
+pub fn script(subject: &str) -> Principal {
+    let mut table = SessionTable::new();
+    let c = channel(&mut table, ChannelKind::Cli, subject);
+    let p = table.derive_principal(&c).unwrap();
+    assert_eq!((p.kind(), p.rights()), (PrincipalKind::Script, PrincipalKind::Script));
     p
 }
 

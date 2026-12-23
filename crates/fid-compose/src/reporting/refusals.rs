@@ -1,7 +1,7 @@
 //! What a person reads when a report cannot be written.
 
 use crate::interop::bad;
-use fid_bus::error::BusError;
+use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_project::Uuid;
 use fid_report::bind::{GeneratedBlock, ResolvedReport};
@@ -52,6 +52,10 @@ fn described(block: &GeneratedBlock, page: Option<usize>) -> String {
 /// `error` with the words of the block in place of its ID, and what to do about it.
 pub(super) fn refused(report: &ResolvedReport, page_number: PageNumber<'_>, error: impl Display) -> BusError {
     let error = error.to_string();
+    if error.starts_with("report.export_io{") || error.starts_with("io: ") {
+        // Not the report is at fault. Whoever runs a program can write it once the disk is as it should be.
+        return BusError::Internal(InternalReason::Storage, Detail::new(&error));
+    }
     let mut blocks = report.pages.iter().flat_map(|page| page.blocks.iter().map(|block| (page.id, block)));
     let Some((page, block)) = blocks.find(|(_, block)| error.contains(&block.id.to_string())) else {
         return bad(error);
@@ -98,5 +102,9 @@ mod tests {
         assert!(gone.contains("\" of the report cannot be written") && !gone.contains("on page"), "{gone}");
         let other = refused(&report, &number, "report.too_many_pages{5000}");
         assert_eq!(other.detail().as_untrusted_str(), "report.too_many_pages{5000}");
+        assert!(matches!(other, BusError::Validation(..)));
+        for full in ["report.export_io{storage_full}", "io: no storage space at out"] {
+            assert!(matches!(refused(&report, full), BusError::Internal(InternalReason::Storage, _)), "{full}");
+        }
     }
 }

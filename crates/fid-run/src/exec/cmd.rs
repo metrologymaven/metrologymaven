@@ -24,9 +24,8 @@
 //! stage becomes the run's own, an import into another one is `stage_read_only`, and `{run}` and
 //! `{serial}` are replaced in the files a command writes.
 //!
-//! **Operator steps.** Only a person answers them (D-031): the run of any other principal stops at
-//! the step with `human_required`. [`RunHost::operator`] is asked for the answer; a host without an
-//! operator stops the run with `operator_unavailable`.
+//! **Operator steps.** [`RunHost::operator`] is asked for the answer, whoever runs the program (decision
+//! D-072); a host without an operator stops the run with `operator_unavailable`.
 //!
 //! **Outcome** (REQ-007, REQ-008). `succeeded` when `main` ended and every gate's `before_end`
 //! allows it, `cancelled` when the token was set, `failed` otherwise, with the step and the code.
@@ -37,21 +36,22 @@
 //! (REQ-009), and each step start with the step's place in the program (REQ-006): the fraction is
 //! `(index - 1) / count`, by document position, so it moves back when a loop starts again.
 
-use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
+use super::branch::{finalise_with, ExecError, FinalOutcome, Known, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
+use crate::inputs::FromInput;
 use crate::play::answer::OperatorStep;
 use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
 use crate::play::said::{refusal, said, Said};
 use crate::prepare::RunPlan;
-use crate::record::Outcome;
-use crate::record::RunRecord;
+use crate::recalc::{told, Calculated, ALGORITHM_CHANGED};
+use crate::record::{Note, Outcome, RunRecord, SameFile};
 use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{CancelToken, Event};
-use fid_bus::principal::PrincipalKind;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
+use fid_program::given::Inputs;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
 use fid_program::interp::links::{identities, is_identity, texts, Elements, Link};
@@ -59,7 +59,7 @@ use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::output::{resolve, takes_placeholder};
+use fid_program::output::{other_name, resolve, takes_placeholder};
 use fid_program::refs::{asked_names, elsewhere, given_name, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
 use fid_program::stage::{
     computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
@@ -76,9 +76,6 @@ use std::sync::Arc;
 pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
 /// The stop code of an operator step on a host without an operator.
 pub const OPERATOR_UNAVAILABLE: &str = "operator_unavailable";
-
-/// The stop code of an operator step in a run that is not a person's.
-pub const HUMAN_REQUIRED: &str = "human_required";
 
 /// Where a step is in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +143,10 @@ pub struct RunOutcome {
     pub steps_run: usize,
     /// What its steps read and its record does not name.
     pub unrecorded_files: Vec<UnrecordedFile>,
+    /// The files of the run that were in the project before.
+    pub same_files: Vec<SameFile>,
+    /// What the steps left to say.
+    pub notes: Vec<Note>,
     /// Why the outcome has no list of the steps, if it has none (decision D-109).
     pub steps_missing: Option<String>,
 }
@@ -211,6 +212,16 @@ struct TargetBus<'a> {
     stage: OwnStage,
     /// The steps sent so far (decision D-109).
     sent: Vec<SentStep>,
+    /// The inputs that reach each argument of each step.
+    reaching: BTreeMap<Uuid7, BTreeMap<String, Inputs>>,
+    /// The elements that came from one.
+    from_inputs: BTreeSet<FromInput>,
+    /// What the steps calculated with, and what is known of them from the runs before.
+    calculated: Calculated,
+    last: Option<&'a Calculated>,
+    place: &'a BTreeMap<Uuid7, usize>,
+    /// How many elements and which calculations the journal has; `None` before the first note.
+    noted: Option<(usize, Calculated)>,
     /// The entry of the last of them, for who watches.
     wrote: Rc<RefCell<Option<(StepKey, Digest)>>>,
 }
@@ -226,6 +237,8 @@ struct OwnStage {
     recorded: Option<RecordedStage>,
     run: String,
     serial: Option<String>,
+    /// The names that the run gives its files instead of their own ([`RunRecord::other_names`]).
+    other: Option<BTreeMap<String, String>>,
     /// The steps' arguments that an expression computes: only these can hold what the caller gave.
     computed: BTreeSet<(Uuid7, String)>,
 }
@@ -262,9 +275,15 @@ impl OwnStage {
             let recorded = is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s));
             if recorded || (name == "stage" && *s == ACTIVE) {
                 *s = self.id.clone();
-            } else if def.is_some_and(|d| takes_placeholder(d, name)) {
-                let file = resolve(s, &self.run, self.serial.as_deref());
+            } else if let Some(def) = def.filter(|d| takes_placeholder(d, name)) {
+                let other = self.other.as_ref().and_then(|_| other_name(def, name, s, &self.run));
+                let file = resolve(other.as_deref().unwrap_or(s), &self.run, self.serial.as_deref());
                 *s = file.ok_or(("serial_missing", format!("{name} names the serial, and the run has none")))?;
+                // What an earlier step of this run wrote is under its other name too.
+                let read = self.other.as_ref().filter(|_| other.is_none());
+                if let Some(other) = read.and_then(|names| names.get(&crate::bus::plain(s))) {
+                    s.clone_from(other);
+                }
             }
         }
         Ok(CValue::Obj(out))
@@ -294,6 +313,29 @@ pub(crate) struct Own {
     asked: BTreeSet<String>,
     /// Names steps of this run gave.
     names: BTreeSet<Name>,
+    /// What each input holds, by its name in [`FromInput::input`].
+    inputs: BTreeMap<String, Digest>,
+}
+
+/// 32 digits as an ID is written.
+fn dashes(digits: &str) -> String {
+    let parts = [0..8, 8..12, 12..16, 16..20, 20..32].map(|r| digits.get(r).unwrap_or_default());
+    parts.join("-")
+}
+
+/// The elements that an event lists as its outputs.
+fn outputs_in(v: &CValue, out: &mut BTreeSet<String>) {
+    let CValue::Obj(o) = v else { return };
+    match o.get("project_outputs") {
+        Some(CValue::Arr(rows)) => out.extend(rows.iter().filter_map(|row| match row {
+            CValue::Obj(row) => match row.get("element") {
+                Some(CValue::Str(id)) => Some(id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })),
+        _ => o.values().for_each(|v| outputs_in(v, out)),
+    }
 }
 
 fn digits(id: &str) -> String {
@@ -322,11 +364,47 @@ impl Own {
             given: elements.shared,
             asked: BTreeSet::new(),
             names: BTreeSet::new(),
+            inputs: BTreeMap::new(),
         };
+        if let CValue::Obj(binding) = fid_program::binding_to_value(record.binding()) {
+            let of = |name: &String, v: &CValue| match record.inputs().get(name) {
+                Some(file) => Some(file.sha256),
+                None => fid_canon::digest(v).ok().map(|d| Digest::from_bytes(d.0)),
+            };
+            own.inputs = binding.iter().filter_map(|(name, v)| Some((name.clone(), of(name, v)?))).collect();
+        }
+        // A variant gives values that were written with the program; only the files it leaves open are the run's.
+        if record.variant().is_some() {
+            own.inputs.retain(|name, _| record.inputs().contains_key(name));
+        }
         if let CValue::Obj(r) = record.to_value() {
             r.get("binding").into_iter().for_each(|b| own.give(b));
         }
         Ok(own)
+    }
+
+    /// An operator entered `answer` at `step`.
+    pub(crate) fn answered(&mut self, step: Uuid7, answer: &CValue) {
+        self.give(answer);
+        if let Ok(d) = fid_canon::digest(answer) {
+            self.inputs.insert(format!("answer:{step}"), Digest::from_bytes(d.0));
+        }
+    }
+
+    /// The elements that `events` made: what is named for the first time, and what the events of `step` name as made
+    /// although it was there, since some commands name an element by what it is computed from. Asked before
+    /// [`Own::entry`].
+    fn fresh(&self, step: Uuid7, events: &[CValue]) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = events.iter().flat_map(named).collect();
+        out.retain(|id| {
+            let known = digits(id);
+            !id.starts_with("sha256:") && !self.before.contains(&known) && !self.allowed.contains(&known)
+        });
+        out.extend(self.links.get(&step).into_iter().flatten().filter_map(|(_, l)| l.read(events)).map(str::to_owned));
+        events.iter().for_each(|e| outputs_in(e, &mut out));
+        // Some events write an ID without its dashes.
+        let dashed = |id: String| fid_project::Uuid::parse(&dashes(&digits(&id))).map_or(id, |u| u.to_string());
+        out.into_iter().map(dashed).collect()
     }
 
     /// A person or the caller named these.
@@ -390,6 +468,43 @@ impl StepBus for TargetBus<'_> {
 }
 
 impl TargetBus<'_> {
+    /// Before a step that makes a report the journal gets the elements that came from an input so far, as the report
+    /// asks for them.
+    fn note_inputs(&mut self, command: &str) -> Result<(), ExecError> {
+        const REPORTS: [&str; 2] = ["report.apply_template", "report.generate_report"];
+        let now = (self.from_inputs.len(), self.calculated.clone());
+        if !REPORTS.contains(&command) || self.noted.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.target.record_inputs(self.bus, self.known())?;
+        self.noted = Some(now);
+        Ok(())
+    }
+
+    fn known(&self) -> Known {
+        let rows: Vec<FromInput> = self.from_inputs.iter().cloned().collect();
+        let changed = self.last.map(|last| crate::recalc::compare(last, &self.calculated, self.place));
+        let note = changed.as_ref().and_then(told).map(|text| Note { code: ALGORITHM_CHANGED, text });
+        Known { from_inputs: crate::inputs::member(&rows), calculated: Some(self.calculated.to_value()), note }
+    }
+
+    /// `step` wrote an entry with `events`: what it made came from the inputs that reached it.
+    fn came(&mut self, step: &StepInvocation, events: &[CValue]) {
+        let Some(args) = self.reaching.get(&step.step.step_id) else { return };
+        let made = self.elements.fresh(step.step.step_id, events);
+        for (parameter, inputs) in args {
+            for (input, digest) in inputs.iter().filter_map(|i| Some((i, self.elements.inputs.get(i)?))) {
+                self.from_inputs.extend(made.iter().map(|element| FromInput {
+                    element: element.clone(),
+                    step: step.step.step_id,
+                    parameter: parameter.clone(),
+                    input: input.clone(),
+                    digest: *digest,
+                }));
+            }
+        }
+    }
+
     /// Sends a step; `wrote` is the entry it wrote, also when the reply is a failure.
     fn send(&mut self, step: &StepInvocation, wrote: &mut Option<Digest>) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
@@ -406,6 +521,9 @@ impl TargetBus<'_> {
         if let Some(id) = foreign {
             let what = format!("{id} is neither made by this run nor shared, bound or answered");
             return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
+        }
+        if let Err(e) = self.note_inputs(step.command.name()) {
+            return StepReply::Failed { code: e.code().to_owned(), detail: message(&e.to_string()) };
         }
         let mut inv = Invocation::new(step.command.clone(), sent.clone());
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
@@ -425,12 +543,18 @@ impl TargetBus<'_> {
                     let name = |(k, v): (&String, &CValue)| given_name(step.command.name(), k, v);
                     self.elements.names.extend(args.iter().filter_map(name));
                 }
-                self.elements.made(&result, entry.is_some());
                 let event = |e: &Event| {
                     let kind = CValue::Str(e.type_id().as_str().to_owned());
                     CValue::Obj(BTreeMap::from([("body".to_owned(), e.body().clone()), ("type".to_owned(), kind)]))
                 };
                 let events: Vec<CValue> = events.iter().map(event).collect();
+                if entry.is_some() {
+                    self.came(step, &events);
+                }
+                if let Some(def) = def {
+                    self.calculated.step(step.step.step_id, self.bus.sources(), def, &result, &events);
+                }
+                self.elements.made(&result, entry.is_some());
                 self.elements.entry(step.step.step_id, &events);
                 if self.stage.left(&events) {
                     let what = "the step wrote into a stage that is not the run's own";
@@ -472,6 +596,13 @@ fn advice(command: &str, args: &BTreeMap<String, CValue>, e: &BusError) -> Optio
         return Some(
             "this run has no results of its own to export, or not the same characteristics for every part: \
              a step before the export has to measure or import the results of this part"
+                .to_owned(),
+        );
+    }
+    if says("scan.replay_mismatch") {
+        return Some(
+            "this version of fid calculates a scan result otherwise that the project has from another version. \
+             Run the program with that version, or take it into a new project with program.import_draft"
                 .to_owned(),
         );
     }
@@ -541,7 +672,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let not_started = |desk: Desk<'_>, error: (String, CValue)| {
         let why = said(&error.0, &error.1);
-        if let Err(e) = finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Some((&why, None))) {
+        if let Err(e) =
+            finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Known::default(), Some((&why, None)))
+        {
             return Err(desk.broke(target.run_id(), 0, e));
         }
         let out = RunOutcome {
@@ -551,6 +684,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             error: Some(error),
             steps_run: 0,
             unrecorded_files: Vec::new(),
+            same_files: plan.record.same_files().to_vec(),
+            notes: Vec::new(),
             steps_missing: None,
         };
         desk.ended(&out, Some(why));
@@ -576,12 +711,15 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         recorded,
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
+        other: plan.record.other_names().cloned(),
         computed: Program::parse(program).map(|p| computed_stages(&p)).unwrap_or_default(),
     };
     let mut run = match started {
         Ok(run) => run,
         Err(e) => return not_started(desk, (e.code().to_owned(), start_detail(&e))),
     };
+    let bound: BTreeSet<String> = elements.inputs.keys().cloned().collect();
+    let reaching = Program::parse(program).map(|p| fid_program::given::reaching(&p, &bound)).unwrap_or_default();
     let mut port = TargetBus {
         bus,
         target,
@@ -590,6 +728,12 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         elements,
         stage,
         sent: Vec::new(),
+        reaching,
+        from_inputs: BTreeSet::new(),
+        calculated: Calculated::default(),
+        last: plan.record.last_calculated.as_ref(),
+        place: &place,
+        noted: None,
         wrote,
     };
     let end = loop {
@@ -609,19 +753,11 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
                 }
             }
             RunState::Waiting { key } => {
-                let person = target.principal().rights() == PrincipalKind::Human;
                 let elements = &mut port.elements;
                 let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements, cancel: &cancel };
-                let refused = if !person {
-                    Some((HUMAN_REQUIRED, "only a person answers an operator step"))
-                } else if !desk.host.operator(&mut step) {
-                    Some((OPERATOR_UNAVAILABLE, "this host has no operator to answer the step"))
-                } else {
-                    None
-                };
-                if let Some((code, text)) = refused {
-                    let stop = stop(code, message(text));
-                    run.stop_waiting(stop, &mut |e| desk.tell(e));
+                if !desk.host.operator(&mut step) {
+                    let text = message("this host has no operator to answer the step");
+                    run.stop_waiting(stop(OPERATOR_UNAVAILABLE, text), &mut |e| desk.tell(e));
                 }
             }
         }
@@ -633,7 +769,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             Ok(outcome) => (outcome, None, None),
             Err((code, detail)) => (FinalOutcome::Failed, None, Some((code.to_owned(), detail))),
         },
-        // The step that ran was stopped with the run. It did nothing, so nothing failed.
+        // The step that ran was stopped with the run. It did nothing, so nothing failed, and a batch runs the row
+        // again when it is resumed.
         RunEnd::Stopped(code, _) | RunEnd::Failed(code, _)
             if cancel.is_cancelled() && code.split('/').next() == Some("cancelled") =>
         {
@@ -651,15 +788,16 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         (None, _) => None,
     };
     let failure = error.as_ref().and(why.as_ref()).map(|w| (w, failed_step.as_ref()));
+    let known = port.known();
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match listable(&port.sent) {
-        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), failure),
+        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), known.clone(), failure),
         Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
     let written = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
             let why = e.detail().as_untrusted_str();
-            finalise_with(bus, target, outcome, Some(Err(why)), failure).map(|_| Some(why.to_owned()))
+            finalise_with(bus, target, outcome, Some(Err(why)), known.clone(), failure).map(|_| Some(why.to_owned()))
         }
         listed => listed.map(|_| None),
     };
@@ -674,6 +812,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         error,
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
+        same_files: plan.record.same_files().to_vec(),
+        notes: known.note.into_iter().chain(bus.notes().0).collect(),
         steps_missing,
     };
     desk.ended(&out, why);
@@ -728,6 +868,7 @@ impl Desk<'_> {
             why: Some(why),
             steps_missing: None,
             unrecorded_files: 0,
+            remarks: Vec::new(),
         }));
         e
     }
@@ -741,6 +882,7 @@ impl Desk<'_> {
             why,
             steps_missing: out.steps_missing.clone(),
             unrecorded_files: out.unrecorded_files.len(),
+            remarks: crate::play::state::ended(out).into_iter().map(|(_, text)| text).collect(),
         }));
     }
 }
@@ -764,5 +906,38 @@ fn start_detail(e: &StartError) -> CValue {
     match e {
         StartError::CheckFailed(r) => r.to_value(),
         StartError::BindingInvalid(_) | StartError::Internal(_) => message(&e.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn value(text: &str) -> CValue {
+        fid_canon::parse(text.as_bytes()).unwrap()
+    }
+
+    /// Some commands name an element by what it is computed from. Then it can be in the project already, and the step
+    /// made it all the same.
+    #[test]
+    fn an_element_that_was_there_is_made_again() {
+        let (known, new) = ("0190d000-0000-7000-8000-0000000000aa", "0190d000-0000-7000-8000-0000000000bb");
+        let own = Own { before: BTreeSet::from([digits(known)]), ..Own::default() };
+        let step = Uuid7::from_parts(1, [1; 10]);
+        let event = |body: &str| value(&format!(r#"{{"body":{body},"type":"x"}}"#));
+        let made = |body: String| own.fresh(step, &[event(&body)]).into_iter().collect::<Vec<_>>();
+        assert_eq!(made(format!(r#"{{"cloud":"{known}","made":"{new}"}}"#)), [new]);
+        let named = format!(r#"{{"cloud":"{known}","record":{{"project_outputs":[{{"element":"{known}"}}]}}}}"#);
+        assert_eq!(made(named), [known]);
+    }
+
+    #[test]
+    fn a_scan_result_of_another_version_has_advice() {
+        let refused = BusError::Precondition(PreconditionReason::False, Detail::new("scan.replay_mismatch"));
+        let said = advice("compare.surface_cad", &BTreeMap::new(), &refused).unwrap();
+        assert!(said.contains("another version") && said.contains("program.import_draft"), "{said}");
+        let other = BusError::Precondition(PreconditionReason::False, Detail::new("scan.no_overlap"));
+        assert_eq!(advice("compare.surface_cad", &BTreeMap::new(), &other), None);
     }
 }

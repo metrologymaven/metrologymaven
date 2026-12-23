@@ -275,6 +275,10 @@ pub struct Invocation {
     pub consumed_r1: Vec<Digest>,
     /// The Command Program step this call is part of (D-031).
     pub program_step: Option<ProgramStepRef>,
+    /// The host makes this call itself for a program run that it carries out. So the call may create the branch of
+    /// the run, and write down what happened with a command that agents do not see. No caller of a port can say
+    /// so: [`crate::port::LocalPort::call_for_run`] is for the host alone.
+    pub for_run: bool,
 }
 
 impl Invocation {
@@ -290,6 +294,7 @@ impl Invocation {
             approval_of: None,
             consumed_r1: Vec::new(),
             program_step: None,
+            for_run: false,
         }
     }
 }
@@ -424,6 +429,13 @@ pub trait RecordJournal: Send + Sync {
     /// A failure says whether its outcome is known ([`AppendFailure`]); an implementation
     /// reports every failure whose outcome it does not know as [`AppendOutcome::Unknown`].
     fn append(&self, req: AppendRequest) -> Result<EntryHash, AppendFailure>;
+
+    /// The hash of the first entry on `branch`, `None` if it has none of its own. Default fails, so that a
+    /// journal which cannot say it lets no agent write on the branch of a run.
+    fn first_on_branch(&self, branch: &str) -> Result<Option<Digest>, BusError> {
+        let what = format!("this journal does not say which entry of {branch} is the first");
+        Err(BusError::Internal(InternalReason::JournalUnavailable, Detail::new(&what)))
+    }
 
     /// Every distinct branch name present in the durable journal, for deterministic
     /// `agent/<client>/<n>` allocation (REQ-001). Default returns empty.
@@ -582,6 +594,10 @@ impl RecordJournal for Journal {
 
     fn read_entry_events(&self, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         Journal::read_entry_events(self, hash).map_err(|e| journal_error(&e))
+    }
+
+    fn first_on_branch(&self, branch: &str) -> Result<Option<Digest>, BusError> {
+        Journal::first_on_branch(self, branch).map_err(|e| journal_error(&e))
     }
 
     fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
@@ -781,23 +797,56 @@ fn locality(kind: ChannelKind) -> Locality {
     }
 }
 
+/// The command whose entry begins the branch of a program run, and the event in it that names who started it.
+const START_RUN: &str = "program.run@1";
+const RUN_STARTED: &str = "RunStarted";
+/// What the host writes down of a program run or a batch while it carries it out. No agent sees these commands,
+/// and one that starts a run needs them written all the same.
+const RUN_RECORDS: [&str; 3] = ["project.finalise_run@1", "project.record_batch_run@1", "project.record_run_inputs@1"];
+
+/// D-072: the branch of a program run is the agent's own if that agent started the run. The first entry of the
+/// branch says who did, and no parameter does. While there is none, only the start of the run can be written.
+fn check_own_run(
+    principal: &Principal,
+    name: &BranchName,
+    command: &str,
+    journal: &dyn RecordJournal,
+) -> Result<(), BusError> {
+    let refuse = |what: &str| {
+        Err(BusError::Policy(PolicyReason::AgentWriteForbidden, Detail::new(&format!("branch {name}: {what}"))))
+    };
+    let Some(first) = journal.first_on_branch(name.as_str())? else {
+        return if command == START_RUN { Ok(()) } else { refuse("no run has started on it") };
+    };
+    let events = journal.read_entry_events_on_branch(name.as_str(), &first)?.unwrap_or_default();
+    let member = |v: &CValue, key: &str| if let CValue::Obj(o) = v { o.get(key).cloned() } else { None };
+    let started = events.iter().find(|e| member(e, "type") == Some(CValue::Str(RUN_STARTED.to_owned())));
+    let by = started.and_then(|e| member(&member(&member(e, "body")?, "record")?, "principal"));
+    if by == Some(principal.reference().to_value()) {
+        Ok(())
+    } else {
+        refuse("another one started the run")
+    }
+}
+
 /// The bus's own branch check, independent of the [`Router`]: an `agent` principal commits and
 /// files requests only on a branch it owns as an agent ([`Owner::Agent`], the `agent/`
 /// namespace; CONSTITUTION §3), OR on a non-agent branch when `route.coedited` is set AND
 /// authoritative [`BranchState`] independently confirms a recorded co-editing opt-in for
-/// that branch and agent session (REQ-002).
+/// that branch and agent session (REQ-002), OR on the branch of a run that it started ([`check_own_run`]).
 fn check_agent_branch(
     principal: &Principal,
     route: &RouteTarget,
     channel: &dyn Channel,
     branches: Option<&dyn BranchState>,
+    (command, journal): (&str, &dyn RecordJournal),
 ) -> Result<(), BusError> {
     let sid = if principal.kind() == PrincipalKind::Agent && route.branch.owner() != Owner::Agent && route.coedited {
         branch_session_id(channel.session()).ok()
     } else {
         None
     };
-    check_agent_branch_with_sid(principal, route, sid.as_ref(), branches)
+    check_agent_branch_with_sid(principal, route, sid.as_ref(), branches, (command, journal))
 }
 
 /// Owned-session variant of [`check_agent_branch`] so deferred background job commits re-verify
@@ -808,6 +857,7 @@ pub(crate) fn check_agent_branch_with_sid(
     route: &RouteTarget,
     agent_sid: Option<&JournalSessionId>,
     branches: Option<&dyn BranchState>,
+    (command, journal): (&str, &dyn RecordJournal),
 ) -> Result<(), BusError> {
     let name = &route.branch;
     if principal.kind() == PrincipalKind::Agent {
@@ -816,6 +866,8 @@ pub(crate) fn check_agent_branch_with_sid(
             if name.owner() == Owner::Agent || route.coedited || route.create_agent_branch.is_some() {
                 return Err(invariant("a promotion is routed to a branch that takes none"));
             }
+        } else if name.is_run() && route.create_agent_branch.is_none() {
+            return check_own_run(principal, name, command, journal);
         } else if name.owner() != Owner::Agent {
             if !route.coedited {
                 return Err(BusError::Policy(
@@ -1489,7 +1541,17 @@ impl BusHandle {
         // Re-verify agent branch / co-editing authorisation under the bus-wide commit lock
         // against authoritative `self.branches` so a concurrent revocation committed on another
         // branch while this call ran its handler cannot be bypassed (REQ-002).
-        check_agent_branch_with_sid(principal, route, agent_sid, self.branches.as_deref())?;
+        let writes = match &draft.body {
+            DraftBody::Command(c) => format!("{}@{}", c.id, c.major),
+            _ => String::new(),
+        };
+        check_agent_branch_with_sid(
+            principal,
+            route,
+            agent_sid,
+            self.branches.as_deref(),
+            (&writes, self.journal.as_ref()),
+        )?;
         // 1. tail, then branch head (or fork head), then the entry time.
         let (tail_seq, tail_hash) = self.journal.tail()?.unwrap_or((0, GENESIS_PREV));
         let decided_at = match create_agent_branch {
@@ -2124,9 +2186,13 @@ impl Bus {
         let ask = match &inv.approval_of {
             _ if filing => Ask::File,
             Some(request) => Ask::Approve(request),
+            None if inv.for_run && RUN_RECORDS.contains(&inv.command.as_str()) => Ask::Host,
             None => Ask::Run,
         };
-        let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
+        let resolved = match ask {
+            Ask::Host => self.handle.table.resolve_for_host(&inv.command, &derived)?,
+            _ => self.handle.table.resolve_id(&inv.command, &derived)?,
+        };
         let def = resolved.def();
         if filing {
             if is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent {
@@ -2306,7 +2372,8 @@ impl Bus {
                 } else {
                     None
                 })
-                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
+                .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()))
+                .with_for_run(inv.for_run);
             let session_handle = SessionHandle::from_session(call.channel.session());
             let (mode, released_ticket) = match target {
                 Some(t) => {
@@ -2373,7 +2440,8 @@ impl Bus {
             } else {
                 None
             })
-            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()));
+            .with_commit_branch(target.as_ref().map(|t| t.branch.as_str()))
+            .with_for_run(inv.for_run);
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
@@ -2565,7 +2633,13 @@ impl Bus {
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let route_target = self.handle.router.route(principal, call.channel, def, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
-        check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
+        check_agent_branch(
+            principal,
+            &route_target,
+            call.channel,
+            self.handle.branches.as_deref(),
+            (inv.command.as_str(), self.handle.journal.as_ref()),
+        )?;
         // An approval holds for one run only, and only the look at the head after the call has its turn
         // tells whether somebody else has used it. So nothing is done ahead on the strength of one.
         let may = !inv.dry_run && inv.approval_of.is_none() && def.side_effect != SideEffect::X1;
@@ -2612,7 +2686,13 @@ impl Bus {
         let ticket = self.handle.sync.branch_locks.acquire_unless(&route.branch, &ctx.stops_call())?;
         // Re-verify co-editing / agent branch authority immediately after acquiring the branch
         // ticket so a revocation that committed while we queued fails fast before any work.
-        check_agent_branch(principal, &route, call.channel, self.handle.branches.as_deref())?;
+        check_agent_branch(
+            principal,
+            &route,
+            call.channel,
+            self.handle.branches.as_deref(),
+            (inv.command.as_str(), self.handle.journal.as_ref()),
+        )?;
         let branch = route.branch.as_str().to_string();
 
         let acted = ctx.has_acted_outside();
@@ -2790,7 +2870,13 @@ impl Bus {
         self.enter(at, Stage::Route)?;
         let route_target = self.handle.router.route_request(principal, call.channel, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
-        check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
+        check_agent_branch(
+            principal,
+            &route_target,
+            call.channel,
+            self.handle.branches.as_deref(),
+            (inv.command.as_str(), self.handle.journal.as_ref()),
+        )?;
         let mut target = match self.guard(
             call,
             inv,

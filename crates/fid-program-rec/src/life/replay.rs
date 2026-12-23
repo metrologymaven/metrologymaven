@@ -17,10 +17,10 @@
 //! be turned back into a [`LifeStore`], so a forged journal never reaches the store runs and
 //! releases read. Replay records no authorship: the provenance is an input as it was.
 
-use super::command::{branch_allowed, prepare, Actor, Drafts, View};
+use super::command::{prepare, Actor, Drafts, View};
 use super::event::LifeEvent;
 use super::{ArtifactId, LifeStore, Lifecycle, ProgramChecker, RunGate, ScriptBundle};
-use crate::adopt::{is_person, ProvenanceStore, RecordedEntry, ScriptId};
+use crate::adopt::{ProvenanceStore, RecordedEntry, ScriptId};
 use fid_bus::principal::PrincipalKind;
 use fid_program::{Program, Uuid7};
 use fid_replay::ReplayOutcome;
@@ -94,10 +94,9 @@ fn recorded_draft(e: &LifeEvent) -> Option<Recorded> {
     }
 }
 
-/// Whether a principal of `kind` may have committed `e` (class rule, then branch rule).
+/// Whether a principal of `kind` may have committed `e` (the class rule of the bus).
 pub(crate) fn may_commit(kind: PrincipalKind, e: &LifeEvent) -> bool {
-    let person = is_person(kind);
-    (person || !e.verb.is_w3()) && branch_allowed(person, &e.branch).is_ok()
+    !e.verb.is_w3() || matches!(kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script)
 }
 
 fn step(

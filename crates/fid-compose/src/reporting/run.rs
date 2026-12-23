@@ -14,7 +14,9 @@ use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_program::interp::links::is_identity;
 use fid_program::{Binding, BoundValue};
 use fid_project::{Tree, Uuid};
+use fid_run::play::answer::OPERATOR_ANSWERED;
 use fid_run::play::results::{Made, Origin};
+use fid_types::PrincipalKind;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most features that a report lists; it says how many there are.
@@ -48,6 +50,10 @@ pub(super) struct RunPart {
     not_values: Vec<(String, Option<String>)>,
     /// Those distances and angles, and the ones that somebody left out.
     pub results: [Vec<Shown>; 2],
+    /// What the file says against the serial of the run.
+    other_part: Option<String>,
+    /// What steps of the run asked: the name of the field, and what was entered by whom.
+    answers: Vec<(String, String)>,
 }
 
 impl RunPart {
@@ -70,9 +76,13 @@ impl RunPart {
             let of: Vec<Option<String>> =
                 crate::scan::worked_on(event.body()).iter().map(|scan| remarks.get(scan).cloned()).collect();
             let made = crate::scan::outputs(event.body());
+            // A place of the program that the run has read on its own scan has a value of this part now.
+            made.iter().for_each(|id| drop(remarks.remove(id)));
             remarks.extend(handed_on(&of, &made));
         }
         let missing = missing(tree, view, &run.stage)?;
+        let other_part = crate::part_names::other_part(tree, view, &run.stage, &run.record)?;
+        let answers = answers(&run, view);
         let (of_run, features) = shared_out(run.stage, features);
         let mut features = listed(features);
         let mut results = [vec![], vec![]];
@@ -95,7 +105,7 @@ impl RunPart {
             not_values.push((e.name.clone(), outside));
         }
         not_values.sort_by_key(|(_, outside)| outside.is_none());
-        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values, results })
+        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values, results, other_part, answers })
     }
 
     /// One feature in the words of [`HEADER`].
@@ -126,7 +136,9 @@ impl RunPart {
 
     /// What a person should know first of the run, before any number.
     pub(super) fn first(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+        let mut lines: Vec<String> = self.other_part.iter().cloned().collect();
+        lines.extend(fid_run::play::state::twice(self.run.record.same_files()));
+        lines.extend(self.run.record.changed().map(str::to_owned));
         if self.run.record.trial() {
             lines.push(
                 "This is a trial: the program of the run was not released, so nobody answers for its steps.".to_owned(),
@@ -172,15 +184,14 @@ impl RunPart {
         lines
     }
 
-    /// What to say of the only part that the files name: it may be the name of another one.
-    pub(super) fn named(&self, part: &str) -> Option<&'static str> {
-        let serial = self.run.record.serial()?;
-        (serial != part).then_some(" (as the source file says; the run was started for the serial above)")
-    }
-
-    /// The remark on what a scan was compared with, if it is a scan too. A nominal is one of the program.
+    /// The remark on what a scan was compared with. Nobody can tell the nominal of a program from the scan of a
+    /// part that somebody shared in its place.
     pub(super) fn of_reference(&self, reference: &Uuid) -> Option<&str> {
-        self.remark(reference).filter(|remark| remark.contains(BEFORE) || remark.starts_with(FROM))
+        let remark = self.remark(reference)?;
+        if remark.contains(BEFORE) || remark.starts_with(FROM) {
+            return Some(remark);
+        }
+        (remark == OF_PROGRAM).then_some(SAME_FOR_ALL)
     }
 
     /// What the part was called when the run started.
@@ -204,7 +215,54 @@ impl RunPart {
             ),
         ]
         .map(|(what, is)| (what.to_owned(), is.into()))
-        .into()
+        .into_iter()
+        .chain(self.answers.iter().map(|(what, is)| (what.clone(), is.clone().into())))
+        .collect()
+    }
+}
+
+/// Most answers that a report lists; the project holds them all.
+const MAX_ANSWERS: usize = 100;
+
+/// What the steps of the run asked and what was answered. No program measured that, so each says who entered it:
+/// everything on the branch of a run is of the one who started it.
+fn answers(run: &OwnRun, view: &dyn StateView) -> Vec<(String, String)> {
+    let by = run.record.principal();
+    let who = match by.kind {
+        PrincipalKind::Agent => "the assistant ",
+        PrincipalKind::Script => "a script of ",
+        _ => "",
+    };
+    let who = format!("{who}{}", super::about::claim(by.id.as_str()));
+    let own = view.project_events().get(run.before..).unwrap_or_default();
+    let given = own.iter().filter(|(_, e)| e.type_id().as_str() == OPERATOR_ANSWERED).filter_map(|(_, e)| {
+        let CValue::Obj(body) = e.body() else { return None };
+        let Some(CValue::Obj(answer)) = body.get("answer") else { return None };
+        Some(answer.iter().map(|(field, v)| (super::about::claim(field), entered(v))).collect::<Vec<_>>())
+    });
+    let mut all: Vec<_> = given.flatten().collect();
+    let more = all.len().saturating_sub(MAX_ANSWERS);
+    all.truncate(MAX_ANSWERS);
+    let mut lines: Vec<_> = all
+        .into_iter()
+        .map(|(field, v)| (format!("Entered: {field}"), format!("{v}. Entered by {who}, not measured by the program.")))
+        .collect();
+    if more > 0 {
+        lines.push(("Entered".to_owned(), format!("{more} more values, which the project holds.")));
+    }
+    lines
+}
+
+/// An answer as it was given: a number is the text that was entered.
+fn entered(v: &CValue) -> String {
+    match v {
+        CValue::Str(s) => super::about::claim(s),
+        CValue::Bool(b) => (if *b { "yes" } else { "no" }).to_owned(),
+        CValue::Obj(o) => match (o.get("value"), o.get("unit")) {
+            (Some(CValue::Str(value)), Some(CValue::Str(unit))) => super::about::claim(&format!("{value} {unit}")),
+            _ => "an answer that a report cannot show".to_owned(),
+        },
+        _ => "an answer that a report cannot show".to_owned(),
     }
 }
 
@@ -264,6 +322,11 @@ const OUTSIDE_TOO: &str =
     "Follows from values that are also outside this run: written into the program, or given to the run as an input.";
 /// How the remark on what was calculated from a scan begins.
 const FROM: &str = "Calculated from a scan of which this holds: ";
+/// Of what every run shares.
+const OF_PROGRAM: &str = "Part of the program, such as a nominal. Not measured on this part.";
+/// Of a reference that every run shares.
+const SAME_FOR_ALL: &str =
+    "The same for every run of the program. If it is a scan and no nominal, the deviations are those from its part.";
 /// Of what the caller chose.
 const NAMED: &str = "Named for this run.";
 /// Of a scan that is older than the run.
@@ -306,7 +369,7 @@ fn given_values(binding: &Binding) -> bool {
 /// What the reader has to know of where an element comes from. `given` says whether the run was given values.
 fn origin(e: &Made, given: bool) -> Option<&'static str> {
     match e.origin {
-        Origin::Program => Some("Part of the program, such as a nominal. Not measured on this part."),
+        Origin::Program => Some(OF_PROGRAM),
         Origin::Caller => Some(NAMED),
         Origin::Run if e.same_outside && given => Some(OUTSIDE_TOO),
         Origin::Run if e.same_outside => {
@@ -486,6 +549,8 @@ mod tests {
             given: false,
             not_values: vec![],
             results: Default::default(),
+            other_part: None,
+            answers: vec![],
         };
         let rows: Vec<_> = part.features.iter().map(|e| part.row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";

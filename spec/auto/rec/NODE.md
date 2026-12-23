@@ -50,10 +50,10 @@ The "record a session, edit it, release it" path. It turns a span of the semanti
 - **REQ-AUTO.REC-003** When converting, the system shall turn each input data handle of the recorded session into a named program parameter, and shall list every value it could not lift.
 - **REQ-AUTO.REC-004** If a recorded selection is an index set with no equivalent semantic query, then the draft shall keep the index set and mark that step as not re-targetable.
 - **REQ-AUTO.REC-005** Programs and scripts shall move only through the transitions draft → registered → released → deprecated, plus registered → draft, and any other transition shall be refused.
-- **REQ-AUTO.REC-006** Release shall be a W3 command, so agents may only request it and only a human may perform it.
+- **REQ-AUTO.REC-006** Release shall be a W3 command that a person, an agent and a script may perform, and its entry shall name who did ([D-072](../../../decisions/D-072-who-counts-as-a-person.md)).
 - **REQ-AUTO.REC-007** A released program or script shall be immutable and identified by the digest of its canonical form, and any change shall produce a new draft with a new version.
-- **REQ-AUTO.REC-008** If a draft contains agent-authored steps, then release shall be refused until a human has adopted each agent-authored step (C5).
-- **REQ-AUTO.REC-009** When a program or script is deprecated, new runs of it shall be refused unless a human overrides, and its earlier run records shall remain verifiable.
+- **REQ-AUTO.REC-008** If a draft contains steps that no person wrote, then release shall be refused until somebody has adopted each of them under their own name (C5, D-072).
+- **REQ-AUTO.REC-009** When a program or script is deprecated, new runs of it shall be refused unless the caller overrides, and its earlier run records shall remain verifiable.
 
 ## Interfaces
 
@@ -76,7 +76,7 @@ The split follows the path from a session to a released artifact: capture (MACRO
 
 Alternatives considered:
 - **LIFT inside CONV.** Rejected: plain conversion can be finished now and must stay `IDENTICAL` on replay; lifting depends on GEO semantic queries and on expressions (`AUTO.PROG.EXPR`), both open.
-- **ADOPT inside LIFE.** Rejected: the adoption act is human-only and its mechanism needs agreement with `CORE.BUS` (other domains have their own adoption commands); LIFE only consumes the predicate.
+- **ADOPT inside LIFE.** Rejected: the adoption act and its mechanism needs agreement with `CORE.BUS` (other domains have their own adoption commands); LIFE only consumes the predicate.
 - **Separate lifecycles for programs and scripts.** Rejected: one state machine with two artifact kinds keeps the rules identical, which `AUTO.RUN` and `AUTO.SCRIPTED` rely on.
 
 ## Children

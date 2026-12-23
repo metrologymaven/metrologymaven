@@ -294,6 +294,10 @@ fn tree_node_schema() -> CValue {
 /// Registry definitions of `journal.undo@1` (W2), `journal.redo@1` (W2) and
 /// `journal.show_undo_tree@1` (R0) (`CORE.JRN.UNDO.MOVE`, `REQ-007`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut undo_params = object(&[], obj([("branch", branch_prop()), ("steps", steps_prop())]));
+    if let CValue::Obj(schema) = &mut undo_params {
+        schema.insert("examples".to_owned(), CValue::Arr(vec![obj([("steps", CValue::Num(2.0))])]));
+    }
     let undo_def = CommandDef::from_value(obj([
         ("id", text(UNDO)),
         ("major", CValue::Num(1.0)),
@@ -306,7 +310,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                  A promotion is one step; only a W3 step that came in with it stops its undo.",
             ),
         ),
-        ("params_schema", object(&[], obj([("branch", branch_prop()), ("steps", steps_prop())]))),
+        ("params_schema", undo_params),
         ("result_schema", move_result()),
         ("side_effect", text("W2")),
         ("mcp_projection", text("exposed")),

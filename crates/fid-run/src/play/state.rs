@@ -13,7 +13,7 @@
 use crate::batch::{batch_with_runs, batches_at, cannot_be_compared, resumable};
 use crate::bus::{invariant, schema, text, RunProject, NO_STEP};
 use crate::play::said::{said, Said};
-use crate::record::{run_branch, run_stage, Outcome, RunRecord};
+use crate::record::{run_branch, run_stage, Note, Outcome, RunRecord, SameFile};
 use fid_bus::error::{BusError, Detail, NotFoundReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::{parse, CValue};
@@ -56,6 +56,7 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
  "result_schema":{{"type":"object","additionalProperties":false,"required":["last_committed",{RUN_KEYS}],"properties":{{
   "last_committed":{{"type":["object","null"],"additionalProperties":false,"required":["command","entry","iteration_path","step"],"properties":{{
    "command":{{"type":"string"}},"entry":{{"type":"string"}},"iteration_path":{{"type":["array","null"],"items":{{"type":"integer"}}}},"step":{{"type":["string","null"]}}}}}},
+  "going":{{GOING}},"whereabouts":{{"x-untrusted":false,"type":"string","description":"Where the results are, and how they get into main."}},
   {RUN}}}}},{REST}}}"#
     );
     let list = format!(
@@ -78,7 +79,8 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     [state, list, batch]
         .iter()
-        .map(|t| CommandDef::from_value(parse(t.replace("{WARN}", WARNINGS).as_bytes()).unwrap_or(CValue::Null)))
+        .map(|t| crate::play::going::filled(&t.replace("{WARN}", WARNINGS)))
+        .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
 
@@ -138,18 +140,48 @@ pub(crate) fn standing(run: &RunRecord, writable: bool) -> Standing {
     Standing { state, why }
 }
 
+/// The sentence about files that were in the project before.
+pub fn twice(same: &[SameFile]) -> Option<String> {
+    let first = same.first()?;
+    let more = same.len().saturating_sub(1);
+    let more = if more > 0 { format!(" There are {more} more such files or runs.") } else { String::new() };
+    let what = match (&first.run, &first.serial) {
+        (None, _) => "was imported into the project without a run before, as the recorded part is".to_owned(),
+        (Some(run), None) => format!("was read before by run {run}, which has no serial"),
+        (Some(_), Some(serial)) => format!("was read before for serial {serial}"),
+    };
+    let ask = "Is it a file that all parts use, such as the nominal, or one part under two names?";
+    Some(format!("The content of {} {what}. {ask}{more}", first.file))
+}
+
 /// What a person has to know of a run that ended all the same: `(code, sentence)`.
-pub fn remarks(steps_missing: Option<&str>, unrecorded_files: usize) -> Vec<(&'static str, String)> {
-    let mut out: Vec<_> = steps_missing.map(|why| ("steps_missing", cannot_be_compared(why))).into_iter().collect();
+pub fn remarks(
+    (same, notes): (&[SameFile], &[Note]),
+    steps_missing: Option<&str>,
+    unrecorded_files: usize,
+) -> Vec<(&'static str, String)> {
+    let notes = notes.iter().map(|n| (n.code, n.text.clone()));
+    let mut out: Vec<_> = twice(same).map(|t| ("same_file", t)).into_iter().chain(notes).collect();
+    out.extend(steps_missing.map(|why| ("steps_missing", cannot_be_compared(why))));
     if unrecorded_files > 0 {
         out.push(("unrecorded_files", format!("the run read {unrecorded_files} files that the program does not name")));
     }
     out
 }
 
-/// [`remarks`] as the `warnings` of an answer.
-pub fn warnings(steps_missing: Option<&str>, unrecorded_files: usize) -> CValue {
-    CValue::Arr(warnings_of(remarks(steps_missing, unrecorded_files)))
+/// [`remarks`] of a run of the project.
+pub(crate) fn remarks_of(run: &RunRecord) -> Vec<(&'static str, String)> {
+    remarks((run.same_files(), run.notes()), run.steps_missing(), run.unrecorded().len())
+}
+
+/// [`remarks`] of a run that has just ended, as the `warnings` of its answer.
+pub fn warnings(out: &crate::RunOutcome) -> CValue {
+    CValue::Arr(warnings_of(ended(out)))
+}
+
+/// [`remarks`] of a run that has just ended.
+pub(crate) fn ended(out: &crate::RunOutcome) -> Vec<(&'static str, String)> {
+    remarks((&out.same_files, &out.notes), out.steps_missing.as_deref(), out.unrecorded_files.len())
 }
 
 pub(crate) fn warnings_of(remarks: Vec<(&'static str, String)>) -> Vec<CValue> {
@@ -160,7 +192,7 @@ pub(crate) fn warnings_of(remarks: Vec<(&'static str, String)>) -> Vec<CValue> {
 }
 
 /// The JSON Schema of [`warnings`].
-pub(crate) const WARNINGS: &str = r#"{"type":"array","description":"What a person has to know of a run that ended all the same: that it cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}"#;
+pub(crate) const WARNINGS: &str = r#"{"type":"array","description":"What a person has to know of a run that ended all the same: that one of its files was in the project before for another part, that a file names another part than the serial, what an import warned of, that a step calculates with another version than in the last run, that the run cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part","same_file","steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}"#;
 
 /// The members that both commands give of a run.
 fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<String, CValue> {
@@ -194,7 +226,7 @@ fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<
         ("state", s(state)),
         ("trial", CValue::Bool(run.trial())),
         ("variant", text(run.variant())),
-        ("warnings", warnings(run.steps_missing(), run.unrecorded().len())),
+        ("warnings", CValue::Arr(warnings_of(remarks_of(run)))),
         ("why", text(why.as_ref().map(|w| w.text.as_str()))),
     ];
     members.map(|(k, v)| (k.to_owned(), v)).into()
@@ -238,6 +270,7 @@ fn answer(project: &dyn RunProject, view: &dyn StateView, id: &str, params: &CVa
         let run = uuid("run").and_then(|r| runs.get(&r)).ok_or_else(|| not_found("run_not_found"))?;
         let mut out = describe(project, &rows, run);
         out.insert("last_committed".to_owned(), last_committed(project, run)?);
+        out.insert("whereabouts".to_owned(), CValue::Str(crate::play::going::whereabouts(run)));
         return Ok(CValue::Obj(out));
     }
     let (program, batch) = (uuid("program"), uuid("batch"));

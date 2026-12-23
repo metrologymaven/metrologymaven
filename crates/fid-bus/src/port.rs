@@ -572,6 +572,11 @@ impl LocalPort {
         derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
+    /// The channel that every call on the port comes over: a host asks with it where the caller works.
+    pub fn caller(&self) -> Result<&dyn Channel, ApiError> {
+        self.chan().map(|c| c as &dyn Channel).map_err(|e| self.host.api_error(&e, ApiStage::Session))
+    }
+
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by
     /// the composition root's raw-path rule).
     pub fn has_pending_upgrade(&self) -> bool {
@@ -646,13 +651,29 @@ impl LocalPort {
         Ok(())
     }
 
+    /// A call that the host makes itself for a program run it carries out ([`Invocation::for_run`]): it may create
+    /// the branch `run/<run_id>` and write the outcome, which no call that comes in over the port can (D-072).
+    /// For the code that runs programs, never for a transport and never for a step of the program. Nobody stops it:
+    /// a run that is cancelled still has to write how it ended.
+    pub fn call_for_run(&mut self, call: &BusCall) -> ApiReply {
+        self.reply_of(self.run(call, true))
+    }
+
+    fn reply_of(&self, ran: Result<ApiReply, (ApiStage, BusError)>) -> ApiReply {
+        match ran {
+            Ok(reply) => reply,
+            Err((stage, e)) => ApiReply::Failed(self.host.api_error(&e, stage)),
+        }
+    }
+
     /// One call (REQ-006): the bus's inputs, then one [`Bus::execute`] with the sessions as they are now.
-    fn run(&self, call: &BusCall) -> Result<ApiReply, (ApiStage, BusError)> {
+    fn run(&self, call: &BusCall, for_run: bool) -> Result<ApiReply, (ApiStage, BusError)> {
         let session = |e: BusError| (ApiStage::Session, e);
         let channel = self.chan().map_err(session)?;
         let (view, roots) = self.bus.parts.inputs_of(&call.command, channel).map_err(session)?;
         let mut inv = Invocation::new(call.command.clone(), call.params.clone());
         inv.dry_run = call.dry_run;
+        inv.for_run = for_run;
         let table = self.host.read().map_err(session)?;
         // Without a principal the bus refuses the call itself.
         let own = match table.derive_principal(channel) {
@@ -702,13 +723,10 @@ impl BusPort for LocalPort {
         let asked = canceller.slot().get_or_insert_with(CancelSource::new).token();
         let either = CancelToken::either(asked, CancelToken::of(cancel));
         set(self, either);
-        let ran = self.run(call);
+        let ran = self.run(call, false);
         set(self, CancelToken::never());
         *canceller.slot() = None;
-        match ran {
-            Ok(reply) => reply,
-            Err((stage, e)) => ApiReply::Failed(self.host.api_error(&e, stage)),
-        }
+        self.reply_of(ran)
     }
 }
 

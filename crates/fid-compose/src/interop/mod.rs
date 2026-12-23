@@ -53,6 +53,23 @@ pub(crate) type Reply = Result<HandlerOutcome, BusError>;
 pub(crate) fn bad(text: impl std::fmt::Display) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(&text.to_string()))
 }
+/// An export that failed. A disk that is full or closed, and a name that is taken, are no fault of what was asked: a
+/// program that writes the file can do so once they are as they should be ([`fid_run::RunRecord::could_not_write`]).
+pub(crate) fn not_exported(e: fid_io_reg::env::export::ExportError) -> BusError {
+    let text = Detail::new(&e.to_string());
+    match e.bus_code() {
+        ("internal", "storage") => BusError::Internal(InternalReason::Storage, text),
+        ("policy", "would_overwrite") => BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, text),
+        _ => bad(e),
+    }
+}
+/// An import that failed. That the project has no room for what it brings is no fault of the file.
+fn not_imported(e: fid_io_reg::env::import::ImportError) -> BusError {
+    match e.bus_code() {
+        ("internal", "storage") => BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())),
+        _ => bad(e),
+    }
+}
 fn failure(text: impl std::fmt::Display) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text.to_string()))
 }
@@ -273,7 +290,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
-        .map_err(bad)?;
+        .map_err(not_imported)?;
         files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
@@ -293,7 +310,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             .and_then(|s| s.digest)
             .ok_or_else(|| missing("no QIF document in selected stage"))?;
         let model = fid_qif::json::proj::from_json(payload(view, &digest)?).map_err(|e| bad(e.code))?;
-        cmd::export_command().map_err(|e| bad(e.code))?.prepare(&env, &params, &model).map_err(bad)?
+        cmd::export_command().map_err(|e| bad(e.code))?.prepare(&env, &params, &model).map_err(not_exported)?
     } else {
         let input = records::rows(tree, view)?;
         let range = text(args, "stages")?;
@@ -312,7 +329,31 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             host.def.clone()
         };
         file(&host.roots, ctx, &def, "target", &params.target)?;
-        writer.prepare(&env, &params, &rows).map_err(bad)?
+        writer.prepare(&env, &params, &rows).map_err(not_exported)?
     };
     staged_export(plan)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_io_reg::{env::export::ExportError, IoError};
+    use std::io::ErrorKind;
+
+    /// A batch that is resumed measures a part again whose file could not be written, by these two codes.
+    #[test]
+    fn a_full_disk_and_a_name_that_is_taken_have_their_own_codes() {
+        let at = Default::default();
+        let full = not_exported(ExportError::Io(IoError::Io { kind: ErrorKind::StorageFull, at }));
+        assert_eq!(full.to_string(), "internal/storage");
+        assert_eq!(not_exported(ExportError::Io(IoError::TargetExists)).to_string(), "policy/would_overwrite");
+        assert_eq!(not_exported(ExportError::BadOptions("x")).to_string(), "validation/schema");
+        // An import keeps what it reads, for which there has to be room.
+        use fid_io_reg::env::import::ImportError;
+        let at = Default::default();
+        let full = not_imported(ImportError::Io(IoError::Io { kind: ErrorKind::StorageFull, at }));
+        assert_eq!(full.to_string(), "internal/storage");
+        assert_eq!(not_imported(ImportError::BadOptions("x")).to_string(), "validation/schema");
+    }
 }

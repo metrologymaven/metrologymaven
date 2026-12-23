@@ -182,7 +182,7 @@ def commitment(params):
 #   (d) a run whose decided-against (version, state) no longer holds, or a replay of a run
 #       already admitted, is refused by the fold and `conflict` at the commit stage;
 #   (e) a promoted copy is skipped (leaf's stated rule); a run starts only on run/<run_id>;
-#   policy: draft/registered need a person's trial, deprecated a person's override; the override
+#   policy: draft/registered need a trial, deprecated an override, whoever asks (D-072); the override
 #       flag anywhere else (any principal, a program that is not deprecated) is refused.
 # Verdicts: apply in {admitted, refused, skipped, ignored}; precommit in {ok, conflict,
 # refused, skipped, ignored}. A refused-by-(a)/(b)/(c)/(e)/policy case is refused in both.
@@ -241,9 +241,9 @@ CASES = [
     ("e_run_on_agent_branch", "e", "agent_released", {"branch": "agent/claude-client/1"}, {"branch": "agent/claude-client/1"}, {}, None, "as_prepared", False, R),
     ("e_run_on_another_runs_branch", "e", "agent_released", {"branch": "run/" + OTHER_RUN}, {"branch": "run/" + OTHER_RUN}, {}, None, "as_prepared", False, R),
     ("e_run_branch_prefix_only", "e", "agent_released", {"branch": "run/"}, {"branch": "run/"}, {}, None, "as_prepared", False, R),
-    ("p_agent_trial_registered", "policy", "human_trial", {"origin_principal": AGENT, "journal_kind": "agent"}, {"principal": AGENT}, {}, None, "as_prepared", False, R),
+    ("p_agent_trial_registered", "policy", "human_trial", {"origin_principal": AGENT, "journal_kind": "agent"}, {"principal": AGENT}, {}, None, "as_prepared", False, OK),
     ("p_human_registered_without_trial", "policy", "human_trial", {}, {"trial": False}, {}, None, "as_prepared", False, R),
-    ("p_agent_override_deprecated", "policy", "human_override", {"origin_principal": AGENT, "journal_kind": "agent"}, {"principal": AGENT}, {}, None, "as_prepared", False, R),
+    ("p_agent_override_deprecated", "policy", "human_override", {"origin_principal": AGENT, "journal_kind": "agent"}, {"principal": AGENT}, {}, None, "as_prepared", False, OK),
     ("p_human_deprecated_without_override", "policy", "human_override", {}, {"override_deprecated": False}, {}, None, "as_prepared", False, R),
     ("p_agent_override_on_released", "policy", "agent_released", {}, {"override_deprecated": True}, {}, None, "as_prepared", False, R),
     ("p_human_override_on_released", "policy", "agent_released", {"origin_principal": HUMAN, "journal_kind": "human"}, {"principal": HUMAN, "override_deprecated": True}, {}, None, "as_prepared", False, R),
@@ -269,16 +269,15 @@ BASE_STATE = {
 
 
 def policy_ok(r):
-    human = r["principal"]["kind"] == "human"
     state = r["lifecycle_state"]
     if state == "deprecated":
-        return human and r["override_deprecated"] is True
+        return r["override_deprecated"] is True
     if r["override_deprecated"]:
         return False
     if state == "released":
         return True
     if state in ("draft", "registered"):
-        return human and r["trial"] is True
+        return r["trial"] is True
     return False
 
 

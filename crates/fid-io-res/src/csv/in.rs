@@ -103,7 +103,13 @@ pub fn import(
     let mut slots = vec![];
     for (i, c) in map.columns().iter().enumerate() {
         let pos = if map.dialect().header() {
-            c.locate(&hdr, i).map_err(|_| Error::malformed(1, c.field))?
+            let at = c.locate(&hdr, i).map_err(|_| Error::malformed(1, c.field))?;
+            // Which of two columns with one name is meant, only a map with the position can say.
+            let twice = |at: &usize| hdr.iter().filter(|h| hdr.get(*at) == Some(h)).count() > 1;
+            if c.index.is_none() && at.as_ref().is_some_and(twice) {
+                return Err(Error::malformed(1, format!("{}: two columns have this name", c.field)));
+            }
+            at
         } else {
             c.index.map(|i| i as usize)
         };
@@ -114,6 +120,9 @@ pub fn import(
             slots.push((c, pos))
         }
     }
+    // A column that nobody mapped, such as limits under another name, is not read, and nobody would notice.
+    let unread = hdr.iter().enumerate().filter(|(i, h)| !h.trim().is_empty() && !slots.iter().any(|(_, at)| at == i));
+    warnings.extend(unread.map(|(_, h)| ("column_unmapped", (*h).to_owned())));
     let mut dropped = vec![];
     let mut skipped = vec![];
     let mut values = vec![];

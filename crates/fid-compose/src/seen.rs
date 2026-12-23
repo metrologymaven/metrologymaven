@@ -27,6 +27,7 @@ use fid_program::interp::links::identities;
 use fid_program::Uuid7;
 use fid_program_rec::state::EntryMeta;
 use fid_run::bus::{fold_run, PROGRAM_RUN, RUN_EVENTS};
+use fid_run::inputs::RECORD_INPUTS;
 use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_store::Store;
 use fid_types::Digest;
@@ -52,6 +53,8 @@ struct Read {
     tree: Option<UndoTree>,
     /// The identities in each command that is not a run's own.
     named: BTreeMap<Digest, BTreeSet<String>>,
+    /// The content of every file that a command outside of a run has imported.
+    imported: Arc<BTreeSet<Digest>>,
     /// Those on the way to one head: a run asks for the same again, a few entries later.
     known: Option<(Digest, Arc<BTreeSet<String>>)>,
 }
@@ -116,6 +119,11 @@ impl Seen {
         self.with(|r| Arc::clone(&r.runs))
     }
 
+    /// The content of every file that was imported outside of a run.
+    pub(crate) fn imported(&self) -> Result<Arc<BTreeSet<Digest>>, BusError> {
+        self.with(|r| Arc::clone(&r.imported))
+    }
+
     /// The requests of the project, on whichever branch they were filed.
     pub(crate) fn requests(&self) -> Result<Arc<Requests>, BusError> {
         self.with(|r| r.requests.clone())?
@@ -159,11 +167,12 @@ impl Read {
         Read {
             at: None,
             metas: Arc::default(),
-            runs: Arc::default(),
             requests: Ok(Arc::default()),
+            runs: Arc::default(),
             branches: Some(Branches::genesis(Digest::from_bytes(GENESIS_PREV.0))),
             tree: Some(UndoTree::new()),
             named: BTreeMap::new(),
+            imported: Arc::default(),
             known: None,
         }
     }
@@ -192,7 +201,7 @@ impl Read {
         // The runs first: nothing else may stand when an entry is refused, for it is read again.
         if let HeaderBody::Command(c) = &e.header().body {
             let meta = meta_of(e.header(), c);
-            if [PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
+            if [PROGRAM_RUN, FINALISE_RUN_COMMAND, RECORD_INPUTS].contains(&meta.command.as_str()) {
                 self.add_run(e, &meta)?;
             }
             if !e.header().branch.starts_with("run/") {
@@ -201,6 +210,9 @@ impl Read {
                     e.payload().values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
                 }
                 self.named.insert(hash, own);
+                if c.id.starts_with("import.") {
+                    Arc::make_mut(&mut self.imported).extend(e.payload().values.get(&Field::Events).and_then(source));
+                }
             }
             Arc::make_mut(&mut self.metas).insert(hash, meta);
             if let Ok(book) = &mut self.requests {
@@ -233,6 +245,25 @@ impl Read {
         }
         Ok(())
     }
+}
+
+/// The digest of the file that an import has read, from its events.
+fn source(events: &CValue) -> Option<Digest> {
+    let CValue::Arr(events) = events else { return None };
+    const PATH: [&str; 4] = ["body", "record", "provenance", "sha256"];
+    let digest = |event: &CValue| {
+        let mut at = event;
+        for key in PATH {
+            let CValue::Obj(o) = at else { return None };
+            at = o.get(key)?;
+        }
+        if let CValue::Str(d) = at {
+            Digest::parse(d).ok()
+        } else {
+            None
+        }
+    };
+    events.iter().find_map(digest)
 }
 
 /// `table` after `e`, by the rules of [`fid_journal::replay_branches_store`]; `None` when it breaks one.

@@ -5,7 +5,7 @@ status: accepted
 raised_by: AUTO.RUN.EXEC build
 blocks: []
 decide_by: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # D-099: One stage per program run
@@ -65,6 +65,10 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |
 | `align.run_bestfit`, `run_pick_pairs`, `run_point_pairs`, `run_rps`, `run_prealign` | `measured_selection`, `weights`, `roi`, and a measured `index` or `set` count the points of one part; `candidate_index` takes the pose that was right for it | Without these |
 | `mesh.fill_hole` | `loop_id` counts the holes of one part | Without it: `boundary_edge` or `mesh.fill_holes` |
+| `mesh.select_patch` | `seed_triangle`, which it needs, counts the triangles of one part | No; select by curvature or by the distance from a nominal |
+| `cloud.split_cloud` | `by: grid` gives cells that depend on where the part lies, and a later step takes them by their place in the list | By scan or by selection only |
+| `compare.thickness_create_points` | `indices` counts the points of one part | With `at` only |
+| `compare.point_evaluate` | `excluded` counts the points of one part; with `actual` and without `alignment` it takes the active alignment | Without `excluded`; with `alignment` whenever there is an `actual` |
 | `align.save_alignment`, `align.recall_alignment` | A saved way to align goes by its name and may be replaced by anybody; without `parent`, a recall is placed in whatever alignment stands for the saved one | No |
 | `align.list_alignments`, `align.list_frames` | List what every part has | No |
 | `doctor.run_check`, `doctor.show_report`, `rdl.run_suite` | Examine this computer or this build and not a part | No |
@@ -77,7 +81,9 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `geo.reevaluate_selection` | Asks a stored query again, which may count the points of the element that it was made for | No, until the check looks into the stored query |
 | `request.*`, `settings.*`, `sign.*`, `job.*`, `device.show_devices`, `validate.show_record` | About the requests, the settings, the profile or the computer, and not a part | No |
 | `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
-| `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
+| `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.propagate_auto`, `unc.compare_methods` | Take a result by its ID, in whichever stage it is | Yes: on the branch of a run they know the results of the run alone ([D-125](D-125-the-report-of-a-program-run.md), 8) |
+| `unc.propagate_commit` | Takes the digest of a statement, which another part does not have | Yes, with the digest from the step before; the conversion of a recording makes that step |
+| `unc.show_statement` | Shows a statement by its digest, whichever part it is of | No |
 | `decide.change_rule`, `decide.set_default_rule` | Mark the results of every part | No |
 | `decide.bind_rule` | Says a rule for the characteristics of a plan, not of a run, and refuses once results are there | No |
 | `decide.adopt_rule`, `unc.adopt_model`, `align.adopt_alignment`, `rdl.freeze_release`, `view.reject_proposal`, `correlate.declare_study` | Somebody answers for one thing, once | No |
@@ -109,7 +115,7 @@ The table comes from reading the handlers of all wired commands with the same qu
     - What a step of the run wrote is held in the same way: its digest is taken when the step is done, and a later step that finds something else stops (`input_changed`).
     - Every file that a step names must be there when the run starts, also that of a step behind a condition that turns out false. Otherwise the run would start without knowing what it reads.
 
-15. **Coordinates and readings in a step** come from no file. `geo.create_point_set` and `construct.build_point` with literal coordinates give the same points in every run: right for nominal points, wrong for points measured on the recorded part. Only a person knows which, so `program.check@1` warns (`recorded_data`) and nothing is refused. It warns of a measured point given by its coordinates, and of the matrix or the three points of an alignment. It warns of the `U` of `unc.declare_uncertainty`, which may have been found on the recorded part, and of `report.enter_reading` and `report.enter_series_reading` too, once they are wired. Other literals, such as the shift of a frame, are settings and get no warning.
+15. **Coordinates and readings in a step** come from no file. `geo.create_point_set` and `construct.build_point` with literal coordinates give the same points in every run: right for nominal points, wrong for points measured on the recorded part. Only a person knows which, so `program.check@1` warns (`recorded_data`) and nothing is refused. It warns of a measured point given by its coordinates, and of the matrix or the three points of an alignment. It warns of the `U` of `unc.declare_uncertainty`, which may have been found on the recorded part, and of `report.enter_reading` and `report.enter_series_reading` too, once they are wired. It warns of a place in the coordinates of the scan too: the planes, boxes and curves that cut a mesh, the planes of a slice of a cloud and of a section without a nominal, the eye of `mesh.select_visible`, and `at` of a label or of a point on a thickness. Such a place is the same one on another part only if both lay in the same way before the scanner, as they do in a fixture; these commands have no alignment that would move it. Other literals, such as the shift of a frame, are settings and get no warning.
 
 ## Consequences
 
@@ -122,5 +128,6 @@ The table comes from reading the handlers of all wired commands with the same qu
 - A program that creates a layer, group or frame still stops if the working branch has one of that name: these names are unique in a project. The stop names the thing and says to rename it or to give the step another name.
 - The outputs of scan and mesh commands have IDs made from the command and its inputs, with no stage in them. The same file in two runs gives the same ID on two branches; within a branch D-080 guards them.
 - A batch names the serial of every part in its table or list ([D-082](D-082-a-batch-is-three-events-and-the-runs-outcomes.md), 5 and 6).
-- An agent starts no run and no batch in this version. The bus puts everything an agent writes on the agent's branch, and a run has a branch of its own beside the working one. `program.run`, `program.run_batch` and `program.resume_batch` are therefore not projected to agents (`mcp_projection: never`), which refuses them like a command that does not exist, before anything is written. `AUTO.RUN.EXEC.CMD` and `AUTO.RUN.BATCH` want runs that fork from the agent's branch; that stays open and needs the rule for trials ([D-100](D-100-trial-runs-without-a-confirmed-person.md)).
+- An agent starts runs and batches like everybody else ([D-072](D-072-who-counts-as-a-person.md)). Its run forks from the head of the agent's own branch, or of `main` as long as it has none, and the run's branch counts as the agent's own because the first entry there says that this agent started the run. The bus reads that entry; no parameter says it. Only the host that carries out a run makes a branch `run/<run_id>`, so nobody can take the name. A draft or registered program runs as a trial, and a withdrawn one with `override_deprecated`, whoever asks; this answers [D-100](D-100-trial-runs-without-a-confirmed-person.md).
+- A run of an agent goes on beside its session, since the agent's program gives up a call after a minute or so. `program.run@1` and the batch commands answer when the run has ended, when it asks something, or after 20 s, in the last two cases with the member `going`. `program.get_run_state@1`, `program.answer_step@1` and `program.cancel_run@1` then answer in the same way; every other command is refused (`run_going`) until the run has ended, because a project has one port. If the session ends first, the run is cancelled and its outcome is written. While the call that started a run is still open, the client hears of each step (`notifications/progress`), and its wish to stop the call ends the run; a wish that comes after the answer touches no run.
 - `Stage::run` may name a program run, which is no container. `project.list_stages`, `add_stage` and `reorder_stages` refuse such an ID as a parameter; every other reader takes it.

@@ -32,9 +32,11 @@
 pub mod batch;
 pub mod bus;
 pub mod exec;
+pub mod inputs;
 pub mod ledger;
 pub mod play;
 pub mod prepare;
+pub mod recalc;
 pub mod record;
 pub mod steps;
 pub mod table;
@@ -44,9 +46,7 @@ pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
     UnrecordedFile, CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
 };
-pub use exec::cmd::{
-    execute_run, Progress, RunCtx, RunHost, RunOutcome, HUMAN_REQUIRED, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,
-};
+pub use exec::cmd::{execute_run, Progress, RunCtx, RunHost, RunOutcome, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE};
 pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };
@@ -58,6 +58,6 @@ pub use prepare::{
     RunIds, RunPlan,
 };
 pub use record::{
-    record_schema, run_branch, run_params, run_stage, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS,
-    RECORD_SCHEMA,
+    record_schema, run_branch, run_params, run_stage, InputDigest, NamesBefore, Note, Outcome, RecordError, RunRecord,
+    SameFile, RECORD_KEYS, RECORD_SCHEMA,
 };

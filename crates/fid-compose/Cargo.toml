@@ -39,7 +39,6 @@ fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
-
 base64 = "0.23"
 fid-accept = { path = "../fid-accept" }
 fid-align = { path = "../fid-align" }

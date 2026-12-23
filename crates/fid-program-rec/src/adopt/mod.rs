@@ -1,8 +1,9 @@
 //! Agent-provenance gate on release (spec node `AUTO.REC.ADOPT`, REQ-AUTO.REC.ADOPT-001 ..
 //! 007, CONSTITUTION C5, D-031).
 //!
-//! A person must adopt every agent-authored program step, and every agent-authored script
-//! version as a whole, before `AUTO.REC.LIFE` may release it.
+//! Somebody must adopt every program step that no person wrote, and every such script version as a whole,
+//! before `AUTO.REC.LIFE` may release it. An agent may do that too, also with its own work (decision D-072): the
+//! adoption is the place in the record where a review has a name.
 //!
 //! - [`ProvenanceStore`]: two append-only record lists, authorship and adoption, keyed by
 //!   [`Target`] (a program step or a script version). Records are never removed or rewritten;
@@ -13,16 +14,16 @@
 //!   itself as a person.
 //! - [`ProvenanceStore::unadopted_steps`] and [`ProvenanceStore::unadopted_script`]: the
 //!   predicates `AUTO.REC.LIFE` uses to refuse a release.
-//! - [`command`]: `program.adopt_steps@1` and `script.adopt_version@1` (W2, `human_only:
-//!   true`, request-only on MCP), declared with the registry macros, with their CLI and MCP
+//! - [`command`]: `program.adopt_steps@1` and `script.adopt_version@1` (W2),
+//!   declared with the registry macros, with their CLI and MCP
 //!   entry points.
 //! - [`event`]: the journal event of an adoption; [`mod@replay`]: exact replay of those events.
 //!
 //! **Order and content.** Every record carries the sequence number of its journal entry
 //! (given by the caller from the committed entry, never a counter of the store) and the
 //! target's content digest ([`step_contents`] for a step). A target is adopted only when its
-//! *current* content is the content a person last authored, or the content a person adopted
-//! in an entry after the latest authorship. So an adoption covers the content the person
+//! *current* content is the content a person last authored, or the content somebody adopted
+//! in an entry after the latest authorship. So an adoption covers the content that was
 //! reviewed and nothing else, even when an authorship record and its content commit arrive
 //! out of order.
 //!
@@ -33,9 +34,8 @@
 //!   `agent`: none of them is a person accountable for the content;
 //! - a target with a non-human authorship after its adoption (REQ-004).
 //!
-//! **Branches.** Adoption is human-only, and a person writes the working branch, so every
-//! adoption event names the branch `working`. Authorship is recorded per target wherever the
-//! step lives; a step merged from an agent branch keeps its agent authorship.
+//! **Branches.** Every adoption event names the branch `working`: the one the session works on. Authorship is
+//! recorded per target wherever the step lives; a step merged from an agent branch keeps its agent authorship.
 //!
 //! No floating point is used (D0), and nothing here panics.
 
@@ -70,8 +70,7 @@ pub const COMMANDS: [&str; 2] = [ADOPT_STEPS_COMMAND, ADOPT_VERSION_COMMAND];
 pub fn is_adopt_command(s: &str) -> bool {
     COMMANDS.contains(&s)
 }
-/// The branch every adoption is written to: adoption is human-only, and a person writes the
-/// working branch.
+/// The branch every adoption names: the one its session works on.
 pub const WORKING_BRANCH: &str = "working";
 /// Longest script ID, in bytes.
 pub const MAX_SCRIPT_ID_BYTES: usize = 128;
@@ -167,7 +166,7 @@ pub enum AdoptError {
         /// The program ID as given.
         program: String,
     },
-    /// `stale_review{current}`: the program changed after the person reviewed it.
+    /// `stale_review{current}`: the program changed after the review.
     StaleReview {
         /// The current program digest.
         current: String,
@@ -365,17 +364,17 @@ pub struct Authorship {
     pub journal_entry: u64,
 }
 
-/// One adoption record: a person took responsibility for the target's content.
+/// One adoption record: somebody vouched for the target's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adoption {
     /// The step or script version.
     pub target: Target,
-    /// The content the person adopted (the step's content in the reviewed program, or the
+    /// The content that was adopted (the step's content in the reviewed program, or the
     /// script version digest).
     pub content: Digest,
-    /// The adopting person's identity.
-    pub human_id: String,
-    /// The program digest the person reviewed, or the script version digest.
+    /// Who adopted.
+    pub by: PrincipalRef,
+    /// The program digest that was reviewed, or the script version digest.
     pub digest: Digest,
     /// Sequence number of the adoption's journal entry.
     pub journal_entry: u64,
@@ -399,7 +398,7 @@ struct TargetState {
 
 impl TargetState {
     /// Adopted when the current content is the content a person last authored, or the content
-    /// a person adopted in an entry after the latest authorship. Anything else, including
+    /// somebody adopted in an entry after the latest authorship. Anything else, including
     /// content no record describes, is unadopted.
     fn adopted(&self, current: &Digest) -> bool {
         let by_person = matches!(self.author, Some(a) if a.human && a.content == *current);
@@ -464,13 +463,13 @@ impl ProvenanceStore {
         });
     }
 
-    /// Appends an adoption. Crate-internal: only the human-only commands reach it, after
+    /// Appends an adoption. Crate-internal: only the two commands reach it, after
     /// their journal entry is committed.
-    fn record_adoption(&mut self, target: Target, content: Digest, human_id: &str, digest: Digest, entry: u64) {
+    fn record_adoption(&mut self, target: Target, content: Digest, by: &PrincipalRef, digest: Digest, entry: u64) {
         let mark = Mark { entry, content, human: true };
         let st = self.state.entry(target.clone()).or_default();
         st.adoption = Some(later(st.adoption, mark));
-        self.adoptions.push(Adoption { target, content, human_id: human_id.to_owned(), digest, journal_entry: entry });
+        self.adoptions.push(Adoption { target, content, by: by.clone(), digest, journal_entry: entry });
     }
 
     /// The store as it was when journal entry `entry` was judged: the records of earlier entries.
@@ -539,6 +538,11 @@ impl ProvenanceStore {
     pub fn adoptions(&self) -> &[Adoption] {
         &self.adoptions
     }
+}
+
+/// Whether a principal of this kind may adopt: one that can look at a program (decision D-072).
+pub(crate) fn may_adopt(kind: PrincipalKind) -> bool {
+    matches!(kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script)
 }
 
 /// Whether an author of this kind is a person accountable for the content. Exhaustive, so a

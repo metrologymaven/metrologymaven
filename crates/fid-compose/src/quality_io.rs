@@ -2,7 +2,7 @@
 //! bus snapshot. IO.REG prepares writes and the commit hook publishes them.
 mod features;
 use crate::{
-    interop::{bad, file, imports, register, root_set, staged_export, who, Fields, Host, Reply},
+    interop::{bad, file, imports, not_exported, register, root_set, staged_export, who, Fields, Host, Reply},
     FreeParts, ProjectParts,
 };
 use fid_bus::{
@@ -86,7 +86,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         stepw::register(&mut reg).map_err(|e| bad(e.code))?;
         let env = ExportEnv::new(&reg, &roots, who(ctx));
         let (p, doc) = features::plan(host, view, tree, &value)?;
-        return staged_export(stepw::command().map_err(|e| bad(e.code))?.prepare(&env, &p, &doc).map_err(bad)?);
+        return staged_export(
+            stepw::command().map_err(|e| bad(e.code))?.prepare(&env, &p, &doc).map_err(not_exported)?,
+        );
     }
     tmf::register(&mut reg).map_err(bad)?;
     if host.id == tmf::IMPORT {
@@ -109,5 +111,5 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         budget.charge_bytes(bytes.len() as u64).map_err(bad)?;
         items.push(tmf::decode_item(&bytes, &mut budget).map_err(diagnostic)?);
     }
-    staged_export(tmf::export_command().map_err(diagnostic)?.prepare(&env, &p, &items).map_err(bad)?)
+    staged_export(tmf::export_command().map_err(diagnostic)?.prepare(&env, &p, &items).map_err(not_exported)?)
 }

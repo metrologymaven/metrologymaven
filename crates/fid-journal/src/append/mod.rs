@@ -907,6 +907,11 @@ impl Journal {
         self.core().read_entry_events_for_branch(Some(branch), entry_hash)
     }
 
+    /// The hash of the first entry on `branch`, `None` if it has none of its own.
+    pub fn first_on_branch(&self, branch: &str) -> Result<Option<Digest>, JournalError> {
+        self.core().first_on_branch(branch)
+    }
+
     /// Every distinct branch name present in this stream's committed entries, in sorted order
     /// (`CORE.BUS.ROUTE` REQ-001).
     pub fn known_branch_names(&self) -> Result<Vec<String>, JournalError> {
@@ -1365,6 +1370,24 @@ impl Core<'_> {
         let events = load_verified_events(self.store.blobs(), &header, &payload_refs, false)?
             .ok_or_else(|| JournalError::ChainInvalid(format!("entry {} payload missing", header.hash)))?;
         Ok(Some(events))
+    }
+
+    /// See [`Journal::first_on_branch`].
+    pub(crate) fn first_on_branch(&self, branch: &str) -> Result<Option<Digest>, JournalError> {
+        self.check_poison()?;
+        let _gate = guard(self.gate);
+        self.check_poison()?;
+        let first: Option<String> = self
+            .store
+            .read(|conn| {
+                let mut st =
+                    conn.prepare("SELECT hash FROM entries WHERE stream = ?1 AND branch = ?2 ORDER BY seq LIMIT 1")?;
+                let mut rows = st.query_map([self.stream, branch], |r| r.get::<_, String>(0))?;
+                rows.next().transpose()
+            })
+            .map_err(|e| failed("read the first entry of a branch", e))?;
+        let bad = || JournalError::ChainInvalid(format!("the first entry on {branch:?} has no valid hash"));
+        first.map(|hash| parse_digest(&hash).ok_or_else(bad)).transpose()
     }
 
     /// Every distinct branch name present in this stream's committed entries, in sorted order.

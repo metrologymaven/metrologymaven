@@ -282,13 +282,16 @@ impl CommandTable {
     /// refusal of a name or major the table does not hold. So no stage after this one (schema,
     /// references, preconditions) ever runs against a hidden command for an agent.
     pub fn resolve(&self, id: &str, major: u32, principal: &Principal) -> Result<Resolved<'_>, BusError> {
+        self.resolve_as(id, major, principal, principal.kind() == PrincipalKind::Agent)
+    }
+
+    fn resolve_as(&self, id: &str, major: u32, principal: &Principal, agent: bool) -> Result<Resolved<'_>, BusError> {
         let shown: String = id.chars().take(128).collect();
         let not_found =
             |r: NotFoundReason, what: &str| BusError::NotFound(r, Detail::new(&format!("{shown:?}@{major}: {what}")));
         if !CommandName::is_valid(id) || !self.names.contains(id) {
             return Err(unknown_command(id, major));
         }
-        let agent = principal.kind() == PrincipalKind::Agent;
         let sees = |c: &Command| !agent || mcp_projection(&c.def) != Projection::Never;
         if agent && !self.majors(id).any(&sees) {
             return Err(unknown_command(id, major));
@@ -316,6 +319,12 @@ impl CommandTable {
     /// [`CommandTable::resolve`] for a typed command ID.
     pub fn resolve_id(&self, id: &CommandId, principal: &Principal) -> Result<Resolved<'_>, BusError> {
         self.resolve(id.name(), id.major(), principal)
+    }
+
+    /// [`CommandTable::resolve_id`] for a call that the host makes itself for a program run, whoever started it:
+    /// a command that is hidden from agents is found too.
+    pub(crate) fn resolve_for_host(&self, id: &CommandId, principal: &Principal) -> Result<Resolved<'_>, BusError> {
+        self.resolve_as(id.name(), id.major(), principal, false)
     }
 
     /// Looks up a command definition by exact `CommandId` (ignoring lifecycle/visibility)

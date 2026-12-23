@@ -5,8 +5,8 @@
 //! |---|---|---|
 //! | `program.register@1`, `script.register@1` | W2 | exposed |
 //! | `program.unregister@1`, `script.unregister@1` | W2 | exposed |
-//! | `program.release@1`, `script.release@1` | W3, `human_only` | request-only |
-//! | `program.deprecate@1`, `script.deprecate@1` | W3, `human_only` | request-only |
+//! | `program.release@1`, `script.release@1` | W3 | exposed |
+//! | `program.deprecate@1`, `script.deprecate@1` | W3 | exposed |
 //! | `program.open_draft@1`, `script.open_draft@1` | W2 | exposed |
 //!
 //! `open_draft` opens a new editable draft that copies an identified (registered, released or
@@ -22,17 +22,12 @@
 //! CLI: `fid program|script register|unregister|release|deprecate|open-draft --program <id> |
 //! --script <id> --expected-digest <sha256:..> [--note <text>] [--json]`.
 //!
-//! MCP: `program_register`, ..., `script_deprecate`. The W3 tools are **request-only**:
-//! [`invoke_mcp`] reads and validates the parameters fully, files a request for a person through the
-//! [`LifeRequests`] seam and returns [`McpReply::RequestFiled`]; it never runs the command,
-//! so the state does not change.
+//! MCP: `program_register`, ..., `script_deprecate`; each runs its command ([`invoke_mcp`]).
 //!
-//! **Caller and branch.** Every handler first runs the bus class check
-//! ([`fid_bus::policy::class::authorise_class`]) against its own declared definition. A W3
-//! command then also requires the principal kind to be `human`. Branch rule: a person writes
-//! lifecycle state only off agent branches, every non-human principal only on an agent branch
-//! `agent/<client>/<n>`. The kind and the branch come from the context the bus builds, never
-//! from a parameter.
+//! **Caller.** Every handler first runs the bus class check ([`fid_bus::policy::class::authorise_class`])
+//! against its own declared definition: a person, an agent and a script may do everything here (decision
+//! D-072), a service, a device and the system no W3 step. On which branch a caller writes is for the bus to
+//! say. Kind and branch come from the context the bus builds, never from a parameter.
 //!
 //! **Release preconditions** are declared in the registry (FPL, `CORE.REG.DEF.PRED`) over the
 //! context root `artifact` ([`context_types`]): `artifact.check_passed` (`program.check@1`
@@ -55,12 +50,11 @@ use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_program::interp::links::Elements;
 use fid_program::output::shared_files;
 use fid_program::{Program, Uuid7};
-use fid_registry::def::Projection;
 use fid_registry::{
     compile_command, evaluate, fid_command, fid_commands, CommandDef, ContextTypes, FidSchema, FieldPath, PredContext,
     PredError, Type, Value, Verdict,
 };
-use fid_types::{Digest, SideEffect};
+use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// `program.register@1`.
@@ -199,23 +193,6 @@ pub trait LifeJournal {
     fn commit(&mut self, event: &LifeEvent) -> Result<u64, String>;
 }
 
-/// A request for a person to run a W3 lifecycle command, filed by a request-only MCP call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LifeRequest {
-    /// The command ID with major.
-    pub command: &'static str,
-    /// The canonical parameter object.
-    pub params: Vec<u8>,
-    /// The bus-derived principal that asked.
-    pub requester: PrincipalRef,
-}
-
-/// The request queue the host wires (the Proposal Inbox). `Ok` holds the request ID.
-pub trait LifeRequests {
-    /// Files one request.
-    fn file(&mut self, request: &LifeRequest) -> Result<String, String>;
-}
-
 /// The context every handler gets.
 pub struct LifeCtx<'a> {
     /// The bus-derived principal of the call.
@@ -232,8 +209,6 @@ pub struct LifeCtx<'a> {
     pub checker: &'a dyn ProgramChecker,
     /// The journal seam.
     pub journal: &'a mut dyn LifeJournal,
-    /// The request seam for request-only MCP calls.
-    pub requests: &'a mut dyn LifeRequests,
 }
 
 // ------------------------------------------------------------------ params and results
@@ -333,28 +308,6 @@ impl LifeCall {
             o.insert("note".to_owned(), CValue::Str(n.clone()));
         }
         CValue::Obj(o)
-    }
-}
-
-/// What an MCP call returns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpReply {
-    /// A W2 command ran and committed: the canonical result JSON.
-    Committed(Vec<u8>),
-    /// A W3 command was not run; a request for a person was filed.
-    RequestFiled {
-        /// The request ID from the request seam.
-        request_id: String,
-    },
-}
-
-impl McpReply {
-    /// The surface outcome name (`AUTO.SURF.ENV`).
-    pub fn outcome(&self) -> &'static str {
-        match self {
-            McpReply::Committed(_) => "committed",
-            McpReply::RequestFiled { .. } => "request_filed",
-        }
     }
 }
 
@@ -579,41 +532,10 @@ pub(crate) fn prepare(
     })
 }
 
-/// Whether `b` is an agent branch `agent/<client>/<n>` (CORE.BUS.ROUTE): `<client>` 1 to 32
-/// of `[a-z0-9-]`, `<n>` a positive integer without a leading zero.
-pub fn is_agent_branch(b: &str) -> bool {
-    let mut parts = b.split('/');
-    let (Some("agent"), Some(client), Some(n), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    let client_ok = !client.is_empty()
-        && client.len() <= 32
-        && client.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-    let n_ok = !n.is_empty() && n.len() <= 20 && !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit());
-    client_ok && n_ok
-}
-
-/// The branch rule for a principal kind: a person writes off agent branches, every other
-/// kind only on an agent branch.
-pub(crate) fn branch_allowed(person: bool, branch: &str) -> Result<(), LifeError> {
-    match (person, is_agent_branch(branch)) {
-        (true, true) => Err(LifeError::PolicyRefused { reason: "agent_branch" }),
-        (false, false) => Err(LifeError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, false) | (false, true) => Ok(()),
-    }
-}
-
-/// The caller check: the bus class rule for `def`, then for W3 the principal kind itself,
-/// then the branch rule. Everything else is refused.
-fn authorise(principal: &Principal, branch: &str, def: &CommandDef) -> Result<(), LifeError> {
-    fid_bus::policy::class::authorise_class(principal, def)
-        .map_err(|e| LifeError::PolicyRefused { reason: e.reason() })?;
-    let person = is_person(principal.rights());
-    if def.side_effect == SideEffect::W3 && (!def.human_only || !person) {
-        // The declarations set human_only on every W3 command; without it, fail closed.
-        return Err(LifeError::PolicyRefused { reason: "human_only" });
-    }
-    branch_allowed(person, branch)
+/// The caller check: the bus class rule for `def`. Whoever may register may release and withdraw too (decision
+/// D-072); on which branch a caller writes is for the bus to say.
+fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), LifeError> {
+    fid_bus::policy::class::authorise_class(principal, def).map_err(|e| LifeError::PolicyRefused { reason: e.reason() })
 }
 
 fn check_note(note: Option<&str>) -> Result<Option<String>, LifeError> {
@@ -626,9 +548,9 @@ fn check_note(note: Option<&str>) -> Result<Option<String>, LifeError> {
 }
 
 /// AUTO.REC.ADOPT: script registration records who authored the version, so an agent's version
-/// needs a person's adoption before release. Registering is not authoring: if any non-human
+/// needs an adoption before release. Registering is not authoring: if any non-human
 /// authorship of this content is on record, a person who registers (or re-registers) it is not
-/// recorded as its author, so it stays unadopted until a person adopts it with
+/// recorded as its author, so it stays unadopted until somebody adopts it with
 /// `script.adopt_version@1`.
 pub(crate) fn registered_by(
     provenance: &mut ProvenanceStore,
@@ -655,7 +577,7 @@ pub(crate) fn plan(
     call: &LifeCall,
 ) -> Result<(LifeEvent, LifeResult), LifeError> {
     if !before_request {
-        authorise(principal, branch, &def_for(call.verb, call.kind))?;
+        authorise(principal, &def_for(call.verb, call.kind))?;
     }
     let id = ArtifactId::parse(call.kind, &call.artifact)?;
     let expected = Digest::parse(&call.expected_digest)
@@ -687,7 +609,7 @@ fn run(
     expected: &str,
     note: Option<&str>,
 ) -> Result<LifeResult, LifeError> {
-    authorise(ctx.principal, ctx.branch, &def_for(verb, kind))?;
+    authorise(ctx.principal, &def_for(verb, kind))?;
     let id = ArtifactId::parse(kind, artifact)?;
     let expected =
         Digest::parse(expected).map_err(|_| LifeError::bad("expected_digest is not sha256:<64 lowercase hex>"))?;
@@ -711,7 +633,7 @@ fn run(
     id = "program.register",
     major = 1,
     title = "Register program",
-    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch. In this version an agent cannot run a program nor try it out: a person starts the run, with fid program run.",
+    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -755,9 +677,9 @@ pub fn program_unregister(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> R
     id = "program.release",
     major = 1,
     title = "Release program",
-    description = "A person releases a registered program version: it must pass program.check@1 and have no unadopted agent-authored steps. Released programs are immutable. Agents may request it.",
+    description = "Releases a registered program version, so that it can be run for parts: it must pass program.check@1, and somebody must have vouched for every step (program.adopt_steps@1). A released program is not changed any more. The record names who released it.",
     side_effect = W3,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -770,7 +692,6 @@ pub fn program_unregister(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> R
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn program_release(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> Result<LifeResult, LifeError> {
@@ -781,9 +702,9 @@ pub fn program_release(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> Resu
     id = "program.deprecate",
     major = 1,
     title = "Deprecate program",
-    description = "A person deprecates a released program version. Its bytes and earlier run records are unchanged; new runs are refused unless a person overrides. Agents may request it.",
+    description = "Withdraws a released program version. Its content and the earlier runs stay as they are; a new run of it has to say that it is meant (override_deprecated).",
     side_effect = W3,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -793,7 +714,6 @@ pub fn program_release(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> Resu
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn program_deprecate(ctx: &mut LifeCtx<'_>, params: ProgramLifeParams) -> Result<LifeResult, LifeError> {
@@ -848,9 +768,9 @@ pub fn script_unregister(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Res
     id = "script.release",
     major = 1,
     title = "Release script",
-    description = "A person releases a registered script version; an agent-registered version must first be adopted by a person. Released scripts are immutable. Agents may request it.",
+    description = "Releases a registered script version; if no person wrote it, somebody must have vouched for it first (script.adopt_version@1). A released script is not changed any more. The record names who released it.",
     side_effect = W3,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -860,7 +780,6 @@ pub fn script_unregister(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Res
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn script_release(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Result<LifeResult, LifeError> {
@@ -871,9 +790,9 @@ pub fn script_release(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Result
     id = "script.deprecate",
     major = 1,
     title = "Deprecate script",
-    description = "A person deprecates a released script version. Its bytes and earlier run records are unchanged; new runs are refused unless a person overrides. Agents may request it.",
+    description = "Withdraws a released script version. Its content and the earlier runs stay as they are; a new run of it has to say that it is meant.",
     side_effect = W3,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -883,7 +802,6 @@ pub fn script_release(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Result
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn script_deprecate(ctx: &mut LifeCtx<'_>, params: ScriptLifeParams) -> Result<LifeResult, LifeError> {
@@ -1068,32 +986,11 @@ fn dispatch(ctx: &mut LifeCtx<'_>, call: LifeCall) -> Result<LifeResult, LifeErr
     }
 }
 
-/// The MCP tools. Parameters are read strictly first. A request-only tool (the W3 commands)
-/// never runs: it files a [`LifeRequest`] naming the bus-derived requester and returns
-/// [`McpReply::RequestFiled`]; nothing is journaled and no state changes. An exposed tool
-/// (the W2 commands) runs its handler with the caller's principal and branch, and so is
-/// subject to the class and branch checks.
-pub fn invoke_mcp(ctx: &mut LifeCtx<'_>, tool: &str, raw: &[u8]) -> Result<McpReply, LifeError> {
+/// The MCP tools. Parameters are read strictly first; then the command runs with the caller's principal and
+/// branch.
+pub fn invoke_mcp(ctx: &mut LifeCtx<'_>, tool: &str, raw: &[u8]) -> Result<Vec<u8>, LifeError> {
     let call = mcp_params(tool, raw)?;
-    let def = def_for(call.verb, call.kind);
-    if def.mcp_projection != Projection::Exposed {
-        // Validate fully before filing anything: a request a person would have to refuse is
-        // never filed.
-        ArtifactId::parse(call.kind, &call.artifact)?;
-        Digest::parse(&call.expected_digest)
-            .map_err(|_| LifeError::bad("expected_digest is not sha256:<64 lowercase hex>"))?;
-        check_note(call.note.as_deref())?;
-        let params = to_canonical_bytes(&call.to_value())
-            .map_err(|_| LifeError::Internal { reason: "the request cannot be serialised" })?;
-        let request = LifeRequest { command: call.command(), params, requester: ctx.principal.reference() };
-        let request_id =
-            ctx.requests.file(&request).map_err(|reason| LifeError::RequestFailed { reason: echo(&reason) })?;
-        if request_id.is_empty() {
-            return Err(LifeError::RequestFailed { reason: "the request queue returned no ID".to_owned() });
-        }
-        return Ok(McpReply::RequestFiled { request_id });
-    }
-    dispatch(ctx, call).map(|r| McpReply::Committed(r.to_canonical_bytes()))
+    dispatch(ctx, call).map(|r| r.to_canonical_bytes())
 }
 
 /// Runs `fid <args>` (see [`cli_params`]). Output is the canonical result JSON either way.

@@ -64,7 +64,7 @@
 use crate::exec::retarget::StepKey;
 use crate::play::said::Said;
 use crate::prepare::RunPlan;
-use crate::record::{run_branch, Outcome, RunRecord};
+use crate::record::{run_branch, Note, Outcome, RunRecord, MAX_NOTES};
 use crate::steps::SentStep;
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason};
 use fid_bus::handler::EntityId;
@@ -120,6 +120,17 @@ pub trait RunBus {
     /// The files that steps of the run read although its record does not name them. The default knows none.
     fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
         Vec::new()
+    }
+
+    /// What a person has to know of what the steps did, and the names of parts and pieces in the results. The
+    /// default knows nothing.
+    fn notes(&self) -> (Vec<Note>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// The digest of the sources of the program that runs the steps ([`crate::recalc`]). The default does not know it.
+    fn sources(&self) -> Option<Digest> {
+        None
     }
 
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
@@ -354,6 +365,18 @@ impl RunTarget {
         })
     }
 
+    /// Notes which elements came from the inputs so far ([`crate::inputs`]), before a step that makes a report.
+    pub(crate) fn record_inputs(&self, bus: &dyn RunBus, known: Known) -> Result<(), ExecError> {
+        let id = command(crate::inputs::RECORD_INPUTS)
+            .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
+        let run = CValue::Str(self.run_id.to_string());
+        let changed = known.note.as_ref().map(|n| ("changed".to_owned(), CValue::Str(n.text.clone())));
+        let params = known.members().chain([("run".to_owned(), run)]).chain(changed).collect();
+        committed(self.send(bus, &Invocation::new(id, CValue::Obj(params)))?)
+            .map(|_| ())
+            .map_err(|w| ExecError::Bus(BusError::Internal(InternalReason::InvariantViolated, Detail::new(w))))
+    }
+
     fn send(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<CommandResult, ExecError> {
         bus.execute(&self.principal, self.branch.as_str(), inv).map_err(ExecError::Bus)
     }
@@ -451,7 +474,25 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
-    finalise_with(bus, target, outcome, None, None)
+    finalise_with(bus, target, outcome, None, Known::default(), None)
+}
+
+/// What a run knows of its steps so far.
+#[derive(Default, Clone)]
+pub(crate) struct Known {
+    /// The rows of [`crate::inputs`]; `None` if there are too many.
+    pub from_inputs: Option<CValue>,
+    /// What they calculated with ([`crate::recalc`]).
+    pub calculated: Option<CValue>,
+    /// What of it is not as in the last run.
+    pub note: Option<Note>,
+}
+
+impl Known {
+    fn members(&self) -> impl Iterator<Item = (String, CValue)> {
+        let calculated = self.calculated.clone().map(|v| ("calculated".to_owned(), v));
+        self.from_inputs.clone().map(|rows| ("from_inputs".to_owned(), rows)).into_iter().chain(calculated)
+    }
 }
 
 /// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109), and
@@ -461,6 +502,7 @@ pub(crate) fn finalise_with(
     target: &RunTarget,
     outcome: FinalOutcome,
     steps: Option<Result<&[SentStep], &str>>,
+    known: Known,
     failure: Option<(&Said, Option<&StepKey>)>,
 ) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
@@ -488,6 +530,17 @@ pub(crate) fn finalise_with(
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
     }
+    let (mut notes, names) = bus.notes();
+    notes.splice(0..0, known.note.clone());
+    // A file of many parts says nothing of one serial.
+    let names: Vec<CValue> = names.into_iter().filter(|n| n.len() <= 200).take(20).map(CValue::Str).collect();
+    if !names.is_empty() {
+        params.insert("part_names".to_owned(), CValue::Arr(names));
+    }
+    if !notes.is_empty() {
+        let notes = notes.iter().take(MAX_NOTES).map(Note::to_value).collect();
+        params.insert("notes".to_owned(), CValue::Arr(notes));
+    }
     if let Some((why, step)) = failure {
         // A code with its reason has at most 200 characters; what the interpreter gives is shorter.
         let code: String = why.code.chars().take(200).collect();
@@ -506,6 +559,7 @@ pub(crate) fn finalise_with(
         Some(Err(why)) => params.insert("steps_missing".to_owned(), CValue::Str(why.chars().take(500).collect())),
         None => None,
     };
+    params.extend(known.members());
     let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);

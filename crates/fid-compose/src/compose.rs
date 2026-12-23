@@ -167,6 +167,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "program.release@1",
     "program.unregister@1",
     "RunFinished",
+    "RunInputsRecorded",
     "RunStarted",
     "script.adopt_version@1",
     "script.deprecate@1",
@@ -390,6 +391,7 @@ impl Composition {
             version: Arc::from(env!("CARGO_PKG_VERSION")),
             settings: Default::default(),
             jobs: Default::default(),
+            sources: fid_types::Digest::parse(env!("FID_SOURCES")).ok(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &context_types())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
@@ -512,6 +514,13 @@ impl Composition {
     /// the version hold it.
     pub fn with_program_version(mut self, version: &str) -> Self {
         self.free.version = Arc::from(version);
+        self
+    }
+
+    /// For a program that is made of other sources than this crate: a run is compared with the last one, and says so
+    /// if another program made that ([`fid_run::recalc`]).
+    pub fn with_sources(mut self, sources: fid_types::Digest) -> Self {
+        self.free.sources = Some(sources);
         self
     }
 
@@ -1094,6 +1103,11 @@ impl ForkedBus {
     pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
         self.state.view()
     }
+
+    /// The state and the element tree after `entry` of the branch.
+    pub(crate) fn revision(&self, entry: fid_types::Digest) -> Result<crate::Revision, BusError> {
+        crate::RevisionSource::revision(self.state.as_ref(), entry)
+    }
 }
 
 /// What every bus of one open project is made from.
@@ -1138,9 +1152,27 @@ impl OpenProject {
         self.journal.is_some()
     }
 
+    fn working(&self) -> Result<&Arc<ProjectState>, BusError> {
+        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))
+    }
+
+    /// The branch that the calls over `channel` commit to: an agent's own once it has one, else the working branch.
+    pub(crate) fn branch_of(&self, channel: &dyn Channel) -> Result<String, BusError> {
+        let own = self.working()?.sessions.as_ref().map(|s| s.agent_branch(channel)).transpose()?.flatten();
+        Ok(own.unwrap_or_else(|| WORKING_BRANCH.to_owned()))
+    }
+
+    /// The state at the head of `branch`, which [`OpenProject::branch_of`] gave.
+    pub(crate) fn view_of(&self, branch: &str) -> Result<Box<dyn StateView>, BusError> {
+        match branch {
+            WORKING_BRANCH => self.view(),
+            own => self.working()?.agent_view(own.to_owned()),
+        }
+    }
+
     /// The state at the head of the working branch.
     pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
-        self.working.get().ok_or_else(|| invariant("the project has no working branch state"))?.view()
+        self.working()?.view()
     }
 
     /// What the program commands of `branch` read of the project.

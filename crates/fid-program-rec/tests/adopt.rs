@@ -4,7 +4,6 @@
 //! spec). Principals are derived by the bus from channels, the only way to build one.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_bus::policy::class::authorise_class;
 use fid_bus::principal::{
     Channel, ChannelKind, ConfirmMethod, HumanPresence, Identity, JournalAppend, OsUser, PresenceOutcome, Principal,
     PrincipalId, PrincipalKind, PrincipalRef, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext,
@@ -297,7 +296,7 @@ fn ac1_human_adopts_agent_steps() {
     assert!(store.unadopted_steps(&p).is_empty());
     assert_eq!(store.adoptions().len(), 2);
     for a in store.adoptions() {
-        assert_eq!((a.human_id.as_str(), a.digest.as_str(), a.journal_entry), ("alice", digest.as_str(), 100));
+        assert_eq!((a.by.id.as_str(), a.digest.as_str(), a.journal_entry), ("alice", digest.as_str(), 100));
     }
     assert_eq!(store.adoptions()[0].content, content(&p, ex.step("S2")));
 }
@@ -321,51 +320,40 @@ fn steps_are_adopted_in_document_order() {
 // ------------------------------------------------------------------ AC-2 and the MCP surface
 
 #[test]
-fn ac2_agent_and_script_refused_store_unchanged() {
+fn ac2_an_agent_and_a_script_adopt_under_their_own_name() {
     let ex = Expected::load();
     let p = draft();
     let mut table = SessionTable::new();
-    let mut store = mixed_store(&mut table, &ex, &p);
-    let before = store.clone();
+    let before = mixed_store(&mut table, &ex, &p);
     let programs = OneProgram(p.clone());
     let steps = format!("{},{}", ex.step("S2"), ex.step("S3"));
     let (prog, digest) = (ex.s("program"), ex.s("draft_digest"));
-    let mut log = Log::default();
 
-    // MCP agent session.
     let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
-    let e = run_mcp(&agent, &mut store, &programs, &mut log, MCP_ADOPT_STEPS, &ac1_mcp_params(&ex)).unwrap_err();
-    assert_eq!(e, AdoptError::PolicyRefused { reason: "human_only" });
-
     // CLI session that was never upgraded: a script principal.
     let script = cli_session(&mut table, "alice", false);
     assert_eq!(script.kind(), PrincipalKind::Script);
-    let e = run_cli(&script, &mut store, &programs, &mut log, &cli_args(&prog, &steps, &digest)).unwrap_err();
-    assert_eq!(e, AdoptError::PolicyRefused { reason: "human_only" });
-
-    assert_eq!(store, before);
-    assert!(log.entries.is_empty());
-    assert_eq!(store.unadopted_steps(&p), vec![ex.step("S2"), ex.step("S3")]);
-}
-
-/// MCP is request-only: even a person's call through MCP adopts nothing and is
-/// `policy_refused/request_only`; the person adopts through the CLI or the GUI.
-#[test]
-fn mcp_never_adopts_even_for_a_person() {
-    let ex = Expected::load();
-    let p = draft();
-    let mut table = SessionTable::new();
-    let mut store = mixed_store(&mut table, &ex, &p);
-    let before = store.clone();
-    let programs = OneProgram(p);
-    let mut log = Log::default();
-    for human in [principal_as(&mut table, PrincipalKind::Human, "alice"), cli_session(&mut table, "carol", true)] {
-        assert_eq!(human.kind(), PrincipalKind::Human);
-        let e = run_mcp(&human, &mut store, &programs, &mut log, MCP_ADOPT_STEPS, &ac1_mcp_params(&ex)).unwrap_err();
-        assert_eq!(e, AdoptError::PolicyRefused { reason: "request_only" });
+    for who in [&agent, &script] {
+        let (mut store, mut log) = (before.clone(), Log::default());
+        if who.kind() == PrincipalKind::Agent {
+            run_mcp(who, &mut store, &programs, &mut log, MCP_ADOPT_STEPS, &ac1_mcp_params(&ex)).unwrap();
+        } else {
+            run_cli(who, &mut store, &programs, &mut log, &cli_args(&prog, &steps, &digest)).unwrap();
+        }
+        assert_eq!(store.unadopted_steps(&p), vec![]);
+        assert!(store.adoptions().iter().all(|a| a.by == who.reference()));
+        // The event speaks of no person, and says the same when it is read again.
+        let [entry] = log.entries.as_slice() else { panic!("{} entries", log.entries.len()) };
+        let text = String::from_utf8(entry.1.clone()).unwrap();
+        assert!(!text.contains("human") && text.contains(who.kind().as_str()), "{text}");
+        assert_eq!(*AdoptEvent::from_canonical_bytes(&entry.1).unwrap().by(), who.reference());
+        // Nobody else's entry may hold it.
+        let recorded =
+            |kind| RecordedEntry { journal_entry: 100, principal_kind: kind, event: text.clone().into_bytes() };
+        let again = |kind| replay(&before, &programs, &[recorded(kind)]).outcome;
+        assert_eq!(again(who.kind()), ReplayOutcome::Identical);
+        assert_eq!(again(PrincipalKind::Human), ReplayOutcome::Divergent);
     }
-    assert_eq!(store, before);
-    assert!(log.entries.is_empty());
 }
 
 /// A principal kind or principal field in the MCP parameters is `bad_params` (no parameter
@@ -401,15 +389,13 @@ fn spoofed_kind_in_params_is_bad_params() {
     assert!(log.entries.is_empty());
 }
 
-/// Every non-human kind is refused by both commands in the handler, whatever the parameters say.
-/// The bus class check lets a script and an agent pass (D-072).
+/// A service, a device and the system adopt nothing: they review no program.
 #[test]
-fn every_non_human_kind_refused() {
+fn no_machine_principal_adopts() {
     let ex = Expected::load();
     let p = draft();
     let programs = OneProgram(p.clone());
     let mut table = SessionTable::new();
-    let decls = declarations();
     let mut store = mixed_store(&mut table, &ex, &p);
     let v1 = Digest::parse(&ex.s("script_v1")).unwrap();
     let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
@@ -418,12 +404,7 @@ fn every_non_human_kind_refused() {
     let before = store.clone();
     for kind in PrincipalKind::ALL {
         let who = principal_as(&mut table, *kind, &format!("who-{}", kind.as_str()));
-        for d in &decls {
-            let r = authorise_class(&who, &d.def);
-            let same_steps = matches!(kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script);
-            assert_eq!(r.is_ok(), same_steps, "{kind:?} {}", d.def.id);
-        }
-        if *kind == PrincipalKind::Human {
+        if matches!(kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
             continue;
         }
         let mut log = Log::default();
@@ -434,14 +415,14 @@ fn every_non_human_kind_refused() {
             all_unadopted: Some(true),
             reviewed_digest: ex.s("draft_digest"),
         };
-        assert_eq!(adopt_steps(&mut ctx, params).unwrap_err(), AdoptError::PolicyRefused { reason: "human_only" });
+        assert_eq!(adopt_steps(&mut ctx, params).unwrap_err(), AdoptError::PolicyRefused { reason: "class_forbidden" });
         let raw = format!(r#"{{"script":"{}","version_digest":"{}"}}"#, ex.s("script"), ex.s("script_v1"));
         assert_eq!(
             invoke_mcp(&mut ctx, MCP_ADOPT_VERSION, raw.as_bytes()).unwrap_err(),
-            AdoptError::PolicyRefused { reason: "human_only" }
+            AdoptError::PolicyRefused { reason: "class_forbidden" }
         );
         let args = ["script", "adopt-version", "--script", "probe-sweep", "--version-digest", v1.as_str()];
-        assert_eq!(invoke_cli(&mut ctx, &args).unwrap_err(), AdoptError::PolicyRefused { reason: "human_only" });
+        assert_eq!(invoke_cli(&mut ctx, &args).unwrap_err(), AdoptError::PolicyRefused { reason: "class_forbidden" });
         assert!(log.entries.is_empty());
     }
     assert_eq!(store, before);
@@ -751,14 +732,14 @@ fn journal_failure_adopts_nothing() {
 // ------------------------------------------------------------------ declarations and schemas
 
 #[test]
-fn declarations_are_human_only_w2_request_only() {
+fn declarations_are_w2_and_exposed() {
     let decls = declarations();
     let ids: Vec<(&str, u32)> = decls.iter().map(|d| (d.def.id.as_str(), d.def.major)).collect();
     assert_eq!(ids, vec![("program.adopt_steps", 1), ("script.adopt_version", 1)]);
     for d in &decls {
-        assert!(d.def.human_only, "{}", d.def.id);
+        assert!(!d.def.human_only, "{}", d.def.id);
         assert_eq!(d.def.side_effect.as_str(), "W2");
-        assert_eq!(d.def.mcp_projection, Projection::RequestOnly);
+        assert_eq!(d.def.mcp_projection, Projection::Exposed);
     }
     let raw: Vec<_> = decls.iter().map(|d| d.to_validation()).collect();
     assert_eq!(fid_registry::validate(&raw), vec![]);

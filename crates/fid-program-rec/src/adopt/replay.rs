@@ -70,7 +70,7 @@ fn step(store: &mut ProvenanceStore, programs: &dyn Programs, recorded: &Recorde
     let Ok(e) = AdoptEvent::from_canonical_bytes(&recorded.event) else {
         return ReplayOutcome::NotReplayable;
     };
-    if recorded.principal_kind != PrincipalKind::Human {
+    if recorded.principal_kind != e.by().kind || !super::may_adopt(recorded.principal_kind) {
         return ReplayOutcome::Divergent;
     }
     match reapply(store, programs, &e, recorded.journal_entry) {
@@ -89,12 +89,12 @@ pub(crate) fn reapply(
     entry: u64,
 ) -> Result<(), &'static str> {
     let derived = match e {
-        AdoptEvent::Steps { human, program, steps, program_digest } => {
+        AdoptEvent::Steps { by, program, steps, program_digest } => {
             let named: Vec<String> = steps.iter().map(ToString::to_string).collect();
-            prepare_steps(store, programs, human, &program.to_string(), Selection::Ids(&named), program_digest.as_str())
+            prepare_steps(store, programs, by, &program.to_string(), Selection::Ids(&named), program_digest.as_str())
         }
-        AdoptEvent::Version { human, script, version_digest } => {
-            prepare_version(store, human, script.as_str(), version_digest.as_str())
+        AdoptEvent::Version { by, script, version_digest } => {
+            prepare_version(store, by, script.as_str(), version_digest.as_str())
         }
     };
     match derived {

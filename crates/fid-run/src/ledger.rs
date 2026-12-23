@@ -64,7 +64,7 @@
 //! number otherwise. So the (version, state) a run was decided against never comes back once
 //! left: a plan for registered v1 never matches the draft or a later registered v2.
 
-use crate::prepare::{decided_lifecycle, principal_rule, RunFlags};
+use crate::prepare::{decided_lifecycle, lifecycle_rule, RunFlags};
 use crate::record::{older_params, run_branch, run_params, Outcome, RunRecord};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason};
 use fid_bus::handler::{Event, EventType};
@@ -236,8 +236,8 @@ impl RunLedger {
             return Err(refuse("a run starts pending"));
         }
         let flags = RunFlags { trial: record.trial(), override_deprecated: record.override_deprecated() };
-        if principal_rule(record.lifecycle_state(), record.program_version(), principal.kind, flags).is_err() {
-            return Err(refuse("the principal rules refuse this run"));
+        if lifecycle_rule(record.lifecycle_state(), record.program_version(), flags).is_err() {
+            return Err(refuse("the state of the program refuses this run"));
         }
         let now = decided_lifecycle(life, record.program_id(), &record.program_digest());
         if now != (record.program_version(), record.lifecycle_state()) {

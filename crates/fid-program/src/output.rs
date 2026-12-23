@@ -102,10 +102,30 @@ pub fn resolve(file: &str, run: &str, serial: Option<&str>) -> Option<String> {
 
 /// `file` with `-{run}` before its extension, or at its end when it has none.
 pub fn per_run(file: &str) -> String {
+    before_extension(file, RUN)
+}
+
+/// What stands in the names of the files of a run that measures a part again, whose names may be taken
+/// (decision D-125).
+pub fn again(run: &str) -> String {
+    format!("resumed-{}", run.rsplit('-').next().unwrap_or(run))
+}
+
+/// `value`, the parameter `param` of a call of `def`, as the run `run` writes it that leaves the names of an
+/// earlier one alone; `None` if it names no file that the command writes, or one that no other run has.
+pub fn other_name(def: &CommandDef, param: &str, value: &str, run: &str) -> Option<String> {
+    if !names_output(def, param) || value.contains(RUN) {
+        return None;
+    }
+    let bare = apart_of(&def.id).is_some_and(|a| a.name == param && !a.ending.is_empty());
+    Some(if bare { format!("{value}-{}", again(run)) } else { before_extension(value, &again(run)) })
+}
+
+fn before_extension(file: &str, what: &str) -> String {
     let name = file.rfind('/').map_or(0, |i| i.saturating_add(1));
     let dot = file.rfind('.').filter(|d| *d > name).unwrap_or(file.len());
     let (stem, ext) = file.split_at_checked(dot).unwrap_or((file, ""));
-    format!("{stem}-{RUN}{ext}")
+    format!("{stem}-{what}{ext}")
 }
 
 /// A file that a call writes under a fixed handle.
@@ -120,6 +140,24 @@ pub struct Output {
     pub longest: usize,
     /// Whether the command writes numbered tables beside the file ([`tables_beside`]).
     pub tables: bool,
+}
+
+impl Output {
+    /// The file that the run `run` writes in its place, as [`other_name`] has it.
+    pub fn other(&self, run: &str) -> String {
+        if self.file.contains(RUN) {
+            return self.file.clone();
+        }
+        match self.file.strip_suffix(TABLES_ENDING).filter(|_| self.tables) {
+            Some(base) => format!("{base}-{}{TABLES_ENDING}", again(run)),
+            None => before_extension(&self.file, &again(run)),
+        }
+    }
+}
+
+/// Whether `file` is what an export of tables writes in every case, with its tables beside it.
+pub fn is_tables(file: &str) -> bool {
+    file.ends_with(TABLES_ENDING)
 }
 
 /// The names that the tables beside `file` can have. How many there are shows only when the report is written,
@@ -228,6 +266,46 @@ pub(crate) fn as_in_a_run(def: &CommandDef, args: &BTreeMap<String, Arg>) -> BTr
     let name = apart_of(&def.id).and_then(|a| out.get_mut(a.name));
     if let Some(Arg::Literal(CValue::Str(name))) = name {
         *name = name.replace(RUN, SOME_RUN).replace(SERIAL, "S");
+    }
+    out
+}
+
+/// `program` with the value of a parameter in place of an argument that is nothing but the parameter, if the
+/// argument is the name or the folder of a file that the command writes. `value` gives the text of a parameter in a
+/// run. So the names of the files are known before it starts, whoever chose them. A name that a step computes is not.
+pub fn with_names(program: &Program, manifest: &Manifest, value: &dyn Fn(&str) -> Option<String>) -> Program {
+    fn walk(steps: &mut [Step], manifest: &Manifest, value: &dyn Fn(&str) -> Option<String>) {
+        for step in steps {
+            match &mut step.kind {
+                StepKind::Invoke { command, major, args, .. } => {
+                    let key = CommandRef { id: command.clone(), major: *major };
+                    let Some(def) = manifest.commands.get(&key) else { continue };
+                    let folder = apart_of(&def.id).map(|a| a.folder);
+                    for (name, arg) in args.iter_mut() {
+                        if !(names_output(def, name) || folder == Some(name.as_str())) {
+                            continue;
+                        }
+                        let given = if let Arg::Expr(e) = &*arg { value(e.trim()) } else { None };
+                        if let Some(text) = given {
+                            *arg = Arg::Literal(CValue::Str(text));
+                        }
+                    }
+                }
+                StepKind::If { branches, else_body } => {
+                    branches.iter_mut().for_each(|b| walk(&mut b.body, manifest, value));
+                    walk(else_body, manifest, value);
+                }
+                StepKind::Loop { body, .. } => walk(body, manifest, value),
+                _ => {}
+            }
+        }
+    }
+    let mut out = program.clone();
+    walk(&mut out.main, manifest, value);
+    for sub in &mut out.subroutines {
+        // Inside, a parameter of the subroutine hides one of the program.
+        let own: BTreeSet<String> = sub.params.iter().map(|p| p.name.clone()).collect();
+        walk(&mut sub.body, manifest, &|name| value(name).filter(|_| !own.contains(name)));
     }
     out
 }
@@ -384,6 +462,22 @@ mod tests {
             assert!(!is_serial(bad), "{bad}");
         }
         assert!(is_serial("SN-7_a.1"));
+    }
+
+    /// The other name goes before the ending that an export puts behind it, and a name that no other run has stays.
+    #[test]
+    fn names_of_a_part_that_is_measured_again() {
+        let run = "0190d000-0000-7000-8000-00000000abcd";
+        for (file, tables, want) in [
+            ("root:w/A.html", false, "root:w/A-resumed-00000000abcd.html"),
+            ("root:w/A-meta.json", true, "root:w/A-resumed-00000000abcd-meta.json"),
+            ("root:w/A-meta.json", false, "root:w/A-meta-resumed-00000000abcd.json"),
+            ("root:w/A-{run}.html", false, "root:w/A-{run}.html"),
+        ] {
+            let output =
+                Output { param: "f".into(), judged: "f".into(), file: file.into(), longest: MAX_NAME_BYTES, tables };
+            assert_eq!(output.other(run), want);
+        }
     }
 
     /// A report is written when nothing can fail any more but another export of a report.

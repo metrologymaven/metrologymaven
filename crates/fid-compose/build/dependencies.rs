@@ -34,3 +34,19 @@ pub(crate) fn paths(manifest: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
+/// The paths in every table of dependencies of a manifest, those of a single platform too, but not those for tests or
+/// build scripts.
+pub(crate) fn anywhere(manifest: &str) -> Vec<String> {
+    let (mut inside, mut out) = (false, Vec::new());
+    for line in manifest.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        if line.starts_with('[') {
+            let other = ["dev-dependencies", "build-dependencies"].iter().any(|t| line.contains(t));
+            inside = line.contains("dependencies") && !other;
+        } else if inside {
+            let path = line.split_once("path = \"").and_then(|(_, rest)| rest.split_once('"'));
+            out.extend(path.map(|(path, _)| path.to_owned()));
+        }
+    }
+    out
+}

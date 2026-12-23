@@ -1156,7 +1156,7 @@
   "replay": false
  },
  {
-  "apply": "refused",
+  "apply": "admitted",
   "base": "human_trial",
   "entry": {
    "branch": "run/019a7afd-1e01-7101-8101-010101010101",
@@ -1179,7 +1179,7 @@
   "item": "policy",
   "lifecycle": "as_prepared",
   "name": "p_agent_trial_registered",
-  "precommit": "refused",
+  "precommit": "ok",
   "record": {
    "principal": {
     "id": "agent-1",
@@ -1219,7 +1219,7 @@
   "replay": false
  },
  {
-  "apply": "refused",
+  "apply": "admitted",
   "base": "human_override",
   "entry": {
    "branch": "run/019a7afd-1e01-7101-8101-010101010101",
@@ -1242,7 +1242,7 @@
   "item": "policy",
   "lifecycle": "as_prepared",
   "name": "p_agent_override_deprecated",
-  "precommit": "refused",
+  "precommit": "ok",
   "record": {
    "principal": {
     "id": "agent-1",

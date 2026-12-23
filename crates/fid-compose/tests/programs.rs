@@ -32,7 +32,13 @@ fn both_roots(base: &Path) -> Roots {
     let row = |id: &str, kind: &str, path: &Path| {
         obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
     };
-    Roots::from_value(&CValue::Arr(vec![row("work", "export", base), row("in", "import", &input)])).unwrap()
+    let mut all = vec![row("work", "export", base), row("in", "import", &input)];
+    // A disk of its own, in the tests that have one.
+    let small = base.join("small");
+    if small.is_dir() {
+        all.push(row("small", "export", &small));
+    }
+    Roots::from_value(&CValue::Arr(all)).unwrap()
 }
 
 /// A session on the project: a person's when `human`, else a script's.
@@ -124,10 +130,9 @@ fn a_recorded_session_is_checked_registered_and_released() {
 }
 
 /// An agent works on a branch of its own, so that is where its recordings, drafts and versions are, also
-/// when its first command of all makes the branch. A run starts from main: an agent starts none, and its
-/// try leaves main as it was.
+/// when its first command of all makes the branch. A run of it starts from there and leaves main as it was.
 #[test]
-fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
+fn an_agent_records_registers_and_runs_on_branches_of_its_own() {
     let base = temp_dir("programs-agent");
     let dir = new_project(&base);
     let mut t = open(&base, true);
@@ -163,37 +168,33 @@ fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
     assert_eq!(text(&done(life(&mut t, "register", &id, &digest)), "state"), "registered");
 
-    for (command, params) in [
-        ("program.run@1", obj(&[("program", s(&released))])),
-        ("program.run_batch@1", obj(&[("program", s(&released)), ("bindings", CValue::Arr(vec![obj(&[])]))])),
-        ("program.resume_batch@1", obj(&[("batch", s(&released))])),
-    ] {
-        // Refused like a command that does not exist, tried out or not (D-035, D-099).
-        let entries = journal_headers(&dir).len();
-        assert_eq!(refused(send(&mut t, command, params.clone())).0, "unknown_command", "{command}");
-        let wait = std::time::Duration::from_secs(60);
-        let id = t.submit_dry_run(fid_types::CommandId::parse(command).unwrap(), params, wait).unwrap();
-        t.pump(&mut ());
-        assert_eq!(refused(t.take(id).unwrap().envelope).0, "unknown_command", "{command}");
-        assert_eq!(journal_headers(&dir).len(), entries, "nothing is written");
-    }
+    // The run starts from the agent's branch and is the agent's own; so is each run of a batch.
+    let ran = done(send(&mut t, "program.run@1", obj(&[("program", s(&released))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let rows = CValue::Arr(vec![obj(&[]), obj(&[])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("program", s(&released)), ("bindings", rows)])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    // Nobody but the host writes an outcome.
+    let forged = obj(&[("outcome", s("failed")), ("run", s(&text(&ran, "run_id")))]);
+    let (reason, _) = refused(send(&mut t, "project.finalise_run@1", forged));
+    assert_eq!(reason, "unknown_command");
     drop(t);
+    let on_run = |h: &&CValue| text_at(h, &["branch"]) == Some(text(&ran, "branch"));
+    let headers = journal_headers(&dir);
+    let kinds: Vec<_> = headers.iter().filter(on_run).filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert_eq!(kinds, ["agent"; 4], "{headers:?}");
     assert_eq!(on_main(), before);
 }
 
-/// AUTO.REC.ADOPT: what a script recorded is nobody's work until a person adopts it.
+/// AUTO.REC.ADOPT: what a script recorded is not released before somebody adopts it, which the script may do.
 #[test]
-fn steps_a_script_recorded_need_a_person_before_release() {
+fn steps_a_script_recorded_need_an_adoption_before_release() {
     let base = temp_dir("programs-adopt");
     new_project(&base);
     let mut t = open(&base, false);
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    // A script writes no lifecycle state on the working branch.
-    assert!(refused(life(&mut t, "register", &id, &digest)).1.contains("not_agent_branch"));
-    drop(t);
-    let mut t = open(&base, true);
     done(life(&mut t, "register", &id, &digest));
     assert!(refused(life(&mut t, "release", &id, &digest)).1.starts_with("unadopted_steps"));
     done(life(&mut t, "unregister", &id, &digest));
@@ -273,9 +274,13 @@ fn uuids(v: &CValue, out: &mut Vec<String>) {
 
 /// The IDs of the mesh elements of the project, in order.
 fn meshes(t: &mut Track) -> Vec<String> {
+    of_type(t, "geo.mesh")
+}
+
+fn of_type(t: &mut Track, kind: &str) -> Vec<String> {
     let CValue::Obj(tree) = done(send(t, "project.list_elements@1", obj(&[]))) else { panic!() };
     let CValue::Arr(all) = &tree["elements"] else { panic!() };
-    all.iter().filter(|e| text(e, "type") == "geo.mesh").map(|e| text(e, "id")).collect()
+    all.iter().filter(|e| text(e, "type") == kind).map(|e| text(e, "id")).collect()
 }
 
 /// The review's case: the recording imports a mesh, works on it and exports it. A run on a second
@@ -1185,7 +1190,7 @@ fn a_refused_run_journals_nothing_and_a_failed_step_ends_the_run() {
 
 /// A draft runs only as a person's trial, and a session on a project open for reading runs nothing.
 #[test]
-fn a_draft_runs_only_as_a_persons_trial() {
+fn a_draft_runs_only_as_a_trial() {
     let base = temp_dir("programs-trial");
     let dir = new_project(&base);
     let mut t = open(&base, true);
@@ -1197,8 +1202,10 @@ fn a_draft_runs_only_as_a_persons_trial() {
     let ran = done(send(&mut t, "program.run@1", ask(true)));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     drop(t);
+    // A script tries it out as well (D-072).
     let mut t = open(&base, false);
-    assert!(refused(send(&mut t, "program.run@1", ask(true))).1.starts_with("not_released"));
+    assert!(refused(send(&mut t, "program.run@1", ask(false))).1.starts_with("not_released"));
+    assert_eq!(text(&done(send(&mut t, "program.run@1", ask(true))), "outcome"), "succeeded");
     drop(t);
     let count = entries(&dir).len();
     let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
@@ -1234,27 +1241,53 @@ fn rows(t: &mut Track, id: &str) -> Vec<(String, Option<String>)> {
     items(&show(t, id, "command")).iter().map(|r| (text(r, "kind"), tag(r))).collect()
 }
 
-/// The entry of an edit in the window of the app names a person, so it claims the one step that it is about, and what a
-/// script wrote around it stays the script's.
+/// A session on the project in the window of the app.
+fn window(base: &Path) -> Track {
+    let mut h = host(plain_host(), PortKind::Gui, both_roots(base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// Whoever edits one step in the window of the app wrote that step and not what a script wrote around it. What they
+/// adopt, release and run is recorded as a person's, and what they did is the same when it is done again.
 #[test]
-fn an_edit_in_the_window_claims_only_its_step() {
-    let base = temp_dir("programs-window-edit");
-    new_project(&base);
+fn the_window_adopts_releases_and_runs_and_claims_only_its_own_step() {
+    let base = temp_dir("programs-window");
+    let dir = new_project(&base);
     let mut t = open(&base, false);
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
-    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    let step = text(&items(&show(&mut t, &id, "command"))[0], "step_id");
-    let script = || Some("script".to_string());
-    assert_eq!(rows(&mut t, &id), [("invoke".into(), script()), ("invoke".into(), script())]);
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
     drop(t);
-    let mut h = host(plain_host(), PortKind::Gui, both_roots(&base));
-    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
-    let mut t = tracker(h.into_transport());
-    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("B"))]))]))]);
-    done(edit(&mut t, "update_step", &id, &digest, &[("patch", patch), ("step", s(&step))]));
+
+    let mut t = window(&base);
+    let before = journal_headers(&dir).len();
+    let patch = {
+        let args = [("name", s("edge")), ("points", parse(POINTS.as_bytes()).unwrap())];
+        obj(&[("args", obj(&args.map(|(k, v)| (k, obj(&[("literal", v)])))))])
+    };
+    let changed = edit(&mut t, "update_step", &id, &first, &[("patch", patch), ("step", s(&steps[0]))]);
+    let digest = text(&done(changed), "digest");
+    let script = || Some("script".to_string());
     assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), script())]);
     assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]), script());
+
+    let all = [("all_unadopted", CValue::Bool(true)), ("program", s(&id)), ("reviewed_digest", s(&digest))];
+    done(send(&mut t, "program.adopt_steps@1", obj(&all)));
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    let ran = done(send(&mut t, "program.run@1", obj(&[("program", s(&id))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    drop(t);
+
+    let headers = journal_headers(&dir);
+    let commands = headers[before..].iter().filter(|h| text_at(h, &["kind"]).as_deref() == Some("command"));
+    let kinds: Vec<_> = commands.filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert!(kinds.len() >= 8 && kinds.iter().all(|k| k == "human"), "{kinds:?}");
+    let mut t = open(&base, false);
+    let replayed = done(send(&mut t, "journal.replay_exact@1", obj(&[("branch", s("main"))])));
+    assert_eq!(text_at(&replayed, &["counts", "divergent"]).as_deref(), Some("0"), "{replayed:?}");
 }
 
 /// AUTO.PROG.EDIT.OPS AC-1, AC-3, AC-4 (a script's edit), AC-7; AUTO.PROG.EDIT.VIEWS AC-3.
@@ -1424,7 +1457,7 @@ fn a_batch_runs_one_program_over_the_rows_of_a_table() {
     assert_eq!(own.map(count), [1, 3, 3, 0]);
     let nothing = send(&mut t, "program.resume_batch@1", obj(&[("batch", s(&text(&result, "batch_id")))]));
     assert!(refused(nothing).1.starts_with("batch_complete"));
-    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_complete"));
 }
 
 /// The screen beside a batch says why a row failed and which are left out, also after a resume; and a batch
@@ -1637,6 +1670,10 @@ struct Script {
     replace_at: Option<(usize, std::path::PathBuf)>,
     /// At the start of this step, delete the file.
     gone_at: Option<(usize, std::path::PathBuf)>,
+    /// The process dies at the start of this step.
+    die_at: Option<usize>,
+    /// It dies when this step has written its entry and its file, before anything else is written.
+    die_after: Option<usize>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
     /// What a screen beside the runs was told.
@@ -1667,6 +1704,10 @@ impl RunHost for Desk {
         if let Some((_, file)) = s.gone_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::remove_file(file).unwrap();
         }
+        if s.die_at == Some(p.index) {
+            drop(s);
+            panic!("the process died");
+        }
         if s.pause_at == Some(p.index) {
             assert!(self.1.pause());
         }
@@ -1675,7 +1716,11 @@ impl RunHost for Desk {
         }
     }
     fn show(&mut self, live: Live) {
-        self.0.lock().unwrap().shown.push(live);
+        let mut s = self.0.lock().unwrap();
+        let dies = matches!(&live, Live::Done(done) if s.die_after == Some(done.index));
+        s.shown.push(live);
+        drop(s);
+        assert!(!dies, "the process died");
     }
     fn wait(&mut self, reason: &str) {
         assert_eq!(reason, "paused");
@@ -1790,15 +1835,185 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     assert_eq!(text_at(&away, &["error", "code"]).unwrap(), "operator_unavailable");
     assert!(text_at(&away, &["error", "text"]).unwrap().starts_with("The step asks a person"));
     drop(t);
-    // A script's run asks nobody, though a desk is there to answer.
-    let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
+    // A script's run asks in the same way (D-072).
+    let answers = vec![gap("20.0", "right"), obj(&[])];
+    let (mut t, _) = open_desk(&base, false, Script { answers, ..Script::default() });
     assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
-    assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
-    assert_eq!(desk.lock().unwrap().answers.len(), 1);
-    // Two runs: a branch entry, a start and an outcome each.
-    assert_eq!(entries(&dir).len(), count + 6);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    // Two runs: a branch entry, a start and an outcome each, and the three steps of the second.
+    assert_eq!(entries(&dir).len(), count + 9);
     every_run_lists_its_steps(&base.join("p"));
+}
+
+/// A session of the agent `name` on the project.
+fn agent_session(base: &Path, name: &str) -> Track {
+    let composition = Composition::workspace().unwrap();
+    let mut h = InProcessHost::with_agent(plain_host(), name, both_roots(base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// D-072: a program that an agent runs asks the agent, with unit and limits, and the entry says who answered. The
+/// session answers meanwhile, and a call never waits for the end of the run.
+#[test]
+fn an_agent_follows_its_run_and_answers_it() {
+    let base = temp_dir("programs-agent-asked");
+    let dir = new_project(&base);
+    reading(&base, READING, "Reading", "[]");
+    let agent = || agent_session(&base, "robot");
+    let mut t = agent();
+    let ran = run_it(&mut t, READING);
+    let (run, question) = (text(&ran, "run_id"), text_at(&ran, &["going", "question", "prompt"]));
+    assert_eq!((question.as_deref(), field(&ran, "outcome")), (Some("Read the gap."), None), "{ran:?}");
+    let shown = format!("{ran:?}");
+    for part in [r#""unit": Str("mm")"#, r#""min": Str("18")"#, r#""max": Str("22")"#, "enter"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    let of_run = |step: &str, answer: CValue| {
+        let step = format!("0190d000-0000-7000-8000-000000000{step}");
+        obj(&[("run", s(&run)), ("step_id", s(&step)), ("iteration_path", CValue::Arr(vec![])), ("answer", answer)])
+    };
+    let answer = |t: &mut Track, step: &str, a: CValue| send(t, "program.answer_step@1", of_run(step, a));
+    let state = |t: &mut Track| done(send(t, "program.get_run_state@1", obj(&[("run", s(&run))])));
+    assert_eq!(text_at(&state(&mut t), &["going", "question", "prompt"]), question);
+    // Nothing else is done in the project meanwhile.
+    let (_, busy) = refused(send(&mut t, "project.create_group@1", obj(&[("name", s("x"))])));
+    assert!(busy.starts_with("run_going"), "{busy}");
+    let too_large = refused(answer(&mut t, "101", gap("22.01", "left"))).1;
+    assert!(too_large.contains("above_max"), "{too_large}");
+    assert!(refused(answer(&mut t, "103", obj(&[]))).1.starts_with("not_waiting"));
+    let next = done(answer(&mut t, "101", gap("20.0", "left")));
+    assert_eq!(text_at(&next, &["going", "question", "prompt"]).as_deref(), Some("Unclamp the part."), "{next:?}");
+    let last = done(answer(&mut t, "103", obj(&[])));
+    let end = field(&last, "result").unwrap();
+    assert_eq!((text(&end, "outcome"), text(&end, "run_id")), ("succeeded".into(), run.clone()), "{last:?}");
+    let branch = text(&end, "branch");
+    assert!(text(&end, "whereabouts").contains(&branch), "{end:?}");
+    let ended = state(&mut t);
+    assert_eq!((text(&ended, "state"), field(&ended, "going")), ("succeeded".into(), None), "{ended:?}");
+    let headers = journal_headers(&dir);
+    let answers = headers.iter().filter(|h| text_at(h, &["branch"]).as_deref() == Some(&branch));
+    let kinds: Vec<_> = answers.filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert_eq!(kinds, ["agent"; 5]);
+
+    // Cancelled while it asks; the outcome is written, and the session goes on.
+    let ran = run_it(&mut t, READING);
+    let run = text(&ran, "run_id");
+    let cut = done(send(&mut t, "program.cancel_run@1", obj(&[("run", s(&run))])));
+    assert_eq!(text_at(&cut, &["result", "outcome"]).as_deref(), Some("cancelled"), "{cut:?}");
+    let (_, none) = refused(send(&mut t, "program.cancel_run@1", obj(&[("run", s(&run))])));
+    assert!(none.starts_with("not_running"), "{none}");
+    done(send(&mut t, "project.create_group@1", obj(&[("name", s("x"))])));
+    // The session ends while a run asks: its outcome is written before the project is closed.
+    let last = text(&run_it(&mut t, READING), "run_id");
+    drop(t);
+    let cut = done(send(&mut agent(), "program.get_run_state@1", obj(&[("run", s(&last))])));
+    assert_eq!(text(&cut, "state"), "cancelled", "{cut:?}");
+}
+
+/// D-072: the client of an agent hears how far a run is, and may stop it as long as it waits for the call. A late
+/// wish to stop an answered call touches no run that goes on.
+#[test]
+fn the_client_of_an_agent_hears_of_a_run_and_stops_it() {
+    use fid_mcp::modes::worker::RunningCall;
+    let base = temp_dir("programs-agent-stop");
+    let dir = new_project(&base);
+    let id = released(&base);
+    reading(&base, READING, "Reading", "[]");
+    let composition = Composition::workspace().unwrap();
+    let mut h = InProcessHost::with_agent(plain_host(), "robot", both_roots(&base), composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+    let transport = h.into_transport();
+    let control = transport.control();
+    let mut t = tracker(transport);
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (to, stop) = (Arc::clone(&said), control.clone());
+    control.set_report(Box::new(move |fraction, stage| {
+        to.lock().unwrap().push((fraction, stage.to_owned()));
+        if stage.starts_with("step 2 of") {
+            stop.cancel();
+        }
+    }));
+    let whole = |t: &mut Track, command: &str, params: CValue| {
+        control.begin();
+        let answer = send(t, command, params);
+        control.end();
+        done(answer)
+    };
+    let ask = obj(&[("inputs", obj(&[("input_1", s("root:in/part2.csv"))])), ("program", s(&id))]);
+    let cut = whole(&mut t, "program.run@1", ask);
+    assert_eq!(text(&cut, "outcome"), "cancelled", "{cut:?}");
+    let told = std::mem::take(&mut *said.lock().unwrap());
+    assert!(told[0].0 == 0.0 && told[0].1.starts_with("step 1 of ") && told.len() == 2, "{told:?}");
+    assert!(told[1].0 > 0.0 && told[1].0 < 1.0, "{told:?}");
+    let last = entries(&dir).pop().unwrap();
+    assert_eq!((last.0, last.1.as_str()), (text(&cut, "branch"), "project.finalise_run"));
+
+    let ran = whole(&mut t, "program.run@1", obj(&[("program", s(READING))]));
+    assert!(!control.cancel(), "that call was answered");
+    let state = obj(&[("run", s(&text(&ran, "run_id")))]);
+    let state = whole(&mut t, "program.get_run_state@1", state);
+    assert_eq!(text(&state, "state"), "running", "{state:?}");
+    let end = whole(&mut t, "program.cancel_run@1", obj(&[("run", s(&text(&ran, "run_id")))]));
+    assert_eq!(text_at(&end, &["result", "outcome"]).as_deref(), Some("cancelled"), "{end:?}");
+    whole(&mut t, "project.create_group@1", obj(&[("name", s("x"))]));
+}
+
+/// The parameters of a promotion of `source` into main.
+fn promotion(t: &mut Track, source: &str) -> CValue {
+    let diff = done(send(t, "journal.diff_branch@1", obj(&[("source", s(source)), ("target", s("main"))])));
+    let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+    obj(&[
+        ("diff", s(&fid_canon::digest(&diff).unwrap().to_string())),
+        ("source", s(source)),
+        ("source_head", head("source")),
+        ("target", s("main")),
+        ("target_head", head("target")),
+    ])
+}
+
+/// D-072: an agent takes a run of its own into main, as `whereabouts` says, and a batch with its branch. Programs
+/// run on from there.
+#[test]
+fn an_agent_takes_its_runs_into_main() {
+    let base = temp_dir("programs-agent-promote");
+    let dir = new_project(&base);
+    let id = released(&base);
+    let inputs = || obj(&[("input_1", s("root:in/part2.csv"))]);
+    let elements = |t: &mut Track| done(send(t, "project.list_elements@1", obj(&[])));
+    let before = elements(&mut open(&base, false));
+
+    let mut t = agent_session(&base, "robot");
+    let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs()), ("program", s(&id))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let branch = text(&ran, "branch");
+    assert!(text(&ran, "whereabouts").contains("journal.promote_protected_branch"), "{ran:?}");
+    let ask = promotion(&mut t, &branch);
+    done(send(&mut t, "journal.promote_protected_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    assert_ne!(elements(&mut t), before, "main has what the run made");
+    let again = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!(text(&again, "outcome"), "succeeded", "a run starts from there: {again:?}");
+    drop(t);
+
+    let mut t = agent_session(&base, "robot");
+    let rows = CValue::Arr(vec![obj(&[input("part2")]), obj(&[input("part2")])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    let own =
+        journal_headers(&dir).iter().rev().filter_map(|h| text_at(h, &["branch"])).find(|b| b.starts_with("agent/"));
+    let ask = promotion(&mut t, &own.unwrap());
+    done(send(&mut t, "journal.promote_protected_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let shown = |t: &mut Track| send(t, "program.show_batch@1", obj(&[("batch", s(&text(&all, "batch_id")))]));
+    assert_eq!(states(&done(shown(&mut t))), ["succeeded", "succeeded"]);
+    // After a release main is protected, and nothing goes back over a promotion into it.
+    assert_eq!(refused(send(&mut t, "journal.undo@1", obj(&[]))).0, "released_record");
+    let last = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!(text(&last, "outcome"), "succeeded", "{last:?}");
 }
 
 /// Every state of the batch that a screen was told: the row that runs, and the state of each.
@@ -2144,6 +2359,11 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
             if fid_program::output::takes_placeholder(d, name) {
                 continue;
             }
+            let attach = d.id == "unc.propagate_commit";
+            // The digest of the recorded part is not taken over: a step before it calculates that of the next one.
+            if attach && name == "statement" {
+                continue;
+            }
             uses += 1;
             for value in [s(made), CValue::Arr(vec![obj(&[("of", s(made))])])] {
                 let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
@@ -2166,7 +2386,9 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 assert_eq!(codes(&p), Vec::<&str>::new(), "{what}");
                 let links = p.meta.remove("recorded_elements").unwrap();
                 assert!(field(&links, made).is_some(), "{what}");
-                assert_eq!(codes(&p), ["foreign_element"], "{what}");
+                // That step names the same result.
+                let named = if attach && ["result", "seed"].contains(&name.as_str()) { 2 } else { 1 };
+                assert_eq!(codes(&p), vec!["foreign_element"; named], "{what}");
             }
         }
     }
@@ -2180,7 +2402,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id query radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id query radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report result revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version statement subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -2816,10 +3038,10 @@ fn an_operator_names_no_other_stage_and_a_caller_no_recorded_result() {
     assert!(format!("{ran:?}").contains("is a stage the program does not share"), "{ran:?}");
 }
 
-/// Decision D-082: an entry cut off after it wrote its file is refused while the file is there, the
-/// others run, and once the file is gone the batch goes on with that entry.
+/// Decision D-125, 11: an entry was cut off after it wrote its file, and somebody has edited that since. The file
+/// stays as it is, and the part is measured again beside it.
 #[test]
-fn a_file_in_the_way_holds_up_one_entry() {
+fn a_file_that_somebody_edited_stops_no_entry() {
     let base = two_parts("programs-batch-in-the-way");
     let mut t = open(&base, true);
     let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
@@ -2836,15 +3058,14 @@ fn a_file_in_the_way_holds_up_one_entry() {
     assert_eq!(states(&first), ["cancelled", "pending", "pending"]);
     assert!(base.join("A.dfq").exists());
     drop(t);
+    std::fs::write(base.join("A.dfq"), "edited by somebody").unwrap();
     let mut t = open(&base, false);
     let second = done(send(&mut t, "program.resume_batch@1", obj(&[])));
-    assert_eq!(states(&second), ["failed", "succeeded", "succeeded"]);
-    assert!(format!("{second:?}").contains("output_unusable: root:work/A.dfq"), "{second:?}");
-    std::fs::rename(base.join("A.dfq"), base.join("A-cut-off.dfq")).unwrap();
-    let third = done(send(&mut t, "program.resume_batch@1", obj(&[])));
-    assert_eq!(states(&third), ["succeeded"; 3]);
-    assert_eq!(batch_rows(&third)[1..], batch_rows(&second)[1..]);
-    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
+    assert_eq!(states(&second), ["succeeded"; 3]);
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), b"edited by somebody");
+    let files = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert_eq!(files.filter(|f| f.starts_with("A-resumed-")).count(), 1);
+    assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_complete"));
 }
 
 /// A default nobody reads is no input, even when its file is gone; and a parameter has no
@@ -3409,6 +3630,144 @@ fn the_results_of_a_run_can_be_read_after_it() {
     assert!(refused(none).1.contains("run_not_found"));
 }
 
+/// D-125, 14: a run on exactly the values that were there before still says which of them it was given. The report
+/// that a step makes says so too, though the run has no outcome then.
+#[test]
+fn a_run_on_the_recorded_values_says_what_it_was_given() {
+    let base = two_parts("programs-from-input");
+    let mut t = open(&base, true);
+    let typed = "0 0 0; 1 0 0; 0 1 0; 1 1 0";
+    for (name, points) in [("typed", typed), ("fixed", "0 0 5; 1 0 5; 0 1 5; 1 1 5")] {
+        let set = [("coordinates", s(points)), ("name", s(name)), ("unit", s("mm"))];
+        let made = text(&go(&mut t, "geo.create_point_set@1", &set).1, "element");
+        go(&mut t, "fit.ls_plane@1", &[("element", s(&made)), ("name", s(&format!("{name} face")))]);
+    }
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let points = |n: u32, name: &str, from: &str| {
+        let args = format!(r#""coordinates":{from},"name":{name},"unit":{{"literal":"mm"}}"#);
+        step(n, "geo.create_point_set", &args)
+    };
+    let fit = |n: u32, of: u32, name: &str| {
+        step(n, "fit.ls_plane", &format!(r#""element":{{"expr":"b{of}.element"}},"name":{{"literal":"{name}"}}"#))
+    };
+    let main = [
+        points(1, r#"{"literal":"run typed"}"#, r#"{"expr":"typed"}"#),
+        points(2, r#"{"expr":"called"}"#, r#"{"literal":"0 0 5; 1 0 5; 0 1 5; 1 1 5"}"#),
+        fit(3, 1, "run typed face"),
+        fit(4, 2, "run fixed face"),
+        step(
+            5,
+            "report.apply_template",
+            r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#,
+        ),
+        step(
+            6,
+            "report.export_html",
+            r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b5.report_id"},"root":{"literal":"root:work"}"#,
+        ),
+    ];
+    let params = ["typed", "called"].map(|n| format!(r#"{{"name":"{n}","required":true,"type":"string"}}"#));
+    let (params, main) = (params.join(","), main.join(","));
+    let doc = format!(r#""meta":{{}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let binding = ("binding", obj(&[("called", s("run fixed")), ("typed", s(typed))]));
+    let ran = done(try_out(&mut t, &digest, &[binding]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&text(&ran, "run_id")))])));
+    let Some(CValue::Arr(elements)) = field(&shown, "elements") else { panic!() };
+    let outside = |name: &str| {
+        let of = elements.iter().find(|e| text_at(e, &["name", "text"]).as_deref() == Some(name));
+        field(of.unwrap_or_else(|| panic!("{name}: {elements:?}")), "same_outside")
+    };
+    let found = ["run typed", "run typed face", "run fixed", "run fixed face"].map(outside);
+    assert_eq!(found, [false, false, true, true].map(|b| Some(CValue::Bool(b))));
+    let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
+    let said = "Follows from values written into the program";
+    let (typed, fixed) = (shown.find("run typed face").unwrap(), shown.find("run fixed face").unwrap());
+    assert_eq!(shown.matches(said).count(), 1, "{shown}");
+    assert!((shown.find(said).unwrap() > fixed) && (fixed > typed || shown.find(said).unwrap() < typed), "{shown}");
+}
+
+/// Two pieces in one run with one characteristic, from two files or from one: the good value of the second hides
+/// nothing of the first. The results have both, the report begins with the one outside its limits, and whoever asks
+/// for a decision on the characteristic is told that there are two. Two rows of a batch keep each their own.
+#[test]
+fn a_piece_outside_its_limits_is_not_hidden_by_the_next() {
+    let base = two_parts("programs-two-pieces");
+    let mut t = open(&base, true);
+    for (name, values) in [("bad", vec!["10,500"]), ("good", vec!["10,000"]), ("both", vec!["10,500", "10,000"])] {
+        let value = |(i, v): (usize, &&str)| format!("K0001/1/{0} {v}\nK0014/1/{0} P{0}\n", i + 1);
+        let values: String = values.iter().enumerate().map(value).collect();
+        let limits = "K2001/1 D1\nK2110/1 9,900\nK2111/1 10,100\nK2142/1 mm\n";
+        let rows = format!("K0100 1\nK1900 source_software=C 1\n{limits}{values}");
+        std::fs::write(base.join(format!("in/{name}.dfq")), rows).unwrap();
+    }
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let import = |n: u32, from: &str| {
+        let args = format!(r#""create_missing":{{"literal":true}},"source":{{"expr":"{from}"}}"#);
+        step(n, "import.results_aqdef", &args)
+    };
+    let table = r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#;
+    let page = r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b5.report_id"},"root":{"literal":"root:work"}"#;
+    let report = [step(5, "report.apply_template", table), step(6, "report.export_html", page)].join(",");
+    let decide = step(7, "decide.evaluate_rule", r#""result":{"literal":"D1"}"#);
+    let param = |n: &str| format!(r#"{{"name":"{n}","required":true,"type":"data_handle"}}"#);
+    let handle = |file: &str| s(&format!("root:in/{file}.dfq"));
+    let mut before = None;
+    let mut draft = |t: &mut Track, params: &[&str], main: String| {
+        let params = params.iter().map(|p| param(p)).collect::<Vec<_>>().join(",");
+        let doc = format!(r#""meta":{{}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+        std::fs::write(base.join("in/prog.json"), file).unwrap();
+        let known = before.take().map(|d: String| ("expected_digest", s(&d)));
+        let ask: Vec<_> = known.into_iter().chain([("source", s("root:in/prog.json"))]).collect();
+        let digest = text(&go(t, "program.import_draft@1", &ask).1, "draft_digest");
+        before = Some(digest.clone());
+        digest
+    };
+    let values = |t: &mut Track, run: &str| {
+        let shown = done(send(t, "program.show_results@1", obj(&[("run", s(run))])));
+        let Some(CValue::Arr(rows)) = field(&shown, "results") else { panic!("{shown:?}") };
+        rows.iter().map(|r| text(r, "value")).collect::<Vec<_>>()
+    };
+    let two = (vec!["a", "b"], format!("{},{}", import(1, "a"), import(2, "b")), vec![("a", "bad"), ("b", "good")]);
+    let one = (vec!["a"], import(1, "a"), vec![("a", "both")]);
+    for (params, imports, files) in [two, one] {
+        let inputs: Vec<_> = files.iter().map(|(p, f)| (*p, handle(f))).collect();
+        let inputs = [("inputs", obj(&inputs))];
+        let digest = draft(&mut t, &params, format!("{imports},{report}"));
+        let ran = done(try_out(&mut t, &digest, &inputs));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let run = text(&ran, "run_id");
+        assert_eq!(values(&mut t, &run), ["10.500", "10.000"], "{files:?}");
+        let shown = words_of(&std::fs::read(base.join(format!("r-{run}.html"))).unwrap());
+        let first = shown.find("1 of 2 values is outside its limits").unwrap_or_else(|| panic!("{shown}"));
+        assert!(first < shown.find("10.000 mm").unwrap() && shown.contains("10.500 mm"), "{shown}");
+        let digest = draft(&mut t, &params, format!("{imports},{decide}"));
+        let ran = done(try_out(&mut t, &digest, &inputs));
+        assert_eq!(text(&ran, "outcome"), "failed", "one of two is no answer: {ran:?}");
+        assert!(text_at(&ran, &["error", "text"]).unwrap().starts_with("result_ambiguous"), "{ran:?}");
+    }
+    let digest = draft(&mut t, &["a"], format!("{},{report}", import(1, "a")));
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let rows = ["bad", "good"].map(|f| obj(&[("inputs", obj(&[("a", handle(f))]))]));
+    let ask = obj(&[("bindings", CValue::Arr(rows.to_vec())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask));
+    let runs = text_in(&ran, "runs", "run_id");
+    assert_eq!([values(&mut t, &runs[0]), values(&mut t, &runs[1])], [["10.500"], ["10.000"]]);
+}
+
 /// A batch whose process ended in its first row: every command says the same of that row, with the reason.
 #[test]
 fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
@@ -3772,6 +4131,1036 @@ fn a_run_writes_no_file_twice() {
     assert!(why.starts_with("output_unusable") && why.contains("two steps write it"), "{why}");
 }
 
+/// A batch whose process died, or was cancelled, after a run had written its first file goes on: the run that
+/// measures the part again gives its files other names, and the batch says which ones count. A row that was not cut
+/// off is refused if its name is taken, and the refusal says what to do.
+#[test]
+fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
+    for killed in [true, false] {
+        let base = two_parts("programs-interrupted");
+        let mut t = open(&base, true);
+        let main = [
+            importing(1, INPUT_1),
+            exporting_to(2, "root:work/{serial}.dfq"),
+            exporting_to(3, "root:work/{serial}-again.dfq"),
+        ];
+        let param = file_param("input_1", "part1");
+        let main = main.join(",");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        drop(t);
+        // The step that is told of has begun when a cancellation comes.
+        let (die_at, cancel_at) = (killed.then_some(3), (!killed).then_some(2));
+        let (mut t, _) = open_desk(&base, false, Script { die_at, cancel_at, ..Script::default() });
+        let row = |n: &str| obj(&[input("part2"), ("serial", s(n))]);
+        let ask = obj(&[("bindings", CValue::Arr(vec![row("A"), row("B")])), ("program", s(WRITTEN))]);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let answer = send(&mut t, "program.run_batch@1", ask);
+            drop(t);
+            answer
+        }));
+        assert_eq!(ran.is_err(), killed);
+        let first = std::fs::read(base.join("A.dfq")).unwrap();
+        assert!(!base.join("A-again.dfq").exists());
+        std::fs::write(base.join("B.dfq"), "somebody's").unwrap();
+
+        let mut t = open(&base, false);
+        let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+        assert_eq!(states(&resumed), ["succeeded", "failed"], "{resumed:?}");
+        let codes = text_in(&resumed, "warnings", "code");
+        assert!(codes.contains(&"other_names".to_owned()), "{resumed:?}");
+        assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), first);
+        let Some(CValue::Arr(rows)) = field(&resumed, "runs") else { panic!() };
+        let end = text(&rows[0], "run_id").rsplit('-').next().unwrap().to_owned();
+        assert!(!base.join("A-again.dfq").exists(), "all files of a run have the same ending");
+        let told = text_in(&resumed, "warnings", "message").concat();
+        for name in ["A", "A-again"].map(|n| format!("{n}-resumed-{end}.dfq")) {
+            assert!(base.join(&name).exists() && told.contains(&name), "{name}: {told}");
+        }
+        assert!(
+            told.contains("row 1 was measured again") && told.contains("still under root:work/A-again.dfq"),
+            "{told}"
+        );
+        assert_eq!(std::fs::read(base.join("B.dfq")).unwrap(), b"somebody's");
+        let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+        let error = text(&runs[1], "error");
+        assert!(error.contains("B.dfq"), "{error}");
+        std::fs::remove_file(base.join("B.dfq")).unwrap();
+        let last = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+        assert_eq!(states(&last), ["succeeded", "succeeded"]);
+        // Whoever looks later is told the same.
+        drop(t);
+        let shown = done(send(&mut open(&base, false), "program.show_batch@1", obj(&[])));
+        assert_eq!(field(&shown, "warnings"), field(&last, "warnings"));
+    }
+}
+
+/// D-125, 11: what a person exported by hand before the batch is no file of its interrupted run, though the branch
+/// of the run has that entry in its history.
+#[test]
+fn a_file_exported_by_hand_survives_a_resume() {
+    let base = two_parts("programs-by-hand");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let main = format!("{main},{}", exporting_to(3, "root:work/{serial}-again.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s("root:work/hand.dfq"))]);
+    drop(t);
+    let was = std::fs::read(base.join("hand.dfq")).unwrap();
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+    let row = obj(&[input("part2"), ("serial", s("A"))]);
+    let ask = obj(&[("bindings", CValue::Arr(vec![row])), ("program", s(WRITTEN))]);
+    assert_eq!(states(&done(send(&mut t, "program.run_batch@1", ask))), ["cancelled"]);
+    drop(t);
+    let resumed = done(send(&mut open(&base, false), "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&resumed), ["succeeded"], "{resumed:?}");
+    assert_eq!(std::fs::read(base.join("hand.dfq")).unwrap(), was);
+    let told = text_in(&resumed, "warnings", "message").concat();
+    assert!(told.contains("A.dfq") && !told.contains("hand"), "{told}");
+}
+
+/// Registers and releases the program [`WRITTEN`].
+fn release(t: &mut Track, digest: &str) {
+    done(life(t, "register", WRITTEN, digest));
+    done(life(t, "release", WRITTEN, digest));
+}
+
+fn batch_of(serials: &[&str]) -> CValue {
+    let row = |n: &&str| obj(&[input("part2"), ("serial", s(n))]);
+    obj(&[("bindings", CValue::Arr(serials.iter().map(row).collect())), ("program", s(WRITTEN))])
+}
+
+fn resume(base: &Path) -> CValue {
+    done(send(&mut open(base, false), "program.resume_batch@1", obj(&[])))
+}
+
+/// D-125, 11: the last file of a part is written, and the process dies before it writes how the run ended. The part is
+/// measured again, its first file stays as it is, and the batch says which one counts.
+#[test]
+fn a_run_that_died_between_its_last_file_and_its_end_is_resumed() {
+    let base = two_parts("programs-died-at-the-end");
+    let mut t = open(&base, true);
+    let html = ("report.export_html", r#""name":{"literal":"{serial}.html"}"#);
+    let digest = reporting(&mut t, &base, &[html]);
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { die_after: Some(2), ..Script::default() });
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        send(&mut t, "program.run_batch@1", batch_of(&["A", "B"]))
+    }));
+    assert!(ran.is_err());
+    let first = std::fs::read(base.join("A.html")).unwrap();
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded", "succeeded"], "{resumed:?}");
+    assert_eq!(std::fs::read(base.join("A.html")).unwrap(), first);
+    let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+    let end = text(&runs[0], "run_id").rsplit('-').next().unwrap().to_owned();
+    let own = format!("A-resumed-{end}.html");
+    assert!(base.join(&own).exists() && base.join("B.html").exists());
+    let told = text_in(&resumed, "warnings", "message").concat();
+    assert!(told.contains(&own) && told.contains("still under root:work/A.html"), "{told}");
+    // One for each part, and the one that was cut off.
+    let pages = all_files(&base).into_keys().filter(|p| p.extension().is_some_and(|e| e == "html")).count();
+    assert_eq!(pages, 3);
+}
+
+/// D-125, 11: a run that was cut off before it wrote anything leaves no name that is taken, so its part gets the
+/// names of the program. What the project exported before the run under other names does not count as the run's.
+#[test]
+fn a_run_that_wrote_nothing_needs_no_other_names() {
+    let base = two_parts("programs-wrote-nothing");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s("root:work/hand.dfq"))]);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    assert_eq!(states(&done(send(&mut t, "program.run_batch@1", batch_of(&["A"])))), ["cancelled"]);
+    drop(t);
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded"], "{resumed:?}");
+    assert!(base.join("A.dfq").exists() && text_in(&resumed, "warnings", "code").is_empty(), "{resumed:?}");
+}
+
+/// D-125, 11: the run was cut off before it wrote, and somebody else took the name since. The part is measured all
+/// the same, and that file stays.
+#[test]
+fn a_name_that_somebody_took_does_not_stop_a_part_that_was_cut_off() {
+    let base = two_parts("programs-name-taken");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let main = format!("{main},{}", exporting_to(3, "root:work/{serial}-{run}.dfq"));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    assert_eq!(states(&done(send(&mut t, "program.run_batch@1", batch_of(&["A"])))), ["cancelled"]);
+    drop(t);
+    std::fs::write(base.join("A.dfq"), "somebody's").unwrap();
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded"], "{resumed:?}");
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), b"somebody's");
+    assert_eq!(text_in(&resumed, "warnings", "code"), ["other_names"]);
+    // No other run has a name with the ID of this one, so it needs no ending.
+    let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+    let own = format!("A-{}.dfq", text(&runs[0], "run_id"));
+    assert!(base.join(&own).exists() && !format!("{:?}", field(&resumed, "warnings")).contains(&own), "{resumed:?}");
+}
+
+/// D-125, 15: a file that appears while the part is measured stops its export. That is no fault of the part, so a
+/// resume measures it again. A part whose own file is bad is left as it is.
+#[test]
+fn a_part_whose_file_could_not_be_written_is_measured_again() {
+    let base = two_parts("programs-not-written");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main =
+        [importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"), exporting_to(3, "root:work/{serial}-b.dfq")];
+    let main = main.join(",");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    let change_at = Some((3, base.join("A-b.dfq"), "somebody's".to_owned()));
+    let (mut t, _) = open_desk(&base, false, Script { change_at, ..Script::default() });
+    let rows = [("part2", "A"), ("bad", "B")].map(|(file, n)| obj(&[input(file), ("serial", s(n))]));
+    let ask = obj(&[("bindings", CValue::Arr(rows.into())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask));
+    assert_eq!(states(&ran), ["failed", "failed"], "{ran:?}");
+    let Some(CValue::Arr(runs)) = field(&ran, "runs") else { panic!() };
+    assert!(text(&runs[0], "error").contains("no run replaces a file"), "{ran:?}");
+    let first = text(&runs[0], "run_id");
+    drop(t);
+    let shown = done(send(&mut open(&base, false), "program.get_run_state@1", obj(&[("run", s(&first))])));
+    assert_eq!((text(&shown, "state"), field(&shown, "can_resume")), ("failed".into(), Some(CValue::Bool(true))));
+    let was = std::fs::read(base.join("A.dfq")).unwrap();
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded", "failed"], "{resumed:?}");
+    assert_eq!(text_in(&resumed, "warnings", "code"), ["other_names"]);
+    let Some(CValue::Arr(again)) = field(&resumed, "runs") else { panic!() };
+    assert_eq!(field(&again[0], "attempts"), Some(CValue::Arr(vec![s(&first)])));
+    assert_eq!(field(&again[1], "run_id"), field(&runs[1], "run_id"), "the bad file is not read again");
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), was);
+    assert_eq!(std::fs::read(base.join("A-b.dfq")).unwrap(), b"somebody's");
+    let again = refused(send(&mut open(&base, false), "program.resume_batch@1", obj(&[]))).1;
+    assert!(again.starts_with("batch_complete"), "{again}");
+}
+
+/// D-125, 11 and 15: the names of the files are known before a run also where a parameter gives them, so the rules
+/// of a resume hold for them too.
+#[test]
+fn a_name_that_a_parameter_gives_follows_the_rules_of_a_resume() {
+    let base = two_parts("programs-name-of-a-parameter");
+    let mut t = open(&base, true);
+    let html = ("report.export_html", r#""name":{"literal":"{serial}.html"}"#);
+    let csv = ("report.export_csv", r#""base":{"literal":"{serial}"}"#);
+    let mut digest = reporting(&mut t, &base, &[html, csv]);
+    for (n, arg, name) in [(2, "name", "page"), (3, "base", "tables")] {
+        let ask = [
+            ("arg", s(arg)),
+            ("expected_digest", s(&digest)),
+            ("name", s(name)),
+            ("program", s(WRITTEN)),
+            ("step", s(&written_step(n))),
+        ];
+        digest = text(&go(&mut t, "program.lift_value@1", &ask).1, "draft_digest");
+    }
+    // Without a serial there is no name.
+    assert!(refused(try_out(&mut t, &digest, &[input("part2")])).1.starts_with("serial_missing"));
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(3), ..Script::default() });
+    let cut = done(send(&mut t, "program.run_batch@1", batch_of(&["A", "B"])));
+    assert_eq!(states(&cut), ["cancelled", "pending"], "{cut:?}");
+    drop(t);
+    std::fs::write(base.join("B.html"), "somebody's").unwrap();
+    let resumed = resume(&base);
+    assert_eq!(states(&resumed), ["succeeded", "failed"], "{resumed:?}");
+    let told = text_in(&resumed, "warnings", "message").concat();
+    let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+    let end = text(&runs[0], "run_id").rsplit('-').next().unwrap().to_owned();
+    for name in ["A.html".to_owned(), format!("A-resumed-{end}.html"), format!("A-resumed-{end}-01.csv")] {
+        assert!(told.contains(&name) && base.join(&name).exists(), "{name}: {told}");
+    }
+    let error = text(&runs[1], "error");
+    assert!(error.contains("output_unusable") && error.contains("B.html"), "{error}");
+    std::fs::rename(base.join("B.html"), base.join("B-of-somebody.html")).unwrap();
+    assert_eq!(states(&resume(&base)), ["succeeded", "succeeded"]);
+    assert!(words_of(&std::fs::read(base.join("B.html")).unwrap()).contains("0.0345"));
+}
+
+/// A small disk, for as long as it is held.
+#[cfg(target_os = "linux")]
+struct SmallDisk(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl SmallDisk {
+    fn sudo(args: &[&str]) -> bool {
+        let run = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+        run(std::process::Command::new(args[0]).args(&args[1..]))
+            || run(std::process::Command::new("sudo").arg("-n").args(args))
+    }
+
+    /// `None` after it has said so.
+    fn at(at: std::path::PathBuf, kib: usize) -> Option<SmallDisk> {
+        std::fs::create_dir_all(&at).unwrap();
+        let (place, size) = (at.to_str().unwrap(), format!("size={kib}k,mode=777"));
+        if SmallDisk::sudo(&["mount", "-t", "tmpfs", "-o", &size, "tmpfs", place]) {
+            return Some(SmallDisk(at));
+        }
+        assert!(std::env::var_os("FID_NEEDS_SMALL_DISK").is_none(), "this user may not mount a disk");
+        eprintln!("skipped: no right to mount a small disk");
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        SmallDisk::sudo(&["umount", self.0.to_str().unwrap()]);
+    }
+}
+
+/// D-125, 15: every export that a program can have says `internal/storage` on a full disk, by which a batch that is
+/// resumed measures the part again, and leaves nothing behind. With space it writes.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_export_says_that_the_disk_is_full() {
+    let base = two_parts("programs-small-disk");
+    let Some(small) = SmallDisk::at(base.join("small"), 64) else { return };
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let things = shared_things(&mut t, &[("$PROJ".to_string(), project)]);
+    std::fs::write(
+        base.join("in/k.dfq"),
+        "K0100 1\nK1001 BRACKET\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 1,5\n",
+    )
+    .unwrap();
+    let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
+    go(&mut t, "import.results_aqdef@1", &part);
+    let qif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/qif/json/cmd/ok.json");
+    std::fs::copy(qif, base.join("in/qif.json")).unwrap();
+    go(&mut t, "import.qif_json@1", &[("source", s("root:in/qif.json"))]);
+    let document = of_type(&mut t, "qif.document").remove(0);
+    let files = || all_files(&small.0).len();
+    let exports = ARGUMENTS.iter().filter(|(c, _)| c.starts_with("export.") || c.starts_with("report.export_"));
+    let mut tried = 0;
+    for (name, args) in exports {
+        // The full disk is a root of its own, whose names have no placeholder outside of a run.
+        let args = args.replace("root:work", "root:small").replace("{run}", "x");
+        let args = if *name == "export.qif_json" { args.replace("$E", &document) } else { args };
+        let ask = given(&args, &things);
+        // This one writes into a folder that has to be there.
+        if *name == "export.results_piweb" {
+            std::fs::create_dir(small.0.join("x")).unwrap();
+        }
+        std::fs::write(small.0.join("fill"), vec![1; 64 << 10]).unwrap();
+        let e = send(&mut t, &format!("{name}@1"), ask.clone());
+        let why = (detail(&e, "bus_code"), detail(&e, "bus_reason"));
+        assert_eq!(why, (Some("internal".into()), Some("storage".into())), "{name}: {e:?}");
+        assert_eq!(files(), 1, "{name}");
+        std::fs::remove_file(small.0.join("fill")).unwrap();
+        done(send(&mut t, &format!("{name}@1"), ask));
+        assert!(files() > 0, "{name}");
+        for file in std::fs::read_dir(&small.0).unwrap().map(|e| e.unwrap().path()) {
+            if file.is_dir() {
+                std::fs::remove_dir_all(file).unwrap()
+            } else {
+                std::fs::remove_file(file).unwrap()
+            }
+        }
+        tried += 1;
+    }
+    assert!(tried >= 9, "{tried}");
+}
+
+/// D-125, 15: the disk of the project has no room for the files of a part. The rows stay open, whichever copy failed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_part_whose_file_has_no_room_in_the_project_is_measured_again() {
+    let base = two_parts("programs-project-disk");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = importing(1, INPUT_1);
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    // The files have a column that nobody asks for, so that they need room.
+    let mut any = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut part = || {
+        // Numbers that no compression makes short (xorshift64).
+        let mut long = || {
+            let mut out = String::new();
+            while out.len() < 60 << 10 {
+                any ^= any << 13;
+                any ^= any >> 7;
+                any ^= any << 17;
+                out += &any.to_string();
+            }
+            out
+        };
+        let rows: String = (0..32).map(|i| format!("N{i:02};0,0345;mm;{}\n", long())).collect();
+        let file = format!("characteristic_id;actual;unit;note\n{rows}");
+        std::fs::write(base.join("in/part2.csv"), &file).unwrap();
+        file.len()
+    };
+    std::fs::rename(base.join("p"), base.join("moved")).unwrap();
+    let Some(disk) = SmallDisk::at(base.join("p"), 48 << 10) else { return };
+    let copied = std::process::Command::new("cp").arg("-a").arg(base.join("moved/.")).arg(&disk.0).status();
+    assert!(copied.unwrap().success());
+    // Whichever write finds the disk full, no part is lost.
+    let mut kinds = std::collections::BTreeSet::new();
+    for (step, more) in [0, 16, 48, 96, 144, 250, 500, 800, 1300].into_iter().enumerate() {
+        // Each part is another file, since the project keeps one content once.
+        let left = part() + (more << 10);
+        let fill = |bytes: usize| std::fs::write(disk.0.join("fill"), vec![1; bytes]);
+        let mut size = 48 << 20;
+        while fill(size).is_err() {
+            size -= 64 << 10;
+        }
+        fill(size - left).unwrap();
+        let ask = batch_of(&[&format!("S{step}")]);
+        let ran = send(&mut open(&base, false), "program.run_batch@1", ask);
+        std::fs::remove_file(disk.0.join("fill")).unwrap();
+        let Some(ran) = ran.result else {
+            kinds.insert("the call".to_owned());
+            assert_eq!(states(&resume(&base)), ["succeeded"]);
+            continue;
+        };
+        if states(&ran) == ["failed"] {
+            let Some(CValue::Arr(runs)) = field(&ran, "runs") else { panic!() };
+            kinds.insert(text(&runs[0], "error").chars().take(40).collect());
+            assert_eq!(states(&resume(&base)), ["succeeded"], "{ran:?}");
+        }
+    }
+    assert!(kinds.len() >= 2, "{kinds:?}");
+}
+
+/// Without an ID, a resume takes the batch that was cut off before one whose part could not write its file.
+#[test]
+fn a_batch_that_was_cut_off_comes_before_one_that_could_not_write() {
+    let base = two_parts("programs-cut-first");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let cut = done(send(&mut t, "program.run_batch@1", batch_of(&["A"])));
+    assert_eq!(states(&cut), ["cancelled"]);
+    drop(t);
+    let change_at = Some((2, base.join("B.dfq"), "somebody's".to_owned()));
+    let (mut t, _) = open_desk(&base, false, Script { change_at, ..Script::default() });
+    let other = done(send(&mut t, "program.run_batch@1", batch_of(&["B"])));
+    assert_eq!(states(&other), ["failed"]);
+    drop(t);
+    for batch in [cut, other] {
+        assert_eq!(text(&resume(&base), "batch_id"), text(&batch, "batch_id"));
+    }
+}
+
+/// D-125, 13: a run that goes past a step says nothing of it, so the step is still compared with the run that carried
+/// it out. An import and an export can give other numbers with another `fid` too.
+#[test]
+fn a_run_that_goes_past_a_step_does_not_hide_that_it_may_have_changed() {
+    let base = two_parts("programs-past-a-step");
+    let mut t = open(&base, true);
+    let params = format!(r#"{},{{"name":"write","required":true,"type":"boolean"}}"#, file_param("input_1", "part1"));
+    let choice = format!(
+        r#"{{"branches":[{{"body":[{}],"cond":"write"}}],"else_body":[],"kind":"if","step_id":"{}"}}"#,
+        exporting_to(3, OUT),
+        written_step(2)
+    );
+    let main = format!("{},{choice}", importing(1, INPUT_1));
+    let doc = format!(r#"{MAPPED},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    let run = |t: &mut Track, write: bool| {
+        let binding = [("input_1", s("root:in/part2.csv")), ("write", CValue::Bool(write))];
+        let ran = done(send(
+            t,
+            "program.run@1",
+            obj(&[("binding", obj(&binding)), ("program", s(WRITTEN)), ("serial", s("S"))]),
+        ));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    let mut t = open_older(&base, Script::default());
+    assert_eq!(run(&mut t, true), "");
+    drop(t);
+    let mut t = open(&base, false);
+    assert!(run(&mut t, false).contains("whether step 1 still calculates as then"));
+    assert_eq!(run(&mut t, false), "");
+    assert!(run(&mut t, true).contains("whether step 3 still calculates as then"));
+    assert_eq!(run(&mut t, true), "");
+}
+
+/// D-125, 13: a new version of the program has the same steps under new IDs, and another `fid` runs it.
+#[test]
+fn a_new_version_of_a_program_does_not_hide_that_a_step_may_have_changed() {
+    let base = two_parts("programs-new-ids");
+    let param = file_param("input_1", "part1");
+    let version = |first: u32| {
+        let main = format!("{},{}", importing(first, INPUT_1), exporting_to(first + 1, OUT));
+        format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#)
+    };
+    let run = |t: &mut Track| {
+        let ran = done(send(t, "program.run@1", obj(&[input("part2"), ("program", s(WRITTEN)), ("serial", s("S"))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    let mut t = open(&base, true);
+    let digest = written(&mut t, &base, &version(1));
+    release(&mut t, &digest);
+    drop(t);
+    assert_eq!(run(&mut open_older(&base, Script::default())), "");
+    let mut t = open(&base, true);
+    done(life(&mut t, "open_draft", WRITTEN, &digest));
+    let shared = format!(r#""shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
+    let next = version(11).replacen(r#""title":"T""#, &format!(r#"{shared},"title":"T""#), 1);
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{next}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let import = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &import).1, "draft_digest");
+    release(&mut t, &digest);
+    assert!(run(&mut t).contains("whether steps 1, 2 still calculate as then"));
+    assert_eq!(run(&mut t), "");
+}
+
+/// D-125, 14: what an operator entered and what the caller gave are inputs of this part. A value of a variant was
+/// written with the program and is none.
+#[test]
+fn a_run_says_what_came_from_an_answer_or_a_value_and_not_from_a_variant() {
+    let base = two_parts("programs-came-from");
+    let mut t = open(&base, true);
+    let ask = format!(
+        r#"{{"descriptor":{{"fields":[{{"label":"Points","name":"read","response":"text"}}],"format":"operator-v1","prompt":"Read."}},"kind":"operator","step_id":"{}"}}"#,
+        written_step(1)
+    );
+    let set = |n: u32, name: &str, of: &str| {
+        format!(
+            r#"{{"args":{{"coordinates":{{"expr":"{of}"}},"name":{{"literal":"{name}"}},"unit":{{"literal":"mm"}}}},"command":"geo.create_point_set","kind":"invoke","major":1,"step_id":"{}"}}"#,
+            written_step(n)
+        )
+    };
+    let main = [ask, set(2, "a", "read"), set(3, "b", "given")].join(",");
+    let params = r#"{"name":"given","required":true,"type":"string"}"#;
+    let variants = r#"{"binding":{"given":"0 0 0; 1 0 0"},"name":"V"}"#;
+    let read = r#"{"name":"read","type":"string"}"#;
+    let doc = format!(
+        r#""meta":{{"title":"T"}},"params":[{params}],"variants":[{variants}],"variables":[{read}],"subroutines":[],"main":[{main}]"#
+    );
+    let digest = written(&mut t, &base, &doc);
+    drop(t);
+    let rows = |more: (&str, CValue)| {
+        let answers = vec![obj(&[("read", s("0 0 0; 0 2 0"))])];
+        let (mut t, _) = open_desk(&base, true, Script { answers, ..Script::default() });
+        let ran = done(try_out(&mut t, &digest, &[more]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        drop(t);
+        let all = entries(&base.join("p"));
+        let branch = text(&ran, "branch");
+        let end = all.iter().find(|e| e.0 == branch && e.1 == "project.finalise_run").unwrap();
+        let Some(CValue::Arr(rows)) = field(&end.2, "from_inputs") else { panic!("{end:?}") };
+        let mut got: Vec<_> = rows.iter().map(|r| [text(r, "step"), text(r, "parameter"), text(r, "input")]).collect();
+        got.sort();
+        got.dedup();
+        got
+    };
+    let row = |n: u32, input: &str| [written_step(n), "coordinates".to_owned(), input.to_owned()];
+    let answered = row(2, &format!("answer:{}", written_step(1)));
+    let given = obj(&[("given", s("0 0 0; 1 0 0"))]);
+    assert_eq!(rows(("binding", given)), [answered.clone(), row(3, "given")]);
+    assert_eq!(rows(("variant", s("V"))), [answered]);
+}
+
+/// D-125, 13: the commands that need no word about their calculation are commands of a program whose registry row
+/// has none. Every other command without one counts as one of which nobody can tell.
+#[test]
+fn a_command_that_calculates_nothing_names_nothing() {
+    use std::collections::BTreeSet;
+    let defs = fid_compose::workspace_defs().unwrap();
+    for id in fid_run::recalc::NO_CALCULATION {
+        let def = defs.iter().find(|d| d.id == *id).unwrap_or_else(|| panic!("{id}"));
+        assert!(def.algorithms.is_empty(), "{id}");
+    }
+    let harmless = |id: &str| fid_run::recalc::NO_CALCULATION.contains(&id);
+    let stages = fid_program::stage::ALLOWED.iter().chain(&fid_program::stage::CONDITIONAL);
+    let allowed: BTreeSet<&str> = stages.filter_map(|c| c.split('@').next()).collect();
+    let nameless = defs.iter().filter(|d| allowed.contains(d.id.as_str()) && d.algorithms.is_empty());
+    let nameless: BTreeSet<&str> = nameless.map(|d| d.id.as_str()).filter(|id| !harmless(id)).collect();
+    // This list only becomes shorter: a new command that calculates names its calculations in the registry.
+    let known = "accept.check_fixes accept.import_timing align.create_frame align.set_parent \
+        cloud.estimate_normals cloud.merge_clouds cloud.orient_normals cloud.register_global \
+        cloud.register_pair cloud.remove_outliers cloud.split_cloud cloud.subsample_count \
+        cloud.subsample_curvature cloud.subsample_grid cloud.subsample_random compare.edge_trim \
+        compare.extreme_search compare.point_add_label compare.point_add_labels_extremes \
+        compare.section_compare compare.section_create compare.section_fit_slice \
+        compare.section_slice_cloud compare.surface_actual compare.surface_bin compare.surface_cad \
+        compare.surface_preview compare.thickness_material compare.thickness_stats \
+        compare.thickness_wall export.cad_step export.mesh_3mf export.qif_json export.results_aqdef \
+        export.results_piweb geo.build_lod geo.convert_chunks geo.create_point_set geo.describe_body \
+        geo.evaluate_curve geo.evaluate_surface geo.extract_nominal geo.invert_point geo.project_points \
+        geo.validate_body import.mesh_3mf import.qif_json import.results_aqdef import.results_csv \
+        import.score_fidelity mesh.check_defects mesh.clip_box mesh.clip_halfspace mesh.close \
+        mesh.cut_curve mesh.cut_plane mesh.cut_selection mesh.delete_selection mesh.fill_hole \
+        mesh.fill_holes mesh.invert_normals mesh.isolate_selection mesh.merge_meshes \
+        mesh.polygonize_cloud mesh.polygonize_scans mesh.refine mesh.remove_noise mesh.remove_spikes \
+        mesh.repair mesh.select_curvature mesh.select_on_surface mesh.select_patch mesh.select_visible \
+        mesh.smooth mesh.thin migrate.fill_form migrate.import_form rdl.check_suite rdl.run_selftest \
+        unc.bind_instrument_model unc.bind_model unc.declare_uncertainty unc.derive_circle_model";
+    assert_eq!(nameless, known.split_whitespace().collect::<BTreeSet<_>>());
+}
+
+/// D-125, 16 and 17: two rows with one serial and different files are told, and whoever looks for a batch in the
+/// wrong place hears where it is.
+#[test]
+fn a_batch_tells_of_one_serial_twice_and_an_agent_of_the_other_branch() {
+    let base = two_parts("programs-one-serial");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = importing(1, INPUT_1);
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    let nothing = refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1;
+    assert_eq!(nothing, "batch_not_found: main has no such batch");
+    let rows = [("part1", "A"), ("part2", "B"), ("part2", "A")].map(|(f, n)| obj(&[input(f), ("serial", s(n))]));
+    let ask = obj(&[("bindings", CValue::Arr(rows.into())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask.clone()));
+    let told = text_in(&ran, "warnings", "message").concat();
+    assert!(told.contains("rows 1, 3 have the serial A and different files"), "{told}");
+    assert!(!told.contains("the serial B"), "{told}");
+    drop(t);
+    done(send(&mut agent_session(&base, "robot"), "program.run_batch@1", ask));
+    for agent in [true, false] {
+        let mut t = if agent { agent_session(&base, "robot") } else { open(&base, false) };
+        let why = refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1;
+        assert!(why.starts_with("batch_complete") && why.contains("started on agent/robot/1"), "{why}");
+    }
+}
+
+/// Every file below `at`, but for the project, with what it holds. Links are not followed.
+fn all_files(at: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(at).unwrap().map(|e| e.unwrap()) {
+        let (path, kind) = (e.path(), e.file_type().unwrap());
+        if kind.is_dir() && !["p", "in"].contains(&e.file_name().to_str().unwrap()) {
+            out.extend(all_files(&path));
+        } else if kind.is_file() {
+            out.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    out
+}
+
+/// D-125, 11: whatever became of the folders and links between the runs, a run and a resume leave every file that is
+/// there as it is, and every part that was cut off can be measured again.
+#[cfg(unix)]
+#[test]
+fn no_run_and_no_resume_touches_a_file_that_is_there() {
+    // The same numbers in every run (xorshift64).
+    fn below(any: &mut u64, n: u64) -> u64 {
+        *any ^= *any << 13;
+        *any ^= *any >> 7;
+        *any ^= *any << 17;
+        *any % n
+    }
+    // More of them: `MOVED_SEEDS="5 104" cargo test -p fid-compose --test programs no_run_and_no_resume`.
+    let seeds = std::env::var("MOVED_SEEDS").unwrap_or_else(|_| "1 4".into());
+    let seeds: Vec<u64> = seeds.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    let mut resumed = 0;
+    for seed in seeds[0]..=seeds[1] {
+        let base = two_parts(&format!("programs-moved-{seed}"));
+        let folders = ["out", "out2", "out/in-it"].map(|f| base.join(f));
+        folders.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        let cur = base.join("cur");
+        std::os::unix::fs::symlink(&folders[0], &cur).unwrap();
+        let mut t = open(&base, true);
+        let main = [
+            importing(1, INPUT_1),
+            exporting_to(2, "root:work/cur/{serial}.dfq"),
+            exporting_to(3, "root:work/out/{serial}-b.dfq"),
+        ];
+        let (param, main) = (file_param("input_1", "part1"), main.join(","));
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        drop(t);
+        let mut any = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut log = vec![format!("seed {seed}")];
+        for step in 0..14 {
+            let what = if step == 13 { 6 } else { below(&mut any, 7) };
+            let serial = ["A", "a", "B"][below(&mut any, 3) as usize];
+            let before = all_files(&base);
+            let mut moved = false;
+            let say = match what {
+                0 | 1 => {
+                    let (mut t, _) = open_desk(
+                        &base,
+                        false,
+                        Script { cancel_at: Some(2 + (below(&mut any, 2) as usize)), ..Script::default() },
+                    );
+                    let rows = CValue::Arr(vec![obj(&[input("part2"), ("serial", s(serial))])]);
+                    let e = send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))]));
+                    format!("batch of {serial}: {:?}", e.result.map(|v| states(&v)))
+                }
+                2 => {
+                    let ask = [input("part2"), ("program", s(WRITTEN)), ("serial", s(serial))];
+                    let e = send(&mut open(&base, false), "program.run@1", obj(&ask));
+                    format!("run of {serial}: {:?}", e.outcome)
+                }
+                3 => {
+                    let to = &folders[below(&mut any, 3) as usize];
+                    std::fs::remove_file(&cur).unwrap();
+                    std::os::unix::fs::symlink(to, &cur).unwrap();
+                    format!("cur leads to {to:?}")
+                }
+                4 => {
+                    moved = true;
+                    std::fs::rename(&folders[0], base.join(format!("old-{step}"))).unwrap();
+                    std::fs::create_dir_all(&folders[2]).unwrap();
+                    "out moved away".to_owned()
+                }
+                5 => {
+                    moved = true;
+                    std::fs::rename(&folders[0], base.join("x")).unwrap();
+                    std::fs::rename(&folders[1], &folders[0]).unwrap();
+                    std::fs::rename(base.join("x"), &folders[1]).unwrap();
+                    std::fs::create_dir_all(&folders[2]).unwrap();
+                    "out and out2 exchanged".to_owned()
+                }
+                _ => {
+                    let mut said = Vec::new();
+                    loop {
+                        let e = send(&mut open(&base, false), "program.resume_batch@1", obj(&[]));
+                        let Some(ended) = e.result else { break };
+                        let (now, run) = (all_files(&base), states(&ended));
+                        // A row that never ran is refused if its name is taken; one that was cut off is not.
+                        let CValue::Obj(o) = &ended else { panic!() };
+                        let CValue::Arr(rows) = &o["runs"] else { panic!() };
+                        let tried = format!("{:?}", field(&rows[0], "attempts")) != "Some(Arr([]))";
+                        assert!(run == ["succeeded"] || !tried, "{ended:?}\n{log:#?}");
+                        resumed += usize::from(run == ["succeeded"]);
+                        said.push(format!("{run:?}, {} files", now.len()));
+                        if run != ["succeeded"] {
+                            break;
+                        }
+                    }
+                    format!("resumed: {said:?}")
+                }
+            };
+            log.push(say);
+            let after = all_files(&base);
+            if moved {
+                let content = |all: &std::collections::BTreeMap<_, Vec<u8>>| all.len();
+                assert_eq!(content(&before), content(&after));
+            } else {
+                for (file, held) in &before {
+                    assert_eq!(after.get(file), Some(held), "{file:?}\n{log:#?}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+    assert!(resumed > 0);
+}
+
+/// The run that measures a part again also finds under its other name what an earlier step of it wrote.
+#[test]
+fn a_run_with_other_names_reads_its_own_files() {
+    let base = two_parts("programs-own-other");
+    // Files are read from an approved folder for reading only, so the folder is approved for both.
+    let row = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+    };
+    let rows = [row("work", "export", &base), row("in", "import", &base.join("in")), row("back", "import", &base)];
+    let mut h = host(confirming_host(), PortKind::Cli, Roots::from_value(&CValue::Arr(rows.to_vec())).unwrap());
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let back = format!(
+        r#"{{"args":{{"create_missing":{{"literal":true}},"source":{{"literal":"root:back/{{serial}}.dfq"}}}},"command":"import.results_aqdef","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(3)
+    );
+    let main = format!("{},{},{back}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    std::fs::write(base.join("A.dfq"), "no result at all").unwrap();
+    let ask = [input("part2"), ("serial", s("A"))];
+    assert!(refused(try_out(&mut t, &digest, &ask)).1.starts_with("output_unusable"));
+    let ran = done(try_out(&mut t, &digest, &[&ask[..], &[("other_names", CValue::Bool(true))]].concat()));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), b"no result at all");
+}
+
+/// One file under two serials, the file of the recorded part, and a file that names another part than the serial:
+/// the answer, the list of runs and the report say so, and what the import warned of.
+#[test]
+fn a_run_says_what_speaks_against_its_file() {
+    let base = two_parts("programs-same-file");
+    let mut t = open(&base, true);
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("C")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, OUT));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    std::fs::copy(base.join("in/part2.csv"), base.join("in/copy.csv")).unwrap();
+    for (file, serial, said) in [
+        ("part1", "SN-7", Some("was imported into the project without a run before")),
+        ("part2", "SN-8", None),
+        ("part2", "SN-8", None),
+        ("copy", "SN-9", Some("root:in/copy.csv was read before for serial SN-8")),
+    ] {
+        let ran = done(try_out(&mut t, &digest, &[input(file), ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let told = text_in(&ran, "warnings", "message");
+        assert_eq!(told.len(), usize::from(said.is_some()), "{serial}: {told:?}");
+        assert!(told.iter().all(|t| t.contains(said.unwrap())), "{told:?}");
+        let state = go(&mut t, "program.get_run_state@1", &[("run", s(&text(&ran, "run_id")))]).1;
+        assert_eq!(field(&state, "warnings"), field(&ran, "warnings"));
+    }
+
+    // A file that says itself which part it is of, with a field that the import does not know.
+    let rows = "K0100 1\nK1001 SN-3\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 1,010\nK0014/1/1 X7\n";
+    std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let main = [
+        step(1, "import.results_aqdef", r#""create_missing":{"literal":true},"source":{"expr":"input_1"}"#),
+        step(
+            2,
+            "report.apply_template",
+            r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#,
+        ),
+        step(
+            3,
+            "report.export_html",
+            r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b2.report_id"},"root":{"literal":"root:work"}"#,
+        ),
+    ];
+    let param = r#"{"name":"input_1","required":true,"type":"data_handle"}"#;
+    let main = main.join(",");
+    let doc = format!(r#""meta":{{}},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let again = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &again).1, "draft_digest");
+    let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+    let ran = done(try_out(&mut t, &digest, &[own, ("serial", s("SN-2"))]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(text_in(&ran, "warnings", "code"), ["other_part", "import_warning"], "{ran:?}");
+    let told = text_in(&ran, "warnings", "message");
+    // The piece is another one; the kind of part says nothing, since no other is known here.
+    assert!(told[0].contains("names the piece X7") && !told[0].contains("SN-3"), "{told:?}");
+    assert!(told[1].contains("kfield_unmapped (K0014/1/1 X7"), "{told:?}");
+    let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
+    let warned = shown.find("names the piece X7").unwrap_or_else(|| panic!("{shown}"));
+    assert!(warned < shown.find("1 value").or(shown.find("The only value")).unwrap(), "{shown}");
+
+    // The name of the part alone: the kind of part, until a run has had its serial there.
+    let mut run = |name: &str, value: &str, serial: &str| {
+        let rows =
+            format!("K0100 1\nK1001 {name}\nK1900 source_software=C 1\nK2001/1 C01\nK2142/1 mm\nK0001/1/1 {value}\n");
+        std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+        let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+        let ran = done(try_out(&mut t, &digest, &[own, ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    assert_eq!(run("Bracket", "1,011", "SN-20"), "");
+    assert_eq!(run("Bracket", "1,012", "SN-21"), "");
+    assert_eq!(run("SN-22", "1,013", "SN-22"), "");
+    assert!(run("SN-22", "1,014", "SN-23").contains("names the part SN-22, and the run was started for serial SN-23"));
+    assert!(run("sn-24", "1,015", "SN-24").contains("as sn-24 and the run as SN-24"));
+    // The kind of part of the earlier runs is still no serial.
+    assert_eq!(run("Bracket", "1,016", "SN-25"), "");
+}
+
+/// D-125, 12: the runs of a program had one kind of part, so a file of another kind speaks against it each time, also
+/// without a serial, and one stray file does not make a serial of the kind. A file without any characteristic that
+/// the project knows is told too.
+#[test]
+fn a_run_says_that_its_file_is_of_another_kind_of_part() {
+    let base = two_parts("programs-other-kind");
+    let mut t = open(&base, true);
+    let main = format!(
+        r#"{{"args":{{"create_missing":{{"literal":true}},"source":{{"expr":"input_1"}}}},"command":"import.results_aqdef","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(1)
+    );
+    let param = r#"{"name":"input_1","required":true,"type":"data_handle"}"#;
+    let doc = format!(r#""meta":{{}},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let mut value = 0;
+    let mut run = |t: &mut Track, name: &str, characteristic: &str, serial: Option<&str>| {
+        value += 1;
+        let name = if name.is_empty() { String::new() } else { format!("K1001 {name}\n") };
+        let rows = format!(
+            "K0100 1\n{name}K1900 source_software=C 1\nK2001/1 {characteristic}\nK2142/1 mm\nK0001/1/1 1,{value:03}\n"
+        );
+        std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+        let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+        let serial = serial.map(|n| ("serial", s(n)));
+        let ran = done(try_out(t, &digest, &[own].into_iter().chain(serial).collect::<Vec<_>>()));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    // The first file has the serial in place of the kind.
+    assert_eq!(run(&mut t, "S-1", "A", Some("S-1")), "");
+    assert!(run(&mut t, "BRACKET", "A", Some("S-2")).contains("names the part BRACKET, and the run was started for"));
+    assert_eq!(run(&mut t, "BRACKET", "A", Some("S-3")), "");
+    assert_eq!(run(&mut t, "BRACKET", "A", None), "");
+    for serial in [Some("S-4"), Some("S-5"), None] {
+        let told = run(&mut t, "HOUSING", "A", serial);
+        assert!(told.contains("the part HOUSING"), "{serial:?}: {told}");
+    }
+    assert_eq!(run(&mut t, "BRACKET ", "A", Some("S-6")), "");
+    // The project itself has a value of A, and the file has only B.
+    let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
+    go(&mut t, "import.results_aqdef@1", &part);
+    let told = run(&mut t, "BRACKET", "B", Some("S-7"));
+    let strange = "has the characteristic B, and none that the project knows, such as A";
+    assert!(told.contains(strange), "{told}");
+    // True of every row of a batch, it is told once.
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let row = |n: u32| {
+        let rows =
+            format!("K0100 1\nK1001 BRACKET\nK1900 source_software=C 1\nK2001/1 B\nK2142/1 mm\nK0001/1/1 2,00{n}\n");
+        std::fs::write(base.join(format!("in/k{n}.dfq")), rows).unwrap();
+        obj(&[("inputs", obj(&[("input_1", s(&format!("root:in/k{n}.dfq")))])), ("serial", s(&format!("T-{n}")))])
+    };
+    let ask = obj(&[("bindings", CValue::Arr((1..4).map(row).collect())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask));
+    let told: Vec<String> = text_in(&ran, "warnings", "message").into_iter().filter(|m| m.contains(strange)).collect();
+    assert!(told.len() == 1 && told[0].starts_with("rows 1, 2, 3: "), "{told:?}");
+}
+
+/// A host of an older `fid`, made of other sources.
+fn open_older(base: &Path, script: Script) -> Track {
+    let older = Composition::workspace().unwrap().with_sources(fid_types::Digest::from_bytes([9; 32]));
+    let desk = Desk(Arc::new(Mutex::new(script)), RunControl::new());
+    let host = fid_compose::InProcessHost::with_host(plain_host(), PortKind::Cli, both_roots(base), older);
+    let mut h = host.unwrap().with_run_desk(Box::new(desk));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// D-125, 13: the rest of a batch that another version of `fid` started says of which step nobody can tell whether it
+/// calculates as then. The next run is like the last one and says nothing. A fit names its calculation, which is the
+/// same in both, so nothing is said of it.
+#[test]
+fn a_run_says_that_a_step_may_calculate_otherwise_than_before() {
+    let base = two_parts("programs-recalculated");
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    go(&mut t, "import.mesh_3mf@1", &[("source", s("root:in/cube.3mf"))]);
+    let cube = meshes(&mut t).remove(0);
+    let from = record(&mut t).0;
+    go(&mut t, "mesh.smooth@1", &[("max_displacement", CValue::Num(0.001)), ("mesh", s(&cube))]);
+    let table = [("template", s("tmpl:char-table")), ("title", s("Plane"))];
+    let report = text(&go(&mut t, "report.apply_template@1", &table).1, "report_id");
+    let page = [("name", s("page.html")), ("resolved", s(&report)), ("root", s("root:work"))];
+    let to = go(&mut t, "report.export_html@1", &page).0;
+    let mut make = || {
+        let range = [("from", s(&from)), ("shared", CValue::Arr(vec![s(&cube)])), ("to", s(&to))];
+        let made = go(&mut t, "program.from_journal@1", &range).1;
+        let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+        let lifted = [("expected_digest", s(&digest)), ("program", s(&id))];
+        let digest = text(&go(&mut t, "program.lift_parameters@1", &lifted).1, "draft_digest");
+        (id, digest)
+    };
+    let (id, digest) = make();
+    let (other, other_digest) = make();
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+    let mut t = open_older(&base, Script::default());
+    let first = done(send(&mut t, "program.run@1", obj(&[("program", s(&id)), ("serial", s("A"))])));
+    assert_eq!(text(&first, "outcome"), "succeeded", "{first:?}");
+    drop(t);
+    let mut t = open_older(&base, Script { cancel_at: Some(1), ..Script::default() });
+    let rows = CValue::Arr(["B", "C"].map(|n| obj(&[("serial", s(n))])).into());
+    let cut = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&cut), ["cancelled", "pending"], "{cut:?}");
+    drop(t);
+
+    let trial = |id: &str, digest: &str| {
+        obj(&[("program", s(id)), ("program_digest", s(digest)), ("trial", CValue::Bool(true))])
+    };
+    let told = |v: &CValue| text_in(v, "warnings", "message").concat();
+    let changed = "nobody can tell whether steps 1, 3 still calculate as then";
+    // Neither a run that did not succeed nor one of another program is the last run.
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(4), ..Script::default() });
+    let stopped = done(send(&mut t, "program.run@1", trial(&id, &digest)));
+    assert_eq!((text(&stopped, "outcome").as_str(), told(&stopped).contains(changed)), ("cancelled", true));
+    drop(t);
+    let mut t = open(&base, false);
+    assert_eq!(told(&done(send(&mut t, "program.run@1", trial(&other, &other_digest)))), "");
+    let tried = done(send(&mut t, "program.run@1", trial(&id, &digest)));
+    assert!(told(&tried).contains(changed), "{tried:?}");
+    let ended = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&ended), vec!["succeeded"; 2], "{ended:?}");
+    let shown = done(send(&mut t, "program.show_batch@1", obj(&[("batch", s(&text(&cut, "batch_id")))])));
+    for answer in [&ended, &shown] {
+        let all = String::from_utf8(fid_canon::to_canonical_bytes(answer).unwrap()).unwrap();
+        assert_eq!(all.matches(changed).count(), 1, "{all}");
+        assert!(all.contains("algorithm_changed"), "{all}");
+    }
+    let next = done(send(&mut t, "program.run@1", obj(&[("program", s(&id))])));
+    assert_eq!((text(&next, "outcome"), told(&next)), ("succeeded".into(), String::new()));
+    // The pages of the trial and of the first part after the change have it at their top.
+    let pages = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path());
+    let pages = pages.filter(|p| p.extension().is_some_and(|x| x == "html"));
+    let told = pages.filter(|p| std::fs::read_to_string(p).unwrap().contains(changed)).count();
+    assert_eq!(told, 2);
+}
+
 /// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a
 /// refused entry.
 #[test]
@@ -3794,23 +5183,83 @@ fn a_resume_finds_the_batch_that_was_cut_off() {
     let cut = done(send(&mut t, "program.run_batch@1", batch(&["A", "B"])));
     assert_eq!(states(&cut), ["cancelled", "pending"]);
     drop(t);
-    // The second is cut off too, and its first file then gets in the way: its resume ends with that.
+    // The second is cut off too, and a file gets in the way of its other row: its resume ends with that.
     let (mut t, _) = open_desk(&base, false, cancelled());
     let later = done(send(&mut t, "program.run_batch@1", batch(&["C", "D"])));
     drop(t);
-    std::fs::write(base.join("C.dfq"), "in the way").unwrap();
+    std::fs::write(base.join("D.dfq"), "in the way").unwrap();
     let mut t = open(&base, false);
     let resume = |t: &mut Track| done(send(t, "program.resume_batch@1", obj(&[])));
     let ended = resume(&mut t);
     assert_eq!(
         (text(&ended, "batch_id"), states(&ended)),
-        (text(&later, "batch_id"), vec!["failed".into(), "succeeded".into()])
+        (text(&later, "batch_id"), vec!["succeeded".into(), "failed".into()])
     );
     let first = resume(&mut t);
     assert_eq!((text(&first, "batch_id"), states(&first)), (text(&cut, "batch_id"), vec!["succeeded".into(); 2]));
-    std::fs::remove_file(base.join("C.dfq")).unwrap();
+    std::fs::remove_file(base.join("D.dfq")).unwrap();
     let last = resume(&mut t);
     assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
+}
+
+/// D-072: what an agent took into main can be undone in one step, and is still on its branch. If a release or a
+/// batch came with it, undo says so and changes nothing: runs and files refer to them.
+#[test]
+fn undo_takes_the_work_of_an_agent_out_of_main() {
+    let base = temp_dir("programs-agent-undo");
+    let dir = new_project(&base);
+    record(&mut open(&base, false));
+    let state = |t: &mut Track| done(send(t, "project.list_elements@1", obj(&[])));
+    let known = |t: &mut Track, id: &str| send(t, "program.check@1", obj(&[("program_id", s(id))])).outcome;
+    let before = state(&mut open(&base, false));
+    let mut t = agent_session(&base, "robot");
+    done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
+    let points = parse(POINTS.as_bytes()).unwrap();
+    done(send(&mut t, "geo.create_point_set@1", obj(&[("name", s("own")), ("points", points)])));
+    let made = done(send(&mut t, "program.record_stop@1", obj(&[])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let review = [("all_unadopted", CValue::Bool(true)), ("program", s(&id)), ("reviewed_digest", s(&digest))];
+    done(send(&mut t, "program.adopt_steps@1", obj(&review)));
+    done(life(&mut t, "register", &id, &digest));
+    let branches = || journal_headers(&dir).into_iter().filter_map(|h| text_at(&h, &["branch"]));
+    let own = branches().rfind(|b| b.starts_with("agent/")).unwrap();
+    let ask = promotion(&mut t, &own);
+    done(send(&mut t, "journal.promote_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let with = state(&mut t);
+    assert_ne!(with, before);
+    assert_eq!(known(&mut t, &id), Outcome::Computed);
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    assert_eq!((state(&mut t), known(&mut t, &id)), (before, Outcome::Failed));
+    done(send(&mut t, "journal.redo@1", obj(&[])));
+    assert_eq!((state(&mut t), known(&mut t, &id)), (with, Outcome::Computed));
+    drop(t);
+
+    let mut t = agent_session(&base, "another");
+    done(life(&mut t, "release", &id, &digest));
+    let rows = CValue::Arr(vec![obj(&[]), obj(&[])]);
+    let all = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&all), ["succeeded", "succeeded"], "{all:?}");
+    let own = branches().rfind(|b| b.starts_with("agent/")).unwrap();
+    let ask = promotion(&mut t, &own);
+    done(send(&mut t, "journal.promote_branch@1", ask));
+    drop(t);
+    let mut t = open(&base, false);
+    let (reason, _) = refused(send(&mut t, "journal.undo@1", obj(&[])));
+    assert!(["not_undoable", "released_record"].contains(&reason.as_str()), "{reason}");
+    let shown = done(send(&mut t, "program.show_batch@1", obj(&[("batch", s(&text(&all, "batch_id")))])));
+    assert_eq!(states(&shown), ["succeeded", "succeeded"]);
+    // Every branch replays: main with the moves over the promotions, those of the agents, and those of the runs.
+    let all: std::collections::BTreeSet<String> = branches().collect();
+    assert_eq!(all.iter().filter(|b| b.starts_with("run/")).count(), 2, "{all:?}");
+    for branch in &all {
+        let report = done(send(&mut t, "journal.replay_exact@1", obj(&[("branch", s(branch))])));
+        let said = text_in(&report, "entries", "outcome");
+        // The branch of a run is not replayed yet, and says so.
+        assert_eq!(said.contains(&"IDENTICAL".to_owned()), !branch.starts_with("run/"), "{branch}: {report:?}");
+        assert!(said.iter().all(|o| ["IDENTICAL", "NOT_REPLAYABLE"].contains(&o.as_str())), "{branch}: {report:?}");
+    }
 }
 
 /// The folds of `fid-compose` module `seen` against the journal's own full reads, over a project with
@@ -3965,7 +5414,35 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 132] = [
+const ARGUMENTS: [(&str, &str); 157] = [
+    ("decide.evaluate_rule", r#"{"result":"C01"}"#),
+    ("decide.explain_decision", r#"{"result":"C01"}"#),
+    ("unc.explain_result", r#"{"result":"C01"}"#),
+    ("unc.compare_methods", r#"{"result":"C01","seed":1}"#),
+    ("unc.propagate_auto", r#"{"result":"C01","seed":1}"#),
+    (
+        "unc.propagate_commit",
+        r#"{"result":"C01","seed":1,"statement":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+    ),
+    ("cloud.group_clouds", r#"{"clouds":["$E","$E2"],"name":"N"}"#),
+    ("cloud.merge_clouds", r#"{"clouds":["$E","$E2"]}"#),
+    ("cloud.register_pair", r#"{"fixed":"$E","moving":"$E2"}"#),
+    ("cloud.split_cloud", r#"{"by":"scan","cloud":"$E"}"#),
+    ("compare.section_create", r#"{"actual":"$M","definition":"single:z=5mm"}"#),
+    ("compare.section_slice_cloud", r#"{"cloud":"$E","definition":"single:z=0","thickness":0.001}"#),
+    ("compare.thickness_wall", r#"{"max_thickness":0.02,"source":"$M"}"#),
+    ("mesh.check_defects", r#"{"mesh":"$M"}"#),
+    ("mesh.clip_box", r#"{"max":[0.005,1,1],"mesh":"$M","min":[-1,-1,-1]}"#),
+    ("mesh.clip_halfspace", r#"{"mesh":"$M","normal":[1,0,0],"point":[0.005,0,0]}"#),
+    ("mesh.close", r#"{"mesh":"$M"}"#),
+    ("mesh.cut_plane", r#"{"mesh":"$M","normal":[1,0,0],"point":[0.005,0,0],"side":"both"}"#),
+    ("mesh.invert_normals", r#"{"mesh":"$M"}"#),
+    ("mesh.merge_meshes", r#"{"meshes":["$M"]}"#),
+    ("mesh.refine", r#"{"max_edge":0.005,"mesh":"$M"}"#),
+    ("mesh.repair", r#"{"mesh":"$M"}"#),
+    ("mesh.select_curvature", r#"{"max":"1","mesh":"$M","min":"-1"}"#),
+    ("mesh.select_on_surface", r#"{"distance":0.001,"mesh":"$M","reference":"$M"}"#),
+    ("mesh.thin", r#"{"mesh":"$M","target_triangles":4}"#),
     (
         "align.run_rps_vector",
         r#"{"points":[{"locked":true,"name":"A","nominal":[0,0,0],"source":{"Hit":{"element":"$E"}},"vector":[0,0,1]}]}"#,
@@ -4204,8 +5681,13 @@ fn given(args: &str, things: &[(String, String)]) -> CValue {
 
 /// Those the check refuses with the arguments they get here, so that they never reach a run, and with what:
 /// they name a file or a thing that this project does not have.
-const NOT_SENT: [(&str, &str); 2] =
-    [("migrate.check_source", "bad_arguments"), ("report.apply_template", "not_stage_bound")];
+const NOT_SENT: [(&str, &str); 3] = [
+    ("migrate.check_source", "bad_arguments"),
+    ("report.apply_template", "not_stage_bound"),
+    // The digest of a statement is that of one measurement: a program takes it from the step that calculates it
+    // (`a_recorded_uncertainty_is_attached_to_the_next_part`).
+    ("unc.propagate_commit", "foreign_element"),
+];
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
@@ -4213,11 +5695,12 @@ const REFUSED_WITH_RESULTS: [(&str, &str); 10] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    // The result of the run is found, and no model is bound to its characteristic.
+    ("unc.compare_methods", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     (
         "unc.derive_circle_model",
         "not_least_squares: the circle comes from construct.build_circle.centre_axis_radius@1.0.0; only the diameter of a least-squares circle follows from its points in a straight line",
     ),
-    // The result of the run is found, and no model is bound to its characteristic.
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_budget", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
@@ -4349,7 +5832,7 @@ fn every_command_inside_a_run(explicit: bool) {
     assert_eq!(not_sent, expected, "explicit {explicit}");
     assert_eq!(with_results, pairs(&REFUSED_WITH_RESULTS), "explicit {explicit}");
     // Of the others, most do their work and are not only refused for what they were given.
-    assert!(fine >= 70, "explicit {explicit}: {fine}");
+    assert!(fine >= 80, "explicit {explicit}: {fine}");
     println!("explicit {explicit}: {fine} succeeded");
 }
 
@@ -5018,6 +6501,39 @@ fn a_report_says_what_the_second_part_lacks() {
     // A row without its value stops the run, and there is no report.
     let ran = done(try_out(&mut t, &digest, &[input("empty"), ("serial", s("SN-4"))]));
     assert_eq!((text(&ran, "outcome").as_str(), base.join("SN-4.html").exists()), ("failed", false), "{ran:?}");
+}
+
+/// D-072: what somebody entered while the program ran stands in the report under the name of who entered it, and
+/// as what it is: no measurement of the program.
+#[test]
+fn a_report_says_who_entered_a_value() {
+    let base = two_parts("programs-report-entered");
+    let mut t = open(&base, true);
+    let digest = reporting(&mut t, &base, &[("report.export_html", r#""name":{"literal":"{serial}.html"}"#)]);
+    let gauge = format!(
+        r#""main":[{{"descriptor":{{"fields":[{{"name":"gap","quantity_kind":"length","response":"quantity","unit":"mm"}}],"format":"operator-v1","prompt":"Read the gap."}},"kind":"operator","step_id":"{}"}},"#,
+        written_step(8)
+    );
+    let file = base.join("in/prog.json");
+    let asking = std::fs::read_to_string(&file).unwrap().replace(r#""main":["#, &gauge);
+    std::fs::write(&file, asking).unwrap();
+    let import = [("source", s("root:in/prog.json")), ("expected_digest", s(&digest))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &import).1, "draft_digest");
+    drop(t);
+    let mut t = agent_session(&base, "robot");
+    let ran = done(try_out(&mut t, &digest, &[input("part2"), ("serial", s("SN-2"))]));
+    let answer = [
+        ("answer", obj(&[("gap", obj(&[("unit", s("mm")), ("value", s("20.10"))]))])),
+        ("iteration_path", CValue::Arr(vec![])),
+        ("run", s(&text(&ran, "run_id"))),
+        ("step_id", s(&written_step(8))),
+    ];
+    let end = done(send(&mut t, "program.answer_step@1", obj(&answer)));
+    assert_eq!(text_at(&end, &["result", "outcome"]).as_deref(), Some("succeeded"), "{end:?}");
+    let shown = words_of(&std::fs::read(base.join("SN-2.html")).unwrap());
+    let line = "Entered: gap|";
+    let (_, after) = shown.split_once(line).unwrap_or_else(|| panic!("{shown}"));
+    assert!(after.contains("20.10 mm. Entered by the assistant robot"), "{shown}");
 }
 
 /// D-125, 6: the tables of an earlier export are in the way before anything is measured, and an export that

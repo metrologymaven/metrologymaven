@@ -46,7 +46,7 @@ Running released programs on new data. A run binds a released Command Program to
 
 ## Requirements
 
-- **REQ-AUTO.RUN-001** A run shall bind only a released program, and if the program is draft, registered or deprecated, then the run shall be refused unless a human starts it as a trial run, which shall be marked as such in its run record.
+- **REQ-AUTO.RUN-001** A run shall bind only a released program, and if the program is draft, registered or deprecated, then the run shall be refused unless it is started as a trial run (draft, registered) or with the override (deprecated), which shall be marked as such in its run record; who starts it makes no difference (D-072).
 - **REQ-AUTO.RUN-002** Every run shall produce its own journal branch and a run record holding the program digest, the parameter binding, the input data digests and the run's outcome.
 - **REQ-AUTO.RUN-003** When a run finishes, the system shall be able to compare its journal with a chosen reference run and report, per step, `IDENTICAL`, `EQUIVALENT`, `DIVERGENT` or `NOT_REPLAYABLE`.
 - **REQ-AUTO.RUN-004** If a step marked not re-targetable is reached in a re-targeted run, then the run shall stop at that step with a typed error rather than apply the recorded selection to new data.
@@ -76,7 +76,7 @@ BIND (binding and run record), EXEC (run orchestration over the interpreter), CM
 The split separates **deciding a run may happen** (BIND: lifecycle, binding, record), **making it happen** (EXEC for one run, BATCH for many, PLAY for an operator), and **judging what happened** (CMP). TABLE is separate because it is a pure data mapping shared by batch input and batch output and can be finished before any execution exists.
 
 Alternatives considered:
-- **BIND inside EXEC.** Rejected: the preconditions (released only, human trial runs, deprecation override) are policy that EXEC, BATCH and PLAY must all apply identically; a library leaf keeps one copy.
+- **BIND inside EXEC.** Rejected: the preconditions (released only, trial runs, deprecation override) are policy that EXEC, BATCH and PLAY must all apply identically; a library leaf keeps one copy.
 - **PLAY as a VIZ concern only.** Rejected: the restriction "nothing outside the program" must hold in the engine, not only in the kiosk screens, or any other client could bypass it.
 - **TABLE inside BATCH.** Rejected: the mapping is testable without running anything, and SA.MP.03 (spreadsheet interaction) is about the table contract, not batch control.
 

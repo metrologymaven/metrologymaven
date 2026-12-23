@@ -8,7 +8,7 @@
 //! command decides nothing, and says of nothing that it conforms.
 
 use crate::bus::{invariant, schema, text, RunProject};
-use crate::play::state::{remarks, standing, warnings_of, Standing, WARNINGS};
+use crate::play::state::{remarks_of, standing, warnings_of, Standing, WARNINGS};
 use crate::record::{run_stage, RunRecord};
 use fid_bus::error::{BusError, Detail, NotFoundReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
@@ -107,8 +107,8 @@ const DEF: &str = r#"{
 /// The schema of the warnings here: those of a run, and what this answer leaves out.
 fn warned() -> String {
     WARNINGS.replace(
-        r#""steps_missing","unrecorded_files""#,
-        r#""cut","nothing_listed","steps_missing","unrecorded_files""#,
+        r#""algorithm_changed","import_warning","other_part","same_file","steps_missing","unrecorded_files""#,
+        r#""algorithm_changed","cut","import_warning","nothing_listed","other_part","same_file","steps_missing","unrecorded_files""#,
     )
 }
 
@@ -178,7 +178,7 @@ fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) ->
             ("value", e.value.as_ref().filter(&mut short).cloned().unwrap_or(CValue::Null)),
         ])
     };
-    let mut warnings = warnings_of(remarks(run.steps_missing(), run.unrecorded().len()));
+    let mut warnings = warnings_of(remarks_of(run));
     warnings.extend(warnings_of(left_out(found)));
     let elements: Vec<CValue> = found.elements.iter().take(MAX_ROWS).map(element).collect();
     if no_room > 0 {

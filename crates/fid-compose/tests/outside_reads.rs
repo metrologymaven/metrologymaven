@@ -97,6 +97,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/pins.rs", RUNS),
     ("fid-compose/src/programs.rs", NOT_AUDITED),
     ("fid-compose/src/quality.rs", STUDY),
+    ("fid-compose/src/run_jobs.rs", SURFACE),
     ("fid-compose/src/refdata.rs", NOT_AUDITED),
     ("fid-compose/src/session.rs", OBSERVED),
     ("fid-compose/src/suites.rs", SUITES),

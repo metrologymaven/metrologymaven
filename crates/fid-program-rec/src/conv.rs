@@ -331,7 +331,12 @@ pub(crate) fn convert_if(
                 let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
                 let args = versioned.as_ref().unwrap_or(args);
                 let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
-                let elements_of = naming(def, args, own);
+                // The step gets the digest of its own part from a step before it.
+                let mut naming_args = args.clone();
+                if (c.command.as_str(), c.major) == (ATTACH, 1) {
+                    naming_args.remove("statement");
+                }
+                let elements_of = naming(def, &naming_args, own);
                 identities(&elements_of, &mut named);
                 fixed_identities(&elements_of, &mut fixed);
                 used.extend(named.intersection(&elements.shared).cloned());
@@ -424,11 +429,16 @@ pub(crate) fn convert_if(
             seen.entry(m).or_insert(step.is_some().then_some(i));
         }
         let Some(args) = step else { continue };
-        let args = args.iter().map(|(k, v)| (k.clone(), Arg::Literal(v.clone()))).collect();
+        let mut args: BTreeMap<String, Arg> = args.iter().map(|(k, v)| (k.clone(), Arg::Literal(v.clone()))).collect();
+        let source = || Some(StepSource { entry: c.entry, principal: c.principal.clone() });
+        if (c.command.as_str(), c.major) == (ATTACH, 1) {
+            let before = calculated(&mut args, id, program_id, main.len());
+            steps.push(WrittenStep { step: before.step_id, source: source() });
+            main.push(before);
+        }
         let kind = StepKind::Invoke { command: c.command.clone(), major: c.major, args, bind: None };
         main.push(Step { step_id: id, kind });
-        let source = StepSource { entry: c.entry, principal: c.principal.clone() };
-        steps.push(WrittenStep { step: id, source: Some(source) });
+        steps.push(WrittenStep { step: id, source: source() });
     }
     if main.is_empty() {
         return Err(ConvError::RangeEmpty);
@@ -461,6 +471,22 @@ pub(crate) fn convert_if(
         main,
     };
     Ok(Converted { program, steps, skipped })
+}
+
+/// Attaches the uncertainty that a command before it calculated and named by its digest.
+const ATTACH: &str = "unc.propagate_commit";
+
+/// The step that calculates the uncertainty for `args` of an [`ATTACH`], which then takes the digest from it: the
+/// recorded one is that of the recorded part, and the journal has no entry of a command that only calculates.
+fn calculated(args: &mut BTreeMap<String, Arg>, attach: Uuid7, program: Uuid7, at: usize) -> Step {
+    let compared = matches!(args.get("kind"), Some(Arg::Literal(CValue::Str(k))) if k == "compared");
+    let command = if compared { "unc.compare_methods" } else { "unc.propagate_auto" };
+    let name = format!("calculated_{at}");
+    let given = ["result", "seed"].iter().filter_map(|k| Some(((*k).to_owned(), args.get(*k)?.clone()))).collect();
+    args.insert("statement".to_owned(), Arg::Expr(format!("{name}.statement_digest")));
+    let own = Digest::from_bytes(fid_canon::digest_bytes(format!("calculated before {attach}").as_bytes()).0);
+    let kind = StepKind::Invoke { command: command.to_owned(), major: 1, args: given, bind: Some(name) };
+    Step { step_id: step_id(program, &own), kind }
 }
 
 /// The name of the file a handle or a path leads to.

@@ -23,7 +23,9 @@
 //! [`RunHost::show`]. The session's [`RunDesk`] answers operator steps;
 //! a `fid` process has none.
 
-use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
+use crate::compose::{Composition, ForkedBus, OpenProject};
+use crate::control::CallControl;
+use crate::leftovers::{may_be_there, written};
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -34,8 +36,9 @@ use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
-use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag};
+use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, CancelFlag};
 use fid_canon::{CValue, Digest as EntryHash};
+use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::check::run_may_issue;
 use fid_program::interp::RunEvent;
@@ -46,13 +49,17 @@ use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::CommandRef;
 use fid_run::batch::{batch_with_runs, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
+use fid_run::play::answer::OperatorStep;
 use fid_run::play::control::RunControl;
-use fid_run::play::live::{noted, BatchNow, RowNow};
+use fid_run::play::going::whereabouts;
+use fid_run::play::live::{noted, BatchNow, RowNow, RunInfo};
 use fid_run::play::said::{refusal, said};
 use fid_run::play::state::{warnings, INTERRUPTED};
+use fid_run::record::OTHER_PART;
+use fid_run::steps::SentStep;
 use fid_run::{
-    execute_run, open_run_target, run_params, run_stage, BatchPlace, FinalOutcome, Live, Progress, RunBus, RunCtx,
-    RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
+    execute_run, open_run_target, run_branch, run_params, run_stage, BatchPlace, FinalOutcome, Live, Note, Outcome,
+    Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
 };
 use fid_types::{CommandId, SideEffect};
 use std::cell::RefCell;
@@ -73,14 +80,22 @@ struct Session<'a> {
     run: RefCell<Option<(String, ForkedBus)>>,
     /// The files the run recorded, before its steps read them.
     pins: Arc<Pins>,
+    record: RunRecord,
+    /// What the imports of the run warned of.
+    imports: RefCell<Vec<Note>>,
     /// Of the caller. It stops the step that runs, and the run at the next one.
     cancel: Arc<dyn CancelFlag>,
 }
 
 impl Session<'_> {
+    /// Where the caller works besides the run: `main`, or the branch of an agent.
+    fn home(&self) -> Result<String, BusError> {
+        home(self.open, &self.port.borrow())
+    }
+
     /// Moves the port to the bus of `branch`; the run's bus is composed when it is first needed.
     fn attach(&self, branch: &str) -> Result<(), BusError> {
-        let bus = if branch == WORKING_BRANCH {
+        let bus = if !of_run(branch) {
             Arc::clone(self.working)
         } else {
             let mut run = self.run.borrow_mut();
@@ -94,6 +109,36 @@ impl Session<'_> {
         };
         self.port.borrow_mut().attach(bus).map_err(|e| wire(&e))
     }
+
+    /// Puts the port back where the caller works.
+    fn leave(&self) -> Result<(), BusError> {
+        self.port.borrow_mut().attach(Arc::clone(self.working)).map_err(|e| wire(&e))
+    }
+}
+
+/// The branch that the caller of `port` works on: its own if it is an agent that has one, else `main`.
+fn home(open: &OpenProject, port: &LocalPort) -> Result<String, BusError> {
+    open.branch_of(port.caller().map_err(|e| wire(&e))?)
+}
+
+fn of_run(branch: &str) -> bool {
+    BranchName::parse(branch).is_ok_and(|b| b.is_run())
+}
+
+impl Session<'_> {
+    /// The names in the results of the run, and what they say against its serial.
+    fn names(&self) -> Result<(Vec<String>, Option<String>), BusError> {
+        let run = self.run.borrow();
+        let (branch, forked) = run.as_ref().ok_or_else(|| invariant("the run has no branch"))?;
+        let head = self.open.record.branch_head(branch)?.ok_or_else(|| invariant("the run has no entry"))?;
+        let at = forked.revision(fid_types::Digest::from_bytes(head.0))?;
+        let stage = run_stage(self.open.namespace(), self.record.run_id());
+        let stage = fid_project::Uuid::parse(&stage).map_err(|_| invariant("the stage of a run"))?;
+        let (tree, view) = (at.tree.tree(), at.view.as_ref());
+        let named = crate::interop::records::named(tree, view, &stage)?;
+        let against = crate::part_names::other_part(tree, view, &stage, &self.record)?;
+        Ok((named.parts.into_iter().chain(named.pieces).collect(), against))
+    }
 }
 
 /// An API error as the bus error it came from.
@@ -103,7 +148,7 @@ fn wire(e: &fid_bus_api::ApiError) -> BusError {
 
 impl RunBus for Session<'_> {
     fn working_branch(&self, _: &Principal) -> Result<String, BusError> {
-        Ok(WORKING_BRANCH.to_owned())
+        self.home()
     }
 
     fn branch_head(&self, branch: &str) -> Result<Option<EntryHash>, BusError> {
@@ -117,8 +162,19 @@ impl RunBus for Session<'_> {
         runs_at(&host, forked.view()?.as_ref(), run_id)
     }
 
+    fn sources(&self) -> Option<fid_types::Digest> {
+        self.composition.free_parts().sources
+    }
+
     fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
         self.pins.unrecorded()
+    }
+
+    fn notes(&self) -> (Vec<Note>, Vec<String>) {
+        // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
+        let (names, against) = self.names().unwrap_or_default();
+        let against = against.map(|text| Note { code: OTHER_PART, text });
+        (against.into_iter().chain(self.imports.borrow().iter().cloned()).collect(), names)
     }
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
@@ -127,7 +183,7 @@ impl RunBus for Session<'_> {
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
         let name = inv.command.name();
-        if branch != WORKING_BRANCH && run_may_issue(name) && !is_known(inv.command.as_str()) {
+        if of_run(branch) && run_may_issue(name) && !is_known(inv.command.as_str()) {
             let what = format!("{NOT_STAGE_BOUND}: nobody has said whether {name} keeps to the run's stage");
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
         }
@@ -144,13 +200,16 @@ impl RunBus for Session<'_> {
             return Err(BusError::Conflict(ConflictReason::ExpectedHeadMismatch, Detail::new(&what)));
         }
         let call = BusCall { command: inv.command.clone(), params: inv.params.clone(), dry_run: false };
-        let manifest = self.open.programs(self.composition.free_parts(), WORKING_BRANCH).parsed_manifest()?;
+        let manifest = self.open.programs(self.composition.free_parts(), branch).parsed_manifest()?;
         let def = manifest.commands.get(&CommandRef { id: name.to_owned(), major: inv.command.major() });
         let writes = def.is_none_or(|d| !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
+        // What the host does for the run itself. No step can send these commands.
+        let own = matches!(name, "journal.create_branch" | "project.finalise_run" | "project.record_run_inputs");
         // Only a step is stopped: a run that is cancelled still has to write how it ended.
         let reply = match inv.program_step {
             Some(_) => port.call_cancellable(&call, Arc::clone(&self.cancel)),
+            None if own => port.call_for_run(&call),
             None => port.call(&call),
         };
         self.pins.on(None);
@@ -179,10 +238,15 @@ impl RunBus for Session<'_> {
                 self.pins.wrote(&file, digest);
             }
         }
+        if let Some(warned) = done.flatten().filter(|_| name.starts_with("import.")).and_then(imported) {
+            self.imports.borrow_mut().push(warned);
+        }
         match reply {
             ApiReply::Committed { entry, result } => {
                 let hash = EntryHash(entry.to_bytes());
-                let events = self.open.entry_events(branch, &hash)?;
+                // The first change of an agent makes its branch, so that is where this one is now.
+                let on = if of_run(branch) { branch.to_owned() } else { home(self.open, &port)? };
+                let events = self.open.entry_events(&on, &hash)?;
                 Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
             }
             ApiReply::Computed { result } => {
@@ -198,7 +262,7 @@ impl RunBus for Session<'_> {
     }
 
     fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
-        self.open.programs(self.composition.free_parts(), WORKING_BRANCH).identities()
+        self.open.programs(self.composition.free_parts(), &self.home()?).identities()
     }
 
     fn start_run(&self, principal: &Principal, branch: &str, record: &RunRecord) -> Result<CommandResult, BusError> {
@@ -235,6 +299,37 @@ impl RunDesk for Quiet {
     }
 }
 
+/// What an import warned of: its codes, each with the first of what it is about.
+fn imported(result: &CValue) -> Option<Note> {
+    let CValue::Obj(o) = result else { return None };
+    let text = |k: &str| if let Some(CValue::Str(t)) = o.get(k) { Some(t.as_str()) } else { None };
+    let mut found: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for (list, code) in [("warnings", "code"), ("dropped", "reason")] {
+        let Some(CValue::Arr(all)) = o.get(list) else { continue };
+        for v in all {
+            let CValue::Obj(v) = v else { continue };
+            let Some(CValue::Str(code)) = v.get(code) else { continue };
+            let detail = match v.get("detail") {
+                Some(CValue::Obj(d)) => d.get("text"),
+                other => other,
+            };
+            let detail = if let Some(CValue::Str(t)) = detail { t.as_str() } else { "" };
+            found.entry(code).or_insert((0, detail)).0 += 1;
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let one = |(code, (n, detail)): (&&str, &(usize, &str))| {
+        let detail: String = detail.chars().take(60).collect();
+        let more = n.saturating_sub(1);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!("{code} ({detail}{more})")
+    };
+    let all = found.iter().map(one).collect::<Vec<_>>().join(", ");
+    Some(Note { code: "import_warning", text: format!("The import of {} says: {all}.", text("source")?) })
+}
+
 /// The files that the answer of a report export lists: `file` or `files`, each with root, name and digest.
 fn receipts(result: Option<&CValue>) -> Vec<(String, Option<fid_types::Digest>)> {
     let Some(CValue::Obj(o)) = result else { return Vec::new() };
@@ -249,6 +344,68 @@ fn receipts(result: Option<&CValue>) -> Vec<(String, Option<fid_types::Digest>)>
         (Some(CValue::Arr(files)), _) => files.iter().filter_map(one).collect(),
         (_, Some(file)) => one(file).into_iter().collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The desk of the session, and whoever asked for the program hears how far it is.
+struct Telling<'a> {
+    desk: &'a mut dyn RunDesk,
+    asked: &'a CallControl,
+    run: Option<Arc<RunInfo>>,
+    /// The largest fraction so far: a loop goes back in the program, and a report does not.
+    said: f64,
+}
+
+impl RunHost for Telling<'_> {
+    fn event(&mut self, event: &RunEvent, progress: Option<Progress>) {
+        self.desk.event(event, progress);
+    }
+
+    fn wait(&mut self, reason: &str) {
+        self.desk.wait(reason);
+    }
+
+    fn operator(&mut self, step: &mut OperatorStep<'_>) -> bool {
+        self.desk.operator(step)
+    }
+
+    fn sent(&mut self, steps: &[SentStep]) {
+        self.desk.sent(steps);
+    }
+
+    fn show(&mut self, live: Live) {
+        match &live {
+            Live::Run(run) => self.run = Some(Arc::clone(run)),
+            Live::Step(now) => {
+                if let Some((fraction, stage)) = self.run.as_ref().map(|run| far(run, now.index)) {
+                    self.said = self.said.max(fraction);
+                    self.asked.report(self.said, &stage);
+                }
+            }
+            Live::Batch(_) | Live::Done(_) | Live::Ended(_) => {}
+        }
+        self.desk.show(live);
+    }
+}
+
+impl RunDesk for Telling<'_> {
+    fn control(&mut self) -> RunControl {
+        self.desk.control()
+    }
+}
+
+/// How far a program is when its step `index` starts, in the whole batch if it is a row of one.
+fn far(run: &RunInfo, index: usize) -> (f64, String) {
+    let (steps, before) = (run.steps.len().max(1), index.saturating_sub(1));
+    let title = run.steps.iter().find(|s| s.index == index).map_or("", |s| s.title.as_str());
+    let part = before as f64 / steps as f64;
+    let step = format!("step {index} of {steps}: {title}");
+    match run.batch {
+        Some(b) => {
+            let fraction = (b.row.saturating_sub(1) as f64 + part) / b.count.max(1) as f64;
+            (fraction, format!("part {} of {}, {step}", b.row, b.count))
+        }
+        None => (part, step),
     }
 }
 
@@ -279,9 +436,10 @@ pub(crate) fn run(
     working: &Arc<LocalBus>,
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
-    (call, cancel): (&BusCall, Arc<dyn CancelFlag>),
+    (call, asked, cancel): (&BusCall, &CallControl, Arc<dyn CancelFlag>),
 ) -> Result<ApiReply, BusError> {
     let place = Place { composition, open, working, control: desk.control(), cancel };
+    let desk = &mut Telling { desk, asked, run: None, said: 0.0 };
     if call.command.as_str() != PROGRAM_RUN {
         return batch(&place, port, desk, call);
     }
@@ -289,9 +447,9 @@ pub(crate) fn run(
         Ok(record) => record,
         Err(refusal) => return Ok(refusal),
     };
-    let version = version_of(&record);
+    let (version, whereabouts) = (version_of(&record), whereabouts(&record));
     let (entry, branch, outcome) = one(&place, port, desk, record, None)??;
-    let result = Some(answer(&branch, run_stage(open.namespace(), outcome.run_id), version, &outcome));
+    let result = Some(answer((&branch, &whereabouts), run_stage(open.namespace(), outcome.run_id), version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
 
@@ -342,10 +500,12 @@ fn one(
         port: RefCell::new(port),
         run: RefCell::new(None),
         pins,
+        record: record.clone(),
+        imports: RefCell::default(),
         cancel: Arc::clone(cancel),
     };
     let done = steps(&session, record, &principal, control, (desk, batch));
-    let back = session.attach(WORKING_BRANCH);
+    let back = session.leave();
     let ran = done?;
     back?;
     Ok(ran)
@@ -369,9 +529,11 @@ fn batch(
         _ => None,
     };
     let id = id.ok_or_else(|| invariant("the batch has no ID"))?;
-    let host = place.open.programs(place.composition.free_parts(), WORKING_BRANCH);
+    // An agent has its own branch from here on, if the batch was its first change.
+    let on = home(place.open, port)?;
+    let host = place.open.programs(place.composition.free_parts(), &on);
     let read = || {
-        let found = batch_with_runs(&host, place.open.view()?.as_ref(), |b, _| b.id == id)?;
+        let found = batch_with_runs(&host, place.open.view_of(&on)?.as_ref(), |b, _| b.id == id)?;
         found.ok_or_else(|| invariant("the batch is gone"))
     };
     let (batch, runs) = read()?;
@@ -409,6 +571,33 @@ fn cut_short(id: Uuid7, e: BusError) -> BusError {
     BusError::from_wire(e.code().as_str(), e.reason(), &text).unwrap_or(e)
 }
 
+/// Whether runs of row `e` were cut off or cancelled or could not write a file, and whether a file that one of them wrote may still be there
+/// ([`crate::leftovers`]).
+fn cut_before((place, on): (&Place<'_>, &str), e: &Entry) -> Result<(bool, bool), BusError> {
+    let host = place.open.programs(place.composition.free_parts(), on);
+    let runs = host.runs()?;
+    let cut = e.attempts.iter().chain(&e.run_id).filter(|r| {
+        let run = runs.get(r);
+        run.is_some_and(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled) || r.could_not_write())
+    });
+    let cut: Vec<&Uuid7> = cut.collect();
+    if cut.is_empty() {
+        return Ok((false, false));
+    }
+    let (manifest, metas) = (host.parsed_manifest()?, host.metas()?);
+    let roots = &place.composition.free_parts().roots;
+    for run in cut {
+        // The history of a branch has what came before it too: only the entries on it are its own.
+        let branch = run_branch(*run);
+        let mut done = host.history(&branch)?;
+        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+        if written(&done, &manifest).iter().any(|file| may_be_there(roots, file)) {
+            return Ok((true, true));
+        }
+    }
+    Ok((true, false))
+}
+
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
 fn rows(
     place: &Place<'_>,
@@ -419,28 +608,44 @@ fn rows(
 ) -> Result<(), BusError> {
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
     let (id, count) = (batch.id, entries.len());
+    let on = home(place.open, port)?;
     for e in entries.into_iter().filter(|e| !e.is_final()) {
         // The rows that are left stay open, so that the batch can be resumed.
         if place.cancel.is_cancelled() {
             break;
         }
         let row = e.index.saturating_add(1);
-        let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
-        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())?;
-        let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
-        let note_down = |port: &mut LocalPort, what: &str, text: &str| {
+        let note = |port: &mut LocalPort, what: &str, value: CValue| {
             let note = BTreeMap::from([
                 ("batch".to_owned(), CValue::Str(id.to_string())),
                 ("index".to_owned(), CValue::Num(e.index as f64)),
-                (what.to_owned(), CValue::Str(text.chars().take(500).collect())),
+                (what.to_owned(), value),
             ]);
             let noted = BusCall { command: command(RECORD_BATCH_RUN)?, params: CValue::Obj(note), dry_run: false };
-            match port.call(&noted) {
+            match port.call_for_run(&noted) {
                 ApiReply::Committed { .. } => Ok(()),
                 ApiReply::Failed(e) => Err(wire(&e)),
                 _ => Err(invariant("the batch record took no note")),
             }
         };
+        let note_down = |port: &mut LocalPort, what: &str, text: &str| {
+            note(port, what, CValue::Str(text.chars().take(500).collect()))
+        };
+        let (cut, there) = cut_before((place, &on), &e)?;
+        let try_out = |port: &mut LocalPort, other_names: bool| {
+            let mut params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
+            if let CValue::Obj(o) = &mut params {
+                o.extend(other_names.then(|| ("other_names".to_owned(), CValue::Bool(true))));
+            }
+            prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())
+        };
+        let mut prepared = try_out(port, there)?;
+        // A file can be there without its entry: the run was cut off between the two.
+        let taken = |e: &ApiError| e.detail().contains("output_unusable");
+        if cut && !there && matches!(&prepared, Err(ApiReply::Failed(e)) if taken(e)) {
+            prepared = try_out(port, true)?;
+        }
+        let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         // The run of the row, or why there is none.
         let ran = match prepared {
             Ok(_) if changed.is_some() => Err(changed.unwrap_or_default()),
@@ -502,9 +707,10 @@ fn steps(
     control: &RunControl,
     (desk, batch): (&mut dyn RunDesk, Option<BatchPlace>),
 ) -> Result<Result<Ran, BusError>, BusError> {
-    let host = session.open.programs(session.composition.free_parts(), WORKING_BRANCH);
+    let on = session.home()?;
+    let host = session.open.programs(session.composition.free_parts(), &on);
     let program = {
-        let state = state_at(&host, session.open.view()?.as_ref())?;
+        let state = state_at(&host, session.open.view_of(&on)?.as_ref())?;
         let (id, digest) = (record.program_id(), record.program_digest());
         let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).and_then(|p| p.to_canonical().ok());
         let stored = || bytes_of(&state, id, &digest).map(<[u8]>::to_vec);
@@ -556,7 +762,12 @@ fn steps(
 }
 
 /// The result document of a finished run.
-fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &RunOutcome) -> CValue {
+fn answer(
+    (branch, whereabouts): (&str, &str),
+    stage: String,
+    (digest, version): (CValue, CValue),
+    o: &RunOutcome,
+) -> CValue {
     let text = |s: &str| CValue::Str(s.to_owned());
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
@@ -578,7 +789,8 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("steps_missing", o.steps_missing.as_deref().map_or(CValue::Null, text)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
-        ("warnings", warnings(o.steps_missing.as_deref(), o.unrecorded_files.len())),
+        ("warnings", warnings(o)),
+        ("whereabouts", text(whereabouts)),
     ])
 }
 

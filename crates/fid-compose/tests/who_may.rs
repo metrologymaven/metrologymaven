@@ -28,10 +28,10 @@ fn name(d: &CommandDef) -> String {
     format!("{}@{}", d.id, d.major)
 }
 
-const PROGRAMS: &str = "of the programs, whose own work opens it";
 const PROFILE: &str =
     "decided on 2026-12-23 and not built: it opens to everybody when the entry and every later release say \
                        that a weaker profile came after a stronger one (TRUST.PROFILE.SELECT, Open questions)";
+const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
 const RECORDING: &str = "it records the session of the person at the computer; its handler refuses everybody else";
 const RELEASE: &str = "its definition still says so, and it keeps nobody out (REQ-UNC.RDL.FREEZE-004)";
 
@@ -39,14 +39,10 @@ const RELEASE: &str = "its definition still says so, and it keeps nobody out (RE
 const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
     ("capture.start_recording@1", RECORDING),
     ("capture.stop_recording@1", RECORDING),
-    ("program.adopt_steps@1", PROGRAMS),
-    ("program.answer_step@1", PROGRAMS),
-    ("program.deprecate@1", PROGRAMS),
-    ("program.release@1", PROGRAMS),
     ("rdl.freeze_release@1", RELEASE),
-    ("script.adopt_version@1", PROGRAMS),
-    ("script.deprecate@1", PROGRAMS),
-    ("script.release@1", PROGRAMS),
+    ("report.enter_reading@1", NOT_WIRED),
+    ("report.enter_series_reading@1", NOT_WIRED),
+    ("report.void_reading@1", NOT_WIRED),
     ("sign.set_profile@1", PROFILE),
 ];
 
@@ -112,18 +108,6 @@ fn answer(t: &mut Track, command: &str, params: &CValue) -> String {
 const KEPT_BY_HANDLER: &[(&str, &str)] = &[
     ("capture.start_recording@1", RECORDING),
     ("capture.stop_recording@1", RECORDING),
-    ("program.adopt_steps@1", PROGRAMS),
-    ("program.deprecate@1", PROGRAMS),
-    ("program.open_draft@1", PROGRAMS),
-    ("program.register@1", PROGRAMS),
-    ("program.release@1", PROGRAMS),
-    ("program.unregister@1", PROGRAMS),
-    ("script.adopt_version@1", PROGRAMS),
-    ("script.deprecate@1", PROGRAMS),
-    ("script.open_draft@1", PROGRAMS),
-    ("script.register@1", PROGRAMS),
-    ("script.release@1", PROGRAMS),
-    ("script.unregister@1", PROGRAMS),
     ("sign.set_profile@1", PROFILE),
 ];
 
@@ -133,14 +117,13 @@ const KEPT_BY_HANDLER: &[(&str, &str)] = &[
 const NOT_ON_MCP: &[&str] = &[
     "capture.attach_segment@1",
     "capture.attach_track_segment@1",
-    "program.resume_batch@1",
-    "program.run@1",
-    "program.run_batch@1",
+    "decide.set_default_rule@1",
     "project.close_project@1",
     "project.create_project@1",
     "project.finalise_run@1",
     "project.list_projects@1",
     "project.record_batch_run@1",
+    "project.record_run_inputs@1",
     "project.save_project_as@1",
     "sign.set_profile@1",
     "stats.query_results@1",
@@ -342,7 +325,8 @@ const BRANCH: &str = "an agent works on a branch of its own, and nobody else on 
 const NAMES: &str = "to name who it was";
 const NAMED: &str = "the record names the kind of an author who is no person; nothing waits for anybody";
 const SCREEN: &str = "buttons of the app, whose session is that of the person in front of it; the commands are open";
-const OF_PROGRAMS: &str = "programs and runs, which their own work opens";
+const OF_PROGRAMS: &str =
+    "what the record says of who wrote or adopted a step, and the refusal of a service or a device";
 const NOT_REACHED: &str = "no command of `fid` gets there yet: whoever wires it has to open it";
 
 /// Every place that decides by whether somebody is a person: file, number of lines, and why that is right or still so.
@@ -404,21 +388,17 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-mig/src/parallel/pair.rs", 1, NOT_REACHED),
     ("fid-mig/src/templ/adopt.rs", 1, "not to name the kind of an adopter who is a person, as before D-072"),
     ("fid-profile-cmd/src/lib.rs", 3, PROFILE),
-    ("fid-program-rec/src/adopt/command.rs", 1, OF_PROGRAMS),
-    ("fid-program-rec/src/adopt/mod.rs", 4, OF_PROGRAMS),
-    ("fid-program-rec/src/adopt/replay.rs", 1, OF_PROGRAMS),
+    ("fid-program-rec/src/adopt/event.rs", 1, "an entry names a person as entries did before D-072"),
+    ("fid-program-rec/src/adopt/mod.rs", 5, OF_PROGRAMS),
     ("fid-program-rec/src/bus.rs", 7, OF_PROGRAMS),
     ("fid-program-rec/src/edit.rs", 2, OF_PROGRAMS),
-    ("fid-program-rec/src/life/command.rs", 3, OF_PROGRAMS),
+    ("fid-program-rec/src/life/command.rs", 2, OF_PROGRAMS),
     ("fid-program-rec/src/life/replay.rs", 1, OF_PROGRAMS),
-    ("fid-program-rec/src/state.rs", 1, OF_PROGRAMS),
     ("fid-qual/src/golden.rs", 2, NOT_REACHED),
     ("fid-registry/src/manifest.rs", 1, "which commands a list is for: a person sees also those without a tool"),
     ("fid-registry/src/query.rs", 1, "which commands a list is for: a person sees also those without a tool"),
     ("fid-report/src/bind/command.rs", 2, "a person does not write on the branch of an agent"),
-    ("fid-run/src/exec/cmd.rs", 2, OF_PROGRAMS),
-    ("fid-run/src/lib.rs", 1, OF_PROGRAMS),
-    ("fid-run/src/prepare.rs", 1, OF_PROGRAMS),
+    ("fid-run/src/play/going.rs", 1, "to say on which branch the results of an agent are"),
     ("fid-scan-cpt/src/lib.rs", 1, "which branch holds a result; on the bus everybody has the one of the call"),
     ("fid-shell/src/tree/problems.rs", 2, SCREEN),
     ("fid-store/src/privacy.rs", 2, "the two reserved commands"),

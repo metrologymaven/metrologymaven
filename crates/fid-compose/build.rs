@@ -39,33 +39,69 @@ fn digest(bytes: &[u8]) -> String {
     format!("sha256:{hex}")
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../..").canonicalize()?;
-    let mut open = vec![root.join("crates/fid-kernel")];
-    let mut crates = BTreeSet::new();
+/// As [`dependencies`], with those of every platform, so that the digest is the same on all of them. A crate that
+/// this does not read is missed, and then a change of it alone looks like the same program.
+fn dependencies_anywhere(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let paths = dependencies::anywhere(&fs::read_to_string(dir.join("Cargo.toml"))?);
+    Ok(paths.iter().map(|p| dir.join(p).canonicalize()).collect::<Result<_, _>>()?)
+}
+
+type Dependencies = fn(&Path) -> Result<Vec<PathBuf>, Box<dyn Error>>;
+
+/// `first` and every crate that it depends on by a path.
+fn closure(first: PathBuf, dependencies: Dependencies) -> Result<BTreeSet<PathBuf>, Box<dyn Error>> {
+    let (mut open, mut crates) = (vec![first], BTreeSet::new());
     while let Some(dir) = open.pop() {
         if crates.insert(dir.clone()) {
             open.extend(dependencies(&dir)?);
         }
     }
+    Ok(crates)
+}
+
+/// Each source of `crates` with its digest.
+fn sources<'a>(
+    root: &Path,
+    crates: impl Iterator<Item = &'a PathBuf>,
+) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     let mut lines = BTreeMap::new();
-    let commands = root.join("crates/fid-unc");
-    for dir in crates.iter().chain([&commands]) {
+    for dir in crates {
         println!("cargo::rerun-if-changed={}", dir.display());
         let mut found = Vec::new();
         files(dir, true, &mut found)?;
         for file in found {
-            let name = file.strip_prefix(&root)?.to_str().ok_or("a kernel source has a name that is no text")?;
+            let name = file.strip_prefix(root)?.to_str().ok_or("a kernel source has a name that is no text")?;
             lines.insert(name.replace('\\', "/"), digest(&fs::read(&file)?));
         }
     }
+    Ok(lines)
+}
+
+fn of_lines(lines: &BTreeMap<String, String>) -> String {
+    let list: String = lines.iter().map(|(name, digest)| format!("{digest} {name}\n")).collect();
+    digest(list.as_bytes())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let root = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../..").canonicalize()?;
+    let crates = closure(root.join("crates/fid-kernel"), dependencies)?;
+    let commands = root.join("crates/fid-unc");
+    let mut lines = sources(&root, crates.iter().chain([&commands]))?;
     // What every crate inherits: the edition, the lints and the profiles.
     println!("cargo::rerun-if-changed={}", root.join("Cargo.toml").display());
     lines.insert("Cargo.toml".to_owned(), digest(&fs::read(root.join("Cargo.toml"))?));
     let names: Vec<_> = crates.iter().filter_map(|c| c.strip_prefix(&root).ok()?.to_str()).collect();
     println!("cargo::rustc-env=FID_KERNEL_CRATES={}", names.join(" ").replace('\\', "/"));
-    let list: String = lines.iter().map(|(name, digest)| format!("{digest} {name}\n")).collect();
-    println!("cargo::rustc-env=FID_KERNEL_SOURCES={}", digest(list.as_bytes()));
+    println!("cargo::rustc-env=FID_KERNEL_SOURCES={}", of_lines(&lines));
+    // Everything that the commands are made of, by which a run knows that another program made the last one.
+    let own = closure(root.join("crates/fid-compose"), dependencies_anywhere)?;
+    let names: Vec<_> = own.iter().filter_map(|c| c.strip_prefix(&root).ok()?.to_str()).collect();
+    println!("cargo::rustc-env=FID_CRATES={}", names.join(" ").replace('\\', "/"));
+    let mut all = sources(&root, own.iter())?;
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        all.insert(file.to_owned(), digest(&fs::read(root.join(file))?));
+    }
+    println!("cargo::rustc-env=FID_SOURCES={}", of_lines(&all));
     println!("cargo::rerun-if-changed={}", root.join("Cargo.lock").display());
     println!("cargo::rustc-env=FID_LOCKFILE={}", digest(&fs::read(root.join("Cargo.lock"))?));
     let rustc = Command::new(env::var("RUSTC")?).arg("-V").output()?;

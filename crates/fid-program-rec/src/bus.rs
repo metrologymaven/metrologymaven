@@ -6,11 +6,8 @@
 //! Nothing is kept between calls, so undo, redo and reopening need no code here. What the state
 //! view does not hold comes through [`ProgramHost`], which the composition root implements.
 //!
-//! **Branch.** The state is that of the project's working branch ([`ProgramHost::branch`]), where
-//! people release programs. The branch rule of `AUTO.REC.LIFE` therefore refuses a lifecycle
-//! command by anyone but a person there (`not_agent_branch`); an agent's own branch has no
-//! program state in this build, and its request reaches a person through the bus's
-//! pending-request flow.
+//! **Branch.** The state is that of the branch the call works on ([`ProgramHost::branch`]): `main`, or the own
+//! branch of an agent.
 //!
 //! **Errors.** The library's stable code starts the detail of the bus error, whose own code and
 //! reason are the closest of the bus catalogue.
@@ -242,9 +239,7 @@ pub(crate) fn from_life(e: &LifeError) -> BusError {
             BusError::Precondition(PreconditionReason::False, d)
         }
         LifeError::Conflict { .. } => BusError::Conflict(ConflictReason::HeadMoved, d),
-        LifeError::Journal { .. } | LifeError::RequestFailed { .. } | LifeError::Internal { .. } => {
-            BusError::Internal(InternalReason::HandlerFailed, d)
-        }
+        LifeError::Journal { .. } | LifeError::Internal { .. } => BusError::Internal(InternalReason::HandlerFailed, d),
     }
 }
 

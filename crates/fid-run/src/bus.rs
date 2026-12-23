@@ -22,7 +22,8 @@ use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
     prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
-use crate::record::{run_branch, run_stage, Outcome, RunRecord};
+use crate::recalc::Calculated;
+use crate::record::{run_branch, run_stage, NamesBefore, Outcome, RunRecord, SameFile};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{
@@ -33,8 +34,8 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial, words,
-    written, Output,
+    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial,
+    with_names, words, written, Output, RUN,
 };
 use fid_program::{
     binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
@@ -53,18 +54,19 @@ pub const PROGRAM_RUN: &str = "program.run@1";
 /// The event of `project.finalise_run@1`: `{"outcome", "run"}`, `steps` or
 /// `steps_missing` ([`crate::steps`]), and `unrecorded_files` if there are any.
 pub const RUN_FINISHED: &str = "RunFinished";
-/// The two event types the runs of a branch are folded from.
-pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
+/// The event types the runs of a branch are folded from.
+pub const RUN_EVENTS: [&str; 3] = [RUN_FINISHED, crate::inputs::RUN_INPUTS_RECORDED, RUN_STARTED];
 /// The event that opens the run's stage, in the entry of [`RUN_STARTED`] (decision D-099).
 pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
 const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
- "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any person or script; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
+ "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs as it is; a draft or registered one only as a trial. Returns when the run has ended, with its outcome. To an assistant it answers earlier if the run takes long or asks something: see going.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
-  "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
+  "other_names":{"type":"boolean","description":"Put -resumed- and the end of the run ID into the name of every file the run writes, unless {run} is in it. For a part whose earlier run was cut off, so that its files may still be there: no run replaces a file. program.resume_batch@1 does it by itself."},
+  "override_deprecated":{"type":"boolean","description":"Run a deprecated version all the same."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program: program_id in the answer of the command that made it, or of program.list_operator_programs@1."},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
   "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
@@ -77,23 +79,29 @@ const RUN_DEF: &str = r#"{
   "program_version":{"type":["integer","null"],"description":"Its number; null for a draft."},
   "error":{"type":["object","null"],"additionalProperties":false,"required":["advice","code","detail","text"],"properties":{"advice":{"type":["string","null"],"description":"What a person can do about it."},"code":{"type":"string"},"detail":{"x-untrusted":true},"text":{"type":"string","description":"The reason in words."}}},
   "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
+  "going":{GOING},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
   "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
-  "warnings":{WARN}}},
- "side_effect":"W2","mcp_projection":"never","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
- "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui"],
+  "warnings":{WARN},
+  "whereabouts":{"x-untrusted":false,"type":"string","description":"Where the results are, and how they get into main."}}},
+ "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","does":["read_files","write_files"],"undo":"not_undoable",
+ "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui","mcp"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 const FINALISE_DEF: &str = r#"{
  "id":"project.finalise_run","major":1,"title":"Finalise run",
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
+  "calculated":{CALCULATED},
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
+  "from_inputs":{ROWS},
+  "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
   "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
+  "part_names":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":200},"description":"The names of parts and pieces in the results of the run, as its files write them."},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
   "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
   "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run, by its run_id."},
@@ -109,9 +117,10 @@ const FINALISE_DEF: &str = r#"{
 /// [`crate::play`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
+    defs.push(crate::inputs::command_def()?);
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
-    defs.push(crate::play::results::command_def()?);
+    defs.extend([crate::play::results::command_def()?, crate::play::going::command_def()?]);
     defs.extend(crate::play::state::command_defs()?);
     Ok(defs)
 }
@@ -119,7 +128,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
-        .map(|t| t.replace("{WARN}", crate::play::state::WARNINGS))
+        .map(|t| {
+            crate::play::going::filled(
+                &t.replace("{WARN}", crate::play::state::WARNINGS)
+                    .replace("{ROWS}", crate::inputs::ROWS)
+                    .replace("{CALCULATED}", crate::recalc::SCHEMA),
+            )
+        })
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
@@ -144,6 +159,10 @@ pub trait RunProject: ProgramHost {
     fn namespace(&self) -> fid_project::Uuid;
     /// Whether this process has the project open for writing, which only one can have.
     fn is_writable(&self) -> bool;
+    /// The content of every file that was imported outside of a run. The default knows none.
+    fn imported(&self) -> Result<Arc<BTreeSet<Digest>>, BusError> {
+        Ok(Arc::default())
+    }
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
@@ -200,6 +219,8 @@ pub struct Request {
     pub inputs: BTreeMap<String, String>,
     pub serial: Option<String>,
     pub use_recorded_inputs: bool,
+    /// The names of the files may be taken by an earlier run of the part.
+    pub other_names: bool,
     pub flags: RunFlags,
 }
 
@@ -236,6 +257,7 @@ impl Request {
             inputs,
             serial,
             use_recorded_inputs: flag("use_recorded_inputs"),
+            other_names: flag("other_names"),
             flags,
         })
     }
@@ -386,7 +408,7 @@ pub fn plan(
         let registered = versions.iter().any(|v| v.state == LifeState::Registered);
         let how = match (registered, state.draft(&program).is_some()) {
             (true, _) => "it is registered: release it, or give its program_digest with trial",
-            (false, true) => "it is a draft: a person can try it out with trial",
+            (false, true) => "it is a draft: give its program_digest with trial to try it out",
             (false, false) => "the project has no draft of it either",
         };
         let what = format!("program_not_found: {program} has no released version; {how}");
@@ -472,6 +494,15 @@ pub fn plan(
     };
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
     let manifest = &*project.parsed_manifest()?;
+    // The program with the names of the files that this run writes, also where a parameter gives them.
+    let named = with_names(&parsed, manifest, &|param| match plan.record.binding().get(param) {
+        Some(BoundValue::Text(given)) => Some(given.clone()),
+        Some(_) => None,
+        None => {
+            let own = parsed.params.iter().find(|d| text(d.get("name")) == Some(param));
+            own.and_then(|d| text(d.get("default"))).map(str::to_owned)
+        }
+    });
     if !request.use_recorded_inputs {
         let place =
             |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));
@@ -498,14 +529,14 @@ pub fn plan(
             return Err(schema(&text));
         }
     }
-    if request.serial.is_none() && wants_serial(&parsed, manifest) {
+    if request.serial.is_none() && wants_serial(&named, manifest) {
         return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
     }
     plan.record.shared_files = shared_files(project, principal, &parsed, manifest, &elements, known)?;
     // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
     let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
     let mine: BTreeSet<_> =
-        written(&parsed, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
+        written(&named, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
     let mut looked = BTreeSet::new();
     for r in reads(&parsed, manifest).into_iter().filter(|r| !elements.shared.contains(&r.file)) {
         let Some(file) = here(&r.file) else { continue };
@@ -522,7 +553,7 @@ pub fn plan(
     }
     // One after the other in the main program, so both would run: the second would find the file.
     let mut twice = BTreeSet::new();
-    for step in &parsed.main {
+    for step in &named.main {
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { continue };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { continue };
@@ -539,7 +570,15 @@ pub fn plan(
         place.unwrap_or_else(|| file.to_owned()).to_lowercase()
     };
     let mut files = BTreeSet::new();
-    for (command, Output { judged, file, longest, tables, .. }) in written(&parsed, manifest) {
+    let run = run_id.to_string();
+    let mut others = BTreeMap::new();
+    for (command, output) in written(&named, manifest) {
+        if let Some(own) = here(&output.file).filter(|_| request.other_names && !output.file.contains(RUN)) {
+            let other = here(&output.other(&run)).ok_or_else(|| invariant("a name lost its serial"))?;
+            others.insert(plain(&own), other);
+        }
+        let Output { judged, file, longest, tables, .. } =
+            if request.other_names { Output { file: output.other(&run), ..output } } else { output };
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let long = file.split('/').any(|name| name.len() > longest);
         let usable = if long {
@@ -551,7 +590,11 @@ pub fn plan(
         };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
         let unusable = |file: &str, why: String| {
-            BusError::Precondition(PreconditionReason::False, Detail::new(&format!("output_unusable: {file}: {why}")))
+            BusError::Precondition(PreconditionReason::False, {
+                let what = "move it to another folder or name another serial";
+                let advice = if why.contains("exists") { format!("; {what}") } else { String::new() };
+                Detail::new(&format!("output_unusable: {file}: {why}{advice}"))
+            })
         };
         usable
             .and_then(|()| project.check_output(principal, def, &judged, &file))
@@ -562,6 +605,21 @@ pub fn plan(
         files.insert(place(&file));
     }
     known.files.borrow_mut().extend(files);
+    if request.other_names {
+        // A step that reads what an earlier one wrote may spell its place in another way.
+        let own: Vec<_> = others.iter().map(|(file, other)| (project.place(file), other.clone())).collect();
+        for r in reads(&parsed, manifest) {
+            let Some(file) = here(&r.file) else { continue };
+            let at = project.place(&file).filter(|_| !elements.shared.contains(&r.file));
+            if let Some((_, other)) = own.iter().find(|(p, _)| at.is_some() && *p == at) {
+                // In the folder that the step names: the other handle may be of a root that nobody reads from.
+                let name = other.rsplit('/').next().unwrap_or(other);
+                let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+                others.insert(plain(&file), format!("{folder}/{name}"));
+            }
+        }
+        plan.record.other_names = Some(others);
+    }
     plan.record.variant.clone_from(&request.variant);
     plan.record.use_recorded_inputs = request.use_recorded_inputs;
     plan.record.serial.clone_from(&request.serial);
@@ -574,6 +632,11 @@ pub fn plan(
         return Err(schema(&format!("binding_invalid: input {param} {what}")));
     }
     Ok(plan)
+}
+
+/// `root://x` and `root:x` are one handle.
+pub(crate) fn plain(handle: &str) -> String {
+    handle.replacen("root://", "root:", 1)
 }
 
 /// The canonical bytes of version `digest` of program `id`, or of its open draft.
@@ -625,6 +688,22 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         return Ok(());
     }
     let id = text(body.get("run")).and_then(Uuid7::parse).ok_or_else(|| refuse("no run ID"))?;
+    let from_inputs = match body.get("from_inputs") {
+        None => None,
+        Some(rows) => Some(crate::inputs::FromInput::rows(rows).ok_or_else(|| refuse("an input does not read"))?),
+    };
+    let calculated = match body.get("calculated") {
+        None => None,
+        Some(v) => Some(crate::recalc::Calculated::read(v).ok_or_else(|| refuse("a calculation does not read"))?),
+    };
+    if meta.command == crate::inputs::RECORD_INPUTS {
+        let pending = |r: &&mut RunRecord| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind;
+        let run = runs.get_mut(&id).filter(pending).filter(|_| own(id));
+        let run = run.ok_or_else(|| refuse("the inputs do not follow from their entry"))?;
+        (run.from_inputs, run.calculated) = (from_inputs, calculated);
+        run.changed = text(body.get("changed")).map(str::to_owned);
+        return Ok(());
+    }
     let outcome = text(body.get("outcome")).and_then(Outcome::parse).ok_or_else(|| refuse("no outcome"))?;
     if meta.command != crate::FINALISE_RUN_COMMAND || !own(id) || outcome == Outcome::Pending {
         return Err(refuse("the outcome does not follow from its entry"));
@@ -639,10 +718,18 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         record.unrecorded =
             files.iter().map(handle).collect::<Option<_>>().ok_or_else(|| refuse("a file has no handle"))?;
     }
+    if let Some(CValue::Arr(names)) = body.get("part_names") {
+        record.part_names = names.iter().filter_map(|n| text(Some(n))).map(str::to_owned).collect();
+    }
+    if let Some(CValue::Arr(notes)) = body.get("notes") {
+        let notes = notes.iter().map(crate::record::Note::read).collect::<Option<_>>();
+        record.notes = notes.ok_or_else(|| refuse("a note does not read"))?;
+    }
     if let Some(CValue::Arr(rows)) = body.get("steps") {
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
     }
+    (record.from_inputs, record.calculated) = (from_inputs, calculated);
     record.steps_missing = text(body.get("steps_missing")).map(str::to_owned);
     if let Some(CValue::Obj(f)) = body.get("failure") {
         let part = |k: &str| text(f.get(k)).map(str::to_owned).ok_or_else(|| refuse("a failure without its reason"));
@@ -656,17 +743,71 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
 // ------------------------------------------------------------------ handlers
 
 /// The run ID of `run/<run_id>`.
-fn run_of(branch: &str) -> Option<Uuid7> {
+pub(crate) fn run_of(branch: &str) -> Option<Uuid7> {
     branch.strip_prefix("run/").and_then(Uuid7::parse)
 }
 
 /// The commands of a run's branch that are no step of its program: its start, an operator's answer, and a
 /// request that the bus files in place of a step.
-pub(crate) const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
+pub(crate) const NO_STEP: [&str; 4] =
+    [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, crate::inputs::RECORD_INPUTS, "request.file_request@1"];
+
+/// The files of `record` that a run for another serial has read and finished with, or that an import before the
+/// run has read: at most one of each for a file. A trial counts for trials only: a part is measured after the
+/// program was tried out on it.
+fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &BTreeSet<Digest>) -> Vec<SameFile> {
+    let files: BTreeMap<Digest, &String> = record
+        .step_files
+        .iter()
+        .map(|(file, digest)| (*digest, file))
+        .chain(record.inputs().values().map(|i| (i.sha256, &i.handle)))
+        .collect();
+    let mut out = Vec::new();
+    for (digest, file) in &files {
+        let read = |run: &&RunRecord| {
+            run.outcome() == Outcome::Succeeded
+                && run.trial() == record.trial()
+                && (run.serial() != record.serial() || record.serial().is_none())
+                && (run.inputs().values().any(|i| i.sha256 == *digest) || run.step_files.values().any(|d| d == digest))
+        };
+        out.extend(runs.values().rev().find(read).map(|run| SameFile {
+            file: (*file).clone(),
+            run: Some(run.run_id()),
+            serial: run.serial().map(str::to_owned),
+        }));
+    }
+    let imported = files.iter().filter(|(digest, _)| imported.contains(digest));
+    out.extend(imported.map(|(_, file)| SameFile { file: (*file).clone(), run: None, serial: None }));
+    out
+}
 
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
+    /// What is known of the steps of the program that `record` is of: from its last run, and from what that one knew.
+    fn last_calculated(
+        &self,
+        record: &RunRecord,
+        runs: &BTreeMap<Uuid7, RunRecord>,
+    ) -> Result<Option<Calculated>, BusError> {
+        // A trial shows a change first, and the first run after it must still tell it.
+        let ended = |r: &&RunRecord| {
+            let counts = record.trial || !r.trial;
+            r.program_id == record.program_id && r.run_id < record.run_id && r.outcome == Outcome::Succeeded && counts
+        };
+        let Some(last) = runs.values().rev().find(ended) else { return Ok(None) };
+        let known = last.last_calculated.clone().unwrap_or_default();
+        if let Some(own) = &last.calculated {
+            return Ok(Some(known.after(own)));
+        }
+        // A run of an older build has not noted it. What the events of its steps name is what is left.
+        let project = self.0.as_ref();
+        let (branch, metas) = (run_branch(last.run_id), project.metas()?);
+        let steps = project.history(&branch)?;
+        let own = steps.iter().filter(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+        Ok(Some(known.after(&Calculated::of_older_build(own.flat_map(|c| &c.events)))))
+    }
+
     fn answer(
         &self,
         view: &dyn StateView,
@@ -688,7 +829,13 @@ impl Start {
         let request = Request::read(params)?;
         let state = state_at(project, view)?;
         let record = plan(project, &state, ctx.principal(), &request, run_id, &Known::default())?.record;
-        let record = if own.is_some() { record.with_branch(branch) } else { record };
+        let mut record = if own.is_some() { record.with_branch(branch) } else { record };
+        let runs = project.runs()?;
+        let same =
+            |r: &&RunRecord| r.program_id == record.program_id && r.variant == record.variant && r.run_id < run_id;
+        record.names_before = NamesBefore::of(runs.values().filter(same));
+        record.last_calculated = self.last_calculated(&record, &runs)?;
+        record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
         if own.is_some() {
@@ -765,6 +912,10 @@ impl Finalise {
         result.remove("steps");
         result.remove("steps_missing");
         result.remove("failure");
+        result.remove("notes");
+        result.remove("part_names");
+        result.remove("from_inputs");
+        result.remove("calculated");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 
@@ -804,7 +955,10 @@ impl Handler for Finalise {
 /// Registers the handlers of this crate for the branch of `project`.
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
     crate::batch::register(set, project)?;
+    let inputs = crate::inputs::command_def().map_err(|e| invariant(&e.to_string()))?;
+    set.register(inputs, Box::new(crate::inputs::Record(Arc::clone(project))))?;
     crate::play::state::register(set, project)?;
+    crate::play::going::register(set)?;
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
     set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
     set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;

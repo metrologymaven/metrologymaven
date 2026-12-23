@@ -8,6 +8,7 @@
 
 pub mod answer;
 pub mod control;
+pub mod going;
 pub mod live;
 pub mod results;
 pub mod said;

@@ -374,7 +374,8 @@ pub fn mcp_projection(def: &CommandDef) -> Projection {
 ///   the active governance profile is folded from it, so no other command may emit it.
 /// - `RunStarted` of AUTO.RUN.BIND belongs to `program.run@1` (AUTO.RUN.EXEC): run records,
 ///   with their trial and override flags, are folded from it, so no other command may emit it.
-///   `RunFinished`, a run's outcome, belongs to `project.finalise_run@1` (AUTO.RUN.EXEC).
+///   `RunFinished`, a run's outcome, belongs to `project.finalise_run@1` (AUTO.RUN.EXEC), and
+///   `RunInputsRecorded`, which elements came from its inputs, to `project.record_run_inputs@1`.
 /// - `BatchStarted`, `BatchRunRecorded` and `BatchResumed` of AUTO.RUN.BATCH each belong to the
 ///   command of that name: a batch record is folded from them.
 /// - `OperatorAnswered` belongs to `program.answer_step@1` (human only): it is a person's reading.
@@ -382,7 +383,7 @@ pub fn mcp_projection(def: &CommandDef) -> Projection {
 ///   to `project.create_project@1`, `ProjectCopiedFrom` and `ProjectSavedAs` to
 ///   `project.save_project_as@1`. A project's identity is read from them (with the records
 ///   their entries commit to), so no other command may emit them.
-pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 22] = [
+pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 23] = [
     ("BatchResumed", Some(("program.resume_batch", 1))),
     ("BatchRunRecorded", Some(("project.record_batch_run", 1))),
     ("BatchStarted", Some(("program.run_batch", 1))),
@@ -403,6 +404,7 @@ pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 22] = [
     ("RequestRejected", Some(("request.reject_request", 1))),
     ("RequestWithdrawn", Some(("request.withdraw_request", 1))),
     ("RunFinished", Some(("project.finalise_run", 1))),
+    ("RunInputsRecorded", Some(("project.record_run_inputs", 1))),
     ("RunStageOpened", Some(("program.run", 1))),
     ("RunStarted", Some(("program.run", 1))),
 ];

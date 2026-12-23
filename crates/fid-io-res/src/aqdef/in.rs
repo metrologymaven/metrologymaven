@@ -39,7 +39,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         }
         let Some(row) = table.fields.get(k) else {
             raw.push(SourceText::new(s));
-            warnings.push(("kfield_unmapped", k.into()));
+            warnings.push(("kfield_unmapped", s.chars().take(100).collect()));
             continue;
         };
         if value.len() > row.max {

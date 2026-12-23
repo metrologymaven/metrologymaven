@@ -26,13 +26,13 @@ updated: 2026-11-16
 
 ## Purpose
 
-Everything that must be true before a run starts, and the record that says what ran. `prepare_run` checks the program's lifecycle state (released, or a human trial run), validates the parameter binding or variant against the program's declarations, digests every input, and produces the `RunRecord` that `AUTO.RUN.EXEC` writes as the project's Run entity together with the run's own journal branch.
+Everything that must be true before a run starts, and the record that says what ran. `prepare_run` checks the program's lifecycle state (released, or a trial run), validates the parameter binding or variant against the program's declarations, digests every input, and produces the `RunRecord` that `AUTO.RUN.EXEC` writes as the project's Run entity together with the run's own journal branch.
 
 ## Scope
 
 **In:**
 - `prepare_run(program_ref, binding | variant, principal, flags) -> Result<RunPlan>`
-- Lifecycle rules: released → allowed; draft or registered → only as a human trial run; deprecated → refused unless a human sets the override flag
+- Lifecycle rules, the same for whoever asks (D-072): released → allowed; draft or registered → only as a trial run; deprecated → refused unless the override flag is set
 - Binding validation via `AUTO.PROG.FAMILY`; input data digests
 - `RunRecord` schema (the Run entity's fields) and its canonical form
 
@@ -42,8 +42,8 @@ Everything that must be true before a run starts, and the record that says what 
 
 ## Requirements
 
-- **REQ-AUTO.RUN.BIND-001** `prepare_run` shall accept a released program for any principal allowed to run it, and shall refuse a draft or registered program with `not_released` unless a human principal requests a trial run.
-- **REQ-AUTO.RUN.BIND-002** If the program is deprecated, then `prepare_run` shall refuse with `deprecated` unless a human principal sets the override flag, and the override shall be recorded in the run record.
+- **REQ-AUTO.RUN.BIND-001** `prepare_run` shall accept a released program for any principal allowed to run it, and shall refuse a draft or registered program with `not_released` unless a trial run is requested ([D-072](../../../../decisions/D-072-who-counts-as-a-person.md)).
+- **REQ-AUTO.RUN.BIND-002** If the program is deprecated, then `prepare_run` shall refuse with `deprecated` unless the override flag is set, and the override shall be recorded in the run record.
 - **REQ-AUTO.RUN.BIND-003** `prepare_run` shall validate the binding with `check_binding` and refuse with the full error list if any error is reported.
 - **REQ-AUTO.RUN.BIND-004** The run record shall hold run ID (UUIDv7), program ID, version and digest, the binding as authored, the SHA-256 of every bound input dataset, the principal, the trial and override flags, the branch reference and the outcome.
 - **REQ-AUTO.RUN.BIND-005** A trial run's record shall be marked `trial: true`, and results produced in it shall carry the trial mark.
@@ -51,8 +51,8 @@ Everything that must be true before a run starts, and the record that says what 
 ## Acceptance criteria
 
 - **AC-1** Given released fixture program `fixtures/program/family/bracket.json` and variant `B-120` with input scan `fixtures/scans/bracket-120.ply`, when `prepare_run` runs for an agent principal, then it returns a plan whose record holds the program digest, the variant binding and the scan's SHA-256.
-- **AC-2** (error path) Given the same program in the registered state and an agent principal, then `not_released`; for a human principal with `trial`, then a plan with `trial: true`.
-- **AC-3** (error path) Given a deprecated program, then `deprecated` for an agent; for a human with override, then a plan whose record shows the override.
+- **AC-2** (error path) Given the same program in the registered state and no `trial`, then `not_released`, for a person and an agent; with `trial`, then a plan with `trial: true`.
+- **AC-3** (error path) Given a deprecated program, then `deprecated`, for a person and an agent; with the override, then a plan whose record shows it.
 - **AC-4** (error path) Given a binding missing `hole_spacing`, then refusal listing `missing_parameter`.
 - **AC-5** Given the same inputs twice, then the two records are identical except run ID.
 

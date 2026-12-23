@@ -419,6 +419,8 @@ impl RecordedRun {
         self.env.asked.store(false, Ordering::SeqCst);
         let (view, roots) = self.state.inputs().map_err(NotRun::Failed)?;
         let call = Call { sessions: &self.sessions, channel: &channel, view: &*view, roots: &*roots };
+        let mut call_for = call_for.clone();
+        call_for.for_run = of_run(&call_for);
         let done = self.bus.execute_staged(&call, &call_for);
         if self.env.asked.load(Ordering::SeqCst) {
             return Err(NotRun::NotAllowed("the command could only have been filed as a request".to_string()));
@@ -444,6 +446,14 @@ fn recorded_call(entry: &VerifiedEntry) -> Result<(CommandId, &CValue), NotRun> 
     let command = command.map_err(|e| NotRun::Never(e.to_string()))?;
     let args = entry.payload().values.get(&Field::Args);
     Ok((command, args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?))
+}
+
+/// Whether only the host can have made this call, for a program run that it carried out ([`Invocation::for_run`]).
+/// No other call makes a branch with such a name, so the name says it.
+fn of_run(inv: &Invocation) -> bool {
+    let CValue::Obj(params) = &inv.params else { return false };
+    inv.command.as_str() == "journal.create_branch@1"
+        && matches!(params.get("name"), Some(CValue::Str(name)) if name.starts_with("run/"))
 }
 
 /// Who recorded an entry, and the kind of channel that stands for them.

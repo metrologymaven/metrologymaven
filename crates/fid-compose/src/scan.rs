@@ -1411,17 +1411,17 @@ const MEASURED: [&str; 11] = [
 /// The same for parameters that name several.
 const MEASURED_LISTS: [&str; 3] = ["scans", "clouds", "meshes"];
 
-/// The scans and results of scans that a scan event worked on: not what it compared them with.
+/// The scans that a scan event worked on, or the results that it was made from: not what it compared them with.
 pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
     let one = MEASURED.iter().filter_map(|key| id(params, key).ok());
-    let many = MEASURED_LISTS.iter().filter_map(|key| match member(params, key) {
-        Some(V::Arr(scans)) => Some(scans),
-        _ => None,
-    });
-    let many = many.flatten().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    // A place on a nominal is read on `actual`; one on a thickness or an edge has its value from there.
+    let points = member(params, "actual").is_none().then_some("points");
+    let many = MEASURED_LISTS.into_iter().chain(points).filter_map(|key| member(params, key));
+    let many = many.flat_map(|v| if let V::Arr(list) = v { list.as_slice() } else { &[] });
+    let many = many.filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
     one.chain(many).collect()
 }
 

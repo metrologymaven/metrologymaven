@@ -584,10 +584,9 @@ fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state:
     lines.extend(comparisons.subject());
     if !data.files.is_empty() {
         let parts: BTreeSet<&str> = parts;
-        let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
         let part = one_of(parts, "parts", "not named in the source file");
         let known = data.stated.first().is_some_and(|line| line.starts_with("Part: "));
-        lines.push(format!("{}: {part}{other}", if known { "Part in the source file" } else { "Part" }));
+        lines.push(format!("{}: {part}", if known { "Part in the source file" } else { "Part" }));
         lines.push(match (measured.first(), measured.last()) {
             (Some(first), Some(last)) if first == last => format!("Measured: {first}"),
             (Some(first), Some(last)) => format!("Measured: {first} to {last}"),
