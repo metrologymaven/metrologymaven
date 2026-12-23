@@ -8,6 +8,7 @@ use crate::{
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_io_reg::env::import::ImportEvent;
+use fid_io_res::csv::units::is_known_unit;
 use fid_io_res::trans::model::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED};
 use fid_project::Uuid;
 use fid_types::Digest;
@@ -65,6 +66,13 @@ struct Source<'a> {
     source_entity: Uuid,
 }
 
+/// The decision of a result. An earlier version of this program let a value conform whose unit nobody knows.
+fn decided(result: &V) -> Result<DecisionOutcome> {
+    let outcome = DecisionOutcome::parse(text(get(result, "decision")?, "outcome")?).ok_or_else(bad)?;
+    let known = !matches!(get(get(result, "value")?, "unit")?, V::Str(unit) if !is_known_unit(unit));
+    Ok(if outcome == DecisionOutcome::Conforms && !known { DecisionOutcome::NotDecidable } else { outcome })
+}
+
 fn verify_claim(result: &V) -> Result<()> {
     let claim = get(result, "claim")?;
     let unc = get(result, "uncertainty")?;
@@ -112,7 +120,6 @@ impl Source<'_> {
         if evaluation_basis == EvaluationBasis::DirectReading {
             return Err(bad());
         }
-        let decision = get(result, "decision")?;
         // IO.RES identifies the source reading independently of its placement.
         // The same bytes may be placed into multiple stages of one project.
         // Keep the validated source ID in the evidence, and key the catalog
@@ -131,7 +138,7 @@ impl Source<'_> {
             characteristic: CatalogText::new(text(result, "characteristic")?),
             timestamp: CatalogText::new(text(&self.metadata, "imported_at")?),
             value: None,
-            decision_outcome: DecisionOutcome::parse(text(decision, "outcome")?).ok_or_else(bad)?,
+            decision_outcome: decided(result)?,
             rule_id: Some(CatalogText::new(DECISION_RULE)),
             evaluation_basis,
             uec_class: UecClass::Uec0,
@@ -247,7 +254,7 @@ impl Catalog {
             || entity != e.record_id.raw()
             || text(result, "characteristic")? != e.characteristic.raw()
             || text(result, "evaluation_basis")? != e.evaluation_basis.as_str()
-            || text(get(result, "decision")?, "outcome")? != e.decision_outcome.as_str()
+            || decided(result)? != e.decision_outcome
             || text(source, "id")? != e.run.raw()
             || text(source, "imported_at")? != e.timestamp.raw()
         {

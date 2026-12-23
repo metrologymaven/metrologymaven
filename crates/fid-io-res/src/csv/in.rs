@@ -116,6 +116,7 @@ pub fn import(
     }
     let numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
     let named = units::Named::new(numbers.filter_map(|(c, i)| Some((c.field, *hdr.get(*i)?))));
+    warnings.extend(named.unknown().map(|text| ("unit_of_heading_unknown", text)));
     if let Some(column) = named.contradiction() {
         return Err(Error { code: "units_contradict", at: "1".to_owned(), column });
     }
@@ -124,6 +125,7 @@ pub fn import(
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
+    let mut doubt = None;
     for row in rows {
         let mut changed = 0;
         let mut fields = BTreeMap::new();
@@ -173,6 +175,7 @@ pub fn import(
             if let Some(column) = unit.and_then(|unit| named.against(unit, |f| fields.contains_key(&f))) {
                 return Err(Error { code: "unit_not_of_heading", at: row.line.to_string(), column });
             }
+            doubt = doubt.take().or_else(|| unit.and_then(|unit| named.doubt(unit, |f| fields.contains_key(&f))));
             Ok(source_row(&fields, char_id))
         };
         match parse() {
@@ -190,7 +193,8 @@ pub fn import(
                 };
                 skipped.push(SkippedRow {
                     at: e.at.clone(),
-                    column: e.column.clone(),
+                    // A field, and not the sentence about it.
+                    column: if e.code == "unit_not_of_heading" { "unit".to_owned() } else { e.column.clone() },
                     reason: e.code,
                     characteristic: said(Field::CharacteristicId).or_else(|| said(Field::CharacteristicName)),
                     value: said(Field::Actual),
@@ -204,6 +208,7 @@ pub fn import(
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], skipped)?;
     batch.map = Some(map.identity().to_cvalue());
     batch.dropped = dropped;
+    warnings.extend(doubt.map(|text| ("unit_of_heading_unclear", text)));
     batch.warnings = warnings;
     batch.normalized = normalized;
     Ok(batch)

@@ -340,6 +340,7 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
     };
     let req = Input { software: Some("S"), ..input() };
     let read = |head: &str, unit: &str, skip| {
+        let unit = if unit.contains('"') { "\"\"\"\"" } else { unit };
         let text = format!("{head}\nBore;5.1;{unit};1;10;CONFORMS\n");
         csv::import(text.as_bytes(), Some(&map), None, skip, &req)
     };
@@ -365,7 +366,23 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
             let batch = read(head, unit, true).unwrap();
             assert_eq!((batch.transcription.results().len(), batch.dropped.len()), (0, 1));
         }
-        for unit in ["mm", "MM", "[mm]", "Millimeter", "deg", "\u{b0}", "N", "Nm", "N\u{b7}m", "%", "HRC", "-", ""] {
+        for unit in [
+            "mm",
+            "MM",
+            "[mm]",
+            "Millimeter",
+            "deg",
+            "\u{b0}",
+            "N",
+            "Nm",
+            "N\u{b7}m",
+            "%",
+            "HRC",
+            "-",
+            "n.a.",
+            "HV0.5",
+            "",
+        ] {
             assert_eq!(said(head, unit), "CONFORMS INSIDE", "{unit}");
         }
     }
@@ -377,50 +394,67 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
     }
     let batch = read(BARE, "widgets", false).unwrap();
     assert_eq!(batch.transcription.results()[0].reason().unwrap().as_str(), "unit_unknown");
-    // Not every bracket is a unit, and not every unit stands at the end.
-    let limits = |low: &str, high: &str| format!("Name;Actual;Unit;{low};{high};Status");
-    for (low, high) in [
-        ("LSL (min)", "USL (max)"),
-        ("LSL [spec]", "USL [3s]"),
-        ("LSL (L)", "USL (C)"),
-        ("Limit [DIN 7168]", "Limit [T1]"),
-        ("LSL", "USL [mm]"),
-        ("[mm] LSL", "USL mm abs"),
-    ] {
-        assert_eq!(said(&limits(low, high), "mm"), "CONFORMS INSIDE", "{low}, {high}");
-    }
-    for high in [
-        "USL [\u{b5}m] ISO",
-        "USL \u{b5}m abs",
-        "[\u{b5}m] USL",
-        "\u{3bc}m USL",
-        "USL in \u{b5}m",
-        "USL [in inch]",
-        "USL [Hundertstel]",
-        "USL (1/100 mm)",
-    ] {
-        assert!(said(&limits("LSL", high), "mm").starts_with("unit_not_of_heading"), "{high}");
-    }
-    // Only a heading with a length is for rows in other units too.
+    let cell =
+        |text: &str| if text.contains('"') { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() };
+    let limits = |low: &str, high: &str| format!("Name;Actual;Unit;{};{};Status", cell(low), cell(high));
+    let mut wrong = Vec::new();
+    // Not every bracket is a unit, and the same unit has many spellings.
     for (high, unit) in [
-        ("USL [\u{b0}]", "mm"),
-        ("USL [N]", "mm"),
-        ("USL [%]", "mm"),
-        ("USL [Nm]", "nm"),
-        ("USL [kN]", "N"),
-        ("USL [deg]", "arcmin"),
+        ("USL (max)|USL [3s]|USL [spec]|USL [T1]|USL (C)|USL [H]|USL [C]|Limit [DIN 7168]|Limit (min)|USL [CAD]|USL [1]", "mm"),
+        ("Nominal (N)|USL [S]|USL (L)|USL [A]|Wert (Mittel)|Soll|USL PA|USL HB|USL|Maximum|Limit at 20|Abstand um 5", "mm"),
+        ("USL [mm]|[mm] USL|USL mm abs|USL in mm|USL [in mm]|USL_mm|USL-mm|USL.mm|USLmm|USL{mm}|USL [\u{339c}]", "mm"),
+        ("USL [mm]|USL mm", "deg|N|Nm|HRC|%|N/mm\u{b2}|\u{b0}C|bar|St\u{fc}ck"),
+        ("USL [Nm]|USL Nm", "N\u{b7}m|N m|Nm"),
+        ("USL [mm2]|USL [mm\u{b2}]", "mm\u{b2}|mm^2|mm2"),
+        ("USL [\u{b0}]|USL [deg]|USL deg", "\u{b0}|deg|Grad"),
+        ("USL [N/mm]|USL N/mm", "N/mm"),
+        ("USL [in]|USL_in|USL (inch)|USL [\"]", "in|inch|\""),
+        ("USL [HV10]", "HV 10"),
+        ("USL (g)", "g|mm"),
     ] {
-        assert!(said(&limits("LSL", high), unit).starts_with("unit_not_of_heading"), "{high} {unit}");
+        for (high, unit) in high.split('|').flat_map(|h| unit.split('|').map(move |u| (h, u))) {
+            let said = said(&limits("LSL", high), unit);
+            wrong.extend((said != "CONFORMS INSIDE").then(|| format!("{high} with {unit}: {said}")));
+        }
     }
     for (high, unit) in [
-        ("USL [Nm]", "N\u{b7}m"),
-        ("USL [mm2]", "mm\u{b2}"),
-        ("USL [mm^2]", "mm2"),
-        ("USL [deg]", "\u{b0}"),
-        ("USL [N]", "n"),
+        ("USL [\u{b5}m] ISO|USL \u{b5}m abs|[\u{b5}m] USL|\u{3bc}m USL|USL in \u{b5}m|USL [in inch]|USL [Hundertstel]|USL [tenth]", "mm"),
+        ("USL [1/100mm]|USL [1/100 mm]|USL [0.001mm]|USL [x0.01mm]|USL (Hundertstel mm)|USL [\u{b5}]|USL_in|USL \u{b0}C", "mm"),
+        ("USL bar|USL MPa|USL N/mm\u{b2}|USL um abs|um USL|nm USL|USL nm abs|USL mil abs|USL deg abs|USL [cNm]|USL [N/mm]", "mm"),
+        ("USL [N/mm]|USL [cN]|USL [kN]|USL [Nm]", "N"),
+        ("USL [mm/\u{b0}]", "mm"),
+        ("USL [1/1000 inch]|USL (1/1000\")|USL [thousandth]|USL [mil]", "inch"),
+        ("USL [10\u{b5}m]|USL [mm]", "\u{b5}m"),
+        ("USL [cNm]|USL [kN]", "Nm"),
+        ("USL (g)", "kg"),
+        ("USL (mA)", "A"),
+        ("USL [A]", "mA"),
+        ("USL [min]", "s"),
+        ("USL [kV]", "V"),
+        ("USL [\u{b0}]|USL [%]", "mm"),
+        ("USL [deg]", "arcmin|\u{2032}|N"),
+        ("USL-mm|USL.mm|USLmm|USL{mm}|USL [\u{339c}]|USL \u{ff08}\u{ff4d}\u{ff4d}\u{ff09}|USL mm", "dm"),
     ] {
-        assert_eq!(said(&limits("LSL", high), unit), "CONFORMS INSIDE", "{high} {unit}");
+        for (high, unit) in high.split('|').flat_map(|h| unit.split('|').map(move |u| (h, u))) {
+            let said = said(&limits("LSL", high), unit);
+            wrong.extend((!said.starts_with("unit_not_of_heading")).then(|| format!("{high} with {unit}: {said}")));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(said(&limits("LSL", "USL [mm|\u{b0}]"), "dm").starts_with("unit"));
+    // What is not understood is said, and what can be read in two ways too.
+    let batch = read(&limits("LSL", "USL [N]"), "Nm", false).unwrap();
+    assert!(
+        batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unclear" && w.1.contains("N in")),
+        "{:?}",
+        batch.warnings
+    );
+    let batch = read(&limits("LSL", "USL [spec]"), "mm", false).unwrap();
+    assert!(
+        batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unknown" && w.1.contains("spec in")),
+        "{:?}",
+        batch.warnings
+    );
     let two = said("Name;Actual [in];Unit;Lower limit [mm];Upper limit [mm];Status", "");
     assert!(two.starts_with("units_contradict") && two.contains("in and mm"), "{two}");
 }
