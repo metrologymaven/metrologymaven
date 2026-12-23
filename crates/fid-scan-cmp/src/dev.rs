@@ -147,11 +147,12 @@ impl Method {
     /// The algorithm ID a field computed with this method records. Its version goes up with
     /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
     /// cut away in part, GEO.CAD.TOPO.TRIM; 1.0.2: the side of a point beside an edge that lies off its
-    /// faces, GEO.DIST.FACE.INCID).
+    /// faces, GEO.DIST.FACE.INCID; 1.0.3: the distance beyond the end of a seam on a closed spline face,
+    /// GEO.DIST.FACE.ONE).
     pub fn algorithm(self) -> &'static str {
         match self {
-            Method::Normal => "scan.cmp_dev.normal@1.0.2",
-            Method::Shortest => "scan.cmp_dev.shortest@1.0.2",
+            Method::Normal => "scan.cmp_dev.normal@1.0.3",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.3",
         }
     }
 
