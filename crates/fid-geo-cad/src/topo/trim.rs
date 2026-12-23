@@ -241,8 +241,10 @@ use super::pcurve::{
 };
 
 pub mod exact;
+mod near;
 
 use exact::Shifted;
+use near::{Bound, Tree};
 
 /// Flattening tolerance of imported NURBS pcurves in [`TrimIndex::build`], metres.
 pub const DEFAULT_FLATTEN_TOL_M: f64 = DEFAULT_TOL_M / 4.0;
@@ -273,7 +275,7 @@ const HALF_BAND: f64 = 1.0 / 1_048_576.0;
 pub const POLE_SNAP: f64 = 1.0 / 1_099_511_627_776.0;
 
 /// Segments that one look at a [`Run`] or [`RunBox`] can rule out.
-const RUN: usize = 32;
+const RUN: usize = 8;
 /// Margin of [`Run::beyond`], far above the rounding of the few sums in it.
 const RUN_REL: f64 = 1e-12;
 /// Margin of [`clear_of`].
@@ -540,6 +542,9 @@ struct Asm {
     /// The runs of `segments` in space, and of the counted curves ([`Asm::counted`]) in the chart.
     runs: Vec<Run>,
     boxes: Vec<RunBox>,
+    /// Parts of either that are left out as a whole.
+    run_tree: Tree<Run>,
+    box_tree: Tree<RunBox>,
     lo: [f64; DIM],
     hi: [f64; DIM],
     rule: Rule,
@@ -564,9 +569,18 @@ impl Asm {
         p: usize,
         n: usize,
     ) -> impl Iterator<Item = &'a TrimSeg> {
-        let near = move |b: &RunBox| !b.clear_of(q, per, p, n);
-        self.counted(per).chunks(RUN).zip(&self.boxes).filter(move |(_, b)| near(b)).flat_map(|(segs, _)| segs)
+        let clear = move |b: &RunBox| b.clear_of(q, per, p, n);
+        let segs = self.counted(per);
+        self.box_tree
+            .left(clear, self.boxes.len())
+            .filter(move |&k| self.boxes.get(k).is_some_and(|b| !clear(b)))
+            .flat_map(move |k| run_of(segs, k))
     }
+}
+
+/// The items of run `k`.
+fn run_of<T>(items: &[T], k: usize) -> &[T] {
+    items.chunks(RUN).nth(k).unwrap_or(&[])
 }
 
 impl RunBox {
@@ -1118,11 +1132,13 @@ impl TrimIndex {
     pub fn without_runs(mut self) -> TrimIndex {
         if let Ok(asm) = &mut self.asm {
             for run in &mut asm.runs {
-                run.reach = f64::INFINITY;
+                *run = Bound::everything();
             }
             for b in &mut asm.boxes {
-                (b.lo, b.hi) = ([f64::NEG_INFINITY; DIM], [f64::INFINITY; DIM]);
+                *b = Bound::everything();
             }
+            asm.run_tree.open();
+            asm.box_tree.open();
         }
         self
     }
@@ -1360,9 +1376,24 @@ impl TrimIndex {
             _ => Rule::EvenOdd { far_end: false },
         };
         let roots: Vec<_> = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
-        let runs = segs.chunks(RUN).zip(roots.chunks(RUN)).map(|(g, r)| Run::of(self, g, r)).collect();
-        let mut asm = Asm { segments: segs, cycle, winds, shifts: lifts, roots, runs, boxes: Vec::new(), lo, hi, rule };
+        let runs: Vec<_> = segs.chunks(RUN).zip(roots.chunks(RUN)).map(|(g, r)| Run::of(self, g, r)).collect();
+        let run_tree = Tree::of(&runs);
+        let mut asm = Asm {
+            segments: segs,
+            cycle,
+            winds,
+            shifts: lifts,
+            roots,
+            runs,
+            boxes: Vec::new(),
+            run_tree,
+            box_tree: Tree::of(&[]),
+            lo,
+            hi,
+            rule,
+        };
         asm.boxes = asm.counted(&per).chunks(RUN).map(|g| RunBox::of(g, &per)).collect();
+        asm.box_tree = Tree::of(&asm.boxes);
         Ok(asm)
     }
 
@@ -1527,10 +1558,11 @@ impl TrimIndex {
         }
     }
 
-    /// How many runs and segments one [`classify_uv`] looks at, about: every run, and the segments of a few.
+    /// How many runs and segments one [`classify_uv`] looks at, about: the segments of a few runs, and as
+    /// many parts of the tree of runs as a line through a plane full of them meets.
     pub(crate) fn effort(&self) -> u64 {
         let n = self.segments().len();
-        n.min(n / RUN + 4 * RUN) as u64
+        n.min(4 * (n / RUN).isqrt() + 4 * RUN) as u64
     }
 
     /// Periods that loop `j` of [`TrimIndex::segments`] winds.
@@ -1845,11 +1877,12 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
     let drift = drift(index, asm, q, kmax);
     let mut pieces = 0usize;
     let guard = (index.err.at(q) + EVAL_REL * ninf3(big_q)) + drift;
-    for ((segs, roots), run) in asm.segments.chunks(RUN).zip(asm.roots.chunks(RUN)).zip(&asm.runs) {
-        if run.beyond(big_q, guard, tol_m) {
+    let beyond = |run: &Run| run.beyond(big_q, guard, tol_m);
+    for k in asm.run_tree.left(beyond, asm.runs.len()) {
+        if asm.runs.get(k).is_none_or(beyond) {
             continue;
         }
-        for (seg, root) in segs.iter().zip(roots) {
+        for (seg, root) in run_of(&asm.segments, k).iter().zip(run_of(&asm.roots, k)) {
             if !seg.seam && band(index, s, big_q, q, seg, *root, tol_m, drift, &mut pieces)? {
                 return Ok(TrimClass::OnBoundary);
             }
@@ -2077,8 +2110,10 @@ fn band(
     let lv = index.lip[1];
     let coord = ninf2(seg.a) + ninf2(seg.b);
     let eq = index.err.at(q);
-    let mut stack: Vec<(f64, f64, u32)> = vec![(0.0, 1.0, 0)];
-    while let Some((s0, s1, depth)) = stack.pop() {
+    // Most segments end with the first piece, without a list.
+    let mut stack: Vec<(f64, f64, u32)> = Vec::new();
+    let mut next = Some((0.0, 1.0, 0));
+    while let Some((s0, s1, depth)) = next.take().or_else(|| stack.pop()) {
         let (sm, lu, half) = match (depth, root) {
             (0, Some(r)) => r,
             _ => piece(index, s, seg, s0, s1)?,

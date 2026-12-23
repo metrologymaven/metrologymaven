@@ -1,0 +1,93 @@
+//! GEO.CAD.TESS.FACE: planes with many holes, the most ordinary parts there are.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "common/holes.rs"]
+mod parts;
+
+use std::sync::atomic::AtomicBool;
+
+use fid_geo_cad::{tessellate, Body, TessTolerance, Tessellation};
+use fid_geo_types::FrameRef;
+use parts::{holes, plate, sheet, slotted, THICK};
+
+const PI: f64 = std::f64::consts::PI;
+
+fn drawn(body: &Body, chordal_m: f64) -> Tessellation {
+    let tol = TessTolerance::new(chordal_m, 0.2);
+    let out = tessellate(body, FrameRef::from_bytes([7; 16]), tol, 1, &AtomicBool::new(false)).unwrap();
+    assert!(out.failed_faces.is_empty(), "{:?}", out.failed_faces);
+    out
+}
+
+/// The area of the triangles in the plane `z`, and whether all of them look `up` (1 or -1).
+fn area(t: &Tessellation, z: f64, up: f64) -> f64 {
+    let at = |v: u64| t.mesh.vertex(v).unwrap();
+    let mut sum = 0.0;
+    for tri in t.mesh.triangles() {
+        let [a, b, c] = tri.map(at);
+        if [a, b, c].iter().all(|p| p[2] == z) {
+            let twice = up * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+            assert!(twice > 0.0);
+            sum += twice / 2.0;
+        }
+    }
+    sum
+}
+
+/// The triangles leave out polygons inside the circles, so they cover a little more than the face: at most
+/// the chordal tolerance along every rim.
+fn covers(t: &Tessellation, exact: f64, nx: usize, ny: usize, chordal_m: f64) {
+    let rims: f64 = holes(nx, ny).iter().map(|h| 2.0 * PI * h.1).sum();
+    let more = area(t, THICK, 1.0) - exact;
+    assert!(more > 0.0 && more < chordal_m * rims, "{more} of {exact}");
+}
+
+/// A thousand holes ran out of work, so that both sides of the plate were missing.
+#[test]
+fn plane_with_a_thousand_round_holes() {
+    for chordal_m in [1e-4, 1e-5] {
+        let (body, exact) = sheet(32, 32);
+        covers(&drawn(&body, chordal_m), exact, 32, 32, chordal_m);
+    }
+}
+
+/// The whole part is closed, and its two sides are the same size.
+#[test]
+fn plate_drilled_through() {
+    let (body, exact) = plate(12, 11);
+    let t = drawn(&body, 1e-5);
+    covers(&t, exact, 12, 11, 1e-5);
+    assert!((area(&t, 0.0, -1.0) - area(&t, THICK, 1.0)).abs() < 1e-12);
+    assert!(t.mesh.facts().closed);
+}
+
+/// Slots in rows: their sides and corners lie on common lines.
+#[test]
+fn plane_with_rows_of_slots() {
+    for (nx, ny) in [(52, 1), (4, 13), (20, 20)] {
+        let mut slots = Vec::new();
+        for k in 0..nx * ny {
+            let (x, y) = (0.001 + (k % nx) as f64 * 0.005, 0.002 + (k / nx) as f64 * 0.044);
+            slots.push([x, y, x + 0.002, y + 0.04]);
+        }
+        let (body, exact) = slotted([nx as f64 * 0.005 + 0.001, ny as f64 * 0.044 + 0.002], &slots);
+        let t = drawn(&body, 1e-5);
+        assert!((area(&t, THICK, 1.0) / exact - 1.0).abs() < 1e-12);
+    }
+}
+
+/// How long it takes, for a person to look at: `cargo test --release ... -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints times"]
+fn times() {
+    for (nx, ny) in [(16, 16), (32, 32), (48, 48)] {
+        for chordal_m in [1e-4, 1e-5] {
+            for (name, body) in [("plane", sheet(nx, ny).0), ("plate", plate(nx, ny).0)] {
+                let at = std::time::Instant::now();
+                let t = drawn(&body, chordal_m);
+                let (s, n) = (at.elapsed().as_secs_f64(), t.mesh.triangle_count());
+                println!("{name}, {} holes, {chordal_m} m: {s:.2} s, {n} triangles", nx * ny);
+            }
+        }
+    }
+}
