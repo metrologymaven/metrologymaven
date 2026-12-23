@@ -1,6 +1,7 @@
 //! The picture that a report has of every scan comparison (`RPT.MODEL.BLOCKS.CMPVIEW`, D-138): the scan as
-//! [`super::still`] draws it, seen from the isometric side, with the places of the largest and of the smallest
-//! deviation. If the scan hides one of these, there is a second picture from a side where it can be seen.
+//! [`super::still`] draws it, with the places of the highest and of the lowest deviation. Of the eight isometric sides it
+//! is the one that shows most of the scan from outside of the material: seen from behind, a bump would look like a hollow.
+//! If the scan hides one of the two places there, there is a second picture from a side where it can be seen.
 use super::{
     allowed, around, fitted,
     labels::{Labels, Mark},
@@ -21,17 +22,17 @@ use fid_overlay::cmap::{
 use fid_project::Uuid;
 use fid_render::headless::{HeadlessError, Renderer};
 use fid_scan_cmd::Element;
-use fid_scan_cmp::{DevStatus, DeviationField};
+use fid_scan_cmp::{band, DevStatus, DeviationField};
 use fid_types::Digest;
 use fid_view::{
-    draw::{unit, Point},
+    draw::{dot, unit, Point},
     nav::{BoundingSphere, StdView},
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Over the 170 mm between the margins of an A4 page this is more than 200 pixels for each inch.
-const SIZE: [u32; 2] = [1400, 1000];
+const SIZE: [u32; 2] = [1400, 950];
 /// Changes whenever the same comparison gives another picture. Then a report takes no older one.
 const FORMAT: &str = "report-picture@1";
 /// Bands of the scale that the report chooses, which are as many as the palette has colours.
@@ -163,6 +164,41 @@ fn extremes(field: &DeviationField) -> Option<[(usize, f64); 2]> {
     }))
 }
 
+/// The points of the scan of a comparison in the coordinates of the reference, and which of them have the highest and
+/// the lowest deviation.
+struct Located {
+    points: Vec<Point>,
+    extremes: [(usize, f64); 2],
+}
+
+fn located(
+    id: Uuid,
+    snapshot: &Snapshot,
+    poses: &Poses,
+    state: &dyn StateView,
+    ctx: &HandlerCtx,
+) -> Result<Option<Located>, Unpictured> {
+    let Some(Element::Field { actual, field }) = snapshot.project.elements.get(&id) else { return Ok(None) };
+    let Some(extremes) = extremes(field) else { return Ok(None) };
+    if snapshot.project.elements.get(actual).map(Element::digest) != Some(field.provenance().actual_digest) {
+        return Err(because("the active stage has other points of this scan than those that were compared"));
+    }
+    let pose = Transform::Rigid(placed_in(id, snapshot, poses, state, ctx)?.pose);
+    let placed = |p: Point| pose.apply_point(&p).map_err(|_| Refusal(super::missing("InvalidGeometry")));
+    let points = super::shape::Shape::read(&snapshot.project, *actual, placed)?.points;
+    Ok(Some(Located { points, extremes }))
+}
+
+impl Located {
+    /// Where the highest and the lowest deviation are.
+    fn places(&self) -> Result<[Point; 2], Unpictured> {
+        match self.extremes.map(|(i, _)| self.points.get(i).copied()) {
+            [Some(high), Some(low)] => Ok([high, low]),
+            _ => Err(because("a point of the scan is not in the project")),
+        }
+    }
+}
+
 fn placed_in(
     id: Uuid,
     snapshot: &Snapshot,
@@ -183,17 +219,72 @@ pub(crate) fn places(
     state: &dyn StateView,
     ctx: &HandlerCtx,
 ) -> Result<Option<[Point; 2]>, Unpictured> {
-    let Some(Element::Field { actual, field }) = snapshot.project.elements.get(&id) else { return Ok(None) };
-    let Some(both) = extremes(field) else { return Ok(None) };
-    if snapshot.project.elements.get(actual).map(Element::digest) != Some(field.provenance().actual_digest) {
-        return Err(because("the active stage has other points of this scan than those that were compared"));
+    located(id, snapshot, poses, state, ctx)?.map(|located| located.places()).transpose()
+}
+
+/// Which way the scan faces.
+struct Facing {
+    /// Out of the material at each mark, where it is known.
+    marks: Vec<Option<Point>>,
+    /// The same at points all over the scan, each with the area that it stands for.
+    scan: Vec<(Point, f64)>,
+}
+impl Facing {
+    /// So many points are enough to tell the sides apart.
+    const SAMPLE: usize = 2000;
+    /// The least cosine between a normal and the way to the viewer. With less a surface is seen from its edge.
+    const EDGE_ON: f64 = 0.1;
+
+    fn of(field: &DeviationField, actual: Uuid, located: &Located, marks: usize, snapshot: &Snapshot) -> Self {
+        let place = |i: usize| located.points.get(i).map(|p| (i, *p));
+        let count = valid(field).count();
+        let all = valid(field).step_by(count.div_ceil(Self::SAMPLE).max(1)).map(|(i, _)| i);
+        let marked = located.extremes.iter().take(marks).map(|(i, _)| *i);
+        let asked: Vec<(usize, Point)> = marked.chain(all).filter_map(place).collect();
+        let mut normals = snapshot.project.outward(field, &asked);
+        normals.resize(asked.len(), None);
+        // The points of a cloud count alike.
+        let weights = snapshot.project.mesh(actual).ok().and_then(|m| band::vertex_weights(m.mesh()).ok());
+        let weight = |i: usize| weights.as_ref().map_or(1., |all| all.get(i).copied().unwrap_or(0.));
+        let scan = asked.iter().zip(&normals).skip(marks);
+        let scan = scan.filter_map(|((i, _), normal)| Some(((*normal)?, weight(*i)))).collect();
+        normals.truncate(marks);
+        Self { marks: normals, scan }
     }
-    let pose = Transform::Rigid(placed_in(id, snapshot, poses, state, ctx)?.pose);
-    let shape = super::shape::Shape::read(&snapshot.project, *actual, Ok)?;
-    let at = |(i, _): (usize, f64)| shape.points.get(i).and_then(|p| pose.apply_point(p).ok());
-    match both.map(at) {
-        [Some(high), Some(low)] => Ok(Some([high, low])),
-        _ => Err(because("a point of the scan is not in the project")),
+
+    /// Whether the mark `n` is not known to be seen from behind or from its edge.
+    fn shows(&self, n: usize, side: &Side) -> bool {
+        self.marks.get(n).copied().flatten().is_none_or(|normal| -dot(normal, side.dir) > Self::EDGE_ON)
+    }
+
+    /// How much of the scan is seen from outside of the material, and how large it would be if it faced the viewer.
+    fn area(&self, side: &Side) -> [f64; 2] {
+        let seen = |(normal, area): &(Point, f64)| area * (-dot(*normal, side.dir)).max(0.);
+        [self.scan.iter().map(seen).sum(), self.scan.iter().map(|(_, area)| area).sum()]
+    }
+
+    /// The isometric side for the first picture. Best is one that shows both marks, then one that shows the mark
+    /// `farther`, then any with a mark. Among these it is the one that shows most of the scan, and the first of the
+    /// list if others show about as much.
+    fn best(&self, farther: usize, shown: &dyn Fn(usize, &Side) -> bool) -> Side {
+        /// Parts of the scan that make a difference.
+        const STEPS: f64 = 20.;
+        let sides = Side::corners();
+        let areas: Vec<[f64; 2]> = sides.iter().map(|side| self.area(side)).collect();
+        let most = areas.iter().map(|[seen, _]| *seen).fold(0., f64::max);
+        let less = |[seen, all]: &[f64; 2]| if *all > 0. { ((most - seen) / all * STEPS) as u32 } else { 0 };
+        let rank = |side: &Side| {
+            let shown: Vec<bool> = (0..self.marks.len()).map(|n| shown(n, side)).collect();
+            match (shown.iter().all(|s| *s), shown.get(farther), shown.contains(&true)) {
+                (true, ..) => 0,
+                (_, Some(true), _) => 1,
+                (.., true) => 2,
+                _ => 3,
+            }
+        };
+        let order = |(side, area): &(Side, &[f64; 2])| (rank(side), less(area));
+        let best = sides.into_iter().zip(&areas).min_by_key(order);
+        best.map_or_else(Side::isometric, |(side, _)| side)
     }
 }
 
@@ -216,17 +307,27 @@ impl Side {
         Self { dir, up, from }
     }
 
+    fn isometric() -> Self {
+        let (dir, up) = StdView::Isometric.local_dir_and_up();
+        Self::along(dir, up)
+    }
+
+    /// The eight isometric sides. The first is the one that a viewer calls so, and the next one is the same from below.
+    fn corners() -> Vec<Self> {
+        let first = Self::isometric();
+        let corner = |n: u32| unit([1, 2, 0].map(|k| if n >> k & 1 == 1 { 1. } else { -1. }));
+        let others = (1..8).map(|n| Self::along(corner(n), first.up)).collect::<Vec<_>>();
+        std::iter::once(first).chain(others).collect()
+    }
+
     /// The other sides to look from, the opposite one first, then the other corners and the faces.
-    fn others() -> Vec<Self> {
-        const UP: Point = [0., 0., 1.];
-        let (first, _) = StdView::Isometric.local_dir_and_up();
-        let corner = |n: u32| unit([0, 1, 2].map(|k| if n >> k & 1 == 1 { 1. } else { -1. }));
-        let opposite = first.map(|d| -d);
-        // In this list the last corner is the opposite of the isometric side, which is the first.
-        let corners = (1..7).map(|n| Self::along(corner(n), UP));
+    fn others(&self) -> Vec<Self> {
+        let opposite = Self::along(self.dir.map(|d| -d), self.up);
+        let known = [self.from.clone(), opposite.from.clone()];
         let faces = StdView::ALL.into_iter().filter(|v| *v != StdView::Isometric).map(StdView::local_dir_and_up);
         let faces = faces.map(|(dir, up)| Self::along(dir, up));
-        std::iter::once(Self::along(opposite, UP)).chain(corners).chain(faces).collect()
+        let others = Self::corners().into_iter().chain(faces).filter(|side| !known.contains(&side.from));
+        std::iter::once(opposite).chain(others).collect()
     }
 }
 
@@ -258,12 +359,15 @@ impl Drawer<'_> {
         state: &dyn StateView,
         ctx: &HandlerCtx,
     ) -> Result<Option<Pictures>, Unpictured> {
-        let Some(Element::Field { field, .. }) = snapshot.project.elements.get(&id) else { return Ok(None) };
-        let Some([high, low]) = extremes(field) else { return Ok(None) };
+        let Some(Element::Field { actual, field }) = snapshot.project.elements.get(&id) else { return Ok(None) };
+        if extremes(field).is_none() {
+            return Ok(None);
+        }
         allowed(&self.policy, MediaKind::Screenshot)
             .map_err(|_| because("the settings of this computer do not allow pictures"))?;
         let placed = || placed_in(id, snapshot, self.poses, state, ctx);
-        let Some([at_high, at_low]) = places(id, snapshot, self.poses, state, ctx)? else { return Ok(None) };
+        let Some(located) = located(id, snapshot, self.poses, state, ctx)? else { return Ok(None) };
+        let ([high, low], [at_high, at_low]) = (located.extremes, located.places()?);
         let mark = |letter: &str, at, (_, deviation): (usize, f64)| Mark { letter: letter.to_owned(), at, deviation };
         let marks = match high.0 == low.0 {
             true => vec![mark("A", at_high, high)],
@@ -276,7 +380,7 @@ impl Drawer<'_> {
         let map = own.as_ref().or_else(|| snapshot.color_maps.get(&id)).ok_or_else(|| because("it has no colours"))?;
         let what = Comparison { id, name, field, map, own: own.is_some(), marks: &marks, snapshot };
 
-        let (dir, up) = StdView::Isometric.local_dir_and_up();
+        let facing = Facing::of(field, *actual, &located, marks.len(), snapshot);
         let mut subject = self.subject(&what, placed()?, ctx)?;
         // Before anything else stands in the scene.
         let mut wanted = None;
@@ -284,16 +388,18 @@ impl Drawer<'_> {
             (0..marks.len()).map(|n| subject.labels.as_ref().is_some_and(|l| l.is_labelled(n))).collect();
         let mut labels = BTreeSet::new();
         let first = {
-            let side = Side::along(dir, up);
+            let sphere = BoundingSphere::from_points(&subject.points()).ok_or_else(|| because("nothing to show"))?;
+            let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
+            let side = facing.best(usize::from(high.1.abs() < low.1.abs()), &shown);
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
             subject.place_labels(&view)?;
             labels.extend(subject.labels.iter().flat_map(Labels::readable));
-            let behind = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
-            let hidden: Vec<&Mark> = marks.iter().zip(behind).filter(|(_, behind)| *behind).map(|(m, _)| m).collect();
+            let hidden = hidden_in(&marks, &subject, &facing, &side);
             if !hidden.is_empty() {
-                wanted = Some((look_for(&hidden, &subject), hidden));
+                let shown =
+                    |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
+                wanted = Some((look_for(&hidden, &side, &shown), hidden.clone()));
             }
-            let hidden: Vec<&str> = wanted.iter().flat_map(|(_, h)| h.iter().map(|m| m.letter.as_str())).collect();
             let mut lines = vec![format!("Isometric view, seen from {}. {}", side.from, what.letters())];
             if snapshot.project.labels().any(|(_, label)| label.source == id) {
                 lines.push(
@@ -306,27 +412,26 @@ impl Drawer<'_> {
                 lines.push("Printed in black and white, the colours above and below zero can look alike.".to_owned());
             }
             if !hidden.is_empty() {
+                let it = if hidden.len() == 1 { "it" } else { "them" };
                 let more = match wanted.as_ref().is_some_and(|(side, _)| side.is_some()) {
-                    true => "the next picture shows it from another side",
-                    false => "none of the sides that this report tried shows it",
+                    true => format!("the next picture shows {it} from another side"),
+                    false => format!("none of the sides that this report tried shows {it}"),
                 };
-                lines.push(format!("{} lies on a side that is hidden here; {more}.", listed(&hidden)));
+                lines.push(format!("{}; {more}.", unseen(&marks, &hidden, &facing, &side)));
             }
             self.draw(&what, subject, &side, view, lines, ctx)?
         };
         let mut all = vec![first];
         if let Some((Some(side), hidden)) = wanted {
-            let letters: Vec<&str> = hidden.iter().map(|m| m.letter.as_str()).collect();
             let mut subject = self.subject(&what, placed()?, ctx)?;
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
             subject.place_labels(&view)?;
             labels.extend(subject.labels.iter().flat_map(Labels::readable));
-            let behind = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
-            let still: Vec<&str> =
-                marks.iter().zip(behind).filter(|(_, behind)| *behind).map(|(m, _)| m.letter.as_str()).collect();
-            let mut lines = vec![format!("The same seen from {}, to show {}.", side.from, listed(&letters))];
+            let still = hidden_in(&marks, &subject, &facing, &side);
+            let to_show = letters(&marks, &hidden);
+            let mut lines = vec![format!("The same seen from {}, to show {}.", side.from, listed(&to_show))];
             if !still.is_empty() {
-                lines.push(format!("{} lies on a side that is hidden here.", listed(&still)));
+                lines.push(format!("{}.", unseen(&marks, &still, &facing, &side)));
             }
             all.push(self.draw(&what, subject, &side, view, lines, ctx)?);
         }
@@ -421,16 +526,39 @@ fn failed(e: HeadlessError) -> Unpictured {
     }
 }
 
-/// The first other side from which all of `hidden` can be seen, or else the first of them.
-fn look_for(hidden: &[&Mark], subject: &Subject) -> Option<Side> {
-    let sphere = BoundingSphere::from_points(&subject.points())?;
-    let seen = |side: &Side| {
-        let view = around((side.dir, side.up), sphere, SIZE);
-        hidden.iter().map(|m| !super::labels::hidden(m.at, &view, &subject.scene)).collect::<Vec<_>>()
-    };
+/// Whether nothing that is drawn stands before `mark`, seen from `side`.
+fn in_sight(mark: Option<&Mark>, side: &Side, sphere: BoundingSphere, subject: &Subject) -> bool {
+    let view = around((side.dir, side.up), sphere, SIZE);
+    mark.is_some_and(|mark| !super::labels::hidden(mark.at, &view, &subject.scene))
+}
+
+/// Which of `marks` nobody sees from `side`, the one that `subject` was placed for: something is before them, or their
+/// surface is seen from behind.
+fn hidden_in(marks: &[Mark], subject: &Subject, facing: &Facing, side: &Side) -> Vec<usize> {
+    let behind = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
+    (0..marks.len()).filter(|n| behind.get(*n) == Some(&true) || !facing.shows(*n, side)).collect()
+}
+
+/// Why nobody sees the marks `hidden` from `side`.
+fn unseen(marks: &[Mark], hidden: &[usize], facing: &Facing, side: &Side) -> String {
+    let (before, behind): (Vec<usize>, Vec<usize>) = hidden.iter().partition(|n| facing.shows(**n, side));
+    let said = [(behind, "on the far side"), (before, "hidden by another part of the scan")];
+    let said = said.iter().filter(|(of, _)| !of.is_empty()).map(|(of, why)| {
+        let are = if of.len() == 1 { "is" } else { "are" };
+        format!("{} {are} {why}", listed(&letters(marks, of)))
+    });
+    said.collect::<Vec<_>>().join(", and ")
+}
+
+fn letters<'a>(marks: &'a [Mark], of: &[usize]) -> Vec<&'a str> {
+    of.iter().filter_map(|n| marks.get(*n)).map(|m| m.letter.as_str()).collect()
+}
+
+/// The first other side than `from` from which all of `hidden` can be seen, or else the first of them.
+fn look_for(hidden: &[usize], from: &Side, shown: &dyn Fn(usize, &Side) -> bool) -> Option<Side> {
     let mut one = None;
-    for side in Side::others() {
-        let seen = seen(&side);
+    for side in from.others() {
+        let seen: Vec<bool> = hidden.iter().map(|n| shown(*n, &side)).collect();
         if seen.iter().all(|s| *s) {
             return Some(side);
         }
@@ -517,15 +645,43 @@ mod tests {
 
     #[test]
     fn every_side_is_looked_from_once_and_the_opposite_one_first() {
-        let sides = Side::others();
+        let sides = Side::isometric().others();
         assert_eq!(sides.len(), 13);
         assert_eq!(sides[0].from, "-x, -y and -z");
         let named: BTreeSet<&str> = sides.iter().map(|s| s.from.as_str()).collect();
         assert_eq!(named.len(), 13, "{named:?}");
-        let (dir, up) = StdView::Isometric.local_dir_and_up();
-        let first = Side::along(dir, up).from;
-        assert_eq!(first, "+x, +y and +z");
-        assert!(!named.contains(first.as_str()));
-        assert!(named.contains("+z") && named.contains("-y"));
+        assert!(!named.contains("+x, +y and +z") && named.contains("+z") && named.contains("-y"));
+        let corners = Side::corners();
+        assert_eq!((corners.len(), corners[0].from.as_str()), (8, "+x, +y and +z"));
+        assert_eq!(corners[1].from, "+x, +y and -z");
+        for side in &corners {
+            let from: BTreeSet<String> = side.others().into_iter().map(|s| s.from).chain([side.from.clone()]).collect();
+            assert_eq!(from.len(), 14, "{from:?}");
+        }
+    }
+
+    /// REQ-002: a surface is shown from outside of the material, then from where most of it is seen.
+    #[test]
+    fn the_scan_is_seen_from_its_front() {
+        let [up, down, back]: [Point; 3] = [[0., 0., 1.], [0., 0., -1.], [0., -1., 0.]];
+        let best = |marks: &[Option<Point>], scan: &[(Point, f64)], farther: usize, hidden: &[(usize, &str)]| {
+            let facing = Facing { marks: marks.to_vec(), scan: scan.to_vec() };
+            let shown = |n: usize, side: &Side| facing.shows(n, side) && !hidden.contains(&(n, side.from.as_str()));
+            facing.best(farther, &shown).from
+        };
+        let (top, under) = ("+x, +y and +z", "+x, +y and -z");
+        assert_eq!(best(&[Some(up); 2], &[(up, 1.)], 0, &[]), top);
+        assert_eq!(best(&[Some(down); 2], &[(down, 1.)], 0, &[]), under);
+        // The underside is larger, and the marks are on both. A few points more on one side say nothing.
+        assert_eq!(best(&[None; 2], &[(up, 1.), (down, 2.)], 0, &[]), under);
+        assert_eq!(best(&[None; 2], &[(up, 1.), (down, 1.05)], 0, &[]), top);
+        // On two sides that can be seen at once, and on opposite ones: then the one farther from zero.
+        assert_eq!(best(&[Some(up), Some(back)], &[(up, 1.)], 0, &[]), "+x, -y and +z");
+        assert_eq!(best(&[Some(up), Some(down)], &[(up, 9.), (down, 1.)], 1, &[]), under);
+        assert_eq!(best(&[Some(up), Some(down)], &[(up, 1.), (down, 9.)], 0, &[]), top);
+        // Something stands before a mark.
+        assert_eq!(best(&[Some(up); 2], &[(up, 1.)], 0, &[(1, top)]), "-x, +y and +z");
+        // Nothing is known.
+        assert_eq!(best(&[None; 2], &[], 0, &[]), top);
     }
 }

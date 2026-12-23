@@ -1255,6 +1255,11 @@ fn bumpy_report(base: &Path, side: usize) -> (String, String) {
     block(&base.join("in/scan.3mf"), side, dent, |x, y| if near(x, y, 0.02) { 0.0002 } else { 0. });
     let nominal = import(base, "nominal.3mf");
     let scan = import(base, "scan.3mf");
+    report_of(base, &scan, &nominal)
+}
+
+/// Compares `scan` with `nominal` as they lie and makes a report. Gives the report and the comparison.
+fn report_of(base: &Path, scan: &str, nominal: &str) -> (String, String) {
     let unit = V::Arr((0..16).map(|i| text(if i % 5 == 0 { "1" } else { "0" })).collect());
     let as_it_lies = obj(&[
         ("form", text("matrix4")),
@@ -1265,8 +1270,8 @@ fn bumpy_report(base: &Path, side: usize) -> (String, String) {
     ]);
     let alignment = text_at(&done(base, "align.set_matrix@1", as_it_lies), &["alignment"]).unwrap();
     let compare = [
-        ("actual", text(&scan)),
-        ("nominal", text(&nominal)),
+        ("actual", text(scan)),
+        ("nominal", text(nominal)),
         ("alignment", text(&alignment)),
         ("method", text("shortest")),
         ("max_distance", n(0.002)),
@@ -1338,14 +1343,14 @@ fn a_report_has_pictures_of_its_comparison() {
         images.iter().map(|i| Digest::from_bytes(fid_canon::digest_bytes(i).0).as_str().to_owned()).collect();
     for (image, digest) in images.iter().zip(&digests) {
         assert_eq!(&object(&dir, digest), image);
-        assert_eq!(image[16..24], [1400_u32.to_be_bytes(), 1000_u32.to_be_bytes()].concat());
+        assert_eq!(image[16..24], [1400_u32.to_be_bytes(), 950_u32.to_be_bytes()].concat());
     }
     for said in [
-        "Isometric view, seen from +x, +y and +z. A is the highest deviation, B the lowest one.",
+        "Isometric view, seen from +x, +y and -z. A is the highest deviation, B the lowest one.",
         "This report chose the scale of the colours from the deviations. It is no tolerance: no colour says whether the part is good.",
         "Printed in black and white, the colours above and below zero can look alike.",
-        "A lies on a side that is hidden here; the next picture shows it from another side.",
-        "The same seen from -x, -y and -z, to show A.",
+        "B is on the far side; the next picture shows it from another side.",
+        "The same seen from -x, -y and +z, to show B.",
         "Highest deviation (A in the picture)",
         "Lowest deviation (B in the picture)",
     ] {
@@ -1410,6 +1415,60 @@ fn a_report_has_pictures_of_its_comparison() {
     assert_eq!(images_of(&String::from_utf8(read("d.html")).unwrap()), images);
     assert_eq!(object(&dir, &digests[0]), images[0]);
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// AC-11: the first picture is taken from outside of the material, whichever way the triangles of the scan go round, and
+/// from where nothing stands before the two places.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_first_picture_is_taken_from_the_front() {
+    // A sheet of 41 by 41 points on the block with a bump at (10, 10) and a dent at (20, 20), in millimetres.
+    const SIDE: u64 = 41;
+    let sheet = |z: f64, out: f64, turned: bool| {
+        let near = |x: f64, y: f64, at: f64| (x - at).abs() < 0.0015 && (y - at).abs() < 0.0015;
+        let height = |x, y| match (near(x, y, 0.01), near(x, y, 0.02)) {
+            (true, _) => 0.0001,
+            (_, true) => -0.0002,
+            _ => 0.,
+        };
+        let at = |i: u64| (i % SIDE) as f64 * 0.001;
+        let points: Vec<_> = (0..SIDE * SIDE).map(|i| (at(i), at(i / SIDE))).collect();
+        let points: Vec<[f64; 3]> = points.into_iter().map(|(x, y)| [x, y, z + out * height(x, y)]).collect();
+        let cells = (0..SIDE * SIDE).filter(|i| i % SIDE < SIDE - 1 && i / SIDE < SIDE - 1);
+        let faces: Vec<[u64; 3]> =
+            cells.flat_map(|a| [[a, a + 1, a + SIDE + 1], [a, a + SIDE + 1, a + SIDE]]).collect();
+        let turn = |[a, b, c]: [u64; 3]| if turned { [a, c, b] } else { [a, b, c] };
+        (points, faces.into_iter().map(turn).collect::<Vec<_>>())
+    };
+    // A wall beside the dent, too far from the block to be compared. It stands in the way from +x, +y and +z.
+    let walled = |(mut points, mut faces): (Vec<[f64; 3]>, Vec<[u64; 3]>)| {
+        let a = points.len() as u64;
+        points.extend([[0.025, 0.015, 0.003], [0.025, 0.035, 0.003], [0.025, 0.035, 0.012], [0.025, 0.015, 0.012]]);
+        faces.extend([[a, a + 1, a + 2], [a, a + 2, a + 3]]);
+        (points, faces)
+    };
+    for (name, scan, from) in [
+        ("up", sheet(0., 1., false), "+x, +y and +z"),
+        ("down", sheet(-0.01, -1., true), "+x, +y and -z"),
+        ("down-turned", sheet(-0.01, -1., false), "+x, +y and -z"),
+        ("walled", walled(sheet(0., 1., false)), "-x, +y and +z"),
+    ] {
+        let base = temp_dir(&format!("report-front-{name}"));
+        new_project(&base);
+        for folder in ["in", "out"] {
+            std::fs::create_dir(base.join(folder)).unwrap();
+        }
+        block(&base.join("in/nominal.3mf"), 5, |_, _| 0., |_, _| 0.);
+        write_mesh(&base.join("in/scan.3mf"), &scan.0, &scan.1);
+        let [nominal, scan] = ["nominal.3mf", "scan.3mf"].map(|file| import(&base, file));
+        let (report, _) = report_of(&base, &scan, &nominal);
+        export_under(&base, None, &report, "html", "a.html", &[]);
+        let html = std::fs::read_to_string(base.join("out/a.html")).unwrap();
+        let said = format!("Isometric view, seen from {from}. A is the highest deviation, B the lowest one.");
+        assert!(html.contains(&said), "{name}: {html}");
+        assert_eq!(images_of(&html).len(), 1, "{name}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
 
 /// AC-5 and AC-8: where pictures are forbidden the report says so in its place, and one that is made without
