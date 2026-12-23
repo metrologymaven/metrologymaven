@@ -281,7 +281,7 @@ fn an_unknown_unit_beside_a_known_one_allows_only_the_known_one() {
 #[test]
 fn the_us_survey_foot_can_be_given() {
     let command = import_command().unwrap();
-    let mut bench = Bench::new("survey", &[&command]);
+    let mut bench = Bench::new("survey-given", &[&command]);
     let text = Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", wkt(METRE, METRE).into_bytes()).unwrap();
     bench.put("both.las", &made([text, keys(&[[3076, 9003]])], vec![0; N]));
     bench.put("none.las", &small(None));

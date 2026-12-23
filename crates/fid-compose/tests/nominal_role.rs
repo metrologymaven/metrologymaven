@@ -116,6 +116,17 @@ fn part() -> Vec<[f64; 3]> {
     let plate = plate.filter(|p| !((9.0..14.0).contains(&p[0]) && (9.0..14.0).contains(&p[1])));
     plate.collect()
 }
+/// A box of 10 mm without a lid, moved by `by`, as an STL file.
+fn open_box(by: f64) -> String {
+    let corner = |k: usize| [k & 1, k >> 1 & 1, k >> 2].map(|bit| 10.0 * bit as f64 + by);
+    let walls = [[0, 2, 3, 1], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]];
+    let mut out = String::from("solid box\n");
+    for t in walls.iter().flat_map(|[a, b, c, d]| [[a, b, c], [a, c, d]]) {
+        let at = t.map(|k| corner(*k)).map(|[x, y, z]| format!("vertex {x} {y} {z}\n")).concat();
+        out += &format!("facet normal 0 0 0\nouter loop\n{at}endloop\nendfacet\n");
+    }
+    out + "endsolid box\n"
+}
 /// Three faces of a corner.
 fn corner() -> Vec<[f64; 3]> {
     let mut points = Vec::new();
@@ -144,7 +155,7 @@ struct Source {
 
 /// The scan commands that make a cloud or a mesh, each with what it is given: `$cloud`, `$normals`
 /// (a cloud with normals), `$mesh`, `$half` (a part of that mesh), `$patch` (the triangles of the mesh in that part), `$corners` (three clouds with
-/// normals), of which `$one` and `$two` are the first, and `$placed` (the three, registered).
+/// normals), of which `$one` and `$two` are the first, `$placed` (the three, registered) and `$open` (a box without a lid).
 const MAKERS: &[(&str, &str)] = &[
     ("cloud.estimate_normals@1", r#"{"cloud":"$cloud","k":12}"#),
     ("cloud.merge_clouds@1", r#"{"clouds":["$cloud","$normals"]}"#),
@@ -160,12 +171,12 @@ const MAKERS: &[(&str, &str)] = &[
     ("geo.convert_chunks@1", r#"{"element":"$cloud","to":"chunked","max_chunk_points":100}"#),
     ("mesh.clip_box@1", r#"{"mesh":"$mesh","min":[-1,-1,-1],"max":[$x,1,1]}"#),
     ("mesh.clip_halfspace@1", r#"{"mesh":"$mesh","point":[$x,0,0],"normal":[1,0,0]}"#),
-    ("mesh.close@1", r#"{"mesh":"$mesh"}"#),
+    ("mesh.close@1", r#"{"mesh":"$open"}"#),
     ("mesh.cut_curve@1", r#"{"mesh":"$mesh","polyline":[$loop],"direction":[0,0,-1],"side":"both"}"#),
     ("mesh.cut_plane@1", r#"{"mesh":"$mesh","point":[$x,0,0],"normal":[1,0,0],"side":"both"}"#),
     ("mesh.cut_selection@1", r#"{"mesh":"$mesh","selection":"$patch","mode":"keep"}"#),
     ("mesh.delete_selection@1", r#"{"mesh":"$mesh","selection":"$patch"}"#),
-    ("mesh.fill_hole@1", r#"{"mesh":"$mesh","aroundid":0}"#),
+    ("mesh.fill_hole@1", r#"{"mesh":"$mesh","loop_id":0}"#),
     ("mesh.fill_holes@1", r#"{"mesh":"$mesh","max_perimeter":0.03}"#),
     ("mesh.invert_normals@1", r#"{"mesh":"$mesh"}"#),
     ("mesh.isolate_selection@1", r#"{"mesh":"$mesh","selection":"$patch"}"#),
@@ -257,7 +268,7 @@ fn every_command_that_makes_geometry_is_known_here() {
 }
 
 #[test]
-fn what_is_foundfrom_the_design_is_the_design() {
+fn what_is_made_from_the_design_is_the_design() {
     let mut bench = Bench::new("role-derived");
     let mut sources = Vec::new();
     // The project does not take the same points twice, so each import is of others.
@@ -280,6 +291,11 @@ fn what_is_foundfrom_the_design_is_the_design() {
         let patch = element(&bench.commit("mesh.select_on_surface@1", &patch));
         let scans = V::Arr(corners.iter().map(|c| s(c)).collect());
         let placed = elements(&bench.commit("cloud.register_global@1", &[("scans", scans)]));
+        fs::write(bench.base.join(format!("in/box-{role}.stl")), open_box(by)).unwrap();
+        let source = s(&format!("root:src/box-{role}.stl"));
+        let options = obj(&[("role", s(role))]);
+        let open = [("source", source), ("unit", s("mm")), ("options", options)];
+        let open = element(&bench.commit("import.mesh_stl@1", &open));
         let around = [[0.002, 0.002], [0.007, 0.002], [0.007, 0.007], [0.002, 0.007], [0.002, 0.002]];
         let around: Vec<String> = around.iter().map(|[x, y]| format!("{x},{y},0")).collect();
         sources.push(Source {
@@ -293,6 +309,7 @@ fn what_is_foundfrom_the_design_is_the_design() {
                 ("$two", corners[1].clone()),
                 ("$corners", corners.join("\",\"")),
                 ("$placed", placed.join("\",\"")),
+                ("$open", open),
                 ("$x", HALF[0].to_string()),
                 ("$loop", around.join(",")),
             ],
