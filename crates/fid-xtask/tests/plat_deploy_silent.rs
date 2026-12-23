@@ -327,7 +327,9 @@ fn a_package_that_asks_is_blocked() {
     let start = Instant::now();
     let asks = "sh -c 'echo $$ >\"$0/waits\"; read -r answer' \"$HOME\"\n";
     assert_eq!(unix(&t, asks, REMOVE, 2), Err(Finding::Blocked { step: "install", seconds: 2 }));
-    assert!(start.elapsed() < Duration::from_secs(30));
+    // It would wait for ever. The time is mostly that of the walk through /usr and /opt before it, more than a
+    // minute on a machine with much in there.
+    assert!(start.elapsed() < Duration::from_secs(600));
     let pid = fs::read_to_string(t.0.join("home/waits")).unwrap();
     // A process that was killed but not collected yet is a zombie.
     let gone = || {
