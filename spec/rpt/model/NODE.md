@@ -12,10 +12,10 @@ claimed_by:
 satisfies: [REQ-RPT-001, REQ-RPT-002, REQ-RPT-007]
 covers: [GOM.RPT.01, GOM.RPT.02, GOM.RPT.03, GOM.RPT.04, GOM.RPT.05, GOM.RPT.07, PCD.RPT.01, PCD.RPT.03, PW.RPT.02, PW.RPT.03, SA.RPT.01, SA.RPT.02, SA.RPT.04]
 depends_on: [CORE, GDT, UNC, VIZ]
-cli: [fid report *-report, fid report *-page, fid report *-template, fid report *-block]
-mcp: [report_*_report, report_*_page, report_*_template, report_*_block]
-journal: [report.*_report, report.*_page, report.*_template, report.*_block]
-updated: 2026-11-16
+cli: [fid report *-report, fid report *-page, fid report *-template, fid report *-block, fid report *-result*]
+mcp: [report_*_report, report_*_page, report_*_template, report_*_block, report_*_result*]
+journal: [report.*_report, report.*_page, report.*_template, report.*_block, report.*_result*]
+updated: 2026-12-23
 ---
 
 # RPT.MODEL: Report model, templates and content blocks
@@ -62,6 +62,7 @@ The pure-data report document and the engine that fills it. A report is an order
 - **REQ-RPT.MODEL-013** A report shall be able to bind results from several stages or runs of one project and show them side by side.
 - **REQ-RPT.MODEL-014** When a template is saved, the system shall assign it a version, and a generated report shall record the template ID and version it used.
 - **REQ-RPT.MODEL-015** Template text and user-entered strings shall be typed as untrusted content (CONSTITUTION C6).
+- **REQ-RPT.MODEL-016** If somebody chose to leave results of the project out of its reports, then every report shall say how many and list them with their outcome, the reason and who did it.
 
 ## Interfaces
 
@@ -98,3 +99,4 @@ Alternatives considered:
 | RPT.MODEL.BIND | Binding resolution and report generation | 002 003 004 013 | GOM.RPT.07 |
 | RPT.MODEL.FMT | Value formatting, decision display and source labels | 005 006 007 008 009 | none |
 | RPT.MODEL.BLOCKS | Content block types | 001 010 012 | GOM.RPT.03-05, PCD.RPT.03, PW.RPT.03, SA.RPT.02/04 |
+| RPT.MODEL.EXCL | Results left out of the reports by choice (leaf) | 016 | none |
