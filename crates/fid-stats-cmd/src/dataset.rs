@@ -475,6 +475,9 @@ pub struct Materialised {
     pub rows_are: Option<RowsAre>,
 }
 
+/// The place of a record and how many readings the import left out right before and right behind it.
+type RowsOut<'a> = (OrderValue, &'a str, (u32, u32));
+
 /// Most places of missing readings in a column.
 const MAX_GAPS: usize = 10_000_000;
 
@@ -891,7 +894,7 @@ impl Snapshot {
         }
         let mut records = BTreeSet::new();
         let mut left_out: BTreeMap<&str, Vec<(OrderValue, &str)>> = BTreeMap::new();
-        let mut rows_out: BTreeMap<&str, Vec<(OrderValue, &str, (u32, u32))>> = BTreeMap::new();
+        let mut rows_out: BTreeMap<&str, Vec<RowsOut<'_>>> = BTreeMap::new();
         for candidate in selected.source.records.iter().filter(|c| selected.matches(c)) {
             if records.len() >= limit {
                 return Err(DataError::TooLarge);

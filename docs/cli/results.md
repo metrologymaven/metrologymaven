@@ -81,6 +81,8 @@ A table needs the characteristic and the measured value. Several parts need a co
 - A word in the column of units that is nearly a length or an angle, such as `mmm` or `inhc`. `MM`, `Inches` and `micron` are read as mm, in and um, and the answer says so. `none` and `n/a` mean no unit. Any other word is kept and named.
 - A number that the workbook shows with another length than the row has, as `0.394 in` in a table in mm, or with a percent sign beside the unit %.
 - A number whose own unit, as in `0.394 in`, is not that of its row.
+- A row whose unit is not the one that a heading of its numbers names, such as `dm` beside `Upper limit [mm]`, also with a map. Nothing is converted. Degrees or newtons beside headings in mm are read.
+- A line above the table that names another unit than the reading, also with a reading for every table with these headings. Import the table without the reading to get the one for it.
 
 ## What the answer points out
 
@@ -122,7 +124,7 @@ If the headings are not recognised, a file says which column holds what. Put it 
 - `delimiter` is `semicolon`, `comma` or `tab`; `decimal_mark` is `,` or `.`.
 - `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are read and not kept.
 - `header` is the heading as it stands in the table. For a table without headings write `"header": false` in `dialect` and `"index"` in each column, counted from 0.
-- `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them.
+- `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them. In the statistics a row that was left out keeps its place: its subgroup is incomplete and the ones behind it keep their members. The answers count such rows as `rows_left_out`.
 
 ## A folder with many files
 
