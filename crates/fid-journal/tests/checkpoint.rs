@@ -287,6 +287,40 @@ fn ac2_missing_cache_is_rebuilt() {
     assert_eq!(cache(&root), rebuilt);
 }
 
+/// Every write to `heads` fails as it does on a full disk.
+const NO_ROOM: &str = "CREATE TRIGGER no_room BEFORE INSERT ON heads \
+     BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+
+/// What a person reads when the disk is full says first what became of the step and what to do; the
+/// words of the storage are the detail at the end.
+#[test]
+fn a_full_disk_says_what_became_of_the_step() {
+    let (_t, root, j) = project("full", 50, 1_893_456_000);
+    let tail = j.tail().unwrap().unwrap();
+    drop(j);
+    raw(&root, "DELETE FROM heads");
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let lock = lock.unwrap();
+    // Beside the journal, which refuses to open a database with a trigger that is not its own.
+    let beside = open_write(&loc, &lock).unwrap();
+    let j =
+        Journal::open_with_clock(loc, lock, STREAM, Arc::new(FixedClock(Duration::from_secs(1_893_456_000)))).unwrap();
+    beside.connection().execute_batch(NO_ROOM).unwrap();
+    for refused in [j.head("main").map(|_| ()), j.heads().map(|_| ()), j.rebuild_heads().map(|_| ())] {
+        let e = refused.unwrap_err();
+        assert_eq!(e.code(), "append_failed");
+        let text = e.to_string();
+        let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words:?} is not in {text}"));
+        assert!(at("not saved") < at("make room") && at("make room") < at("write head cache"), "{text}");
+        assert!(at("write head cache") < at("database or disk is full"), "{text}");
+    }
+    // Nothing is in doubt: the journal goes on as soon as there is room.
+    assert!(!j.is_poisoned());
+    beside.connection().execute_batch("DROP TRIGGER no_room").unwrap();
+    assert_eq!(j.tail().unwrap().unwrap(), tail);
+    j.head("main").unwrap().unwrap();
+}
+
 #[test]
 fn stale_cache_row_loses_to_the_journal() {
     let want = expected_heads();

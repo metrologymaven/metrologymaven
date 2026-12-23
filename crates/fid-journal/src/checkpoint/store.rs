@@ -38,7 +38,7 @@
 //!   head, checkpoint and verify calls refuse, like `tail`.
 
 use super::{format_time, verify, Checkpoint, CheckpointError, Coverage, Format, LedgerHead, Link, Reason, Verified};
-use crate::append::{failed, guard, read_tail, Core, Journal, JournalError};
+use crate::append::{failed, guard, not_saved, read_tail, Core, Journal, JournalError, MAKE_ROOM};
 use crate::entry::parse_digest;
 use fid_canon::Digest;
 use fid_store::{Value, STRAY_HEADS};
@@ -157,7 +157,7 @@ impl Core<'_> {
         branch_head(branch.to_string(), 0, &hash)?;
         let mut txn = self.store.transaction();
         txn.upsert("heads", &[("branch", Value::Text(branch.to_string()))], &[("entry_hash", Value::Text(hash))]);
-        txn.commit().map_err(|e| failed("write head cache", e)).map(|_| ())
+        txn.commit().map_err(|e| not_saved("write head cache", e)).map(|_| ())
     }
 
     /// The head of every branch, in branch order, checked against the cache as
@@ -259,7 +259,7 @@ impl Core<'_> {
         if !behind {
             txn.abort();
         } else {
-            txn.commit().map_err(|e| failed("write head cache", e))?;
+            txn.commit().map_err(|e| not_saved("write head cache", e))?;
         }
         Ok(HeadsRebuilt { branches: rows.len() })
     }
@@ -353,7 +353,13 @@ impl Journal {
                 ("body", Value::Blob(body)),
             ],
         );
-        txn.commit().map_err(|e| failed("store checkpoint", e))?;
+        // The steps are what a person asks about: a checkpoint is no part of them.
+        txn.commit().map_err(|e| {
+            JournalError::AppendFailed(format!(
+                "every step saved before is still there, but it is not certain whether the checkpoint after them was \
+                 saved. {MAKE_ROOM} (store checkpoint: {e})"
+            ))
+        })?;
         Ok(cp)
     }
 

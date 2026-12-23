@@ -530,6 +530,10 @@ fn failed_commit_poisons_until_reopen() {
     let err = j.append(request(&fx[1])).unwrap_err();
     assert_eq!(err.code(), "append_failed");
     assert!(err.to_string().contains("outcome unknown"), "{err}");
+    for words in ["not certain whether this step was saved", "make room", "open the project again"] {
+        assert!(err.to_string().contains(words), "{words}: {err}");
+    }
+    assert!(err.to_string().ends_with("(commit: injected fault at committed)"), "{err}");
     assert!(j.is_poisoned());
     j.set_fault_hook(None);
     // Every later append and tail fails until a reopen.
@@ -537,6 +541,7 @@ fn failed_commit_poisons_until_reopen() {
     let later = j.append(request(&fx[2])).unwrap_err();
     assert_eq!(later.code(), "append_failed");
     assert!(later.to_string().contains("poisoned"), "{later}");
+    assert!(later.to_string().contains("this step was not saved"), "{later}");
     assert_eq!(j.tail().unwrap_err().code(), "append_failed");
     drop(j);
     // The reopen re-reads the durable tail; the caller resolves the outcome from it (here

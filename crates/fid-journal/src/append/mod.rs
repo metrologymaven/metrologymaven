@@ -324,6 +324,25 @@ pub(crate) fn failed(what: &str, e: impl fmt::Display) -> JournalError {
     JournalError::AppendFailed(format!("{what}: {e}"))
 }
 
+/// What to do after the disk refused a write. The caller's text says before it what became of the step.
+pub(crate) const MAKE_ROOM: &str = "If the disk is full, make room on it";
+
+/// A write that failed with nothing of the step in the journal. The words of the storage come last, as
+/// detail: nobody reads out of them what became of the step.
+pub(crate) fn not_saved(what: &str, e: impl fmt::Display) -> JournalError {
+    JournalError::AppendFailed(format!(
+        "this step was not saved; every step saved before it is still there. {MAKE_ROOM}, then send the step again ({what}: {e})"
+    ))
+}
+
+/// A COMMIT that reported an error and may still have written the step.
+fn not_certain(e: impl fmt::Display) -> JournalError {
+    JournalError::AppendFailed(format!(
+        "outcome unknown until the project is reopened: it is not certain whether this step was saved. {MAKE_ROOM}, \
+         open the project again and look at its last entries before you repeat the step (commit: {e})"
+    ))
+}
+
 // ------------------------------------------------------------------ requests and the trait
 
 /// One append: the draft, the blobs it references and the optional concurrency guard.
@@ -1087,9 +1106,10 @@ impl Core<'_> {
     /// `append_failed` while poisoned (a COMMIT's outcome is unknown).
     pub(crate) fn check_poison(&self) -> Result<(), JournalError> {
         if self.poisoned.load(AtomicOrdering::SeqCst) {
-            return Err(JournalError::AppendFailed(
-                "journal poisoned: an earlier COMMIT failed with an unknown outcome; reopen the project".into(),
-            ));
+            return Err(JournalError::AppendFailed(format!(
+                "journal poisoned: this step was not saved, because it is not certain whether an earlier one was. \
+                 {MAKE_ROOM}, open the project again and look at its last entries"
+            )));
         }
         Ok(())
     }
@@ -1589,7 +1609,7 @@ impl Core<'_> {
         // The write lock is verified by `Txn::commit`, under the store's commit mutex.
         self.at(CrashPoint::LockVerified)?;
         // An older program must not take the new entry for damage.
-        self.store.raise_layout().map_err(|e| failed("raise the layout version", e))?;
+        self.store.raise_layout().map_err(|e| not_saved("raise the layout version", e))?;
         let mut txn = self.store.transaction();
         self.at(CrashPoint::Begun)?;
         let mut tail = read_tail(self.store, self.stream)?;
@@ -1642,7 +1662,7 @@ impl Core<'_> {
         };
         // Outcome unknown: the batch may be durable. Poison until a reopen.
         self.poisoned.store(true, AtomicOrdering::SeqCst);
-        Err(JournalError::AppendFailed(format!("commit failed, outcome unknown until the project is reopened: {why}")))
+        Err(not_certain(why))
     }
 
     /// One request: checks, builds and stages it into `txn`. Outer `Err`: abort the
@@ -1840,7 +1860,7 @@ impl Core<'_> {
         let idem_bytes = idem.and_then(|i| i.result_json.as_ref()).map_or(0, Vec::len);
         let bytes = payload.len().saturating_add(header.len()).saturating_add(idem_bytes);
         // Into the transaction: from here on the rows belong to the batch, and a fault aborts it.
-        let put = txn.put_blob(payload).map_err(|e| failed("stage payload", e))?;
+        let put = txn.put_blob(payload).map_err(|e| not_saved("stage payload", e))?;
         if put.digest() != payload_digest {
             return Err(JournalError::AppendFailed("payload address changed while staging".into()));
         }
@@ -2160,7 +2180,7 @@ fn commit_error(e: TxnError) -> JournalError {
         // A referenced blob vanished or went bad between the request's check and the commit.
         TxnError::DanglingBlob(d) | TxnError::CorruptBlob(d) => JournalError::MissingBlob(from_store(&d)),
         TxnError::AppendOnly => JournalError::AppendFailed("commit: refused as append_only (row exists)".into()),
-        other => failed("commit", other),
+        other => not_saved("commit", other),
     }
 }
 
