@@ -1633,7 +1633,7 @@ impl RunHost for Desk {
             for file in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
                 if file.file_name().unwrap().to_string_lossy().starts_with("t-") {
                     std::fs::copy(folder.join("cube.3mf"), &file).unwrap();
-                    std::fs::OpenOptions::new().append(true).open(&file).unwrap().set_len(1).unwrap();
+                    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1).unwrap();
                 }
             }
         }
@@ -3572,6 +3572,18 @@ fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
         let writer = {
             let (stop, base) = (Arc::clone(&stop), base.clone());
             std::thread::spawn(move || {
+                // Windows refuses a change while the program has the file open; then once more.
+                let change = |act: &dyn Fn() -> std::io::Result<()>| loop {
+                    match act() {
+                        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        other => return other.unwrap(),
+                    }
+                };
                 let file = base.join("in/part2.csv");
                 let mut content = std::fs::read(&file).unwrap();
                 // The first row is done, so the batch has the digests it started with.
@@ -3582,13 +3594,13 @@ fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
                     content.push(b'\n');
                     if how == "renamed" {
                         std::fs::write(base.join("in/new.tmp"), &content).unwrap();
-                        std::fs::rename(base.join("in/new.tmp"), &file).unwrap();
+                        change(&|| std::fs::rename(base.join("in/new.tmp"), &file));
                     } else {
-                        std::fs::write(&file, &content).unwrap();
+                        change(&|| std::fs::write(&file, &content));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(2));
                     if how == "deleted" {
-                        std::fs::remove_file(&file).unwrap();
+                        change(&|| std::fs::remove_file(&file));
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
                 }

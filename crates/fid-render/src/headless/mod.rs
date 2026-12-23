@@ -72,10 +72,18 @@ pub struct Options {
     pub read_ids: bool,
     /// For precision sensitivity tests only.
     pub absolute_f32_control: bool,
+    /// Linear RGBA where nothing is drawn by [`Renderer::render`].
+    pub background: [f64; 4],
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { force_software: false, quality: Quality::REPORT, read_ids: true, absolute_f32_control: false }
+        Self {
+            force_software: false,
+            quality: Quality::REPORT,
+            read_ids: true,
+            absolute_f32_control: false,
+            background: [0., 0., 0., 1.],
+        }
     }
 }
 
@@ -188,9 +196,10 @@ impl Renderer {
         size: [u32; 2],
         opts: Options,
     ) -> Result<OffscreenImage, HeadlessError> {
-        self.render_over(scene, view, size, opts, wgpu::Color::BLACK)
+        let [r, g, b, a] = opts.background;
+        self.render_over(scene, view, size, opts, wgpu::Color { r, g, b, a })
     }
-    /// [`Renderer::render`] over a colour other than black (linear RGB).
+    /// [`Renderer::render`] over `clear` (linear RGB) in place of the background of `opts`.
     pub fn render_over(
         &mut self,
         scene: &Scene,

@@ -87,6 +87,7 @@ The recording session that the view track and video capture run inside. Start an
 
 ## Open questions
 
+- As built, a recording ends with the process that started it, stop entry or not. Another process reports it as interrupted and never resumes it, because clock, numbering, policy and principal are those of the first. AC-2's approval by a person and AC-7's replay are not shown yet, so the leaf is not marked built.
 - The mandated start runs under the session's human principal; for headless sessions under a mandate (no human present) the start is recorded with the session's principal kind, and whether a `script` session may run at all under a mandate is for CORE.BUS to say.
 
 ## Children

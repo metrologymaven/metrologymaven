@@ -101,6 +101,10 @@ jobs:
           tool: nextest
       - name: Fetch dependencies for all targets (ECO.REPO.ALLOW checks every platform offline)
         run: cargo fetch
+      - name: Allow user namespaces without root, as on most Linux computers
+        # Ubuntu restricts them. The tests that show the program approved folders make one for a mount of
+        # their own over /etc (`unshare -r -m`) and fail without it. This machine is thrown away afterwards.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Lint
         shell: bash
         env:

@@ -1,6 +1,7 @@
 //! Recording edit lists (OUTR.CONTENT.VIDEO.REC). Only hash cut sources that are named
 //! by a capture attachment, and cache the result when several cuts use one segment.
 use crate::site::import::hash_file;
+use crate::video_encoded::{self, Compare, Compared, Cut};
 use crate::video_package::{file, io_error, metadata, read, string, Finding, Object, TEXT_LIMIT};
 use fid_canon::CValue;
 use fid_types::{CommandId, CommandName, Digest};
@@ -13,7 +14,7 @@ const EDIT: &str = "edit.toml";
 
 pub(crate) struct Edits {
     pub duration_ns: u64,
-    cuts: Vec<(usize, Digest)>,
+    cuts: Vec<(Cut, Digest)>,
 }
 
 // Round the input once at nanosecond resolution. Comparing accumulated f64 seconds
@@ -58,7 +59,12 @@ pub(crate) fn parse(root: &Path, findings: &mut Vec<Finding>) -> Result<Edits, S
                     findings.push(issue("operation_not_allowed"));
                 }
                 match get("segment").and_then(|s| Digest::parse(s).ok()) {
-                    Some(segment) => result.cuts.push((index, segment)),
+                    Some(segment) => {
+                        // Times that cannot be read are reported below, and cover nothing.
+                        let (start_ns, end_ns) = (ns(t, "start_s").unwrap_or(1), ns(t, "end_s").unwrap_or(0));
+                        let alone = ops.len() == 1;
+                        result.cuts.push((Cut { index, start_ns, end_ns, alone }, segment));
+                    }
                     None => findings.push(issue("segment_not_journaled")),
                 }
                 ns(t, "start_s").zip(ns(t, "end_s")).and_then(|(start, end)| end.checked_sub(start))
@@ -163,17 +169,32 @@ fn check_segment(dir: &Path, id: Digest) -> Result<Option<&'static str>, String>
     Ok((hash_file(&path).map_err(io_error)? != id).then_some("segment_digest_mismatch"))
 }
 
+/// Checks where every cut comes from. Returns the comparison of an encoded file with
+/// its frames, when there was one.
 pub(crate) fn verify(
     root: &Path,
     edits: &Edits,
     journal: Option<&str>,
+    how: &Compare,
     findings: &mut Vec<Finding>,
-) -> Result<(), String> {
+) -> Result<Option<Compared>, String> {
     let segments = root.join("segments");
     let exists = metadata(&segments)?.is_some_and(|m| m.is_dir());
     let attached = journal.map(journal_segments).transpose()?.unwrap_or_default();
+    let encoding = video_encoded::record(root)?;
+    // A package that says its file was encoded from frames is about that file and nothing else.
+    let elsewhere = edits.cuts.is_empty() || edits.cuts.iter().any(|(_, id)| attached.contains_key(id));
+    if file(&root.join(video_encoded::RECORD))? && elsewhere {
+        findings.push(Finding::new(EDIT, "encoding_not_whole"));
+    }
+    let mut compared = None;
     let mut cache = BTreeMap::new();
-    for &(index, id) in &edits.cuts {
+    for (cut, id) in &edits.cuts {
+        let (index, id) = (cut.index, *id);
+        if let Some(encoding) = encoding.as_ref().filter(|e| e.media == id && !attached.contains_key(&id)) {
+            compared = compared.or(video_encoded::check(root, encoding, cut, journal, how, findings)?);
+            continue;
+        }
         let code = if !attached.contains_key(&id) {
             Some("segment_not_journaled")
         } else if !exists {
@@ -189,5 +210,5 @@ pub(crate) fn verify(
             findings.push(Finding::new(EDIT, code).at("operation", index));
         }
     }
-    Ok(())
+    Ok(compared)
 }

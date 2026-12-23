@@ -130,6 +130,7 @@ fn an_instrument_model_is_imported_shown_after_reopening_and_undone() {
     let arm = arm.unwrap_or_else(|| "im:arm-example@1.0.0".into());
     let (code, why) = refused(ask(&mut t, "unc.show_instrument_model@1", &[("id", &arm)]));
     assert_eq!(code, ErrorCode::NotFound, "{why}");
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -152,6 +153,7 @@ fn a_model_file_comes_only_from_an_approved_root() {
         assert!(!why.contains(&raw), "{why}");
     }
     assert_eq!(journal_headers(&base.join("p")).len(), before);
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -380,6 +382,7 @@ fn an_instrument_model_is_derived_from_a_datasheet() {
     let bind = obj(&[("model", CValue::Str(text(&made, "model"))), ("project", CValue::Bool(true))]);
     done(send(&mut t, "unc.bind_instrument_model@1", bind), &Outcome::Committed);
     assert_eq!(refused(derive(&mut t, "example", "datasheet_example.json")).0, ErrorCode::NotFound);
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -430,6 +433,7 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     assert!(why.contains("binding_unchanged"), "{why}");
     let (_, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
     assert!(why.contains("not_a_proposal"), "{why}");
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 

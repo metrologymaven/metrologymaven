@@ -36,7 +36,10 @@ fn list(d: &str) -> CValue {
 }
 
 fn params_schema() -> CValue {
-    object(
+    // A first call, for the help. The words in capitals stand for the caller's own values.
+    let u_point = obj([("unit", text("mm")), ("value", text("0.005"))]);
+    let example = obj([("element", text("CIRCLE_ID")), ("name", text("bore-ls")), ("u_point", u_point)]);
+    let mut schema = object(
         &["element", "name", "u_point"],
         vec![
             ("element", id("The fitted circle.")),
@@ -45,7 +48,11 @@ fn params_schema() -> CValue {
             ("u_common", uncertainty("The standard uncertainty of an error that all points share, outwards or inwards for all of them, for example from the calibration of the stylus. Left out if there is none.")),
             ("u_point", uncertainty("The standard uncertainty of one measured point along the radius, without the part that all points share. Not an expanded uncertainty and not a permissible error of a length.")),
         ],
-    )
+    );
+    if let CValue::Obj(o) = &mut schema {
+        o.insert("examples".to_owned(), CValue::Arr(vec![example]));
+    }
+    schema
 }
 
 fn result_schema() -> CValue {
