@@ -999,7 +999,7 @@ fn commands_that_change_meshes_and_measure_them_replay_from_their_entries() {
     let fine = first(l.run("mesh.refine@1", &[of.clone(), ("max_edge", mm(0.2))]));
     let fine_of = ("mesh", fine.clone());
     l.run("mesh.thin@1", &[fine_of.clone(), ("max_deviation", mm(0.01))]);
-    l.run("mesh.invert_normals@1", &[of.clone()]);
+    l.run("mesh.invert_normals@1", std::slice::from_ref(&of));
     l.run("mesh.merge_meshes@1", &[("meshes", Arr(vec![cube.clone(), fine.clone()]))]);
     let half = [("normal", dir([0.0, 0.0, 1.0])), ("point", at([0.0, 0.0, 0.5]))];
     let open = first(l.run("mesh.cut_plane@1", &[&[fine_of.clone(), ("side", s("positive"))][..], &half].concat()));

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, fuse_drive, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name,
+    format_text, fuse_drive, host_name, is_nameless, is_network_folder, is_network_fs_magic, is_network_fs_name,
     is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
     path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
@@ -473,6 +473,49 @@ fn ac3_garbled_lock_record_fails_closed() {
     std::fs::write(root.join("lock"), b"fid-lock@1\npid=12\n").unwrap();
     let err = ProjectLocation::open(&root, OpenMode::Write).unwrap_err();
     assert_eq!(err.code(), "lock_file_invalid");
+}
+
+/// REQ-005: a record that a power cut left unfinished does not close the project, if it is of this computer. One that
+/// does not say so stays closed, as [`ac3_garbled_lock_record_fails_closed`] has it.
+#[test]
+fn ac3_a_record_that_was_cut_is_taken_over_only_on_its_own_computer() {
+    let (_t, root) = new_project("ac3cut");
+    let of = |host: &str| lock_text(&LockInfo { pid: 42, host: host.into(), started: 1_700_000_123 });
+    let open = |bytes: &[u8]| {
+        std::fs::write(root.join("lock"), bytes).unwrap();
+        ProjectLocation::open(&root, OpenMode::Write)
+            .map(|(_, lock)| lock.unwrap().warnings().to_vec())
+            .map_err(|e| e.code())
+    };
+    let named = !is_nameless(&host_name());
+    let here = of(&host_name());
+    let host_ends = here.match_indices('\n').nth(1).unwrap().0 + 1;
+    for cut in 1..here.len() {
+        let bytes = &here.as_bytes()[..cut];
+        let mut zeros = bytes.to_vec();
+        zeros.resize(here.len(), 0);
+        // Without the last line end the record is whole.
+        let whole = cut == here.len() - 1;
+        let want = if whole { None } else { Some(cut >= host_ends && named) };
+        for bytes in [bytes, &zeros] {
+            let found = open(bytes);
+            match want {
+                // Cut within the time, the record reads as a whole one with an earlier time.
+                Some(true) => {
+                    let found = found.unwrap();
+                    let taken = matches!(&found[..], [StoreWarning::CutLockTaken | StoreWarning::StaleLockTaken(_)]);
+                    assert!(taken, "{cut}: {found:?}");
+                }
+                Some(false) => assert_eq!(found.unwrap_err(), "lock_file_invalid", "{cut}"),
+                None => {}
+            }
+        }
+        let other = of("other-host.invalid");
+        let other = open(&other.as_bytes()[..cut.min(other.len())]);
+        assert!(["lock_file_invalid", "locked"].contains(&other.unwrap_err()), "{cut}");
+    }
+    assert_eq!(open(&[0; 60]).unwrap(), [StoreWarning::CutLockTaken]);
+    assert!(open(b"").unwrap().is_empty());
 }
 
 #[test]

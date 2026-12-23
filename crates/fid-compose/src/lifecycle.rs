@@ -112,6 +112,7 @@ impl Warnings {
                 StoreWarning::StaleLockTaken(_)
                 | StoreWarning::ForeignFolder(_)
                 | StoreWarning::KernelsMade
+                | StoreWarning::CutLockTaken
                 | StoreWarning::LogLost { .. } => None,
             };
             (life::lock_warning(w), once)

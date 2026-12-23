@@ -578,6 +578,9 @@ pub fn lock_warning(w: &StoreWarning) -> String {
                                       version puts nothing there. If a later version did, its files are missing \
                                       now: compare the project with the original"
             .to_owned(),
+        StoreWarning::CutLockTaken => "a program on this computer ended while it opened this project, as when the \
+                                       power fails; its lock was taken over"
+            .to_owned(),
         StoreWarning::LogLost { writes } => format!(
             "the last changes of this project are lost: the file project.db-wal, in which they were, is missing or \
              was cut. It belongs to the project as long as a program has it open or ended without closing it, so \

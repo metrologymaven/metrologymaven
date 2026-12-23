@@ -164,6 +164,9 @@ pub enum StoreWarning {
     /// The write-ahead log of the database was lost, and with it the last commits. `writes` says whether the
     /// project was opened for writing: then it has a new log now, and the old one fits no more.
     LogLost { writes: bool },
+    /// The lock file held a record that was not written to its end, as after a power cut, and it is of this
+    /// computer or no byte of it reached the disk. The lock was taken over.
+    CutLockTaken,
 }
 
 impl StoreWarning {
@@ -174,6 +177,7 @@ impl StoreWarning {
             StoreWarning::ForeignFolder(_) => "foreign_folder",
             StoreWarning::KernelsMade => "kernels_made",
             StoreWarning::LogLost { .. } => "log_lost",
+            StoreWarning::CutLockTaken => "cut_lock_taken",
         }
     }
 }
@@ -834,15 +838,18 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
     if !previous.iter().all(u8::is_ascii_whitespace) {
         // The OS lock is free, so the recorded holder is gone (it would still hold the OS lock
         // otherwise). Take it over only if it was on this host (REQ-005).
-        let Ok(prev) = parse_lock_info(&previous) else {
-            handle.release();
-            return Err(StoreError::LockFileInvalid);
-        };
-        if !same_host(&prev.host, &me.host) {
-            handle.release();
-            return Err(StoreError::LockedElsewhere(prev));
+        match parse_lock_info(&previous) {
+            Ok(prev) if same_host(&prev.host, &me.host) => warnings.push(StoreWarning::StaleLockTaken(prev)),
+            Ok(prev) => {
+                handle.release();
+                return Err(StoreError::LockedElsewhere(prev));
+            }
+            Err(_) if is_cut_here(&previous, &me.host) => warnings.push(StoreWarning::CutLockTaken),
+            Err(_) => {
+                handle.release();
+                return Err(StoreError::LockFileInvalid);
+            }
         }
-        warnings.push(StoreWarning::StaleLockTaken(prev));
     }
     handle.replace(lock_text(&me).as_bytes())?;
     Ok(Locked { handle: Some(handle), dir: dir.try_clone()?, info: me, warnings })
@@ -879,9 +886,30 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The text written into `lock`.
+/// The text written into `lock`. The host comes first, so that a record that was cut after it still says whose it
+/// is ([`is_cut_here`]).
 pub fn lock_text(info: &LockInfo) -> String {
-    format!("{LOCK_TAG}\npid={}\nhost={}\nstarted={}\n", info.pid, info.host, info.started)
+    format!("{LOCK_TAG}\nhost={}\npid={}\nstarted={}\n", info.host, info.pid, info.started)
+}
+
+/// Whether `bytes` are a record of the computer `here` that was not written to its end. After a power cut a file can
+/// have its new length and zeros in place of what did not reach the disk; one with zeros only never held a
+/// record. A cut record that does not name its computer can be of another one, and is not taken over (REQ-005).
+fn is_cut_here(bytes: &[u8], here: &str) -> bool {
+    let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    let Some(written) = bytes.get(..end).filter(|w| !w.is_empty()) else { return !bytes.is_empty() };
+    let Some(rest) = std::str::from_utf8(written).ok().and_then(|t| t.strip_prefix(LOCK_TAG)) else { return false };
+    let Some((host, rest)) = rest.strip_prefix("\nhost=").and_then(|t| t.split_once('\n')) else { return false };
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    // What is there of `name` and its number, up to the end of the text.
+    let begun = |t: &str, name: &str| name.starts_with(t) || t.strip_prefix(name).is_some_and(digits);
+    let fits = match rest.split_once('\n') {
+        None => begun(rest, "pid="),
+        Some((pid, rest)) => {
+            pid.strip_prefix("pid=").is_some_and(|n| !n.is_empty() && digits(n)) && begun(rest, "started=")
+        }
+    };
+    fits && same_host(host, here)
 }
 
 /// Parses a lock file (bounded, fails closed on anything unexpected).
