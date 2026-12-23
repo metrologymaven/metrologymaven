@@ -41,6 +41,7 @@ pub mod observation;
 pub mod range;
 pub mod replay;
 pub mod store;
+mod words;
 
 pub use command::{
     bind_instrument_model, cli_params, command_defs, declarations, import_instrument_model, invoke_cli, invoke_mcp,

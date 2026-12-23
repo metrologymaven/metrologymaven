@@ -307,6 +307,7 @@ impl Results for Project {
         }
         let decimal = Decimal::parse(VALUE).unwrap();
         Ok(ResultFacts {
+            nominal: None,
             id: id.into(),
             digest: sha256_digest(b"R-1"),
             known_as: vec![],
@@ -499,6 +500,10 @@ impl Channel for Port {
 
 fn script() -> Principal {
     by(ChannelKind::Cli, "nightly")
+}
+
+pub fn agent() -> Principal {
+    by(ChannelKind::Mcp, "assistant")
 }
 
 fn by(channel: ChannelKind, name: &str) -> Principal {

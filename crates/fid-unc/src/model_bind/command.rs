@@ -220,7 +220,7 @@ fn check_units(
     id = "unc.bind_model",
     major = 1,
     title = "Bind uncertainty model",
-    description = "Says which stored Uncertainty Model evaluates the uncertainty of characteristics, and where each of its inputs gets its value. Every input has to be mapped, also one that stays as the model has it. A later binding holds for results computed after it; existing results keep the model they name. Under a model that an agent or a script made, results cannot be released until a person adopts it.",
+    description = "Says which stored Uncertainty Model evaluates the uncertainty of characteristics, and where each of its inputs gets its value. Every input has to be mapped, also one that stays as the model has it. A later binding holds for results computed after it; existing results keep the model they name. The record names who made the binding and who made the model, and both count the same whoever that is.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,

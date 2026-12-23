@@ -43,6 +43,7 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 - **REQ-UNC.UEC.DECL-002** The source text shall be stored as an untrusted string of at most 2,000 characters and never interpreted.
 - **REQ-UNC.UEC.DECL-003** If U is not finite and positive, k is not finite and positive, or the unit is not a length, angle or dimensionless unit compatible with the characteristic, then the command shall fail with a typed error and commit nothing.
 - **REQ-UNC.UEC.DECL-004** When a declaration takes the place of another uncertainty, the system shall show that one with its author, whoever either is, and shall warn if the new standard uncertainty is less than half of it.
+- **REQ-UNC.UEC.DECL-007** If a declared U of a length is below 0.1 um [unverified], then the answer shall warn that length measuring machines do not reach it and that the unit has to be checked.
 - **REQ-UNC.UEC.DECL-005** When a declaration replaces an earlier one on the same characteristic, the system shall keep the earlier statement in the journal and reference it from the new one (`supersedes`).
 - **REQ-UNC.UEC.DECL-006** The declared statement shall carry a synthetic model reference `um:declared/<characteristic id>@1.0.0` whose digest is computed over the declared values, so that REQ-UNC.UEC.STMT-003 holds.
 
@@ -73,8 +74,8 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 
 > In crate `fid-unc`, implement registry command `unc.declare_uncertainty@1` (side-effect class W2; CLI `fid unc declare-uncertainty`; MCP tool `unc_declare_uncertainty`; journal event `unc.declare_uncertainty@1` plus result digest). Parameters: characteristic ID, U (decimal), k (decimal, default 2), unit, source text (untrusted string, max 2,000 chars, never interpreted, CONSTITUTION C6), optional coverage probability.
 > Steps: validate (finite positive U and k, unit compatible with the characteristic's quantity kind, else `invalid_number` / `unit_mismatch` / `char_not_found` / `source_too_long`, committing nothing); convert to SI metres or radians with one correctly rounded decimal parse, journaled as `unit.convert`; call `fid-kunc` `uec::assign` with basis `Declared` (gives UEC-1); build an `UncertaintyStatement` with method `DECLARED`, model ref `um:declared/<char id>@1.0.0` (digest over the declared values), author principal and journal timestamp; if a prior declaration exists set `supersedes` to its digest; commit through the command bus.
-> If the principal is an agent, set provenance `agent_proposal` with empty `adopted_by` (the bus routes it to the agent branch; never adopt it yourself, CONSTITUTION C5).
-> Tests (fixture `fixtures/unc/decl/plate_hole.fidproj`): happy path journals one event with U = 4e-6 m; negative U and wrong unit fail with nothing journaled; agent call lands on agent branch with proposal flag; supersede chain; exact replay is IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
+> If the principal is an agent or a script, the provenance names it and its kind, with `proposal` as the mark that it was no person; the bus routes one of an agent to its branch. It counts like one of a person and waits for nobody (D-072).
+> Tests (fixture `fixtures/unc/decl/plate_hole.fidproj`): happy path journals one event with U = 4e-6 m; negative U and wrong unit fail with nothing journaled; agent call lands on agent branch, is named and counts; supersede chain; exact replay is IDENTICAL. Support `--json` and `--dry-run`. No panics, no `unwrap`.
 
 ## Open questions
 

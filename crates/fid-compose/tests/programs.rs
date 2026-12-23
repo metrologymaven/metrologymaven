@@ -3942,7 +3942,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 111] = [
+const ARGUMENTS: [(&str, &str); 116] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4078,9 +4078,20 @@ const ARGUMENTS: [(&str, &str); 111] = [
     ("unc.bind_instrument_model", r#"{"model":"im:x@1.0.0","project":true}"#),
     ("unc.bind_model", r#"{"chars":["C01"],"map":["a:model"],"model":"um:x@1.0.0"}"#),
     ("unc.declare_uncertainty", r#"{"U":"0.001","char":"C01","source":"S","unit":"mm"}"#),
+    ("unc.compute_stack", r#"{"chain":"+ a 50 +-0.1; - b 20 +-0.1","unit":"mm"}"#),
+    (
+        "unc.derive_angle_model",
+        r#"{"correlation":0,"first":"$PL","name":"m","second":"$PM","tilt_first":0.00001,"tilt_second":0.00001}"#,
+    ),
     ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
+    ("unc.derive_cmm_model", r#"{"e0":"1.5 + L/333 um","name":"m","task":"length","u_repeat":0.0000002}"#),
+    (
+        "unc.derive_distance_model",
+        r#"{"correlation":0,"first":"$P1","name":"m","second":"$P2","u_first":0.000001,"u_second":0.000001}"#,
+    ),
     ("unc.propagate_lpu", r#"{"result":"C01"}"#),
     ("unc.propagate_mcm", r#"{"result":"C01","seed":1}"#),
+    ("unc.show_budget", r#"{"result":"C01"}"#),
     ("unc.show_contributor", r#"{"id":"$UC"}"#),
     ("unc.show_instrument_model", r#"{"id":"im:x@1.0.0"}"#),
     ("unc.show_model", r#"{"ref":"um:x@1.0.0"}"#),
@@ -4144,7 +4155,7 @@ const NOT_SENT: [(&str, &str); 2] =
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 10] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
@@ -4155,6 +4166,7 @@ const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
     // The result of the run is found, and no model is bound to its characteristic.
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
+    ("unc.show_budget", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_contributor", "no such contributor"),
     ("unc.show_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.show_model", "model_not_found: um:x@1.0.0"),
