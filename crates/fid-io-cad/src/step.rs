@@ -430,6 +430,11 @@ fn adjusted(what: AdjustmentCode, n: usize, most: f64) -> String {
             "{n} edges lie at most {} off their faces. Beside them a deviation can be off by that much",
             length(most)
         ),
+        AdjustmentCode::SurfaceNearlyClosed => format!(
+            "the two ends of {n} surfaces that go round are up to {} apart and were taken as one seam. Beside it a \
+             deviation can be off by that much",
+            length(most)
+        ),
         AdjustmentCode::EntityUsedTwice => format!("{n} faces or outlines are used twice. {same}"),
         AdjustmentCode::ShellTurned => format!(
             "CHECK THE SIGN: the file has the body inside out, with the material on the outside, and it was turned \

@@ -13,6 +13,7 @@ use fid_geo_nurbs::AnalyticSurface;
 use super::edge::{dist, hull, range, resolve, Range, Ranged};
 use super::extent::reach;
 use super::side::{look, Sides};
+use super::surface::Side;
 use super::trim::trim;
 use super::{is, omission, surface, Adjustment, AdjustmentCode, BrepError, Cause, Omitted, Run, ShellIn};
 use crate::geom::place::point3;
@@ -403,14 +404,29 @@ impl Work<'_, '_> {
         };
         let opts = &self.run.opts.geometry;
         let surf = surface::surface(file, surface_n, units, &points, opts, &mut self.run.warnings);
+        let mut uses: BTreeMap<Key, usize> = BTreeMap::new();
+        loops.iter().flat_map(|l| &l.uses).for_each(|u| *uses.entry(u.edge).or_default() += 1);
+        let sides: Vec<Side<'_>> = uses
+            .iter()
+            .filter_map(|(k, &count)| match self.edges.get(k) {
+                Some(Ok(EdgeIn { ranged: Some(r), .. })) => {
+                    Some(Side { curve: &r.curve, range: r.range, twice: count > 1 })
+                }
+                _ => None,
+            })
+            .collect();
         let made = surf.and_then(|r| {
             let (flipped, approx) = (r.flipped, r.approx);
-            Ok((r.definition(surface_n)?, flipped, approx))
+            let (surface, gap) = r.definition(surface_n, &sides)?;
+            Ok((surface, gap, flipped, approx))
         });
-        let (surface, flipped, approx) = match made {
+        let (surface, gap, flipped, approx) = match made {
             Ok(m) => m,
             Err(e) => return Ok(Err((Cause::Geometry(e), surface_n))),
         };
+        if gap > DEFAULT_TOL_M {
+            self.note(AdjustmentCode::SurfaceNearlyClosed, surface_n, Some(gap));
+        }
         if let Some(a) = approx {
             self.approximations.insert(n, a);
         }
@@ -931,8 +947,9 @@ fn build_once(
         let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
         let outer = if solid { usize::from(first) } else { plan.shells.len() };
         if let Some((known, at_most)) = reach(&body, pcurves) {
-            let trimmed = work.notes.iter().filter(|a| a.code == AdjustmentCode::TrimmedAtTolerance);
-            let off = trimmed.filter_map(|a| a.value).fold(0.0, |m, v| if v > m { v } else { m });
+            let loose = [AdjustmentCode::TrimmedAtTolerance, AdjustmentCode::SurfaceNearlyClosed];
+            let loose = work.notes.iter().filter(|a| loose.contains(&a.code));
+            let off = loose.filter_map(|a| a.value).fold(0.0, |m, v| if v > m { v } else { m });
             sides = look(work.run, &body, pcurves, at_most, outer, entity, off)?;
             extent_m = (known == at_most).then_some(known);
             at_least_m = Some(known);

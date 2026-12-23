@@ -202,6 +202,8 @@ pub enum AdjustmentCode {
     /// The edge lies off the surface by more than the default tolerance of GEO.CAD.TOPO.PCURVE;
     /// it was trimmed at the value given.
     TrimmedAtTolerance,
+    /// The two ends of a surface that closes on itself are this far apart; the body has them as one seam.
+    SurfaceNearlyClosed,
     /// A face or loop used a second time in one body has a derived ID there.
     EntityUsedTwice,
     /// A closed shell showed its inside to the outside, or a void its outside, and was turned round;
@@ -226,6 +228,7 @@ impl AdjustmentCode {
             AdjustmentCode::VertexLoopLeftOut => "vertex_loop_left_out",
             AdjustmentCode::SeveralOuterBounds => "several_outer_bounds",
             AdjustmentCode::TrimmedAtTolerance => "trimmed_at_tolerance",
+            AdjustmentCode::SurfaceNearlyClosed => "surface_nearly_closed",
             AdjustmentCode::EntityUsedTwice => "entity_used_twice",
             AdjustmentCode::ShellTurned => "shell_turned",
             AdjustmentCode::BoundsTurned => "bounds_turned",

@@ -295,6 +295,30 @@ fn files_with_one_trap_each_are_imported_or_refused_with_the_reason() {
     );
 }
 
+/// A wall whose ends are 1.4 um apart in the file: one seam, and the answer names the surface and the gap.
+#[test]
+fn a_surface_that_nearly_closes_is_told() {
+    let dir = std::env::temp_dir().join(format!("fid-io-cad-nearly-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read_to_string(fixtures().join("brep/nearly/spline.stp")).unwrap();
+    let moved = text.replace("(20.,-2.22044604925E-16,", "(20.001,0.001,");
+    assert_ne!(moved, text);
+    std::fs::write(dir.join("wall.stp"), moved).unwrap();
+    let mut bench = Bench::new(ONE);
+    bench.roots.insert(RootId::new("nearly").unwrap(), RootAccess::Import, dir.clone());
+    let plan = bench.prepare("root://nearly/wall.stp").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let told: Vec<String> = plan
+        .report()
+        .warnings()
+        .iter()
+        .filter(|w| w.code.as_str() == "surface_nearly_closed")
+        .map(|w| w.detail.text().as_display().to_string())
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("up to 1.41 um apart") && told[0].ends_with("(#31)"), "{}", told[0]);
+}
+
 /// `n` cubes in one file: the entities of one, again and again under other numbers.
 fn cubes(n: usize) -> String {
     let one = std::fs::read_to_string(fixtures().join("brep/cube_ap242.stp")).unwrap();
