@@ -219,6 +219,38 @@ fn results_match_characteristic_items_in_a_saved_qif_document() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// A unit of length is asked for only when the table can have a length whose unit it does not say.
+#[test]
+fn a_table_of_angles_needs_no_unit_of_length() {
+    let base = start("angles");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    let import = |name: &str, rows: &str, unit: Option<&str>| {
+        fs::write(base.join("in").join(name), format!("characteristic_id;actual;unit\n{rows}")).unwrap();
+        let mut params = vec![
+            ("source", s(&format!("root:src/{name}"))),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Gauge")),
+            ("create_missing", CValue::Bool(true)),
+        ];
+        params.extend(unit.map(|u| ("unit", s(u))));
+        send(&mut project(&base), "import.results_csv@1", obj(&params))
+    };
+    for (name, rows, unit) in [
+        ("angles.csv", "A1;12,5;deg\nA2;0,2;\u{b0}\nA3;0,1;rad\n", None),
+        ("given.csv", "B1;12,5;deg\n", Some("mm")),
+        ("angle-first.csv", "C1;12,5;deg\nC2;3,5;mm\n", None),
+    ] {
+        let made = import(name, rows, unit);
+        assert_eq!(made.outcome, Outcome::Committed, "{name}: {made:?}");
+    }
+    // A unit that is not known here may be one of length.
+    let asked = import("inch.csv", "D1;12,5;deg\nD2;1,5;inch\n", None);
+    assert_eq!(asked.outcome, Outcome::Failed);
+    let said = asked.error.unwrap().message;
+    assert!(said.contains("does not say its unit of length") && said.contains("`unit`, for example `mm`"), "{said}");
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn a_stored_transcription_exports_through_both_dfq_project_commands() {
     let base = start("dfq-project");
