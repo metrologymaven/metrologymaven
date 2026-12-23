@@ -123,6 +123,7 @@ An administrator can lock settings for everybody on the computer. Write them und
 - A locked `bus.own_folders` is the list of folders of every user, and nobody can add to it. `[]` allows none but those of `bus.fs_roots`.
 - To lock something in a file with the format `fid-settings/1`, change the format to `fid-settings/2` too.
 - A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it. A wrong `bus.fs_roots` or `bus.folder_limit` stops it in `values` too. An assistant or an app that runs already opens no file any more from then on.
+- A project that is open when you forbid its folder stays open and can be changed until the program that has it open closes it or ends. End such programs if the change has to hold at once, `fid mcp` too.
 
 **A file `policy.toml`** in the same folder is not read by any version of `fid`. `fid` does not run while it is there. Move what it locks into `locked` of `settings.json`, and remove it.
 
