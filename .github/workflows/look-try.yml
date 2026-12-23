@@ -22,19 +22,20 @@ jobs:
         run: cargo build --release --locked -p fid-compose --bin fid
         env:
           RUSTFLAGS: -C target-feature=+crt-static
-      - name: The question for the screen, with the home of this person and with a file as home
+      - name: The first doctor of a machine, and what it leaves
         shell: pwsh
         run: |
-          $own = $env:USERPROFILE; $file = (Resolve-Path target/release/fid.exe).Path
-          $script = 'Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "$($b.Width)x$($b.Height)"'
-          foreach ($round in 1..8) {
-              foreach ($way in 'own', 'file') {
-                  $env:USERPROFILE = if ($way -eq 'own') { $own } else { $file }
-                  $clock = [Diagnostics.Stopwatch]::StartNew()
-                  $said = powershell -NoProfile -NonInteractive -Command $script
-                  "screen, round $round, home ${way}: $said after $($clock.ElapsedMilliseconds) ms"
-              }
+          foreach ($round in 1..3) {
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              $said = ./target/release/fid.exe doctor 2>&1
+              "doctor, round $round, $($clock.ElapsedMilliseconds) ms: $(($said | Select-String -Context 0,6 'still looking|display:') -join ' ' -replace '\s+', ' ')"
           }
-          $env:USERPROFILE = $own
-          foreach ($round in 1..5) { "doctor, round ${round}: $((./target/release/fid.exe doctor | Select-String -Context 0,6 '^  display:|display:') -join ' ' -replace '\s+', ' ')" }
           exit 0
+      - name: The tests
+        if: always()
+        shell: pwsh
+        run: |
+          $bad = 0
+          cargo test --locked -p fid-doctor; if ($LASTEXITCODE) { $bad = 1 }
+          cargo test --locked -p fid-compose --test doctor; if ($LASTEXITCODE) { $bad = 1 }
+          exit $bad
