@@ -32,8 +32,22 @@ A place on a scan gets a statement and never a verdict:
 
 1. How many points of its face were measured, how many of them lie within and outside the limits, and their smallest, middle and largest deviation.
 2. How many points nobody can attribute, and how many were not judged, and why. The three counts stay apart: only a point that is certainly of this face is outside its limits.
-3. (Switched off for users since 2026-12-23, because two readers found cases in which it was too small. It comes back inside a named region whose conditions are checked.) The size below which a defect could have been missed: the largest ball around a spot of the face, up to its edge, without the nearest nominal point of a measured point within the limits. The real surface is no further from that nominal point than the measured point is, so no defect is larger than this as long as the pose is right and the noise is small against the limits and the thickness of the part. The claim is tested against parts with known defects. Where the limits reach through the part, the statement says that something behind it could have been measured in its place.
-4. By which alignment the scan was placed and what is known against it.
+3. Inside the region named below, and nowhere else: the size below which a defect could have been missed: the largest ball around a spot of the face, up to its edge, without the nearest nominal point of a measured point within the limits. The real surface is no further from that nominal point than the measured point is, so no defect is larger than this as long as the pose is right and the noise is small against the limits and the thickness of the part. The claim is tested against parts with known defects. Where the limits reach through the part, the statement says that something behind it could have been measured in its place.
+4. By which alignment the scan was placed, whether that was fitted to this same scan, and what is known against it.
+
+### The region of the size
+
+Every condition is checked in one place (`Site::region`), and where one does not hold the statement says so in place of a number:
+
+- the nominal is a closed body;
+- the limits are along the normal of the surface, and the largest angle to it is at most 60 degrees;
+- everywhere around the place the part is thicker than the lower limit and six times the noise reach together;
+- six times the noise is not more than the width between the limits;
+- no point within the limits comes from a scan that a registration placed: of the error of a registration only a lower bound is known;
+- the face could be followed everywhere within the search radius;
+- at least one point of the face lies within the limits.
+
+What no program can check stays an assumption, and the statement names it: the scan lies in the right place (a fit to a damaged scan spreads the damage and can hide it); every point is of the part and not of something that lies on it; the points were measured and not made up by a program that closed holes in a mesh; the normals of a file face out of the material. A part of the face in a strip narrower than 1/24 of the search radius can be passed over.
 
 The statement is data; its sentences are made where somebody reads them. It blocks nothing. The words conforms, good and passed are not used of a place on a scan. `CONFORMS` stays for features where it can be proven.
 

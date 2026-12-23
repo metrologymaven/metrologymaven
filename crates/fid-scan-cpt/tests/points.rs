@@ -637,6 +637,9 @@ fn a_doubtful_pose_decides_nothing() {
         let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
         assert!(num(field(row(&report, &point), "value")).abs() < 2e-6);
         assert!(says(&report, &point, "pose_in_doubt"), "{:?}", row(&report, &point));
+        // Only a lower bound of the error of a registration is known, so no size is told.
+        let untold = list(field(field(row(&report, &point), "statement"), "could_miss_not_told")).to_vec();
+        assert!(untold.iter().any(|c| string(c) == "placed_by_registration"), "{untold:?}");
         let named: Vec<&str> = list(field(&report, "registration_warnings")).iter().map(string).collect();
         assert!(named.contains(&"weak_pose") && named.contains(&words.as_str()), "{named:?}");
     }

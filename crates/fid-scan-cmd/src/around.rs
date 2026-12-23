@@ -13,11 +13,12 @@
 //! therefore at least as large as any defect that no point shows, whatever its form and wherever it lies within
 //! the search radius. This is [`Around::could_miss`].
 //!
-//! It rests on three things: that the pose is right; that the normals of a file face out of the material; and that
-//! the noise is small against the limits and the thickness of the part. A speck of noise that lies within the
-//! limits in the middle of a hole makes the hole look smaller. And what lies behind the part and is not in the
-//! nominal, as a table is, cannot be told from the part where the limits reach through it
-//! ([`Around::thin`]).
+//! # Where it is claimed
+//!
+//! The size is given only where every condition of [`Site::region`] was checked; everywhere else the statement
+//! says why it cannot be told ([`Around::untold`]). What is left are assumptions that no program can check, and
+//! D-130 lists them: the scan lies in the right place, the normals of a file face out of the material, what was
+//! measured is the part and not something that lies on it, and the points of a mesh were measured.
 use super::*;
 use fid_geo_frame::{Rigid, Transform, XformError};
 use fid_geo_index::PointTree;
@@ -82,7 +83,25 @@ pub struct Around {
     pub nothing_here: bool,
     /// The thickness of the part at the place in metres where the limits reach through it.
     pub thin: Option<f64>,
+    /// Why [`Around::could_miss`] is not given, by the codes of [`UNTOLD`]; empty where it is.
+    pub untold: Vec<String>,
+    /// Some of the points are corners of a mesh that was imported.
+    pub from_mesh: bool,
 }
+/// Every reason why the size of a defect that could be missed is not told, with its words after "because".
+pub const UNTOLD: [(&str, &str); 8] = [
+    ("nominal_not_closed", "the nominal is no closed body, so it does not say how thick the part is"),
+    ("not_along_the_normal", "the limits are not along the normal of the surface"),
+    ("angle_too_wide", "the largest angle to the surface is wider than 60 degrees"),
+    ("part_too_thin", "the part is not thicker here than the limits reach and the noise of the scan allows"),
+    (
+        "placed_by_registration",
+        "a scan here was placed by a registration, and of its error only a lower bound is known",
+    ),
+    ("noise_too_large", "the points scatter too much for these limits"),
+    ("face_not_followed", "the program could not follow the face everywhere around the place"),
+    ("no_point_within_limits", "no measured point of this face is within the limits"),
+];
 /// Most points named for one place.
 const NAMED: usize = 10;
 
@@ -225,6 +244,10 @@ const GUESSED: f64 = 1.5;
 /// How many times the noise what is behind the part must be further from a point than its face is, for the
 /// point to be one of the face [unverified: provisional].
 const CLEAR: f64 = 6.;
+/// The least cosine of the normal of a back to the opposite of the direction of the place.
+const BACK: f64 = 0.1;
+/// The widest angle to a face for which a size is told, as its cosine: 60 degrees.
+const WIDEST: f64 = 0.499_999;
 /// How near, in metres, two crossings of a line are the same.
 const TOGETHER: f64 = 2e-6;
 /// Cells from the middle of the disc to its rim, and how often one is divided, in the search for the largest
@@ -270,10 +293,12 @@ impl Source<'_> {
         let mut apart = Vec::new();
         for i in rows {
             let at = self.points.point(i).ok_or_else(invalid)?;
-            let near = self.index.knn(self.points, at, 2).map_err(|e| Error::new(e.code()))?;
-            let Some(other) = near.iter().find(|h| h.index != i) else { continue };
-            let (at, other) = (self.place(i)?, self.place(other.index)?);
-            if let Some(n) = nearest(at, surface, ANYWHERE).map_err(cmp)?.and_then(|n| n.normal) {
+            // Several neighbours: the nearest one alone is nearest because it scatters the same way.
+            let near = self.index.knn(self.points, at, 5).map_err(|e| Error::new(e.code()))?;
+            let at = self.place(i)?;
+            let Some(n) = nearest(at, surface, ANYWHERE).map_err(cmp)?.and_then(|n| n.normal) else { continue };
+            for h in near.iter().filter(|h| h.index != i) {
+                let other = self.place(h.index)?;
                 apart.push(dot([0, 1, 2].map(|k| at[k] - other[k]), n).abs());
             }
         }
@@ -323,11 +348,17 @@ struct Site<'a> {
     across: [V3; 2],
     /// The least cosine of two directions that count as the same.
     least: f64,
+    /// How far above or below the place the face can be within the search radius: it is nowhere steeper than the
+    /// largest angle.
+    reach: f64,
 }
 impl<'a> Site<'a> {
     fn new(surface: fid_scan_cmp::NominalRef<'a, 'a>, probe: &'a Probe) -> Result<Site<'a>> {
         let least = fid_num::f::cos(probe.max_angle).map_err(|_| invalid())?;
-        Ok(Site { surface, probe, across: across(probe.direction)?, least })
+        // 45 degrees rise as far as they go, and a flank that is nearly upright is not followed for ever.
+        let steep = fid_num::f::sqrt((1. - least * least).max(0.)).map_err(|_| invalid())? / least.max(0.1);
+        let reach = 1.05 * probe.search_radius * steep.max(1.);
+        Ok(Site { surface, probe, across: across(probe.direction)?, least, reach })
     }
     /// Whether a point that faces another way lies by a face that does so too, as one of the opposite side.
     fn faces_away(&self, at: V3, normal: Option<(V3, bool)>) -> Result<bool> {
@@ -359,7 +390,7 @@ impl<'a> Site<'a> {
     /// Whether a point of the nominal is one of that face and not one behind it.
     fn is_face(&self, foot: V3, normal: V3) -> Result<bool> {
         let (beside, up) = self.seen(foot);
-        if dot(normal, self.probe.direction) < self.least || up.abs() > self.probe.search_radius {
+        if dot(normal, self.probe.direction) < self.least || up.abs() > self.reach {
             return Ok(false);
         }
         Ok(match self.face(beside, up.abs() - TOGETHER)? {
@@ -372,7 +403,8 @@ impl<'a> Site<'a> {
     fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
         let back = self.probe.direction.map(|x| 0. - x);
         let from = 2. * TOGETHER;
-        let found = crossing(at, back, self.surface, [from, reach], -1.).map_err(cmp)?;
+        // Only a surface that faces the other way is the back of the part, not a side wall that the line grazes.
+        let found = crossing(at, back, self.surface, [from, reach], BACK).map_err(cmp)?;
         Ok(if let Crossing::At(t) = found { Some(t) } else { None })
     }
     fn facing(&self, normal: Option<(V3, bool)>) -> Facing {
@@ -397,7 +429,7 @@ impl<'a> Site<'a> {
         };
         let facing = self.facing(normal);
         let (d, off) = (n.distance, n.distance.abs());
-        if facing != Facing::Other && off <= self.probe.search_radius {
+        if facing != Facing::Other && off <= self.reach {
             if let Some(out) = n.normal {
                 if self.is_face(n.foot, out)? {
                     return Ok((n.foot, Of::Face(d, out)));
@@ -408,7 +440,7 @@ impl<'a> Site<'a> {
         if off <= near {
             // One that faces as the place does, but lies well above or below it beside a wall, is of neither.
             let astray = facing == Facing::Same
-                && match self.face(beside, self.probe.search_radius)? {
+                && match self.face(beside, self.reach)? {
                     Crossing::At(t) => (height - t).abs() > near && off > BESIDE * (height - t).abs(),
                     _ => false,
                 };
@@ -417,7 +449,7 @@ impl<'a> Site<'a> {
         if facing == Facing::Other && self.faces_away(at, normal)? {
             return Ok((at, Of::Another));
         }
-        let below = match self.face(beside, self.probe.search_radius)? {
+        let below = match self.face(beside, self.reach)? {
             Crossing::At(t) => height < t,
             _ => true,
         };
@@ -427,11 +459,13 @@ impl<'a> Site<'a> {
     /// The largest ball around a spot of the face within the search radius without one of `feet`, as a diameter.
     /// The spots are the corners of cells, whose distance to the nearest foot is known to change by no more than
     /// one moves on the face, and only cells that can still hold the largest are divided. The answer is what no
-    /// spot of any cell can exceed.
-    fn could_miss(&self, feet: &[V3]) -> Result<Option<f64>> {
+    /// spot of any cell can exceed. Says as well whether the face could not be found somewhere, and whether the
+    /// part is somewhere thinner than `through`.
+    fn could_miss(&self, feet: &[V3], through: f64) -> Result<(Option<f64>, bool, bool)> {
         if feet.is_empty() {
-            return Ok(None);
+            return Ok((None, false, false));
         }
+        let (mut lost, mut thin) = (false, false);
         let radius = self.probe.search_radius;
         let feet = PointBuffer::from_points(feet);
         let tree = PointTree::build(&feet, 1).map_err(|e| Error::new(e.code()))?;
@@ -444,15 +478,18 @@ impl<'a> Site<'a> {
                 return Ok(*v);
             }
             let beside = at.map(|i| i as f64 * unit);
-            let up = match self.face(beside, radius)? {
+            let up = match self.face(beside, self.reach)? {
                 Crossing::At(t) => Some(t),
                 Crossing::Nothing => None,
-                // It counts as there, as high as the place.
-                Crossing::Unknown => Some(0.),
+                Crossing::Unknown => {
+                    lost = true;
+                    None
+                }
             };
             let v = match up {
                 None => None,
                 Some(t) => {
+                    thin = thin || self.thickness(self.place(beside, t), through)?.is_some();
                     let near = tree.knn(&feet, self.place(beside, t), 1).map_err(|e| Error::new(e.code()))?;
                     near.first().map(|n| fid_num::f::sqrt(n.dist2)).transpose().map_err(|_| invalid())?
                 }
@@ -493,7 +530,7 @@ impl<'a> Site<'a> {
             half /= 2;
             if half == 0 {
                 let most = kept.into_iter().fold(best, |most, (_, v)| larger(most, v));
-                return Ok(most.map(|v| 2. * v));
+                return Ok((most.map(|v| 2. * v), lost, thin));
             }
             let four = |[i, j]: [i64; 2]| {
                 [[i - half, j - half], [i - half, j + half], [i + half, j - half], [i + half, j + half]]
@@ -705,6 +742,15 @@ impl Project {
                 return Err(Error::with("scan.cmp.unknown_exclusion", format!("{}:{}-{}", e.element, e.first, e.last)));
             }
         }
+        let closed = match self.elements.get(&nominal) {
+            Some(Element::Cad { body, .. }) => !body.shells().is_empty() && body.shells().iter().all(|s| s.closed()),
+            Some(_) => {
+                let mesh = self.mesh(nominal)?;
+                let facts = mesh.mesh().facts();
+                facts.closed && facts.oriented
+            }
+            None => false,
+        };
         let mut all: Vec<Seen> = probes.iter().map(|_| Seen::default()).collect();
         compare::run_target(self, nominal, None, false, compare::MIN_NORMALS, |surface| {
             for (root, pose, fits) in &roots {
@@ -771,6 +817,8 @@ impl Project {
                     let every = step_of(found.len() as u64);
                     let noise = source.noise(found.iter().step_by(every).map(|f| f.0), surface)?;
                     let noise = if noise > anywhere { noise } else { anywhere };
+                    seen.noise = if noise > seen.noise { noise } else { seen.noise };
+                    seen.told.from_mesh |= edge.is_some();
                     let mut face = Vec::new();
                     for (i, (foot, of)) in found {
                         let of = match of {
@@ -779,7 +827,8 @@ impl Project {
                         };
                         let id = (*root, i);
                         let share = if let Of::Face(_, n) = of { site.share(allowed, n) } else { 1. };
-                        let judge = Judge { share, allowed, slack, inside: site.holds(foot) };
+                        let placed = !fits.is_empty();
+                        let judge = Judge { share, allowed, slack, inside: site.holds(foot), placed };
                         if seen.take(&judge, foot, of, id, left_out(i)) {
                             face.push(i);
                         }
@@ -796,7 +845,7 @@ impl Project {
                 if self.cancel.is_cancelled() {
                     return Err(Error::new("scan.cloud.cancelled"));
                 }
-                seen.done(&Site::new(surface, probe)?, allowed, self.sizes)
+                seen.done(&Site::new(surface, probe)?, allowed, self.sizes.then_some(closed))
             };
             probes.iter().zip(all).map(done).collect()
         })
@@ -837,12 +886,48 @@ impl Site<'_> {
     /// The part of the deviation of a point that the limits are for, where the face has the normal `n`: all of it
     /// along the normal, else its component along the axis that is measured.
     fn share(&self, allowed: &Allowed, n: V3) -> f64 {
-        if dot(self.probe.direction, allowed.along) >= 1. - 1e-9 {
+        if self.along_normal(allowed) {
             1.
         } else {
             dot(n, allowed.along)
         }
     }
+    fn along_normal(&self, allowed: &Allowed) -> bool {
+        dot(self.probe.direction, allowed.along) >= 1. - 1e-9
+    }
+
+    /// Why the size of a defect that could be missed cannot be told here. This is the one place that decides where
+    /// the claim of the module documentation holds; it is empty only when every condition holds.
+    fn region(&self, allowed: &Allowed, from: &Basis) -> Vec<String> {
+        let wide = allowed.upper - allowed.lower;
+        let not = [
+            ("nominal_not_closed", !from.closed),
+            ("not_along_the_normal", !self.along_normal(allowed)),
+            ("angle_too_wide", self.least < WIDEST),
+            ("placed_by_registration", from.placed),
+            ("noise_too_large", CLEAR * from.noise > wide),
+            ("face_not_followed", from.lost),
+            ("part_too_thin", from.thin),
+            ("no_point_within_limits", from.none),
+        ];
+        not.into_iter().filter(|(_, is)| *is).map(|(code, _)| code.to_owned()).collect()
+    }
+}
+
+/// What [`Site::region`] looks at.
+struct Basis {
+    /// The nominal is a closed body.
+    closed: bool,
+    /// The largest noise of the scans, in metres.
+    noise: f64,
+    /// Somewhere around the place the face could not be found by the search along a line.
+    lost: bool,
+    /// Somewhere around the place the part is not thicker than the lower limit and the noise reach.
+    thin: bool,
+    /// There is no point within the limits.
+    none: bool,
+    /// Points within the limits come from a scan that a registration placed.
+    placed: bool,
 }
 
 /// By what a point is judged.
@@ -853,6 +938,8 @@ struct Judge<'a> {
     slack: f64,
     /// Whether the place it counts for is within the search radius.
     inside: bool,
+    /// Whether a registration placed its scan.
+    placed: bool,
 }
 
 /// What was found around a place so far.
@@ -868,6 +955,10 @@ struct Seen {
     doubtful: bool,
     /// The smallest distance between the points of the face in one scan.
     spacing: f64,
+    /// The largest noise of the scans.
+    noise: f64,
+    /// A point within the limits comes from a scan that a registration placed.
+    placed: bool,
 }
 impl Default for Seen {
     fn default() -> Self {
@@ -879,6 +970,8 @@ impl Default for Seen {
             unsure: Vec::new(),
             doubtful: false,
             spacing: f64::INFINITY,
+            noise: 0.,
+            placed: false,
         }
     }
 }
@@ -920,6 +1013,7 @@ impl Seen {
                 }
                 self.face.push(foot);
                 if good {
+                    self.placed |= by.placed;
                     self.within.push(foot);
                 }
                 if inside {
@@ -949,7 +1043,7 @@ impl Seen {
         false
     }
 
-    fn done(self, site: &Site<'_>, allowed: &Allowed, sized: bool) -> Result<Around> {
+    fn done(self, site: &Site<'_>, allowed: &Allowed, closed: Option<bool>) -> Result<Around> {
         let mut told = self.told;
         let mut d = self.deviations;
         d.sort_by(f64::total_cmp);
@@ -965,8 +1059,14 @@ impl Seen {
         told.nothing_here = self.doubtful || near(&self.unsure) || !near(&self.face);
         let reach = 0. - allowed.lower - TOGETHER;
         told.thin = if reach > 0. { site.thickness(site.probe.position, reach)? } else { None };
-        told.sized = sized;
-        told.could_miss = if sized { site.could_miss(&self.within)? } else { None };
+        // Whether the nominal is closed matters only for the size.
+        let Some(closed) = closed else { return Ok(told) };
+        told.sized = true;
+        let through = CLEAR * self.noise + if allowed.lower < 0. { 0. - allowed.lower } else { 0. };
+        let (size, lost, thin) = site.could_miss(&self.within, through.max(TOGETHER))?;
+        let from = Basis { closed, noise: self.noise, lost, thin, none: size.is_none(), placed: self.placed };
+        told.untold = site.region(allowed, &from);
+        told.could_miss = size.filter(|_| told.untold.is_empty());
         Ok(told)
     }
 }

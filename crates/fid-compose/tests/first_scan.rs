@@ -215,14 +215,15 @@ fn a_first_scan_with_only_the_program() {
         "All ",
         " points in the file that are taken for this face lie within the limits, in this alignment, which was fitted to \
          this same scan.",
+        "If the scan lies in the right place and every one of these points is of the part, only a defect narrower than about ",
+        "The points are corners of a mesh",
         "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
         "A scan samples a surface, so no place is decided.",
     ] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
-    assert!(!shown.contains("CONFORM") && !shown.contains("missed"), "{shown}");
-    // Nothing is said about a size, and every result of a scan command is in the list of elements.
-    assert!(!String::from_utf8(fid_canon::to_canonical_bytes(&read).unwrap()).unwrap().contains("could_miss"));
+    assert!(!shown.contains("CONFORM"), "{shown}");
+    // Every result of a scan command is in the list of elements.
     let list = run(&["project", "list-elements", "--check-scan-results", "true"]);
     assert_eq!(number(inner(&list, "scan_results"), "cannot_be_read"), 0.);
     assert!(items(inner(&list, "scan_results"), "results").len() > 4);

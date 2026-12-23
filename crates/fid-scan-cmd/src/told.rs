@@ -150,11 +150,27 @@ fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> Strin
     let size = match a.could_miss {
         // Rounded up, so that it never says more than is known.
         Some(size) => {
-            format!("A defect narrower than about {} could be missed.", up_to(size))
+            format!(
+                "If the scan lies in the right place and every one of these points is of the part, only a defect \
+                 narrower than about {} could be missed.",
+                up_to(size)
+            )
         }
-        None => "How large a defect could be missed here is not known.".to_owned(),
+        None => {
+            let why = |code: &String| UNTOLD.iter().find(|(c, _)| c == code).map(|(_, words)| *words);
+            let why: Vec<&str> = a.untold.iter().filter_map(why).collect();
+            let why = if why.is_empty() { "it was not looked at".to_owned() } else { why.join(", and because ") };
+            format!("How large a defect could be missed cannot be told here, because {why}.")
+        }
     };
     said.extend(a.sized.then_some(size));
+    if a.from_mesh && a.could_miss.is_some() {
+        said.push(
+            "The points are corners of a mesh: a program that made it may have closed holes or smoothed it, and that \
+             does not show here."
+                .to_owned(),
+        );
+    }
     if let Some(t) = a.thin {
         said.push(format!(
             "The part is only {} thick here and the limits reach through it: something right behind it, such as a \
@@ -275,8 +291,10 @@ impl Told {
                 ("could_miss", a.could_miss.map_or(CValue::Null, CValue::Num)),
                 ("measured_at_the_place", CValue::Bool(!a.nothing_here)),
                 ("thinner_than_limits", a.thin.map_or(CValue::Null, CValue::Num)),
+                ("could_miss_not_told", strings(&a.untold)),
+                ("points_of_a_mesh", CValue::Bool(a.from_mesh)),
             ];
-            let given = members.into_iter().filter(|(k, _)| *k != "could_miss" || a.sized);
+            let given = members.into_iter().filter(|(k, _)| !k.starts_with("could_miss") || a.sized);
             out.extend(given.map(|(k, v)| (k.to_owned(), v)));
         }
         CValue::Obj(out)
@@ -320,6 +338,8 @@ impl Told {
                     could_miss: read(o.get("could_miss")),
                     sized: o.contains_key("could_miss"),
                     thin: read(o.get("thinner_than_limits")),
+                    untold: texts(o.get("could_miss_not_told")).unwrap_or_default(),
+                    from_mesh: o.get("points_of_a_mesh") == Some(&CValue::Bool(true)),
                     nothing_here: o.get("measured_at_the_place") != Some(&CValue::Bool(true)),
                 })
             }
@@ -372,7 +392,8 @@ mod tests {
             told.words(),
             "1 of 212 points in the file that are taken for this face lies outside the limits, in this alignment. 1 point lies up to 0.30 mm off, and the \
              program cannot tell whether it belongs to this face. 34 points were not judged: they lie beside or \
-             behind the part. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
+             behind the part. If the scan lies in the right place and every one of these points is of the part, only a \
+             defect narrower than about 0.60 mm could be missed. The alignment states neither an \
              uncertainty nor whether the part also fits another way."
         );
         told.pose = Some(vec!["fits_another_way".to_owned()]);
