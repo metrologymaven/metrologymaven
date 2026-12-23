@@ -58,7 +58,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-012** The answers of `stats.compute_dataset@1`, `stats.compute_capability@1` and `stats.build_control_chart@1`, and the chart and capability tiles of a dashboard, shall give the number of such rows beside the readings (`rows_left_out`).
 - **REQ-RPT.STATS.DSET.MAT-013** A stated value whose unit is a word that is no known unit shall be excluded like one without a unit.
 - **REQ-RPT.STATS.DSET.MAT-014** If a data set comes from a saved catalog query and subgroups or moving ranges are asked for, in a chart, limits, a capability or a dashboard tile, then the system shall refuse with `stats.catalog_subgroups` and name the project as the source that works, because a catalog does not know every row that an import left out; the answers over such a data set shall give no number of rows or files left out.
-- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages (`files_left_out`): of each folder those of the latest import from it, without the ones that the entry names and that came in by themselves later.
+- **REQ-RPT.STATS.DSET.MAT-015** The answers of REQ-012 shall give the number of files that were left out at the imports into the selected runs and stages and of which none with the same place has been imported since (`files_left_out`), also where the file is no longer in its folder.
 
 ## Acceptance criteria
 
@@ -70,7 +70,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **AC-6** (error path) Given the limit set to 10 and a source with 11 candidates, when the command runs, then it fails with `stats.dataset_too_large` and nothing beyond the failed call is written to the Activity Log.
 - **AC-7** Given 125 stated values in groups of five and one row that the import left out, then the group of that row is `INCOMPLETE_SUBGROUP`, every other group keeps its members, no moving range spans the place, and `rows_left_out` is 1; with the order of time `without_place` is 1.
 - **AC-8** (error path) Given a data set from a saved catalog query, when a chart, limits, frozen limits or a capability with subgroups are asked for, with single values, `fixed:5` or `piece:5`, then each is refused with `stats.catalog_subgroups`; a capability without subgroups gives Pp and Ppk and no judgement of stability.
-- **AC-9** Given a folder with ten good files and 120 unreadable ones that a person left out, then `files_left_out` is 120, 115 after five were corrected and imported, and 0 after all were.
+- **AC-9** Given a folder with ten good files and 120 unreadable ones that a person left out, then `files_left_out` is 120, 115 after five were corrected and imported, and 0 after all were; given an unreadable file that is deleted before the next import from the same folder, then it still counts.
 
 ## Design
 
