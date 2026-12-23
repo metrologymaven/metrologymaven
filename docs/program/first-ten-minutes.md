@@ -8,8 +8,8 @@ person, and what became of it. State of 2026-12-23. What only the owner can do h
 
 `packaging/linux/first-ten.sh`, `packaging/macos/first-ten.sh` and `packaging/windows/first-ten.ps1` do what
 [the installation page](../deploy/install.md) and [the first report](../cli/first-report.md) say, with a new account
-without administrator rights: install, find the program in a new terminal, 22 commands to the PDF, update, go on in the
-same project, remove the program. No network at any point. The folder has a blank, an umlaut and, on Linux and macOS,
+without administrator rights: install, find the program in a new terminal, 22 commands to the PDF, compare a scan and
+label its largest deviation ([the steps](../../packaging/scan/page.md)), update, go on in both projects, remove the program. No network at any point. The folder has a blank, an umlaut and, on Linux and macOS,
 Chinese characters; on Windows the name of the account has them.
 
 | System | Result | To the first report |
@@ -22,6 +22,11 @@ The seconds are those of the machine. A person also reads and types; nobody has 
 
 Run 51290496783 of the `packages` workflow. On Linux the update was also tried from a package of the shared version
 c2fbdc2a5 to one of f450c4d70, a few hours apart: the older project is read, reported again and undone.
+
+The scan came later, and has been tried on Linux only (Ubuntu 24.04, Fedora 43). It found that **f450c4d70 does not read
+a project with labels on a comparison that an older development version made**: no report and no scan command works in it. That is to be
+repaired. In CI both versions are built from the same commit, so a change like this one shows only when somebody runs
+the walk with a package of an older version.
 
 ## Repaired
 

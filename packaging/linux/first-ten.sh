@@ -1,7 +1,7 @@
 #!/bin/sh
 # The first ten minutes of a person who does not know us, on a new computer of one distribution (a container
 # without a network): unpack, install, find the program in a new terminal, follow docs/cli/first-report.md to
-# the report, update to the next version, go on in the same project, remove the program. The project and the
+# the report, compare a scan (packaging/scan), update to the next version, go on in the same projects, remove the program. The project and the
 # settings have to be there at every point, byte for byte once the program is gone.
 #
 # The other tests look at one of these steps each and tell the shell where the program is. This one does what
@@ -49,9 +49,14 @@ if [ "${1:-}" = person ]; then
         session "/fid-xtask page-run --page '$page' --folder '$folder'"
         [ -s "$folder/projects/block.pdf" ] || fail 'no report'
         say 'first report'
+        cp /scan/*.3mf "$folder/incoming"
+        session "/fid-xtask page-run --page /scan/page.md --folder '$folder'"
+        say 'a scan with labels and a report'
         ;;
     update)
-        ask='FID_PROJECT=root:work/block; export FID_PROJECT; fid project list-elements --json && fid journal verify-chain --json'
+        ask='for p in block scan; do
+            export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
+        done'
         session "$ask" >"$HOME/before"
         unpack new
         (cd "$HOME"/Downloads/new/*/ && ./install.sh) </dev/null
@@ -60,17 +65,21 @@ if [ "${1:-}" = person ]; then
         [ -s "$HOME/before" ] || fail 'the project did not answer'
         [ "$(cat "$HOME/before")" = "$(cat "$HOME/after")" ] || fail 'the project is another one after the update'
         # What was done with the old program: read it, report it again, undo the last step and redo it.
-        report=$(session 'FID_PROJECT=root:work/block fid report apply-template --template tmpl:char-table --title Again --json' |
-            sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
-        [ -n "$report" ] || fail 'no second report'
-        session "FID_PROJECT=root:work/block fid report export-csv --root root:work --base again --resolved $report"
-        grep -q '60[.]14' "$folder"/projects/again*.csv || fail 'the width of the old program is not in the new report'
-        session 'export FID_PROJECT=root:work/block; fid journal undo && fid journal redo'
+        again() {
+            report=$(session "FID_PROJECT=root:work/$1 fid report apply-template --template $2 --title Again --json" |
+                sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
+            [ -n "$report" ] || fail "no second report of $1"
+            session "FID_PROJECT=root:work/$1 fid report export-csv --root root:work --base again-$1 --resolved $report"
+            grep -qF "$3" "$folder/projects/again-$1"*.csv || fail "$3 of the old program is not in the new report of $1"
+            session "export FID_PROJECT=root:work/$1; fid journal undo && fid journal redo"
+        }
+        again block tmpl:char-table 60.14
+        again scan tmpl:deviation-summary 0.2500
         session 'FID_PROJECT=root:work/block fid project create-part --label "After the update"'
         session 'FID_PROJECT=root:work/block fid journal verify-chain --json' | grep -q '"ok":true'
         old=$(cat "$HOME/version") new=$(session 'fid --version')
         [ "$old" != "$new" ] || fail "still $new after the update"
-        say "updated from $old to $new, and the project goes on"
+        say "updated from $old to $new, and the projects go on"
         ;;
     remove)
         files >"$HOME/files"
@@ -94,7 +103,7 @@ fi
 old=$(cd "$2" && pwd) new=$(cd "$3" && pwd) here=$(cd "$(dirname "$0")" && pwd) xtask=$(realpath "$4")
 start=$(date +%s)
 computer=$(docker run --rm -d --network none -v "$old:/old:ro" -v "$new:/new:ro" -v "$here/first-ten.sh:/first-ten.sh:ro" \
-    -v "$here/../../docs:/docs:ro" -v "$xtask:/fid-xtask:ro" "$1" sleep 3600)
+    -v "$here/../../docs:/docs:ro" -v "$here/../scan:/scan:ro" -v "$xtask:/fid-xtask:ro" "$1" sleep 3600)
 trap 'docker rm -f "$computer" >/dev/null' EXIT
 # With the umask of a terminal; that of `docker exec` can let everybody write, and then `fid` rightly refuses the
 # settings.

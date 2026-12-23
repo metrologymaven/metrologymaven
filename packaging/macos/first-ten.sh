@@ -1,7 +1,7 @@
 #!/bin/sh
 # The first ten minutes of a person who does not know us, on a Mac: install with the commands of the note in
-# the package, find the program in a new terminal, follow docs/cli/first-report.md to the report, update to the
-# next version, go on in the same project, remove the program. The project and the settings have to be there at
+# the package, find the program in a new terminal, follow docs/cli/first-report.md to the report, compare a scan
+# (packaging/scan), update to the next version, go on in the same projects, remove the program. The project and the settings have to be there at
 # every point. The other tests look at one of these steps each; this one does what the pages say.
 #
 # At the end it says what macOS does with a package that came from a browser. That is no check: nothing is
@@ -58,24 +58,34 @@ say "a new terminal knows it: $before"
 window "'$xtask' page-run --page '$page' --folder '$folder'"
 [ -s "$folder/projects/block.pdf" ] || fail 'no report'
 say 'first report'
+scan=$(cd "$(dirname "$0")/../scan" && pwd)
+cp "$scan"/*.3mf "$folder/incoming"
+window "'$xtask' page-run --page '$scan/page.md' --folder '$folder'"
+say 'a scan with labels and a report'
 
-ask='export FID_PROJECT=root:work/block; fid project list-elements --json && fid journal verify-chain --json'
+ask='for p in block scan; do
+    export FID_PROJECT=root:work/$p; fid project list-elements --json && fid journal verify-chain --json || exit 1
+done'
 window "$ask" >"$HOME/before"
 unpack "$new" new
 note new sh
 window "$ask" >"$HOME/after"
 cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'
 # What was done with the old program: read it, report it again, undo the last step and redo it.
-report=$(window 'export FID_PROJECT=root:work/block; fid report apply-template --template tmpl:char-table --title Again --json' |
-    sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
-[ -n "$report" ] || fail 'no second report'
-window "export FID_PROJECT=root:work/block; fid report export-csv --root root:work --base again --resolved $report"
-grep -q '60[.]14' "$folder"/projects/again*.csv || fail 'the width of the old program is not in the new report'
-window 'export FID_PROJECT=root:work/block; fid journal undo && fid journal redo'
+again() {
+    report=$(window "export FID_PROJECT=root:work/$1; fid report apply-template --template $2 --title Again --json" |
+        sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
+    [ -n "$report" ] || fail "no second report of $1"
+    window "export FID_PROJECT=root:work/$1; fid report export-csv --root root:work --base again-$1 --resolved $report"
+    grep -qF "$3" "$folder/projects/again-$1"*.csv || fail "$3 of the old program is not in the new report of $1"
+    window "export FID_PROJECT=root:work/$1; fid journal undo && fid journal redo"
+}
+again block tmpl:char-table 60.14
+again scan tmpl:deviation-summary 0.2500
 window 'export FID_PROJECT=root:work/block; fid project create-part --label "After the update" && fid journal verify-chain'
 after=$(window 'fid --version')
 [ "$before" != "$after" ] || fail "still $after after the update"
-say "updated from $before to $after, and the project goes on"
+say "updated from $before to $after, and the projects go on"
 
 files >"$HOME/files"
 [ "$(wc -l <"$HOME/files")" -gt 3 ] || fail 'where is the project?'

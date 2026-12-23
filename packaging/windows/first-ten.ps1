@@ -1,6 +1,6 @@
 # The first ten minutes of a person who does not know us, on a new Windows computer and without administrator
 # rights: install the .msi, find the program in a new terminal, follow docs/cli/first-report.md to the report,
-# update to the next version, go on in the same project, remove the program by its entry in the list of
+# compare a scan (packaging/scan), update to the next version, go on in the same projects, remove the program by its entry in the list of
 # installed programs. The project and the settings have to be there at every point. The other tests look at one
 # of these steps each. Run it as an administrator on a throw-away machine: it makes an account and deletes it,
 # and it writes the settings of the computer.
@@ -33,6 +33,7 @@ foreach ($v in @{ old = $Old; new = $New }.GetEnumerator()) {
 }
 Copy-Item $Xtask "$place\fid-xtask.exe"
 Copy-Item (Join-Path $PSScriptRoot '..\..\docs\cli\first-report.md') $place
+Copy-Item -Recurse (Join-Path $PSScriptRoot '..\scan') $place
 
 # Windows Server lets only administrators install an .msi unless this says otherwise; Windows 10 and 11, the
 # supported systems, have no such default.
@@ -70,7 +71,22 @@ function Msi([string[]]$Words) {
     if ($p.ExitCode -ne 0) { throw "msiexec $Words`: exit code $($p.ExitCode)" }
 }
 function Files { Get-ChildItem -Recurse -File $folder | Where-Object { $_.Name -notmatch '^lock$|-shm$|-wal$' } | Get-FileHash | ForEach-Object { "$($_.Hash) $($_.Path)" } | Sort-Object }
-function Ask { $env:FID_PROJECT = 'root:work/block'; fid project list-elements --json; Must 'list-elements'; fid journal verify-chain --json; Must 'verify-chain' }
+function Ask {
+    foreach ($p in 'scan', 'block') {
+        $env:FID_PROJECT = "root:work/$p"
+        fid project list-elements --json; Must 'list-elements'
+        fid journal verify-chain --json; Must 'verify-chain'
+    }
+}
+function Again([string]$Project, [string]$Template, [string]$Value) {
+    $env:FID_PROJECT = "root:work/$Project"
+    $report = fid report apply-template --template $Template --title Again --json; Must 'apply-template'
+    if ("$report" -notmatch '"report_id":"([^"]+)"') { throw "no second report of $Project" }
+    fid report export-csv --root root:work --base "again-$Project" --resolved $Matches[1]; Must 'export-csv'
+    if (-not (Select-String -SimpleMatch $Value "$folder\projects\again-$Project*.csv" -Quiet)) { throw "$Value of the old program is not in the new report of $Project" }
+    fid journal undo; Must 'undo'
+    fid journal redo; Must 'redo'
+}
 '@
     # With a mark, without which Windows PowerShell 5.1 does not take the text for UTF-8.
     "$start`n$Text`nexit 0" | Set-Content -Encoding utf8BOM $script
@@ -116,24 +132,25 @@ if ((Get-Item "$folder\projects\block.pdf").Length -lt 1000) { throw 'no report'
 '@
     Say 'first report'
     $null = Newcomer @'
+Copy-Item C:\mm-first-ten\scan\*.3mf "$folder\incoming"
+C:\mm-first-ten\fid-xtask.exe page-run --page C:\mm-first-ten\scan\page.md --folder $folder; Must 'the page of the scan'
+'@
+    Say 'a scan with labels and a report'
+    $null = Newcomer @'
 Ask | Set-Content -Encoding utf8 C:\mm-first-ten\before
 Msi '/i', 'C:\mm-first-ten\new\fid.msi'
 Ask | Set-Content -Encoding utf8 C:\mm-first-ten\after
 if (Compare-Object (Get-Content -Encoding utf8 C:\mm-first-ten\before) (Get-Content -Encoding utf8 C:\mm-first-ten\after)) { throw 'the project is another one after the update' }
 # What was done with the old program: read it, report it again, undo the last step and redo it.
-$report = fid report apply-template --template tmpl:char-table --title Again --json; Must 'apply-template'
-if ("$report" -notmatch '"report_id":"([^"]+)"') { throw 'no second report' }
-fid report export-csv --root root:work --base again --resolved $Matches[1]; Must 'export-csv'
-if (-not (Select-String -SimpleMatch '60.14' "$folder\projects\again*.csv" -Quiet)) { throw 'the width of the old program is not in the new report' }
-fid journal undo; Must 'undo'
-fid journal redo; Must 'redo'
+Again scan tmpl:deviation-summary '0.2500'
+Again block tmpl:char-table '60.14'
 fid project create-part --label 'After the update'; Must 'create-part'
 fid journal verify-chain; Must 'verify-chain'
 $new = fid --version
 if ($new -eq (Get-Content C:\mm-first-ten\version)) { throw "still $new after the update" }
 "now $new"
 '@
-    Say 'updated, and the project goes on'
+    Say 'updated, and the projects go on'
     $null = Newcomer @'
 Files | Set-Content -Encoding utf8 C:\mm-first-ten\files
 if (@(Get-Content C:\mm-first-ten\files).Count -lt 4) { throw 'where is the project?' }
