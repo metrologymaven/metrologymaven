@@ -662,7 +662,7 @@ impl Project {
                     let n = source.to.apply_dir(&n).map_err(turn)?;
                     let across = dot(n, probe.direction);
                     if across.abs() < site.least
-                        || !matches!(site.of(at, Some((n, true)), allowed.near())?.1, Of::Face(_))
+                        || !matches!(site.of(at, Some((n, true)), allowed.near())?.1, Of::Face(..))
                     {
                         continue;
                     }
