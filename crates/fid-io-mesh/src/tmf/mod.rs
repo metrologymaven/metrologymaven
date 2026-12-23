@@ -1,4 +1,5 @@
 //! 3MF core. ZIP sizes and OPC relationships are checked before model decoding.
+use crate::outward;
 use fid_canon::CValue::{self, Arr, Bool, Obj, Str};
 use fid_io_reg::{
     env::{export, import},
@@ -41,6 +42,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         "override_unit".into(),
         Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
     );
+    let flip =
+        "Turns the mesh round as a whole (true) or leaves it as it is in the file (false). Without it, a closed \
+                mesh that is inside out is turned, and one in doubt is refused.";
+    props.insert(
+        "flip".into(),
+        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("description".into(), Str(flip.into()))])),
+    );
     let Obj(schema) = &mut write.params_schema else { return Err(err()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
     let mut source = props.remove("source").ok_or_else(err)?;
@@ -73,15 +81,17 @@ use fid_geo_frame::LengthUnit;
 pub struct Error {
     pub code: &'static str,
     pub limit: Option<&'static str>,
+    /// What the user reads instead of the code.
+    pub text: Option<String>,
 }
 impl Error {
     fn limit(kind: &'static str) -> Self {
-        Self { code: "limit_exceeded", limit: Some(kind) }
+        Self { code: "limit_exceeded", limit: Some(kind), text: None }
     }
 }
 impl From<&'static str> for Error {
     fn from(code: &'static str) -> Self {
-        Self { code, limit: None }
+        Self { code, limit: None, text: None }
     }
 }
 impl From<IoError> for Error {
@@ -147,7 +157,7 @@ impl import::Reader for Codec {
     }
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let Obj(map) = given else { return Err("bad_options") };
-        if map.iter().any(|(k, v)| k != "override_unit" || !matches!(v, Bool(_))) {
+        if map.iter().any(|(k, v)| !["flip", "override_unit"].contains(&k.as_str()) || !matches!(v, Bool(_))) {
             return Err("bad_options");
         }
         Ok(given.clone())
@@ -179,7 +189,23 @@ impl import::Reader for Codec {
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
+        let asked = outward::Asked {
+            scan: false,
+            flip: match opts {
+                Obj(o) => o.get("flip").map(|v| *v == Bool(true)),
+                _ => None,
+            },
+        };
+        // Of each object once, however often it is placed.
+        let mut looked: BTreeMap<*const _, Option<fid_geo_types::Mesh>> = BTreeMap::new();
         for (i, item) in model.items.iter().enumerate() {
+            let turned = match looked.entry(std::sync::Arc::as_ptr(&item.geometry)) {
+                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::btree_map::Entry::Vacant(new) => {
+                    let place = format!(" m in object {}", item.object);
+                    new.insert(outward::outward(&item.geometry.mesh, Default::default(), &place, asked, sink, report)?)
+                }
+            };
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
             let at = Position::byte(0);
@@ -195,7 +221,7 @@ impl import::Reader for Codec {
                     bytes.extend(n.to_le_bytes());
                 }
             }
-            bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
+            bytes.extend(crate::stl::encode_staged_mesh_payload(turned.as_ref().unwrap_or(&item.geometry.mesh)));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
             sink.add_entity("geo.mesh", &UntrustedText::new(&format!("3mf-{}-{i}", item.object)), &bytes, at, report)?;
@@ -245,11 +271,12 @@ pub fn prepare(
 ) -> TmfResult<import::PreparedImport> {
     use import::ImportRun;
     let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
-    if let Some(v) = params.remove("override_unit") {
+    for key in ["override_unit", "flip"] {
+        let Some(v) = params.remove(key) else { continue };
         let Obj(options) = params.entry("options".into()).or_insert_with(|| Obj(BTreeMap::new())) else {
             return Err("bad_options".into());
         };
-        if options.insert("override_unit".into(), v).is_some() {
+        if options.insert(key.into(), v).is_some() {
             return Err("bad_options".into());
         }
     }
@@ -271,7 +298,9 @@ pub fn prepare(
                     "namespaces",
                 ])
                 .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
-            Error { code, limit }
+            let all: Vec<String> = details.iter().map(|d| d.text().as_display().to_string()).collect();
+            let text = (limit.is_none() && !all.is_empty()).then(|| all.join(" "));
+            Error { code, limit, text }
         }
         import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
         _ => e.code().into(),

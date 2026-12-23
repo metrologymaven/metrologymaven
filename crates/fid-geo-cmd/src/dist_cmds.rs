@@ -204,7 +204,7 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
                 .transpose()?;
             let tri = ids.as_ref().map(|ids| TriangleSubset::new(ids, n)).transpose().map_err(bad)?;
             let bvh = PrimitiveBvh::build(mesh, &(0..n).collect::<Vec<_>>(), input.config.threads).map_err(bad)?;
-            let sign = SignTarget::new(MeshTarget::new(mesh, &bvh).map_err(bad)?).map_err(bad)?;
+            let sign = SignTarget::of_surface(MeshTarget::new(mesh, &bvh).map_err(bad)?).map_err(bad)?;
             project(&sign, tri.as_ref())?
         }
         GeometryElement::CadBody(reference) => {

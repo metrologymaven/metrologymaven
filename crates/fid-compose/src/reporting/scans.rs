@@ -164,6 +164,8 @@ pub(super) struct Comparisons {
     pub elements: BTreeSet<Uuid>,
     /// What the project has of scans and the report does not show.
     pub left_out: Vec<LeftOut>,
+    /// The numbers of the comparisons whose reference faces into what it encloses.
+    pub reversed: Vec<usize>,
     /// Results that cannot be read; each has a section of its own among `all`.
     pub unread: Vec<Uuid>,
 }
@@ -186,6 +188,12 @@ impl Comparisons {
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
         let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
+        let numbers = self.reversed.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        let reversed = match self.reversed.len() {
+            0 => None,
+            1 => Some(format!("Signs of scan comparison {numbers} can be wrong: its reference faces inwards.")),
+            _ => Some(format!("Signs of scan comparisons {numbers} can be wrong: their references face inwards.")),
+        };
         let more = |all: usize| {
             let more = all.checked_sub(NAMES).filter(|n| *n > 0);
             more.map(|n| {
@@ -195,7 +203,8 @@ impl Comparisons {
         };
         let far = self.far.iter().take(NAMES).map(Far::said).chain(more(self.far.len()));
         let lost = self.unanswered.iter().take(NAMES).map(unanswered).chain(more(self.unanswered.len()));
-        missing.into_iter().chain(open).chain(far).chain(lost).collect()
+        // The first one: a wrong sign makes every other sentence about that comparison worth less.
+        reversed.into_iter().chain(missing).chain(open).chain(far).chain(lost).collect()
     }
 }
 
@@ -530,6 +539,11 @@ pub(super) fn read(
         if let Some(what) = reference.and_then(of_reference) {
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
             said.insert(at, ("Remark on the reference".to_owned(), what));
+        }
+        if let Some(sentence) = state.reversed.get(id) {
+            let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
+            said.insert(at, ("Signs in doubt".to_owned(), format!("{sentence}.")));
+            out.reversed.push(out.all.len() + 1);
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());

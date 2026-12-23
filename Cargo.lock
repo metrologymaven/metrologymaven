@@ -2358,9 +2358,11 @@ version = "0.0.1"
 dependencies = [
  "crc32fast",
  "fid-canon",
+ "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-types",
  "fid-io-reg",
+ "fid-num",
  "fid-project",
  "fid-registry",
  "fid-replay",

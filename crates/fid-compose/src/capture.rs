@@ -593,6 +593,9 @@ fn field_subject(
     let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
+    if let Some(sentence) = state.reversed.get(&id) {
+        said.insert(0, sentence.to_string());
+    }
     if let Some(points) = legend.facts.unjudged {
         said.extend(points.notes(input.display_unit)?);
         hints.extend((points.far > 0).then(|| Unjudged::COMPARE_AGAIN.to_owned()));
@@ -878,6 +881,9 @@ impl Shared {
                 let shown = maps::record([id, field], digest, map, &shading, &counted, &snapshot.project);
                 maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
+                if let Some(sentence) = snapshot.reversed.get(field).filter(|x| !said.iter().any(|s| **s == ***x)) {
+                    said.insert(0, sentence.to_string());
+                }
                 let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);
                 words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
@@ -1590,6 +1596,7 @@ mod tests {
                 color_maps: [(field, map)].into(),
                 map_order: vec![field],
                 unjudged: BTreeMap::new(),
+                reversed: Default::default(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
             },
@@ -1701,6 +1708,7 @@ mod tests {
                 color_maps,
                 map_order: vec![field],
                 unjudged: BTreeMap::new(),
+                reversed: Default::default(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
             },

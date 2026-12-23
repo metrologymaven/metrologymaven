@@ -65,9 +65,10 @@ impl Handler for Read {
 }
 
 fn diagnostic(e: tmf::Error) -> BusError {
-    match e.limit {
-        Some(kind) => bad(format!("{} {kind}", e.code)),
-        None => bad(e.code),
+    match (e.limit, e.text) {
+        (Some(kind), _) => bad(format!("{} {kind}", e.code)),
+        (None, Some(text)) => bad(format!("{}: {text}", e.code)),
+        (None, None) => bad(e.code),
     }
 }
 fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {

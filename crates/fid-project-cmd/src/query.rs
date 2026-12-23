@@ -246,6 +246,13 @@ pub fn element_list_schema() -> CValue {
                 ]),
             ),
             ("why", obj([("type", text("string")), ("description", text("Why it cannot be read."))])),
+            (
+                "attention",
+                obj([
+                    ("type", text("string")),
+                    ("description", text("What is wrong with it although it can be read. Only check_scan_results finds out.")),
+                ]),
+            ),
         ]),
     );
     object(
