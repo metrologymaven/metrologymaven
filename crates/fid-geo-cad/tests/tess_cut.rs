@@ -392,6 +392,19 @@ fn pointed_cones() {
     }
 }
 
+/// Features that are small against the chord have few cells for the segments of their circles.
+#[test]
+fn frustums_small_against_the_chord() {
+    let mut rng = Rng::new("frustums");
+    for k in 0..40 {
+        let r: f64 = [1.24, 1.0, 0.3, 5.0][k % 4];
+        let h = r * rng.within(0.3, 12.0);
+        let half_angle = [1.4f64, rng.within(0.1, 5.0), rng.within(5.0, 60.0)][k % 3].to_radians();
+        let top = (r - h * half_angle.tan()).max(0.2 * r);
+        solid(Shape::Cone(r, top, h));
+    }
+}
+
 #[test]
 fn pins_and_seamed_solids() {
     for tilt in [0.0, 0.3, FRAC_PI_6, FRAC_PI_2, PI] {

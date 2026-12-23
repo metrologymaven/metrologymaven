@@ -569,7 +569,8 @@ fn a_comb_boundary_hits_the_bucket_bound() {
     let c = et.coedges[cx.index()].clone();
     let uv = c.uv.clone().unwrap();
     let (u_hi, v0, v1) = (uv[0][0], uv[0][1], uv[1][1]);
-    let teeth = 400;
+    // More than the least number of registrations that is always accepted.
+    let teeth = 40_000;
     let mut ix = vec![c.vertex_ix[0]];
     let mut pts = vec![uv[0]];
     for k in 1..teeth {

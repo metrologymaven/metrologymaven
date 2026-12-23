@@ -70,7 +70,8 @@
 //!    [`SEED_CLEARANCE`] `* min(W / nx, H / ny)` to a boundary segment is dropped, so no
 //!    vertex is ever inserted on a boundary segment (REQ-002). The test uses buckets of the
 //!    seed cells: every segment is registered in each cell its box (grown by the clearance)
-//!    overlaps, at most [`REG_PER_CELL`] `* nx * ny` registrations in all
+//!    overlaps, at most [`REG_PER_CELL`] `* nx * ny` registrations in all, or [`REG_LEAST`] on a
+//!    face of few cells
 //!    ([`FaceFailReason::Budget`] `{ what: "buckets" }` before the next one is stored). Since
 //!    `(nx - 1)(ny - 1) <= max_seeds` with `nx, ny >= 2`, `nx * ny <= 4 max_seeds`, so the
 //!    bucket list holds at most `4 REG_PER_CELL max_seeds` entries of 16 bytes (32 MiB at the
@@ -164,6 +165,8 @@ pub const ORIENT_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
 /// Bucket registrations allowed per seed cell (the memory bound of the seed clearance test).
 pub const REG_PER_CELL: usize = 8;
+/// As many as this are always accepted (1 MiB): a small face has few cells for its boundary segments.
+pub const REG_LEAST: usize = 65_536;
 /// Rule 9: how many chordal tolerances a triangle may lie from the surface. A right triangle of the
 /// seed grid has a circumradius of `h / sqrt 2` and stays within `kappa h^2 / 4 = 2 t`; this allows
 /// one of twice that radius.
@@ -1832,7 +1835,7 @@ fn run(
                     c as usize
                 }
             };
-            let reg_cap = REG_PER_CELL.saturating_mul(nx).saturating_mul(ny);
+            let reg_cap = REG_PER_CELL.saturating_mul(nx).saturating_mul(ny).max(REG_LEAST);
             let mut reg: Vec<(usize, u32)> = Vec::new();
             for (k, &(a, b, _)) in segs.iter().enumerate() {
                 let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b)) else {
