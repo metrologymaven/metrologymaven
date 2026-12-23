@@ -168,8 +168,8 @@ impl Borrow<str> for ReviewerId {
 ///
 /// Maintainer decisions (PR #165): only `human:` principals may hold the reviewer role (D-009
 /// means credentialed people), and identities are lowercase so that case variants of one
-/// identity cannot be bound as separate principals. Form: `human:` followed by 1 or more
-/// printable ASCII characters with no spaces and no upper-case letters; 128 characters at most.
+/// identity cannot be bound as separate principals. Form: `human:` followed by one of
+/// [`fid_types::is_principal_id`], which has a Windows SID in its one spelling; 128 characters at most.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrincipalIdentity(String);
 
@@ -180,7 +180,7 @@ impl PrincipalIdentity {
             return Err(too_long("principals"));
         }
         let ok = match s.strip_prefix(PRINCIPAL_KIND) {
-            Some(rest) => !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_graphic() && !c.is_ascii_uppercase()),
+            Some(rest) => fid_types::is_principal_id(rest),
             None => false,
         };
         if !ok {
