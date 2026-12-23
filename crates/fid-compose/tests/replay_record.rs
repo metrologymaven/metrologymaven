@@ -1445,7 +1445,18 @@ fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal:
     if draft.reason.is_some() {
         salts.0.insert(Field::Reason, payload.salts[&Field::Args]);
     }
+    // The journal lists the blobs that the event of a scan command names, as it does for the command.
+    let mut named = Vec::new();
+    if let fid_journal::DraftBody::Command(c) = &draft.body {
+        for event in &c.events {
+            let Obj(event) = event else { continue };
+            let Some(Obj(body)) = event.get("body") else { continue };
+            let Some(Arr(refs)) = body.get("blob_refs") else { continue };
+            named.extend(refs.iter().filter_map(|r| if let Str(r) = r { fid_journal::parse_digest(r) } else { None }));
+        }
+    }
     let mut req = AppendRequest::new(draft);
+    req.blobs = named;
     req.salts = Some(salts);
     journal.append(req).unwrap();
 }
@@ -1678,6 +1689,18 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
     let header = last("header", &|d| (elsewhere(d), old(d, form), result(d), d.agent_coedited = true).3);
     assert!(header.0 == "DIVERGENT" && header.1.contains("agent_coedited"), "{header:?}");
     // Nor does it explain what the command was given, what it decided, or that it made something else as well.
+    // A file that is in the project: one that is not there is missing, which is no difference.
+    let import = &entries(&lab.base.join("p"))[..];
+    let of_import = |e: &VerifiedEntry| match &e.header().body {
+        HeaderBody::Command(c) if c.id == "import.mesh_3mf" => Some(record_of(e)),
+        _ => None,
+    };
+    let there = import.iter().find_map(of_import).unwrap();
+    let there = there.observations.iter().find_map(|o| match o {
+        ObservedInput::Blob { digest, .. } => Some(digest.to_string()),
+        ObservedInput::Inline { .. } => None,
+    });
+    let there = there.unwrap();
     let given = |d: &mut fid_journal::EntryDraft| {
         let Some(Obj(params)) = event_body(d).get_mut("params") else { panic!() };
         params.insert("max_edge".into(), Num(0.5));
@@ -1691,7 +1714,7 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
             command_of(d).replay.as_mut().unwrap().observations.push(clock);
         }),
         ("never-written", &|d| drop(event_body(d).insert("points_event".into(), obj(&[("x", s("EVIL"))])))),
-        ("no-such-blobs", &|d| drop(event_body(d).insert("blob_refs".into(), list(&["EVIL"])))),
+        ("another-blob", &|d| drop(event_body(d).insert("blob_refs".into(), list(&[&there])))),
         ("two-events", &|d| {
             let event = command_of(d).events[0].clone();
             command_of(d).events.push(event);
