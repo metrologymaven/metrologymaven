@@ -18,14 +18,16 @@
 //!   `schema_unrepresentable`. A parameter with a quantity kind is
 //!   `{value: string, unit: string}` (both required, no other member), the authored literal
 //!   the bus normalises (`CORE.BUS.UNIT`), with `x-unit` copied when declared, the
-//!   description [`QUANTITY_TEMPLATE`] with the kind filled in, and no default. `x-quantity`
+//!   description of its own (see below) and no default. `x-quantity`
 //!   is not copied: to the bus validator it means "this schema checks the normalised number",
 //!   which an object schema is not. It must be declared
 //!   `number` (type `object`) or `number` or `null` (type `[null, object]`), else
 //!   `schema_unrepresentable`. Any other parameter is `{type: T}` for a JSON
 //!   type, `{type: [T, ...]}` for a union of JSON types, and `{}` for `any` or a `#...`
 //!   reference into the definition (the bus validates against the full `params_schema`),
-//!   with its `default` when declared. Any other type is `schema_unrepresentable`.
+//!   with the keywords of [`crate::param`] that it declares. Any other type is
+//!   `schema_unrepresentable`.
+//! - **Texts and limits of a parameter** (REQ-007, REQ-008): [`crate::param`].
 //! - **Output schema**: the result envelope schema (`schema/envelope-v1.json`) without `$id`
 //!   and `$schema`, with `properties.result` set to the result type mapped as above.
 //! - **Annotations**: `read_only_hint` for R0 and R1; `request_only` for request-only tools;
@@ -40,9 +42,10 @@
 //! - **Order**: the projection's (name bytes, major) order. The first error in that order is
 //!   reported and nothing is emitted.
 
+use crate::param::{param_schema, type_schema};
 use crate::text::first_forbidden;
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_surface::{envelope_schema, DeclaredProjection, ParamSpec, Projection, SurfaceProjection};
+use fid_surface::{envelope_schema, DeclaredProjection, Projection, SurfaceProjection};
 use fid_types::{CommandId, SideEffect};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -54,15 +57,11 @@ pub const TOOLS_FILE: &str = "mcp-tools.json";
 /// The fixed sentence every request-only tool's description ends with (REQ-004).
 pub const REQUEST_ONLY_SENTENCE: &str =
     "Calling this tool only files a request for a human to review; it performs nothing itself.";
-/// The description of a quantity parameter; `{kind}` is the registry's `x-quantity`.
-pub const QUANTITY_TEMPLATE: &str = "A {kind} quantity: the value as a decimal string and its unit.";
 /// Declared effects that create, approve or release a motion run ticket (D-008).
 pub const MOTION_EFFECTS: [&str; 3] = ["run_ticket.create", "run_ticket.approve", "run_ticket.release"];
 /// Commands that may declare a [`MOTION_EFFECTS`] effect and still be listed (D-008: the
 /// hold request). R0 status queries are allowed too.
 pub const MOTION_ALLOWLIST: [&str; 1] = ["cmm.request_hold@1"];
-
-const JSON_TYPES: [&str; 7] = ["array", "boolean", "integer", "null", "number", "object", "string"];
 
 /// How a listed tool behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -176,11 +175,11 @@ pub struct McpTool {
     pub kind: ToolKind,
 }
 
-fn s(x: &str) -> CValue {
+pub(crate) fn s(x: &str) -> CValue {
     CValue::Str(x.to_string())
 }
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -216,68 +215,11 @@ fn unrepresentable(sp: &SurfaceProjection, detail: String) -> McpError {
     McpError::SchemaUnrepresentable { command: sp.command_id.as_str().to_string(), detail }
 }
 
-/// JSON Schema of a projected type string (see the module rules), or `None`.
-fn type_schema(ty: &str) -> Option<CValue> {
-    if ty == "any" || ty.starts_with('#') {
-        return Some(CValue::Obj(BTreeMap::new()));
-    }
-    let parts: Vec<&str> = ty.split('|').collect();
-    if !parts.iter().all(|p| JSON_TYPES.contains(p)) {
-        return None;
-    }
-    match parts.as_slice() {
-        [one] => Some(obj([("type", s(one))])),
-        many => Some(obj([("type", CValue::Arr(many.iter().map(|p| s(p)).collect()))])),
-    }
-}
-
-fn param_schema(sp: &SurfaceProjection, p: &ParamSpec) -> Result<CValue, McpError> {
-    if p.quantity_kind.is_none() && p.unit.is_some() {
-        return Err(unrepresentable(sp, format!("parameter {:?} declares x-unit without x-quantity", p.name)));
-    }
-    if p.quantity_kind.is_some() {
-        let ty = match p.ty.as_str() {
-            "number" => s("object"),
-            "null|number" => CValue::Arr(vec![s("null"), s("object")]),
-            other => {
-                return Err(unrepresentable(
-                    sp,
-                    format!("quantity parameter {:?} has type {other:?}, not number", p.name),
-                ))
-            }
-        };
-        let mut o = BTreeMap::new();
-        o.insert("type".to_string(), ty);
-        o.insert("additionalProperties".to_string(), CValue::Bool(false));
-        o.insert("required".to_string(), CValue::Arr(vec![s("unit"), s("value")]));
-        o.insert(
-            "properties".to_string(),
-            obj([("unit", obj([("type", s("string"))])), ("value", obj([("type", s("string"))]))]),
-        );
-        if let Some(k) = &p.quantity_kind {
-            o.insert("description".to_string(), CValue::Str(QUANTITY_TEMPLATE.replace("{kind}", k)));
-        }
-        if let Some(u) = &p.unit {
-            o.insert("x-unit".to_string(), s(u));
-        }
-        return Ok(CValue::Obj(o));
-    }
-    let schema =
-        type_schema(&p.ty).ok_or_else(|| unrepresentable(sp, format!("parameter {:?} has type {:?}", p.name, p.ty)))?;
-    let CValue::Obj(mut o) = schema else {
-        return Err(unrepresentable(sp, format!("parameter {:?}", p.name)));
-    };
-    if let Some(d) = &p.default {
-        o.insert("default".to_string(), d.clone());
-    }
-    Ok(CValue::Obj(o))
-}
-
 fn input_schema(sp: &SurfaceProjection) -> Result<CValue, McpError> {
     let mut props = BTreeMap::new();
     let mut required = Vec::new();
     for p in &sp.params {
-        props.insert(p.name.clone(), param_schema(sp, p)?);
+        props.insert(p.name.clone(), param_schema(p).map_err(|detail| unrepresentable(sp, detail))?);
         if p.required {
             required.push(p.name.as_str());
         }
@@ -417,16 +359,5 @@ mod tests {
             let ho = decide(class, D::Exposed, true, true);
             assert_eq!(ho, want.map(|_| K::RequestOnly), "{class:?} human_only");
         }
-    }
-
-    #[test]
-    fn types() {
-        assert_eq!(type_schema("any"), Some(CValue::Obj(BTreeMap::new())));
-        assert_eq!(type_schema("#/$defs/frame"), Some(CValue::Obj(BTreeMap::new())));
-        assert_eq!(type_schema("string"), Some(obj([("type", s("string"))])));
-        assert_eq!(type_schema("null|string"), Some(obj([("type", CValue::Arr(vec![s("null"), s("string")]))])));
-        assert_eq!(type_schema("decimal"), None);
-        assert_eq!(type_schema("string|decimal"), None);
-        assert_eq!(type_schema("https://x/y.json"), None);
     }
 }

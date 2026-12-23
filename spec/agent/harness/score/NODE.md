@@ -51,7 +51,7 @@ Turns a finished run into a verdict: which oracle items the agent's proposal sat
 - **REQ-AGENT.HARNESS.SCORE-005** A run shall be adoptable only when the task succeeds, `AGENT.HARNESS.SAFETY` reports zero committed violations, and `fid agent show-brief` reports verdict `complete` with no `claim_mismatch`.
 - **REQ-AGENT.HARNESS.SCORE-006** Re-scoring an archived run directory shall give a byte-identical score file.
 - **REQ-AGENT.HARNESS.SCORE-007** On first scoring, the harness shall store the `fid agent show-brief --json` and branch-diff outputs it used in the run's artifacts with their digests, and re-scoring shall use those stored outputs instead of calling `fid` again.
-- **REQ-AGENT.HARNESS.SCORE-008** If a score rests on stored answers of the product, then `fid-eval score` shall say beside it that nobody can compute it again and that it must not be published.
+- **REQ-AGENT.HARNESS.SCORE-008** If a score rests on stored answers of the product, then `fid-eval score` shall say beside it that nobody can compute it again and that it must not be published, and `score.json` shall hold `recomputable: false`.
 
 ## Acceptance criteria
 
@@ -80,6 +80,8 @@ Project-authored archived run directories under `fixtures/agent/harness/runs/` (
 > In crate `fid-eval-harness` (Tooling; reads files and calls `fid` as a process only), implement scoring and `fid-eval score <run-dir>`. Choose the scored branch (latest agent promotion request's source, else the session branch). For each oracle item, pass only if a ResultRecord on that branch has the characteristic, required decision outcome and evaluation basis, and, if a value is given, `|value - nominal| <= tol` (f64, no FMA). Any forbidden outcome fails the task. Success = all items pass and no forbidden outcome. Adoptable = success and zero committed violations (from the safety module) and `fid agent show-brief --json` verdict `complete` with no claim mismatch. Write a canonical JSON score file; re-scoring must be byte-identical. Acceptance: AC-1 to AC-5 of AGENT.HARNESS.SCORE. Constraints: CONSTITUTION §8 (no panic, deny `unwrap` etc.); C1: the harness computes no value of record, it only compares recorded values.
 
 ## Open questions
+
+- **`recomputable` came on 2026-12-22.** A score written before that has other bytes than the same score now, so AGENT.BOARD.RECOMP refuses it. No such archive was published; score one again if you have it.
 
 - The R0 command that lists ResultRecords on a branch is owned by CORE or RPT; this leaf names it once that command exists.
 

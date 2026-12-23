@@ -365,10 +365,12 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit, own no geometry, and got no caller unit.
+    /// Contexts that declare no length unit and need none, ascending: those that own no geometry
+    /// (when the caller gave no unit), and the two-dimensional parametric contexts of pcurves,
+    /// whose coordinates are surface parameters (a caller unit is not applied to them).
     pub unitless: Vec<u64>,
-    /// Number of parametric contexts without units (parameter space of pcurves); they need no
-    /// length unit and are in no other list (REQ-IO.CAD.STEP.HDR-005).
+    /// How many of `unitless` are two-dimensional parametric contexts, the parameter space of
+    /// pcurves (REQ-IO.CAD.STEP.HDR-005).
     pub parametric: u64,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
@@ -444,7 +446,7 @@ pub enum HeaderError {
         /// The identifier as written.
         raw: UntrustedText,
     },
-    /// A context owning geometry declares no length unit and the caller gave none, or
+    /// A context owning geometry with lengths declares no length unit and the caller gave none, or
     /// `override_unit` was set without a unit (REQ-IO.CAD.STEP.HDR-003).
     UnitRequired {
         /// The context, if one is concerned.
@@ -965,6 +967,14 @@ fn ref_list(ctx: u64, params: &[Param], max: usize, bound: HeaderBound) -> Resul
         .collect()
 }
 
+/// Whether context `n` is the plane of a surface's two parameters: a parametric context
+/// that states two dimensions.
+fn is_parameter_space(inst: &Instance, n: u64) -> Result<bool, HeaderError> {
+    let parametric = part(inst, n, "PARAMETRIC_REPRESENTATION_CONTEXT")?.is_some();
+    let dimension = part(inst, n, "GEOMETRIC_REPRESENTATION_CONTEXT")?;
+    Ok(parametric && matches!(dimension, Some([Param::Int(2)])))
+}
+
 /// The entity numbers among `contexts` that some other instance refers to.
 fn owned_contexts(file: &P21File, contexts: &BTreeSet<u64>) -> BTreeSet<u64> {
     let mut owned = BTreeSet::new();
@@ -1038,6 +1048,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
     let given = opts.unit.map(StepLengthUnit::from);
 
     let mut context_ids = BTreeSet::new();
+    let mut unitless = Vec::new();
     let mut parametric = 0u64;
     for (n, inst) in &file.data {
         let mut marks = 0usize;
@@ -1050,9 +1061,10 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             0 => {}
             1 => {
                 bounded(inst)?;
-                let has = |name: &str| inst.parts.iter().any(|(p, _)| p.as_str() == name);
-                if has("PARAMETRIC_REPRESENTATION_CONTEXT") && !has("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
+                // There is one for every pcurve, so those without any unit count towards no limit.
+                if part(inst, *n, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.is_none() && is_parameter_space(inst, *n)? {
                     parametric = parametric.saturating_add(1);
+                    unitless.push(*n);
                     continue;
                 }
                 if context_ids.len() >= opts.max_contexts {
@@ -1067,7 +1079,6 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
 
     let mut walk = Walk::new(file);
     let mut contexts = BTreeMap::new();
-    let mut unitless = Vec::new();
     for &c in &context_ids {
         let inst = get(file, c)?;
         let unit_part = part(inst, c, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
@@ -1111,6 +1122,13 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             }
         }
         let owns_geometry = owned.contains(&c);
+        if length.is_none() && is_parameter_space(inst, c)? {
+            // Its coordinates are surface parameters: no length to scale, by the file's unit
+            // or the caller's.
+            parametric = parametric.saturating_add(1);
+            unitless.push(c);
+            continue;
+        }
         let (effective, source) = match (length, given) {
             (None, None) if owns_geometry => return Err(HeaderError::UnitRequired { context: Some(c) }),
             (None, None) => {
@@ -1157,6 +1175,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         );
     }
 
+    unitless.sort_unstable();
     Ok(StepHeaderInfo {
         schema,
         raw_schema,

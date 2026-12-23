@@ -105,6 +105,7 @@ Hand-written header fixtures under `fixtures/io/cad/step/hdr/` (CC-BY-4.0).
 
 ## Open questions
 
+- **2D parametric contexts (2026-12-22).** The context of a pcurve is a parametric 2D representation context and has no length unit by nature, so it is not refused for lacking one. A 2D context without the parametric part still needs a unit.
 - Final accepted schema list and identifiers [unverified; carried from IO.CAD]. AP209 and AP238 are deliberately not accepted.
 - Should a multi-identifier `FILE_SCHEMA` be accepted when every identifier maps to the same schema? It is refused today, to fail closed.
 
