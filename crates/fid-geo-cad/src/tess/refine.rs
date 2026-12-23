@@ -127,6 +127,8 @@ pub enum ToleranceCause {
     Limit,
     /// Only a split of a boundary segment, or none at all, would make a triangle better.
     Boundary,
+    /// An edge of the face is farther from its samples than asked for (GEO.CAD.TESS.BODY rule 4).
+    Edge,
 }
 
 /// A face that is not within its tolerances (REQ-004).

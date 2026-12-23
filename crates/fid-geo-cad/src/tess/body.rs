@@ -15,7 +15,14 @@
 //!    [`TopologyId`] orders them, and the triangles of a face in the order that GEO.CAD.TESS.REFINE gives.
 //! 4. The edges are sampled at [`EDGE_SHARE`] of the chordal tolerance. The triangles beside an edge are
 //!    never nearer to the surface than the edge is, and with the whole tolerance for the edge nothing would
-//!    be left for the rest.
+//!    be left for the rest. Between an edge and its chords lies a strip of each of its two faces that no triangle
+//!    stands for. A point there is up to `h`, the error of the refined triangles, above a plane, and up to `e`
+//!    beside it: the part of the edge's error that lies in the surface. On a plane that is all of it, on a
+//!    cylinder nothing of that of its circles. For lines and conics `e` is measured where they are
+//!    farthest from the chord, for splines it is the whole bound, and a vertex off its curve adds its distance.
+//!    So a face is as far off as `sqrt(h^2 + e^2)` with the largest `e` of its edges, and that is what is
+//!    reported. Where it is above the tolerance, the face is refined further to what `e` leaves, and
+//!    when that does not do either it is coarse ([`ToleranceCause::Edge`] when only the edge is the cause).
 //! 5. Two faces that share two points of their boundary can each have a triangle edge between these inside,
 //!    and in one mesh it would be one edge with four triangles. All but the first of them, in the order of the
 //!    faces, get a point of their surface on the middle and are refined once more; and all of them where the
@@ -32,11 +39,11 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::BTreeMap;
 
-use super::edge::{tessellate_edges, EdgeReport, EdgeTess, EdgeTessError, EdgeTessParams};
-use super::face::{mesh_face, FaceFailReason, FaceMesh, FaceMeshParams, VertexRef};
+use super::edge::{curve_point, tessellate_edges, EdgeReport, EdgeTess, EdgeTessError, EdgeTessParams};
+use super::face::{dot3, mesh_face, norm3, unit_normal, FaceFailReason, FaceMesh, FaceMeshParams, VertexRef};
 use super::refine::{refine_until, RefineParams, ToleranceCause, DEFAULT_MAX_TRIS_FACE};
-use crate::topo::model::{Body, FaceIx, TopologyId};
-use crate::topo::pcurve::{derive_pcurves, larger, Pcurves, DEFAULT_TOL_M};
+use crate::topo::model::{Body, CoedgeIx, FaceIx, Sense, TopologyId};
+use crate::topo::pcurve::{derive_pcurves, hypot, larger, Pcurves, Surf, DEFAULT_TOL_M};
 use fid_geo_types::{FrameRef, GeoTypeError, Mesh};
 
 /// Chordal tolerances that are accepted, metres: a tenth of a micrometre to a decimetre.
@@ -143,6 +150,12 @@ pub struct Tessellation {
     pub achieved_angular_rad: f64,
 }
 impl Tessellation {
+    /// Whether the mesh closes the body: no face is missing, and no edge is open. What is left when a
+    /// shell of its own is missing can be closed as a mesh, so its facts alone do not tell.
+    pub fn is_closed(&self) -> bool {
+        self.failed_faces.is_empty() && self.mesh.facts().closed
+    }
+
     /// The source face of a triangle (REQ-002).
     pub fn face(&self, triangle: u64) -> Option<&TopologyId> {
         let place = *self.face_of_triangle.get(usize::try_from(triangle).ok()?)?;
@@ -170,6 +183,49 @@ struct Job<'a> {
     cancel: &'a AtomicBool,
 }
 impl Job<'_> {
+    /// The largest distance of an edge of the face from its chords within the surface (rule 4).
+    fn beside(&self, mesh: &FaceMesh) -> f64 {
+        let Some(face) = self.body.face(mesh.face_ix()) else { return f64::INFINITY };
+        let surface = Surf::of(face.surface());
+        let coedges = face.loops().iter().filter_map(|&l| self.body.r#loop(l)).flat_map(|l| l.coedges());
+        let mut most = 0.0;
+        for &c in coedges {
+            let of = |c: CoedgeIx| {
+                let co = self.body.coedge(c)?;
+                let edge = self.body.edge(co.edge())?;
+                Some((co.sense(), edge, self.edges.edges.get(co.edge().index())?, self.edges.coedges.get(c.index())?))
+            };
+            let Some((sense, edge, samples, own)) = of(c) else { return f64::INFINITY };
+            let Some(curve) = edge.curve() else {
+                // The pole of a sphere is an edge without a length.
+                most = if edge.start() == edge.end() { most } else { f64::INFINITY };
+                continue;
+            };
+            let conic = curve.as_analytic().is_some();
+            for (k, (&error, t)) in samples.segment_m.iter().zip(samples.t.windows(2)).enumerate() {
+                let measured = || {
+                    let &[t0, t1] = t else { return None };
+                    let uv = own.uv.as_ref().ok()?;
+                    let first = if sense == Sense::Same { k } else { samples.segment_m.len().checked_sub(k + 1)? };
+                    let (a, b) = (*uv.get(first)?, *uv.get(first + 1)?);
+                    let middle = [0.5 * a[0] + 0.5 * b[0], 0.5 * a[1] + 0.5 * b[1]];
+                    let n = unit_normal(surface?, middle, mesh.metric())?;
+                    let [p, q, m] = [t0, t1, 0.5 * (t0 + t1)].map(|t| curve_point(curve, t));
+                    let (p, q, m) = (p?, q?, m?);
+                    let off = core::array::from_fn(|i| m[i] - (0.5 * p[i] + 0.5 * q[i]));
+                    let up = dot3(off, n);
+                    let along = norm3([off[0] - up * n[0], off[1] - up * n[1], off[2] - up * n[2]])?;
+                    // On an ellipse the middle is beside that of the chord, too.
+                    let far = norm3(off)?;
+                    Some(if far > 0.0 { error * (along / far) } else { error })
+                };
+                let within = if conic { measured().unwrap_or(error) } else { error };
+                most = larger(most, within + samples.vertex_gap_m);
+            }
+        }
+        most
+    }
+
     fn is_over(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || self.triangles.load(Ordering::Relaxed) > self.max_tris_body
     }
@@ -185,12 +241,30 @@ impl Job<'_> {
     }
 
     fn refined(&self, mesh: &mut FaceMesh, split: &[[u64; 2]]) -> ([f64; 2], Option<ToleranceCause>) {
+        let beside = self.beside(mesh);
         let stop = || self.cancel.load(Ordering::Relaxed);
-        let (report, coarse) = match refine_until(mesh, self.body, self.refine, split, &stop) {
+        let mut run = |chordal_m: f64, split: &[[u64; 2]]| match refine_until(
+            mesh,
+            self.body,
+            RefineParams { chordal_m, ..self.refine },
+            split,
+            &stop,
+        ) {
             Ok(report) => (report, None),
             Err(e) => (e.report, Some(e.cause)),
         };
-        ([report.achieved_chordal_m, report.achieved_angular_rad], coarse)
+        // Rule 4.
+        let t = self.refine.chordal_m;
+        let (mut report, mut coarse) = run(t, split);
+        let total = |h: f64| if beside > 0.0 { hypot(h, beside).unwrap_or(f64::INFINITY) } else { h };
+        let left = 1.0 - (beside / t) * (beside / t);
+        if total(report.achieved_chordal_m) > t && report.achieved_chordal_m <= t && left > 0.0 {
+            let left = fid_num::f::sqrt(left).unwrap_or(0.0);
+            (report, coarse) = run(t * left * (1.0 - 1e-12), &[]);
+        }
+        let chordal = total(report.achieved_chordal_m);
+        let coarse = coarse.or((chordal > t).then_some(ToleranceCause::Edge));
+        ([chordal, report.achieved_angular_rad], coarse)
     }
 
     /// Splits the inner edges that lie on one another in the body mesh (rule 5).

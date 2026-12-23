@@ -215,6 +215,8 @@ pub struct CurveSamples {
     pub achieved_m: f64,
     /// Largest angular error of the kept segments, radians (infinite at a degenerate tangent).
     pub achieved_rad: f64,
+    /// The chordal error of each kept segment, metres.
+    pub segment_m: Vec<f64>,
 }
 
 /// The samples of one edge (`EdgeSamples` of the spec, with its gap report).
@@ -226,10 +228,15 @@ pub struct EdgeSamples {
     pub t: Vec<f64>,
     /// Mesh vertex index of every sample; [`EdgeTess::points`] holds the points.
     pub vertex_ix: Vec<u64>,
-    /// Largest chordal error of the kept segments, metres (infinite when not sampled).
+    /// Largest chordal error of the kept segments, metres, with the distance of the vertices from the curve where
+    /// that is reported (infinite when not sampled).
     pub achieved_m: f64,
     /// Largest angular error of the kept segments, radians (infinite when not sampled).
     pub achieved_rad: f64,
+    /// The chordal error of each segment, metres, without the distance of the vertices.
+    pub segment_m: Vec<f64>,
+    /// The distance of the vertices from the curve, metres; zero below [`ON_CURVE_TOL_M`].
+    pub vertex_gap_m: f64,
     /// REQ-003: largest distance from a mesh point of the edge to an adjacent face surface;
     /// `None` when any distance could not be obtained.
     pub max_surface_gap_m: Option<f64>,
@@ -440,6 +447,11 @@ struct Pt {
     t: f64,
     p: [f64; 3],
     d: [f64; 3],
+}
+
+/// `P(t)`, if the curve can be evaluated there.
+pub(super) fn curve_point(c: &CurveDef, t: f64) -> Option<[f64; 3]> {
+    point(c, t).ok().map(|p| p.p)
 }
 
 /// `P(t)` and `T(t)`; a NURBS evaluator that clamps `t` is an error.
@@ -658,8 +670,14 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
     }
     let a = point(curve, t0)?;
     let b = point(curve, t1)?;
-    let mut out =
-        CurveSamples { t: vec![t0], points: vec![a.p], within_tolerance: true, achieved_m: 0.0, achieved_rad: 0.0 };
+    let mut out = CurveSamples {
+        t: vec![t0],
+        points: vec![a.p],
+        within_tolerance: true,
+        achieved_m: 0.0,
+        achieved_rad: 0.0,
+        segment_m: Vec::new(),
+    };
     let spline = curve.as_nurbs().map(Spline::of);
     let ellipse = matches!(curve.as_analytic(), Some(AnalyticCurve::Ellipse(_)));
     let mut stack: Vec<(Pt, Pt, u32)> = Vec::new();
@@ -700,6 +718,7 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
             if !pass {
                 out.within_tolerance = false;
             }
+            out.segment_m.push(em);
             out.achieved_m = larger(out.achieved_m, em);
             out.achieved_rad = larger(out.achieved_rad, ea);
             if out.t.len() >= params.max_samples {
@@ -718,6 +737,7 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
             (Some(t), Some(p)) if *t > t0 => (*t, *p) = (t1, b.p),
             _ => {
                 out.t.push(t1);
+                out.segment_m.push(0.0);
                 out.points.push(b.p);
             }
         }
@@ -895,7 +915,7 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
                 Err(err) => return Err(err.into()),
             },
         };
-        let (ts, curve_pts, achieved_m, achieved_rad) = match &sampled {
+        let (ts, curve_pts, achieved_m, achieved_rad, vertex_gap_m) = match &sampled {
             Some(s) => {
                 if !s.within_tolerance {
                     reports.push(EdgeReport::EdgeTolerance {
@@ -916,9 +936,11 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
                 if gap > ON_CURVE_TOL_M {
                     reports.push(EdgeReport::VertexOffCurve { edge: eix, gap_m: gap });
                 }
-                (s.t.clone(), s.points.clone(), s.achieved_m, s.achieved_rad)
+                // The chords end at the vertices, not on the curve.
+                let gap = if gap > ON_CURVE_TOL_M { gap } else { 0.0 };
+                (s.t.clone(), s.points.clone(), s.achieved_m + gap, s.achieved_rad, gap)
             }
-            None => (vec![range[0], range[1]], vec![ps, pe], f64::INFINITY, f64::INFINITY),
+            None => (vec![range[0], range[1]], vec![ps, pe], f64::INFINITY, f64::INFINITY, f64::INFINITY),
         };
 
         // Vertex indices: ends share the body vertex, interior samples get new indices.
@@ -1010,6 +1032,8 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
             vertex_ix: vix,
             achieved_m,
             achieved_rad,
+            segment_m: sampled.map_or_else(|| vec![f64::INFINITY], |s| s.segment_m),
+            vertex_gap_m,
             max_surface_gap_m: max_gap,
             gap_upper_bound: upper,
         });
