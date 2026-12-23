@@ -29,6 +29,7 @@ pub(crate) struct Opening {
     session_id: String,
     manifests: Manifests,
     profile: Option<Digest>,
+    version: String,
 }
 
 fn tail(journal: &Journal) -> Result<Digest, JournalError> {
@@ -40,6 +41,7 @@ impl Opening {
         journal: Arc<Journal>,
         manifests: Manifests,
         profile: Option<Digest>,
+        version: &str,
     ) -> Result<Opening, BusError> {
         let failed = |e: fid_project::IdError| {
             BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("session id: {e}")))
@@ -47,7 +49,7 @@ impl Opening {
         let (ms, bits) = SystemSource.draw_v7().map_err(failed)?;
         let session_id = uuid_v7(ms, &bits).map_err(failed)?.to_string();
         let found = tail(&journal).map_err(|e| journal_error(&e))?;
-        Ok(Opening { journal, found, session_id, manifests, profile })
+        Ok(Opening { journal, found, session_id, manifests, profile, version: version.to_string() })
     }
 
     /// Stores a `close` checkpoint if this session has appended an entry and none of the last
@@ -73,7 +75,7 @@ impl Opening {
         }
         let session = SessionInfo {
             session_id: self.session_id.clone(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: self.version.clone(),
             profile_digest: self.profile,
         };
         // The caller replaces the time by the one at which it appends.

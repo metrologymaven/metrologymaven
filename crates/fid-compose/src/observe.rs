@@ -93,6 +93,19 @@ pub(crate) struct Outside {
     pub(crate) files: BTreeMap<[u8; 32], Arc<[u8]>>,
     /// An empty folder for each approved root that the command names.
     pub(crate) roots: BTreeMap<String, PathBuf>,
+    /// The version of the program that recorded the entry, if its session names one.
+    pub(crate) version: Option<String>,
+}
+
+/// The version of the program that a text of the running command names: `own`, and in a replay the one that
+/// recorded the entry. So another version alone is no difference; the report says that it is another
+/// (`CORE.RPL.EXEC.REPORT` REQ-023).
+pub(crate) fn program_version(own: &str) -> String {
+    let recorded = match current() {
+        Some(Call::Recorded(call)) => call.lock().ok().and_then(|c| c.outside.as_ref()?.version.clone()),
+        _ => None,
+    };
+    recorded.unwrap_or_else(|| own.to_string())
 }
 
 impl Recorded {

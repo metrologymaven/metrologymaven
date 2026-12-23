@@ -840,3 +840,56 @@ fn new_projects_and_copies_name_the_profile() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// RPL.EXEC.REPORT REQ-023, AC-17: a report names the version of the program that made it. Another version that
+/// replays it says that it is another, and finds no difference in that.
+#[test]
+fn a_text_that_names_the_version_is_no_difference() {
+    let base = lab("replay-life-version-of-the-program");
+    let ask = obj(&[("target", s("root:work/p")), ("label", s("A"))]);
+    let made = send(&mut session(&base, None), "project.create_project@1", ask).result.unwrap();
+    let project = text_at(&made, &["project"]).unwrap_or_else(|| panic!("{made:?}"));
+    let open = |version: Option<&str>| {
+        let mut comp = Composition::workspace().unwrap();
+        if let Some(version) = version {
+            comp = comp.with_program_version(version);
+        }
+        let mut h =
+            InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), comp).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let older = "0.0.0-older";
+    let export = |t: &mut Track, name: &str| {
+        let made = send(t, "report.create_report@1", obj(&[("title", s(name)), ("project", s(&project))]));
+        let resolved = text_at(&made.result.unwrap(), &["report_id"]).unwrap();
+        run(t, "report.export_pdf@1", &[("name", s(name)), ("resolved", s(&resolved)), ("root", s("root:work"))]);
+        std::fs::read(base.join(name)).unwrap()
+    };
+    let mut t = open(Some(older));
+    cloud(&mut t, "a", 0.0);
+    let first = export(&mut t, "older.pdf");
+    drop(t);
+    let now = env!("CARGO_PKG_VERSION");
+    let member = |version: Option<&str>| {
+        let done = send(&mut open(version), "journal.replay_exact@1", obj(&[]));
+        let report = done.result.unwrap();
+        assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
+        let CValue::Obj(o) = &report else { panic!() };
+        o["program"].clone()
+    };
+    let recorded = CValue::Arr(vec![s(older), s(now)]);
+    let other = member(None);
+    assert_eq!(at(&other, &["note"]), fid_journal::replay::OTHER_PROGRAM);
+    assert_eq!(at(&other, &["used"]), now);
+    // The project was made by this version.
+    let CValue::Obj(o) = &other else { panic!() };
+    assert_eq!(o["recorded"], recorded);
+    assert_eq!(at(&member(Some(older)), &["used"]), older);
+    // The version does stand in the file: the same report by this one is another file.
+    assert_ne!(first, export(&mut open(None), "now.pdf"));
+    assert_eq!(at(&member(None), &["used"]), now);
+    let report = worker(&base.join("p"), &base.join("fid-replay-version"), &[]).unwrap();
+    assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}

@@ -16,6 +16,10 @@ pub const NOT_CHECKED: &str = "The file says a person made these entries. This w
 /// What a report says when a session ran under another profile than the replay.
 pub const OTHER_PROFILE: &str = "A session was recorded under another profile than the one this program runs under. \
                                  No command reads the profile, so this changes no outcome.";
+/// What a report says when another version of the program recorded a session.
+pub const OTHER_PROGRAM: &str = "Another version of the program than this one recorded entries. Where a result names \
+                                 the version, the recorded one was put in, so that this alone is no difference. Any \
+                                 other difference can come from a change of the program.";
 /// What decides which sentences [`does_not_show`] gives.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NotShown {
@@ -228,6 +232,7 @@ fn result() -> CValue {
             "to_seq",
             "registry",
             "kernel",
+            "program",
             "profile",
             "signature",
             "trusted_head",
@@ -253,6 +258,24 @@ fn result() -> CValue {
             ("to_seq", number("Last sequence of the span.")),
             ("registry", digests("registry")),
             ("kernel", kernel),
+            (
+                "program",
+                object(
+                    &["recorded", "used"],
+                    obj([
+                        (
+                            "recorded",
+                            list(
+                                "The version of the program in every session in which an entry of the span was \
+                                 recorded, as its header names it.",
+                                string("Version."),
+                            ),
+                        ),
+                        ("used", string("The version of this program.")),
+                        ("note", string("That another version recorded entries, and what that means.")),
+                    ]),
+                ),
+            ),
             (
                 "profile",
                 object(

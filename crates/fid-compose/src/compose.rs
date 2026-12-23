@@ -355,6 +355,7 @@ impl Composition {
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
             life: LifeParts::default(),
+            version: Arc::from(env!("CARGO_PKG_VERSION")),
         };
         let table = CommandTable::build(
             manifest_digest,
@@ -474,6 +475,13 @@ impl Composition {
     pub fn with_profile_digest(mut self, digest: Digest) -> Self {
         self.profile = Some(digest);
         self.free.life.profile = Some(digest);
+        self
+    }
+
+    /// For a program whose version is not that of this crate. Session headers record it, and texts that name
+    /// the version hold it.
+    pub fn with_program_version(mut self, version: &str) -> Self {
+        self.free.version = Arc::from(version);
         self
     }
 
@@ -684,7 +692,7 @@ impl Composition {
         let held = folded.held(namespace, Arc::clone(&base))?;
         let opening = match &project.inner {
             Inner::Writable { journal, .. } => {
-                Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests, self.profile)?))
+                Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests, self.profile, &self.free.version)?))
             }
             Inner::ReadOnly { .. } => None,
         };
