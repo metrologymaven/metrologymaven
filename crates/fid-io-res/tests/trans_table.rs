@@ -94,6 +94,7 @@ fn every_import_comes_back_byte_for_byte() {
         create_missing: true,
         file: None,
         unit,
+        limit_unit: None,
     };
     let map = load_user_map_bytes(&data("res/csv/in/user_map.json")).unwrap();
     let mut results = 0;

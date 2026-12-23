@@ -75,6 +75,12 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "unit_not_of_heading" | "units_contradict" => {
             "nothing is converted: write the values, the nominals and the limits in one unit, or take the wrong one away"
         }
+        "limit_unit_unknown" => {
+            "say the unit of the limits with --limit-unit, for example --limit-unit mm, or --limit-unit row if every row \
+             has its limits in the unit of its value"
+        }
+        "limit_unit_invalid" => "write it as in the table, for example --limit-unit mm, or --limit-unit row",
+        "limit_unit_alone" | "value_unit_unknown" => "say the unit of the values too, for example --unit mm",
         "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
         "unit_in_format" => "give the row the unit that the sheet shows, or the cell the format of a plain number",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
@@ -196,6 +202,9 @@ pub struct Input<'a> {
     pub file: Option<&'a str>,
     /// The unit that the caller gives for the rows that state none.
     pub unit: Option<&'a str>,
+    /// The unit that the caller gives for the limits and the nominals of a table, or `row` if each row states it for
+    /// its limits too.
+    pub limit_unit: Option<&'a str>,
 }
 
 /// What people call a result: its characteristic as the file states it, then the part, then the number of the
@@ -462,6 +471,9 @@ impl import::Reader for Reader<'_> {
             };
             o.insert("map".into(), map);
             o.insert("skip_bad_rows".into(), CValue::Bool(skip));
+            if let Some(unit) = self.input.limit_unit {
+                o.insert("limit_unit".into(), text(unit));
+            }
             if let Some(name) = sheet {
                 o.insert("sheet".into(), CValue::Str(name.into()));
             }

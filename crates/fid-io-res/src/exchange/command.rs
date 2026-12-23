@@ -89,6 +89,7 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             );
             props.insert("sheet".into(), string());
             props.insert("reading".into(), string());
+            props.insert("limit_unit".into(), string());
             props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
             ["source"].as_slice()
         } else if name == "import.results_dmis" {
@@ -215,6 +216,8 @@ pub fn prepare<'a>(
                 (None, None) => How::Show(earlier),
             };
             let sheet = field(values, "sheet").map_err(diagnostic)?;
+            input.limit_unit = field(values, "limit_unit").map_err(diagnostic)?.map(str::trim);
+            generic.remove("limit_unit");
             let skip = match generic.remove("skip_bad_rows") {
                 Some(Bool(b)) => b,
                 None => false,

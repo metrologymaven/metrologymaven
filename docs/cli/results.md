@@ -60,6 +60,7 @@ A table needs the characteristic and the measured value. Several parts need a co
 
 - The separator (semicolon, tab or comma) and the decimal mark are recognised too.
 - Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves. If the numbers can be the one or the other and no row shows which, they are not read either, and the answer says so: add a column with the nominals, or say with `--map` that they are limits.
+- The limits need a unit of their own if only the heading of the values names one: see [the unit of the limits](#the-unit-of-the-limits).
 - `Min` and `Max` are not read, because they can be limits or measured values. Call limits `Lower limit` and `Upper limit`.
 - A unit can also stand above the table, as in `Units: inch`. If two headings name different units, or a unit column says another length than the headings, the table is refused. An angle gets no unit of length from above the table.
 - Rows such as `Mean` or `Total` that have only a number are left out. The answer says so.
@@ -67,6 +68,21 @@ A table needs the characteristic and the measured value. Several parts need a co
 - A date in a workbook is read only if it is written as a text.
 - The words of a status are kept as they are. `OK`, `Pass`, `NOK`, `Fail` and similar words count as what the source says. It is not a decision of `fid`.
 - A column that is not recognised is named in the answer and not read.
+
+## The unit of the limits
+
+Nothing is converted, so a value and its limits have to be in one unit. The import knows the unit of the limits if
+
+- the table has a column `Unit`, or a line above it such as `Units: mm`, and the headings of the numbers are plain names such as `USL` or `Upper limit`;
+- or the headings of the limits name it plainly behind such a name: `USL [mm]`, `USL (mm)`, `USL mm`, `USL in mm`, `USL_mm`, `USL-mm`. The units that can stand there are those of lengths and angles.
+
+Nothing else in a heading is interpreted. `USL (max)`, `USL ±0.1`, `USL 1/100 mm` or `USL [N]` with a map, and `LSL` beside `Actual [mm]` in a table without a column of units, make the import stop and ask. Say it with one word:
+
+```sh
+fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --limit-unit mm
+```
+
+`--limit-unit mm` says that all limits are in mm; a row in another unit is then refused. `--limit-unit row` says that every row has its limits in the unit of its value, for a table with several units. Neither overrules a heading that names another unit. A table in which nothing names a unit is read as it is, all numbers in one unit, unless a heading says something that is not a plain name.
 
 ## What is refused
 
@@ -82,6 +98,7 @@ A table needs the characteristic and the measured value. Several parts need a co
 - A number that the workbook shows with another length than the row has, as `0.394 in` in a table in mm, or with a percent sign beside the unit %.
 - A number whose own unit, as in `0.394 in`, is not that of its row.
 - A row whose unit is not the one that a heading of its numbers names, such as `dm` beside `Upper limit [mm]`, also with a map. Nothing is converted. Degrees or newtons beside headings in mm are read.
+- Limits whose unit is not known, and a value without a unit beside limits in `[mm]`: say it with `--limit-unit` or `--unit`.
 - A line above the table that names another unit than the reading, also with a reading for every table with these headings. Import the table without the reading to get the one for it.
 
 ## What the answer points out
@@ -124,7 +141,7 @@ If the headings are not recognised, a file says which column holds what. Put it 
 - `delimiter` is `semicolon`, `comma` or `tab`; `decimal_mark` is `,` or `.`.
 - `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are read and not kept.
 - `header` is the heading as it stands in the table. For a table without headings write `"header": false` in `dialect` and `"index"` in each column, counted from 0.
-- `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them. In the statistics a row that was left out keeps its place: its subgroup is incomplete and the ones behind it keep their members. The answers count such rows as `rows_left_out`.
+- `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them. In the statistics a row that was left out keeps its place: its subgroup is incomplete and the ones behind it keep their members. The answers count such rows as `rows_left_out`. A data set from a saved catalog query does not know a characteristic of which a file had no readable row at all: its subgroups close up there, and the count is without it. Take the project itself as the source then.
 
 ## A folder with many files
 
@@ -134,4 +151,4 @@ fid stats import-history --folder root:in/history --source-software PC-DMIS
 
 It reads all tables and DFQ files of a folder in the order of their names, by the same rules. It too shows first how each kind of table is read, and stores nothing before you say so.
 
-Tables with the same headings are read in one way. If one of them would be read otherwise, for example with another unit, it is named as faulty and you import it by itself. `--skip-faulty` stores the others. If one of the tables with these headings changes after they were shown, nothing is stored.
+Tables with the same headings are read in one way. If one of them would be read otherwise, for example with another unit, it is named as faulty and you import it by itself. `--skip-faulty` stores the others. The project keeps nothing of a file that was left out, so subgroups close up over its values and no answer counts them: correct such files before you work with subgroups. If one of the tables with these headings changes after they were shown, nothing is stored.

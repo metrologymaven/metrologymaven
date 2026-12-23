@@ -59,6 +59,12 @@
           "thou"
         ]
       },
+      "limit_unit": {
+        "type": "string",
+        "description": "The unit of the limits and the nominals of the tables, for example mm, if their headings do not say it plainly, or row if every row has its limits in the unit of its value. Nothing is converted.",
+        "minLength": 1,
+        "maxLength": 4096
+      },
       "stage": {
         "type": "string",
         "description": "The stage that gets the results, by name or ID; the current one if left out.",
@@ -80,7 +86,7 @@
       "skip_faulty": {
         "type": "boolean",
         "default": false,
-        "description": "Import the other files even if some cannot be read, and list those. Without it nothing is imported until all files are good."
+        "description": "Import the other files even if some cannot be read, and list those. The project keeps nothing of them: subgroups in a statistic close up over the values that they hold. Without it nothing is imported until all files are good."
       },
       "reading": {
         "type": "array",

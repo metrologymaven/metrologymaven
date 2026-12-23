@@ -48,6 +48,7 @@
       "params": {
         "map": "Only for a table whose headings are not recognised: a file that says which column holds what, for example root:in/map.json with {\"schema\":\"colmap@1\",\"id\":\"my.table\",\"version\":\"1.0.0\",\"layout\":\"long\",\"dialect\":{\"delimiter\":\"semicolon\",\"decimal_mark\":\",\",\"header\":true,\"quote\":\"rfc4180\",\"encoding\":\"utf-8\"},\"columns\":[{\"field\":\"characteristic_name\",\"header\":\"Pos\",\"required\":true},{\"field\":\"actual\",\"header\":\"Wert 1\",\"required\":true}]}. The fields and separators stand in docs/cli/results.md.",
         "sheet": "The sheet of an Excel workbook to read. It is needed if the workbook has several.",
+        "limit_unit": "The unit of the limits and the nominals, for example mm, if the headings do not say it plainly, or row if every row has its limits in the unit of its value. Nothing is converted: they have to be in the unit of the values. Without it such a table is refused, and the answer names the heading.",
         "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import.",
         "reading": "Which column holds what, for exactly this file, as the answer without it shows it. Nothing is stored without it or a map. The columns are counted from 1 and can be changed: id, characteristic, feature, part, nominal, lower, upper, actual, unit, status, time, software; all is the unit of rows that state none. Without its first part, file=, it holds for every table with these headings."
       },

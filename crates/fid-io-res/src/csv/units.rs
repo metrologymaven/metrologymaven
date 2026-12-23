@@ -1,11 +1,10 @@
-//! Units of measurement as tables write them, and what the headings of a table say of them (REQ-IO.RES.CSV.IN-031).
+//! Units of measurement as tables write them, and how one goes with another (REQ-IO.RES.CSV.IN-031).
 //!
 //! Nothing is converted, so a value and its limits are compared as numbers. A heading `Upper limit [mm]` above the
 //! limits of a value in dm would make a wrong decision of it. To see that, a unit is taken apart into prefix, symbol
 //! and power: `cNm`, `N/mm` and `1/100 mm` are then known without a list of them.
 
-use super::headings::{any_unit_in, canonical, lengths_in, unit_as_read, unit_in};
-use super::map::Field;
+use super::headings::{any_unit_in, canonical, lengths_in, unit_in};
 use super::r#in::Row;
 
 /// Length, mass, time, current, temperature, angle.
@@ -383,7 +382,7 @@ fn read(text: &str) -> Option<Unit> {
 }
 
 /// A word such as `none` or `-` in a column of units.
-fn says_none(text: &str) -> bool {
+pub(super) fn says_none(text: &str) -> bool {
     let text = plain_signs(text).to_lowercase();
     const NONE: &str =
         "none|n/a|na|n.a.|-|--|\u{2013}|\u{2014}|/|.|keine|kein|keine einheit|ohne|ohne einheit|no unit|\
@@ -397,25 +396,6 @@ pub fn is_known_unit(text: &str) -> bool {
     says_none(text) || read(text).is_some()
 }
 
-/// How sure it is that a text of a heading is its unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sure {
-    /// `USL [mm]`, `USL µm abs`: the rows have to go with it.
-    Yes,
-    /// `Nominal (N)`, `Limit (min)`, `LSL in`: it is one if the rows have one of its kind.
-    Likely,
-    /// `Bar length`, `Bore 5 mm`: a word that can be a unit. It is named, and refuses nothing.
-    Perhaps,
-}
-
-/// A unit in a heading. Without a unit it is a part of one that is not named, such as `[Hundertstel]`.
-#[derive(Debug, Clone)]
-struct Said {
-    text: String,
-    unit: Option<Unit>,
-    sure: Sure,
-}
-
 fn one(a: &Unit, b: &Unit) -> bool {
     match (a, b) {
         (Unit::Size(a), Unit::Size(b)) => a.same(*b),
@@ -423,371 +403,26 @@ fn one(a: &Unit, b: &Unit) -> bool {
     }
 }
 
-/// Whether two units measure the same, so that they can be taken for each other.
-fn one_kind(a: &Unit, b: &Unit) -> bool {
-    matches!((a, b), (Unit::Size(a), Unit::Size(b)) if a.of == b.of)
-}
-
-fn is_length(unit: &Unit) -> bool {
-    matches!(unit, Unit::Size(a) if a.of == LENGTH && a.turns == 0)
-}
-
-/// How the numbers under a heading go with the unit of their row.
+/// How numbers in one unit go with a row in another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Goes {
-    Well,
-    /// It cannot be said, so it is named.
-    Unclear,
+pub(super) enum Goes {
+    Same,
+    /// A row in degrees or newtons below `Actual [mm]` has a unit of its own, because such a heading is for the
+    /// lengths of the table.
+    Own,
     Not,
 }
 
-/// What stands in one heading. Several units are alternatives, as in `USL [mm|°]`.
-#[derive(Debug, Clone, Default)]
-struct Heading {
-    said: Vec<Said>,
-    /// Words in square brackets that nobody knows.
-    unknown: Vec<String>,
-}
-
-impl Heading {
-    /// `None` for a row with a unit that nobody knows.
-    fn goes(&self, row: Option<&Unit>) -> (Goes, Option<&Said>) {
-        if let Some(part) = self.said.iter().find(|s| s.unit.is_none()) {
-            return (Goes::Not, Some(part));
-        }
-        let units = || self.said.iter().filter_map(|s| Some((s, s.unit.as_ref()?)));
-        let Some(row) = row else {
-            let sure = self.said.iter().find(|s| s.sure == Sure::Yes);
-            return (if sure.is_some() { Goes::Not } else { Goes::Well }, sure);
-        };
-        if units().any(|(_, unit)| one(unit, row)) {
-            // `USL [mm] (inch)` names two, and one of them is wrong.
-            let other = units().find(|(s, unit)| s.sure == Sure::Yes && one_kind(unit, row) && !one(unit, row));
-            return other.map_or((Goes::Well, None), |(other, _)| (Goes::Unclear, Some(other)));
-        }
-        let refused = units().find(|(s, unit)| match s.sure {
-            // A row in degrees or newtons below `Actual [mm]` has a unit of its own, because such a heading is for the
-            // lengths of the table. No other heading is for more than its own unit.
-            Sure::Yes => one_kind(unit, row) || !is_length(unit),
-            Sure::Likely => one_kind(unit, row),
-            Sure::Perhaps => false,
-        });
-        if let Some((said, _)) = refused {
-            // A length beside it is for this row all the same: `USL [mm|°]` over newtons.
-            if one_kind_among(units().map(|(_, u)| u), row)
-                || !units().any(|(s, u)| s.sure == Sure::Yes && is_length(u))
-            {
-                return (Goes::Not, Some(said));
-            }
-        }
-        let unclear = units().find(|(s, _)| s.sure != Sure::Yes);
-        unclear.map_or((Goes::Well, None), |(said, _)| (Goes::Unclear, Some(said)))
+/// `row`: any text of a file. What nobody knows goes with nothing.
+pub(super) fn goes(named: &str, row: &str) -> Goes {
+    match (read(named), read(row)) {
+        (Some(a), Some(b)) if one(&a, &b) => Goes::Same,
+        (Some(Unit::Size(a)), Some(b)) if a.of == LENGTH => match b {
+            Unit::Size(b) if b.of == LENGTH => Goes::Not,
+            _ => Goes::Own,
+        },
+        _ => Goes::Not,
     }
-
-    /// The units of two headings that cannot both be right, whatever the rows say.
-    fn against<'a>(&'a self, other: &'a Heading) -> Option<(&'a Said, &'a Said)> {
-        let pairs = || self.said.iter().flat_map(|a| other.said.iter().map(move |b| (a, b)));
-        let sure = |a: &Said, b: &Said| a.sure != Sure::Perhaps && b.sure != Sure::Perhaps;
-        let equal = |(a, b): (&Said, &Said)| match (&a.unit, &b.unit) {
-            (Some(a), Some(b)) => one(a, b),
-            (None, None) => a.text.to_lowercase() == b.text.to_lowercase(),
-            _ => false,
-        };
-        if pairs().any(equal) {
-            return None;
-        }
-        pairs().filter(|(a, b)| sure(a, b)).find(|(a, b)| match (&a.unit, &b.unit) {
-            (Some(x), Some(y)) => one_kind(x, y) || a.sure == Sure::Yes && b.sure == Sure::Yes,
-            _ => true,
-        })
-    }
-}
-
-fn one_kind_among<'a>(mut units: impl Iterator<Item = &'a Unit>, row: &Unit) -> bool {
-    units.any(|unit| one_kind(unit, row))
-}
-
-/// The first words of a bracket that say that a unit follows: `Einheit: µm`, `all in inch`.
-fn without_words(text: &str) -> &str {
-    const WORDS: &str = "einheit|einheiten|unit|units|angabe|angaben|alle|alles|werte|values|all|dimensions|ma\u{df}e|in|value|wert|=|:";
-    let mut rest = text.trim_matches(|c: char| c.is_whitespace() || "=<>\u{b1}:;,([{)]}".contains(c));
-    for _ in 0..4 {
-        let Some((word, after)) = rest.split_once([' ', ':', '=']) else { break };
-        if !(is_one_of(&word.to_lowercase(), WORDS) || word.is_empty()) {
-            break;
-        }
-        rest = after.trim_start_matches([' ', ':', '=']);
-    }
-    rest.trim()
-}
-
-/// `Hundertstel`, `1/100`, `µ`: how a length is counted, without the length.
-fn is_part(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    ["hundertstel", "tausendstel", "zehntel", "hundredth", "thousandth", "tenth"].iter().any(|w| lower.starts_with(w))
-        || is_one_of(
-            &lower,
-            "\u{b5}|my|m\u{fc}|1/10|1/100|1/1000|0.1|0.01|0.001|0,1|0,01|0,001|x0.1|x0.01|x0.001|x0,01",
-        )
-}
-
-/// A temperature, a time or a percentage with a number in front is a condition: `20 °C`, `30 min`, `100 %`.
-fn is_condition(text: &str) -> bool {
-    let (by, rest) = factor(text);
-    let number = text.starts_with(|c: char| c.is_ascii_digit()) && by >= 1.0;
-    number && matches!(read(rest), Some(Unit::Size(a)) if a.of[0] == 0 && a.of != ANGLE)
-}
-
-/// Words, names of columns and signs that are far more often something else than a unit.
-fn is_ordinary(word: &str) -> bool {
-    const WORDS: &str =
-        "min|max|at|as|am|das|st|sh|pc|pcs|rev|cp|ea|hl|hk|je|pro|count|piece|pieces|each|rad|bar|foot|feet|grad|sec|\
-                         mol|lot|std|db|cd|lm|lx|ma|pa|hb|hv|va|gu|ph";
-    word.chars().count() < 2 && !"\u{b0}%\"".contains(word)
-        || is_one_of(word.trim_end_matches('.').to_lowercase().as_str(), WORDS)
-}
-
-/// A unit in brackets, which says more than a word of the heading: `(mm)`, `[N]`, `(Min.)`.
-fn in_bracket(text: &str) -> Option<Said> {
-    let unit = read(text)?;
-    let exact = is_one_of(text, "Pa|mA|dB|bar|rad|grad|sec|foot|feet|lx|lm|mol|pcs|pieces|kN|Hz");
-    let sure = if is_ordinary(text) && !exact { Sure::Likely } else { Sure::Yes };
-    Some(Said { text: text.to_owned(), unit: Some(unit), sure })
-}
-
-/// `mm/°` and `mm/inch` are for two kinds of rows, or name two units.
-fn pair(text: &str) -> Option<[Said; 2]> {
-    let (a, b) = text.split_once('/').map(|(a, b)| (a.trim(), b.trim()))?;
-    if !is_certain(a) || !is_one_of(&b.to_lowercase(), "\u{b0}|deg|grad|inch|in|zoll|\"") {
-        return None;
-    }
-    let said = |text: &str| Some(Said { text: text.to_owned(), unit: Some(read(text)?), sure: Sure::Yes });
-    Some([said(a)?, said(b)?])
-}
-
-/// Units that no word of a heading is mistaken for.
-fn is_certain(word: &str) -> bool {
-    const ANY_CASE: &str =
-        "mm|\u{b5}m|cm|inch|inches|zoll|mil|mils|micron|microns|thou|deg|\u{b0}|%|mpa|psi|\u{b0}c|\u{b0}f";
-    const EXACT: &str = "nm|dm|Nm|kN|cN|mN|daN|Nmm|Ncm|cNm|kNm|GPa|kPa|mbar|mA|mV|kV|\u{b5}A|\u{b5}V|mW|kW|kHz|MHz|Hz|kg|mm2|cm2|mm3|cm3";
-    is_one_of(&word.to_lowercase(), ANY_CASE) || is_one_of(word, EXACT) || metre(word).is_some()
-}
-
-fn read_heading(heading: &str) -> Heading {
-    let text = plain_signs(heading);
-    let mut out = Heading::default();
-    let mut outside = String::new();
-    let mut rest = text.as_str();
-    // Each bracket once, from left to right.
-    while let Some(at) = rest.find(['[', '(', '{']) {
-        let (before, from) = rest.split_at(at);
-        outside.push_str(before);
-        outside.push(' ');
-        let square = from.starts_with('[');
-        let close = if square {
-            ']'
-        } else if from.starts_with('(') {
-            ')'
-        } else {
-            '}'
-        };
-        let from = from.get(1..).unwrap_or_default();
-        let (inside, after) = from.split_once(close).unwrap_or((from, ""));
-        rest = after;
-        for part in inside.split(['|', ';']).flat_map(|p| p.split(", ")).flat_map(|p| p.split(" / ")) {
-            bracket(without_words(part), square, &mut out);
-        }
-    }
-    outside.push_str(rest);
-    let under = text.trim_end().to_lowercase().ends_with("_in");
-    words(&outside, under, &mut out.said);
-    out
-}
-
-fn bracket(text: &str, square: bool, out: &mut Heading) {
-    if text.is_empty() || says_none(text) || is_condition(text) || text.bytes().all(|b| b.is_ascii_digit()) {
-        return;
-    }
-    // `[3s]` is a spread and no time.
-    if text.len() == 2 && text.starts_with(|c: char| c.is_ascii_digit()) {
-        out.unknown.extend(square.then(|| text.to_owned()));
-        return;
-    }
-    if let Some(pair) = pair(text) {
-        out.said.extend(pair);
-        return;
-    }
-    if let Some(said) = in_bracket(text) {
-        out.said.push(said);
-        return;
-    }
-    let before = out.said.len();
-    if is_part(text) {
-        out.said.push(Said { text: text.to_owned(), unit: None, sure: Sure::Yes });
-    } else {
-        words(text, false, &mut out.said);
-    }
-    if out.said.len() == before && (square || text.to_lowercase() == "nm") {
-        out.unknown.push(text.to_owned());
-    }
-}
-
-/// The units among words: `Actual mm`, `USL µm abs`, `USL 1/100 mm`, `LSL_in`, `LSLmm`, `LSL N/mm²`.
-fn words(text: &str, under: bool, out: &mut Vec<Said>) {
-    // A comma between digits is that of a number.
-    let mut plain = String::with_capacity(text.len());
-    let mut signs = text.chars().peekable();
-    while let Some(c) = signs.next() {
-        let of_number =
-            c == ',' && plain.ends_with(|c: char| c.is_ascii_digit()) && signs.peek().is_some_and(char::is_ascii_digit);
-        plain.push(if of_number { '.' } else { c });
-    }
-    let text = plain.as_str();
-    let sign = |c: char| c.is_whitespace() || "_,;:|=<>\u{b1}\"'()[]{}!?".contains(c);
-    let all: Vec<&str> = text.split(sign).filter(|w| !w.is_empty()).collect();
-    let number = |w: &str| w.trim_start_matches(['x', '\u{b7}']).starts_with(|c: char| c.is_ascii_digit());
-    let mut push = |text: &str, unit: Option<Unit>, sure: Sure| out.push(Said { text: text.to_owned(), unit, sure });
-    let mut i = 0;
-    while let Some(word) = all.get(i).copied() {
-        let last = i + 1 == all.len();
-        i += 1;
-        // A number or `Hundertstel` with the unit behind it is one.
-        if number(word) || is_part(word) {
-            let next = all.get(i).copied().unwrap_or_default();
-            let joined = format!("{word} {next}");
-            let goes_on = !next.is_empty() && !is_ordinary(next);
-            let with = goes_on.then_some(joined.as_str()).filter(|j| read(j).is_some());
-            i += usize::from(with.is_some());
-            let whole = with.unwrap_or(word);
-            let (by, rest) = factor(whole);
-            let times = whole.starts_with(['x', '\u{b7}']);
-            if is_condition(whole) {
-                continue;
-            }
-            match read(whole).filter(|_| !rest.is_empty()) {
-                Some(unit) if by < 1.0 || times => push(whole, Some(unit), Sure::Yes),
-                Some(_) => push(rest, read(rest), Sure::Perhaps),
-                None if is_part(word) || times && whole.len() > 1 => push(whole, None, Sure::Yes),
-                None => {}
-            }
-            continue;
-        }
-        // `mm x 100`.
-        if let Some(by) = all.get(i).filter(|w| is_one_of(word, "x|\u{b7}") && number(w)) {
-            push(&format!("{word} {by}"), None, Sure::Yes);
-            i += 1;
-            continue;
-        }
-        if let Some(pair) = pair(word) {
-            pair.into_iter().for_each(|s| push(&s.text, s.unit, s.sure));
-            continue;
-        }
-        let lower = word.to_lowercase();
-        let sure = match lower.as_str() {
-            "in" if last && all.len() > 1 => Some(if under { Sure::Yes } else { Sure::Likely }),
-            "in" => None,
-            // `Abstand um 5` and `um Mitte` are sentences.
-            "um" if all.len() < 3 || last => Some(Sure::Likely),
-            "um" if all.get(i).is_some_and(|w| is_one_of(&w.to_lowercase(), "abs|iso|rel")) => Some(Sure::Likely),
-            "um" => Some(Sure::Perhaps),
-            "n" | "v" if last && word == word.to_uppercase() && all.len() > 1 => Some(Sure::Likely),
-            _ if is_certain(word) => Some(Sure::Yes),
-            _ if is_part(word) => Some(Sure::Yes),
-            // A sign of a quotient or a number below the line is in no word: `N/mm2`, `mm/100`.
-            _ if word.contains('/') && read(word).is_some() => Some(Sure::Yes),
-            "bar" | "rad" | "pa" | "ma" | "db" if last && all.len() > 1 => Some(Sure::Perhaps),
-            _ if is_ordinary(word) => None,
-            _ => Some(Sure::Perhaps),
-        };
-        if let (Some(sure), Some(unit)) = (sure, read(word)) {
-            push(word, Some(unit), sure);
-            continue;
-        }
-        // `LSL-mm`, `LSL.mm`, `UT/mm`.
-        let tail = word.rsplit(['-', '.', '/']).next().filter(|t| t.len() < word.len() && is_certain(t));
-        // `LSLmm`, `Uppermm`, and not `Programm`.
-        let glued = ["mm", "\u{b5}m", "cm", "inch", "um", "in"].iter().find_map(|unit| {
-            let before = word.strip_suffix(*unit).filter(|w| w.len() > 1)?.chars().last()?;
-            let clear = before.is_ascii_uppercase();
-            let sure = if clear { Sure::Yes } else { Sure::Perhaps };
-            (clear || !"aeiou\u{e4}\u{f6}\u{fc}m".contains(before) && !is_one_of(unit, "um|in|inch"))
-                .then_some((*unit, sure))
-        });
-        if let Some((text, sure)) = tail.map(|t| (t, Sure::Yes)).or(glued) {
-            push(text, read(text), sure);
-        }
-    }
-}
-
-/// The units that the headings of the numbers name.
-pub(super) struct Named(Vec<(Field, String, Heading)>);
-
-const WAY_OUT: &str =
-    "Nothing is converted. Write the values, the nominals and the limits in one unit in the file, or \
-                       let the map read columns that are in one";
-
-impl Named {
-    /// Of the columns that are read as numbers.
-    pub(super) fn new<'a>(columns: impl Iterator<Item = (Field, &'a str)>) -> Named {
-        // A deviation is read and not kept, so its unit is that of nothing.
-        let kept = columns.filter(|(field, _)| *field != Field::Deviation);
-        let one = |(field, heading): (Field, &str)| {
-            let shown: String = heading.trim().chars().take(60).collect();
-            // Whatever a hostile file has for a heading.
-            let cut: String = heading.chars().take(400).collect();
-            (field, shown, read_heading(&cut))
-        };
-        Named(kept.map(one).collect())
-    }
-
-    /// Two headings with different units.
-    pub(super) fn contradiction(&self) -> Option<String> {
-        self.0.iter().enumerate().find_map(|(i, (_, first, a))| {
-            self.0.iter().skip(i + 1).find_map(|(_, second, b)| {
-                let (x, y) = a.against(b)?;
-                let (x, y) = (cut_text(&x.text), cut_text(&y.text));
-                Some(format!("{first:?} and {second:?} name different units, {x} and {y}. {WAY_OUT}"))
-            })
-        })
-    }
-
-    /// The first heading that goes with a row with this unit as asked.
-    fn first(&self, unit: &str, has: impl Fn(Field) -> bool, wanted: Goes) -> Option<(&str, &str)> {
-        if says_none(unit) {
-            return None;
-        }
-        let row = read(unit);
-        self.0.iter().filter(|(field, ..)| has(*field)).find_map(|(_, shown, heading)| {
-            let (goes, said) = heading.goes(row.as_ref());
-            said.filter(|_| goes == wanted).map(|said| (shown.as_str(), said.text.as_str()))
-        })
-    }
-
-    /// Why the numbers of a row with this unit do not go with the headings.
-    pub(super) fn against(&self, unit: &str, has: impl Fn(Field) -> bool) -> Option<String> {
-        let (heading, named) = self.first(unit, has, Goes::Not)?;
-        let (named, unit) = (cut_text(named), cut_text(unit));
-        Some(format!("{heading:?} names the unit {named}, and the unit of the row is {unit}. {WAY_OUT}"))
-    }
-
-    /// What was not taken for the unit of the numbers, and can be it: `USL [N]` over mm.
-    pub(super) fn doubt(&self, unit: &str, has: impl Fn(Field) -> bool) -> Option<String> {
-        let (heading, named) = self.first(unit, has, Goes::Unclear)?;
-        let (named, unit) = (cut_text(named), cut_text(unit));
-        Some(format!("{named} in {heading:?} can be a unit, and the rows have {unit}, which was taken. Check it"))
-    }
-
-    /// The words in square brackets that nobody knows as units, for the answer.
-    pub(super) fn unknown(&self) -> Option<String> {
-        let all = self.0.iter().flat_map(|(_, shown, h)| h.unknown.iter().map(move |text| (shown, text)));
-        let all: Vec<String> = all.take(4).map(|(shown, text)| format!("{} in {shown:?}", cut_text(text))).collect();
-        let text = "no unit that is known, so it was not held against the units of the rows. Check them";
-        (!all.is_empty()).then(|| format!("{}: {text}", all.join(", ")))
-    }
-}
-
-fn cut_text(text: &str) -> String {
-    text.trim().chars().take(30).collect()
 }
 
 /// How many metres a unit of length has. `None` for any other one.
@@ -799,34 +434,8 @@ pub fn metres(text: &str) -> Option<f64> {
 }
 
 /// Whether two texts are one unit.
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     matches!((read(a), read(b)), (Some(a), Some(b)) if one(&a, &b))
-}
-
-impl Named {
-    /// The unit in the heading of the measured values, if it names one and no other.
-    pub(super) fn of_values(&self) -> Option<String> {
-        let (_, _, heading) = self.0.iter().find(|(field, ..)| *field == Field::Actual)?;
-        match heading.said.as_slice() {
-            [one] if one.sure == Sure::Yes => unit_as_read(&one.text),
-            _ => None,
-        }
-    }
-
-    /// A heading with another unit than the one that the caller gives for the rows without one.
-    pub(super) fn against_given(&self, given: &str) -> Option<String> {
-        let given_unit = read(given);
-        let other = |said: &&Said| !matches!((&said.unit, &given_unit), (Some(a), Some(b)) if one(a, b));
-        let (heading, named) = self.0.iter().find_map(|(_, shown, heading)| {
-            let sure = || heading.said.iter().filter(|s| s.sure == Sure::Yes);
-            // One of several that goes with it is enough.
-            (sure().count() > 0 && sure().all(|s| other(&s))).then(|| (shown, sure().next()))
-        })?;
-        let named = cut_text(&named?.text);
-        Some(format!(
-            "{heading:?} names the unit {named}, and {given} was given.\nLeave out the unit, or correct the heading"
-        ))
-    }
 }
 
 /// Why the lines above the headings do not go with the unit that a reading states for the whole table. A person has

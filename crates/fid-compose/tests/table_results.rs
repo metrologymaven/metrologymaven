@@ -20,7 +20,7 @@ fn call(more: &[(&'static str, CValue)]) -> Vec<(&'static str, CValue)> {
 #[test]
 fn a_result_is_imported_named_and_shown() {
     let lab = Lab::new("table-results");
-    let table = "Merkmal;Teil;Istwert [mm];Nennmaß;Untere Grenze;Obere Grenze;Bewertung;Prüfer\n\
+    let table = "Merkmal;Teil;Istwert [mm];Nennmaß;Untere Grenze [mm];Obere Grenze [mm];Bewertung;Prüfer\n\
                  Bohrung A;7;10,01;10;9,95;10,05;iO;Ada\nBohrung A;8;10,06;10;9,95;10,05;NOK;Ada\n";
     std::fs::write(lab.0.join("in/t.csv"), table).unwrap();
     let missing = lab.refused(IMPORT, &call(&[]));
@@ -72,6 +72,11 @@ fn a_table_is_stored_only_as_it_was_shown() {
     let table = "Merkmal;Teil;Istwert [mm];Untere Grenze;Obere Grenze\nBohrung;7;10,01;9,95;10,05\n";
     pc.write("t.csv", table);
     let line = "import results-csv --source root:src/t.csv --source-software PC-DMIS --create-missing";
+    // The unit of the values is not that of the limits. One word says it, and it stays in the command that stores.
+    let (code, asked) = pc.try_fid(&line.split(' ').collect::<Vec<_>>());
+    let asked = format!("{:?}", asked.error);
+    assert!(code != 0 && asked.contains("Untere Grenze") && asked.contains("--limit-unit mm"), "{asked}");
+    let line = &format!("{line} --limit-unit mm");
     let args: Vec<&str> = line.split(' ').collect();
 
     // In a script nothing is stored, and the answer has the command that does.
@@ -79,7 +84,13 @@ fn a_table_is_stored_only_as_it_was_shown() {
     let seen = pc.fid(&args);
     assert_eq!((entries(), at(&seen, &["dry_run"])), (before, &Bool(true)));
     let next = common::text_at(&seen, &["next"]).unwrap();
-    for part in ["fid import results-csv --source root:src/t.csv", "--project root:work/p", "actual=3", "all=mm"] {
+    for part in [
+        "fid import results-csv --source root:src/t.csv",
+        "--project root:work/p",
+        "actual=3",
+        "all=mm",
+        "--limit-unit mm",
+    ] {
         assert!(next.contains(part), "{next}");
     }
     let shown = format!("{:?}", at(&seen, &["warnings"]));

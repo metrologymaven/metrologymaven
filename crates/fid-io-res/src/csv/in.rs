@@ -3,6 +3,7 @@ use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings::{self, canonical},
+        limit_unit::{Headings, RowUnit, LIMITS, VALUES},
         limits::{self, Judged},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
@@ -539,6 +540,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let found = reading.map(|reading| reading.found(&rows)).transpose()?;
     let map = map.or(found.as_ref().map(|f| &f.map)).ok_or("colmap_required")?;
     let before = found.as_ref().map_or(0, |f| f.before);
+    let unit_above = found.is_some() && headings::unit_above(rows.get(..before).unwrap_or_default()).is_some();
     if let (Some(reading), Some(found)) = (reading, &found) {
         if let Some(why) =
             units::above(rows.get(..before).unwrap_or_default(), found.unit.as_deref(), reading.file.is_some())
@@ -591,14 +593,16 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let of_numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
-    let units_named = units::Named::new(of_numbers.filter_map(|(c, i)| Some((c.field, header(*i)?))));
-    warnings.extend(units_named.unknown().map(|text| ("unit_of_heading_unknown", text)));
+    let units_named = Headings::new(of_numbers.filter_map(|(c, i)| Some((c.field, header(*i)?))), input.limit_unit);
     let given = input.unit.filter(|_| !guessed).and_then(|given| units_named.against_given(given));
     if let Some(column) = units_named.contradiction().or(given) {
         return Err(Error { code: "units_contradict", at: heading_row.line.to_string(), column });
     }
     // Which column is what the map says, and the heading of the values their unit, as it does without a map.
-    let unit_of_headings = unit_of_headings.or_else(|| units_named.of_values().filter(|_| !guessed));
+    let of_values = units_named.of_values();
+    // A unit above the table, or that of a reading alone, is that of every number.
+    let unit_of_all = unit_above || of_values.is_none();
+    let unit_of_headings = unit_of_headings.or_else(|| of_values.filter(|_| !guessed));
     let mut rows: Vec<Row> = rows.collect();
     if guessed {
         let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
@@ -719,6 +723,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         None if unit_slot.is_some() || unit_of_headings.is_some() => UnitPlace::Read,
         None => UnitPlace::None,
     };
+    let any_unit = unit_slot.is_some() || unit_of_headings.is_some() || input.unit.is_some();
+    if let Some((code, column)) = units_named.wrong_word(any_unit) {
+        return Err(Error { code, at: String::new(), column });
+    }
     if stray > 0 {
         warnings.push(("cells_without_header", format!("{stray}, the first in line {first_stray}")));
     }
@@ -732,7 +740,6 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let mut dropped = vec![];
     let mut skipped = vec![];
     let mut left_out = vec![];
-    let mut doubt = None;
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
@@ -769,6 +776,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             // `5.01 mm` in a cell of numbers, as reports have it.
             let mut in_cells: Option<(Field, String)> = None;
+            let mut own = BTreeSet::new();
             let mut shown_beside: Vec<(String, String, String)> = Vec::new();
             let mut no_unit = false;
             for &(c, i) in &slots {
@@ -787,6 +795,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     }
                     let (number, unit) = headings::measure(&raw);
                     if let Some(unit) = unit {
+                        own.insert(c.field);
                         let first = in_cells.get_or_insert((c.field, unit.to_owned()));
                         if !headings::same_unit(&first.1, unit) {
                             return Err(fail());
@@ -867,6 +876,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             // The axis of a feature, such as A or PA of a machine program, is an angle.
             let mut turned = false;
             let mut of_table = false;
+            let in_column = fields.contains_key(&Field::Unit);
             if let Some(feature) = feature {
                 // Below the first row of its block a feature is often left out, and the name would be another one.
                 if matches!(row.kinds.get(&feature), Some(Kind::Date | Kind::Other)) {
@@ -961,7 +971,18 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             if let Some(column) = unit.and_then(|unit| units_named.against(unit, |f| fields.contains_key(&f))) {
                 return Err(Error { code: "unit_not_of_heading", at: row.line.to_string(), column });
             }
-            doubt = doubt.take().or_else(|| unit.and_then(|unit| units_named.doubt(unit, |f| fields.contains_key(&f))));
+            let stated = RowUnit {
+                unit,
+                of_all: unit.is_none() && !no_unit && unit_of_headings.is_none()
+                    || in_column
+                    || of_table && unit_of_all
+                    || unit.zip(input.unit).is_some_and(|(unit, given)| units::same(unit, given)),
+                given: result.unit.is_none() && input.unit.is_some(),
+            };
+            let has = |f| fields.contains_key(&f);
+            if let Some((code, column)) = units_named.not_known(&stated, has, |f| own.contains(&f)) {
+                return Err(Error { code, at: heading_row.line.to_string(), column });
+            }
             Ok((result, of_table))
         };
         match parse() {
@@ -983,7 +1004,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 normalized += changed;
                 values.push(r)
             }
-            Err(mut e) if skip => {
+            // It is the same for every row, and one word of the caller answers it.
+            Err(mut e) if skip && ![LIMITS, VALUES].contains(&e.code) => {
                 if e.at.is_empty() {
                     e.at = row.line.to_string();
                 }
@@ -1057,7 +1079,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
         warnings.push(("status_not_known", text));
     }
-    warnings.extend(doubt.map(|text| ("unit_of_heading_unclear", text)));
+    warnings.extend(units_named.others().map(|text| ("unit_of_heading_unclear", text)));
     let gone = crate::trans::model::place_left_out(&mut values, &left_out);
     let beside = BesideResults { skipped, gone, ..Default::default() };
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, beside, &unit_place)?;

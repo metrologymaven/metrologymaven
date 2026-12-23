@@ -1,0 +1,247 @@
+//! In which unit limits are (REQ-IO.RES.CSV.IN-031 and 037): every heading that was ever thought of, held against rows
+//! in many units. A row is judged only where the heading says it plainly, and otherwise one word of the caller is needed.
+#![allow(clippy::unwrap_used)]
+
+use fid_io_res::csv::{map::load_user_map_bytes, map::ColumnMap, r#in as csv};
+use fid_io_res::exchange::{next_step, Batch, Error, Input};
+use fid_project::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// `~` stands for a bar.
+const HEADINGS: &str = "USL (max)|USL [3s]|USL [spec]|USL [T1]|USL (C)|USL [H]|USL [C]|Limit [DIN 7168]|Limit (min)|\
+    USL [CAD]|USL [1]|Nominal (N)|USL [S]|USL (L)|USL [A]|Wert (Mittel)|Soll|USL PA|USL HB|USL|Maximum|\
+    Limit at 20|Abstand um 5|USL [mm]|[mm] USL|USL mm abs|USL in mm|USL [in mm]|USL_mm|USL-mm|USL.mm|\
+    USLmm|USL{mm}|USL [\u{339c}]|USL (Min)|USL (MIN)|USL (min.)|USL [Min]|Ma\u{df} min.|USL T2|USL A2|\
+    USL H2|USL [T2]|USL (A2)|USL A-1|USL-T2|USL.A2|USL (20 \u{b0}C) [mm]|USL [mm] (20 \u{b0}C)|\
+    USL at 20 \u{b0}C [mm]|USL (20 \u{b0}C)|USL bei 20 \u{b0}C|USL (100 %)|Bar length USL|\
+    Torsion bar USL|Rad OTG|Drawing rev USL|das Ma\u{df}|USL Cp|USL St. 1|Nennma\u{df} St.|foot USL|\
+    um Mitte USL|USL Umfang um max|USL [ST]|USL (PC)|USL [PA]|USL [MA]|USL [HB]|Programm USL|\
+    Bore 5 mm USL|USL [mm~\u{b0}]|USL [mm/\u{b0}]|USL [mm / deg]|USL [mm, \u{b0}]|USL mm (inch)|\
+    USL mm/inch|USL mm|USL [Nm]|USL Nm|USL [mm2]|USL [mm\u{b2}]|USL [\u{b0}]|USL [deg]|USL deg|\
+    USL [N/mm]|USL N/mm|USL [in]|USL_in|USL (inch)|USL [\"]|USL [HV10]|USL (g)|USL [\u{b5}m] ISO|\
+    USL \u{b5}m abs|[\u{b5}m] USL|\u{3bc}m USL|USL in \u{b5}m|USL [in inch]|USL [Hundertstel]|\
+    USL [tenth]|USL [1/100mm]|USL [1/100 mm]|USL [0.001mm]|USL [x0.01mm]|USL (Hundertstel mm)|\
+    USL [\u{b5}]|USL \u{b0}C|USL MPa|USL N/mm\u{b2}|USL um abs|um USL|nm USL|USL nm abs|USL mil abs|\
+    USL deg abs|USL [cNm]|USL [cN]|USL [kN]|USL [1/1000 inch]|USL (1/1000\")|USL [thousandth]|USL [mil]|\
+    USL [10\u{b5}m]|USL (Einheit: \u{b5}m)|USL (Einheit \u{b5}m)|USL (Angabe in \u{b5}m)|\
+    USL (\u{b5}m abs)|USL (\u{b5}m, 20\u{b0}C)|USL (unit: inch)|USL (alle in Zoll)|USL ((\u{b5}m))|\
+    USL \u{b5}m)|USL=\u{b5}m|USL <\u{b5}m>|USL \u{b1}\u{b5}m|USLcm|USL 1/100 mm|USL in 1/100 mm|\
+    USL 0.01 mm|USL 0,01mm|USL Hundertstel mm|USL Hundertstel|USL 10^-3 mm|USL mm/100|USL (mm/100)|\
+    USL (mm x 100)|USL (10\u{207b}\u{b3} mm)|USL (1e-3 mm)|USL (x0.01)|USL in|USL x10 \u{b5}m|\
+    USL 1/1000 inch|USL [mm/U]|USL (mA)|USL [min]|USL [kV]|USL [%]|USL \u{ff08}\u{ff4d}\u{ff4d}\u{ff09}|\
+    USL m|USL_m|USL-m|USL/m|m USL|USL \"|USL\"|USL ''|USL \u{2033}|USL-in|USL/in|USL.in|USL_in_abs|\
+    USL in abs|USL in max|IN USL|USL-um|USL/um|USL.um|USL feet|USL foot|USL in feet|USL ft|USL Metern|\
+    USL in Metern|USL mm*100|USL mm\u{b7}1000|USL mm\u{b7}10^-2|USL mm 10^-2|USL mm E-2|USL mm : 100|\
+    USL mm (1:100)|USL (E-3 mm)|USL \u{b5}m*10|USL 10*\u{b5}m|USL [mm*100]|USL [mm (x100)]|USL [mm] x100|\
+    USL [mm] x 100|USL Millimetern|USL Mikrometern|USL Mikron|USL \u{b5}m-Bereich|USL \u{b5}m/Teil|\
+    USL @\u{b5}m|USL \u{b5}m\u{2026}|USL Ra\u{b5}m|USL \u{43c}\u{43a}\u{43c}|USL 1/64\"|USL Uslcm|\
+    USL 1000 \u{b5}m|USL [mm] (inch)|USL g|USL A|USL h|USL min|USL Newton|USL kilonewton|USL N cm|USL NM|\
+    USL NCM|USL Gramm|USL Grad|USL rad|Upper limit|Obere Grenze|OTG|USL (mm)|USL 2|Max. Ma\u{df}|\
+    Upper tolerance limit|Obere Toleranzgrenze|USL Bohrung|USL (N)|USL N|USL HRC|USL (HRC)|USL Shore A|\
+    USL (Shore A)|USL \u{b1}0.1|USL [\u{b1}0.1]|USL (0.1 mm)|Toleranz 0,1 mm USL|USL x1|USL x2|\
+    100 x 50 USL|M8 x 1 USL|USL S/N|USL N/A|USL (N/A)|USL H/V|USL (10 N)|USL (5 bar)|Mikrometer USL|\
+    USL (Mikrometer)|My limit|Tenth sample USL|Teil 1/10 USL|USL 20 deg C|USL 20 \u{b0} C|USL (0.5 in)|\
+    USL (20 deg C)";
+
+const UNITS: [&str; 16] =
+    ["mm", "\u{b5}m", "cm", "m", "inch", "deg", "rad", "N", "Nm", "kN", "kg", "s", "mA", "HRC", "%", ""];
+
+fn input<'a>() -> Input<'a> {
+    Input {
+        project: Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap(),
+        imported_at: "2026-12-01T00:00:00Z",
+        software: Some("S"),
+        version: None,
+        by_id: BTreeSet::new(),
+        by_name: BTreeMap::new(),
+        create_missing: true,
+        file: None,
+        unit: None,
+        limit_unit: None,
+    }
+}
+
+/// Characteristic, value, unit, lower limit, upper limit and status in these columns.
+fn map() -> ColumnMap {
+    let fields = ["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "status"];
+    let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":{}}}"#, i < 2);
+    let columns: Vec<String> = fields.iter().enumerate().map(column).collect();
+    let text = format!(
+        r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+        columns.join(",")
+    );
+    load_user_map_bytes(text.as_bytes()).unwrap()
+}
+
+fn cell(text: &str) -> String {
+    if text.contains(['"', ';']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_owned()
+    }
+}
+
+fn read(head: [&str; 4], unit: &str, input: &Input<'_>, mapped: bool) -> Result<Batch, Error> {
+    let [value, units, low, high] = head.map(cell);
+    let text = format!("Characteristic;{value};{units};{low};{high};Status\nBore;5.1;{};1;10;OK\n", cell(unit));
+    csv::import(text.as_bytes(), mapped.then(map).as_ref(), None, false, input)
+}
+
+fn said(batch: Result<Batch, Error>) -> String {
+    match batch {
+        Err(e) => e.code.to_owned(),
+        Ok(batch) => {
+            let one = &batch.transcription.results()[0];
+            format!("{} {}", one.outcome().as_str(), one.side().as_str())
+        }
+    }
+}
+
+const JUDGED: &str = "CONFORMS INSIDE";
+
+/// The headings that say it plainly, written down by hand: a unit, or only a name.
+const PLAIN: [(&str, &str); 9] = [
+    ("USL|Soll|Maximum|Upper limit|Obere Grenze|OTG|Upper tolerance limit|Obere Toleranzgrenze", ""),
+    ("USL [mm]|USL (mm)|USL mm|USL in mm|USL_mm|USL-mm", "mm"),
+    ("USL \u{b5}m|USL in \u{b5}m|USL [\u{b5}m]|USL-um|USL_um|USL um", "\u{b5}m"),
+    ("USL [in]|USL_in|USL-in|USL in|USL (inch)|USL [\"]|USL \"|USL ''|USL inch", "inch"),
+    ("USL ft|USL foot|USL feet|USL in feet", "ft"),
+    ("USL mil|USL [mil]", "mil"),
+    ("USL rad", "rad"),
+    ("USL m|USL_m|USL-m", "m"),
+    ("USL [deg]|USL deg|USL [\u{b0}]|USL Grad|USL \u{b0}", "deg"),
+];
+
+#[test]
+fn no_heading_is_judged_that_does_not_say_its_unit_plainly() {
+    let plain = |heading: &str| {
+        let found = PLAIN.iter().find(|(list, _)| list.split('|').any(|h| h == heading));
+        found.map(|(_, unit)| *unit)
+    };
+    let length = |unit: &str| ["mm", "\u{b5}m", "cm", "m", "inch", "ft", "mil"].contains(&unit);
+    let (mut wrong, mut asked, mut all) = (Vec::new(), 0, 0);
+    for heading in HEADINGS.split('|').map(|h| h.trim().replace('~', "|")) {
+        all += 1;
+        let mut asks = false;
+        for unit in UNITS {
+            let got = said(read(["Actual", "Unit", "LSL", &heading], unit, &input(), true));
+            let expected = match plain(&heading) {
+                Some("") => JUDGED,
+                Some(_) if unit.is_empty() => "value_unit_unknown",
+                Some(named) if named == unit => JUDGED,
+                // Degrees and newtons beside the lengths of a table have a unit of their own.
+                Some(named) if length(named) && !length(unit) => JUDGED,
+                Some(_) => "unit_not_of_heading",
+                None => "limit_unit_unknown",
+            };
+            asks |= got == "limit_unit_unknown";
+            if got != expected {
+                wrong.push(format!("{heading} with {unit:?}: {got}, not {expected}"));
+            }
+        }
+        asked += usize::from(asks);
+    }
+    println!("{asked} of {all} headings need the word");
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn one_word_answers_it() {
+    let with = |word| Input { limit_unit: Some(word), ..input() };
+    let of = |high: &str, unit: &str, word| said(read(["Actual", "Unit", "LSL", high], unit, &with(word), true));
+    for high in ["USL (max)", "USL \u{b1}0.1", "M8 x 1", "USL mm*100", "S/N", "USL"] {
+        assert_eq!(of(high, "mm", "mm"), JUDGED, "{high}");
+        assert_eq!(of(high, "deg", "row"), JUDGED, "{high}");
+        // The word is held against the rows like a heading.
+        for unit in ["\u{b5}m", "inch", "deg"] {
+            assert_eq!(of(high, unit, "mm"), "unit_not_of_heading", "{high} {unit}");
+        }
+    }
+    // It overrules no heading that says it plainly.
+    for word in ["\u{b5}m", "deg", "N"] {
+        assert_eq!(of("USL [mm]", word, word), "units_contradict", "{word}");
+    }
+    assert_eq!(of("USL [mm]", "inch", "row"), "unit_not_of_heading");
+    for word in ["widgets", "-", "", " ", "Hundertstel"] {
+        assert_eq!(of("USL (max)", "mm", word), "limit_unit_invalid", "{word:?}");
+    }
+    let error = read(["Actual", "Unit", "LSL", "USL (max)"], "mm", &input(), true).err().unwrap();
+    assert_eq!((error.at.as_str(), error.column.contains("USL (max)")), ("1", true));
+    assert!(next_step(&error).unwrap().contains("--limit-unit mm"));
+}
+
+/// A unit that only the heading of the value names is not that of the limits.
+#[test]
+fn the_unit_of_the_value_alone_is_not_that_of_its_limits() {
+    for mapped in [true, false] {
+        // Without a map the third column would be one that is not read.
+        let of = |head: [&str; 4], unit: &str, input: &Input<'_>| said(read(head, unit, input, mapped));
+        let bare = ["Actual [mm]", "Unit", "LSL", "USL"];
+        assert_eq!(of(bare, "", &input()), "limit_unit_unknown", "{mapped}");
+        // A column of units is that of every number of the row.
+        assert_eq!(of(bare, "mm", &input()), JUDGED);
+        assert_eq!(of(["Actual [mm]", "Unit", "LSL [mm]", "USL [mm]"], "", &input()), JUDGED);
+        for word in ["mm", "row"] {
+            assert_eq!(of(bare, "", &Input { limit_unit: Some(word), ..input() }), JUDGED);
+        }
+        assert_eq!(of(bare, "", &Input { limit_unit: Some("\u{b5}m"), ..input() }), "unit_not_of_heading");
+        assert_eq!(of(bare, "", &Input { unit: Some("mm"), ..input() }), JUDGED);
+        // No unit anywhere: all numbers are in one, which the caller knows.
+        let none = ["Actual", "Unit", "LSL", "USL"];
+        assert_eq!(of(none, "", &input()), JUDGED);
+        assert_eq!(of(none, "", &Input { unit: Some("mm"), ..input() }), JUDGED);
+        assert_eq!(
+            of(["Actual", "Unit", "LSL [mm]", "USL [\u{b5}m]"], "mm", &input()),
+            if mapped { "units_contradict" } else { "headings_unclear" }
+        );
+    }
+    // Without limits there is nothing to compare, and a heading that says something else is named.
+    for high in ["", "10"] {
+        let text = format!("Characteristic;Wert 1;Unit;L;USL;Status\nBore;5.1;mm;;{high};OK\n");
+        let batch = csv::import(text.as_bytes(), Some(&map()), None, false, &input());
+        match high {
+            "" => assert!(batch.unwrap().warnings.iter().any(|w| w.1.contains("Wert 1"))),
+            _ => assert_eq!(said(batch), "limit_unit_unknown"),
+        }
+    }
+    let text = "Characteristic;Actual;LSL;USL\nBore;5;1;10\n";
+    let error = csv::import(text.as_bytes(), None, None, false, &Input { limit_unit: Some("mm"), ..input() });
+    assert_eq!(said(error), "limit_unit_alone");
+}
+
+/// Neither a heading of the value nor one of the limits is taken as if it said nothing, also without any unit.
+#[test]
+fn an_unclear_heading_is_asked_about_without_units_too() {
+    for (value, high) in [
+        ("Actual", "USL [1/100]"),
+        ("Actual", "USL (Hundertstel mm)"),
+        ("Actual [N]", "USL [kN]"),
+        ("Actual bar", "USL mbar"),
+        ("Actual (Hundertstel)", "USL [mm]"),
+        ("Actual [mm]", "USL [mm] (inch)"),
+    ] {
+        assert_eq!(
+            said(read([value, "Unit", "LSL", high], "", &input(), true)),
+            "limit_unit_unknown",
+            "{value} {high}"
+        );
+        // One row that is left out would be every one.
+        let text = format!("Characteristic;{value};Unit;LSL;{high};Status\nBore;5.1;;1;10;OK\n");
+        assert_eq!(said(csv::import(text.as_bytes(), Some(&map()), None, true, &input())), "limit_unit_unknown");
+    }
+    let given = Input { unit: Some("mm"), ..input() };
+    let batch = read(["Actual", "Unit", "LSL", "USL (max)"], "", &given, true).unwrap();
+    assert!(batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unclear" && w.1.contains("USL (max)")));
+}
+
+/// A report of this program and a workbook can have the unit beside each number.
+#[test]
+fn a_cell_that_names_its_unit_needs_no_heading() {
+    let read = |row: &str| {
+        let text = format!("Characteristic;Actual;LSL;USL;Status\nBore;{row};OK\n");
+        said(csv::import(text.as_bytes(), None, None, false, &input()))
+    };
+    assert_eq!(read("5.1 mm;1 mm;10 mm"), JUDGED);
+    assert_eq!(read("5.1 mm;1 mm;10"), "limit_unit_unknown");
+    assert_eq!(read("5.1 mm;1;10"), "limit_unit_unknown");
+}

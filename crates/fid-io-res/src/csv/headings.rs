@@ -151,6 +151,39 @@ fn name(words: &str) -> Option<Name> {
     found.map(|(name, _)| *name)
 }
 
+/// Whether a heading is only the name of numbers, such as `USL`, `Upper limit` or `upper_limit`. The names are those
+/// by which a table without a map is read, and a few that say what a map can mean with them.
+pub(super) fn is_plain_name(heading: &str) -> bool {
+    let sign = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.');
+    let text: String = heading.trim().to_lowercase();
+    // Forms number their columns, as in `9. Results`.
+    let numbered = text.split_once(". ").filter(|(n, _)| n.len() < 3 && n.bytes().all(|b| b.is_ascii_digit()));
+    let text = numbered.map_or(text.as_str(), |(_, rest)| rest);
+    if !text.chars().all(sign) || text.starts_with(['-', '.']) || text.ends_with(['-', '_']) {
+        return false;
+    }
+    let words = text.replace(['_', '-', '.'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    // `Stage 1 Measured`, as the reports of this program have it.
+    let stage = words.strip_prefix("stage ").and_then(|w| w.split_once(' '));
+    let stage = stage.filter(|(n, _)| n.len() < 4 && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, rest)| rest);
+    let words = stage.unwrap_or(&words);
+    const MORE: &str = "lower tolerance limit|upper tolerance limit|untere toleranzgrenze|obere toleranzgrenze|\
+                        lower specification|upper specification|lower spec|upper spec|limit low|limit high|\
+                        unterer grenzwert|oberer grenzwert|untergrenze|obergrenze|limits|limit|grenze|grenzwert|\
+                        deviation|dev|abweichung|minimum value|maximum value|min value|max value|mindestwert|\
+                        h\u{f6}chstwert|kleinstma\u{df}|gr\u{f6}\u{df}tma\u{df}";
+    let number = |name: &Name| {
+        matches!(
+            name,
+            Name::Is(Field::Actual | Field::Nominal | Field::LowerLimit | Field::UpperLimit)
+                | Name::Extreme
+                | Name::Tolerance
+                | Name::Result
+        )
+    };
+    is_one_of(words, MORE) || NAMES.iter().any(|(name, list)| number(name) && is_one_of(words, list))
+}
+
 /// A cell of a column of numbers without what a report of this program puts around them: an apostrophe against
 /// formulas in front and a unit behind, as in `5.01 mm`. With the unit, if there is one.
 pub(super) fn measure(cell: &str) -> (&str, Option<&str>) {
@@ -431,7 +464,7 @@ pub(super) fn same_unit(a: &str, b: &str) -> bool {
 
 /// A unit that stands above the headings beside a word for it, as in `Units; inch`, `Units: inch` or
 /// `Dimensions in inch`.
-fn unit_above(rows: &[Row]) -> Option<String> {
+pub(super) fn unit_above(rows: &[Row]) -> Option<String> {
     unit_beside_its_word(rows, is_unit)
 }
 

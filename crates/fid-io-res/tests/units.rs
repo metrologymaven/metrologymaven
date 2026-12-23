@@ -23,6 +23,7 @@ fn input() -> Input<'static> {
         create_missing: true,
         file: None,
         unit: None,
+        limit_unit: None,
     }
 }
 
@@ -157,25 +158,18 @@ const PLACES: [Place; 5] = [
             let head = vec![HEAD[0], HEAD[1], HEAD[2], "Lower limit [mm]", "Upper limit [mm]", HEAD[5]];
             vec![head, row(u)]
         },
-        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "no unit CONFORMS INSIDE", "refused"],
+        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "refused", "refused"],
     ),
     (
         "column, value in mm",
         |u| vec![vec![HEAD[0], "Actual [mm]", HEAD[2], HEAD[3], HEAD[4], HEAD[5]], row(u)],
-        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "mm CONFORMS INSIDE", "refused"],
+        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "refused", "refused"],
     ),
     (
         "heading of the value",
         |u| vec![vec![HEAD[0], heading("Actual", u), HEAD[2], HEAD[3], HEAD[4], HEAD[5]], row("")],
-        // Without a map nobody knows `Actual [Hundertstel]`. With one it says where the value is from.
-        [
-            "mm CONFORMS INSIDE",
-            "in CONFORMS INSIDE",
-            "um CONFORMS INSIDE",
-            "dm CONFORMS INSIDE",
-            "no unit CONFORMS INSIDE",
-            "refused",
-        ],
+        // The limits can be in another unit than the one that only the heading of the value names.
+        ["refused", "refused", "refused", "refused", "no unit CONFORMS INSIDE", "refused"],
     ),
     (
         "heading of the value, limits in mm",
@@ -183,7 +177,7 @@ const PLACES: [Place; 5] = [
             let head = vec![HEAD[0], heading("Actual", u), HEAD[2], "Lower limit [mm]", "Upper limit [mm]", HEAD[5]];
             vec![head, row("")]
         },
-        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "no unit CONFORMS INSIDE", "refused"],
+        ["mm CONFORMS INSIDE", "refused", "refused", "refused", "refused", "refused"],
     ),
 ];
 
@@ -205,15 +199,8 @@ fn tables_in_every_unit_at_every_place() {
                 let mapped = said(csv::import(&bytes, Some(&map), None, false, &input));
                 let mut got = vec![("no map", said(shown))];
                 got.extend(stored.into_iter().flatten().map(|s| ("reading", s)));
-                // A map knows the column whatever its heading says.
-                let by_place = place.starts_with("heading") && unit == "Hundertstel";
-                if by_place {
-                    let want = if place.ends_with("mm") { "refused" } else { "no unit CONFORMS INSIDE" };
-                    assert_eq!(mapped, want, "{place} {kind}");
-                } else {
-                    // A map keeps the word of a cell as it stands.
-                    got.push(("map", mapped.replace("inch ", "in ")));
-                }
+                // A map keeps the word of a cell as it stands.
+                got.push(("map", mapped.replace("inch ", "in ")));
                 for (how, got) in got {
                     runs += 1;
                     if got != expected {
@@ -224,7 +211,7 @@ fn tables_in_every_unit_at_every_place() {
         }
     }
     assert!(wrong.is_empty(), "{} of {runs}:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(runs > 150, "{runs}");
+    assert!(runs > 120, "{runs}");
 }
 
 #[test]

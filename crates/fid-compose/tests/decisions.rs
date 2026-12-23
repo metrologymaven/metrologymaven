@@ -364,7 +364,7 @@ fn every_suggested_command_exists() {
 /// active stage, and never the other one silently.
 #[test]
 fn one_result_id_in_two_stages_means_that_of_the_active_one() {
-    let csv = "characteristic_id;before;after;third;unit;lsl;usl;status\nC01;10,004;10,020;10,006;mm;9,99;10,01;OK\n";
+    let csv = "characteristic_id;measured;measurement;reading;unit;lsl;usl;status\nC01;10,004;10,020;10,006;mm;9,99;10,01;OK\n";
     let p = Project::empty("decide-stages");
     std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
     let map = |column: &str, id: &str| {
@@ -381,11 +381,11 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
         p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
     };
     activate("A");
-    map("before", "example.before");
+    map("measured", "example.before");
     p.import();
     let id = text(&p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(SIMPLE))]), "result");
     activate("B");
-    map("after", "example.after");
+    map("measurement", "example.after");
     p.import();
     p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.001", "mm"));
     for name in ["C01", &id] {
@@ -404,7 +404,7 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
     assert_eq!(marks(), 1);
     // The same file once more with a third column has the ID again and a value that was not there at the change.
     activate("C");
-    map("third", "example.third");
+    map("reading", "example.third");
     p.import();
     assert_eq!(marks(), 0);
 }

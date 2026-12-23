@@ -516,7 +516,7 @@ fn an_earlier_reading_lets_no_other_table_in() {
     let h = History::new("history-earlier");
     let command = "stats.import_history@1";
     let own = [("source_software", s("CMM")), ("create_missing", Bool(true))];
-    let head = "Feature;Actual [mm];Low;High\n";
+    let head = "Feature;Actual [mm];Low [mm];High [mm]\n";
     h.write("../first.csv", &format!("{head}Bore;10.02;9.95;10.05\n"));
     let first = [&own[..], &[("source", s("root:src/first.csv"))]].concat();
     let seen = h.0.ok("import.results_csv@1", &first);
@@ -567,7 +567,7 @@ fn a_reading_without_a_file_needs_no_recognition() {
 #[test]
 fn the_clearest_table_speaks_for_its_headings() {
     let command = "stats.import_history@1";
-    let head = "Feature;LSL;USL;Actual [mm]\n";
+    let head = "Feature;LSL [mm];USL [mm];Actual [mm]\n";
     let folder = [("folder", s("root:src/history")), ("source_software", s("CMM")), ("skip_faulty", Bool(true))];
     let run = |h: &History, imported: &[&str], faulty: &[&str]| {
         let seen = h.0.ok(command, &folder);

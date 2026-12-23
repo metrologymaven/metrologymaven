@@ -219,6 +219,7 @@ impl Job<'_> {
             create_missing: true,
             file: name.rsplit('/').next(),
             unit: given("unit").filter(|_| unit),
+            limit_unit: given("limit_unit"),
         }
     }
 
@@ -293,7 +294,7 @@ impl Job<'_> {
         );
         let mut values = self.shared.clone();
         if command == aqdef::r#in::COMMAND {
-            values.retain(|key, _| !["map", "builtin_map", "sheet"].contains(&key.as_str()));
+            values.retain(|key, _| !["map", "builtin_map", "sheet", "limit_unit"].contains(&key.as_str()));
         } else if !name.to_ascii_lowercase().ends_with("xlsx") {
             values.remove("sheet");
         }
