@@ -720,7 +720,8 @@ impl<'b> Incid<'b> {
     }
 
     /// [`Incid::signed`] for a closest point among those faces of the body that `held` names: inside one of them
-    /// the side is that face's own beside a knife whose other face is not held.
+    /// the side is that face's own beside a knife whose other face is not held, and where only a wall that is not
+    /// held crosses it.
     pub fn signed_among(
         &self,
         p: [f64; 3],
@@ -826,7 +827,7 @@ impl<'b> Incid<'b> {
                 ahead = over.is_none();
                 (over.map_or(around.list, |i| vec![i]), true, 0.0)
             }
-            None => self.telling(p, hit, around)?,
+            None => self.telling(p, hit, around, held)?,
         };
         let clear = clear && (told.is_some() || !side::cancel(&list, CANCELS));
         let near = self.gap_beyond(hit, own_gap)?;
@@ -903,7 +904,13 @@ impl<'b> Incid<'b> {
 
     /// The faces that tell the side of `p` among those around its foot, and whether they do. The last is the gap of
     /// the walls when it is them that keep it open.
-    fn telling(&self, p: V3, hit: &FaceHit, a: Around) -> Result<(Vec<Incident>, bool, f64), Undefined> {
+    fn telling(
+        &self,
+        p: V3,
+        hit: &FaceHit,
+        a: Around,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<(Vec<Incident>, bool, f64), Undefined> {
         let one = |a: &Around, k: usize| a.list.get(k).copied().into_iter().collect::<Vec<_>>();
         let v = sub3(p, hit.foot);
         let (list, clear) = if matches!(hit.feature, FaceFeature::Interior) && a.list.len() == 1 {
@@ -919,7 +926,7 @@ impl<'b> Incid<'b> {
         if !clear || side == 0.0 {
             return Ok((list, clear, 0.0));
         }
-        match self.wall(hit.foot, &a.faces, a.gap())? {
+        match self.wall(hit.foot, &a.faces, a.gap(), held)? {
             None => Ok((list, true, 0.0)),
             Some(Wall::Unclear) => Ok((list, false, self.loose_edges().largest)),
             Some(Wall::Crossed { outside, .. }) if outside == (side > 0.0) => Ok((list, true, 0.0)),
@@ -935,16 +942,40 @@ impl<'b> Incid<'b> {
         }
     }
 
-    /// Whether another wall cuts the faces `own` off at `foot`, a place on all of them (module docs).
-    fn wall(&self, foot: V3, own: &[FaceIx], own_gap: f64) -> Result<Option<Wall>, Undefined> {
+    /// Whether another wall cuts the faces `own` off at `foot`, a place on all of them (module docs). A wall that is
+    /// not `held` does not.
+    fn wall(
+        &self,
+        foot: V3,
+        own: &[FaceIx],
+        own_gap: f64,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<Option<Wall>, Undefined> {
         let loose = self.loose_edges();
+        // Whether there are other faces, and none of them is held.
+        let alone = |ids: Vec<TopologyId>| -> Result<bool, IncidError> {
+            let mut missing = false;
+            for id in &ids {
+                let f = self.face_ix(id)?;
+                if !own.contains(&f) {
+                    if held(f) {
+                        return Ok(false);
+                    }
+                    missing = true;
+                }
+            }
+            Ok(missing)
+        };
         let mut unclear = false;
         for &f in own {
             for e in loose.of_face.get(f.index()).into_iter().flatten() {
                 let Some(reach) = e.crossing else { continue };
                 let Some((id, at, t)) = self.place_on(e.edge, reach, foot)? else { continue };
+                if alone(self.adj.faces_of_edge(id)?)? {
+                    continue;
+                }
                 match self.at_edge(f, id, at, Some(t), f64::INFINITY) {
-                    Ok(around) => match self.cut_off(foot, own, own_gap, around)? {
+                    Ok(around) => match self.cut_off(foot, own, own_gap, around, held)? {
                         Some(Wall::Unclear) => unclear = true,
                         Some(w) => return Ok(Some(w)),
                         None => {}
@@ -957,8 +988,11 @@ impl<'b> Incid<'b> {
                     continue;
                 }
                 let (id, face) = (self.vertex_id(v)?, self.surface(f)?.2);
+                if alone(self.adj.faces_of_vertex(id)?)? {
+                    continue;
+                }
                 match self.at_vertex(face, id) {
-                    Ok(around) => match self.cut_off(foot, own, own_gap, around)? {
+                    Ok(around) => match self.cut_off(foot, own, own_gap, around, held)? {
                         Some(Wall::Unclear) => unclear = true,
                         Some(w) => return Ok(Some(w)),
                         None => {}
@@ -971,14 +1005,24 @@ impl<'b> Incid<'b> {
     }
 
     /// [`Incid::wall`] for the faces around one edge or vertex.
-    fn cut_off(&self, foot: V3, own: &[FaceIx], own_gap: f64, around: Around) -> Result<Option<Wall>, IncidError> {
+    fn cut_off(
+        &self,
+        foot: V3,
+        own: &[FaceIx],
+        own_gap: f64,
+        around: Around,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<Option<Wall>, IncidError> {
         // Walls that cross because of the gaps alone do not reach farther behind each other than that.
         let deep = around.list.iter().fold(own_gap, |s, i| s + i.gap_m) * 2.0;
         let sure = FOOT_ERROR_M + own_gap;
         let normal_of = |f: FaceIx| around.faces.iter().position(|g| *g == f).and_then(|k| around.list.get(k));
         let mut unclear = false;
         for (&f, far) in around.faces.iter().zip(&around.list) {
-            if own.contains(&f) || !own.iter().filter_map(|o| normal_of(*o)).any(|n| dot3(n.normal, far.normal) < 0.0) {
+            if own.contains(&f)
+                || !held(f)
+                || !own.iter().filter_map(|o| normal_of(*o)).any(|n| dot3(n.normal, far.normal) < 0.0)
+            {
                 continue;
             }
             let (surf, _, id) = self.surface(f)?;
