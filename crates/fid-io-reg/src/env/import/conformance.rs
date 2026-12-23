@@ -150,7 +150,7 @@ fn check_definition(cmd: &dyn ImportRun, def: &CommandDef, reg: &Registry) -> Re
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
         .filter(|d| cmd.fixed_format().map_or(true, |f| d.id() == f))
-        .flat_map(|d| d.extensions().iter().cloned())
+        .flat_map(|d| d.accepted().cloned())
         .collect();
     if str_list(source.get("x-extensions")) != want {
         return Err(fail("definition", "x-extensions are not exactly the command's formats' extensions"));
@@ -190,7 +190,11 @@ fn check_commit(
     if events.len() != 2 * n + 1 || rec.blob_count != n as u64 {
         return Err(fail(step, "the commit is not two events per entity then one record"));
     }
-    let meta = provenance_meta(evidence, &rec.provenance_sha256);
+    let file = match obj(step, &rec.provenance)?.get("source_name") {
+        Some(CValue::Str(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let meta = provenance_meta(evidence, &rec.provenance_sha256, file);
     let mut payloads = Vec::with_capacity(n);
     for (i, id) in rec.entities.iter().enumerate() {
         let (c, s) = (&events[2 * i], &events[2 * i + 1]);

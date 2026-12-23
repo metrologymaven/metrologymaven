@@ -32,6 +32,8 @@ const MAX_NEWTON: usize = 24;
 const SEAM_REL: f64 = 1e-11;
 /// Squared ratio of the two derivatives below which a direction is singular (a pole).
 const SINGULAR2: f64 = 1e-20;
+/// A circle around a pole that is shorter than this, in metres, is the pole.
+const POLE_M: f64 = 1e-9;
 
 enum On<'a> {
     Analytic(&'a AnalyticSurface),
@@ -110,7 +112,10 @@ impl<'a> Trimmer<'a> {
     fn free(&self, d: &SurfaceDerivs) -> [bool; 2] {
         let (Some(su), Some(sv)) = (d.su, d.sv) else { return [false; 2] };
         let (a, b) = (dot(su, su), dot(sv, sv));
-        [a <= SINGULAR2 * b, b <= SINGULAR2 * a]
+        // Half a turn moves the point by less than what counts: the digits of a file put an edge that starts
+        // at a pole this far beside it, and its azimuth there is that of the rounding.
+        let still = |d2: f64, period: Option<f64>| period.is_some_and(|p| d2 * p * p <= POLE_M * POLE_M);
+        [a <= SINGULAR2 * b || still(a, self.periods[0]), b <= SINGULAR2 * a || still(b, self.periods[1])]
     }
 
     /// The foot of `q` from the parameters `from`, by damped Gauss-Newton steps.

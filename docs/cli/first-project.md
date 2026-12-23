@@ -178,3 +178,5 @@ The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes t
 ## 8. Next
 
 [first-program.md](first-program.md) records the steps of a measurement and runs them on the next part.
+
+[first-scan.md](first-scan.md) brings a scan and the design into a project and compares them.

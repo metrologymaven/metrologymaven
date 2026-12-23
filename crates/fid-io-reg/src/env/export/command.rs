@@ -127,16 +127,28 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
             ("description", text("Writer options, checked against the format's options schema.")),
         ]),
     );
-    props.insert("overwrite".into(), flag("Replace an existing regular file at the target."));
     props.insert(
         "force_extension".into(),
         flag("Write even if the target extension names another format. Human principals only."),
     );
+    // No `overwrite`: the bus never writes over a file (CORE.BUS.POL.FS-005), so a caller cannot ask
+    // for it. `ExportParams::overwrite` stays for callers that write without the bus.
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
+    let ext = exts.first().map_or("", String::as_str);
+    let mut example = BTreeMap::from([
+        ("source".to_string(), text("ELEMENT_ID")),
+        ("target".to_string(), text(&format!("root:out/part.{ext}"))),
+    ]);
+    if with_format {
+        let descriptors = reg.list(Direction::Export, OriginFilter::Any);
+        let of = descriptors.iter().find(|d| d.extensions().iter().any(|e| e == ext));
+        example.extend(of.map(|d| ("format".to_string(), text(d.id().as_str()))));
+    }
     let required: &[&str] = if with_format { &["format", "source", "target"] } else { &["source", "target"] };
     Ok(obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
+        ("examples", CValue::Arr(vec![CValue::Obj(example)])),
         ("required", strs(required)),
         ("properties", CValue::Obj(props)),
     ]))
@@ -283,4 +295,22 @@ pub fn format_def_value(reg: &Registry, format: &FormatId, taken: &[&str]) -> Re
 pub fn format_def(reg: &Registry, format: &FormatId, taken: &[&str]) -> Result<CommandDef, ExportError> {
     CommandDef::from_value(format_def_value(reg, format, taken)?)
         .map_err(|_| ExportError::Internal("invalid command definition"))
+}
+
+/// The `source` of an export of one mesh or one cloud: one ID, so that a program can take it without
+/// quotes. The skeleton allows a list and refers to a project element, but imported meshes and clouds
+/// have the types of their crates (`geo.mesh`). The host resolves the ID against the active stage under
+/// the journal's head guard, as it does for 3MF. Commands that import are left alone.
+pub fn single_source(def: &mut fid_registry::CommandDef) {
+    let CValue::Obj(schema) = &mut def.params_schema else { return };
+    let Some(CValue::Obj(props)) = schema.get_mut("properties") else { return };
+    // The source of an import is a file, and stays as it is.
+    let Some(source) = props.get_mut("source") else { return };
+    if matches!(source, CValue::Obj(o) if o.contains_key("anyOf")) {
+        *source = obj([
+            ("type", text("string")),
+            ("pattern", text(ENTITY_ID_PATTERN)),
+            ("description", text("The mesh or point cloud to export.")),
+        ]);
+    }
 }

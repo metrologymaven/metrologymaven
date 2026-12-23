@@ -1661,7 +1661,10 @@ dependencies = [
  "fid-geo-types",
  "fid-hal-idl",
  "fid-inbox",
+ "fid-io-cad",
  "fid-io-cad-export",
+ "fid-io-cloud",
+ "fid-io-formats",
  "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",
@@ -2258,6 +2261,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-io-cad"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-cad",
+ "fid-geo-frame",
+ "fid-geo-nurbs",
+ "fid-io-reg",
+ "fid-io-step",
+ "fid-project",
+ "fid-registry",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
 name = "fid-io-cad-export"
 version = "0.0.1"
 dependencies = [
@@ -2271,6 +2290,24 @@ dependencies = [
  "fid-replay",
  "fid-types",
  "fid-uuid",
+]
+
+[[package]]
+name = "fid-io-cloud"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-ooc",
+ "fid-geo-types",
+ "fid-io-e57",
+ "fid-io-las",
+ "fid-io-reg",
+ "fid-num",
+ "fid-project",
+ "fid-registry",
+ "fid-replay",
+ "fid-types",
 ]
 
 [[package]]
@@ -2318,6 +2355,21 @@ dependencies = [
  "cap",
  "fid-io-reg",
  "fid-xml",
+]
+
+[[package]]
+name = "fid-io-formats"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-io-cad",
+ "fid-io-cad-export",
+ "fid-io-cloud",
+ "fid-io-mesh",
+ "fid-io-reg",
+ "fid-io-res",
+ "fid-qif",
+ "fid-registry",
 ]
 
 [[package]]
@@ -2401,6 +2453,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2446,6 +2499,8 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-geo-cad",
+ "fid-geo-dist",
+ "fid-geo-frame",
  "fid-geo-nurbs",
  "fid-io-reg",
  "fid-num",
@@ -2996,7 +3051,10 @@ dependencies = [
  "fid-geo-cmd",
  "fid-geo-types",
  "fid-hal-runtime",
+ "fid-io-cad",
  "fid-io-cad-export",
+ "fid-io-cloud",
+ "fid-io-formats",
  "fid-io-mesh",
  "fid-io-reg",
  "fid-io-res",

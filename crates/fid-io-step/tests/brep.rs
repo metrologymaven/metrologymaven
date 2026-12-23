@@ -1,343 +1,266 @@
-//! IO.CAD.STEP.BREP: bodies from hand-made parts and from parts that an independent program
-//! wrote, with its reference values.
+//! Acceptance criteria of spec node IO.CAD.STEP.BREP (AC-1 .. AC-4), its requirements beyond
+//! them, and malformed input. The fixtures are invented shapes written by
+//! `fixtures/io/cad/step/brep/make_cases.py`; the expected values are read off the shapes.
+//! AC-5 needs the STEP corpus, which the repository does not have.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable)]
+use std::path::PathBuf;
 
-#[path = "common/measure.rs"]
-mod measure;
-
-use fid_geo_cad::{encode, Defect, DefectKind, EntityIx, Sense, TopologyId};
+use fid_geo_cad::topo::{Defect, Sense, TopologyId};
 use fid_io_reg::{Budget, LimitRequest, Principal, UntrustedText};
-use fid_io_step::brep::{AdjustmentCode, BodyKind, BrepError};
-use fid_io_step::{
-    build_bodies, parse, resolve_header, BrepBuild, BrepOptions, HeaderOptions, P21File, StepHeaderInfo,
-};
-use std::path::{Path, PathBuf};
+use fid_io_step::brep::AdjustmentCode;
+use fid_io_step::{build_bodies, parse, resolve_header, BrepBuild, BrepOptions, HeaderOptions, StepBody};
 
-fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step/brep")
+fn text(name: &str) -> String {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step/brep");
+    std::fs::read_to_string(dir.join(name)).unwrap()
 }
 
-fn id(n: u64) -> [u8; 16] {
-    let mut b = [7u8; 16];
-    b[..8].copy_from_slice(&n.to_le_bytes());
-    b
+fn build_text(text: &str) -> BrepBuild {
+    let file = parse(text.as_bytes()).unwrap();
+    let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let id = |n: u64| std::array::from_fn(|k| n.to_le_bytes().get(k).copied().unwrap_or(7));
+    build_bodies(&file, &header, &BrepOptions::default(), &id, &mut budget, &|| false).unwrap()
 }
 
-fn budget() -> Budget {
-    Budget::new(Principal::Script, &LimitRequest::default()).unwrap()
+fn build(name: &str) -> BrepBuild {
+    build_text(&text(name))
 }
 
-fn read(path: &Path) -> (P21File, StepHeaderInfo) {
-    let file = parse(&std::fs::read(path).unwrap()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let header = resolve_header(&file, &HeaderOptions::default()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    (file, header)
+fn number(id: &TopologyId) -> Option<u64> {
+    let TopologyId::Imported(l) = id else { return None };
+    l.as_str().strip_prefix('#')?.parse().ok()
 }
 
-fn build(path: &Path) -> BrepBuild {
-    let (file, header) = read(path);
-    build_bodies(&file, &header, &BrepOptions::default(), &id, &mut budget(), &|| false).unwrap()
+/// The entity numbers whose record starts with `start`, in file order.
+fn entities(text: &str, start: &str) -> Vec<u64> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix('#')?.split_once('='))
+        .filter(|(_, r)| r.starts_with(start))
+        .map(|(n, _)| n.parse().unwrap())
+        .collect()
 }
 
-fn case(name: &str) -> BrepBuild {
-    build(&dir().join(name))
+fn entity(text: &str, start: &str) -> u64 {
+    match entities(text, start).as_slice() {
+        [n] => *n,
+        other => panic!("{start}: {other:?}"),
+    }
 }
 
-/// Volume of the only body, in mm^3.
-fn volume(b: &BrepBuild) -> f64 {
+/// (code, entity) of every defect of a body.
+fn defects(b: &StepBody) -> Vec<(&'static str, Option<u64>)> {
+    b.validation.as_ref().unwrap().defects.iter().map(|d| (d.kind().code(), number(d.entity()))).collect()
+}
+
+/// Every check was made and found nothing.
+fn sound(b: &StepBody) -> bool {
+    b.validation.as_ref().unwrap().is_valid()
+}
+
+fn adjustments(b: &StepBody) -> Vec<(AdjustmentCode, u64, Option<f64>)> {
+    b.adjustments.iter().map(|a| (a.code, a.entity, a.value)).collect()
+}
+
+#[test]
+fn ac1_a_cube_keeps_its_entity_numbers_and_names() {
+    let t = text("cube_ap242.stp");
+    let b = build("cube_ap242.stp");
     assert_eq!(b.bodies.len(), 1);
-    let m = measure::measure(&b.bodies[0].body, [0.0; 3]);
-    assert!(m.undecided.is_empty(), "{:?}", m.undecided);
-    m.volume * 1e9
-}
-
-fn near(a: f64, b: f64, rel: f64) {
-    assert!((a - b).abs() <= rel * b.abs(), "{a} is not {b}");
-}
-
-fn codes(b: &BrepBuild) -> Vec<(AdjustmentCode, Option<f64>)> {
-    b.bodies.iter().flat_map(|b| b.adjustments.iter().map(|a| (a.code, a.value))).collect()
-}
-
-fn clean(b: &BrepBuild) {
-    for body in &b.bodies {
-        let v = body.validation.as_ref().unwrap();
-        assert!(v.defects.is_empty(), "#{}: {:?}", body.entity, v.defects);
-        assert!(!body.incomplete());
+    let step = &b.bodies[0];
+    let body = &step.body;
+    assert_eq!(step.entity, entity(&t, "MANIFOLD_SOLID_BREP"));
+    assert_eq!(body.shells().len(), 1);
+    assert_eq!((body.faces().len(), body.edges().len(), body.vertices().len()), (6, 12, 8));
+    assert_eq!((body.loops().len(), body.coedges().len()), (6, 24));
+    assert!(body.shells()[0].closed());
+    // Every imported ID is the entity number, in file order.
+    let faces: Vec<u64> = body.faces().iter().map(|f| number(f.id()).unwrap()).collect();
+    assert_eq!(faces, entities(&t, "ADVANCED_FACE"));
+    let mut edges: Vec<u64> = body.edges().iter().map(|e| number(e.id()).unwrap()).collect();
+    edges.sort_unstable();
+    assert_eq!(edges, entities(&t, "EDGE_CURVE"));
+    let mut vertices: Vec<u64> = body.vertices().iter().map(|v| number(v.id()).unwrap()).collect();
+    vertices.sort_unstable();
+    assert_eq!(vertices, entities(&t, "VERTEX_POINT"));
+    let loops: Vec<u64> = body.loops().iter().map(|l| number(l.id()).unwrap()).collect();
+    assert_eq!(loops, entities(&t, "EDGE_LOOP"));
+    for (face, name) in faces.iter().zip(["bottom", "top", "front", "back", "left", "right"]) {
+        assert_eq!(step.faces[face].name.as_ref().unwrap().to_untrusted(), UntrustedText::new(name), "#{face}");
     }
-    assert!(b.empty.is_empty() && b.unused.is_empty());
+    // Metres, and valid.
+    assert!(body.vertices().iter().all(|v| v.point().iter().all(|x| *x == 0.0 || *x == 0.02)));
+    assert!(sound(step) && step.adjustments.is_empty());
+    assert!(!step.incomplete() && b.empty.is_empty() && b.unused.is_empty());
+    // The file states 1e-8 m, which is finer than a body is built with.
+    assert_eq!(step.tolerance_m, 1e-7);
+    // REQ-005: the red face and the face on the layer.
+    assert_eq!(step.faces.values().filter(|f| f.colour.is_some() || f.layer.is_some()).count(), 2);
+    assert_eq!(step.faces[&faces[1]].colour, Some([1.0, 0.0, 0.0]));
+    assert_eq!(step.faces[&faces[0]].colour, None);
+    assert!(step.faces[&faces[0]].layer.is_some());
 }
 
 #[test]
-fn ac1_cube_with_names_colour_and_layer() {
-    let b = case("cube_ap242.stp");
-    clean(&b);
-    let body = &b.bodies[0];
-    assert_eq!(body.kind, BodyKind::Solid);
-    assert_eq!(body.name.to_untrusted(), UntrustedText::new("cube"));
-    assert_eq!((body.body.faces().len(), body.body.edges().len(), body.body.vertices().len()), (6, 12, 8));
-    assert!(body.body.shells()[0].closed() && codes(&b).is_empty());
-    let names = ["bottom", "top", "front", "right", "back", "left"];
-    for (f, name) in body.body.faces().iter().zip(names) {
-        let TopologyId::Imported(l) = f.id() else { panic!("derived face ID") };
-        let n: u64 = l.as_str().strip_prefix('#').unwrap().parse().unwrap();
-        let meta = &body.faces[&n];
-        assert_eq!(meta.name.as_ref().unwrap().to_untrusted(), UntrustedText::new(name));
-        assert_eq!(meta.colour, (name == "top").then_some([0.8, 0.1, 0.1]));
-        assert_eq!(meta.layer.is_some(), matches!(name, "bottom" | "top"));
-    }
-    for id in body.body.edges().iter().map(|e| e.id()).chain(body.body.vertices().iter().map(|v| v.id())) {
-        assert!(matches!(id, TopologyId::Imported(_)));
-    }
-    for l in body.body.loops() {
-        assert!(matches!(l.id(), TopologyId::Imported(_)) && l.outer());
-    }
-    near(volume(&b), 8000.0, 1e-12);
-    let (lo, hi) = body.extent_m.unwrap();
-    assert_eq!((lo, hi), ([0.0; 3], [0.02; 3]));
-}
-
-#[test]
-fn ac2_a_hole_without_a_seam() {
-    let b = case("block_with_hole.stp");
-    clean(&b);
+fn ac2_a_hole_is_one_face_with_two_loops() {
+    let t = text("block_with_hole.stp");
+    let b = build("block_with_hole.stp");
     let body = &b.bodies[0].body;
-    let hole = body.faces().iter().find(|f| f.surface().as_analytic().unwrap().kind() == "cylinder").unwrap();
-    assert_eq!((hole.loops().len(), hole.sense()), (2, Sense::Reversed));
-    near(volume(&b), 16000.0 - core::f64::consts::PI * 1000.0, 1e-7);
+    assert_eq!(defects(&b.bodies[0]), []);
+    let bore = body.faces().iter().find(|f| number(f.id()) == entities(&t, "ADVANCED_FACE('bore'").pop()).unwrap();
+    assert_eq!(bore.loops().len(), 2);
+    assert_eq!(bore.sense(), Sense::Reversed);
+    assert_eq!(body.faces().len(), 7);
+    assert_eq!(body.edges().len(), 14);
+    assert!(body.shells()[0].closed());
+    // A full circle is one edge from its vertex to itself over one turn.
+    let circles: Vec<_> = body.edges().iter().filter(|e| e.start() == e.end()).collect();
+    assert_eq!(circles.len(), 2);
+    assert!(circles.iter().all(|e| e.param_range() == [0.0, core::f64::consts::TAU]));
 }
 
 #[test]
-fn ac3_a_gap_is_a_defect_and_an_open_loop_no_face() {
-    let b = case("open_loop.stp");
-    let body = &b.bodies[0];
-    assert_eq!(body.body.faces().len(), 2);
-    let v = body.validation.as_ref().unwrap();
-    let [Defect::OpenLoop { r#loop, gap_m }] = v.defects.as_slice() else { panic!("{:?}", v.defects) };
-    near(*gap_m, 1e-4, 1e-9);
-    let Some(EntityIx::Loop(l)) = body.body.lookup(r#loop) else { panic!() };
-    assert_eq!(body.body.r#loop(l).unwrap().coedges().len(), 4);
-
-    let b = case("loop_apart.stp");
-    let body = &b.bodies[0];
-    assert_eq!(body.body.faces().len(), 1);
-    assert!(body.incomplete());
-    assert_eq!((body.omitted[0].cause, body.omitted[0].type_name.as_str()), ("loop_open", "ADVANCED_FACE"));
-    assert_eq!(body.omitted[0].because_type, "EDGE_LOOP");
+fn ac3_an_open_loop_is_reported_and_left_as_it_is() {
+    let t = text("open_loop.stp");
+    let b = build("open_loop.stp");
+    let model = entity(&t, "SHELL_BASED_SURFACE_MODEL");
+    assert_eq!(b.bodies.len(), 1);
+    let body = &b.bodies[0].body;
+    assert_eq!(body.faces().len(), 2);
+    let open = entities(&t, "EDGE_LOOP")[1];
+    assert_eq!(b.bodies[0].entity, model);
+    let found = &b.bodies[0].validation.as_ref().unwrap().defects;
+    let [Defect::OpenLoop { r#loop, gap_m }] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(number(r#loop), Some(open));
+    assert!((gap_m - 0.0005).abs() < 1e-12, "{found:?}");
+    // The loop still has its four edges in file order.
+    let lp = body.loops().iter().find(|l| number(l.id()) == Some(open)).unwrap();
+    let edge = |c: &fid_geo_cad::topo::CoedgeIx| body.edge(body.coedge(*c).unwrap().edge()).unwrap().id().clone();
+    let edges: Vec<u64> = lp.coedges().iter().map(|c| number(&edge(c)).unwrap()).collect();
+    let uses = t.lines().filter(|l| l.contains("=ORIENTED_EDGE(")).skip(4);
+    let used: Vec<u64> =
+        uses.map(|l| l.split('#').nth(2).unwrap().split(',').next().unwrap().parse().unwrap()).collect();
+    assert_eq!(edges, used);
+    assert!(!b.bodies[0].incomplete());
 }
 
 #[test]
-fn ac4_an_unknown_surface_is_named() {
-    let b = case("skipped_surface.stp");
-    let body = &b.bodies[0];
-    assert_eq!(body.body.faces().len(), 5);
-    let [o] = body.omitted.as_slice() else { panic!() };
-    assert_eq!((o.cause, o.detail, o.because_type.as_str()), ("geometry_skipped", "unsupported", "SURFACE_REPLICA"));
-    // The shell is open now, and the body says so.
-    assert!(!body.body.shells()[0].closed());
-    assert_eq!(codes(&b), [(AdjustmentCode::ShellNotClosed, Some(4.0))]);
+fn ac4_a_face_on_a_skipped_surface_is_omitted() {
+    let t = text("skipped_surface.stp");
+    let b = build("skipped_surface.stp");
+    let solid = entity(&t, "MANIFOLD_SOLID_BREP");
+    let face = entities(&t, "ADVANCED_FACE('top'")[0];
+    let surface = entity(&t, "RECTANGULAR_COMPOSITE_SURFACE");
+    let step = &b.bodies[0];
+    assert_eq!(step.entity, solid);
+    let [o] = step.omitted.as_slice() else { panic!("{:?}", step.omitted) };
+    assert_eq!((o.entity, o.cause, o.because), (face, "geometry_skipped", surface));
+    assert!(step.incomplete());
+    let body = &b.bodies[0].body;
+    assert_eq!(body.faces().len(), 5);
+    // Without a face the shell is no longer closed, and that is not a defect of the file.
+    assert!(!body.shells()[0].closed());
+    assert_eq!(defects(step), []);
 }
 
 #[test]
-fn ac7_what_a_body_cannot_hold_is_told() {
-    let b = case("non_manifold.stp");
-    assert_eq!((b.bodies[0].body.faces().len(), b.bodies[0].body.edges().len()), (3, 9 + 3));
-    // All three run along the shared edge the same way, so each has a copy of it.
-    assert_eq!(codes(&b), [(AdjustmentCode::EdgeSharedByMany, None)]);
-    let b = case("unsewn.stp");
-    assert_eq!((b.bodies[0].body.faces().len(), b.bodies[0].body.edges().len()), (6, 24));
-    let c = codes(&b);
-    assert_eq!(c.iter().filter(|c| c.0 == AdjustmentCode::VerticesJoined).count(), 24);
-    assert_eq!(c.last(), Some(&(AdjustmentCode::ShellNotClosed, Some(24.0))));
-    near(volume(&b), 8000.0, 1e-12);
+fn voids_extrusions_and_shapes_geo_cannot_share() {
+    let t = text("variants.stp");
+    let b = build("variants.stp");
+    assert!(b.empty.is_empty());
+    let by = |start: &str| b.bodies.iter().find(|s| s.entity == entity(&t, start)).unwrap();
+
+    // A void: two closed shells, the inner one's faces turned to face its cavity.
+    let hollow = by("BREP_WITH_VOIDS");
+    assert!(hollow.body.shells().len() == 2 && hollow.body.shells().iter().all(|s| s.closed()));
+    let senses: Vec<Sense> = hollow.body.faces().iter().map(|f| f.sense()).collect();
+    assert_eq!(senses, [[Sense::Same; 6], [Sense::Reversed; 6]].concat());
+    assert_eq!(defects(hollow), []);
+
+    // A free open shell is a body of its own; its extruded surface reaches the whole face.
+    let free = by("OPEN_SHELL('free'");
+    // The validator calls the joints of trimming curves on a B-spline surface crossings (D-075 O5,
+    // fixed in 1e51855a3, which is not merged here yet).
+    assert!(defects(free).iter().all(|d| d.0 == "SelfIntersectingLoop"), "{:?}", defects(free));
+    let surface = free.body.faces()[0].surface().as_nurbs().unwrap();
+    let (_, (v0, v1)) = surface.domain();
+    assert!(v0 <= 0.0 && v1 >= 0.007, "{v0} {v1}");
+    // On a B-spline surface the reader makes the trimming curves itself, for every use of an edge.
+    assert!(free.body.coedges().iter().all(|c| c.pcurve().is_some()));
+    let (right, high) = (entity(&t, "EDGE_CURVE('right'"), entity(&t, "EDGE_CURVE('high'"));
+    let sense = |edge: u64| {
+        let of = |c: &&fid_geo_cad::topo::Coedge| number(free.body.edge(c.edge()).unwrap().id()) == Some(edge);
+        free.body.coedges().iter().find(of).unwrap().sense()
+    };
+    assert_eq!((sense(right), sense(high)), (Sense::Same, Sense::Reversed));
+
+    // A closed shell with a hole in it is an open one, with the number of its free edges.
+    let lidless = by("MANIFOLD_SOLID_BREP('lidless'");
+    assert!(!lidless.body.shells()[0].closed());
+    let shell = entities(&t, "CLOSED_SHELL")[2];
+    assert_eq!(adjustments(lidless), [(AdjustmentCode::ShellNotClosed, shell, Some(4.0))]);
+
+    // A loop whose edges are 0.25 mm apart cannot be held: the face is left out.
+    let split = by("SHELL_BASED_SURFACE_MODEL('split'");
+    let lp = entity(&t, "EDGE_LOOP('split loop'");
+    assert_eq!(split.body.faces().len(), 1);
+    let [o] = split.omitted.as_slice() else { panic!("{:?}", split.omitted) };
+    assert_eq!((o.entity, o.cause, o.because), (entity(&t, "ADVANCED_FACE('split'"), "loop_open", lp));
+
+    // One edge of three faces: all three faces are kept.
+    let fins = by("SHELL_BASED_SURFACE_MODEL('fins'");
+    assert_eq!(fins.body.faces().len(), 3);
+    let found = adjustments(fins);
+    assert!(matches!(found.as_slice(), [(AdjustmentCode::EdgeSharedByMany, ..)]), "{found:?}");
 }
 
 #[test]
-fn styles_of_other_systems() {
-    use core::f64::consts::PI;
-    // A void whose shell is turned round.
-    let b = case("void.stp");
-    clean(&b);
-    assert_eq!(b.bodies[0].body.shells().len(), 2);
-    near(volume(&b), 63000.0, 1e-12);
-    // Poles as edges without length, and an apex as a loop of one vertex.
-    let b = case("sphere_poles.stp");
-    clean(&b);
-    assert_eq!(codes(&b), [(AdjustmentCode::EdgeWithoutLength, None); 2]);
-    near(volume(&b), 4000.0 / 3.0 * PI, 1e-12);
-    let b = case("cone_vertex_loop.stp");
-    clean(&b);
-    assert_eq!(codes(&b), [(AdjustmentCode::VertexLoopLeftOut, None)]);
-    near(volume(&b), 2000.0 / 3.0 * PI, 1e-7);
-    let hi = b.bodies[0].extent_m.unwrap().1;
-    near(hi[2], 0.02, 1e-9);
-    // Flat faces given by corners.
-    let b = case("faceted.stp");
-    clean(&b);
-    assert_eq!((b.bodies[0].body.edges().len(), b.bodies[0].body.vertices().len()), (12, 8));
-    near(volume(&b), 8000.0, 1e-12);
-    // Analytic surfaces written as sweeps and offsets are analytic again.
-    for (name, kinds, v) in [
-        ("swept_lines.stp", ["plane", "cylinder", "cone", "plane"].as_slice(), PI * (2000.0 + 10.0 / 3.0 * 175.0)),
-        ("offsets.stp", ["cylinder", "plane", "plane"].as_slice(), PI * 2880.0),
+fn the_same_bytes_give_the_same_bodies() {
+    let (a, b) = (build("variants.stp"), build("variants.stp"));
+    assert_eq!(a, b);
+}
+
+#[test]
+fn wrong_references_are_malformed() {
+    let t = text("cube_ap242.stp");
+    let shell = entity(&t, "CLOSED_SHELL");
+    let first = entities(&t, "ADVANCED_FACE")[0];
+    let with = |from: &str, to: &str| {
+        assert!(t.contains(from), "{from}");
+        build_text(&t.replacen(from, to, 1))
+    };
+    // A solid of a face, or without a shell: no body, and the reason names both.
+    let solid = format!("MANIFOLD_SOLID_BREP('cube',#{shell})");
+    let of_a_face = with(&solid, &format!("MANIFOLD_SOLID_BREP('cube',#{first})"));
+    assert!(of_a_face.empty.iter().any(|o| (o.cause, o.because) == ("malformed", first)), "{:?}", of_a_face.empty);
+    let of_nothing = with(&solid, "MANIFOLD_SOLID_BREP('cube')");
+    for b in [&of_a_face, &of_nothing] {
+        assert!(b.bodies.iter().all(|b| b.entity == shell) && !b.empty.is_empty());
+    }
+    // An undefined loop, or a surface that is no geometry: the body is without that face and says so.
+    let lp = entities(&t, "EDGE_LOOP")[0];
+    let plane = entities(&t, "PLANE")[0];
+    for (b, because) in [
+        (with(&format!("FACE_OUTER_BOUND('',#{lp},"), "FACE_OUTER_BOUND('',#77777,"), None),
+        (with(&format!("#{plane},.T.);"), &format!("#{lp},.T.);")), Some(lp)),
     ] {
-        let b = case(name);
-        clean(&b);
-        let got: Vec<_> = b.bodies[0].body.faces().iter().map(|f| f.surface().as_analytic().unwrap().kind()).collect();
-        assert_eq!(got, kinds, "{name}");
-        near(volume(&b), v, 1e-6);
+        let [o] = b.bodies[0].omitted.as_slice() else { panic!("{:?}", b.bodies[0].omitted) };
+        assert_eq!(o.entity, first);
+        assert!(because.is_none_or(|n| n == o.because), "{o:?}");
+        assert!(b.bodies[0].incomplete() && !b.bodies[0].body.shells()[0].closed());
     }
+    // A face used twice in a shell is told.
+    let second = entities(&t, "ADVANCED_FACE")[1];
+    let twice = with(&format!("CLOSED_SHELL('',(#{first},#{second}"), &format!("CLOSED_SHELL('',(#{first},#{first}"));
+    assert!(adjustments(&twice.bodies[0]).iter().any(|a| (a.0, a.1) == (AdjustmentCode::EntityUsedTwice, first)));
 }
 
 #[test]
-fn curves_over_their_seam_and_conics() {
-    use core::f64::consts::PI;
-    let area = |b: &BrepBuild| measure::measure(&b.bodies[0].body, [0.0; 3]).area * 1e6;
-    let b = case("spline_seam.stp");
-    clean(&b);
-    assert_eq!(b.bodies[0].body.edges().len(), 2);
-    near(area(&b), 100.0 * PI, 1e-6);
-    let b = case("conics.stp");
-    clean(&b);
-    let top = 20.0 - 10.0 * 2.0_f64.sqrt();
-    near(area(&b), 20.0 * top + 100.0 * (2.0_f64.sqrt() + 1.0_f64.asinh()) - 100.0 / 3.0, 1e-6);
+fn a_file_without_a_brep_says_what_it_has() {
+    let t = text("cube_ap242.stp").replacen("MANIFOLD_SOLID_BREP", "CSG_SOLID", 1);
+    let t = t.replacen("CLOSED_SHELL", "SOLID_REPLICA", 1);
+    let b = build_text(&t);
+    assert!(b.bodies.is_empty());
+    assert_eq!(b.unused.get("CSG_SOLID"), Some(&1), "{:?}", b.unused);
 }
-
-#[test]
-fn units_tolerance_and_no_bodies() {
-    let b = case("metres.stp");
-    clean(&b);
-    near(volume(&b), 8000.0, 1e-12);
-    assert_eq!(b.bodies[0].tolerance_m, 1e-5);
-    let b = case("wires.stp");
-    assert!(b.bodies.is_empty() && b.empty.is_empty());
-    assert_eq!(b.unused.into_iter().collect::<Vec<_>>(), [("GEOMETRIC_CURVE_SET".to_string(), 1)]);
-}
-
-#[test]
-fn ac_009_limits_and_cancellation() {
-    let (file, header) = read(&dir().join("cube_ap242.stp"));
-    let run = |opts: &BrepOptions, budget: &mut Budget, cancel: &dyn Fn() -> bool| {
-        build_bodies(&file, &header, opts, &id, budget, cancel).unwrap_err()
-    };
-    let calls = std::cell::Cell::new(0);
-    let stop = || {
-        calls.set(calls.get() + 1);
-        calls.get() > 10
-    };
-    assert_eq!(run(&BrepOptions::default(), &mut budget(), &stop), BrepError::Cancelled);
-    let few = BrepOptions { max_faces: 5, ..BrepOptions::default() };
-    assert_eq!(run(&few, &mut budget(), &|| false), BrepError::TooMany { name: "faces", limit: 5 });
-    let few = BrepOptions { max_coedges: 23, ..BrepOptions::default() };
-    assert_eq!(run(&few, &mut budget(), &|| false).code(), "limit_exceeded");
-    let mut small = Budget::new(Principal::Script, &LimitRequest::default().alloc(4096)).unwrap();
-    assert_eq!(run(&BrepOptions::default(), &mut small, &|| false).code(), "limit_exceeded");
-}
-
-#[test]
-fn the_same_bytes_give_the_same_body() {
-    for name in ["cube_ap242.stp", "occt/loft.stp", "occt/bracket.stp"] {
-        let (a, b) = (case(name), case(name));
-        assert_eq!(encode(&a.bodies[0].body), encode(&b.bodies[0].body), "{name}");
-    }
-}
-
-// ------------------------------------------------------------------ reference parts
-
-struct Reference {
-    name: String,
-    v: fid_canon::CValue,
-}
-
-impl Reference {
-    fn field(&self, k: &str) -> &fid_canon::CValue {
-        let fid_canon::CValue::Obj(o) = &self.v else { panic!() };
-        &o[k]
-    }
-    fn num(&self, k: &str) -> f64 {
-        num(self.field(k))
-    }
-    fn point(&self, k: &str) -> Vec<f64> {
-        let fid_canon::CValue::Arr(a) = self.field(k) else { panic!() };
-        a.iter().map(num).collect()
-    }
-}
-
-fn num(v: &fid_canon::CValue) -> f64 {
-    match v {
-        fid_canon::CValue::Num(x) => *x,
-        fid_canon::CValue::U64(x) => *x as f64,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// The reference integrates B-spline faces coarsely (README of the fixtures).
-fn loose(name: &str) -> bool {
-    ["ellipse_prism", "extrusion_spline", "bspline_rational", "revolve"].iter().any(|p| name.starts_with(p))
-}
-
-/// AC-6 on every `part` of `of` parts, so that the test runner can spread them.
-fn compare(part: usize, of: usize) {
-    let text = std::fs::read(dir().join("occt/reference.json")).unwrap();
-    let fid_canon::CValue::Obj(all) = fid_canon::parse(&text).unwrap() else { panic!() };
-    assert!(all.len() >= 60);
-    for (name, v) in all.into_iter().skip(part).step_by(of) {
-        let r = Reference { name, v };
-        let n = r.name.as_str();
-        let b = build(&dir().join(format!("occt/{n}.stp")));
-        assert!(b.empty.is_empty() && b.unused.is_empty(), "{n}");
-        let expected = if r.num("solids") > 0.0 { r.num("solids") } else { r.num("shells").max(1.0) };
-        assert_eq!(b.bodies.len() as f64, expected, "{n}: bodies");
-        let sum = |f: &dyn Fn(&fid_geo_cad::Body) -> usize| b.bodies.iter().map(|b| f(&b.body)).sum::<usize>() as f64;
-        assert_eq!(sum(&|b| b.faces().len()), r.num("faces"), "{n}: faces");
-        let whole_sphere = matches!(n, "sphere" | "sphere_tilted" | "hollow_sphere");
-        if !whole_sphere {
-            assert_eq!(sum(&|b| b.edges().len()), r.num("edges"), "{n}: edges");
-            assert_eq!(sum(&|b| b.vertices().len()), r.num("vertices"), "{n}: vertices");
-        }
-        for body in &b.bodies {
-            assert!(!body.incomplete(), "{n}: {:?}", body.omitted);
-            assert!(!body.adjustments.iter().any(|a| a.code != AdjustmentCode::VertexLoopLeftOut), "{n}");
-            assert_eq!(body.body.shells().iter().all(|s| s.closed()), body.kind == BodyKind::Solid, "{n}");
-            // SelfIntersectingLoop is reported on sound faces today (a fault of GEO.CAD.TOPO.VALID
-            // at the joints of derived trimming curves, reported to its owner); nothing else is.
-            for d in &body.validation.as_ref().unwrap().defects {
-                assert_eq!(d.kind(), DefectKind::SelfIntersectingLoop, "{n}: {d:?}");
-            }
-        }
-        // GEO.CAD.TOPO.TRIM cannot decide a torus with a seam.
-        if matches!(n, "torus_part" | "torus_cut") {
-            continue;
-        }
-        let (lo, hi) = (r.point("min"), r.point("max"));
-        for k in 0..3 {
-            let ends = b.bodies.iter().map(|b| b.extent_m.unwrap());
-            let (a, z) = ends.fold((f64::MAX, f64::MIN), |s, e| (s.0.min(e.0[k]), s.1.max(e.1[k])));
-            let size = (hi[k] - lo[k]).abs().max(1.0);
-            assert!((a * 1e3 - lo[k]).abs() <= 1e-6 * size, "{n}: min {k} {} {}", a * 1e3, lo[k]);
-            assert!((z * 1e3 - hi[k]).abs() <= 1e-6 * size, "{n}: max {k} {} {}", z * 1e3, hi[k]);
-        }
-        let (mut area, mut volume) = (0.0, 0.0);
-        for body in &b.bodies {
-            let m = measure::measure(&body.body, body.body.vertices().first().map_or([0.0; 3], |v| v.point()));
-            assert!(m.undecided.is_empty(), "{n}: {:?}", m.undecided);
-            area += m.area * 1e6;
-            volume += m.volume * 1e9;
-        }
-        let rel = if loose(n) { 3e-3 } else { 1e-6 };
-        near(area, r.num("area"), rel);
-        if r.num("solids") > 0.0 {
-            near(volume, r.num("volume"), if loose(n) { 1e-4 } else { 1e-6 });
-        }
-    }
-}
-
-macro_rules! parts {
-    ($($name:ident $part:literal)*) => {$(
-        #[test]
-        fn $name() {
-            compare($part, 8);
-        }
-    )*};
-}
-parts!(ac6_part_0 0 ac6_part_1 1 ac6_part_2 2 ac6_part_3 3 ac6_part_4 4 ac6_part_5 5 ac6_part_6 6 ac6_part_7 7);

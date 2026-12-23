@@ -260,6 +260,9 @@ fn storage(e: &io::Error) -> BusError {
     BusError::Internal(InternalReason::Storage, Detail::new(&format!("file-system error: {:?}", e.kind())))
 }
 
+/// Why nothing is written over what is there, and what the caller can do.
+const IN_THE_WAY: &str = "the target already exists and is never replaced: give another name";
+
 /// Maps a failed file-system call: a capability escape is `outside_root`, a missing file
 /// or one without permission `precondition/false`, an existing one `would_overwrite`, anything else
 /// `internal/storage`.
@@ -270,7 +273,7 @@ fn io_refusal(e: &io::Error) -> BusError {
     if e.kind() == io::ErrorKind::NotFound {
         missing("the file or its folder does not exist")
     } else if e.kind() == io::ErrorKind::AlreadyExists {
-        policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+        policy(PolicyReason::WouldOverwrite, IN_THE_WAY)
     } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
         missing("not_permitted: the operating system does not permit this in that folder")
     } else {
@@ -1081,7 +1084,7 @@ impl ResolvedPath {
         self.dir.open_with(&self.rel, &opts).map(cap_std::fs::File::into_std).map_err(|e| {
             // Whatever the error, something now at the target means the create would overwrite.
             if self.dir.symlink_metadata(&self.rel).is_ok() && !is_escape(&e) {
-                policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+                policy(PolicyReason::WouldOverwrite, IN_THE_WAY)
             } else {
                 io_refusal(&e)
             }
@@ -1474,9 +1477,7 @@ fn resolve_handle(
             }
             rel.push(last);
             match dir.symlink_metadata(&rel) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(PolicyReason::WouldOverwrite, IN_THE_WAY)),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
                 }
@@ -1515,9 +1516,7 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
             let parent = std::fs::canonicalize(parent).map_err(|e| io_refusal(&e))?;
             let dir = Dir::open_ambient_dir(&parent, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
             match dir.symlink_metadata(name) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(PolicyReason::WouldOverwrite, IN_THE_WAY)),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
                 }
@@ -2107,9 +2106,7 @@ fn resolve_folder_for(
         refuse_inside_project(&std::fs::canonicalize(below).map_err(|e| io_refusal(&e))?)?;
     }
     match (folder_use, entry_state(&dir, &rel)?) {
-        (FolderUse::Write, Some(_)) => {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-        }
+        (FolderUse::Write, Some(_)) => return Err(policy(PolicyReason::WouldOverwrite, IN_THE_WAY)),
         (FolderUse::Open | FolderUse::Read, None) => return Err(missing("the folder does not exist")),
         (FolderUse::Read, Some(found)) if !found.is_dir() => {
             return Err(bad_handle("the handle does not name a folder"))
@@ -2140,10 +2137,7 @@ impl FolderTarget {
         }
         if let Err(e) = self.dir.create_dir(&self.rel) {
             if plain_entry(&self.dir, &self.rel)? {
-                return Err(policy(
-                    PolicyReason::WouldOverwrite,
-                    "the target already exists; write_root never overwrites",
-                ));
+                return Err(policy(PolicyReason::WouldOverwrite, IN_THE_WAY));
             }
             return Err(io_refusal(&e));
         }
@@ -2212,7 +2206,7 @@ impl FolderTarget {
             return Err(invariant("into_copy_target on a folder resolved for opening"));
         }
         if plain_entry(&self.dir, &self.rel)? {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"));
+            return Err(policy(PolicyReason::WouldOverwrite, IN_THE_WAY));
         }
         let name = self
             .rel

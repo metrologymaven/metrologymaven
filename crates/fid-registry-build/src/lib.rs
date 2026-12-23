@@ -206,7 +206,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
 /// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 42] = [
+pub const SOURCES: [Source; 45] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -235,7 +235,10 @@ pub const SOURCES: [Source; 42] = [
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
     Source { krate: "fid-inbox", defs: fid_view_defs::inbox_commands },
+    Source { krate: "fid-io-cad", defs: fid_io_cad::command_defs },
     Source { krate: "fid-io-cad-export", defs: fid_io_cad_export::stepw::command_defs },
+    Source { krate: "fid-io-cloud", defs: fid_io_cloud::command_defs },
+    Source { krate: "fid-io-formats", defs: fid_io_formats::command_defs },
     Source { krate: "fid-io-mesh", defs: fid_io_mesh::command_defs },
     Source { krate: "fid-io-res", defs: fid_io_res::exchange::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },

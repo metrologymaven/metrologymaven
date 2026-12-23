@@ -1,0 +1,30 @@
+[package]
+name = "fid-io-cloud"
+description = "Metrology Maven point cloud import and export: the streaming point sink and source (IO.CLOUD.STREAM) and the text, E57 and LAS commands on it (IO.CLOUD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+# The chunk layout of an imported cloud (GEO.OOC.LAYOUT, .STREAM), without a project store.
+fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-io-e57 = { path = "../fid-io-e57" }
+fid-io-las = { path = "../fid-io-las" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-num = { path = "../fid-num" }
+fid-registry = { path = "../fid-registry" }
+fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }
+fid-project = { path = "../fid-project" }
+fid-replay = { path = "../fid-replay" }
+
+[lints]
+workspace = true

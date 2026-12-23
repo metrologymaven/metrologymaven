@@ -208,7 +208,7 @@ fn scan(n: usize) -> Vec<P3> {
     out
 }
 
-/// A project with the wedge imported from a 3MF file, as the element `3mf-1-0`.
+/// A project with the wedge imported from a 3MF file, as the element `wedge`: an object without a name gets that of its file.
 fn project(name: &str) -> PathBuf {
     project_of(name, "wedge.3mf")
 }
@@ -221,7 +221,7 @@ fn project_of(name: &str, file: &str) -> PathBuf {
     done(&base, "import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
     base
 }
-const REFERENCE: &str = "3mf-1-0";
+const REFERENCE: &str = "wedge";
 
 fn given(base: &Path, name: &str, points: &[P3]) -> String {
     text_at(&done(base, "geo.create_point_set@1", &[("name", s(name)), ("points", rows(points))]), &["element"])

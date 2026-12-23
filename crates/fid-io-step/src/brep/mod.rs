@@ -16,8 +16,12 @@ mod body;
 mod edge;
 mod extent;
 mod meta;
+mod region;
+mod side;
 mod surface;
 mod trim;
+
+pub use extent::extent;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -190,6 +194,14 @@ pub enum AdjustmentCode {
     TrimmedAtTolerance,
     /// A face or loop used a second time in one body has a derived ID there.
     EntityUsedTwice,
+    /// A closed shell showed its inside to the outside, or a void its outside, and was turned round;
+    /// the value is the number of its faces.
+    ShellTurned,
+    /// The bounds of a face on a ball or a ring run against those of all its neighbours in the file; the
+    /// body has them the other way round.
+    BoundsTurned,
+    /// It could not be seen on which side of a closed shell the material is.
+    SideUnknown,
 }
 
 impl AdjustmentCode {
@@ -205,6 +217,9 @@ impl AdjustmentCode {
             AdjustmentCode::SeveralOuterBounds => "several_outer_bounds",
             AdjustmentCode::TrimmedAtTolerance => "trimmed_at_tolerance",
             AdjustmentCode::EntityUsedTwice => "entity_used_twice",
+            AdjustmentCode::ShellTurned => "shell_turned",
+            AdjustmentCode::BoundsTurned => "bounds_turned",
+            AdjustmentCode::SideUnknown => "side_unknown",
         }
     }
 }
@@ -253,8 +268,19 @@ pub struct StepBody {
     /// The error of each face whose surface is approximated.
     pub approximations: BTreeMap<u64, Approx>,
     /// The smallest and largest coordinates, metres; found on B-spline faces by search, so a
-    /// statement for people and not a bound. `None` when nothing could be evaluated.
+    /// statement for people and not a bound. `None` when a face whose boundary is not known could
+    /// reach further than everything that is known.
     pub extent_m: Option<([f64; 3], [f64; 3])>,
+    /// Faces that no point can be compared with, by entity number, with the reason:
+    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point` or `not_evaluated`.
+    pub blind: Vec<(u64, &'static str)>,
+    /// Faces of which the file contradicts itself about the side the material is on. A deviation from
+    /// such a body can have the wrong sign, so nobody may measure on it when there are any.
+    pub turned: BTreeSet<u64>,
+    /// Faces on a ball, a ring or a closed spline surface of which nothing in the shape says that the part
+    /// is meant that the file names: the larger one, or any when the shell is inside out. A deviation from
+    /// this body can have the wrong sign, or be measured to a surface that the part does not have.
+    pub unsure: BTreeSet<u64>,
     /// The defects GEO.CAD.TOPO.VALID found at `tolerance_m`; `Err` holds its code when it could
     /// not run.
     pub validation: Result<ValidationReport, &'static str>,
@@ -589,14 +615,25 @@ pub fn build_bodies(
             seen.insert(s.entity);
             seen.extend(s.faces.iter().map(|f| f.0));
         }
-        let made = body::build(&mut run, &shells, tolerance, body_id(root.entity), omitted, &mut seen)?;
+        let source = body::Source {
+            bounds: &BTreeSet::new(),
+            entity: root.entity,
+            shells: &shells,
+            solid: root.kind == BodyKind::Solid,
+            tol: tolerance,
+            id: body_id(root.entity),
+        };
+        let made = body::build(&mut run, &source, &omitted, &mut seen)?;
         match made {
             Ok(b) => {
                 let faces = b.faces.iter().map(|&n| (n, looks.face(file, n, root.entity))).collect();
                 let inst = file.get(root.entity);
                 run.step(root.entity, 0)?;
                 out.bodies.push(StepBody {
-                    extent_m: extent::extent(&b.body),
+                    extent_m: b.extent_m,
+                    blind: b.blind,
+                    turned: b.turned,
+                    unsure: b.unsure,
                     entity: root.entity,
                     kind: root.kind,
                     name: inst.map(name_of).unwrap_or_default(),

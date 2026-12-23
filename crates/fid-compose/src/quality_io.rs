@@ -2,7 +2,8 @@
 //! bus snapshot. IO.REG prepares writes and the commit hook publishes them.
 mod features;
 use crate::{
-    interop::{bad, file, imports, register, root_set, staged_export, who, Fields, Host, Reply},
+    assets::reference,
+    interop::{bad, file, formats, register, root_set, staged_export, who, Fields, Host, Reply},
     FreeParts, ProjectParts,
 };
 use fid_bus::{
@@ -14,10 +15,7 @@ use fid_canon::CValue::{self, Bool, Obj, Str};
 use fid_io_cad_export::stepw;
 use fid_io_mesh::{score_command, tmf};
 use fid_io_reg::{
-    env::{
-        export::{ExportEnv, ExportRun},
-        import::{ImportEnv, MemoryBlobs},
-    },
+    env::export::{ExportEnv, ExportRun},
     Budget, Registry,
 };
 use fid_io_score::formats::Formats;
@@ -30,6 +28,7 @@ pub(crate) fn cad(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusE
 }
 pub(crate) fn mesh(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     register(set, parts, tmf::command_defs().map_err(bad)?, run)?;
+    crate::interop::formats::meshes(set, parts)?;
     score(set, &parts.free)
 }
 pub(crate) fn score(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
@@ -64,7 +63,12 @@ impl Handler for Read {
     }
 }
 
-fn diagnostic(e: tmf::Error) -> BusError {
+pub(crate) fn diagnostic(e: tmf::Error) -> BusError {
+    if let Some(text) = e.text {
+        let text = format!("{}: {text}", e.code);
+        let conflict = (e.code == "id_collision").then(|| BusError::from_wire("conflict", e.code, &text)).flatten();
+        return conflict.unwrap_or_else(|| bad(&text));
+    }
     match e.limit {
         Some(kind) => bad(format!("{} {kind}", e.code)),
         None => bad(e.code),
@@ -89,19 +93,22 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     tmf::register(&mut reg).map_err(bad)?;
     if host.id == tmf::IMPORT {
-        let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
-        let mut blobs = MemoryBlobs::default();
-        let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
-        return imports::staged_import(&plan, blobs);
+        return formats::import_3mf(host, view, tree, ctx, &value);
     }
-    let env = ExportEnv::new(&reg, &roots, who(ctx));
     let p = tmf::export_params(&value).map_err(diagnostic)?;
+    let mut env = ExportEnv::new(&reg, &roots, who(ctx));
+    env.notes = formats::notes(view, &p.source)?;
     let mut budget = Budget::new(who(ctx), &Default::default()).map_err(bad)?;
     let mut items = vec![];
     for id in tmf::export_ids(&p) {
         let id = Uuid::parse(id).map_err(|_| bad("invalid mesh ID"))?;
-        let (_, body) = fid_geo_cmd::valued::current_value(view, &id, "geo.mesh", &tree.active_stage())?;
-        let bytes = imports::mesh_blob(body)?;
+        // What a scan command made has no payload of its own.
+        let found = reference(view, &id, Some(&tree.active_stage()))?;
+        let bytes = found.map(|found| formats::assets(host)?.payload(view, &found)).transpose()?;
+        let Some(bytes) = bytes.filter(|b| b.starts_with(b"FID3MF01")) else {
+            items.push(tmf::item_of(formats::geometry(host, view, tree, ctx, &id.to_string())?).map_err(diagnostic)?);
+            continue;
+        };
         budget.charge_bytes(bytes.len() as u64).map_err(bad)?;
         items.push(tmf::decode_item(&bytes, &mut budget).map_err(diagnostic)?);
     }

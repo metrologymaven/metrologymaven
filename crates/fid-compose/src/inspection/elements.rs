@@ -6,7 +6,11 @@
 //! made of them, never change under one ID, so their digest is only checked.
 
 use super::{text, V};
-use crate::{sources::ProjectParts, TreeSnapshot};
+use crate::{
+    assets::{self, Asset},
+    sources::ProjectParts,
+    TreeSnapshot,
+};
 use fid_align::{
     library::{Selector, ELEMENT_PARAMS},
     rps_run::{CadSource, Cloud, Feature, Sources, Surface},
@@ -46,6 +50,8 @@ pub(super) struct Elements {
 enum Loaded {
     Points(PointSet),
     Mesh(Mesh),
+    /// An imported mesh, searchable already.
+    Surface(Arc<Surface>),
     Feature(FittedFeature, Option<f64>),
     Cad(Box<fid_geo_cad::Body>, FrameRef),
 }
@@ -119,6 +125,20 @@ impl Elements {
 
     fn tree(&self, view: &dyn StateView) -> Result<Arc<fid_project_cmd::tree::TreeState>, BusError> {
         self.tree.as_ref().ok_or_else(|| broken("no element tree"))?(view)
+    }
+
+    /// Imported geometry, whose payload is in the project store. It is the same in every stage.
+    fn imported(&self, view: &dyn StateView, ctx: &HandlerCtx, id: &Uuid) -> Result<Option<Loaded>, BusError> {
+        let Some(found) = assets::reference(view, id, None)? else { return Ok(None) };
+        let store = self.scan.as_ref().ok_or_else(|| broken("no project store"))?.assets();
+        Ok(Some(match store.load(view, &found, ctx.cancel())? {
+            Asset::Mesh(_) => Loaded::Surface(store.surface(view, &found, ctx.cancel())?),
+            Asset::Cloud(c) => {
+                let points = PointSet::new(c.frame(), c.buffer().clone(), c.attributes().clone());
+                Loaded::Points(points.map_err(|_| broken("cloud"))?)
+            }
+            Asset::Cad(body) => Loaded::Cad(Box::new((*body).clone()), assets::WORLD),
+        }))
     }
 
     /// The digest of what an element is now, `None` when it is gone from the active stage.
@@ -206,7 +226,11 @@ impl Elements {
                 let why = format!("element_unsupported: {id} is of type {}", element.type_id());
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             };
-            (digest, value(view, &digest)?.ok_or_else(why)?)
+            let loaded = match self.imported(view, ctx, &id)? {
+                Some(loaded) => Some(loaded),
+                None => value(view, &digest)?,
+            };
+            (digest, loaded.ok_or_else(why)?)
         } else {
             let found = self.outside(view, Some(ctx), &id)?.ok_or_else(|| unknown(&id.to_string()))?;
             if at.is_some_and(|at| at != found.0) {
@@ -227,6 +251,11 @@ impl Elements {
                 let (frame, points) = (mesh.frame(), mesh.vertices_to_point_set());
                 sources.points.insert(id, Arc::new(Cloud { digest, points }));
                 surfaces.insert(id, Arc::new(Surface { digest, mesh, bvh, frame }));
+            }
+            Loaded::Surface(surface) => {
+                let points = surface.mesh.vertices_to_point_set();
+                sources.points.insert(id, Arc::new(Cloud { digest, points }));
+                surfaces.insert(id, surface);
             }
             Loaded::Feature(feature, extent) => {
                 sources.features.insert(id, Feature { digest, feature, extent });
