@@ -16,5 +16,9 @@ fid-kci = { path = "../fid-kci" }
 fid-kunc = { path = "../fid-kunc" }
 fid-solv = { path = "../fid-solv" }
 
+# The build script names the sources (D-128): SHA-256.
+[build-dependencies]
+fid-kci = { path = "../fid-kci" }
+
 [lints]
 workspace = true
