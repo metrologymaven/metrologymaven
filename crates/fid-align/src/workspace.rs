@@ -135,10 +135,34 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
 }
 /// Whether an entry that was made again is the recorded one. Until 2026-12-23 a call could be made with `-0.0`; the
 /// result kept the sign and the parameters in the entry did not, so that no project with such an entry could be read.
-/// The two zeros are the same place, so this difference is none.
+/// The two zeros are the same place, so in a result this difference is none. Every other one is.
 pub(crate) fn same_entry(own: &[u8], recorded: &[u8]) -> bool {
-    let signless = |e: &[u8]| String::from_utf8_lossy(e).replace("0x8000000000000000", "0x0000000000000000");
-    own == recorded || signless(own) == signless(recorded)
+    if own == recorded {
+        return true;
+    }
+    let (Ok(V::Obj(mut own)), Ok(V::Obj(mut recorded))) = (fid_canon::parse(own), fid_canon::parse(recorded)) else {
+        return false;
+    };
+    let results = (own.remove("result"), recorded.remove("result"));
+    own == recorded && matches!(results, (Some(a), Some(b)) if same_but_for_zeros(&a, &b))
+}
+/// Whether two results differ at most in the sign of zeros: in a number written by its bits, and in the record of a
+/// length that was converted.
+fn same_but_for_zeros(a: &V, b: &V) -> bool {
+    const ZEROS: [&str; 2] = ["0x0000000000000000", "0x8000000000000000"];
+    let zero = |o: &Fields| {
+        let is = |k: &str, any: [&str; 2]| matches!(o.get(k), Some(V::Str(s)) if any.contains(&s.as_str()));
+        o.len() == 3 && is("si_hex", ["0000000000000000", "8000000000000000"]) && is("text", ["0", "-0"])
+    };
+    match (a, b) {
+        (V::Str(x), V::Str(y)) => x == y || [x, y].iter().all(|s| ZEROS.contains(&s.as_str())),
+        (V::Arr(x), V::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_but_for_zeros(x, y)),
+        (V::Obj(x), V::Obj(y)) if zero(x) && zero(y) => x.get("unit") == y.get("unit"),
+        (V::Obj(x), V::Obj(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|((k, x), (l, y))| k == l && same_but_for_zeros(x, y))
+        }
+        _ => a == b,
+    }
 }
 
 pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
