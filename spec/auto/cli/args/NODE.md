@@ -54,7 +54,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **REQ-AUTO.CLI.ARGS-010** Where a parameter takes a length, an area or an angle as a text or with its unit in another parameter, the parser shall apply REQ-002, REQ-008 and REQ-009 to it as well.
 - **REQ-AUTO.CLI.ARGS-011** The parser shall take a list of numbers as one text with commas between the values, such as `--at 30mm,20mm,20mm`, and as the flag once for each value, with the unit rules for each value; if it cannot read a value, then it shall say how a list is written.
 - **REQ-AUTO.CLI.ARGS-012** A length, an area or an angle in JSON that is typed as a flag shall have its unit, as a text such as `"1mm"` or beside the value, unless it is zero; where the command has no place for it, the parser shall refuse the parameter and name `--params`. In a file, for `--params` or for a parameter, such numbers are in the units of the schema.
-- **REQ-AUTO.CLI.ARGS-013** When a change to one step of a program is typed as JSON, the parser shall ask the program for the command of that step before it sends the change, and shall treat the arguments in it as flags of that command.
+- **REQ-AUTO.CLI.ARGS-013** When a change to one step of a program is typed as JSON, the parser shall ask the program for the command of that step before it sends the change, and shall treat the arguments in it as flags of that command. For a command that this version does not know, typed in a step or in a patch, it shall refuse a number without a unit and name `--params`.
 
 ## Acceptance criteria
 
