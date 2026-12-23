@@ -162,6 +162,8 @@ impl BlobSource for StoreBlobs<'_> {
             Err(CasError::NotFound(_)) => Ok(BlobState::Missing),
             Err(CasError::Integrity(_)) => Ok(BlobState::Corrupt),
             Err(CasError::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(ReadError::Cancelled),
+            // What the user may not read is no damage. Anything else in its place is not the blob.
+            Err(CasError::Io(e)) if e.kind() != std::io::ErrorKind::PermissionDenied => Ok(BlobState::Corrupt),
             Err(e) => Err(storage(&format!("check blob {digest}"), e)),
         }
     }
@@ -173,13 +175,21 @@ impl BlobSource for StoreBlobs<'_> {
             // A link, directory or device where the blob should be: not the blob's content.
             Ok(_) => return Ok(Some(Vec::new())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(storage(&format!("stat payload {digest}"), e)),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(storage(&format!("stat payload {digest}"), e))
+            }
+            Err(_) => return Ok(Some(Vec::new())),
         }
-        let file = fs::File::open(&path).map_err(|e| storage(&format!("open payload {digest}"), e))?;
         let mut bytes = Vec::new();
         let limit = u64::try_from(MAX_PAYLOAD_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-        file.take(limit).read_to_end(&mut bytes).map_err(|e| storage(&format!("read payload {digest}"), e))?;
-        Ok(Some(bytes))
+        match fs::File::open(&path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
+            Ok(_) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                Err(storage(&format!("read payload {digest}"), e))
+            }
+            // The disk gives no content for it.
+            Err(_) => Ok(Some(Vec::new())),
+        }
     }
 }
 
@@ -297,7 +307,27 @@ const HEAD_ENTRIES_SQL: &str = concat!(
 /// an entry which is not there count as damage as well (REQ-013 to REQ-016). A verification from a later entry
 /// on, or against a trusted head, is that of [`verify_store`].
 pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
-    let mut report = verify_store(store, stream, opts)?;
+    let first = verify_store(store, stream, opts);
+    // A blob table that no program has written ends that walk with a refusal, and this one names it.
+    let refused = matches!(first, Err(ReadError::InputLimit(_)));
+    if refused && opts.from_seq.is_none_or(|n| n <= 1) && opts.trusted.is_none() {
+        let mut damage = Damage::new();
+        walk_all(store, stream, opts, &mut damage, None)
+            .or_else(|_| first.as_ref().map(|_| ()).map_err(Clone::clone))?;
+        if damage.count == 0 {
+            return first;
+        }
+        others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+        return Ok(VerifyReport {
+            stream: stream.to_string(),
+            from_seq: 1,
+            anchor: super::Anchor::Genesis,
+            failure: damage.first.first().cloned(),
+            checked: super::Checked::default(),
+            damage: Some(Box::new(damage)),
+        });
+    }
+    let mut report = first?;
     if opts.from_seq.is_some_and(|n| n > 1) || opts.trusted.is_some() {
         return Ok(report);
     }
@@ -320,11 +350,44 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
 }
 
 /// Reads the entries of a damaged journal for `reading` ([`Reading`]). The damage comes back as in
-/// [`verify_whole_store`], for the entries only.
+/// [`verify_whole_store`].
 pub fn read_damaged_store(store: &Store, stream: &str, reading: &mut Reading<'_>) -> Result<Damage, ReadError> {
     let mut damage = Damage::new();
     walk_all(store, stream, &VerifyOptions::default(), &mut damage, Some(reading))?;
+    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
     Ok(damage)
+}
+
+/// The first thing that keeps the state of a journal from being read as if it were whole: a header, a column
+/// or a link that does not fit, an entry without the row of its payload, a checkpoint or a head that names an
+/// entry which is not there. No blob is read, so this takes as long as opening the project for writing.
+pub fn first_failure(store: &Store, stream: &str) -> Result<Option<super::Failure>, ReadError> {
+    let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
+    let found = store.read(|conn| {
+        let mut payload = conn.prepare("SELECT 1 FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
+        let mut st = conn.prepare(ROWS_SQL)?;
+        let mut rows = st.query([i64::MIN, header_cap, i64::MAX])?;
+        let (mut seq, mut prev) = (1u64, crate::entry::GENESIS_PREV);
+        while let Some(r) = rows.next()? {
+            let row = stored((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?));
+            match super::check_linked(&row, seq, stream, &prev) {
+                Ok((_, hash)) => prev = hash,
+                Err(f) => return Ok(Some(f)),
+            }
+            if !payload.exists([row.hash.as_str()])? {
+                let f = super::found(FailureKind::Blob, "payload_ref_missing", "no payload blob row");
+                return Ok(Some(super::located(stream, Some(seq), f)));
+            }
+            seq = seq.saturating_add(1);
+        }
+        Ok(None)
+    });
+    if let Some(f) = found.map_err(|e| storage("read entries", e))? {
+        return Ok(Some(f));
+    }
+    let mut damage = Damage::new();
+    others(store, stream, &mut damage).map_err(|e| storage("check the other tables", e))?;
+    Ok(damage.first.into_iter().next())
 }
 
 /// The entries, for [`verify_whole_store`].

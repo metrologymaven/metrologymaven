@@ -114,7 +114,8 @@ fn command(name: &str, args: &CValue, event: CValue) -> CommandDraft {
         events: vec![event],
         inputs: Vec::new(),
         consumed_r1: Vec::new(),
-        outputs: vec![OutputDigest { entity: Some("e".to_string()), digest }],
+        // Each element of the world is one of its own.
+        outputs: vec![OutputDigest { entity: Some(format!("e-{}", st(&obj(args)["id"]))), digest }],
         algorithms: Vec::new(),
         event_sources: Vec::new(),
         replay: Some(Box::new(ReplayRecord {
@@ -493,8 +494,9 @@ fn ac6_a_cancel_is_seen_at_every_look() {
             Err(e) => panic!("{e}"),
         }
     }
-    // Once before anything, once for the target, and for each entry when it is checked and when it runs.
-    assert_eq!(looks, 14);
+    // Once before anything, once for the target, for each entry when it is checked and when it runs, and for
+    // each of the three on the target, whose changes are compared with those of the steps.
+    assert_eq!(looks, 17);
 }
 
 /// REQ-008: a cancel is seen within 1,024 entries of the target.
@@ -515,7 +517,8 @@ fn ac6_a_cancel_is_seen_on_a_long_target() {
     }
     let looks = Looks(Cell::new(0));
     rebase(&j.history, &j, source, target, &mut Copy::new(world), Limits::default(), &looks).unwrap();
-    assert_eq!(looks.0.get(), 6);
+    // And at each of the 2,100, when it is read.
+    assert_eq!(looks.0.get(), 6 + 2_100);
 }
 
 struct Looks(Cell<usize>);

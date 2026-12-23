@@ -171,6 +171,9 @@ pub struct RebaseStep {
     pub undone_on_target: bool,
     /// Its arguments were chosen after a reading of the branch, which the target may answer differently.
     pub used_a_reading: bool,
+    /// The entries of the target since the ancestor that wrote an element which this step writes as well: the
+    /// step goes over what they did, also if its result is the same as on the branch.
+    pub over: Vec<Digest>,
 }
 
 /// A command of the branch that changes nothing in the project, so that it has no draft.
@@ -234,10 +237,10 @@ impl RebaseResult {
     }
 
     /// Whether a person has to be told more than that the commands run on the target: a step with another
-    /// result, after a reading, or one that was undone there, or anything in the other lists.
+    /// result, after a reading, over a change of the target, or one that was undone there, or anything in the other lists.
     pub fn to_show(&self) -> bool {
         self.changed().next().is_some()
-            || self.steps.iter().any(|s| s.undone_on_target || s.used_a_reading)
+            || self.steps.iter().any(|s| s.undone_on_target || s.used_a_reading || !s.over.is_empty())
             || !(self.left_out.is_empty() && self.taken.is_empty() && self.kept.is_empty())
             || self.conflict.is_some()
     }
@@ -257,6 +260,7 @@ impl RebaseResult {
                 ("before", hash(&s.before)),
                 ("command", text(&s.command)),
                 ("outcome", text(s.outcome.as_str())),
+                ("over", CValue::Arr(s.over.iter().map(hash).collect())),
                 ("source_entry", hash(&s.source_entry)),
                 ("undone_on_target", CValue::Bool(s.undone_on_target)),
                 ("used_a_reading", CValue::Bool(s.used_a_reading)),
@@ -646,6 +650,18 @@ pub fn rebase(
         }
     }
 
+    // The last change of each element on the target that is no work of the branch.
+    let own: BTreeSet<Digest> = way.iter().map(|entry| history.origin(entry)).collect();
+    let mut changed_there: BTreeMap<String, Digest> = BTreeMap::new();
+    for entry in theirs.get(shared..).unwrap_or_default() {
+        if own.contains(&history.origin(entry)) {
+            continue;
+        }
+        let there = read(entry)?;
+        let HeaderBody::Command(command) = &there.header().body else { continue };
+        changed_there.extend(command.outputs.iter().filter_map(|o| Some((o.entity.clone()?, *entry))));
+    }
+
     let mut bytes = 0usize;
     for hash in way {
         let entry = read(hash)?;
@@ -700,6 +716,13 @@ pub fn rebase(
         }
         let used_a_reading = matches!(&entry.header().body, HeaderBody::Command(c) if readings(c).next().is_some());
         let undone_on_target = undone_there.contains(&history.origin(hash));
+        let over: BTreeSet<Digest> = match &draft.body {
+            DraftBody::Command(new) => {
+                let written = new.outputs.iter().filter_map(|o| o.entity.as_ref());
+                written.filter_map(|id| changed_there.get(id)).copied().collect()
+            }
+            _ => BTreeSet::new(),
+        };
         result.steps.push(RebaseStep {
             source_entry: *hash,
             command,
@@ -709,6 +732,7 @@ pub fn rebase(
             after,
             undone_on_target,
             used_a_reading,
+            over: over.into_iter().collect(),
         });
     }
     Ok(result)

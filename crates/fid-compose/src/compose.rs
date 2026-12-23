@@ -57,7 +57,7 @@ use fid_journal::promote::{Mode, PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_P
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{
-    list_store, verify_whole_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport,
+    first_failure, list_store, verify_whole_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport,
 };
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
@@ -536,12 +536,12 @@ impl Composition {
         Ok(set)
     }
 
-    /// The inputs of every handler that this composition's host supplied and no entry holds.
     /// What every record of this program says of the project and its rules.
     fn replay_context(&self, namespace: Uuid) -> BTreeMap<String, String> {
         [("namespace".to_string(), namespace.to_string()), (POLICY.to_string(), policy_rules())].into()
     }
 
+    /// The inputs of every handler that this composition's host supplied and no entry holds.
     fn host_gaps(&self) -> Vec<&'static str> {
         [
             (self.geometry_loader.is_some(), crate::observe::HOST_GEOMETRY),
@@ -680,6 +680,13 @@ impl Composition {
             let base = base_of(left.namespace)?;
             (left.head(WORKING_BRANCH), held, base, (left.namespace, left.project, true), Some(Arc::new(left)))
         } else {
+            if again.is_none() {
+                // What the fold below does not meet, as a lost end, must not look like the whole either.
+                let first = first_failure(&scan, RECORD_STREAM).map_err(|e| invariant(&e.to_string()))?;
+                if let Some(f) = first {
+                    return Err(invariant(&f.to_string()));
+                }
+            }
             // Read first: what is written during the fold moves the head on.
             let at = head_of(&scan, WORKING_BRANCH)?;
             let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
@@ -1893,8 +1900,10 @@ impl Past {
     }
 
     fn payloads_of(&self, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
-        let all = payloads_of(&self.store, path)?;
-        Ok(self.left.as_ref().map_or(all.clone(), |left| left.of(all)))
+        match &self.left {
+            Some(left) => payloads_of(&self.store, &left.of(path)),
+            None => payloads_of(&self.store, path),
+        }
     }
 
     fn head_payloads(&self, branch: &str) -> Result<Vec<(String, String)>, BusError> {

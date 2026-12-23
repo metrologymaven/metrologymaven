@@ -24,7 +24,7 @@ use fid_journal::verify::{
 };
 use fid_journal::{parse_digest, EntryHeader, GENESIS_PREV};
 use fid_journal_cmd::{register_history, HistorySource};
-use fid_project::lifecycle::{IdentityReader, JournalEntry, PROJECT_IDENTIFIED};
+use fid_project::lifecycle::{IdentityReader, JournalEntry, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED};
 use fid_project::Uuid;
 use fid_store::Store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,12 +43,21 @@ impl HistorySource for OnlyHistory {
     }
 }
 
+/// What a refusal says of reading what is left.
+pub(crate) enum Rest {
+    /// Nobody has asked for it.
+    Unasked,
+    /// It was asked for, and this is why there is nothing.
+    None(BusError),
+    /// Nothing, as here nobody can ask for it.
+    Unsaid,
+}
+
 /// Why the state of a project cannot be read. The journal is looked at when somebody is told.
 struct Reason {
     store: Arc<Store>,
     error: BusError,
-    /// Whether somebody could read what is left.
-    rest: bool,
+    rest: Rest,
     told: OnceLock<BusError>,
 }
 
@@ -63,13 +72,13 @@ impl Handler for Refused {
         _: &HandlerCtx,
     ) -> Result<Vec<Event>, HandlerError> {
         let Reason { store, error, rest, told } = &*self.0;
-        Err(HandlerError::Refused(told.get_or_init(|| tell(store, error.clone(), *rest)).clone()))
+        Err(HandlerError::Refused(told.get_or_init(|| tell(store, error.clone(), rest)).clone()))
     }
 }
 
 /// `e`, which came up when the project in `store` was read, with the damage of the journal if it has any: the
 /// first entry, how many there are, and what a person can do. Anything else than damage stays as it is.
-pub(crate) fn tell(store: &Store, e: BusError, rest: bool) -> BusError {
+pub(crate) fn tell(store: &Store, e: BusError, rest: &Rest) -> BusError {
     if !matches!(e, BusError::Internal(..)) {
         return e;
     }
@@ -89,7 +98,12 @@ pub(crate) fn tell(store: &Store, e: BusError, rest: bool) -> BusError {
         "the project is damaged and its content cannot be read: {what}; entries that depend on them: {}. \
          `fid journal verify-chain` names them. Nothing was changed. The way back is a sound copy of the project{}",
         damage.dependants.count,
-        if rest { "; with --damaged, a reading command of fid shows what is left of this one" } else { "" }
+        match rest {
+            Rest::Unasked => "; with --damaged, a reading command of fid shows what is left of this one".to_string(),
+            Rest::None(why) =>
+                format!(". What is left of this one cannot be shown: {}", why.detail().as_untrusted_str()),
+            Rest::Unsaid => String::new(),
+        }
     );
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text))
 }
@@ -104,12 +118,11 @@ impl Composition {
     }
 
     /// The bus of a project that is open for reading and whose state could not be read because of `error`.
-    /// `rest` says whether what is left of it could be read.
     pub(crate) fn unreadable_project(
         &self,
         store: Arc<Store>,
         error: BusError,
-        rest: bool,
+        rest: Rest,
     ) -> Result<ComposedProject, BusError> {
         let mut set = self.free_sources()?;
         let history: Arc<dyn HistorySource> = Arc::new(OnlyHistory(Arc::clone(&store)));
@@ -141,6 +154,8 @@ impl Composition {
 
 /// How many entries that do not apply without the damaged ones are looked for. Each takes another reading.
 const MAX_UNUSABLE: usize = 16;
+/// How many elements that may be out of date a warning names.
+const MAX_OLD: usize = 10;
 
 /// What the sound entries of a damaged project give.
 pub(crate) struct Left {
@@ -159,9 +174,8 @@ pub(crate) struct Left {
 
 impl Left {
     /// Without the entries that are left out.
-    pub(super) fn of(&self, payloads: Vec<(String, String)>) -> Vec<(String, String)> {
-        let out = |hash: &str| parse_digest(hash).is_some_and(|d| self.out.contains(&d.0));
-        payloads.into_iter().filter(|(hash, _)| !out(hash)).collect()
+    pub(super) fn of(&self, path: &[fid_types::Digest]) -> Vec<fid_types::Digest> {
+        path.iter().filter(|entry| !self.out.contains(&entry.to_bytes())).copied().collect()
     }
 
     pub(super) fn head(&self, branch: &str) -> Digest {
@@ -209,10 +223,18 @@ struct Walk {
     identity: Option<(Uuid, Uuid)>,
     /// Entries that follow from one without a header.
     adrift: u64,
-    /// The first entry that has no place in the undo tree without the others.
-    unusable: Option<u64>,
+    /// Entries that have no place in the undo tree without the others.
+    unplaced: BTreeSet<u64>,
+    /// The elements that sound entries wrote.
+    written: BTreeSet<String>,
     seqs: BTreeMap<[u8; 32], u64>,
+    /// The entries with a change of the layers and groups ([`CHAINED`]).
+    chained: BTreeSet<u64>,
 }
+
+/// An event of this type holds the digest of all layers and groups after it, so without one of them no later one
+/// applies.
+const CHAINED: &str = "CadCollectionsChanged";
 
 /// Whether the entry gives a project its identity, or may have given it one.
 fn identifies(entry: &Walked<'_>) -> bool {
@@ -221,8 +243,15 @@ fn identifies(entry: &Walked<'_>) -> bool {
         let of = |id: &str| command.get("id") == Some(&CValue::Str(id.to_string()));
         return of("project.create_project") || of("project.save_project_as");
     }
+    // A new project and a saved copy have each its own event.
+    has_event(entry, &[PROJECT_IDENTIFIED, PROJECT_COPIED_FROM])
+}
+
+/// Whether the entry has an event of one of `types`.
+fn has_event(entry: &Walked<'_>, types: &[&str]) -> bool {
     let Some(CValue::Arr(events)) = entry.payload.and_then(|p| p.get("events")) else { return false };
-    events.iter().any(|e| matches!(e, CValue::Obj(e) if e.get("type") == Some(&CValue::Str(PROJECT_IDENTIFIED.into()))))
+    let of = |e: &CValue| matches!(e, CValue::Obj(e) if matches!(e.get("type"), Some(CValue::Str(t)) if types.contains(&t.as_str())));
+    events.iter().any(of)
 }
 
 impl Composition {
@@ -234,8 +263,8 @@ impl Composition {
         undoable: &BTreeSet<String>,
         held: &dyn Fn(Uuid, Vec<(String, String)>) -> Result<Held, BusError>,
     ) -> Result<(Left, Held), BusError> {
-        let mut unusable = BTreeSet::new();
-        while unusable.len() <= MAX_UNUSABLE {
+        let (mut unusable, mut unplaced) = (BTreeSet::new(), BTreeSet::new());
+        for _ in 0..=MAX_UNUSABLE {
             let mut identity = Some(IdentityReader::new(fid_project_cmd::lifecycle::StoreRecordBlobs(store.blobs())));
             let mut walk = Walk {
                 tree: UndoTree::new(),
@@ -244,8 +273,10 @@ impl Composition {
                 tail: None,
                 identity: None,
                 adrift: 0,
-                unusable: None,
+                unplaced: BTreeSet::new(),
+                written: BTreeSet::new(),
                 seqs: BTreeMap::new(),
+                chained: BTreeSet::new(),
             };
             let mut each = |entry: Walked<'_>, standing: Standing| {
                 let header = CValue::Obj(entry.header.clone());
@@ -273,21 +304,35 @@ impl Composition {
                 if standing == Standing::Lost {
                     walk.out.insert(header.hash.0);
                 }
+                if unplaced.contains(&entry.seq) {
+                    return;
+                }
+                if let (Standing::Sound, fid_journal::HeaderBody::Command(command)) = (standing, &header.body) {
+                    walk.written.extend(command.outputs.iter().filter_map(|o| o.entity.clone()));
+                }
                 let known = walk.tree.apply_header(&header, |id, major| undoable.contains(&format!("{id}@{major}")));
                 if known.is_err() {
-                    walk.unusable.get_or_insert(entry.seq);
+                    walk.unplaced.insert(entry.seq);
                     return;
                 }
                 walk.seqs.insert(header.hash.0, entry.seq);
+                if has_event(&entry, &[CHAINED]) {
+                    walk.chained.insert(entry.seq);
+                }
                 walk.heads.insert(entry.branch.to_string(), header.hash);
                 walk.tail = Some((entry.seq, header.hash));
             };
-            let mut reading = Reading { unusable: &unusable, each: &mut each, lost: BTreeMap::new(), unknown: 0 };
+            let skipped: BTreeSet<u64> = unusable.union(&unplaced).copied().collect();
+            let mut reading = Reading::new(&skipped, &mut each);
             let damage = read_damaged_store(store, RECORD_STREAM, &mut reading);
             let damage = damage.map_err(|e| invariant(&e.to_string()))?;
-            let (lost, unknown) = (reading.lost, reading.unknown);
-            if walk.unusable.is_some_and(|seq| unusable.insert(seq)) {
+            let Reading { lost, unknown, made, traceless, .. } = reading;
+            if !walk.unplaced.is_empty() {
+                unplaced.append(&mut walk.unplaced);
                 continue;
+            }
+            if made {
+                walk.identity = None;
             }
             let Some((namespace, project)) = walk.identity else {
                 return Err(invariant("the entry that made the project is damaged, or one before it"));
@@ -302,10 +347,30 @@ impl Composition {
                 (None, Some(seq)) => format!("the content of entry {seq} is not there"),
                 (None, None) => return Err(invariant("nothing in the journal is damaged, and it cannot be read")),
             };
-            let said = format!(
-                "The project is damaged, first {first}. What is shown is without {count} entries that are damaged or \
-                 depend on a damaged one; `fid journal verify-chain` names them"
-            );
+            let mut said = format!("The project is damaged, first {first}");
+            if count > 0 {
+                said +=
+                    &format!(". What is shown is without {count} entries that are damaged or depend on a damaged one");
+            }
+            if walk.adrift > 0 || unknown > 0 {
+                said +=
+                    ". It is the project as it was before an entry that is lost, so all of it may have changed since";
+            }
+            if traceless {
+                said += ". If the project is a saved copy, this may be a state of the one that it was copied from";
+            }
+            // Something that a lost entry changed or deleted is shown as it was before.
+            let old: Vec<&String> = walk.written.iter().filter(|id| lost.contains_key(*id)).collect();
+            if !old.is_empty() {
+                let named: Vec<&str> = old.iter().take(MAX_OLD).map(|id| id.as_str()).collect();
+                let more = if old.len() > MAX_OLD { ", ..." } else { "" };
+                said += &format!(
+                    ". A lost entry changed or deleted {} elements, and they are shown as they were before: {}{more}",
+                    old.len(),
+                    named.join(", ")
+                );
+            }
+            said += "; `fid journal verify-chain` names what is damaged";
             let left = Left {
                 out: walk.out,
                 lost,
@@ -320,7 +385,7 @@ impl Composition {
                 Some(head) => left.tree.path(&head).map_err(|e| invariant(&e.detail()))?,
                 None => Vec::new(),
             };
-            let payloads = left.of(payloads_of(store, &path)?);
+            let payloads = payloads_of(store, &left.of(&path))?;
             let whole = held(namespace, payloads.clone());
             let Err(e) = whole else { return Ok((left, whole?)) };
             // The first entry that does not apply: everything before it does.
@@ -333,8 +398,9 @@ impl Composition {
                 }
             }
             let seq = payloads.get(good).and_then(|(hash, _)| walk.seqs.get(&parse_digest(hash)?.0));
-            if !seq.is_some_and(|seq| unusable.insert(*seq)) {
-                return Err(e);
+            let Some(seq) = seq.filter(|seq| unusable.insert(**seq)) else { return Err(e) };
+            if walk.chained.contains(seq) {
+                unusable.extend(walk.chained.range(seq..));
             }
         }
         Err(invariant("too many entries do not apply without the damaged ones"))
@@ -343,7 +409,9 @@ impl Composition {
 
 /// The commands that make a document of the whole project, or a list or a copy of it that others use without
 /// this program. None says yet that something is missing.
-const OF_THE_WHOLE: [&str; 7] = [
+const OF_THE_WHOLE: [&str; 9] = [
+    "accept.",
+    "agent.compute_impact@",
     "export.qif_json@",
     "export.results_",
     "program.from_journal@",
@@ -361,6 +429,10 @@ struct OnTheRest {
 }
 
 impl OnTheRest {
+    fn also(&self, detail: &Detail) -> Detail {
+        Detail::new(&format!("{}. {}", detail.as_untrusted_str(), self.left.said))
+    }
+
     fn call<T>(
         &self,
         params: &ValidParams,
@@ -378,8 +450,11 @@ impl OnTheRest {
         }
         run(self.handler.as_ref()).map_err(|e| match e {
             HandlerError::Refused(BusError::Internal(reason, detail)) => {
-                let text = format!("{}. {}", detail.as_untrusted_str(), self.left.said);
-                HandlerError::Refused(BusError::Internal(reason, Detail::new(&text)))
+                HandlerError::Refused(BusError::Internal(reason, self.also(&detail)))
+            }
+            // It may be in what is missing.
+            HandlerError::Refused(BusError::NotFound(reason, detail)) => {
+                HandlerError::Refused(BusError::NotFound(reason, self.also(&detail)))
             }
             e => e,
         })

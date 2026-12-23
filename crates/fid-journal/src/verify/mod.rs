@@ -109,7 +109,7 @@ pub(crate) mod store;
 
 #[cfg(feature = "store")]
 pub use store::{
-    command_defs, damage_beside_newer, list_store, read_damaged_store, verify_store, verify_store_with,
+    command_defs, damage_beside_newer, first_failure, list_store, read_damaged_store, verify_store, verify_store_with,
     verify_whole_store, LIST_ENTRIES, VERIFY_CHAIN,
 };
 

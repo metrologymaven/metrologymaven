@@ -275,6 +275,32 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
             format!("blob/payload_ref_missing@{a}"),
         ),
         (
+            "branch",
+            Box::new(|p| sql(p, &format!("UPDATE entries SET branch = 'x' WHERE seq = {a}"))),
+            format!("hash/column_mismatch@{a}"),
+        ),
+        (
+            "blob_folder",
+            Box::new(|p| {
+                let file = blob(p, lab.at[3], "source");
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                cut(&blob(p, a, "payload"));
+            }),
+            format!("blob/corrupt@{}", lab.at[3]),
+        ),
+        (
+            "too_many_rows",
+            Box::new(|p| {
+                let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4100) \
+                            INSERT INTO entry_blobs SELECT (SELECT hash FROM entries WHERE seq = 4), 'ref', \
+                            'sha256:' || printf('%064x', i) FROM n";
+                sql(p, many);
+                cut(&blob(p, a, "payload"));
+            }),
+            "blob/bad_ref@4".into(),
+        ),
+        (
             "tail",
             Box::new(|p| sql(p, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)")),
             "link/head_past_chain@".into(),
@@ -292,22 +318,15 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
         assert!(damage(&v).contains(first), "{name}: {:?}", damage(&v));
         let failure = member(&v, &["failure"]);
         assert!(items(&v, &["damage", "first"]).contains(failure), "{name}: {failure:?} is not in {:?}", damage(&v));
-        if *name == "tail" {
-            continue; // Its state can be read (D-134, part 4 refuses to write).
-        }
-        let read = |command: &str, params: &[(&str, CValue)]| {
-            send(&mut session(&lab.base, Some((name, OpenMode::Read))), command, obj(params))
-        };
-        if ["stream", "header", "last_header", "row_gone", "payload_cut", "genesis_cut", "session_cut"].contains(name) {
-            let refused = read("project.list_elements@1", &[]);
-            let said = refused.error.as_ref().unwrap_or_else(|| panic!("{name}: {refused:?}")).message.clone();
-            assert!(
-                said.contains("the project is damaged") && said.contains("fid journal verify-chain"),
-                "{name}: {said}"
-            );
-        }
-        // Without the project the program still calculates.
-        assert_eq!(read("journal.list_entries@1", &[("to_seq", s("1"))]).outcome, Outcome::Computed, "{name}");
+        let refused = send(&mut session(&lab.base, Some((name, OpenMode::Read))), "project.list_elements@1", obj(&[]));
+        let said = refused.error.as_ref().unwrap_or_else(|| panic!("{name}: {refused:?}")).message.clone();
+        assert!(said.contains("the project is damaged") && said.contains("fid journal verify-chain"), "{name}: {said}");
+        let listed = send(
+            &mut session(&lab.base, Some((name, OpenMode::Read))),
+            "journal.list_entries@1",
+            obj(&[("to_seq", s("1"))]),
+        );
+        assert_eq!(listed.outcome, Outcome::Computed, "{name}");
         let written = new_host(&lab.base).open_project(handle(name), OpenMode::Write);
         assert!(written.is_err(), "{name} opened for writing");
         assert_eq!(content(&root), before, "{name}");
@@ -490,13 +509,155 @@ fn what_is_left_is_always_a_part_of_what_was_there() {
             // If the header of an entry is lost, the state is the one before it, also before the undo.
             let known = |e: &CValue| whole.get(&text(e, &["id"])) == Some(e) || (what != "cut" && *e == undone);
             assert!(left.iter().all(known), "{name}: {left:?}");
-            // The last entry can be gone without a trace but for the head, which the state does not need.
-            let quiet = what == "row" && seq == last;
-            assert!(quiet || said.contains("damaged") || left.len() == whole.len(), "{name}: {said:?} {left:?}");
+            assert!(said.contains("damaged"), "{name}: {said:?} {left:?}");
             drop(t);
             std::fs::remove_dir_all(root).unwrap();
         }
     }
     println!("{read} read and {refused} refused of {} entries", last);
     assert!(read > refused, "{read} read, {refused} refused");
+}
+
+/// A name that is in another list than the one that a warning gives is not enough: this is the case that must
+/// not pass as normal. An element that a lost entry changed is shown as it was, and the warning names it.
+#[test]
+fn an_element_whose_last_change_is_lost_is_named_as_old() {
+    let base = temp_dir("damaged-old");
+    let (named, _) = measured(&base);
+    let mut t = session(&base, Some(("p", OpenMode::Write)));
+    run(&mut t, "project.rename_element@1", &[("id", s(&named[0])), ("name", s("renamed"))]);
+    drop(t);
+    let lab = Lab { at: commands(&base.join("p")).into_iter().map(|(seq, _)| seq).collect(), base };
+    let last = *lab.at.last().unwrap();
+    let no_row = format!(
+        "DELETE FROM entry_blobs WHERE role = 'payload' AND entry_hash = (SELECT hash FROM entries WHERE seq = {last})"
+    );
+    let changes: [Change<'_>; 3] = [
+        ("cut", Box::new(|p: &Path| cut(&blob(p, last, "payload")))),
+        ("no_row", Box::new(|p: &Path| sql(p, &no_row))),
+        ("kind", Box::new(|p: &Path| sql(p, &format!("UPDATE entries SET kind = 'event' WHERE seq = {last}")))),
+    ];
+    for (name, change) in changes {
+        lab.changed(name, change);
+        let refused = send(&mut session(&lab.base, Some((name, OpenMode::Read))), "project.list_elements@1", obj(&[]));
+        assert_eq!(refused.outcome, Outcome::Failed, "{name}: the old name is shown as if it were the present one");
+        let (mut t, said) = rest(&lab.base, name);
+        assert_eq!(elements(&mut t).len(), 5, "{name}");
+        assert!(said.contains("shown as they were before") && said.contains(&named[0]), "{name}: {said}");
+    }
+}
+
+/// Two entries that delete say the same of what they deleted. That is no reason to call one a dependant.
+#[test]
+fn a_deletion_does_not_depend_on_another_one() {
+    let base = temp_dir("damaged-deleted");
+    measured(&base);
+    let mut t = session(&base, Some(("p", OpenMode::Write)));
+    let mut layer = |name: &str| {
+        run(&mut t, "geo.create_layer@1", &[("name", s(name))]);
+        let query = "SELECT seq, json_extract(CAST(header AS TEXT), '$.command.outputs[0].entity') FROM entries \
+                     WHERE kind = 'command' ORDER BY seq";
+        rows(&base.join("p"), query).pop().unwrap().1
+    };
+    let layers = [layer("LA"), layer("LB")];
+    for id in &layers {
+        run(&mut t, "geo.delete_layer@1", &[("layer", s(id))]);
+    }
+    // More than the entries that are looked for one by one.
+    for i in 0..21 {
+        run(&mut t, "geo.create_layer@1", &[("name", s(&format!("L{i}")))]);
+    }
+    drop(t);
+    let lab = Lab { at: commands(&base.join("p")).into_iter().map(|(seq, _)| seq).collect(), base };
+    let first = lab.at[lab.at.len() - 23];
+    lab.changed("cut", |p| cut(&blob(p, first, "payload")));
+    let v = verify(&lab.base, "cut");
+    assert_eq!(damage(&v), [format!("blob/corrupt@{first}")]);
+    assert_eq!(numbers(&v, &["damage", "dependants", "first"]), Vec::<u64>::new());
+    let (_, said) = rest(&lab.base, "cut");
+    // Each change of the layers holds the digest of all of them, so none after the lost one can be applied, and
+    // the person is told of both layers that are there again.
+    assert!(said.contains("without 23 entries") && layers.iter().all(|id| said.contains(id)), "{said}");
+}
+
+/// The whole row of an entry is something else, so nobody knows its branch: everything after it may depend on
+/// it, and every entry that is not applied is counted.
+#[test]
+fn an_entry_that_is_overwritten_leaves_everything_after_it_in_doubt() {
+    let lab = Lab::new("damaged-overwritten");
+    let (a, last) = (lab.at[1], *lab.at.last().unwrap());
+    let other = format!("sha256:{}", "7".repeat(64));
+    lab.changed("row", |p| {
+        sql(
+            p,
+            &format!(
+                "UPDATE entries SET header = x'7b7d', hash = '{other}', prev_hash = '{other}', branch = 'zz' WHERE seq = {a}"
+            ),
+        );
+    });
+    let v = verify(&lab.base, "row");
+    assert_eq!(numbers(&v, &["damage", "dependants", "first"]), ((a + 2)..=last).collect::<Vec<_>>());
+    // The entry after it names one that is not there.
+    assert_eq!(damage(&v)[1], format!("link/broken@{}", a + 1));
+    let (_, said) = rest(&lab.base, "row");
+    assert!(said.contains(&format!("without {} entries", last - a + 1)) && said.contains("saved copy"), "{said}");
+}
+
+/// A saved copy whose own first entry is lost must not pass as the project that it was copied from.
+#[test]
+fn a_copy_without_its_identity_is_not_the_original() {
+    let base = temp_dir("damaged-copy");
+    measured(&base);
+    let mut t = session(&base, Some(("p", OpenMode::Write)));
+    run(&mut t, "project.save_project_as@1", &[("target", s("root:work/q")), ("label", s("Copy"))]);
+    drop(t);
+    run(&mut session(&base, Some(("q", OpenMode::Write))), "project.create_group@1", &[("name", s("later"))]);
+    let of = commands(&base.join("q"));
+    let own = of.iter().rev().find(|(_, id)| id == "project.save_project_as").unwrap().0;
+    let changes: [Change<'_>; 4] = [
+        ("header", Box::new(|q: &Path| break_header(q, own))),
+        ("payload", Box::new(|q: &Path| cut(&blob(q, own, "payload")))),
+        ("session", Box::new(|q: &Path| break_header(q, own - 1))),
+        ("gone", Box::new(|q: &Path| sql(q, &format!("DELETE FROM entries WHERE seq = {own}")))),
+    ];
+    for (name, change) in changes {
+        let to = base.join(name);
+        assert!(std::process::Command::new("cp").arg("-r").args([&base.join("q"), &to]).status().unwrap().success());
+        change(&to);
+        let (mut t, said) = rest(&base, name);
+        let e = send(&mut t, "project.list_elements@1", obj(&[]));
+        if name == "gone" {
+            // Nothing tells what was there.
+            assert!(said.contains("saved copy"), "{said}");
+        } else {
+            let why = e.error.unwrap_or_else(|| panic!("{name}: {said}")).message;
+            assert!(why.contains("the entry that made the project is damaged"), "{name}: {why}");
+        }
+    }
+}
+
+/// With several rows of payloads gone after an undo, and with a lost end, what is left is still shown.
+#[test]
+fn several_losses_after_an_undo_and_a_lost_end_are_told() {
+    let base = temp_dir("damaged-several");
+    let (named, _) = measured(&base);
+    let lab = Lab { at: commands(&base.join("p")).into_iter().map(|(seq, _)| seq).collect(), base };
+    lab.changed("rows", |p| {
+        for seq in [lab.at[1], lab.at[4]] {
+            sql(
+                p,
+                &format!(
+                    "DELETE FROM entry_blobs WHERE role = 'payload' AND entry_hash = (SELECT hash FROM entries WHERE seq = {seq})"
+                ),
+            );
+        }
+    });
+    let (mut t, said) = rest(&lab.base, "rows");
+    let left = elements(&mut t);
+    assert_eq!(left.len(), 1, "{said} {left:?}");
+    assert!(named.iter().all(|id| !left.contains_key(id)));
+    lab.changed("end", |p| sql(p, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)"));
+    let (mut t, said) = rest(&lab.base, "end");
+    assert!(said.contains("truncated") || said.contains("head_past_chain"), "{said}");
+    assert_eq!(elements(&mut t).len(), 4);
 }

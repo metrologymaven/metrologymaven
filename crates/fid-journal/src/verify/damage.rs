@@ -113,6 +113,24 @@ pub struct Reading<'a> {
     pub lost: BTreeMap<String, u64>,
     /// Entries of which not even the header is left.
     pub unknown: u64,
+    /// One of these was the entry that made the project, as a remainder of its header says.
+    pub made: bool,
+    /// Of one of these nothing says which command it was.
+    pub traceless: bool,
+}
+
+impl<'a> Reading<'a> {
+    pub fn new(unusable: &'a BTreeSet<u64>, each: &'a mut dyn FnMut(Walked<'_>, Standing)) -> Reading<'a> {
+        Reading { unusable, each, lost: BTreeMap::new(), unknown: 0, made: false, traceless: false }
+    }
+
+    /// Takes note of an entry whose header does not verify.
+    fn headless(&mut self, row: &StoredEntry) {
+        self.unknown = self.unknown.saturating_add(1);
+        let says = |what: &str| row.header.windows(what.len()).any(|w| w == what.as_bytes());
+        self.made |= says("project.save_project_as") || says("project.create_project");
+        self.traceless |= !["\"session_header\"", "\"head_move\"", "\"id\":\""].iter().any(|k| says(k));
+    }
 }
 
 /// What is lost with the damaged entries so far.
@@ -157,7 +175,7 @@ impl Lost {
         let takes = self.everything
             || on_lost_branch
             || (!self.names.is_empty()
-                && (o.get("command").is_some_and(|c| self.named_in(c))
+                && (self.named_by(o)
                     || payload.is_some_and(|p| {
                         ["args", "events"].iter().any(|k| p.get(*k).is_some_and(|v| self.named_in(v)))
                     })));
@@ -170,6 +188,19 @@ impl Lost {
             self.grown();
         }
         takes
+    }
+
+    /// Whether the header `o` names something that is lost: as an input, or as what it wrote again.
+    fn named_by(&self, o: &Obj) -> bool {
+        let Some(CValue::Obj(command)) = o.get("command") else { return false };
+        let outputs = match command.get("outputs") {
+            Some(CValue::Arr(outputs)) => outputs.as_slice(),
+            _ => &[],
+        };
+        // Two outputs can have the same digest by chance, as all that were deleted.
+        let entity =
+            |output: &CValue| matches!(output, CValue::Obj(o) if o.get("entity").is_some_and(|e| self.named_in(e)));
+        command.get("inputs").is_some_and(|inputs| self.named_in(inputs)) || outputs.iter().any(entity)
     }
 
     /// Whether `v` names something that is lost, in a text or as a key. The parser bounds its depth.
@@ -190,7 +221,7 @@ impl Lost {
 
     /// The results of the entry with the header `o` are lost.
     fn wrote(&mut self, o: &Obj, seq: u64) {
-        if self.everything {
+        if self.names.len() > MAX_LOST {
             return;
         }
         let Some(CValue::Obj(command)) = o.get("command") else { return };
@@ -198,13 +229,18 @@ impl Lost {
         for output in outputs {
             let CValue::Obj(output) = output else { continue };
             for (member, prefix) in [("entity", ""), ("digest", "sha256:")] {
-                if let Some(CValue::Str(name)) = output.get(member) {
+                if let Some(CValue::Str(name)) = output.get(member).filter(|v| !is_tombstone(v)) {
                     self.names.entry(name.strip_prefix(prefix).unwrap_or(name).to_string()).or_insert(seq);
                 }
             }
         }
         self.grown();
     }
+}
+
+/// Whether an output says that its element was deleted. That names nothing.
+fn is_tombstone(digest: &CValue) -> bool {
+    matches!(digest, CValue::Str(d) if parse_digest(d) == Some(crate::entry::TOMBSTONE))
 }
 
 /// The length of an ID in a text, and of a digest without `sha256:`.
@@ -252,6 +288,8 @@ where
     let mut before = Some(vec![GENESIS_PREV]);
     // The entry before, if a newer version of the program wrote it.
     let mut newer: Option<(u64, StoredEntry)> = None;
+    // Whether the entry before has lost its header, and the branches that sound entries are on.
+    let (mut headless, mut branches) = (false, BTreeSet::new());
     // What depends on any damage, and what the state lacks.
     let (mut lost, mut gone, mut seen) = (Lost::default(), Lost::default(), BTreeSet::new());
     let mut walked: u64 = 0;
@@ -278,6 +316,7 @@ where
             (lost.everything, gone.everything, before) = (true, true, None);
             if let Some(reading) = &mut reading {
                 reading.unknown = reading.unknown.saturating_add(col - position);
+                reading.traceless = true;
             }
         }
         position = col.checked_add(1).ok_or_else(|| ReadError::InputLimit("sequence overflow".into()))?;
@@ -313,17 +352,26 @@ where
             }
         };
         let Some((o, hash)) = sound else {
+            headless = true;
+            if !branches.contains(&row.branch) {
+                (lost.everything, gone.everything) = (true, true);
+            }
             before = Some(claimed(&row));
             lost.header(&row);
             gone.header(&row);
             if let Some(reading) = &mut reading {
-                reading.unknown = reading.unknown.saturating_add(1);
+                reading.headless(&row);
             }
             damage.add(located(stream, Some(col), broken.unwrap_or_else(unknown)), 1);
             continue;
         };
         let named = parse_digest(header_text(&o, "prev"));
         let linked = before.as_ref().is_none_or(|before| named.is_some_and(|n| before.contains(&n)));
+        if std::mem::take(&mut headless) && !linked {
+            // Nothing of the entry before is sure, also not the branch in its column.
+            (lost.everything, gone.everything) = (true, true);
+        }
+        branches.insert(header_text(&o, "branch").to_string());
         before = Some(broken.iter().flat_map(|_| claimed(&row)).chain([hash]).collect());
         let mut failure = broken;
         if failure.is_none() && !linked && refuted.is_none() {
@@ -334,7 +382,10 @@ where
         // An entry in the wrong place is not read, whatever it says.
         let placed_wrong = failure.is_some();
         let (mut checked, mut content, mut refs) = (Checked::default(), None, BTreeSet::new());
-        if !placed_wrong {
+        if row.refs.len() > super::MAX_ENTRY_REFS {
+            // No append writes so many.
+            failure = Some(super::found(FailureKind::Blob, "bad_ref", "more blob rows than an entry can have"));
+        } else if !placed_wrong {
             match check_blobs(&row, col, &o, opts, blobs, &mut seen, &mut checked)? {
                 Ok((payload, named)) => (content, refs) = (payload, named),
                 Err(f) => {

@@ -501,6 +501,24 @@ mod tests {
     }
 
     /// AC-7 (REQ-004): an ID that is on the target already is a conflict, also when nothing says why.
+    /// D-126, 13: both have renamed the same cloud. The step gives what it gave, and the name of the target is
+    /// lost with it, so the person is told.
+    #[test]
+    fn a_step_over_a_change_of_the_target_is_shown() {
+        let lab = Lab::new("over");
+        let shared = cloud(&mut lab.open(false), "shared", 0.0);
+        let mut agent = lab.open(true);
+        done(&mut agent, "project.rename_element@1", vec![("id", text(&shared)), ("name", text("by the agent"))]);
+        cloud(&mut agent, "own", 5.0);
+        drop(agent);
+        done(&mut lab.open(false), "project.rename_element@1", vec![("id", text(&shared)), ("name", text("by me"))]);
+        let trial = lab.trial();
+        let steps = &trial.result.steps;
+        let there = fid_types::Digest::from_bytes(lab.head("main").to_bytes());
+        assert_eq!((steps[0].outcome, &steps[0].over), (ReplayOutcome::Identical, &vec![there]));
+        assert!(steps[1].over.is_empty() && trial.result.to_show());
+    }
+
     #[test]
     fn ac7_an_id_that_is_there_already_is_a_conflict() {
         let lab = Lab::new("twice");

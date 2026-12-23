@@ -35,7 +35,7 @@
 //! `AUTO.SURF.INPROC` transport over the port, then the project guard. Dropping it closes the
 //! port first and then releases the project and its lock (REQ-013).
 
-use crate::compose::damaged::tell;
+use crate::compose::damaged::{tell, Rest};
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::runs::{Quiet, RunDesk};
@@ -139,7 +139,7 @@ impl HostError {
     /// The same with what is damaged in the journal in `store`, if this is such an error.
     pub(crate) fn about_damage(mut self, store: &Store) -> HostError {
         if let HostError::Store { detail, .. } = &mut self {
-            *detail = tell(store, invariant(detail), false).detail().as_untrusted_str().to_string();
+            *detail = tell(store, invariant(detail), &Rest::Unsaid).detail().as_untrusted_str().to_string();
         }
         self
     }
@@ -643,11 +643,11 @@ impl InProcessHost {
                         Ok(composed)
                     }
                     // Then its history is all that is left.
-                    Err(_) => self.composition.unreadable_project(store, e, false),
+                    Err(why) => self.composition.unreadable_project(store, e, Rest::None(why)),
                 }
             }
-            Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, true),
-            _ => Err(tell(&store, e, false)),
+            Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, Rest::Unasked),
+            _ => Err(tell(&store, e, &Rest::Unsaid)),
         });
         let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
