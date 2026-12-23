@@ -23,9 +23,8 @@ const SILENT: [&str; 11] = [
 
 /// Objects whose members the registry leaves open, because another schema checks them. Whoever finds a length in
 /// one moves it to [`SILENT`].
-const OPEN: [&str; 19] = [
+const OPEN: [&str; 18] = [
     "doctor_show_report.report",
-    "export_cad_step.extents",
     "export_mesh_3mf.options",
     "export_qif_json.options",
     "import_mesh_3mf.options",
