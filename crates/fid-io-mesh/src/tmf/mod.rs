@@ -19,7 +19,7 @@ pub fn register(reg: &mut Registry) -> Result<(), IoError> {
         reg.register(FormatDescriptor::new(
             id.clone(),
             VersionRange::new("1", "1")?,
-            vec![],
+            vec![Signature::new(0, Matcher::Predicate(Predicate::ThreeMfPackage), 90)?],
             vec!["3mf".into()],
             Obj(BTreeMap::new()),
             Phase::new(1).ok_or_else(|| bad("phase"))?,
@@ -40,7 +40,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
     props.insert(
         "override_unit".into(),
-        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
+        Obj(BTreeMap::from([
+            ("type".into(), Str("boolean".into())),
+            ("default".into(), Bool(false)),
+            ("description".into(), Str("Read the file in `unit`, although it says another one.".into())),
+        ])),
     );
     let flip =
         "Turns the mesh round as a whole (true) or leaves it as it is in the file (false). Without it, a closed \
@@ -66,9 +70,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         "unit".into(),
         Obj(BTreeMap::from([
             ("type".into(), Str("string".into())),
+            ("description".into(), Str("The unit of the numbers in the file, which says it (default: mm).".into())),
             ("enum".into(), Arr(["mm", "m", "in", "um", "cm", "ft"].into_iter().map(|x| Str(x.into())).collect())),
         ])),
     );
+    if let Some(Arr(examples)) = schema.get_mut("examples") {
+        for example in examples {
+            let Obj(example) = example else { return Err(err()) };
+            let mesh = example.remove("source").ok_or_else(err)?;
+            example.insert("meshes".into(), mesh);
+        }
+    }
     schema.insert("required".into(), Arr(vec![Str("meshes".into()), Str("target".into())]));
     Ok(vec![read, write])
 }
@@ -89,6 +101,10 @@ impl Error {
         Self { code: "limit_exceeded", limit: Some(kind), text: None }
     }
 }
+/// A file that breaks the rules, with what is wrong and what to do.
+fn fault(text: impl Into<String>) -> Error {
+    Error { code: "malformed", limit: None, text: Some(text.into()) }
+}
 impl From<&'static str> for Error {
     fn from(code: &'static str) -> Self {
         Self { code, limit: None, text: None }
@@ -98,6 +114,11 @@ impl From<IoError> for Error {
     fn from(e: IoError) -> Self {
         match e {
             IoError::LimitExceeded { limit, .. } => Self::limit(limit.as_str()),
+            // The code goes in front of the text again.
+            IoError::Io { .. } => {
+                let text = e.to_string().strip_prefix("io: ").map(str::to_owned);
+                Self { code: e.code(), limit: None, text }
+            }
             _ => e.code().into(),
         }
     }
@@ -112,7 +133,13 @@ const UNITS: [(LengthUnit, &str); 6] = [
     (LengthUnit::Ft, "foot"),
 ];
 fn to_unit(s: &str) -> TmfResult<LengthUnit> {
-    UNITS.iter().find(|(_, name)| *name == s).map(|p| p.0).ok_or_else(|| "malformed".into())
+    UNITS.iter().find(|(_, name)| *name == s).map(|p| p.0).ok_or_else(|| {
+        let s: String = s.chars().take(40).collect();
+        fault(format!(
+            "the file gives its lengths in \"{s}\", which is no unit of 3MF. Set the unit in the program that wrote \
+             it, for example to millimetres, and export it again"
+        ))
+    })
 }
 fn unit_name(unit: LengthUnit) -> TmfResult<&'static str> {
     UNITS.iter().find(|p| p.0 == unit).map(|p| p.1).ok_or_else(|| "unit_unsupported".into())
@@ -135,7 +162,7 @@ impl Codec {
     fn new() -> TmfResult<Self> {
         let format = FormatId::new(FORMAT).map_err(|_| "invalid_format")?;
         let id = ReaderId::new("fid-io-mesh-3mf").map_err(|_| "invalid_reader")?;
-        let version = VersionToken::new("1.0.0").map_err(|_| "invalid_version")?;
+        let version = VersionToken::new("1.1.0").map_err(|_| "invalid_version")?;
         Ok(Self { format, info: ReaderInfo { id, version } })
     }
 }
@@ -145,6 +172,9 @@ pub fn import_command() -> TmfResult<import::ImportCommand<Codec>> {
 pub fn export_command() -> TmfResult<export::ExportCommand<Codec>> {
     export::ExportCommand::new(Codec::new()?, &[]).map_err(|e| e.code().into())
 }
+/// Most meshes of one import: a plate of parts has fewer, and a small file can place one part any number of times.
+const MAX_ELEMENTS: usize = 1000;
+
 fn refusal(e: Error) -> IoError {
     bad(e.limit.unwrap_or(e.code))
 }
@@ -183,14 +213,26 @@ impl import::Reader for Codec {
         }
         let caller = sink.caller_unit();
         let model = read(&data, caller, self.override_unit(opts), sink.source().budget_mut())
-            .map_err(|e| sink.reject(e.code, None, e.limit.into_iter().map(str::to_owned)))?;
+            .map_err(|e| sink.reject(e.code, None, e.limit.map(str::to_owned).or(e.text)))?;
+        if model.items.len() > MAX_ELEMENTS {
+            let why = format!(
+                "the file places its objects {} times. Every place becomes a mesh of its own, and one import takes \
+                 {MAX_ELEMENTS}. Export each part once, and import that",
+                model.items.len()
+            );
+            return Err(sink.reject("too_many_objects", None, [why]));
+        }
         sink.declare_unit(model.declared);
+        if !model.unit_given {
+            let said = "the file gives no unit; 3MF then means millimetres";
+            report.metadata(Code::new("unit").map_err(|_| bad("code"))?, &UntrustedText::new(said));
+        }
         sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
         let asked = outward::Asked {
-            scan: false,
+            scan: sink.is_measurement(),
             flip: match opts {
                 Obj(o) => o.get("flip").map(|v| *v == Bool(true)),
                 _ => None,
@@ -198,7 +240,8 @@ impl import::Reader for Codec {
         };
         // Of each object once, however often it is placed.
         let mut looked: BTreeMap<*const _, Option<fid_geo_types::Mesh>> = BTreeMap::new();
-        for (i, item) in model.items.iter().enumerate() {
+        for (item, name) in model.items.iter().zip(names(&model.items)) {
+            let name = UntrustedText::new(&name);
             let turned = match looked.entry(std::sync::Arc::as_ptr(&item.geometry)) {
                 std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
                 std::collections::btree_map::Entry::Vacant(new) => {
@@ -224,10 +267,36 @@ impl import::Reader for Codec {
             bytes.extend(crate::stl::encode_staged_mesh_payload(turned.as_ref().unwrap_or(&item.geometry.mesh)));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
-            sink.add_entity("geo.mesh", &UntrustedText::new(&format!("3mf-{}-{i}", item.object)), &bytes, at, report)?;
+            crate::staged::warn_of_faults(&item.geometry.counts, report);
+            sink.add_entity("geo.mesh", &name, &bytes, at, report)?;
+            sink.size_in_metres(crate::staged::placed_size(&item.geometry.mesh, &item.frames));
         }
         Ok(())
     }
+}
+/// The names of the items. An object that is placed several times has a number for each place, but not
+/// one that would make it the name of another object.
+fn names(items: &[Item]) -> Vec<String> {
+    let mut times = std::collections::BTreeMap::<&str, u64>::new();
+    for item in items {
+        *times.entry(&item.name).or_default() += 1;
+    }
+    let mut numbers = std::collections::BTreeMap::<&str, u64>::new();
+    let numbered = items.iter().map(|item| {
+        let own = item.name.to_string();
+        if own.is_empty() || times.get(own.as_str()).is_none_or(|n| *n < 2) {
+            return own;
+        }
+        let number = numbers.entry(&item.name).or_default();
+        loop {
+            *number += 1;
+            let numbered = format!("{own} {number}");
+            if !times.contains_key(numbered.as_str()) {
+                return numbered;
+            }
+        }
+    });
+    numbered.collect()
 }
 impl export::Writer for Codec {
     type Source = [Item];
@@ -282,8 +351,9 @@ pub fn prepare(
     }
     let mut p = import::ImportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
     normalize(&mut p.source);
-    import_command()?.prepare(env, &p, blobs).map_err(|e| match e {
+    import_command()?.prepare(env, &p, blobs).map_err(|e| match &e {
         import::ImportError::Diagnostic { code, details, .. } => {
+            let code = *code;
             let limit = LimitKind::ALL
                 .iter()
                 .map(|kind| kind.as_str())
@@ -302,8 +372,13 @@ pub fn prepare(
             let text = (limit.is_none() && !all.is_empty()).then(|| all.join(" "));
             Error { code, limit, text }
         }
-        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
-        _ => e.code().into(),
+        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.clone().into(),
+        _ => {
+            // The code goes in front of the text again.
+            let text = e.to_string();
+            let text = text.strip_prefix(e.code()).and_then(|t| t.strip_prefix(": ")).unwrap_or(&text);
+            Error { code: e.code(), limit: None, text: Some(text).filter(|t| *t != e.code()).map(str::to_owned) }
+        }
     })
 }
 pub fn run_export(
@@ -345,6 +420,15 @@ pub fn export_ids(p: &export::ExportParams) -> &[String] {
 }
 
 /// Rehydrate a checked staged occurrence for export without reopening the source file.
+/// A mesh of any origin as an item to export, in metres and at the build's origin.
+pub fn item_of(source: crate::staged::Staged) -> TmfResult<Item> {
+    match source.into_built() {
+        crate::BuiltGeometry::Mesh(mesh) => {
+            Ok(Item { object: 1, name: "".into(), geometry: std::sync::Arc::new(mesh), frames: vec![IDENTITY] })
+        }
+        crate::BuiltGeometry::PointSet(_) => Err("mesh_required".into()),
+    }
+}
 pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
     fn take<const N: usize>(bytes: &mut &[u8]) -> TmfResult<[u8; N]> {
         let (head, rest) = bytes.split_at_checked(N).ok_or("truncated_file")?;
@@ -378,5 +462,5 @@ pub fn decode_item(mut bytes: &[u8], budget: &mut Budget) -> TmfResult<Item> {
         crate::SourcePrecision::F64,
         budget,
     )?;
-    Ok(Item { object, frames, geometry: std::sync::Arc::new(geometry) })
+    Ok(Item { object, name: "".into(), frames, geometry: std::sync::Arc::new(geometry) })
 }

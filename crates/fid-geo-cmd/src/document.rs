@@ -93,9 +93,22 @@ pub const FRAME_KIND: &str = "frame";
 /// verifier reads payloads of up to 8 MiB.
 pub const MAX_SELECTION_BYTES: usize = 7 * 1024 * 1024 + 512 * 1024;
 
-/// Reads the value of an element of a type this crate does not know as geometry in the world
-/// frame. `None`, whatever the value is: elements of this type are not geometry.
-pub type Decode = fn(&str, &CValue) -> Option<Result<GeometryElement, BusError>>;
+/// The value of an element of a type that this crate does not know.
+#[derive(Clone, Copy)]
+pub struct Unknown<'a> {
+    pub view: &'a dyn StateView,
+    /// The element that has it. A mesh in a frame names only the value that it was made from.
+    pub element: Option<&'a Uuid>,
+    pub element_type: &'a str,
+    /// The digest of the value; empty when the question is only whether such elements are geometry.
+    pub digest: &'a str,
+    pub value: &'a CValue,
+}
+
+/// Reads such a value as geometry in the world frame. `None`, whatever the value is: elements of this type are not
+/// geometry. There are several readings when the project has the same numbers in different units and the element is
+/// not named: the caller knows which one it is by its digest.
+pub type Decode = Arc<dyn for<'a> Fn(Unknown<'a>) -> Option<Result<Vec<GeometryElement>, BusError>> + Send + Sync>;
 
 type Fields = BTreeMap<String, CValue>;
 
@@ -190,12 +203,13 @@ fn points_type(frame: &Uuid) -> &'static str {
 /// one in a frame too.
 fn geometry_of(
     view: &dyn StateView,
-    element_type: &str,
-    value: &CValue,
-    decode: Decode,
+    (id, element_type): (&Uuid, &str),
+    (digest_of, value): (&Digest, &CValue),
+    decode: &Decode,
 ) -> Result<Option<GeometryElement>, BusError> {
     let mut steps = Vec::new();
     let (mut kind, mut value) = (element_type, value);
+    let (mut named, mut held) = (Some(id), digest_of.as_str());
     while kind == FRAMED_MESH_TYPE {
         let o = fields(value)?;
         let transform = parse_transform_hex(get(o, "transform")?).map_err(broken)?;
@@ -206,35 +220,39 @@ fn geometry_of(
             .entity(&EntityId::new(source)?)
             .ok_or_else(|| broken(format!("the project does not hold the value {source}")))?
             .body;
+        (named, held) = (None, source);
     }
-    let mut element = if matches!(kind, POINT_SET_TYPE | PLACED_POINTS_TYPE) {
+    let readings = if matches!(kind, POINT_SET_TYPE | PLACED_POINTS_TYPE) {
         let (frame, points) = framed_points_of(value).map_err(broken)?;
         if points_type(&frame) != kind {
             return Err(broken("a point set is not in the frame its type says"));
         }
         let set = PointSet::from_points(FrameRef::from_bytes(*frame.as_bytes()), &points).map_err(broken)?;
-        GeometryElement::PointSet(set)
+        vec![GeometryElement::PointSet(set)]
     } else {
-        match decode(kind, value) {
-            Some(element) => element?,
+        match decode(Unknown { view, element: named, element_type: kind, digest: held, value }) {
+            Some(readings) => readings?,
             None => return Ok(None),
         }
     };
-    for (transform, frame, made) in steps.iter().rev() {
-        element = transform_element(&element, transform, FrameRef::from_bytes(*frame.as_bytes()))
-            .map_err(|e| broken(e.code()))?;
-        if element_digest(&element).to_digest() != *made {
-            return Err(broken("a transformed mesh is not the one that was committed"));
+    'readings: for mut element in readings {
+        for (transform, frame, made) in steps.iter().rev() {
+            element = transform_element(&element, transform, FrameRef::from_bytes(*frame.as_bytes()))
+                .map_err(|e| broken(e.code()))?;
+            if element_digest(&element).to_digest() != *made {
+                continue 'readings;
+            }
         }
+        return Ok(Some(element));
     }
-    Ok(Some(element))
+    Err(broken("a transformed mesh is not the one that was committed"))
 }
 
 /// The elements one call works with: those the host supplied, and those loaded from the project.
 struct Scene<'a> {
     view: &'a dyn StateView,
     state: &'a GeometryState,
-    decode: Decode,
+    decode: &'a Decode,
     /// The active stage and the removed ones, once they were asked for.
     stages: Option<(Uuid, BTreeSet<String>)>,
     loaded: BTreeMap<Uuid, (String, Digest)>,
@@ -273,7 +291,7 @@ impl ElementTree for Overlay<'_> {
 }
 
 impl<'a> Scene<'a> {
-    fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: Decode) -> Scene<'a> {
+    fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: &'a Decode) -> Scene<'a> {
         let tree = Overlay { state, base: &state.tree, more: BTreeMap::new() };
         Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree, fresh: BTreeMap::new() }
     }
@@ -299,12 +317,19 @@ impl<'a> Scene<'a> {
     /// The element `id` of the project in the active stage; `None` when it is not geometry.
     fn read(&mut self, id: &Uuid, element_type: &str) -> Result<Option<Loaded>, BusError> {
         let known = matches!(element_type, POINT_SET_TYPE | PLACED_POINTS_TYPE | FRAMED_MESH_TYPE)
-            || (self.decode)(element_type, &CValue::Null).is_some();
+            || (self.decode)(Unknown {
+                view: self.view,
+                element: None,
+                element_type,
+                digest: "",
+                value: &CValue::Null,
+            })
+            .is_some();
         if !known {
             return Ok(None);
         }
         let (value, body) = current_value(self.view, id, element_type, &self.stage()?)?;
-        let element = geometry_of(self.view, element_type, body, self.decode)?;
+        let element = geometry_of(self.view, (id, element_type), (&value, body), self.decode)?;
         Ok(element.map(|element| Loaded { element, element_type: element_type.to_string(), value }))
     }
 
@@ -1035,7 +1060,7 @@ impl Handler for Command {
             return Err(HandlerError::Cancelled);
         }
         let state = self.host.snapshot(view)?;
-        let mut scene = Scene::new(view, &state, self.decode);
+        let mut scene = Scene::new(view, &state, &self.decode);
         let command = self.id.as_str();
         let (events, result) = if command == describe::DESCRIBE_ELEMENT {
             let wanted = describe::DescribeParams::from_value(params.value()).map_err(|e| refusal(&e))?;
@@ -1093,8 +1118,8 @@ pub fn register(
     for defs in all {
         for def in defs.map_err(broken)? {
             let id = format!("{}@{}", def.id, def.major);
-            let command =
-                Command { id, host: Arc::clone(host), ids: Arc::clone(ids), decode, indexes: Arc::clone(&indexes) };
+            let (host, ids, indexes) = (Arc::clone(host), Arc::clone(ids), Arc::clone(&indexes));
+            let command = Command { id, host, ids, decode: Arc::clone(&decode), indexes };
             set.register(def, Box::new(command))?;
         }
     }

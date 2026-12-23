@@ -103,7 +103,8 @@ pub(super) fn is_current(field: Uuid, snapshot: &Snapshot, state: &dyn StateView
         open.extend(inputs(body));
         let Some(V::Obj(bindings)) = part(body, "bindings") else { continue };
         for (id, then) in bindings {
-            // An alignment is bound by its pose, which is not a text; `of` looks after that.
+            // An import is bound with more than its digest. An alignment is bound by its pose; `of` looks after that.
+            let then = if let V::Obj(_) = then { part(then, "digest").unwrap_or(then) } else { then };
             let V::Str(then) = then else { continue };
             let entity = state.entity(&EntityId::new(id)?);
             let (Ok(id), Some(entity)) = (Uuid::parse(id), entity) else { return Ok(false) };

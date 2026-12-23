@@ -187,11 +187,17 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-draw" = "services"
 "fid-io-dmis" = "services"
 "fid-io-e57" = "services"
+# Point clouds in and out: the streaming sink, and text, E57 and LAS on it (IO.CLOUD).
+"fid-io-cloud" = "services"
+# The one registry of the first-party formats and import.file@1 (IO.REG.DETECT, IO.REG.ENV.IMPORT).
+"fid-io-formats" = "services"
 "fid-io-las" = "services"
 "fid-io-mesh" = "services"
 # Shared offline corpus manifest and scratch scorer (IO.CORP.SCORE).
 "fid-io-score" = "services"
 "fid-io-step" = "services"
+# import.cad_step@1 and the payload of an imported CAD body (IO.CAD.STEP.CMD).
+"fid-io-cad" = "services"
 # Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
 "fid-io-iges" = "services"
 # CAD export plan (IO.CAD.EXPORT.BOUND): elements moved into the target frame and bounded; the

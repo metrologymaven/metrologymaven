@@ -226,6 +226,10 @@ impl fmt::Display for IoError {
             IoError::LimitRaiseForbidden { limit, requested, default } => {
                 write!(f, ": {limit} {requested} is above the default {default}; only a human may raise it")
             }
+            // Where in the file it happened does not matter.
+            IoError::Io { kind: io::ErrorKind::StorageFull, .. } => {
+                f.write_str(": the disk is full. Make room, then run the command again")
+            }
             IoError::Io { kind, at } => write!(f, ": {kind} at {at}"),
             _ => Ok(()),
         }

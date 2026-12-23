@@ -4,10 +4,11 @@
 use fid_canon::{CValue, Digest as CanonDigest};
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
+use fid_io_mesh::staged::{decode, decode_as_in_file, Staged};
 use fid_io_mesh::stl::{
-    decode_staged_mesh_payload, detect_stl_encoding, export_mesh_stl_command, import_mesh_stl_command, read_stl_bytes,
-    read_stl_stream, register_stl, stl_command_defs, stl_format_id, write_stl, StlEncoding, StlExportOptions,
-    STL_ELEMENT_TYPE,
+    decode_staged_mesh_payload, detect_stl_encoding, encode_staged_mesh_payload, export_mesh_stl_command,
+    import_mesh_stl_command, read_stl_bytes, read_stl_stream, register_stl, stl_command_defs, stl_format_id, write_stl,
+    StlEncoding, StlExportOptions, STL_ELEMENT_TYPE,
 };
 use fid_io_mesh::SourcePrecision;
 use fid_io_reg::detect::Registry;
@@ -218,7 +219,7 @@ fn ac1_ac2_ac3_binary_solid_header_and_ascii_import_match() {
 
         let counts = out.report.entity_counts();
         assert_eq!(counts.get(&TypeName::new("mesh.face").unwrap()).copied(), Some(12));
-        assert_eq!(counts.get(&TypeName::new("mesh.vertex").unwrap()).copied(), Some(36));
+        assert_eq!(counts.get(&TypeName::new("mesh.vertex").unwrap()).copied(), Some(8));
         assert_eq!(counts.get(&TypeName::new(STL_ELEMENT_TYPE).unwrap()).copied(), Some(1));
         assert_eq!(out.event.unit, Some(LengthUnit::Mm));
         assert_eq!(cval_str(&out.event.provenance, &["declared", "source_precision"]), "f32");
@@ -231,9 +232,80 @@ fn ac1_ac2_ac3_binary_solid_header_and_ascii_import_match() {
         let payload = blobs.blobs.get(&payload_digest).unwrap();
         let mut bm = default_budget();
         let mat = decode_staged_mesh_payload(payload, LengthUnit::Mm, frame0(), &mut bm).unwrap();
-        assert_eq!(mesh_vertices(&mat), verts_bin);
-        assert_eq!(mesh_faces(&mat), mesh_faces(&r_bin.built.mesh));
+        // Eight vertices instead of 36, and every triangle where it was.
+        assert_eq!(mat.vertex_count(), 8);
+        assert_eq!(corners_of_faces(&mat), corners_of_faces(&r_bin.built.mesh));
     }
+}
+
+/// Two shells that touch in one corner, with a triangle that has two equal corners and one whose corners
+/// are on a line. What a command reads is, to the bit, what it reads of the three vertices for each
+/// triangle that earlier versions stored.
+#[test]
+fn joined_corners_change_nothing_for_a_command() {
+    let shell = |s: f32| {
+        let p = [[0.0; 3], [s, 0.0, 0.0], [0.0, s, 0.1], [-0.0, 0.0, s]];
+        [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]].map(|f: [usize; 3]| f.map(|i| p[i]))
+    };
+    let mut triangles: Vec<[[f32; 3]; 3]> = shell(0.3).into_iter().chain(shell(-7.7)).collect();
+    triangles.push([[0.3, 0.0, 0.0], [0.3, -0.0, 0.0], [0.0, 0.3, 0.1]]);
+    triangles.push([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [3.0, 3.0, 3.0]]);
+    let mut made = vec![b' '; 80];
+    made.extend((triangles.len() as u32).to_le_bytes());
+    for t in &triangles {
+        made.extend([0u8; 12]);
+        t.iter().flatten().for_each(|x| made.extend(x.to_le_bytes()));
+        made.extend([0u8; 2]);
+    }
+
+    let (reg, tmp) = (setup_registry(), TmpRoots::new("joined"));
+    let roots = tmp.roots();
+    for (file, bytes, vertices) in [
+        ("cube_bin.stl", fixture_bytes("cube_bin.stl"), 8),
+        ("cube_ascii.stl", fixture_bytes("cube_ascii.stl"), 8),
+        ("made.stl", made, 10),
+        // Two cubes with 152 corners each, of which 6 or 36 are at one place.
+        ("cubes_touch_edge.stl", fixture_bytes("cubes_touch_edge.stl"), 298),
+        ("cubes_touch_side.stl", fixture_bytes("cubes_touch_side.stl"), 268),
+    ] {
+        fs::write(tmp.base.join("in").join(file), &bytes).unwrap();
+        let (tree, ns) = setup_project();
+        let mut blobs = MemoryBlobs::default();
+        let env = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+        let mut params = ImportParams::new(&format!("root://in/{file}"));
+        params.unit = Some(LengthUnit::Mm);
+        let command = import_mesh_stl_command().unwrap();
+        let prepared = command.prepare(&env, &params, Some(&mut blobs as &mut dyn BlobSink)).unwrap();
+        let now = blobs.blobs.values().find(|b| b.starts_with(b"FIDSTL02")).unwrap();
+        let loose = read_stl_bytes(&bytes, LengthUnit::M, frame0(), &mut default_budget()).unwrap().built.mesh;
+        let before = encode_staged_mesh_payload(&loose);
+        assert!(now.len() < before.len());
+        let read = |payload: &[u8]| {
+            let Staged::Mesh(m) = decode(payload, LengthUnit::Mm, frame0(), &mut default_budget()).unwrap() else {
+                panic!()
+            };
+            (mesh_vertices(&m).iter().map(|v| v.map(f64::to_bits)).collect::<Vec<_>>(), mesh_faces(&m))
+        };
+        assert_eq!(read(now), read(&before), "{file}");
+        assert_eq!(read(now).0.len(), vertices, "{file}");
+        // Who looks for neighbours can have the corners of the file, of an entry of today and of an earlier one.
+        for payload in [now, &before] {
+            let mut budget = default_budget();
+            let Staged::Mesh(m) = decode_as_in_file(payload, LengthUnit::M, frame0(), &mut budget).unwrap() else {
+                panic!()
+            };
+            assert_eq!(m.vertex_count(), 3 * m.triangle_count(), "{file}");
+            assert_eq!((mesh_vertices(&m), mesh_faces(&m)), (mesh_vertices(&loose), mesh_faces(&loose)), "{file}");
+        }
+        let said = format!("{:?}", prepared.report().warnings());
+        assert_eq!(said.contains("2 triangles have no area"), file == "made.stl", "{said}");
+    }
+}
+
+/// The coordinates of the three corners of each triangle.
+fn corners_of_faces(mesh: &Mesh) -> Vec<[[f64; 3]; 3]> {
+    let at = mesh_vertices(mesh);
+    mesh_faces(mesh).iter().map(|f| f.map(|i| at[i as usize])).collect()
 }
 
 #[test]
@@ -381,7 +453,7 @@ fn export_command_passes_shared_conformance_kit() {
     let default_opts = CValue::Obj(BTreeMap::new());
     let variants = vec![
         fid_canon::parse(b"{\"encoding\":\"ascii\"}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"yaml\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
     ];
@@ -596,4 +668,30 @@ fn export_overflow_fails_atomically_in_binary_and_ascii() {
         );
         assert!(sink.0.is_empty(), "failed STL {encoding:?} export must write 0 bytes, wrote {}", sink.0.len());
     }
+}
+
+/// Text files as other programs write them: `nan` for the normal of a triangle without an area, a name in
+/// the alphabet of the writer's system, and a mark before the text.
+#[test]
+fn text_files_of_other_programs_are_read() {
+    let facet = |normal: &str| {
+        format!("facet normal {normal}\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n")
+    };
+    let body = [facet("nan nan nan"), facet("-nan(ind) 1.#QNAN 0"), "endsolid\n".into()].concat();
+    let read = |begin: &[u8]| {
+        let file = [begin, body.as_bytes()].concat();
+        assert_eq!(detect_stl_encoding(&file).unwrap(), StlEncoding::Ascii);
+        let streamed = read_stl_stream(&mut Cursor::new(&file), None, LengthUnit::Mm, frame0(), &mut default_budget());
+        let read = read_stl_bytes(&file, LengthUnit::Mm, frame0(), &mut default_budget()).unwrap();
+        assert_eq!(streamed.unwrap().header_text, read.header_text);
+        assert_eq!(read.built.counts.faces, 2);
+        read.header_text.as_display().to_string()
+    };
+    assert_eq!(read(b"solid Geh\xe4use\n"), "Geh\u{e4}use");
+    assert_eq!(read("solid Geh\u{e4}use\r\n".as_bytes()), "Geh\u{e4}use");
+    assert_eq!(read(b"\xEF\xBB\xBFsolid part\n"), "part");
+    // The place of a fault counts the mark.
+    let bad = b"\xEF\xBB\xBFsolid part\nfacet abnormal 0 0 1\n";
+    let e = read_stl_bytes(bad, LengthUnit::Mm, frame0(), &mut default_budget()).unwrap_err();
+    assert!(e.to_string().contains("byte 14 (line 2"), "{e}");
 }

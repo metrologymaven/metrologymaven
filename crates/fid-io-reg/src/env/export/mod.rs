@@ -41,13 +41,15 @@
 
 pub mod command;
 pub mod conformance;
+pub mod unitless;
 
 use crate::detect::{extension_of, OriginFilter, Registry};
 use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, Principal, DEFAULT_BYTES};
 use crate::prov::VersionToken;
-use crate::report::{ExportReport, FormatId, Location, ReportBuilder, ReportError, TypeName, MAX_LOSSY};
+use crate::report::{Code, ExportReport, FormatId, Location, ReportBuilder, ReportError, TypeName, MAX_LOSSY};
 use crate::roots::{plain_name, Direction, RootHandle, RootSet};
+use crate::untrusted::UntrustedText;
 use crate::write::{AtomicWriter, TargetRefusal, WriteOptions, WriteReceipt};
 use fid_canon::CValue;
 use fid_replay::ReplayOutcome;
@@ -784,13 +786,16 @@ pub struct ExportEnv<'a> {
     pub max_bytes: u64,
     /// An injected sink fault (conformance kit and tests); `None` in production.
     pub fault: Option<Fault>,
+    /// What the project knows about the source and the file cannot say, as codes and texts of
+    /// warnings.
+    pub notes: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> ExportEnv<'a> {
     /// An environment with no cancel flag, no fault and the default size bound
     /// ([`DEFAULT_BYTES`]).
     pub fn new(registry: &'a Registry, roots: &'a RootSet, principal: Principal) -> ExportEnv<'a> {
-        ExportEnv { registry, roots, principal, cancel: None, max_bytes: DEFAULT_BYTES, fault: None }
+        ExportEnv { registry, roots, principal, cancel: None, max_bytes: DEFAULT_BYTES, fault: None, notes: &[] }
     }
 }
 
@@ -880,6 +885,8 @@ impl PreparedExport {
 struct Authority {
     force_allowed: bool,
     record_as: Principal,
+    /// The options are those of a record: complete, and not to be filled up with what is the default now.
+    recorded: bool,
 }
 
 /// True for a name holding `~` followed by a digit: the shape of a Windows 8.3 short-name
@@ -903,21 +910,23 @@ fn requested_components(target: &str) -> Vec<String> {
 }
 
 /// The record's report digest: SHA-256 of the canonical report without its `dry_run` flag,
-/// so a dry run's would-be record equals the real one.
+/// so a dry run's would-be record equals the real one, and without its notes, which only put the recorded
+/// options in words.
 fn report_digest(report: &ExportReport) -> Result<Digest, ExportError> {
     let mut v = report.to_cvalue();
     if let CValue::Obj(o) = &mut v {
         o.remove("dry_run");
+        o.remove("notes");
     }
     let bytes = fid_canon::to_canonical_bytes(&v).map_err(|_| ExportError::Internal("report is not canonical"))?;
     Ok(Digest::from_bytes(Sha256::digest(&bytes).into()))
 }
 
-/// The report location of a target text, as given (normal form for a handle).
+/// The report location of a target text: a handle in its normal form, or the file name of a raw path.
 fn location_of(target: &str) -> Result<Location, ExportError> {
     let loc = match RootHandle::parse(target) {
         Ok(h) => Location::handle(h),
-        Err(_) => Location::human_path(target),
+        Err(_) => Location::file_of(target),
     };
     loc.map_err(|_: ReportError| ExportError::BadParams("target: not a representable location"))
 }
@@ -985,7 +994,8 @@ fn prepare_with<W: Writer + ?Sized>(
     if env.registry.get(&format, Direction::Export).is_none() {
         return Err(IoError::FormatUnknown.into());
     }
-    let options = normalise(&writer.options(&params.options).map_err(ExportError::BadOptions)?)?;
+    let full = writer.options(&params.options).map_err(ExportError::BadOptions)?;
+    let options = normalise(if auth.recorded { &params.options } else { &full })?;
     if is_set(env.cancel) {
         return Err(ExportError::Cancelled);
     }
@@ -1010,6 +1020,10 @@ fn prepare_with<W: Writer + ?Sized>(
     })?;
 
     let mut report = ReportBuilder::new();
+    for (code, text) in env.notes {
+        let code = Code::new(code).map_err(|_| ExportError::Internal("the code of a note"))?;
+        report.warn(&code, None, &UntrustedText::new(text));
+    }
     let (receipt, file) = if params.dry_run {
         drop(target);
         let mut sink = CountingSink::new(env.max_bytes);
@@ -1044,7 +1058,7 @@ fn prepare_with<W: Writer + ?Sized>(
 }
 
 fn caller(env: &ExportEnv<'_>) -> Authority {
-    Authority { force_allowed: env.principal == Principal::Human, record_as: env.principal }
+    Authority { force_allowed: env.principal == Principal::Human, record_as: env.principal, recorded: false }
 }
 
 /// Phase one of the skeleton (see the module documentation): everything but placing the
@@ -1121,7 +1135,8 @@ pub fn replay_export<W: Writer + ?Sized>(
     params.options = event.options.clone();
     params.overwrite = event.overwrite;
     params.force_extension = event.force_extension;
-    let auth = Authority { force_allowed: event.principal == Principal::Human, record_as: event.principal };
+    let force_allowed = event.principal == Principal::Human;
+    let auth = Authority { force_allowed, record_as: event.principal, recorded: true };
     let out = run_with(env, auth, command, writer, &params, source)?;
     Ok(if out.event == *event { ReplayOutcome::Identical } else { ReplayOutcome::Divergent })
 }

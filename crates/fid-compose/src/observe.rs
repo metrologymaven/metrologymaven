@@ -348,6 +348,10 @@ impl Handler for Observed {
         self.handler.ahead(params, ctx)
     }
 
+    fn answers_dry_run(&self) -> bool {
+        self.handler.answers_dry_run()
+    }
+
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.call(ctx, false, |_| false, |h| h.run(view, params, ctx))
     }

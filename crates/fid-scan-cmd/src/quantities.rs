@@ -74,7 +74,7 @@ const DEFECTS: &str = "degenerates.locations[].point[] duplicates.locations[].po
 /// A date and a number of that day. A replay takes the name in an entry into account only if the entry names another
 /// registry of commands as well (`CORE.RPL.EXEC.REPORT` REQ-024). So the definition of one command holds it, and the
 /// digest of the registry changes with it.
-pub const REPORTS: &str = "2026-12-23.65";
+pub const REPORTS: &str = "2026-12-23.67";
 /// The command whose definition holds [`REPORTS`].
 const NAMES_THE_FORM: &str = "compare.surface_actual";
 

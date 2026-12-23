@@ -136,8 +136,8 @@ pub fn scan_tree(file_guid: &XmlText, namespaces: &[Namespace], scans: &[ScanDes
         (Key::new("guid"), E57Node::String(file_guid.clone())),
         (Key::new("versionMajor"), int(1)),
         (Key::new("versionMinor"), int(0)),
-        (Key::new("data3D"), E57Node::Vector { allow_heterogeneous: None, children }),
-        (Key::new("images2D"), E57Node::Vector { allow_heterogeneous: None, children: Vec::new() }),
+        (Key::new("data3D"), E57Node::Vector { allow_heterogeneous: Some(true), children }),
+        (Key::new("images2D"), E57Node::Vector { allow_heterogeneous: Some(true), children: Vec::new() }),
     ];
     Ok(E57Tree { namespaces: namespaces.to_vec(), root })
 }

@@ -182,9 +182,10 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "sign.export_package@1",
 ];
 
-/// Whether an event of this type is one of the [`PROJECT_OPERATIONS`] or of GD&T.
-fn in_project(kind: &str) -> bool {
-    PROJECT_OPERATIONS.contains(&kind) || crate::gdt::EVENTS.contains(&kind)
+/// Whether the project keeps an event for the commands after it: the [`PROJECT_OPERATIONS`], those of GD&T, and the
+/// exports of points and meshes, which say which file holds which elements, so that an import recognises it (`role`).
+fn is_operation(kind: &str) -> bool {
+    PROJECT_OPERATIONS.contains(&kind) || crate::gdt::EVENTS.contains(&kind) || crate::role::EXPORTS.contains(&kind)
 }
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
@@ -768,9 +769,10 @@ impl Composition {
             }
             Ok(inputs)
         };
+        let assets = Arc::new(crate::assets::Assets::new(Arc::clone(&scan)));
         let base_of = |namespace: Uuid| -> Result<Arc<GeometryState>, BusError> {
             let mut base = GeometryState::new(namespace);
-            base.decode = crate::geometry::decode;
+            base.decode = crate::geometry::decoder(Some(Arc::clone(&assets)));
             if let Some(load) = &self.geometry_loader {
                 load(namespace, &mut base)?;
             }
@@ -837,6 +839,7 @@ impl Composition {
         let inputs = inputs_of(namespace)?;
         let scan_host =
             crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), self.free.jobs.clone())?;
+        let scan_host = scan_host.sharing(assets);
         let opening = match &project.inner {
             Inner::Writable { journal, .. } => {
                 Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests, self.profile, &self.free.version)?))
@@ -1574,7 +1577,13 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
         for (id, held, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| (held, Arc::new(value.clone())));
+            match values.entry(id) {
+                std::collections::btree_map::Entry::Vacant(new) => drop(new.insert((held, Arc::new(value)))),
+                std::collections::btree_map::Entry::Occupied(mut there) if held == crate::assets::BLOB => {
+                    crate::assets::also_read_as(Arc::make_mut(&mut there.get_mut().1), &value);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+            }
         }
         for (id, file) in crate::interop::source_files(body)? {
             values.insert(id, ("SourceFile", Arc::new(file)));
@@ -1720,7 +1729,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
-            } else if in_project(kind) {
+            } else if is_operation(kind) {
                 checked_operation(&event)?;
                 let entry = entry_hash(&hash)?;
                 if let std::collections::btree_map::Entry::Vacant(slot) = out.origins.entry(entry.0) {
@@ -2048,7 +2057,7 @@ impl Held {
     /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
     /// out because an event does not know its entry, nor who wrote it.
     fn note_operations(&mut self, hash: Digest, origin: &EventOrigin, events: &[Event]) -> Result<(), BusError> {
-        let noted = |kind: &str| in_project(kind) || kind == ELEMENTS_DELETED;
+        let noted = |kind: &str| is_operation(kind) || kind == ELEMENTS_DELETED;
         for event in events.iter().filter(|e| noted(e.type_id().as_str())) {
             checked_operation(event)?;
             if event.type_id().as_str() == ELEMENTS_DELETED {
@@ -2585,7 +2594,14 @@ impl CommitHook for StateHook {
         match state_events() {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
-                kinds.extend(PROJECT_OPERATIONS.iter().chain(crate::gdt::EVENTS).copied().map(str::to_owned));
+                kinds.extend(
+                    PROJECT_OPERATIONS
+                        .iter()
+                        .chain(crate::gdt::EVENTS)
+                        .chain(&crate::role::EXPORTS)
+                        .copied()
+                        .map(str::to_owned),
+                );
                 kinds.extend(crate::settings::EVENTS.map(str::to_owned));
                 Watch::Effects(kinds)
             }

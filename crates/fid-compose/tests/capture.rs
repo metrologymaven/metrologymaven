@@ -786,6 +786,50 @@ fn a_field_of_another_stage_is_not_drawn() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The same for files of the other formats, whose elements are bound with more than their digest.
+#[test]
+fn a_field_of_an_imported_stl_is_drawn_in_its_stage_only() {
+    let base = temp_dir("capture-stl");
+    new_project(&base);
+    let made = |command: &str, key: &str, params: V| text_at(&done(&base, command, params), &[key]).unwrap();
+    let part = made("project.create_part@1", "part", obj(&[("label", text("Block"))]));
+    let revision = obj(&[("part", text(&part)), ("label", text("A"))]);
+    let revision = made("project.create_revision@1", "revision", revision);
+    let plan = made("project.create_plan@1", "plan", obj(&[("revision", text(&revision))]));
+    let run = obj(&[("plan", text(&plan)), ("revision", text(&revision))]);
+    let run = made("project.create_run@1", "run", run);
+    let stage = |label: &str| made("project.add_stage@1", "stage", obj(&[("run", text(&run)), ("label", text(label))]));
+    let stages = [stage("1"), stage("2")];
+    let go = |n: usize| done(&base, "project.set_active_stage@1", obj(&[("stage", text(&stages[n]))]));
+    go(0);
+    std::fs::create_dir(base.join("in")).unwrap();
+    let stl = |name: &str, z: f64| {
+        let corners = [[0., 0., z], [40., 0., z], [40., 40., z], [0., 40., z]];
+        let mut file = "solid\n".to_owned();
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            file += "facet normal 0 0 1\nouter loop\n";
+            t.map(|i: usize| corners[i]).iter().for_each(|[x, y, z]| file += &format!("vertex {x} {y} {z}\n"));
+            file += "endloop\nendfacet\n";
+        }
+        std::fs::write(base.join("in").join(name), file + "endsolid\n").unwrap();
+        let params = obj(&[("source", text(&format!("root:in/{name}"))), ("unit", text("mm"))]);
+        let V::Arr(ids) = find(&done(&base, "import.mesh_stl@1", params), "elements").unwrap().clone() else {
+            panic!()
+        };
+        text_at(&ids[0], &[]).unwrap()
+    };
+    let (nominal, scan) = (stl("nominal.stl", 0.), stl("scan.stl", 0.1));
+    let (field, ..) = field_in(&base, (&scan, &nominal), "none", 0.002);
+    let shown = [("field", text(&field))];
+    assert_eq!(notes(&base, &shown), ["not aligned"]);
+    go(1);
+    let e = send(&mut files(&base), SHOT, picture(Some(&field), true));
+    assert!(format!("{e:?}").contains("field_outdated"), "{e:?}");
+    go(0);
+    assert_eq!(notes(&base, &shown), ["not aligned"]);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// Every kind of doubt, by dry runs: they compute the notes without an adapter.
 #[test]
 fn what_is_doubtful_about_an_alignment_is_said() {

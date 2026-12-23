@@ -63,11 +63,56 @@ fn packages() {
         }
     }
 }
+/// Fields of 64 bits are read in a small file too: before the parts, in the directory and at the end.
+#[test]
+fn zip64() {
+    let cube = load("cube_mm").unwrap();
+    let same = |model: Model| assert_eq!(model.items[0].geometry.mesh, cube.items[0].geometry.mesh);
+    same(load("zip64").unwrap());
+
+    // The end of the same file written the other way: a record of 64 bits, a pointer to it, and the old
+    // record with all ones in the fields that moved.
+    let file = fs::read(dir().join("zip64.3mf")).unwrap();
+    let (body, end) = file.split_at(file.len() - 22);
+    let field = |at: usize| u32::from_le_bytes(end[at..at + 4].try_into().unwrap()) as u64;
+    let (count, size, start) = (u16::from_le_bytes([end[10], end[11]]) as u64, field(12), field(16));
+    let wide = |count: u64, start: u64| {
+        let mut out = body.to_vec();
+        let at = out.len() as u64;
+        out.extend(b"PK\x06\x06");
+        out.extend(44u64.to_le_bytes());
+        out.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for value in [count, count, size, start] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(b"PK\x06\x07\0\0\0\0");
+        out.extend(at.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([0xff; 12]);
+        out.extend([0, 0]);
+        out
+    };
+    let open = |bytes: &[u8]| read(bytes, None, false, &mut budget());
+    same(open(&wide(count, start)).unwrap());
+    for broken in [wide(count + 1, start), wide(count, start + 1), wide(u64::MAX, start), wide(count, u64::MAX)] {
+        assert!(open(&broken).is_err());
+    }
+    // Cut or changed anywhere, it is an answer and not a crash.
+    let good = wide(count, start);
+    for at in 0..good.len() {
+        let mut bytes = good.clone();
+        bytes[at] ^= 0xff;
+        let _ = open(&bytes);
+        let _ = open(&good[..at]);
+    }
+}
 #[test]
 fn registered() {
     let mut reg = Registry::new();
     register(&mut reg).unwrap();
-    assert_eq!(fid_io_mesh::command_defs().unwrap().len(), 3);
+    // 3MF and the fidelity score, and an import and an export for each of STL, PLY and OBJ.
+    assert_eq!(fid_io_mesh::command_defs().unwrap().len(), 9);
     let reader = import_command().unwrap();
     let p = Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap();
     let out = std::env::temp_dir().join(format!("fid-tmf-{}", std::process::id()));
@@ -75,6 +120,7 @@ fn registered() {
     let mut roots = RootSet::new();
     roots.insert(RootId::new("in").unwrap(), RootAccess::Import, dir());
     roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &out);
+    roots.insert(RootId::new("made").unwrap(), RootAccess::Import, &out);
     let mut types = ElementTypeRegistry::new();
     types
         .register(ElementTypeDef::new("geo.mesh", fid_canon::parse(br#"{"type":"object"}"#).unwrap(), "mesh").unwrap())
@@ -98,6 +144,12 @@ fn registered() {
     let error = reader.prepare(&env, &denied, None).unwrap_err();
     assert_eq!(error.code(), "limit_exceeded");
     assert!(error.to_string().contains("compression_ratio"));
+    let many = vec![load("cube_mm").unwrap().items.remove(0); 1001];
+    fs::write(out.join("many.3mf"), write(&many, Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let many = fid_io_reg::env::import::ImportParams::from_value(&parse(r#"{"source":"root://made/many.3mf"}"#), false);
+    let error = reader.prepare(&env, &many.unwrap(), None).unwrap_err();
+    assert_eq!(error.code(), "too_many_objects");
+    assert!(error.to_string().contains("places its objects 1001 times"), "{error}");
     let plan = input(r#"{"source":"root:in/cube_mm.3mf","unit":"in","override_unit":true}"#).unwrap();
     assert!(String::from_utf8(plan.event().to_json().unwrap()).unwrap().contains("\"override\""));
     plan.commit(&mut tree.clone()).unwrap();
@@ -118,4 +170,69 @@ fn registered() {
         12
     );
     fs::remove_dir_all(&out).unwrap();
+}
+/// A small package that stands for millions of parts is refused before it takes much memory.
+#[test]
+fn components_do_not_multiply_without_limit() {
+    let mut limits = budget();
+    let e = read(&fs::read(dir().join("component_bomb.3mf")).unwrap(), None, false, &mut limits).unwrap_err();
+    assert_eq!((e.code, e.limit), ("limit_exceeded", Some("elements")));
+    assert!(limits.alloc_used() < 512 << 20, "{}", limits.alloc_used());
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if let Some(peak) = status.lines().find(|l| l.starts_with("VmHWM")) {
+        let kib: u64 = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(kib < 512 << 10, "{peak}");
+    }
+}
+/// The archive with the checks of its parts worked out again. The parts are stored as they are.
+fn resealed(mut file: Vec<u8>) -> Vec<u8> {
+    let number = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let (mut at, mut checks) = (0, Vec::new());
+    while file[at..].starts_with(b"PK\x03\x04") {
+        let names = number(&file, at + 26);
+        let from = at + 30 + (names & 0xffff) as usize + (names >> 16) as usize;
+        let to = from + number(&file, at + 18) as usize;
+        checks.push(crc32fast::hash(&file[from..to]).to_le_bytes());
+        file[at + 14..at + 18].copy_from_slice(checks.last().unwrap());
+        at = to;
+    }
+    for check in checks {
+        assert!(file[at..].starts_with(b"PK\x01\x02"));
+        file[at + 16..at + 20].copy_from_slice(&check);
+        at += 46 + [28, 30, 32].map(|i| (number(&file, at + i) & 0xffff) as usize).iter().sum::<usize>();
+    }
+    file
+}
+/// A refusal says what is wrong and what to do, and a file without a unit is said to be in millimetres.
+#[test]
+fn a_refusal_says_what_is_wrong() {
+    // `write` stores the parts as they are, so a text of the same length can take the place of another.
+    let good = write(&load("cube_mm").unwrap().items, Some(LengthUnit::Mm)).unwrap();
+    let open = |bytes: &[u8]| read(bytes, None, false, &mut budget());
+    assert!(open(&good).unwrap().unit_given);
+    let with = |from: &str, to: &str| {
+        assert_eq!(from.len(), to.len());
+        let at = good.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+        let mut file = good.clone();
+        file[at..at + to.len()].copy_from_slice(to.as_bytes());
+        resealed(file)
+    };
+    for (file, holds) in [
+        (with("\"millimeter\"", "\"furlongish\""), "gives its lengths in \"furlongish\""),
+        (with("objectid=\"1\"", "objectid=\"9\""), "places the object 9, which is not in it"),
+        (with("v1=\"0\"", "v1=\"9\""), "names the point 9, and the object has 8 points"),
+        (with("x=\"0\"", "x=\",\""), "\",\" stands where a number should be"),
+        (good[..good.len() / 2].to_vec(), "the end of the file is missing"),
+        (b"not a 3MF file, and far too short".to_vec(), "the end of the file is missing"),
+        (fs::read(dir().join("cycle.3mf")).unwrap(), "contains itself"),
+    ] {
+        let e = open(&file).unwrap_err();
+        let text = e.text.clone().unwrap_or_default();
+        assert!(
+            e.code == "malformed" && text.contains(holds) && text.contains("xport") && text.contains("again"),
+            "{holds}: {e:?}"
+        );
+    }
+    let bare = open(&with("unit=\"millimeter\"", "                 ")).unwrap();
+    assert!(!bare.unit_given && bare.unit == LengthUnit::Mm);
 }

@@ -31,6 +31,9 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
+/// Units of results that are certainly no lengths. Any other unit that is not known here may be one,
+/// such as `inch`, and is asked for.
+const NOT_LENGTHS: [&str; 10] = ["deg", "\u{b0}", "rad", "mrad", "urad", "gon", "arcmin", "arcsec", "%", "1"];
 #[derive(Debug)]
 pub struct Batch {
     pub transcription: Transcription,
@@ -235,14 +238,18 @@ impl import::Reader for Reader<'_> {
             let details = [e.at, e.column].into_iter().filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;
-        if let Some(unit) = batch
-            .transcription
-            .results()
-            .first()
-            .and_then(|r| r.unit())
-            .and_then(|u| prov::LengthUnit::ALL.into_iter().find(|l| u.is(l.symbol())))
-        {
+        let units = || batch.transcription.results().iter().map(|r| r.unit());
+        let length = |u: &SourceText| prov::LengthUnit::ALL.into_iter().find(|l| u.is(l.symbol()));
+        if let Some(unit) = units().flatten().find_map(length) {
             sink.declare_unit(unit);
+        } else if sink.caller_unit().is_none()
+            && units().next().is_some()
+            && units().all(|u| u.is_some_and(|u| NOT_LENGTHS.iter().any(|n| u.is(n))))
+        {
+            // Nothing in the file is a length, so nobody is asked for a unit of length. The record has
+            // one all the same: that of the project, by which nothing is changed.
+            sink.declare_unit(prov::LengthUnit::M);
+            sink.declare("lengths", UntrustedText::new("none"));
         }
         for (code, detail) in batch.warnings {
             report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&detail));

@@ -139,6 +139,7 @@ pub(super) fn elements(tree: &Tree, scans: &Comparisons, only: Option<&OfRun>) -
             feature if feature.starts_with("feature.") => Why::Feature,
             POINT_SET_TYPE => Why::PointSet,
             crate::scan_mesh::MESH_TYPE => Why::Mesh,
+            fid_io_cad::doc::ELEMENT_TYPE => Why::Scan,
             "qif.document" => Why::Plan,
             _ => Why::Other,
         };

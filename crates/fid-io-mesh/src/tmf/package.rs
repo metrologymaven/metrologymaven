@@ -1,4 +1,5 @@
-//! OPC subset: bounded ZIP32, stored or raw DEFLATE. No filesystem extraction.
+//! OPC subset: a bounded ZIP archive, stored or raw DEFLATE. Its fields of 64 bits are read, because some
+//! writers use them for small files too. No filesystem extraction.
 use super::*;
 use std::io::Read;
 
@@ -10,6 +11,68 @@ fn u16_at(b: &[u8], off: usize) -> TmfResult<u16> {
 }
 fn u32_at(b: &[u8], off: usize) -> TmfResult<u32> {
     Ok(u32::from_le_bytes(slice(b, off, 4)?.try_into().map_err(|_| "malformed")?))
+}
+fn u64_at(b: &[u8], off: usize) -> TmfResult<usize> {
+    let value = u64::from_le_bytes(slice(b, off, 8)?.try_into().map_err(|_| "malformed")?);
+    usize::try_from(value).map_err(|_| "malformed".into())
+}
+/// The `fields` of a header of 32 bits. One that is all ones is in the ZIP64 part of the `extra` data
+/// instead, where only those are, in the same order.
+fn widened<const N: usize>(fields: [u32; N], mut extra: &[u8]) -> TmfResult<[usize; N]> {
+    let mut wide: &[u8] = &[];
+    while extra.len() >= 4 {
+        let (id, len) = (u16_at(extra, 0)?, usize::from(u16_at(extra, 2)?));
+        let body = slice(extra, 4, len)?;
+        if id == 1 {
+            wide = body;
+            break;
+        }
+        extra = extra.get(4 + len..).unwrap_or_default();
+    }
+    let mut out = [0; N];
+    for (to, field) in out.iter_mut().zip(fields) {
+        *to = if field == u32::MAX {
+            let value = u64_at(wide, 0)?;
+            wide = wide.get(8..).unwrap_or_default();
+            value
+        } else {
+            field as usize
+        };
+    }
+    Ok(out)
+}
+/// The number of entries, the start of the directory and its end. `end` is where the last record begins.
+fn directory(data: &[u8], end: usize) -> TmfResult<(usize, usize, usize)> {
+    let count = usize::from(u16_at(data, end + 10)?);
+    let (size, start) = (u32_at(data, end + 12)?, u32_at(data, end + 16)?);
+    let one_disk = u32_at(data, end + 4)? == 0 && u16_at(data, end + 8)? as usize == count;
+    let locator = end.checked_sub(20).filter(|at| data.get(*at..at + 4) == Some(b"PK\x06\x07"));
+    let found = match locator {
+        None => (count, start as usize, size as usize, end),
+        Some(locator) => {
+            let at = u64_at(data, locator + 8)?;
+            let record = slice(data, at, 56)?;
+            let same = |narrow: usize, all_ones: usize, wide: usize| narrow == all_ones || narrow == wide;
+            let (wide, size_64, start_64) = (u64_at(record, 32)?, u64_at(record, 40)?, u64_at(record, 48)?);
+            if !record.starts_with(b"PK\x06\x06")
+                || at.checked_add(12).and_then(|n| n.checked_add(u64_at(record, 4).ok()?)) != Some(locator)
+                || (u32_at(record, 16)?, u32_at(record, 20)?) != (0, 0)
+                || u32_at(data, locator + 4)? != 0
+                || u64_at(record, 24)? != wide
+                || !same(count, usize::from(u16::MAX), wide)
+                || !same(size as usize, u32::MAX as usize, size_64)
+                || !same(start as usize, u32::MAX as usize, start_64)
+            {
+                return Err("malformed".into());
+            }
+            (wide, start_64, size_64, at)
+        }
+    };
+    let (count, start, size, dir) = found;
+    if !one_disk || start.checked_add(size) != Some(dir) {
+        return Err("malformed".into());
+    }
+    Ok((count, start, dir))
 }
 fn ratio(size: usize, packed: usize) -> TmfResult<()> {
     if size > packed.saturating_mul(200) {
@@ -26,23 +89,23 @@ struct Entry<'a> {
 pub(super) struct Package<'a>(BTreeMap<&'a str, Entry<'a>>);
 impl<'a> Package<'a> {
     pub fn open(data: &'a [u8], budget: &mut Budget) -> TmfResult<Self> {
-        let end = data.len().checked_sub(22).ok_or("malformed")?;
-        let dir = (end.saturating_sub(65535)..=end)
+        // The list of contents is at the end.
+        let cut = || {
+            fault(
+                "the end of the file is missing or damaged. It was cut off when it was saved or copied, or it is no \
+                 3MF file. Copy or export it again",
+            )
+        };
+        let end = data.len().checked_sub(22).ok_or_else(cut)?;
+        let last = (end.saturating_sub(65535)..=end)
             .rev()
             .find(|&i| {
                 data.get(i..i + 4) == Some(b"PK\x05\x06") && u16_at(data, i + 20).is_ok_and(|n| i + n as usize == end)
             })
-            .ok_or("malformed")?;
-        let count = usize::from(u16_at(data, dir + 10)?);
+            .ok_or_else(cut)?;
+        let (count, start, dir) = directory(data, last)?;
         if count > 10000 {
             return Err(Error::limit("entries"));
-        }
-        let start = u32_at(data, dir + 16)? as usize;
-        if u32_at(data, dir + 4)? != 0
-            || u16_at(data, dir + 8)? as usize != count
-            || start.checked_add(u32_at(data, dir + 12)? as usize) != Some(dir)
-        {
-            return Err("malformed".into());
         }
         let mut offset = start;
         let mut total = 0u64;
@@ -56,8 +119,9 @@ impl<'a> Package<'a> {
             let flags = u16_at(header, 8)?;
             let method = u16_at(header, 10)?;
             let crc = u32_at(header, 16)?;
-            let packed = u32_at(header, 20)? as usize;
-            let size = u32_at(header, 24)? as usize;
+            let n = usize::from(u16_at(header, 28)?);
+            let more = slice(data, offset + 46 + n, usize::from(u16_at(header, 30)?))?;
+            let [size, packed, at] = widened([u32_at(header, 24)?, u32_at(header, 20)?, u32_at(header, 42)?], more)?;
             ratio(size, packed)?;
             total = total.checked_add(size as u64).ok_or("limit_exceeded")?;
             if total > budget.limits().bytes() {
@@ -66,7 +130,6 @@ impl<'a> Package<'a> {
             if flags & !0x080e != 0 || !matches!(method, 0 | 8) || (method == 0 && size != packed) {
                 return Err("malformed".into());
             }
-            let n = usize::from(u16_at(header, 28)?);
             let raw = slice(data, offset + 46, n)?;
             let name = std::str::from_utf8(raw).map_err(|_| "malformed")?;
             if name.len() > 1024
@@ -75,18 +138,23 @@ impl<'a> Package<'a> {
             {
                 return Err("malformed".into());
             }
-            let at = u32_at(header, 42)? as usize;
             let local = slice(data, at, 30)?;
             if !local.starts_with(b"PK\x03\x04")
                 || u16_at(local, 6)? != flags
                 || u16_at(local, 8)? != method
                 || usize::from(u16_at(local, 26)?) != n
-                || slice(data, at + 30, n)? != raw
-                || (flags & 8 == 0 && slice(header, 16, 12)? != slice(local, 14, 12)?)
+                || slice(data, at.saturating_add(30), n)? != raw
             {
                 return Err("malformed".into());
             }
-            let body = at + 30 + n + usize::from(u16_at(local, 28)?);
+            let more = slice(data, at + 30 + n, usize::from(u16_at(local, 28)?))?;
+            if flags & 8 == 0
+                && (u32_at(local, 14)? != crc
+                    || widened([u32_at(local, 22)?, u32_at(local, 18)?], more)? != [size, packed])
+            {
+                return Err("malformed".into());
+            }
+            let body = at + 30 + n + more.len();
             let bytes = slice(data, body, packed)?;
             if body + packed > start {
                 return Err("malformed".into());

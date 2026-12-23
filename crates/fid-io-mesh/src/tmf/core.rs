@@ -7,6 +7,7 @@ use fid_xml::{Element, EventKind, XmlReader};
 use std::sync::Arc;
 const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const OPC: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const AGAIN: &str = "Export the file again";
 const REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 
 pub type Transform = [f64; 12];
@@ -14,6 +15,8 @@ pub const IDENTITY: Transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]
 #[derive(Clone, Debug)]
 pub struct Item {
     pub object: u32,
+    /// The name of the object, or of the nearest one that holds it. Untrusted, empty when none has one.
+    pub name: Arc<str>,
     pub geometry: Arc<BuiltMesh>,
     /// Build transform and outward-to-inward component transforms, translations in m.
     pub frames: Vec<Transform>,
@@ -47,16 +50,23 @@ impl Item {
 pub struct Model {
     pub declared: LengthUnit,
     pub unit: LengthUnit,
+    /// Whether the file names its unit. Without a name it is the millimetre.
+    pub unit_given: bool,
     pub items: Vec<Item>,
     /// Foreign optional elements and attributes skipped by this core reader.
     pub ignored_extensions: u64,
 }
+/// Most placed meshes of one package, and most frames on the way to all of them.
+const MAX_ITEMS: usize = 100_000;
+const MAX_FRAMES: usize = 1_000_000;
+
 struct Component {
     object: u32,
     frame: Transform,
 }
 #[derive(Default)]
 struct Object {
+    name: Arc<str>,
     mesh: Option<Arc<BuiltMesh>>,
     parts: Vec<Component>,
 }
@@ -65,6 +75,11 @@ fn build_error(error: crate::MeshBuildError) -> Error {
     match error {
         crate::MeshBuildError::Io(e) => e.into(),
         crate::MeshBuildError::AllocationFailed { .. } => Error::limit("alloc"),
+        crate::MeshBuildError::MalformedFace { face, vertex_index, vertex_count } => fault(format!(
+            "triangle {} of an object names the point {vertex_index}, and the object has {vertex_count} points, \
+             counted from 0. {AGAIN}",
+            face.saturating_add(1)
+        )),
         e => e.code().into(),
     }
 }
@@ -110,7 +125,10 @@ fn object_id(e: &Element, key: &str) -> TmfResult<u32> {
     Ok(value)
 }
 fn number(text: &str) -> TmfResult<f64> {
-    text.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| "malformed".into())
+    text.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| {
+        let text: String = text.chars().take(40).collect();
+        fault(format!("\"{text}\" stands where a number should be. {AGAIN}"))
+    })
 }
 fn component(e: &Element, unit: LengthUnit) -> TmfResult<Component> {
     let mut frame = IDENTITY;
@@ -172,6 +190,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     let bytes = archive.part(&name, budget)?;
     let mut declared = LengthUnit::Mm;
     let mut unit = declared;
+    let mut unit_given = false;
     let mut stack = Vec::<String>::new();
     let mut objects = BTreeMap::<u32, Object>::new();
     let mut current = 0;
@@ -217,15 +236,24 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                         if attr(&e, "requiredextensions").is_some_and(|s| !s.is_empty()) {
                             return Err("unsupported_extension".into());
                         }
-                        declared = to_unit(attr(&e, "unit").unwrap_or("millimeter"))?;
-                        unit = resolve_unit(Some(declared), caller, replace)?.unit();
+                        let given = attr(&e, "unit");
+                        unit_given = given.is_some();
+                        declared = to_unit(given.unwrap_or("millimeter"))?;
+                        unit = resolve_unit(Some(declared), caller, replace)
+                            .map_err(|e| Error {
+                                text: caller.map(|given| fid_io_reg::env::import::unit_differs(declared, given)),
+                                ..e.into()
+                            })?
+                            .unit();
                     }
                     ("model", "resources") if !resources && !built => resources = true,
                     ("model", "build") if resources && !built => built = true,
                     ("resources", "object") => {
                         current = object_id(&e, "id")?;
-                        budget.charge_alloc(256, at)?;
-                        if objects.insert(current, Object::default()).is_some() {
+                        let name = attr(&e, "name").unwrap_or_default().trim();
+                        budget.charge_alloc(256 + name.len() as u64, at)?;
+                        let object = Object { name: name.into(), ..Object::default() };
+                        if objects.insert(current, object).is_some() {
                             return Err("malformed".into());
                         }
                     }
@@ -278,7 +306,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                         .build_mesh(FrameRef::from_bytes([0; 16]), budget, at)
                         .map_err(build_error)?;
                     if mesh.counts.faces == 0 {
-                        return Err("malformed".into());
+                        return Err(fault("an object has no triangle. Take it out, then export the file again"));
                     }
                     objects.get_mut(&current).ok_or("malformed")?.mesh = Some(Arc::new(mesh));
                 }
@@ -296,36 +324,46 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
         Ok(())
     })?;
     if build.is_empty() {
-        return Err("malformed".into());
+        return Err(fault("the file places no object. Put the part on the build plate, then export it again"));
     }
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    let mut placed = 0;
     for root in &build {
-        let mut pending = vec![(root, vec![], BTreeSet::new())];
-        while let Some((link, mut frames, mut visited)) = pending.pop() {
+        let mut pending = vec![(root, vec![], BTreeSet::new(), Arc::<str>::from(""))];
+        while let Some((link, mut frames, mut visited, mut name)) = pending.pop() {
             if frames.len() >= 64 {
                 return Err(Error::limit("depth"));
             }
             if !visited.insert(link.object) {
-                return Err("malformed".into());
+                return Err(fault(format!("the object {} contains itself. Export the file again", link.object)));
             }
-            let obj = objects.get(&link.object).ok_or("malformed")?;
+            let missing = || fault(format!("the file places the object {}, which is not in it. {AGAIN}", link.object));
+            let obj = objects.get(&link.object).ok_or_else(missing)?;
             budget.charge_elements(1, Position::byte(0))?;
             frames.push(link.frame);
+            if !obj.name.is_empty() {
+                name = Arc::clone(&obj.name);
+            }
             if let Some(mesh) = &obj.mesh {
+                // A few objects that hold each other several times stand for any number of items.
+                placed += frames.len();
+                if items.len() >= MAX_ITEMS || placed > MAX_FRAMES {
+                    return Err(Error::limit("elements"));
+                }
                 budget.charge_alloc(160 + frames.len() as u64 * 96, Position::byte(0))?;
-                items.push(Item { object: link.object, geometry: Arc::clone(mesh), frames });
+                items.push(Item { object: link.object, name, geometry: Arc::clone(mesh), frames });
             } else {
                 if obj.parts.is_empty() {
                     return Err("malformed".into());
                 }
                 budget.charge_alloc((256 + frames.len() as u64 * 192) * obj.parts.len() as u64, Position::byte(0))?;
                 for part in obj.parts.iter().rev() {
-                    pending.push((part, frames.clone(), visited.clone()));
+                    pending.push((part, frames.clone(), visited.clone(), Arc::clone(&name)));
                 }
             }
         }
     }
-    Ok(Model { declared, unit, items, ignored_extensions })
+    Ok(Model { declared, unit, unit_given, items, ignored_extensions })
 }
 
 fn external(x: f64, unit: LengthUnit) -> TmfResult<f64> {

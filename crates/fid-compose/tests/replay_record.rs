@@ -385,6 +385,72 @@ fn alignment_and_report_commands_replay_from_their_entries() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
+/// The meshes, point clouds and CAD bodies: what a file held is read again from its copy in the project, and
+/// later commands of the replay find the geometry that the replayed import stored.
+#[test]
+fn geometry_files_replay_from_their_copies() {
+    let mut lab = Lab::new("replay-geometry");
+    let clouds = ["ascii/nominal_10.csv", "e57/read/two_scans.e57", "las/cmd/small_mm.las", "ptx/two_scans.ptx"];
+    for path in clouds {
+        lab.fixture(&format!("io/cloud/{path}"), path.rsplit('/').next().unwrap());
+    }
+    lab.fixture("io/cad/step/cmd/block.stp", "block.stp");
+    let corner = "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+    fs::write(lab.base.join("in/corner.obj"), corner).unwrap();
+    let source = |name: &str| ("source", s(&format!("root:src/{name}")));
+    let to = |name: &str| ("target", s(&format!("root:work/{name}")));
+    let mm = ("unit", s("mm"));
+    let options = ("options", obj(&[("role", s("nominal")), ("map", s("label=id,x=x,y=y,z=z"))]));
+
+    lab.run("import.mesh_obj@1", &[source("corner.obj"), mm.clone()]);
+    let mesh = imported(&lab, "geo.mesh");
+    lab.run("export.mesh_stl@1", &[("source", mesh.clone()), to("corner.stl")]);
+    lab.run("export.mesh_ply@1", &[("source", mesh.clone()), to("corner.ply")]);
+    lab.run("export.mesh_obj@1", &[("source", mesh), to("again.obj")]);
+    for name in ["corner.stl", "corner.ply"] {
+        fs::copy(lab.base.join(name), lab.base.join("in").join(name)).unwrap();
+    }
+    lab.run("import.mesh_stl@1", &[source("corner.stl"), mm.clone()]);
+    lab.run("import.mesh_ply@1", &[source("corner.ply"), mm.clone()]);
+    lab.run("import.cloud_ascii@1", &[source("nominal_10.csv"), mm.clone(), options]);
+    let cloud = imported(&lab, "geo.point_set");
+    lab.run("export.cloud_ascii@1", &[("source", cloud.clone()), to("points.csv")]);
+    lab.run("export.cloud_e57@1", &[("source", Arr(vec![cloud.clone()])), to("points.e57")]);
+    lab.run("export.cloud_las@1", &[("source", cloud), to("points.las")]);
+    lab.run("import.cloud_e57@1", &[source("two_scans.e57")]);
+    lab.run("import.cloud_ptx@1", &[source("two_scans.ptx")]);
+    lab.run("import.cloud_las@1", &[source("small_mm.las")]);
+    lab.run("import.cad_step@1", &[source("block.stp")]);
+    // The same file in another unit is another part.
+    lab.run("import.file@1", &[source("corner.obj"), ("unit", s("in"))]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A scan above the bound is imported and used, and its replay says that the file is not there.
+#[test]
+fn a_scan_over_the_bound_is_not_replayable() {
+    let mut lab = Lab::new("replay-large-scan");
+    let count = 180_000_u32;
+    let mut stl = vec![0_u8; 80];
+    stl.extend(count.to_le_bytes());
+    for i in 0..count {
+        let (x, y) = ((i % 600) as f32, (i / 600) as f32);
+        for v in [0.0, 0.0, 1.0, x, y, 0.0, x + 1.0, y, 0.0, x, y + 1.0, 0.0_f32] {
+            stl.extend(v.to_le_bytes());
+        }
+        stl.extend([0, 0]);
+    }
+    assert!(stl.len() > 8 << 20);
+    fs::write(lab.base.join("in/large.stl"), stl).unwrap();
+    lab.run("import.mesh_stl@1", &[("source", s("root:src/large.stl")), ("unit", s("mm"))]);
+    let record = record_of(&entries(&lab.base.join("p")).pop().unwrap());
+    assert!(record.blobs().is_empty());
+    let gap = BTreeSet::from(["external_file.size".to_string()]);
+    assert_eq!(check(&lab), [("import.mesh_stl@1".to_string(), gap)].into());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
 /// Imports and exports, whose inputs are files.
 #[test]
 fn import_and_export_commands_replay_from_the_copies_of_their_files() {
@@ -657,7 +723,7 @@ fn alignments_replay_from_their_entries() {
         let (s, c) = 0.02_f64.sin_cos();
         [c * p[0] - s * p[1] + 0.001, s * p[0] + c * p[1] - 0.0005, p[2] + 0.0008]
     };
-    l.run("import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
+    let wedge = s(&made_by_import(l, "root:src/wedge.3mf"));
     // The wedge of the file, in millimetres, and points inside of each of its triangles.
     let corners: [P3; 8] = [
         [0., 0., 0.],
@@ -696,7 +762,7 @@ fn alignments_replay_from_their_entries() {
     let pairs = || ("pairs", Arr([0, 1, 2, 6].map(pair).to_vec()));
     let rough = id(&l.run("align.run_pick_pairs@1", &[pairs(), ("preset", s("quick"))]));
     l.run("align.run_point_pairs@1", &[pairs()]);
-    let near = [("measured", s(&scan)), ("reference", s("3mf-1-0"))];
+    let near = [("measured", s(&scan)), ("reference", wedge)];
     l.run("align.run_prealign@1", &[&near[..], &[("seed", Num(1.0))]].concat());
     let fit = [&near[..], &[("metric", s("point_to_plane")), ("parent", s(&rough))]].concat();
     let fine = id(&l.run("align.run_bestfit@1", &fit));
@@ -1309,7 +1375,7 @@ const PROGRAMS: &str =
 const NO_ALIGNMENTS: &str =
     "no test here makes the groups or points that it needs, so nobody has shown that it replays";
 const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
-const NO_CAD: &str = "it needs a CAD body, and no import of `fid` makes one";
+const NO_CAD: &str = "it needs a CAD body, which no test of this file imports for it";
 
 /// Every wired command that commits is run by a test of this file or named in [`NOT_RUN`].
 #[test]

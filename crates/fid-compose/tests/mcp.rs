@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
 use fid_compose::mcp::{served_surface, workspace_surface, AgentHost};
@@ -31,7 +32,12 @@ fn options(args: &[&str]) -> Options {
 }
 
 fn agent(base: &Path, client: &str) -> InProcessHost {
-    let roots = roots("projects", "export", base);
+    let root = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+    };
+    let mut all = vec![root("projects", "export", base)];
+    all.extend(Some(base.join("in")).filter(|p| p.is_dir()).map(|p| root("in", "import", &p)));
+    let roots = Roots::from_value(&CValue::Arr(all)).unwrap();
     InProcessHost::with_agent(plain_host(), client, roots, Composition::workspace().unwrap()).unwrap()
 }
 
@@ -907,4 +913,42 @@ fn an_agent_checks_two_pieces_in_units_of_its_own() {
     let rows: Vec<String> = rows.iter().map(of).filter(|r| r.contains("active")).collect();
     assert_eq!(rows, ["Piece 1 active NONCONFORMS", "Piece 2 active CONFORMS"]);
     c.end().unwrap();
+}
+
+/// A trial run of an import says that it was one and leaves the journal alone. The import itself says what it
+/// made: its ID, the name after the file, and how large it is.
+#[test]
+fn an_import_is_tried_and_then_says_what_it_made() {
+    let base = temp_dir("mcp-import");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    let text = "v 0 0 0\nv 40 0 0\nv 0 20 0\nf 1 2 3\n";
+    for name in ["left", "right"] {
+        std::fs::write(
+            base.join(format!("in/{name}.obj")),
+            text.replace("40", if name == "left" { "40" } else { "50" }),
+        )
+        .unwrap();
+    }
+    let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
+    let mut c = Client::start(&base, &args);
+    let before = journal_headers(&dir).len();
+    for (command, name) in [("import.file@1", "left"), ("import.mesh_obj@1", "right")] {
+        let trial = c.run(command, &format!(r#"{{"source":"root:in/{name}.obj","unit":"mm","dry_run":true}}"#));
+        assert_eq!(trial.outcome, Outcome::DryRun, "{trial:?}");
+        assert!(trial.journal_entry_hash.is_none(), "{trial:?}");
+    }
+    assert_eq!(journal_headers(&dir).len(), before);
+    for (command, name, size) in [("import.file@1", "left", "40 x 20 x 0 mm"), ("import.mesh_obj@1", "right", "50 x")] {
+        let made = c.run(command, &format!(r#"{{"source":"root:in/{name}.obj","unit":"mm"}}"#));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let Some(CValue::Obj(result)) = &made.result else { panic!("{made:?}") };
+        let created = format!("{:?}", result["created"]);
+        for part in ["\"id\"", &format!("Str(\"{name}\")"), size, "geo.mesh"] {
+            assert!(created.contains(part), "{part}: {created}");
+        }
+    }
+    assert!(journal_headers(&dir).len() > before);
+    c.end().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
 }

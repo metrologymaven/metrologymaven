@@ -126,7 +126,7 @@ impl GeometryState {
             selections: SelectionRegistry::new(),
             queries: BTreeMap::new(),
             sources: BTreeMap::new(),
-            decode: |_, _| None,
+            decode: Arc::new(|_| None),
             document: CadDocument::default(),
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),

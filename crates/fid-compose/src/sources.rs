@@ -172,7 +172,8 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
-    fid_geo_cmd::document::register(set, &parts.ids, &crate::inspection::frames(parts), crate::geometry::decode)?;
+    let decode = crate::geometry::decoder(parts.scan.as_ref().map(|scan| scan.assets()));
+    fid_geo_cmd::document::register(set, &parts.ids, &crate::inspection::frames(parts), decode)?;
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
@@ -258,7 +259,14 @@ pub const HANDLER_SOURCES: [HandlerSource; 47] = [
     },
     reads!("fid-hal-runtime", |set, _: &FreeParts| reads::devices(set)),
     src("fid-inbox", crate::proposals::inbox),
+    src("fid-io-cad", crate::interop::formats::cad),
     src("fid-io-cad-export", crate::quality_io::cad),
+    src("fid-io-cloud", crate::interop::formats::clouds),
+    HandlerSource {
+        krate: "fid-io-formats",
+        project: crate::interop::formats::generic,
+        free: Some(|set, parts| crate::interop::formats::listings(set, &parts.roots)),
+    },
     HandlerSource { krate: "fid-io-mesh", project: crate::quality_io::mesh, free: Some(crate::quality_io::score) },
     src("fid-io-res", crate::interop::results),
     HandlerSource { krate: "fid-jobs", project: crate::jobs::project, free: Some(crate::jobs::free) },

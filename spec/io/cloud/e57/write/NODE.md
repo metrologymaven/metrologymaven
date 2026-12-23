@@ -70,6 +70,10 @@ Seeded point sets; no external files.
 
 ## Open questions
 
+- Build: `export.cloud_e57@1` takes `source` (one or more IDs) like every export of the skeleton, not `point_sets`; the attributes are an option.
+- Build: no `relative_to` yet. The poses are those of the source file; a cloud that a command made has no pose and is written where the project has it. The leaf has no `built_in` until this is there.
+- Build: frames match within 1e-15 absolute per matrix element, which the test checks; 1e-15 relative cannot hold for elements near zero, since a pose is a quaternion in the file.
+- Build: E57 seconds are doubles, which do not hold a time in nanoseconds, so timestamps are not written and named as lossy, as are normals, quality and scanner IDs. Row and column are not in the project store.
 - Normals are not a standard E57 point field [unverified]; an extension namespace could carry them later.
 
 ## Children

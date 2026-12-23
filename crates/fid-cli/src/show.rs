@@ -19,7 +19,7 @@ use fid_types::SideEffect;
 
 use crate::dispatch::{flag_of, has_flag};
 use crate::help::quoted;
-use crate::output::{notices, printed_only, printout, sanitize};
+use crate::output::{file_lines, notices, printed_only, printout, report_lines, sanitize};
 use crate::tree::{CliMajor, CliTree};
 
 /// How a person sees a result.
@@ -69,8 +69,18 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     let mut out = String::new();
     let member = |key: &str| if let Some(CValue::Obj(o)) = result { o.get(key) } else { None };
     // What the command itself made for a person to read.
-    let mut printed = String::new();
+    let (mut printed, mut in_report) = (String::new(), String::new());
     result.into_iter().for_each(|result| printout(result, &mut printed));
+    if let Some(result) = result.filter(|_| printed.is_empty()) {
+        // What an import made, with the IDs for the next command, and the files that can be imported.
+        if !file_lines(result, &mut printed) {
+            report_lines(result, &mut printed);
+        }
+        if member("report").is_some() {
+            // The warnings of a comparison, whose numbers are shown as those of any result.
+            in_report = std::mem::take(&mut printed);
+        }
+    }
     // Some commands take the dry run as a parameter and answer as if it were done.
     let tried = env.outcome == Outcome::DryRun
         || people.tried
@@ -128,6 +138,7 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         Some(CValue::Arr(all)) => show.list(&mut out, all, 0, 0),
         Some(one) => show.member(&mut out, "Answer", one, 0, 0),
     }
+    out.push_str(&in_report);
     if let Some(result) = result {
         let mut said = String::new();
         notices(result, &mut said);

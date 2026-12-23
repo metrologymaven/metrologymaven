@@ -34,7 +34,7 @@ pub(super) fn read(
     ctx: &HandlerCtx,
     elements: &mut BTreeMap<Uuid, GeometryElement>,
 ) -> Result<(), HandlerError> {
-    each(state, namespace, ctx, POINT_SET_TYPE, elements, |_, value, _| {
+    each(state, namespace, ctx, POINT_SET_TYPE, elements, |_, _, value, _| {
         let frame = FrameRef::from_bytes(*id(value, "frame")?.as_bytes());
         let points = points_of(value).map_err(|_| invalid("InvalidGeometry"))?;
         let set = PointSet::from_points(frame, &points).map_err(|_| invalid("InvalidGeometry"))?;
@@ -49,13 +49,19 @@ pub(super) fn read_imported(
     ctx: &HandlerCtx,
     elements: &mut BTreeMap<Uuid, GeometryElement>,
     imported: &Imported,
+    assets: Option<&crate::assets::Assets>,
 ) -> Result<(), HandlerError> {
     let mut used = BTreeMap::new();
-    each(state, namespace, ctx, crate::scan_mesh::MESH_TYPE, elements, |digest, value, there| {
+    each(state, namespace, ctx, crate::scan_mesh::MESH_TYPE, elements, |element, digest, value, there| {
         if let Some(there) = there {
             return Ok(Some(there));
         }
         // One that has no shape, as after a flat placement, leaves the others in view.
+        if !matches!(value, CValue::Str(_)) {
+            // It is in the project store, whose reader keeps what it has read.
+            let found = assets.and_then(|a| a.meshes(state, Some(element), digest.as_str(), value).ok()?.pop());
+            return Ok(found.map(|mesh| GeometryElement::Mesh(Mesh::clone(&mesh))));
+        }
         let mesh = imported.known(&digest).or_else(|| crate::scan_mesh::decode(value).ok());
         Ok(mesh.map(|mesh| {
             used.insert(digest, mesh.clone());
@@ -76,7 +82,7 @@ fn each(
     ctx: &HandlerCtx,
     kind: &str,
     elements: &mut BTreeMap<Uuid, GeometryElement>,
-    mut make: impl FnMut(Digest, &CValue, Option<GeometryElement>) -> Result<Option<GeometryElement>, BusError>,
+    mut make: impl FnMut(&Uuid, Digest, &CValue, Option<GeometryElement>) -> Result<Option<GeometryElement>, BusError>,
 ) -> Result<(), HandlerError> {
     let mut params = CValue::Obj(BTreeMap::from([("type".into(), CValue::Str(kind.into()))]));
     loop {
@@ -94,7 +100,7 @@ fn each(
                 continue;
             }
             let (digest, value) = valued::current_value(state, &entity, kind, &id(row, "stage")?)?;
-            if let Some(element) = make(digest, value, there)? {
+            if let Some(element) = make(&entity, digest, value, there)? {
                 elements.insert(entity, element);
             }
         }

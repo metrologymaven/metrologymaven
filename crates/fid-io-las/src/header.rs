@@ -18,6 +18,8 @@ pub const SIGNATURE: [u8; 4] = *b"LASF";
 pub const HEADER_LEN_1_0: u16 = 227;
 /// Size of the public header block of version 1.3.
 pub const HEADER_LEN_1_3: u16 = 235;
+/// Where the public header block holds the point format.
+pub(crate) const FORMAT_AT: usize = 104;
 /// Size of the public header block of version 1.4.
 pub const HEADER_LEN_1_4: u16 = 375;
 
@@ -167,7 +169,7 @@ impl LasHeader {
             header_size: u16_at(raw, 94),
             offset_to_point_data: u32_at(raw, 96),
             number_of_vlrs: u32_at(raw, 100),
-            point_data_format: u8_at(raw, 104),
+            point_data_format: u8_at(raw, FORMAT_AT),
             point_data_record_length: u16_at(raw, 105),
             legacy_point_count: u32_at(raw, 107),
             legacy_points_by_return: legacy_by_return,

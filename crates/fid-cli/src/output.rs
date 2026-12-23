@@ -8,7 +8,8 @@ use crate::exit::ExitCode;
 use crate::show::People;
 use crate::units::{readable, Units};
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_surface::{valid_command_id, Envelope, ErrorCode};
+use fid_surface::{valid_command_id, Envelope, ErrorCode, Outcome};
+use std::collections::BTreeMap;
 use std::io::Write;
 
 /// Command ID used for envelopes the CLI writes itself when no registered command applies
@@ -91,8 +92,8 @@ impl<'a> Output<'a> {
         let failure;
         let env = if env.command_id == "accept.check_fixes@1"
             && env.outcome == fid_surface::Outcome::Computed
-            && matches!(&env.result, Some(fid_canon::CValue::Obj(fields))
-                if matches!(fields.get("outcome"),Some(fid_canon::CValue::Str(status)) if status=="failed"))
+            && matches!(&env.result, Some(CValue::Obj(fields))
+                if matches!(fields.get("outcome"),Some(CValue::Str(status)) if status=="failed"))
         {
             let mut failed = Envelope::failed(
                 &env.command_id,
@@ -164,9 +165,10 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
 /// `error[<code>]: <message>` when failed, `job:` / `request:` when present, the summary of a replay, one line for each
-/// project that the result is about, and the result as canonical JSON. What a command made for a person
-/// to read follows ([`printout`]), then what nobody must miss in the result ([`notices`]), on lines of their own. Control characters in text from the bus are
-/// replaced.
+/// project that the result is about, what the report of an import or export says, one thing on a line, and the result
+/// as canonical JSON. What a command made for a person to read follows ([`printout`]), then what nobody must miss in
+/// the result ([`notices`]), on lines of their own. Characters that are not seen are written as escapes in the lines
+/// of the answer and of a report, and replaced in those that a command made.
 ///
 /// A result that says `printout_only` is its lines and nothing else, for a file or another program.
 pub fn render_human(env: &Envelope) -> String {
@@ -175,28 +177,35 @@ pub fn render_human(env: &Envelope) -> String {
             return lines;
         }
     }
-    let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
+    let mut s = format!("{}: {}\n", escaped(&env.command_id), escaped(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
-        s.push_str(&format!("journal entry: {}\n", sanitize(h)));
+        s.push_str(&format!("journal entry: {}\n", escaped(h)));
     }
     if let Some(e) = &env.error {
-        s.push_str(&format!("error[{}]: {}\n", sanitize(e.code.as_str()), sanitize(&e.message)));
+        s.push_str(&format!("error[{}]: {}\n", escaped(e.code.as_str()), escaped(&e.message)));
     }
     if let Some(j) = &env.job_id {
-        s.push_str(&format!("job: {}\n", sanitize(j)));
+        s.push_str(&format!("job: {}\n", escaped(j)));
     }
     if let Some(r) = &env.request_id {
-        s.push_str(&format!("request: {}\n", sanitize(r)));
+        s.push_str(&format!("request: {}\n", escaped(r)));
     }
-    if let Some(r) = &env.result {
+    if env.outcome == Outcome::DryRun {
+        s.push_str("nothing was changed: this was a dry run\n");
+        if let Some(CValue::Obj(shown)) = &env.result {
+            shown.get("answer").into_iter().for_each(|answer| report_lines(answer, &mut s));
+        }
+    }
+    if let Some(r) = env.result.as_ref().filter(|r| !file_lines(r, &mut s)) {
         if let Some(CValue::Str(summary)) = replay_summary(r) {
-            s.push_str(&format!("summary: {}\n", sanitize(summary)));
+            s.push_str(&format!("summary: {}\n", escaped(summary)));
         }
         for line in project_lines(r) {
-            s.push_str(&format!("{}\n", sanitize(&line)));
+            s.push_str(&format!("{}\n", escaped(&line)));
         }
+        report_lines(r, &mut s);
         if let Ok(b) = to_canonical_bytes(r) {
-            s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
+            s.push_str(&format!("result: {}\n", visible_json(&String::from_utf8_lossy(&b))));
         }
         printout(r, &mut s);
         notices(r, &mut s);
@@ -223,6 +232,314 @@ pub(crate) fn printed_only(result: &std::collections::BTreeMap<String, CValue>) 
         let mut lines = String::new();
         printout(&CValue::Obj(result.clone()), &mut lines);
         lines
+    })
+}
+
+/// Whether a result is the report of an import or export (`IO.REG.REPORT`).
+fn is_report(result: &BTreeMap<String, CValue>) -> bool {
+    matches!(result.get("created"), Some(CValue::Arr(made)) if made.iter().all(|e| matches!(e, CValue::Obj(_))))
+        || result.contains_key("warnings_total")
+}
+
+/// The lines of an import or export report (`IO.REG.REPORT`): the totals, what was left out and the
+/// warnings. Another result has none of these fields.
+pub(crate) fn report_lines(result: &CValue, out: &mut String) {
+    let CValue::Obj(report) = result else { return };
+    // A comparison has its warnings in its own report.
+    let report = match report.get("report") {
+        Some(CValue::Obj(inner)) if !is_report(report) => inner,
+        _ if !is_report(report) => return,
+        _ => report,
+    };
+    let text = |v: Option<&CValue>| match v {
+        Some(CValue::Str(s)) => untrusted(s),
+        Some(CValue::U64(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    if let Some(CValue::Arr(made)) = report.get("created") {
+        created_lines(made, out);
+    }
+    if let Some(CValue::Obj(counts)) = report.get("entity_counts") {
+        for (kind, n) in counts {
+            out.push_str(&format!("{}: {}\n", escaped(kind), text(Some(n))));
+        }
+    }
+    if let Some(CValue::Arr(notes)) = report.get("notes") {
+        for note in notes {
+            out.push_str(&format!("{}\n", text(Some(note))));
+        }
+    }
+    if let Some(CValue::Obj(known)) = report.get("metadata") {
+        for (key, said) in known.iter().take(MAX_WARNINGS) {
+            if let CValue::Obj(said) = said {
+                out.push_str(&format!("{}: {}\n", escaped(&key.replace('_', " ")), text(said.get("text"))));
+            }
+        }
+    }
+    if let Some(CValue::Arr(names)) = report.get("lossy") {
+        for name in names {
+            out.push_str(&format!("not written: {}\n", text(Some(name))));
+        }
+    }
+    for (list, total, line, code) in
+        [("dropped", "dropped_total", "left out", "reason"), ("warnings", "warnings_total", "warning", "code")]
+    {
+        let Some(CValue::Arr(items)) = report.get(list) else { continue };
+        for item in items {
+            let CValue::Obj(item) = item else { continue };
+            let detail = match item.get("detail") {
+                Some(CValue::Obj(d)) => text(d.get("text")),
+                _ => String::new(),
+            };
+            let at = match item.get("pos") {
+                Some(CValue::Obj(p)) if matches!(p.get("line"), Some(CValue::Num(_) | CValue::U64(_))) => {
+                    match p.get("line") {
+                        Some(CValue::Num(n)) => format!("line {n}"),
+                        n => format!("line {}", text(n)),
+                    }
+                }
+                _ => String::new(),
+            };
+            let words = [text(item.get("kind")), detail, at];
+            let words: Vec<&str> = words.iter().map(String::as_str).filter(|w| !w.is_empty()).collect();
+            out.push_str(&format!("{line}[{}]: {}\n", text(item.get(code)), words.join(", ")));
+        }
+        let all = text(report.get(total)).parse().unwrap_or(0u64);
+        let more = all.saturating_sub(items.len() as u64);
+        if more > 0 {
+            out.push_str(&format!("{line}: {more} more\n"));
+        }
+    }
+}
+
+/// The table of `import.list_files@1`, in place of its JSON; false for any other result.
+pub(crate) fn file_lines(result: &CValue, out: &mut String) -> bool {
+    let CValue::Obj(answer) = result else { return false };
+    let rows = |key: &str| match answer.get(key) {
+        Some(CValue::Arr(items)) => Some(items),
+        _ => None,
+    };
+    let (Some(files), Some(folders), Some(notes), true) =
+        (rows("files"), rows("folders"), rows("notes"), answer.contains_key("kinds_from"))
+    else {
+        return false;
+    };
+    let field = |item: &CValue, key: &str| match item {
+        CValue::Obj(o) => match o.get(key) {
+            Some(CValue::Str(s)) => Some(untrusted(s)),
+            Some(CValue::Arr(all)) => {
+                let all = all.iter().filter_map(|v| if let CValue::Str(s) = v { Some(untrusted(s)) } else { None });
+                Some(all.collect::<Vec<_>>().join(" or "))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let word = |item: &CValue, key: &str| field(item, key).unwrap_or_default();
+    let mut table = Vec::new();
+    for item in folders {
+        let mut name = word(item, "folder");
+        if let Some(why) = field(item, "reason") {
+            name.push_str(&format!(" ({why})"));
+        }
+        table.push(["folder".into(), String::new(), String::new(), name]);
+    }
+    let mut readable = false;
+    for item in files {
+        let size = field(item, "size").and_then(|b| b.parse().ok()).map(size).unwrap_or_default();
+        let changed = word(item, "modified").replace('T', " ").replace('Z', " UTC");
+        let (kind, name) = match field(item, "handle") {
+            Some(handle) => {
+                readable = true;
+                let more = field(item, "other_kinds").map(|k| format!(" or {k}")).unwrap_or_default();
+                (word(item, "kind") + &more, handle)
+            }
+            None => {
+                let name = format!("{}/{} ({})", word(item, "folder"), word(item, "name"), word(item, "reason"));
+                ("not readable".into(), name)
+            }
+        };
+        table.push([kind, size, changed, name]);
+    }
+    if !table.is_empty() {
+        table.insert(0, ["KIND", "SIZE", "CHANGED", "FILE"].map(String::from));
+    }
+    let widths = [0, 1, 2].map(|k: usize| table.iter().map(|row| row[k].chars().count()).max().unwrap_or(0));
+    for [kind, size, changed, name] in &table {
+        let [a, b, c] = widths;
+        out.push_str(&format!("{kind:a$}  {size:>b$}  {changed:c$}  {name}\n"));
+    }
+    for note in notes {
+        if let CValue::Str(note) = note {
+            out.push_str(&format!("{}\n", escaped(note)));
+        }
+    }
+    if readable {
+        // Words in capitals stand for what is in that column of the table.
+        out.push_str("next: fid import KIND --source FILE\n");
+    }
+    true
+}
+
+/// A size for a person, with one decimal from a thousand bytes on.
+fn size(bytes: u64) -> String {
+    let steps = [(1_000_000_000, "GB"), (1_000_000, "MB"), (1000, "kB")];
+    match steps.into_iter().find(|(one, _)| bytes >= *one) {
+        Some((one, unit)) => format!("{}.{} {unit}", bytes / one, bytes % one * 10 / one),
+        None => format!("{bytes} B"),
+    }
+}
+
+/// How large a new element is: `, 1200 points, 40 x 30 x 5.25 mm`.
+fn size_of(item: &CValue) -> String {
+    let CValue::Obj(o) = item else { return String::new() };
+    let mut out = String::new();
+    for (one, many) in [("point", "points"), ("triangle", "triangles"), ("face", "faces")] {
+        if let Some(CValue::Str(n)) = o.get(many) {
+            out.push_str(&format!(", {} {}", untrusted(n), if n == "1" { one } else { many }));
+        }
+    }
+    if let Some(CValue::Str(extent)) = o.get("extent_text") {
+        out.push_str(&format!(", {}", untrusted(extent)));
+    }
+    out
+}
+
+/// How many new elements have a line of their own.
+const NAMED: usize = 20;
+
+/// Whether the import found that a comparison with the element is refused.
+fn refused(item: &CValue) -> bool {
+    matches!(item, CValue::Obj(o) if o.get("comparable") == Some(&CValue::Bool(false)))
+}
+
+/// The new elements of an import with the IDs that the next command needs, and that command.
+fn created_lines(made: &[CValue], out: &mut String) {
+    let raw = |item: &CValue, key: &str| match item {
+        CValue::Obj(o) => match o.get(key) {
+            Some(CValue::Str(s)) => s.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    let field = |item: &CValue, key: &str| untrusted(&raw(item, key));
+    for item in made.iter().take(NAMED) {
+        let kind = field(item, "type");
+        let kind = match kind.as_str() {
+            "geo.mesh" => "mesh",
+            "geo.point_set" => "point cloud",
+            "geo.cad_body" => "CAD body",
+            "qif.document" => "QIF document",
+            "qif.entity" => "QIF entity",
+            "results.transcription_record" => "results record",
+            "results.transcribed_result" => "result",
+            other => other,
+        };
+        let (role, more) = match raw(item, "role").as_str() {
+            "nominal" => ("nominal ", ""),
+            "actual" => ("measured ", ""),
+            "not_stated" => ("", ", role not stated"),
+            _ => ("", ""),
+        };
+        let more = if refused(item) { ", CANNOT BE COMPARED WITH: the warnings say why" } else { more };
+        let name = quoted(&raw(item, "name"));
+        out.push_str(&format!("created {role}{kind} {name} (ID {}){}{more}\n", field(item, "id"), size_of(item)));
+    }
+    if made.len() > NAMED {
+        out.push_str(&format!("created: {} more, with their IDs under --json\n", made.len() - NAMED));
+    }
+    // Words in capitals stand for what the person has to fill in.
+    let compare = |actual: &str, nominal: &str| {
+        format!(
+            "fid compare surface-cad --actual {actual} --nominal {nominal} --alignment ALIGNMENT \
+             --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
+        )
+    };
+    // A file with a part often has single surfaces beside it: the body with the most faces is the part, and
+    // when that one cannot be compared with, one of the others is no answer.
+    let faces = |item: &CValue| raw(item, "faces").parse::<u64>().unwrap_or(0);
+    let part = made.iter().filter(|item| raw(item, "type") == "geo.cad_body").map(faces).max();
+    let part = made.iter().position(|item| raw(item, "type") == "geo.cad_body" && Some(faces(item)) == part);
+    let other = |i: usize| part.is_some_and(|p| p != i) && raw(&made[i], "type") == "geo.cad_body";
+    let next = made.iter().enumerate().filter(|(i, item)| !refused(item) && !other(*i)).find_map(|(_, item)| {
+        let id = field(item, "id");
+        match (field(item, "type").as_str(), raw(item, "role").as_str()) {
+            ("geo.cad_body", _) | ("geo.mesh", "nominal") => Some(compare("SCAN", &id)),
+            // Points have no surface to compare with.
+            ("geo.point_set", "nominal") => None,
+            ("geo.mesh" | "geo.point_set", "actual") => Some(compare(&id, "NOMINAL")),
+            // Which of the two is right depends on what nobody has said.
+            ("geo.mesh", _) => {
+                Some(format!("{} (a scan)\nnext: {} (the design)", compare(&id, "NOMINAL"), compare("SCAN", &id)))
+            }
+            ("geo.point_set", _) => Some(compare(&id, "NOMINAL")),
+            ("qif.document", _) => Some(format!("fid export qif-json --source {id} --target root:FOLDER/FILE.json")),
+            _ => None,
+        }
+    });
+    if made.iter().any(|item| raw(item, "role") == "not_stated") {
+        out.push_str(
+            "say what it is when you import it: --role actual for a scan, --role nominal for the design. Without that \
+             nothing stops a comparison the wrong way round\n",
+        );
+    }
+    if let Some(next) = next {
+        out.push_str(&format!("next: {next}\n"));
+    }
+}
+
+/// Whether a character is not seen, or changes how the text around it is shown.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || fid_types::text::is_forbidden_char(c)
+        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// `s` with what `instead` writes for each hidden character. A mark that joins or parts two letters stays, as some
+/// languages write it.
+fn without_hidden(s: &str, instead: impl Fn(char, &mut String)) -> String {
+    let mut before = ' ';
+    let mut rest = s.chars().peekable();
+    let mut out = String::with_capacity(s.len());
+    while let Some(c) = rest.next() {
+        let written = matches!(c, '\u{200C}' | '\u{200D}')
+            && !before.is_ascii()
+            && rest.peek().is_some_and(|next| !next.is_ascii() && !hidden(*next));
+        if hidden(c) && !written {
+            instead(c, &mut out);
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    out
+}
+
+/// Writes hidden characters (newlines, escape sequences, marks that turn the direction of text) as
+/// `\u{..}`, so that no text can forge a line or drive the terminal.
+fn escaped(s: &str) -> String {
+    without_hidden(s, |c, out| out.push_str(&format!("\\u{{{:x}}}", u32::from(c))))
+}
+
+/// The same for text of a file, where `\` is written twice: what is shown stands for one text only.
+fn untrusted(s: &str) -> String {
+    escaped(&s.replace('\\', "\\\\"))
+}
+
+/// The same in quotes, which the text cannot end.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", untrusted(s).replace('"', "\\\""))
+}
+
+/// Canonical JSON with its hidden characters as JSON escapes. They only occur inside of strings.
+fn visible_json(s: &str) -> String {
+    without_hidden(s, |c, out| {
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
     })
 }
 
@@ -319,7 +636,8 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
         }
     }
     for (label, key) in [("warning", "warnings"), ("doubt", "doubts"), ("advice", "advice")] {
-        let Some(CValue::Arr(all)) = o.get(key) else { continue };
+        // Those of an import or export are with the rest of its report.
+        let Some(CValue::Arr(all)) = o.get(key).filter(|_| key != "warnings" || !is_report(o)) else { continue };
         // A printout that has it already says it once.
         let printed = |t: &str| match o.get("printout") {
             Some(CValue::Arr(lines)) => lines.iter().any(
@@ -408,24 +726,7 @@ fn quiet(v: &CValue, depth: usize, out: &mut Vec<String>) {
 /// direction of the text, break a line or do not show, so untrusted text cannot forge extra lines, drive the
 /// terminal, show in another order than it has or look like another text.
 pub(crate) fn sanitize(s: &str) -> String {
-    let hides = |c| {
-        matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-            | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E0FFF}')
-    };
-    let mut before = ' ';
-    let mut rest = s.chars().peekable();
-    let mut out = String::with_capacity(s.len());
-    while let Some(c) = rest.next() {
-        // Some languages write a mark that joins or parts two letters.
-        let written = matches!(c, '\u{200C}' | '\u{200D}')
-            && !before.is_ascii()
-            && rest.peek().is_some_and(|next| !next.is_ascii() && !hides(*next));
-        out.push(if (c.is_control() || hides(c)) && !written { '\u{fffd}' } else { c });
-        before = c;
-    }
-    out
+    without_hidden(s, |_, out| out.push('\u{fffd}'))
 }
 
 #[cfg(test)]

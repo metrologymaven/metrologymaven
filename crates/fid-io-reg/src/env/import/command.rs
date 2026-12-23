@@ -13,6 +13,7 @@
 use super::{format_command_id, ImportError, IMPORT_FILE, MAX_SOURCE_BYTES, MAX_STAGE_TEXT_BYTES};
 use crate::detect::{OriginFilter, Registry};
 use crate::env::export::command::{CODE_PATTERN, FORMAT_ID_PATTERN, TYPE_NAME_PATTERN, U64_PATTERN};
+use crate::env::settings;
 use crate::prov::LengthUnit;
 use crate::report::{FormatId, MAX_LISTED};
 use crate::roots::Direction;
@@ -92,6 +93,39 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ("description", text("The length unit, when the file declares none (IO.REG.PROV).")),
         ]),
     );
+    if format.is_none_or(super::takes_role) {
+        props.insert(
+            "role".into(),
+            obj([
+                ("type", text("string")),
+                ("enum", strs(super::ROLES)),
+                (
+                    "description",
+                    text(
+                        "What the points or the mesh are: `nominal` is the design, `actual` a measurement of a part. \
+                         A comparison refuses the two the wrong way round, and cannot know it without this.",
+                    ),
+                ),
+            ]),
+        );
+    }
+    props.insert(
+        "name".into(),
+        obj([
+            ("type", text("string")),
+            ("x-untrusted", CValue::Bool(true)),
+            ("minLength", num(1)),
+            ("maxLength", num(super::MAX_LABEL_CHARS)),
+            (
+                "description",
+                text(
+                    "What to call the new element (default: its name in the file, or else that of the file without \
+                     its ending). Of several elements only those without a name in the file are called so, with \
+                     numbers.",
+                ),
+            ),
+        ]),
+    );
     props.insert(
         "stage".into(),
         obj([
@@ -107,7 +141,13 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
         obj([
             ("type", text("object")),
             ("default", CValue::Obj(BTreeMap::new())),
-            ("description", text("Reader options, checked against the format's options schema.")),
+            (
+                "description",
+                format.and_then(|f| settings::of(reg, Direction::Import, f)).map_or_else(
+                    || text("Settings of the format, as one JSON object. import.list_formats@1 names them."),
+                    |d| text(&settings::text(d)),
+                ),
+            ),
         ]),
     );
     props.insert(
@@ -118,15 +158,51 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ("description", text("Read and report only; commit nothing.")),
         ]),
     );
+    let keep = "Store the file itself in the project too, byte for byte. It adds the size of the file. Without \
+                     this the project has all that was read, and the name, size and digest of the file, which has to \
+                     be there only to read it again.";
+    // The reader takes the body from the file and refers to its places.
+    let always = if format.is_none_or(|f| f.as_str() == "cad-step") { " A STEP file is always stored." } else { "" };
+    props.insert(
+        "keep_source".into(),
+        obj([
+            ("type", text("boolean")),
+            ("default", CValue::Bool(false)),
+            ("description", text(&format!("{keep}{always}"))),
+        ]),
+    );
     Ok(obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
+        ("examples", CValue::Arr(vec![example(format, &exts)])),
         ("required", strs(["source"])),
         ("properties", CValue::Obj(props)),
     ]))
 }
 
-/// The result schema: the import report JSON.
+/// Formats of points and meshes whose files do not say their unit.
+const WITHOUT_UNIT: [&str; 4] = ["cloud-ascii", "mesh-obj", "mesh-ply", "mesh-stl"];
+
+/// What a call looks like: a scan in millimetres where the points can be one, else a part.
+fn example(format: Option<&FormatId>, exts: &[String]) -> CValue {
+    let ext = exts.first().map_or("", String::as_str);
+    let mut call = BTreeMap::new();
+    let Some(format) = format else {
+        return obj([("source", text("root:in/part.step"))]);
+    };
+    let name = if super::takes_role(format) { "scan" } else { "part" };
+    call.insert("source".to_string(), text(&format!("root:in/{name}.{ext}")));
+    if super::takes_role(format) {
+        call.insert("role".to_string(), text("actual"));
+    }
+    if WITHOUT_UNIT.contains(&format.as_str()) {
+        call.insert("unit".to_string(), text("mm"));
+    }
+    CValue::Obj(call)
+}
+
+/// The result schema: the import report JSON, and the IDs of the new elements for the commands that
+/// use them. A dry run makes no element, so it has no `elements`.
 pub fn result_schema() -> CValue {
     let u64s = |d: &str| obj([("type", text("string")), ("pattern", text(U64_PATTERN)), ("description", text(d))]);
     let line_col = obj([("type", strs(["integer", "null"])), ("minimum", num(1))]);
@@ -179,6 +255,69 @@ pub fn result_schema() -> CValue {
             ]),
         ),
     ]);
+    let created = obj([
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(["id", "name", "type"])),
+        (
+            "properties",
+            obj([
+                (
+                    "comparable",
+                    obj([
+                        ("type", text("boolean")),
+                        (
+                            "description",
+                            text(
+                                "`false` when a comparison with the element will be refused; a warning says why. \
+                                 Absent when nothing is known against one.",
+                            ),
+                        ),
+                    ]),
+                ),
+                (
+                    "extent",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("number")), ("x-quantity", text("length"))])),
+                        ("minItems", num(3)),
+                        ("maxItems", num(3)),
+                        (
+                            "description",
+                            text(
+                                "The size of the box around the element along the axes of the file, in metres. A \
+                                 CAD body has none when a round face could reach further than is known.",
+                            ),
+                        ),
+                    ]),
+                ),
+                (
+                    "extent_text",
+                    obj([
+                        ("type", text("string")),
+                        ("description", text("`extent` in the unit of the file, rounded for a person to read.")),
+                    ]),
+                ),
+                ("faces", u64s("The number of faces of a CAD body.")),
+                ("id", obj([("type", text("string")), ("format", text("uuid"))])),
+                ("name", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                ("points", u64s("The number of points of a point cloud.")),
+                (
+                    "role",
+                    obj([
+                        ("type", text("string")),
+                        ("enum", strs(["actual", "nominal", "not_stated"])),
+                        (
+                            "description",
+                            text("Whether a mesh, a cloud or a body was measured or designed, when that is known."),
+                        ),
+                    ]),
+                ),
+                ("triangles", u64s("The number of triangles of a mesh.")),
+                ("type", obj([("type", text("string")), ("pattern", text(TYPE_NAME_PATTERN))])),
+            ]),
+        ),
+    ]);
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -202,6 +341,24 @@ pub fn result_schema() -> CValue {
                 ("metadata", metadata),
                 ("dropped_total", u64s("Dropped items, including those not listed.")),
                 ("dry_run", obj([("type", text("boolean"))])),
+                (
+                    "created",
+                    obj([
+                        ("type", text("array")),
+                        ("items", created),
+                        ("maxItems", num(MAX_LISTED)),
+                        ("description", text("The new elements with their names, in the order of `elements`.")),
+                    ]),
+                ),
+                (
+                    "elements",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("string")), ("format", text("uuid"))])),
+                        ("maxItems", num(MAX_LISTED)),
+                        ("description", text("The new elements in file order; `entity_counts` counts them all.")),
+                    ]),
+                ),
                 (
                     "entity_counts",
                     obj([

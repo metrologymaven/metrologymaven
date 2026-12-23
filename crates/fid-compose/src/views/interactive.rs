@@ -374,7 +374,8 @@ impl Interactive {
         colours.units = origin::units(state, colours.files.keys().copied());
         colours.saved = origin::saved_report(state);
         points::read(state, self.namespace, ctx, &mut elements)?;
-        points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
+        let assets = self.scan.as_ref().map(|scan| scan.assets());
+        points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported, assets.as_deref())?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
         Ok((elements, colours, document, unread))
     }

@@ -12,8 +12,8 @@ use fid_io_reg::env::import::command::{format_def, import_file_def};
 use fid_io_reg::env::import::conformance::{check, Fixture};
 use fid_io_reg::env::import::{
     entity_cost, import_file_id, register_import_events, BlobSink, Fault, ImportCommand, ImportEnv, ImportError,
-    ImportEvent, ImportFile, ImportParams, ImportRun, ImportSource, MemoryBlobs, Reader, StageSink,
-    MAX_IMPORT_ENTITIES, MAX_JSON_BYTES, PROVENANCE_META_KEY,
+    ImportEvent, ImportFile, ImportParams, ImportRun, ImportSource, MemoryBlobs, PreparedImport, Reader, StageSink,
+    MAX_IMPORT_ENTITIES, MAX_JSON_BYTES, PROVENANCE_META_KEY, SETTINGS_META_KEY,
 };
 use fid_io_reg::prov::{
     LengthUnit, PrincipalCommit, PrincipalKind, ReaderId, ReaderInfo, VersionToken, MAX_DECLARED, MAX_OPTIONS_BYTES,
@@ -610,6 +610,31 @@ impl Reader for FlipReader<'_> {
     }
 }
 
+/// A reader with a defect.
+struct Panics(TestPoints);
+impl Reader for Panics {
+    fn format(&self) -> &FormatId {
+        self.0.format()
+    }
+    fn info(&self) -> &ReaderInfo {
+        self.0.info()
+    }
+    fn read(&self, _: &CValue, _: &mut StageSink<'_, '_>, _: &mut ReportBuilder) -> Result<(), IoError> {
+        panic!("a defect of this reader")
+    }
+}
+
+/// A panic of a reader fails its import and not the program.
+#[test]
+fn a_reader_that_panics_fails_its_import() {
+    let tmp = Tmp::new("panics");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = ImportCommand::new(Panics(test_points()), &[]).unwrap();
+    let e = env(&reg, &roots, &tree, Principal::Agent);
+    let err = cmd.prepare(&e, &ImportParams::new("root://in/ok.ftp"), None).unwrap_err();
+    assert_eq!((err.code(), err.bus_code()), ("reader_crashed", ("internal", "handler_failed")));
+}
+
 /// Cancellation inside the bounded source: the real flag, flipped mid-read, fails the very
 /// next read of the file and the import is `cancelled` with nothing to commit.
 #[test]
@@ -647,6 +672,14 @@ fn ac7_replay() {
     let h = env(&reg, &roots, &tree, Principal::Human);
     let raw = cmd.prepare(&h, &ImportParams::new(&tmp.raw_path("ok.ftp")), None).unwrap();
     assert_eq!(cmd.replay(&h, raw.event(), raw.events()).unwrap(), ReplayOutcome::NotReplayable);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(raw.event().to_json().unwrap()).unwrap();
+    let report = String::from_utf8(fid_canon::to_canonical_bytes(&raw.report().to_cvalue()).unwrap()).unwrap();
+    let folder = tmp.raw_path("");
+    for text in [&record, &report] {
+        assert!(text.contains(r#""source":"file:ok.ftp""#) && !text.contains(folder.trim_matches('/')), "{text}");
+    }
+    assert_eq!(&ImportEvent::from_json(record.as_bytes()).unwrap(), raw.event());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -858,6 +891,7 @@ fn every_record_is_readable_at_its_bounds() {
         format: FormatId::new("fid-test-points").unwrap(),
         format_named: true,
         unit: Some(LengthUnit::Mm),
+        name: Some("\u{1f529}".repeat(232)),
         stage: id,
         options,
         provenance: p,
@@ -866,6 +900,7 @@ fn every_record_is_readable_at_its_bounds() {
         entities: vec![id; MAX_IMPORT_ENTITIES as usize],
         blob_manifest: sha,
         blob_count: MAX_IMPORT_ENTITIES,
+        kept_source: Some(sha),
     };
     let json = ev.to_json().unwrap();
     assert!(json.len() <= MAX_JSON_BYTES, "{} > {MAX_JSON_BYTES}", json.len());
@@ -987,14 +1022,267 @@ fn double_import_is_refused() {
     let cmd = generic(test_points(), test_mesh());
     let p =
         cmd.prepare(&env(&reg, &roots, &tree, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let there = p.event().entities[0];
     let mut t = tree.clone();
     p.commit(&mut t).unwrap();
     let before = digest(&t);
     let err = cmd
         .prepare(&env(&reg, &roots, &t, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None)
         .unwrap_err();
-    assert_eq!(err.bus_code(), ("conflict", "id_collision"));
+    assert_eq!((err.code(), err.bus_code()), ("id_collision", ("conflict", "id_collision")));
+    // It names the element that is there, also after somebody has called it otherwise.
+    let name = t.element(&there).unwrap().name().as_untrusted_str().to_string();
+    let said = err.to_string();
+    for part in [format!("\"{name}\""), there.to_string(), "With another unit".into(), "another stage".into()] {
+        assert!(said.contains(&part), "{part}: {said}");
+    }
     assert_eq!(digest(&t), before);
+}
+
+/// The name that the caller gives is that of the one new element. In an import of several it is for those
+/// without a name of their own, and the report says so. The record keeps it, so that a replay gives it again.
+#[test]
+fn the_caller_can_name_the_element() {
+    let tmp = Tmp::new("named");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let plain = cmd.prepare(&environment, &params, None).unwrap();
+    assert!(!obj(&plain.event().to_value()).contains_key("name"));
+    params.name = Some("Gehäuse links".into());
+    let named = cmd.prepare(&environment, &params, None).unwrap();
+    assert_eq!(named.event().entities, plain.event().entities);
+    let created = |params: &ImportParams| {
+        let p = cmd.prepare(&environment, params, None).unwrap();
+        let (ids, mut t) = (p.event().entities.clone(), tree.clone());
+        p.commit(&mut t).unwrap();
+        ids.iter().map(|id| t.element(id).unwrap().clone()).collect::<Vec<_>>()
+    };
+    let one = created(&params);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].name().as_untrusted_str(), "Gehäuse links");
+    assert_eq!(st(obj(get(obj(one[0].meta()), PROVENANCE_META_KEY)), "source_file"), "ok.ftp");
+    let json = named.event().to_json().unwrap();
+    let back = ImportEvent::from_json(&json).unwrap();
+    assert_eq!((back.name.as_deref(), &back), (Some("Gehäuse links"), named.event()));
+    assert_eq!(cmd.replay(&environment, &back, named.events()).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(cmd.replay(&environment, plain.event(), plain.events()).unwrap(), ReplayOutcome::Identical);
+    params.source = "root://in/names.ftp".into();
+    let several = cmd.prepare(&environment, &params, None).unwrap();
+    let kept = created(&params).iter().filter(|e| !e.name().as_untrusted_str().starts_with("Gehäuse links")).count();
+    let said: Vec<_> = several.report().warnings().iter().filter(|w| w.code.as_str() == "name_not_for_all").collect();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].detail.text().as_display().to_string().starts_with(&format!("{kept} of the 8 ")), "{said:?}");
+}
+
+/// A file that was imported with a wrong unit can be imported again with the right one, beside the first.
+/// With the same settings it is refused, whichever of the two imports it repeats.
+#[test]
+fn a_file_with_other_settings_becomes_a_second_element() {
+    let tmp = Tmp::new("again");
+    let (reg, roots, mut tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let with = |unit: Option<LengthUnit>| {
+        let mut p = ImportParams::new("root://in/unitless.ftp");
+        p.unit = unit;
+        p
+    };
+    let mut made = Vec::new();
+    for unit in [LengthUnit::Mm, LengthUnit::M, LengthUnit::In] {
+        let environment = env(&reg, &roots, &tree, Principal::Agent);
+        let p = cmd.prepare(&environment, &with(Some(unit)), None).unwrap();
+        assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+        let said: Vec<_> = p.report().warnings().iter().filter(|w| w.code.as_str() == "imported_again").collect();
+        assert_eq!(said.len(), usize::from(!made.is_empty()));
+        if let Some(w) = said.first() {
+            let text = w.detail.text().as_display().to_string();
+            assert!(text.contains("is in the project already") && text.contains("this is a second one"), "{text}");
+        }
+        made.extend(p.event().entities.clone());
+        let mut after = tree.clone();
+        p.commit(&mut after).unwrap();
+        tree = after;
+    }
+    assert_eq!(made.iter().collect::<std::collections::BTreeSet<_>>().len(), made.len());
+    for unit in [LengthUnit::Mm, LengthUnit::M, LengthUnit::In] {
+        let environment = env(&reg, &roots, &tree, Principal::Agent);
+        let e = cmd.prepare(&environment, &with(Some(unit)), None).unwrap_err();
+        assert_eq!(e.code(), "id_collision");
+        assert!(e.to_string().contains("With another unit"), "{e}");
+    }
+}
+
+/// An entry of a version that did not record the settings replays in its own form, and its file can be
+/// imported again. Real projects of earlier versions: fid-compose `earlier_projects`.
+#[test]
+fn an_entry_without_settings_replays_and_does_not_stop_a_second_import() {
+    let tmp = Tmp::new("earlier");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let params = ImportParams::new("root://in/ok.ftp");
+    let p = cmd.prepare(&environment, &params, None).unwrap();
+    let (mut record, mut events) = (p.event().clone(), p.events().to_vec());
+    let outcome = |record: &ImportEvent, events: &[TreeEvent]| cmd.replay(&environment, record, events).unwrap();
+    let created = |events: &mut [TreeEvent], change: &dyn Fn(&mut Obj)| {
+        for e in events.iter_mut().filter(|e| e.event_type == "ElementCreated") {
+            let CValue::Obj(o) = &mut e.body else { panic!() };
+            change(o);
+        }
+    };
+    // In an entry of today a name is compared.
+    let mut renamed = events.clone();
+    created(&mut renamed, &|o| drop(o.insert("name".into(), CValue::Str("3mf-1-0".into()))));
+    assert_eq!(outcome(&record, &renamed), ReplayOutcome::Divergent);
+    let earlier = |o: &mut Obj| {
+        o.insert("name".into(), CValue::Str("3mf-1-0".into()));
+        let Some(CValue::Obj(meta)) = o.get_mut("meta") else { panic!() };
+        let Some(CValue::Obj(marker)) = meta.get_mut(PROVENANCE_META_KEY) else { panic!() };
+        assert!(marker.remove(SETTINGS_META_KEY).is_some() && marker.remove("source_file").is_some());
+    };
+    created(&mut events, &earlier);
+    assert_eq!(outcome(&record, &events), ReplayOutcome::Identical);
+    let mut later = tree.clone();
+    later.apply_commit(&events).unwrap();
+    // Its report had other words.
+    record.report_sha256 = record.blob_manifest;
+    *events.last_mut().unwrap() = TreeEvent::new("import.file@1", record.to_value());
+    assert_eq!(outcome(&record, &events), ReplayOutcome::Equivalent);
+    let mut other = events.clone();
+    let CValue::Obj(slot) = &mut other[1].body else { panic!() };
+    slot.insert("digest".into(), CValue::Str(record.blob_manifest.as_str().into()));
+    assert_eq!(outcome(&record, &other), ReplayOutcome::Divergent);
+
+    let environment = env(&reg, &roots, &later, Principal::Agent);
+    let again = cmd.prepare(&environment, &params, None).unwrap();
+    let said = format!("{:?}", again.report().warnings());
+    assert!(said.contains("imported_again") && said.contains("did not record"), "{said}");
+    assert_eq!(cmd.replay(&environment, again.event(), again.events()).unwrap(), ReplayOutcome::Identical);
+    again.commit(&mut later).unwrap();
+    let e = cmd.prepare(&env(&reg, &roots, &later, Principal::Agent), &params, None).unwrap_err();
+    assert_eq!(e.code(), "id_collision");
+}
+
+/// An entry of an earlier version of a reader is compared under the version that it names. Only for such
+/// an entry may the report say something else, and only if everything that was read is the same.
+#[test]
+fn an_entry_of_an_earlier_reader_may_have_another_report() {
+    let tmp = Tmp::new("reader-version");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let with = |version: &str| {
+        let mut reader = test_points();
+        reader.info.version = VersionToken::new(version).unwrap();
+        generic(reader, test_mesh())
+    };
+    let p = with("1.9.0").prepare(&environment, &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let (mut record, mut events) = (p.event().clone(), p.events().to_vec());
+    let outcomes = |record: &ImportEvent, events: &[TreeEvent]| {
+        ["1.9.0", "1.10.0", "1.8.0"].map(|now| with(now).replay(&environment, record, events).unwrap())
+    };
+    use ReplayOutcome::{Divergent, Equivalent, Identical};
+    assert_eq!(outcomes(&record, &events), [Identical, Identical, Divergent]);
+    record.report_sha256 = record.blob_manifest;
+    *events.last_mut().unwrap() = TreeEvent::new("import.file@1", record.to_value());
+    assert_eq!(outcomes(&record, &events), [Divergent, Equivalent, Divergent]);
+    let CValue::Obj(slot) = &mut events[1].body else { panic!() };
+    slot.insert("digest".into(), CValue::Str(record.blob_manifest.as_str().into()));
+    assert_eq!(outcomes(&record, &events), [Divergent; 3]);
+}
+
+/// The file is stored only when that is asked for, and the record says where it is. A replay needs no store.
+#[test]
+fn the_file_is_kept_when_that_is_asked_for() {
+    let tmp = Tmp::new("keep");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let file = fs::read(tmp.raw_path("ok.ftp")).unwrap();
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let mut import = |keep: bool| {
+        params.keep_source = keep;
+        let mut blobs = MemoryBlobs::default();
+        let p = cmd.prepare(&environment, &params, Some(&mut blobs)).unwrap();
+        assert_eq!(blobs.blobs.values().any(|b| *b == file), keep);
+        let said = format!("{:?}", p.report().metadata());
+        assert_eq!(said.contains("the file ok.ftp itself goes into the project too ("), keep, "{said}");
+        assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+        assert_eq!(ImportEvent::from_json(&p.event().to_json().unwrap()).unwrap(), *p.event());
+        params.dry_run = keep;
+        let dry = cmd.prepare(&environment, &params, None).unwrap();
+        params.dry_run = false;
+        assert_eq!(dry.event(), p.event());
+        if let Some(kept) = &p.event().kept_source {
+            assert_eq!((blobs.blobs.get(kept), p.parts()), (Some(&file), &[*kept][..]));
+        }
+        (p.event().kept_source, p.event().entities.clone())
+    };
+    let (plain, kept) = (import(false), import(true));
+    assert!(plain.0.is_none() && kept.0.is_some());
+    assert_eq!(plain.1, kept.1);
+
+    // The answer says it, and wanting it afterwards is refused with what to do then.
+    let mut tree = project();
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let first = cmd.prepare(&environment, &params, None).unwrap();
+    let said = |p: &PreparedImport| format!("{:?}", p.report().to_cvalue());
+    assert!(!said(&first).contains("file_kept"));
+    tree.apply_commit(first.events()).unwrap();
+    params.keep_source = true;
+    assert!(
+        said(&cmd.prepare(&environment, &params, None).unwrap()).contains("ok.ftp itself goes into the project too (")
+    );
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert!(e.code() == "id_collision" && e.to_string().contains("undo that one, then import"), "{e}");
+    params.keep_source = false;
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert!(e.code() == "id_collision" && e.to_string().contains("so use that one"), "{e}");
+}
+
+/// A replay without the file says which file it needs. It does not say that the entry is wrong.
+#[test]
+fn a_replay_without_the_file_names_it() {
+    let tmp = Tmp::new("not-here");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let p = cmd.prepare(&environment, &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let path = tmp.raw_path("ok.ftp");
+    let file = fs::read(&path).unwrap();
+    let digest = fid_types::Digest::from_bytes(sha2_digest(&file));
+    // Another file that can be read, one that cannot, and none.
+    for now in [Some([&file[..], b"SET more\nEND\n"].concat()), Some(b"nothing".to_vec()), None] {
+        match &now {
+            Some(bytes) => fs::write(&path, bytes).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        }
+        let e = cmd.replay(&environment, p.event(), p.events()).unwrap_err();
+        assert_eq!((e.code(), e.bus_code()), ("source_not_here", ("precondition", "false")));
+        assert!(
+            e.to_string().contains(&format!("needs the file ok.ftp with digest {digest}, which is not here")),
+            "{e}"
+        );
+    }
+    fs::write(&path, &file).unwrap();
+    assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+}
+
+/// A file that fits two formats is refused with the names of both.
+#[test]
+fn a_file_that_fits_two_formats_names_them() {
+    let tmp = Tmp::new("two-formats");
+    let (mut reg, roots, tree) = (registry(), tmp.roots(), project());
+    reg.register(descriptor("fid-test-other", "ftp", b"FTP1")).unwrap();
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let e = cmd.prepare(&environment, &params, None).unwrap_err();
+    assert_eq!((e.code(), e.bus_code()), ("format_ambiguous", ("validation", "schema")));
+    assert!(e.to_string().contains("fid-test-other and fid-test-points; give the format"), "{e}");
+    params.format = Some(FormatId::new("fid-test-points").unwrap());
+    cmd.prepare(&environment, &params, None).unwrap();
 }
 
 /// Params and records are read strictly.
@@ -1006,6 +1294,11 @@ fn params_and_records_are_strict() {
         r#"{"source":"root://in/a.ftp","x":1}"#,
         r#"{"source":"root://in/a.ftp","unit":"furlong"}"#,
         r#"{"source":"root://in/a.ftp","stage":""}"#,
+        r#"{"source":"root://in/a.ftp","name":""}"#,
+        r#"{"source":"root://in/a.ftp","name":7}"#,
+        r#"{"source":"root://in/a.ftp","name":" a"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0007"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0308"}"#,
     ] {
         assert_eq!(ImportParams::from_json(bad.as_bytes(), true).unwrap_err().code(), "bad_params", "{bad}");
     }
@@ -1180,4 +1473,28 @@ fn cas_blobs_store_payloads() {
     assert_eq!(p.event().blob_count, 1);
     assert!(store.has_blob(&d).unwrap());
     assert!(store.has_blob(&p.event().blob_manifest).unwrap());
+}
+
+/// A payload above one blob is a chunked object. Its address is the same with the project store,
+/// in memory and on a dry run, and the store reads the payload back by that address.
+#[cfg(feature = "cas")]
+#[test]
+fn payloads_above_one_blob_are_chunked_objects() {
+    use fid_io_reg::env::import::{content_address, CasBlobs, MAX_PAYLOAD_BYTES};
+    let tmp = Tmp::new("cas-large");
+    let store = fid_store::cas::BlobStore::open(&tmp.raw.join("blobs")).unwrap();
+    let blob = usize::try_from(MAX_PAYLOAD_BYTES).unwrap();
+    for n in [0, 1, blob, blob + 1, 2 * blob, 2 * blob + 5] {
+        let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
+        let there = CasBlobs(&store).put(&bytes).unwrap();
+        assert_eq!(there, MemoryBlobs::default().put(&bytes).unwrap(), "{n}");
+        assert_eq!(Some(there), content_address(&bytes), "{n}");
+        assert_eq!(CasBlobs(&store).put_from(&mut &*bytes).unwrap(), there, "{n}");
+        let known = match fid_store::cas::address_of(&bytes).unwrap() {
+            fid_store::cas::Address::Blob(b) => b.digest,
+            fid_store::cas::Address::Object(o) => o.manifest_digest,
+        };
+        assert_eq!(there, known, "{n}");
+        assert!(store.read_object(&there, n as u64).unwrap() == bytes, "{n}");
+    }
 }

@@ -210,7 +210,8 @@ fn sixteen_neighbours_among_a_hundred_thousand_points() {
     let pc = Computer::with_project("index-1e5");
     let file = archive(&[("[Content_Types].xml", types), ("_rels/.rels", links), ("3D/a.model", &model)]);
     std::fs::write(pc.base.join("in/a.3mf"), file).unwrap();
-    pc.run(&["import", "mesh-3mf", "--source", "root:in/a.3mf"]);
+    // The bodies face any way. That is right here: only their corners matter.
+    pc.run(&["import", "mesh-3mf", "--source", "root:in/a.3mf", "--flip", "false"]);
     let CValue::Obj(listed) = pc.run(&["project", "list-elements"]) else { panic!() };
     let CValue::Arr(listed) = &listed["elements"] else { panic!() };
     let id = text_at(&listed[0], &["id"]).unwrap();

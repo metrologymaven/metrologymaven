@@ -63,7 +63,7 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **Determinism:** D0.
 - **Performance budget:** 10^6 faces in < 1 s [unverified until measured].
 - **Crate:** `fid-io-mesh`.
-- **As built (#768):** `read_obj_bytes` returns the parsed `vn` normals in file order (not their association with face corners). The staged import `import.mesh_obj@1` carries coordinates and faces only and lists the normals as a dropped item in the import report (kind `obj.vn`, reason `property_not_staged`, detail `vn:<count>`). Carrying normals through staging is follow-up work [not built]. Ignored statements are counted by keyword for at most 64 distinct keywords (each charged to the allocation budget); statements with further keywords are counted together under `obj.ignored_overflow`.
+- **As built (#768):** `read_obj_bytes` returns the parsed `vn` normals in file order (not their association with face corners). The staged import `import.mesh_obj@1` carries coordinates and faces only and lists the normals as a dropped item in the import report (kind `obj.vn`, reason `property_not_staged`, detail `vn:<count>`). A vertex may have a colour behind its coordinates (three numbers, or four with opacity), as MeshLab and Open3D write it; colours are listed as dropped too (kind `obj.vertex_colour`). Carrying normals and colours through staging is follow-up work [not built]. Ignored statements are counted by keyword for at most 64 distinct keywords (each charged to the allocation budget); statements with further keywords are counted together under `obj.ignored_overflow`.
 
 ## Test fixtures
 
@@ -75,6 +75,8 @@ Hand-written OBJ files under `fixtures/io/mesh/obj/` (CC-BY-4.0).
 
 ## Open questions
 
+- Build: an OBJ cannot say its unit, and other programs take its numbers as millimetres. So an export without `unit` is written in millimetres, whatever unit the project is displayed in; the recorded options name the unit, and the report says it in one sentence (`notes`), for a chosen unit too. An entry from before this rule has no `unit` in its options: its file is in metres, and a replay writes metres again.
+- Build: a file with vertices and no face is imported as a point set, as a PLY file without faces is: several programs write a point cloud that way. A file without a vertex is refused (the format has no signature, so any text file would otherwise be an empty mesh).
 - None.
 
 ## Children

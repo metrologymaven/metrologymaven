@@ -3,23 +3,39 @@
 
 use fid_bus::error::BusError;
 use fid_canon::CValue;
+use fid_geo_cmd::document::{Decode, Unknown};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh};
 use fid_io_mesh::tmf::{self, Item};
 use fid_io_reg::{Budget, Principal};
 
+use crate::assets::Assets;
 use crate::interop::{bad, imports};
+use std::sync::Arc;
 
 /// The type of an imported mesh.
 const MESH_TYPE: &str = "geo.mesh";
 
-/// The imported geometry of a value ([`fid_geo_cmd::document::Decode`]).
-pub(crate) fn decode(element_type: &str, value: &CValue) -> Option<Result<GeometryElement, BusError>> {
-    (element_type == MESH_TYPE).then(|| {
-        let bytes = imports::mesh_blob(value)?;
-        let mut budget = Budget::new(Principal::Script, &Default::default()).map_err(bad)?;
-        let item = tmf::decode_item(&bytes, &mut budget).map_err(|e| bad(e.code))?;
-        Ok(GeometryElement::Mesh(in_world(&item)?))
+/// Reads the imported geometry of a value: from the project store, or from the event of an earlier version.
+pub(crate) fn decoder(assets: Option<Arc<Assets>>) -> Decode {
+    Arc::new(move |of: Unknown<'_>| {
+        (of.element_type == MESH_TYPE).then(|| match of.value {
+            CValue::Null => Ok(Vec::new()),
+            CValue::Str(_) => Ok(vec![GeometryElement::Mesh(inline(of.value)?)]),
+            _ => {
+                let assets = assets.as_ref().ok_or_else(|| bad("this project has no store for imported geometry"))?;
+                let meshes = assets.meshes(of.view, of.element, of.digest, of.value)?;
+                Ok(meshes.iter().map(|mesh| GeometryElement::Mesh(Mesh::clone(mesh))).collect())
+            }
+        })
     })
+}
+
+/// A 3MF mesh that an earlier version kept in the event of its import.
+fn inline(value: &CValue) -> Result<Mesh, BusError> {
+    let bytes = imports::mesh_blob(value)?;
+    let mut budget = Budget::new(Principal::Script, &Default::default()).map_err(bad)?;
+    let item = tmf::decode_item(&bytes, &mut budget).map_err(|e| bad(e.code))?;
+    in_world(&item)
 }
 
 /// The mesh where the build of its file puts it. The transforms of 3MF take row vectors, and the

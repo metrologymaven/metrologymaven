@@ -2,6 +2,7 @@
 //! typed geometry of the open project (`GEO.TYPES.REG`: CAD bodies and meshes that the host loads), or
 //! in a mesh that was imported into the project (`IO.MESH.TMF`).
 use crate::{
+    assets::Assets,
     interop::{bad, imports},
     ProjectParts,
 };
@@ -9,6 +10,7 @@ use fid_bus::{
     error::{BusError, Detail, NotFoundReason},
     handler::{EntityId, HandlerSet, StateView},
 };
+use fid_canon::CValue;
 use fid_construct_cmd::nominal::{Found, NominalSource, Shape};
 use fid_geo_cmd::{cad_topo::load_body, geometry::bus::GeometryHost, valued, TreeEntry};
 use fid_geo_types::{digest::digest_mesh, FrameRef, GeometryElement, Mesh};
@@ -18,11 +20,12 @@ use fid_project::Uuid;
 use std::sync::Arc;
 
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    let host: Arc<dyn NominalSource> = Arc::new(Host(Arc::clone(&parts.geometry)));
+    let assets = parts.scan.as_ref().map(|scan| scan.assets());
+    let host: Arc<dyn NominalSource> = Arc::new(Host(Arc::clone(&parts.geometry), assets));
     fid_construct_cmd::nominal::register(set, parts.namespace, &parts.ids, &host)
 }
 
-struct Host(Arc<dyn GeometryHost>);
+struct Host(Arc<dyn GeometryHost>, Option<Arc<Assets>>);
 
 impl NominalSource for Host {
     fn nominal(&self, view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Found, BusError> {
@@ -47,8 +50,16 @@ impl NominalSource for Host {
         match view.entity(&EntityId::new(&element.to_string())?).map(|e| e.kind) {
             Some("geo.mesh") => {
                 let (digest, value) = valued::current_value(view, element, "geo.mesh", stage)?;
-                let mesh = placed(&imports::mesh_blob(value)?)?;
-                Ok(Found { digest, frame: None, shape: Shape::Mesh(Arc::new(mesh)) })
+                let mesh = match value {
+                    // An earlier version kept it in the event of the import.
+                    CValue::Str(_) => Some(Arc::new(placed(&imports::mesh_blob(value)?)?)),
+                    _ => {
+                        let assets = self.1.as_ref().ok_or_else(|| bad("this project has no store for geometry"))?;
+                        assets.meshes(view, Some(element), digest.as_str(), value)?.pop()
+                    }
+                };
+                let mesh = mesh.ok_or_else(|| bad(format!("{element} has no mesh")))?;
+                Ok(Found { digest, frame: None, shape: Shape::Mesh(mesh) })
             }
             Some(_) => Err(bad(format!("{element} is neither a CAD body nor a mesh"))),
             None => {

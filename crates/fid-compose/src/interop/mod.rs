@@ -1,9 +1,13 @@
 //! Adapters from approved bus capabilities to IO.REG. Readers prepare against
 //! the active head; only the staged journal hook changes the tree. Writers
 //! provide PreparedFile so a failed commit never publishes a destination.
+mod blind;
+mod files;
+pub(crate) mod formats;
 mod forms;
 pub(crate) mod imports;
 pub(crate) mod records;
+mod refusals;
 use crate::observe::{self, Files};
 use crate::ProjectParts;
 use fid_bus::{
@@ -37,8 +41,6 @@ use fid_project_cmd::tree::TreeState;
 use fid_qif::json::cmd;
 use fid_registry::CommandDef;
 pub(crate) use imports::{import_record, register_types, source_file_key, source_files, values, IMPORTS};
-/// The kind of a value that a file import brings.
-pub(crate) const IMPORTED_VALUE: &str = "ImportedValue";
 /// The kind of the record of a file import, found by the digest of its provenance.
 pub(crate) const IMPORT_RECORD: &str = "ImportRecord";
 use std::{
@@ -56,11 +58,17 @@ pub(crate) fn bad(text: impl std::fmt::Display) -> BusError {
 /// An export that failed. A disk that is full or closed, and a name that is taken, are no fault of what was asked: a
 /// program that writes the file can do so once they are as they should be ([`fid_run::RunRecord::could_not_write`]).
 pub(crate) fn not_exported(e: fid_io_reg::env::export::ExportError) -> BusError {
-    let text = Detail::new(&e.to_string());
+    let text = e.to_string();
+    not_written(&e, &text)
+}
+/// The same with `text` for the user.
+fn not_written(e: &fid_io_reg::env::export::ExportError, text: &str) -> BusError {
     match e.bus_code() {
-        ("internal", "storage") => BusError::Internal(InternalReason::Storage, text),
-        ("policy", "would_overwrite") => BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, text),
-        _ => bad(e),
+        ("internal", "storage") => BusError::Internal(InternalReason::Storage, Detail::new(text)),
+        ("policy", "would_overwrite") => {
+            BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, Detail::new(text))
+        }
+        _ => bad(text),
     }
 }
 /// An import that failed. That the project has no room for what it brings is no fault of the file.
@@ -165,6 +173,9 @@ pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> R
 pub(crate) struct Host {
     pub(crate) geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     pub(crate) roots: Arc<Roots>,
+    /// The project store and the imported geometry in it.
+    pub(crate) assets: Option<Arc<crate::assets::Assets>>,
+    pub(crate) scan: Option<Arc<crate::scan::Host>>,
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
     pub(crate) namespace: Uuid,
@@ -209,6 +220,10 @@ impl Handler for Adapter {
         let values = fields(params.value())?;
         (self.1)(host, view, tree.tree(), ctx, values, caps.dry_run()).map_err(HandlerError::Refused)
     }
+    /// The report of an import or export. An ID in it follows from the file, so a real run gives the same.
+    fn answers_dry_run(&self) -> bool {
+        ["import.", "export."].iter().any(|begin| self.0.id.starts_with(begin))
+    }
 }
 pub(crate) fn register(
     set: &mut HandlerSet,
@@ -221,6 +236,8 @@ pub(crate) fn register(
         let host = Host {
             geometry: Arc::clone(&parts.geometry),
             roots: Arc::clone(&parts.free.roots),
+            assets: parts.scan.as_ref().map(|s| s.assets()),
+            scan: parts.scan.clone(),
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),
             namespace: parts.namespace,
@@ -270,6 +287,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     if dry {
         values.insert("dry_run".into(), Bool(true));
     }
+    if host.id == cmd::IMPORT {
+        return formats::import(host, view, tree, ctx, args, dry);
+    }
     if IMPORTS.contains(&host.id.as_str()) {
         for k in ["source", "map"] {
             if values.contains_key(k) {
@@ -281,26 +301,20 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let files = host.files(&roots, who(ctx), &handles, dry)?;
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
-        let plan = if host.id == cmd::IMPORT {
-            let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
-            cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
-        } else {
-            let now = observe::utc_now()?;
-            let known = records::characteristics(tree, view, args)?;
-            let input = exchange::Input {
-                project: host.namespace,
-                imported_at: &now,
-                software: None,
-                version: None,
-                by_id: known.by_id,
-                by_name: known.by_name,
-                ambiguous: known.ambiguous,
-                plan: known.plan,
-                create_missing: false,
-            };
-            command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
-        }
-        .map_err(not_imported)?;
+        let now = observe::utc_now()?;
+        let known = records::characteristics(tree, view, args)?;
+        let input = exchange::Input {
+            project: host.namespace,
+            imported_at: &now,
+            software: None,
+            version: None,
+            by_id: known.by_id,
+            by_name: known.by_name,
+            ambiguous: known.ambiguous,
+            plan: known.plan,
+            create_missing: false,
+        };
+        let plan = command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs)).map_err(not_imported)?;
         files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }

@@ -18,13 +18,14 @@
 
 use crate::builder::{BuiltMesh, MeshBuilder, SourcePrecision};
 use crate::error::MeshBuildError;
+use crate::ply::{encode_staged_points, PLY_POINT_SET_ELEMENT_TYPE};
 use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
-use fid_io_reg::detect::{FormatDescriptor, Origin, Phase, Registry, VersionRange};
-use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
-use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
+use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::roots::Direction;
@@ -36,6 +37,8 @@ use std::collections::BTreeMap;
 pub const OBJ_FORMAT_ID: &str = "mesh-obj";
 /// Maximum OBJ line length in bytes (Design: 4 KiB).
 pub const MAX_OBJ_LINE_BYTES: usize = 4096;
+/// Longest statement in bytes that goes over several lines.
+const MAX_JOINED_LINE_BYTES: usize = 64 * 1024;
 /// Maximum vertices in a single polygonal face (defensive bound, CONSTITUTION §8).
 pub const MAX_FACE_VERTICES: usize = 1_024;
 /// Maximum stored object/group metadata names.
@@ -43,6 +46,8 @@ const MAX_META_NAMES: usize = 256;
 /// Maximum distinct ignored keywords counted by name; statements with further distinct
 /// keywords are counted together in [`ObjImportResult::ignored_statements_other`].
 pub const MAX_IGNORED_KEYWORDS: usize = 64;
+/// Lines from the start whose comments may name a unit.
+const COMMENT_LINES: usize = 200;
 /// Bytes charged to the budget per newly listed ignored keyword, on top of its length
 /// (map node and counter).
 const IGNORED_KEYWORD_OVERHEAD_BYTES: u64 = 64;
@@ -56,6 +61,8 @@ pub struct ObjImportResult {
     pub triangulated_faces: u64,
     /// Parsed `vn` vertex normals in file order.
     pub normals: Vec<[f64; 3]>,
+    /// Vertices with a colour behind their coordinates. The colours are not kept.
+    pub coloured_vertices: u64,
     /// Object (`o`) names as untrusted metadata.
     pub object_names: Vec<UntrustedText>,
     /// Group (`g`) names as untrusted metadata.
@@ -71,7 +78,7 @@ pub struct ObjImportResult {
 /// Export options for [`write_obj`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjExportOptions {
-    /// Coordinate unit written into the OBJ file (default: metres).
+    /// Coordinate unit written into the OBJ file (default: millimetres).
     pub unit: LengthUnit,
     /// Emit per-face `vn` normals and `f v//n` references when `true`.
     pub normals: bool,
@@ -81,7 +88,7 @@ pub struct ObjExportOptions {
 
 impl Default for ObjExportOptions {
     fn default() -> Self {
-        ObjExportOptions { unit: LengthUnit::M, normals: false, object_name: "mesh".to_string() }
+        ObjExportOptions { unit: unitless::DEFAULT, normals: false, object_name: "mesh".to_string() }
     }
 }
 
@@ -203,6 +210,7 @@ pub fn read_obj_bytes(
     let scale = unit_scale_to_metres(unit);
     let mut builder = MeshBuilder::new(SourcePrecision::F64);
     let mut normals: Vec<[f64; 3]> = Vec::new();
+    let mut coloured_vertices = 0u64;
     let mut object_names: Vec<UntrustedText> = Vec::new();
     let mut group_names: Vec<UntrustedText> = Vec::new();
     let mut ignored_statements: BTreeMap<String, u64> = BTreeMap::new();
@@ -227,13 +235,35 @@ pub fn read_obj_bytes(
         if line_bytes.len() > MAX_OBJ_LINE_BYTES {
             return Err(IoError::Malformed { at, reason: "line_too_long" });
         }
-        let line = std::str::from_utf8(line_bytes).map_err(|_| IoError::Malformed { at, reason: "invalid_utf8" })?;
         offset = next_offset;
+        // A statement that ends with a backslash goes on in the next line.
+        let goes_on = |part: &[u8]| part.last() == Some(&b'\\') && !part.contains(&b'#');
+        let mut joined = Vec::new();
+        let mut open = goes_on(line_bytes);
+        if open {
+            joined.extend_from_slice(line_bytes);
+        }
+        while open && offset < bytes.len() {
+            let rest = bytes.get(offset..).unwrap_or(&[]);
+            let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+            let next = rest.get(..end).unwrap_or(&[]);
+            let next = next.strip_suffix(b"\r").unwrap_or(next);
+            if joined.len() + next.len() > MAX_JOINED_LINE_BYTES {
+                return Err(IoError::Malformed { at, reason: "line_too_long" });
+            }
+            joined.pop();
+            joined.push(b' ');
+            joined.extend_from_slice(next);
+            open = goes_on(next);
+            offset = (offset + end + 1).min(bytes.len());
+            line_no = line_no.saturating_add(1);
+        }
+        let line = crate::line_text(if joined.is_empty() { line_bytes } else { &joined });
 
         // Strip `#` comment suffix and surrounding whitespace.
         let body = match line.find('#') {
-            Some(pos) => line.get(..pos).unwrap_or(line),
-            None => line,
+            Some(pos) => line.get(..pos).unwrap_or(&line),
+            None => &line,
         }
         .trim();
         if body.is_empty() {
@@ -250,12 +280,17 @@ pub fn read_obj_bytes(
                 let (Some(sx), Some(sy), Some(sz)) = (iter.next(), iter.next(), iter.next()) else {
                     return Err(IoError::Malformed { at, reason: "expected_three_vertex_coords" });
                 };
-                // Optional 4th homogeneous coordinate `w` is accepted if finite; >4 numbers refused.
-                if let Some(sw) = iter.next() {
-                    let _ = parse_f64_coord(sw, at)?;
-                    if iter.next().is_some() {
-                        return Err(IoError::Malformed { at, reason: "too_many_vertex_coords" });
-                    }
+                // More numbers are the homogeneous coordinate `w` (one) or, as MeshLab and Open3D write
+                // it, a colour (three, or four with its opacity).
+                let mut more = 0;
+                for field in iter {
+                    let _ = parse_f64_coord(field, at)?;
+                    more += 1;
+                }
+                match more {
+                    0 | 1 => {}
+                    3 | 4 => coloured_vertices += 1,
+                    _ => return Err(IoError::Malformed { at, reason: "too_many_vertex_coords" }),
                 }
                 let x = parse_f64_coord(sx, at)? * scale;
                 let y = parse_f64_coord(sy, at)? * scale;
@@ -342,6 +377,7 @@ pub fn read_obj_bytes(
         built,
         triangulated_faces,
         normals,
+        coloured_vertices,
         object_names,
         group_names,
         ignored_statements,
@@ -488,7 +524,7 @@ pub fn obj_import_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
     FormatDescriptor::new(
         format,
         VersionRange::new("1.0", "1.0")?,
-        Vec::new(),
+        vec![Signature::new(0, Matcher::Predicate(Predicate::ObjText), 10)?],
         vec!["obj".to_string()],
         opts_schema,
         Phase::new(1).ok_or(fid_io_reg::DetectError::Invalid { field: "phase", reason: "bad phase" })?,
@@ -509,17 +545,7 @@ pub fn obj_export_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
             ("type".to_string(), CValue::Str("boolean".to_string())),
         ])),
     );
-    props.insert(
-        "unit".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("default".to_string(), CValue::Str("m".to_string())),
-            (
-                "enum".to_string(),
-                CValue::Arr(LengthUnit::ALL.iter().map(|u| CValue::Str(u.symbol().to_string())).collect()),
-            ),
-            ("type".to_string(), CValue::Str("string".to_string())),
-        ])),
-    );
+    props.insert("unit".to_string(), unitless::schema());
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),
         ("properties".to_string(), CValue::Obj(props)),
@@ -556,11 +582,11 @@ pub struct ObjReader {
 }
 
 impl ObjReader {
-    /// Constructs the first-party OBJ reader (`fid-io-mesh-obj` v1.0.0).
+    /// Constructs the first-party OBJ reader (`fid-io-mesh-obj` v1.1.0).
     pub fn new() -> Result<Self, ImportError> {
         let format = obj_format_id().map_err(|_| ImportError::Internal("invalid mesh-obj format id"))?;
         let id = ReaderId::new("fid-io-mesh-obj").map_err(|_| ImportError::Internal("invalid obj reader id"))?;
-        let version = VersionToken::new("1.0.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
+        let version = VersionToken::new("1.2.0").map_err(|_| ImportError::Internal("invalid obj reader version"))?;
         Ok(ObjReader { format, info: ReaderInfo { id, version } })
     }
 }
@@ -604,6 +630,20 @@ impl Reader for ObjReader {
 
         let frame = FrameRef::from_bytes([0u8; 16]);
         let decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        if decoded.built.counts.vertices == 0 {
+            // The format has no beginning by which it is known, so that any other file is one with nothing in it.
+            return Err(if raw.is_empty() {
+                IoError::TruncatedFile { at: Position::byte(0) }
+            } else {
+                IoError::Malformed { at: Position::byte(0), reason: "no_points" }
+            });
+        }
+        // Comments are not read otherwise. A unit is named at the top, if at all.
+        for line in raw.split(|b| *b == b'\n').take(COMMENT_LINES) {
+            if let Some(at) = line.iter().position(|b| *b == b'#') {
+                sink.free_text(&UntrustedText::new(&String::from_utf8_lossy(line.get(at..).unwrap_or_default())));
+            }
+        }
         drop(raw);
 
         if let Ok(ver) = VersionToken::new("1.0") {
@@ -623,6 +663,7 @@ impl Reader for ObjReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, decoded.built.counts.vertices);
         }
+        crate::staged::warn_of_faults(&decoded.built.counts, report);
         if decoded.triangulated_faces > 0 {
             if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
                 report.count(&tn, decoded.triangulated_faces);
@@ -655,19 +696,38 @@ impl Reader for ObjReader {
                 report.drop_item(&tn, pos, &code, &UntrustedText::new(&detail));
             }
         }
-        // The staged payload carries coordinates and faces only: parsed `vn` normals (and
-        // the faces' references to them) are reported as dropped, not lost silently.
-        if !decoded.normals.is_empty() {
-            if let (Ok(tn), Ok(pos), Ok(code)) =
-                (TypeName::new("obj.vn"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-            {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("vn:{}", decoded.normals.len())));
+        // The staged payload carries coordinates and faces only: parsed `vn` normals (and the faces'
+        // references to them) and the colours of vertices are reported as dropped, not lost silently.
+        for (kind, count) in [("vn", decoded.normals.len() as u64), ("vertex_colour", decoded.coloured_vertices)] {
+            if let (1.., Ok(tn), Ok(pos), Ok(code)) = (
+                count,
+                TypeName::new(&format!("obj.{kind}")),
+                ReportPos::new(Position::byte(0)),
+                Code::new("property_not_staged"),
+            ) {
+                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("{kind}:{count}")));
             }
         }
 
-        let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new("obj-mesh"));
-        let payload = encode_staged_mesh_payload(&decoded.built.mesh);
-        sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
+        let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));
+        let mesh = &decoded.built.mesh;
+        if decoded.built.counts.faces > 0 {
+            let payload = encode_staged_mesh_payload(mesh);
+            sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
+            sink.size_in_file_unit(crate::staged::mesh_size(mesh));
+            return Ok(());
+        }
+        // Several programs write a point cloud as an OBJ file without a triangle.
+        let points = mesh.vertices();
+        sink.add_entity(
+            PLY_POINT_SET_ELEMENT_TYPE,
+            &entity_name,
+            &encode_staged_points(points),
+            Position::byte(0),
+            report,
+        )?;
+        let all = (0..points.len()).filter_map(|i| points.point(i));
+        sink.size_in_file_unit(ElementSize::around(Counted::Points, points.len(), all));
         Ok(())
     }
 }
@@ -701,6 +761,7 @@ fn parse_export_opts(v: &CValue) -> Result<ObjExportOptions, &'static str> {
         Some(_) => return Err("normals must be a boolean"),
     };
     let unit = match o.get("unit") {
+        // Only an entry from before `unitless` has none.
         None => LengthUnit::M,
         Some(CValue::Str(s)) => parse_unit_symbol(s).ok_or("unknown length unit")?,
         Some(_) => return Err("unit must be a string"),
@@ -721,10 +782,9 @@ impl Writer for ObjWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
-            ("normals".to_string(), CValue::Bool(parsed.normals)),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        let mut all = BTreeMap::from([("normals".to_string(), CValue::Bool(parsed.normals))]);
+        all.insert("unit".to_string(), unitless::chosen(given));
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -732,10 +792,11 @@ impl Writer for ObjWriter {
         src: &Mesh,
         opts: &CValue,
         sink: &mut dyn ByteSink,
-        _report: &mut ReportBuilder,
+        report: &mut ReportBuilder,
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        unitless::say(opts, report);
         let _ = write_obj(src, &parsed, sink)?;
         Ok(())
     }

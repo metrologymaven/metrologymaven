@@ -44,6 +44,8 @@ pub const MAX_ENTITY_TYPES: usize = 1_024;
 pub const MAX_LOSSY: usize = 1_024;
 /// Longest source or target location, in bytes.
 pub const MAX_LOCATION_BYTES: usize = 4_096;
+/// Most notes in an export report.
+pub const MAX_NOTES: usize = 16;
 /// Largest report JSON [`ImportReport::from_json`] and [`ExportReport::from_json`] accept.
 pub const MAX_REPORT_JSON_BYTES: usize = 48 * 1024 * 1024;
 /// Warning code the builder adds once when a new entity type arrives past [`MAX_ENTITY_TYPES`].
@@ -262,6 +264,15 @@ impl Location {
         Ok(Location(Loc::HumanPath(UntrustedText::new(path))))
     }
 
+    /// The file of a raw path that a human gave, as `file:<name>`. The folders are left out: they can
+    /// name a person or a customer, and a record in a journal is never changed (D-110).
+    pub fn file_of(path: &str) -> Result<Location, ReportError> {
+        match path.rsplit(['/', '\\']).next() {
+            Some(name) if !name.is_empty() => Location::human_path(&format!("file:{name}")),
+            _ => Err(invalid("location", "a path without a file name")),
+        }
+    }
+
     pub(crate) fn wire(&self) -> String {
         match &self.0 {
             Loc::Handle(h) => h.to_string(),
@@ -371,6 +382,7 @@ pub struct ExportReport {
     warnings: Vec<Warning>,
     warnings_total: u64,
     lossy: BTreeSet<TypeName>,
+    notes: Vec<String>,
     dry_run: bool,
 }
 
@@ -385,6 +397,7 @@ pub struct ReportBuilder {
     dropped: Vec<Dropped>,
     dropped_total: u64,
     lossy: BTreeSet<TypeName>,
+    notes: Vec<String>,
     types_capped: bool,
     lossy_capped: bool,
 }
@@ -453,6 +466,14 @@ impl ReportBuilder {
         }
     }
 
+    /// Adds a sentence of the writer about its file that is not a warning, such as the unit it is in. An
+    /// import report has none.
+    pub fn note(&mut self, sentence: &str) {
+        if self.notes.len() < MAX_NOTES {
+            self.notes.push(sentence.to_string());
+        }
+    }
+
     /// Warnings added so far, including those not listed.
     pub fn warnings_total(&self) -> u64 {
         self.warnings_total
@@ -505,6 +526,7 @@ impl ReportBuilder {
             warnings: self.warnings,
             warnings_total: self.warnings_total,
             lossy: self.lossy,
+            notes: self.notes,
             dry_run,
         }
     }
@@ -727,14 +749,18 @@ impl ExportReport {
     pub fn lossy(&self) -> &BTreeSet<TypeName> {
         &self.lossy
     }
+    /// What the writer says of its file that is not a warning.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
     /// Whether this was a dry run.
     pub fn dry_run(&self) -> bool {
         self.dry_run
     }
 
-    /// The JSON value model of the report.
+    /// The JSON value model of the report. `notes` is there only if there are any.
     pub fn to_cvalue(&self) -> CValue {
-        obj([
+        let mut v = obj([
             ("bytes", CValue::U64(self.bytes)),
             ("dry_run", CValue::Bool(self.dry_run)),
             ("format", s(self.format.as_str())),
@@ -743,7 +769,11 @@ impl ExportReport {
             ("target", s(&self.target.wire())),
             ("warnings", warnings_value(&self.warnings)),
             ("warnings_total", CValue::U64(self.warnings_total)),
-        ])
+        ]);
+        if let (CValue::Obj(o), false) = (&mut v, self.notes.is_empty()) {
+            o.insert("notes".to_string(), CValue::Arr(self.notes.iter().map(|n| s(n)).collect()));
+        }
+        v
     }
 
     /// RFC 8785 canonical bytes.
@@ -759,6 +789,18 @@ impl ExportReport {
     /// Reads a report back from JSON, strictly. `lossy` must be sorted and free of repeats.
     pub fn from_json(json: &[u8]) -> Result<ExportReport, ReportError> {
         let v = parse_json(json)?;
+        let (mut v, mut notes) = (v, Vec::new());
+        if let CValue::Obj(o) = &mut v {
+            match o.remove("notes") {
+                None => {}
+                Some(CValue::Arr(all)) if (1..=MAX_NOTES).contains(&all.len()) => {
+                    for note in &all {
+                        notes.push(str_of(note, "notes")?.to_string());
+                    }
+                }
+                Some(_) => return Err(invalid("notes", "not a list of notes")),
+            }
+        }
         let m = fields(&v, "export_report", &EXPORT_KEYS)?;
         let warnings_total = u64_of(get(m, "warnings_total")?, "warnings_total")?;
         let warnings = warnings_of(get(m, "warnings")?, warnings_total)?;
@@ -785,6 +827,7 @@ impl ExportReport {
             warnings,
             warnings_total,
             lossy,
+            notes,
             dry_run: bool_of(get(m, "dry_run")?, "dry_run")?,
         })
     }
@@ -976,6 +1019,9 @@ impl fmt::Display for ExportReport {
             write!(f, " {n}")?;
         }
         writeln!(f)?;
+        for n in &self.notes {
+            writeln!(f, "note: {}", UntrustedText::new(n).as_display())?;
+        }
         write_warnings(f, &self.warnings, self.warnings_total)
     }
 }

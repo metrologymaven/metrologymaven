@@ -416,7 +416,7 @@ fn ac7_replay_identical_and_export_conformance_kit() {
     let variants = vec![
         fid_canon::parse(b"{\"encoding\":\"ascii\",\"precision\":\"double\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"binary_le\",\"precision\":\"float\",\"properties\":[\"quality\"]}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"binary_be\"}").unwrap(),
         fid_canon::parse(b"{\"precision\":\"half\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
@@ -699,7 +699,7 @@ fn negative_zero_round_trips_bit_identically() {
     let BuiltGeometry::Mesh(ref bm) = geom else { panic!("expected mesh") };
     for encoding in [PlyExportEncoding::Ascii, PlyExportEncoding::BinaryLe] {
         let mut sink = VecSink(Vec::new());
-        let opts = PlyExportOptions { encoding, ..PlyExportOptions::default() };
+        let opts = PlyExportOptions { encoding, unit: LengthUnit::M, ..PlyExportOptions::default() };
         write_ply(&geom, &opts, &mut sink).unwrap();
         let mut b = default_budget();
         let BuiltGeometry::Mesh(back) = read_ply_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap().geometry
@@ -837,4 +837,43 @@ fn writer_reports_omitted_64_bit_columns_and_rounding_in_written_unit() {
         .fold(0.0f64, f64::max);
     assert!(expected > 0.0);
     assert_eq!(summary.max_abs_rounding_m.to_bits(), expected.to_bits());
+}
+
+/// An element without properties takes no room in the file, so its count is not bounded by the size.
+#[test]
+fn a_count_without_data_does_not_keep_the_reader_busy() {
+    for encoding in ["ascii", "binary_little_endian"] {
+        let head = format!("ply\nformat {encoding} 1.0\nelement junk 4000000000000\nelement vertex 1\n");
+        let mut bytes = (head + "property float x\nproperty float y\nproperty float z\nend_header\n").into_bytes();
+        bytes.extend(if encoding == "ascii" { b"1 2 3\n".to_vec() } else { vec![0; 12] });
+        let started = std::time::Instant::now();
+        let mut budget = Budget::new(Principal::Agent, &Default::default()).unwrap();
+        let _ = read_ply_bytes(&bytes, LengthUnit::M, frame0(), &mut budget);
+        assert!(started.elapsed().as_secs() < 5, "{encoding}: {:?}", started.elapsed());
+    }
+}
+
+/// Normals come with six digits, as 32-bit numbers, not of length one, or as zeros for "none".
+#[test]
+fn normals_are_directions_whatever_their_length() {
+    let read = |normal: &str| {
+        let n = "property float nx\nproperty float ny\nproperty float nz\n";
+        let head = format!("ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\n{n}end_header\n");
+        let bytes = format!("{head}0 0 0 0 0 1\n1 0 0 {normal}\n").into_bytes();
+        let read = read_ply_bytes(&bytes, LengthUnit::M, frame0(), &mut default_budget()).unwrap();
+        let BuiltGeometry::PointSet(p) = read.geometry else { panic!() };
+        assert_eq!(p.points.point(1), Some([1.0, 0.0, 0.0]));
+        p.points.attributes().normal.clone().map(|[x, y, z]| [x[1], y[1], z[1]])
+    };
+    for (normal, want) in [
+        ("0 -1 0", [0.0, -1.0, 0.0]),
+        ("-0.408248 -0.408248 -0.816497", [-1.0 / 6f64.sqrt(), -1.0 / 6f64.sqrt(), -2.0 / 6f64.sqrt()]),
+        ("3e30 0 4e30", [0.6, 0.0, 0.8]),
+    ] {
+        let got = read(normal).unwrap();
+        assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?}");
+    }
+    for none in ["0 0 0", "nan nan nan", "inf 0 0"] {
+        assert_eq!(read(none), None, "{none}");
+    }
 }

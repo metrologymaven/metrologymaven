@@ -84,7 +84,11 @@ fn sheet(n: u64, wave: f64) -> Vec<u8> {
         unreferenced_vertices: 0,
     };
     let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
-    tmf::write(&[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }], None).unwrap()
+    tmf::write(
+        &[tmf::Item { object: 1, name: "".into(), geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }],
+        None,
+    )
+    .unwrap()
 }
 
 /// An alignment to a result of a scan command looks for it among all of them. It is refused or not, but it reads them.

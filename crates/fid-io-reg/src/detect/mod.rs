@@ -18,6 +18,7 @@
 
 mod json;
 pub mod list;
+mod text;
 
 use crate::error::{IoError, Position};
 use crate::report::FormatId;
@@ -211,16 +212,57 @@ pub enum Predicate {
     /// Binary STL size consistency: the prefix holds at least 84 bytes and the total length
     /// equals `84 + 50 * n`, where `n` is the little-endian `u32` at byte 80.
     StlBinarySize,
+    /// A ZIP archive with an entry in the prefix that is named as in a 3MF package: a `.model`, or
+    /// anything in `3D/` or in `Metadata/`, where slicers keep the pictures that they put in front of the
+    /// model. Office files, which are ZIP archives as well, have none of these.
+    ThreeMfPackage,
+    /// Wavefront OBJ: every line looked at is a comment or begins with a word of the format, and one is
+    /// a vertex of three numbers.
+    ObjText,
+    /// The head of a PTX scan: two counts, then four rows of three numbers and four of four.
+    PtxHead,
+    /// Rows with the same number of numbers, three or more, after comments and a count or the headings x,
+    /// y and z.
+    PointRows,
+}
+
+/// The names of the entries of a ZIP archive that start in `prefix`, from their local headers.
+fn zip_names(prefix: &[u8]) -> impl Iterator<Item = &[u8]> {
+    prefix.windows(30).enumerate().filter(|(_, header)| header.starts_with(b"PK\x03\x04")).filter_map(|(at, header)| {
+        let len = usize::from(u16::from_le_bytes([*header.get(26)?, *header.get(27)?]));
+        prefix.get(at + 30..)?.get(..len)
+    })
 }
 
 impl Predicate {
     /// Every predicate, in declaration order.
-    pub const ALL: &'static [Predicate] = &[Predicate::StlBinarySize];
+    pub const ALL: &'static [Predicate] = &[
+        Predicate::StlBinarySize,
+        Predicate::ThreeMfPackage,
+        Predicate::ObjText,
+        Predicate::PtxHead,
+        Predicate::PointRows,
+    ];
 
     /// The stable wire name.
     pub fn as_str(self) -> &'static str {
         match self {
             Predicate::StlBinarySize => "stl_binary_size",
+            Predicate::ThreeMfPackage => "three_mf_package",
+            Predicate::ObjText => "obj_text",
+            Predicate::PtxHead => "ptx_head",
+            Predicate::PointRows => "point_rows",
+        }
+    }
+
+    /// For a test that goes by the look of a text, which has no mark that says what it is: what it found,
+    /// as the end of "read as FORMAT, because ...".
+    pub fn guess(self) -> Option<&'static str> {
+        match self {
+            Predicate::StlBinarySize | Predicate::ThreeMfPackage => None,
+            Predicate::ObjText => Some("its lines begin with the words of an OBJ file, such as v and f"),
+            Predicate::PtxHead => Some("it begins like a PTX scan, with two counts and eight rows of a position"),
+            Predicate::PointRows => Some("its rows all hold the same number of numbers"),
         }
     }
 
@@ -232,6 +274,9 @@ impl Predicate {
     /// Evaluates the predicate. Pure, bounded, never panics.
     pub fn eval(self, prefix: &[u8], total_len: u64) -> bool {
         match self {
+            Predicate::ObjText => text::obj(prefix, total_len),
+            Predicate::PtxHead => text::ptx(prefix, total_len),
+            Predicate::PointRows => text::points(prefix, total_len),
             Predicate::StlBinarySize => match prefix.get(80..84) {
                 Some(&[a, b, c, d]) => {
                     let n = u64::from(u32::from_le_bytes([a, b, c, d]));
@@ -240,6 +285,13 @@ impl Predicate {
                 }
                 _ => false,
             },
+            Predicate::ThreeMfPackage => {
+                let ours = |name: &[u8]| {
+                    let name = name.to_ascii_lowercase();
+                    name.starts_with(b"3d/") || name.starts_with(b"metadata/") || name.ends_with(b".model")
+                };
+                prefix.starts_with(b"PK\x03\x04") && zip_names(prefix).any(ours)
+            }
         }
     }
 }
@@ -674,6 +726,17 @@ impl Registry {
             }
         }
         Ok(first.clone())
+    }
+
+    /// Why the reader `id` was found for this prefix, when that was only a guess ([`Predicate::guess`]).
+    pub fn guess(&self, id: &FormatId, prefix: &[u8], total_len: u64) -> Option<&'static str> {
+        let prefix = prefix.get(..DETECT_PREFIX_LEN).unwrap_or(prefix);
+        let signatures = self.get(id, Direction::Import)?.signatures.iter();
+        let best = signatures.filter(|s| s.matches(prefix, total_len)).max_by_key(|s| s.priority)?;
+        match best.matcher {
+            Matcher::Predicate(p) => p.guess(),
+            _ => None,
+        }
     }
 
     /// [`read_prefix`] then [`Registry::detect`].

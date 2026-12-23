@@ -37,8 +37,8 @@
 //!    (`conflict/id_collision`) and changes nothing.
 
 use super::{
-    blob_manifest, provenance_meta, BlobSink, Fault, ImportEnv, ImportError, ImportEvent, ImportParams, ImportRun,
-    MemoryBlobs, PreparedImport, IMPORT_FILE,
+    blob_manifest, provenance_meta, settings_digest, BlobSink, Fault, ImportEnv, ImportError, ImportEvent,
+    ImportParams, ImportRun, MemoryBlobs, PreparedImport, IMPORT_FILE,
 };
 use crate::detect::{OriginFilter, Registry};
 use crate::limits::Principal;
@@ -190,7 +190,17 @@ fn check_commit(
     if events.len() != 2 * n + 1 || rec.blob_count != n as u64 {
         return Err(fail(step, "the commit is not two events per entity then one record"));
     }
-    let meta = provenance_meta(evidence, &rec.provenance_sha256);
+    let file = match obj(step, &rec.provenance)?.get("source_name") {
+        Some(CValue::Str(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let unit = match obj(step, &rec.provenance)?.get("unit") {
+        Some(CValue::Str(unit)) => crate::prov::LengthUnit::ALL.into_iter().find(|u| u.symbol() == unit),
+        _ => None,
+    };
+    let unit = unit.ok_or_else(|| fail(step, "the provenance has no unit"))?;
+    let settings = settings_digest(&rec.options, unit).map_err(|e| fail(step, e))?;
+    let meta = provenance_meta(evidence, &rec.provenance_sha256, Some(&settings), file);
     let mut payloads = Vec::with_capacity(n);
     for (i, id) in rec.entities.iter().enumerate() {
         let (c, s) = (&events[2 * i], &events[2 * i + 1]);

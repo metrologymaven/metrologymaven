@@ -2,6 +2,7 @@
 //! point records in batches.
 
 use crate::bytes::{arr, u16_at, u64_at};
+use crate::compressed::{self, Chunk, Compression, COMPRESSED_BIT};
 use crate::error::{CountUnit, LasError, LasField};
 use crate::format::PointFormat;
 use crate::header::{standard_header_len, LasHeader, HEADER_LEN_1_0, HEADER_LEN_1_4};
@@ -88,6 +89,17 @@ pub struct LasReader<R> {
     pos: u64,
     waveform: WaveformSummary,
     tracked: u64,
+    compressed: Option<Compressed>,
+}
+
+/// The compressed records of a LAZ file, and those of the open chunk.
+#[derive(Debug)]
+struct Compressed {
+    codec: Compression,
+    chunks: Vec<Chunk>,
+    next: usize,
+    records: Vec<u8>,
+    used: usize,
 }
 
 fn io_err(at: u64) -> impl Fn(std::io::Error) -> LasError {
@@ -102,7 +114,17 @@ impl<R: Read + Seek> LasReader<R> {
 
     /// Opens a file: reads the header, every VLR and EVLR, and checks each declared size,
     /// offset and count against the file length (REQ-IO.CLOUD.LAS.HDR-001, -002, -005).
-    pub fn open_with(mut inner: R, opts: ReaderOptions) -> Result<Self, LasError> {
+    pub fn open_with(inner: R, opts: ReaderOptions) -> Result<Self, LasError> {
+        Self::open_file(inner, opts, false)
+    }
+
+    /// Opens a LAS or a LAZ file. For a LAZ file the chunk table is checked against the file and the
+    /// header too, and the header and the VLRs are those of the file without its compression.
+    pub fn open_laz(inner: R, opts: ReaderOptions) -> Result<Self, LasError> {
+        Self::open_file(inner, opts, true)
+    }
+
+    fn open_file(mut inner: R, opts: ReaderOptions, laz: bool) -> Result<Self, LasError> {
         let file_len = inner.seek(SeekFrom::End(0)).map_err(io_err(0))?;
         let limits = opts.limits;
         if file_len > limits.bytes() {
@@ -123,6 +145,7 @@ impl<R: Read + Seek> LasReader<R> {
             pos: 0,
             waveform: WaveformSummary::default(),
             tracked: 0,
+            compressed: None,
         };
 
         // Header block: the signature and version decide how long it is.
@@ -140,6 +163,10 @@ impl<R: Read + Seek> LasReader<R> {
             });
         }
         let mut header = LasHeader::parse(&prefix)?;
+        let laz = laz && header.point_data_format & COMPRESSED_BIT != 0;
+        if laz {
+            header.point_data_format &= !COMPRESSED_BIT;
+        }
         let std_len = standard_header_len(header.version_major, header.version_minor).unwrap_or(HEADER_LEN_1_4);
 
         // Header size and point data offset against the file.
@@ -183,7 +210,7 @@ impl<R: Read + Seek> LasReader<R> {
             }
         }
         let data_bytes = data_end - data_start;
-        if declared.checked_mul(record_len) != Some(data_bytes) {
+        if !laz && declared.checked_mul(record_len) != Some(data_bytes) {
             return Err(LasError::TruncatedFile {
                 declared,
                 actual: data_bytes / record_len.max(1),
@@ -265,14 +292,76 @@ impl<R: Read + Seek> LasReader<R> {
             return Err(LasError::malformed(LasField::TrailingBytes));
         }
 
-        let extra_bytes = usize::from(header.point_data_record_length - format.base_len());
-        reader.extra = extra_layout(&reader.vlrs, &reader.evlrs, extra_bytes)?;
+        let extra_bytes = header.point_data_record_length - format.base_len();
+        reader.extra = extra_layout(&reader.vlrs, &reader.evlrs, usize::from(extra_bytes))?;
+        if laz {
+            let codec = Compression::read(&reader.vlrs, format, extra_bytes)?;
+            let chunks = reader.chunks(&codec, declared, data_start, data_end)?;
+            reader.compressed = Some(Compressed { codec, chunks, next: 0, records: Vec::new(), used: 0 });
+            reader.vlrs.retain(|v| !compressed::is_laz(v));
+            header.number_of_vlrs = u32::try_from(reader.vlrs.len()).unwrap_or(header.number_of_vlrs);
+        }
         reader.header = header;
         reader.format = format;
         reader.record_len = usize::from(reader.header.point_data_record_length);
         reader.declared = declared;
         reader.pos = data_start;
         Ok(reader)
+    }
+
+    /// The checked chunk table of the point data from `start` to `end`.
+    fn chunks(&mut self, codec: &Compression, points: u64, start: u64, end: u64) -> Result<Vec<Chunk>, LasError> {
+        if points == 0 {
+            return Ok(Vec::new());
+        }
+        let first = compressed::first_chunk(start);
+        let last = end.checked_sub(8).filter(|last| *last >= first);
+        let last = last.ok_or_else(|| LasError::malformed(LasField::LazChunkTable))?;
+        let (mut in_front, mut at_end) = ([0u8; 8], [0u8; 8]);
+        self.read_at(start, &mut in_front)?;
+        self.read_at(last, &mut at_end)?;
+        let table = compressed::table_start(&in_front, &at_end, first, end)?;
+        let mut head = [0u8; 8];
+        self.read_at(table, &mut head)?;
+        let entries = codec.entries(&head, points)?;
+        self.charge(entries.saturating_mul(compressed::ENTRY_COST), table)?;
+        // An entry takes two coded numbers of at most 40 bits.
+        let most = entries.saturating_mul(16).saturating_add(64).min(end - table);
+        let raw = self.read_vec(table, most)?;
+        codec.table(&raw, first, table, points)
+    }
+
+    /// Opens the next chunk of a LAZ file, when the records of the last one are used up. `need` bytes are
+    /// already promised to the caller.
+    fn open_chunk(&mut self, need: u64) -> Result<(), LasError> {
+        let alloc = self.opts.limits.alloc();
+        let record = self.record_len as u64;
+        let Some(c) = self.compressed.as_mut().filter(|c| c.used >= c.records.len()) else { return Ok(()) };
+        let number = c.next as u64;
+        let chunk = c.chunks.get(c.next).copied().ok_or(LasError::MalformedChunk { chunk: number })?;
+        let too_big = LasError::LimitExceeded { limit: LimitKind::Alloc, value: alloc, at: chunk.at };
+        let size = chunk.points.saturating_mul(record);
+        if self.tracked.saturating_add(need).saturating_add(chunk.bytes).saturating_add(size) > alloc {
+            return Err(too_big);
+        }
+        let (Ok(packed), Ok(size)) = (usize::try_from(chunk.bytes), usize::try_from(size)) else {
+            return Err(too_big);
+        };
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(packed).map_err(|_| too_big.clone())?;
+        raw.resize(packed, 0);
+        self.inner.seek(SeekFrom::Start(chunk.at)).map_err(io_err(chunk.at))?;
+        self.inner.read_exact(&mut raw).map_err(io_err(chunk.at))?;
+        c.records.clear();
+        c.used = 0;
+        c.records.try_reserve_exact(size).map_err(|_| too_big)?;
+        c.records.resize(size, 0);
+        if let Err(e) = c.codec.decompress(number, &raw, &mut c.records) {
+            c.records.clear();
+            return Err(e);
+        }
+        c.next += 1;
+        Ok(())
     }
 
     /// Reads exactly `buf.len()` bytes at `at`.
@@ -329,6 +418,11 @@ impl<R: Read + Seek> LasReader<R> {
     /// The header as read.
     pub fn header(&self) -> &LasHeader {
         &self.header
+    }
+
+    /// Whether the points are compressed (a LAZ file).
+    pub fn is_compressed(&self) -> bool {
+        self.compressed.is_some()
     }
 
     /// The point format.
@@ -396,6 +490,18 @@ impl<R: Read + Seek> LasReader<R> {
         let per_chunk = (CHUNK_BYTES / self.record_len.max(1)).max(1);
         let mut buf = Vec::new();
         let mut left = count;
+        while left > 0 && self.compressed.is_some() {
+            self.open_chunk(need)?;
+            let Some(c) = self.compressed.as_mut() else { break };
+            let ready = c.records.get(c.used..).unwrap_or(&[]);
+            let mut taken = 0;
+            for r in ready.chunks_exact(self.record_len).take(left) {
+                out.push_record(r);
+                taken += 1;
+            }
+            c.used += taken * self.record_len;
+            left -= taken;
+        }
         while left > 0 {
             let k = left.min(per_chunk);
             buf.resize(k * self.record_len, 0);

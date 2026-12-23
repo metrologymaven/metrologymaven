@@ -19,12 +19,14 @@
 
 pub mod attrs;
 pub mod builder;
+mod corners;
 pub mod error;
 pub mod obj;
 mod outward;
 pub use outward::{facing_inwards, Normals};
 pub mod ply;
 pub mod precision;
+pub mod staged;
 pub mod stl;
 
 pub use attrs::{AttrTable, CustomScalarType, ScalarColumn};
@@ -36,8 +38,40 @@ pub use precision::{f32_rounding_report, f32_rounding_report_buffer, f32_roundin
 
 pub mod score_command;
 pub mod tmf;
+
+/// Registers the import and export formats of this crate: STL, PLY, OBJ and 3MF.
+pub fn register(reg: &mut fid_io_reg::Registry) -> Result<(), fid_io_reg::IoError> {
+    stl::register_stl(reg)?;
+    ply::register_ply(reg)?;
+    obj::register_obj(reg)?;
+    tmf::register(reg)
+}
+
+/// The import and export commands of STL, PLY and OBJ (`import.mesh_stl@1`, ...).
+pub fn mesh_command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
+    let mut reg = fid_io_reg::Registry::new();
+    register(&mut reg).map_err(|_| fid_registry::DefError::BadId("mesh formats".into()))?;
+    let mut defs = Vec::new();
+    for made in [stl::stl_command_defs(&reg), ply::ply_command_defs(&reg), obj::obj_command_defs(&reg)] {
+        defs.extend(made.map_err(fid_registry::DefError::BadId)?);
+    }
+    defs.iter_mut().for_each(fid_io_reg::env::export::command::single_source);
+    Ok(defs)
+}
+
+/// Every command this crate declares.
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let mut defs = tmf::command_defs()?;
+    defs.extend(mesh_command_defs()?);
     defs.extend(score_command::command_defs()?);
     Ok(defs)
+}
+
+/// A line as text. Names and comments are written in the alphabet of the writer's system: what is no UTF-8 is
+/// taken as Latin-1, in which every byte is a character.
+fn line_text(line: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(line) {
+        Ok(text) => text.into(),
+        Err(_) => line.iter().map(|b| char::from(*b)).collect::<String>().into(),
+    }
 }

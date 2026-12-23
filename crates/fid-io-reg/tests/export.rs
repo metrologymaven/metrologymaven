@@ -463,6 +463,10 @@ fn ac5_an_agent_with_a_raw_path_gets_raw_path_forbidden() {
     let event = out.journal().cloned().unwrap();
     assert!(event.target.as_handle().is_none());
     assert_eq!(ExportEvent::from_json(&event.to_json().unwrap()).unwrap(), event);
+    // Of the path that a person gives, the record keeps the name of the file (D-110).
+    let record = String::from_utf8(event.to_json().unwrap()).unwrap();
+    assert!(record.contains(r#""target":"file:a.ftp""#), "{record}");
+    assert!(!record.contains(t.out().to_str().unwrap()), "{record}");
     fs::remove_file(t.out().join("a.ftp")).unwrap();
     assert_eq!(generic(&w).replay(&human, &event, &src).unwrap(), ReplayOutcome::NotReplayable);
 }
@@ -802,6 +806,21 @@ fn conforms(schema: &CValue, v: &CValue, at: &str) -> Result<(), String> {
         let ok = match (k.as_str(), kv) {
             ("description", _) | ("default", _) | ("x-ref", _) | ("x-selector", _) | ("x-untrusted", _) => true,
             ("path_like", _) | ("x-extensions", _) => true,
+            // What `--help` shows has to be right as well, apart from the ID, which stands for one.
+            ("examples", CValue::Arr(all)) => {
+                let mut plain = s.clone();
+                plain.remove("examples");
+                for (i, example) in all.iter().enumerate() {
+                    let mut example = example.clone();
+                    if let CValue::Obj(o) = &mut example {
+                        if o.get("source") == Some(&CValue::Str("ELEMENT_ID".into())) {
+                            o.insert("source".into(), CValue::Str("0190f3a2-7c41-7d2e-9b10-3c5e8f6a4d21".into()));
+                        }
+                    }
+                    conforms(&CValue::Obj(plain.clone()), &example, &format!("{at}: example {i}"))?;
+                }
+                true
+            }
             ("type", CValue::Str(t)) => type_ok(t, v),
             ("type", CValue::Arr(ts)) => ts.iter().any(|t| matches!(t, CValue::Str(t) if type_ok(t, v))),
             ("pattern", CValue::Str(p)) => match v {
@@ -878,7 +897,7 @@ fn command_definitions_are_valid_w1_write_root_registry_records() {
     assert_eq!(target["x-extensions"], CValue::Arr(vec![CValue::Str("ftp".into()), CValue::Str("stl".into())]));
     assert_eq!(target["path_like"], CValue::Bool(true));
     // No export format with an extension: no definition (the root guard would refuse every target).
-    assert!(params_schema(&Registry::new(), true).is_err());
+    assert!(params_schema(&Registry::new(), None).is_err());
 }
 
 #[test]
@@ -898,9 +917,11 @@ fn real_params_and_results_conform_to_the_published_schemas() {
     let t = Tmp::new("schema");
     let (roots, src, w) = (t.roots(), points(), test_points());
     let env = ExportEnv::new(&reg, &roots, Principal::Script);
-    let real_params =
-        params_json(",\"options\":{\"stride\":3},\"overwrite\":false,\"dry_run\":false", "root://out/a.ftp");
+    let real_params = params_json(",\"options\":{\"stride\":3},\"dry_run\":false", "root://out/a.ftp");
     conforms(&file.params_schema, &real_params, "params").unwrap();
+    // The bus never replaces a file, so the commands do not offer it.
+    let over = params_json(",\"overwrite\":true", "root://out/a.ftp");
+    assert!(conforms(&file.params_schema, &over, "overwrite").is_err());
     let out = generic(&w).run_value(&env, &real_params, &src).unwrap();
     conforms(&file.result_schema, &wire(&out.report), "result").unwrap();
 
@@ -914,6 +935,21 @@ fn real_params_and_results_conform_to_the_published_schemas() {
     let out = cmd.run_value(&env, &per_params, &src).unwrap();
     conforms(&per.result_schema, &wire(&out.report), "per result").unwrap();
     assert!(conforms(&per.params_schema, &real_params, "format on per").is_err());
+
+    // An example that breaks its schema is found, whatever is wrong with it.
+    for (key, wrong) in [
+        ("target", CValue::Num(1.0)),
+        ("source", CValue::Str("PART".into())),
+        ("dry_run", CValue::Str("no".into())),
+        ("unit", CValue::Str("mm".into())),
+    ] {
+        let mut def = per.params_schema.clone();
+        let CValue::Obj(o) = &mut def else { panic!() };
+        let Some(CValue::Arr(examples)) = o.get_mut("examples") else { panic!("no example") };
+        let CValue::Obj(example) = &mut examples[0] else { panic!() };
+        example.insert(key.to_string(), wrong);
+        assert!(conforms(&def, &per_params, "wrong example").unwrap_err().contains("example 0"), "{key}");
+    }
 
     // Params the schema must refuse.
     let id = "0190f3a2-7c41-7d2e-9b10-3c5e8f6a4d21";

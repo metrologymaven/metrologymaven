@@ -28,7 +28,7 @@ REQ-IO.CAD-010 wants CAD readers in a process of their own, so that a crash or a
 
 1. **Limits before work.** File size, number of entities, nesting, points and tracked memory are limited by the budget of `IO.REG.LIMITS` and by lower caps that belong to the STEP reader. A limit that is reached ends the import with `limit_exceeded` and names the limit.
 2. **A thread of its own** with a stack of a fixed size. The reader has no recursion whose depth the file decides.
-3. **A panic is a defect and is still caught:** where the thread unwinds, the import fails with `reader_crashed`. In a build with `panic = "abort"` it ends the program. Fuzzing, not this net, is what is relied on: every entry point of the reader has a fuzz target, and the node says how long it ran and what was found.
+3. **A panic is a defect and is still caught:** where the thread unwinds, the import fails with `reader_crashed`. In a build with `panic = "abort"` it ends the program. Fuzzing, not this net, is what is relied on: every entry point of the reader has a fuzz target, and the node says how long it ran and what was found, or that it has not run.
 4. **Cancellation** by D-093. The reader looks at the token between entities and faces. A step inside one library call that cannot look is named in the node with its measured duration.
 5. **The project is unchanged after every failure.** Nothing is staged before the whole file has been read. Blobs that no entry refers to may stay in the store (D-093, 4).
 6. **The answer says where it ran:** `isolation: in_process`. When the worker is there it says `worker`. Nothing else in the parameters, the answer, the event, the IDs or the digests depends on it.

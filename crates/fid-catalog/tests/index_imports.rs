@@ -51,7 +51,7 @@ fn changed(command: &str, stage: Uuid, change: impl Fn(&mut Value)) -> (V, Value
     let mut values = BTreeMap::new();
     let mut tree = Vec::new();
     for (i, doc) in std::iter::once(&source["record"]).chain(source["results"].as_array().unwrap()).enumerate() {
-        let id = import::entity_id(project(), &input, &stage, i as u64).unwrap();
+        let id = import::entity_id(project(), &input, &stage, i as u64, None).unwrap();
         let kind = if i == 0 { "results.transcription_record" } else { "results.transcribed_result" };
         let value = canon(doc);
         let hash = sha(&value);
@@ -69,7 +69,9 @@ fn changed(command: &str, stage: Uuid, change: impl Fn(&mut Value)) -> (V, Value
         source: Location::handle(RootHandle::parse("root://lab/measurements").unwrap()).unwrap(),
         format: FormatId::new(if command == CSV { "results-csv" } else { "results-aqdef" }).unwrap(),
         format_named: true,
+        name: None,
         unit: None,
+        kept_source: None,
         stage,
         options: V::Obj(BTreeMap::new()),
         provenance_sha256: sha(&provenance),

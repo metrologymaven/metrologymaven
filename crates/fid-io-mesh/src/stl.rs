@@ -15,13 +15,14 @@
 //!   wired on the `fid-io-reg` import/export skeletons (`StlReader`, `StlWriter`).
 
 use crate::builder::{BuiltMesh, MeshBuilder, SourcePrecision};
+use crate::corners::Corners;
 use crate::error::MeshBuildError;
 use crate::precision::{f32_rounding_report, PrecisionReport};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
-use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, TypeName};
@@ -97,7 +98,7 @@ pub struct StlImportResult {
 pub struct StlExportOptions {
     /// Binary (default) or ASCII encoding.
     pub encoding: StlEncoding,
-    /// Coordinate unit written into the STL file (default: metres).
+    /// Coordinate unit written into the STL file (default: millimetres).
     pub unit: LengthUnit,
     /// Solid name emitted in ASCII STL (`solid <name>`); sanitized to ASCII tokens.
     pub solid_name: String,
@@ -105,7 +106,7 @@ pub struct StlExportOptions {
 
 impl Default for StlExportOptions {
     fn default() -> Self {
-        StlExportOptions { encoding: StlEncoding::Binary, unit: LengthUnit::M, solid_name: "mesh".to_string() }
+        StlExportOptions { encoding: StlEncoding::Binary, unit: unitless::DEFAULT, solid_name: "mesh".to_string() }
     }
 }
 
@@ -126,7 +127,7 @@ pub struct StlExportSummary {
 
 // ------------------------------------------------------------------ unit helpers
 
-fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
+pub(crate) fn unit_scale_to_metres(unit: LengthUnit) -> f64 {
     to_metres(1.0, unit).unwrap_or(1.0)
 }
 
@@ -136,7 +137,11 @@ fn parse_unit_symbol(s: &str) -> Option<LengthUnit> {
 
 // ------------------------------------------------------------------ detection
 
+/// The mark that some editors put before a text.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
 fn is_ascii_solid_prefix(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let inspect = bytes.get(..bytes.len().min(512)).unwrap_or(bytes);
     // Any NUL byte in the leading prefix marks a binary file (including binary headers
     // that begin with "solid ...").
@@ -219,8 +224,71 @@ fn map_build_err(err: MeshBuildError, at: Position) -> IoError {
     err.to_io_error(at)
 }
 
+/// The triangles of a file. Each has corners of its own there. With `corners`, equal ones become one
+/// vertex, numbered by its first use.
+struct Triangles {
+    builder: MeshBuilder,
+    corners: Option<Corners>,
+    scale: f64,
+}
+
+impl Triangles {
+    fn new(unit: LengthUnit, join: bool) -> Self {
+        let (builder, corners) = (MeshBuilder::new(SourcePrecision::F32), join.then(Corners::default));
+        Triangles { builder, corners, scale: unit_scale_to_metres(unit) }
+    }
+
+    fn push(&mut self, triangle: [[f32; 3]; 3], budget: &mut Budget, at: Position) -> Result<(), IoError> {
+        let mut face = [0u64; 3];
+        for (number, corner) in face.iter_mut().zip(triangle) {
+            let p = corner.map(|c| f64::from(c) * self.scale);
+            let kept = self.builder.vertex_count();
+            *number = match &mut self.corners {
+                Some(corners) => corners.number(p, kept, |i| self.builder.vertex(i), budget, at)?,
+                None => kept,
+            };
+            if *number == kept {
+                self.builder.push_vertex(p, budget, at).map_err(|e| map_build_err(e, at))?;
+            }
+        }
+        self.builder.push_face_u64(face, budget, at).map_err(|e| map_build_err(e, at))?;
+        Ok(())
+    }
+
+    /// Whole records of a binary file. The first one starts at `byte`.
+    fn records(&mut self, records: &[u8], byte: u64, budget: &mut Budget) -> Result<(), IoError> {
+        for (record, at) in records.chunks_exact(BINARY_RECORD_LEN).zip((byte..).step_by(BINARY_RECORD_LEN)) {
+            let at = Position::byte(at);
+            let corner = |from: usize| -> Result<[f32; 3], IoError> {
+                Ok([
+                    read_le_f32(record, from, at)?,
+                    read_le_f32(record, from + 4, at)?,
+                    read_le_f32(record, from + 8, at)?,
+                ])
+            };
+            self.push([corner(12)?, corner(24)?, corner(36)?], budget, at)?;
+        }
+        Ok(())
+    }
+
+    /// Room for `n` triangles that the size of the file confirms.
+    fn reserve(&mut self, n: u64, budget: &mut Budget) -> Result<(), IoError> {
+        let at = Position::byte(BINARY_PREAMBLE_LEN as u64);
+        if self.corners.is_none() {
+            let corners = n.saturating_mul(3);
+            self.builder.reserve_vertices(corners, budget, at).map_err(|e| map_build_err(e, at))?;
+        }
+        self.builder.reserve_faces(n, budget, at).map_err(|e| map_build_err(e, at))
+    }
+
+    fn build(self, frame: FrameRef, budget: &mut Budget, at: Position) -> Result<BuiltMesh, IoError> {
+        drop(self.corners);
+        self.builder.build_mesh(frame, budget, at).map_err(|e| map_build_err(e, at))
+    }
+}
+
 /// Parses binary STL from `reader` after the 84-byte preamble has been read, streaming
-/// 50-byte records in ~64 KiB chunks (`CHUNK_RECORDS = 1310`).
+/// ~64 KiB chunks so memory never holds the whole file (`REQ-IO.MESH.STL-007`).
 fn parse_binary_body<R: Read>(
     header80: &[u8; BINARY_HEADER_LEN],
     tri_count: u32,
@@ -229,52 +297,25 @@ fn parse_binary_body<R: Read>(
     frame: FrameRef,
     budget: &mut Budget,
 ) -> Result<StlImportResult, IoError> {
-    let n64 = u64::from(tri_count);
-    let vert_count = n64.checked_mul(3).ok_or(IoError::LimitExceeded {
-        limit: LimitKind::Elements,
-        value: budget.limits().elements(),
-        at: Position::byte(BINARY_PREAMBLE_LEN as u64),
-    })?;
-
-    let mut builder = MeshBuilder::new(SourcePrecision::F32);
-    let preamble_pos = Position::byte(BINARY_PREAMBLE_LEN as u64);
-    builder.reserve_vertices(vert_count, budget, preamble_pos).map_err(|e| map_build_err(e, preamble_pos))?;
-    builder.reserve_faces(n64, budget, preamble_pos).map_err(|e| map_build_err(e, preamble_pos))?;
-
-    let scale = unit_scale_to_metres(unit);
-    let chunk_bytes = CHUNK_RECORDS * BINARY_RECORD_LEN;
-    let mut chunk = vec![0u8; chunk_bytes];
-    let mut remaining = n64;
-    let mut byte_pos = BINARY_PREAMBLE_LEN as u64;
-    let mut next_v = 0u64;
-
-    while remaining > 0 {
-        let batch = usize::try_from(remaining.min(CHUNK_RECORDS as u64)).unwrap_or(CHUNK_RECORDS);
-        let need = batch * BINARY_RECORD_LEN;
-        let buf = chunk.get_mut(..need).ok_or(IoError::Malformed { at: Position::byte(byte_pos), reason: "chunk" })?;
-        read_exact_io(reader, buf, byte_pos)?;
-
-        for rec in buf.chunks_exact(BINARY_RECORD_LEN) {
-            let rec_pos = Position::byte(byte_pos);
-            let v0 = [read_le_f32(rec, 12, rec_pos)?, read_le_f32(rec, 16, rec_pos)?, read_le_f32(rec, 20, rec_pos)?];
-            let v1 = [read_le_f32(rec, 24, rec_pos)?, read_le_f32(rec, 28, rec_pos)?, read_le_f32(rec, 32, rec_pos)?];
-            let v2 = [read_le_f32(rec, 36, rec_pos)?, read_le_f32(rec, 40, rec_pos)?, read_le_f32(rec, 44, rec_pos)?];
-            builder.push_vertex_f32(v0, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
-            builder.push_vertex_f32(v1, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
-            builder.push_vertex_f32(v2, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
-            builder
-                .push_face_u64([next_v, next_v + 1, next_v + 2], budget, rec_pos)
-                .map_err(|e| map_build_err(e, rec_pos))?;
-            next_v += 3;
-            byte_pos = byte_pos.saturating_add(BINARY_RECORD_LEN as u64);
-        }
-        remaining -= batch as u64;
+    let mut triangles = Triangles::new(unit, false);
+    triangles.reserve(u64::from(tri_count), budget)?;
+    let mut chunk = vec![0u8; CHUNK_RECORDS * BINARY_RECORD_LEN];
+    let mut byte = BINARY_PREAMBLE_LEN as u64;
+    for need in chunk_sizes(tri_count) {
+        let buf = chunk.get_mut(..need).ok_or(IoError::Malformed { at: Position::byte(byte), reason: "chunk" })?;
+        read_exact_io(reader, buf, byte)?;
+        triangles.records(buf, byte, budget)?;
+        byte = byte.saturating_add(need as u64);
     }
-
-    let built = builder
-        .build_mesh(frame, budget, Position::byte(byte_pos))
-        .map_err(|e| map_build_err(e, Position::byte(byte_pos)))?;
+    let built = triangles.build(frame, budget, Position::byte(byte))?;
     Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text: decode_header_text(header80) })
+}
+
+/// The bytes of each chunk of a file with `n` triangles.
+fn chunk_sizes(n: u32) -> impl Iterator<Item = usize> {
+    let all = u64::from(n);
+    let batch = move |done: u64| usize::try_from((all - done).min(CHUNK_RECORDS as u64)).unwrap_or(CHUNK_RECORDS);
+    (0..all).step_by(CHUNK_RECORDS).map(move |done| batch(done) * BINARY_RECORD_LEN)
 }
 
 fn read_exact_io<R: Read>(reader: &mut R, mut dst: &mut [u8], mut at: u64) -> Result<(), IoError> {
@@ -316,15 +357,15 @@ fn parse_ascii_bytes(
     bytes: &[u8],
     unit: LengthUnit,
     frame: FrameRef,
+    join: bool,
     budget: &mut Budget,
 ) -> Result<StlImportResult, IoError> {
-    let scale = unit_scale_to_metres(unit);
-    let mut builder = MeshBuilder::new(SourcePrecision::F32);
+    let mut triangles = Triangles::new(unit, join);
     let mut state = AsciiState::ExpectSolid;
     let mut solid_name = String::new();
     let mut has_solid_name = false;
     let mut line_no: u32 = 0;
-    let mut offset: usize = 0;
+    let mut offset: usize = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
     let mut tri_verts: [[f32; 3]; 3] = [[0.0; 3]; 3];
 
     while offset < bytes.len() {
@@ -341,7 +382,7 @@ fn parse_ascii_bytes(
         if line_bytes.len() > MAX_ASCII_LINE_BYTES {
             return Err(IoError::Malformed { at, reason: "line_too_long" });
         }
-        let line = std::str::from_utf8(line_bytes).map_err(|_| IoError::Malformed { at, reason: "invalid_utf8" })?;
+        let line = crate::line_text(line_bytes);
         let trimmed = line.trim();
         offset = next_offset;
 
@@ -368,12 +409,10 @@ fn parse_ascii_bytes(
             }
             AsciiState::InSolid => {
                 if kw.eq_ignore_ascii_case("facet") {
-                    // `facet normal nx ny nz`
+                    // `facet normal nx ny nz`. The normal is not used, and some writers put `nan` for one of a
+                    // triangle without an area.
                     if tokens.len() != 5 || !tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("normal")) {
                         return Err(IoError::Malformed { at, reason: "expected_facet_normal" });
-                    }
-                    for &coord_tok in tokens.get(2..5).unwrap_or(&[]) {
-                        let _ = parse_ascii_f32(coord_tok, at)?;
                     }
                     state = AsciiState::InFacet;
                 } else if kw.eq_ignore_ascii_case("endsolid") {
@@ -408,13 +447,7 @@ fn parse_ascii_bytes(
                     }
                     state = AsciiState::InLoop(count + 1);
                 } else if tokens.len() == 1 && kw.eq_ignore_ascii_case("endloop") {
-                    let v0 =
-                        builder.push_vertex_f32(tri_verts[0], scale, budget, at).map_err(|e| map_build_err(e, at))?;
-                    let v1 =
-                        builder.push_vertex_f32(tri_verts[1], scale, budget, at).map_err(|e| map_build_err(e, at))?;
-                    let v2 =
-                        builder.push_vertex_f32(tri_verts[2], scale, budget, at).map_err(|e| map_build_err(e, at))?;
-                    builder.push_face_u64([v0, v1, v2], budget, at).map_err(|e| map_build_err(e, at))?;
+                    triangles.push(tri_verts, budget, at)?;
                     state = AsciiState::AfterLoop;
                 } else {
                     return Err(IoError::Malformed { at, reason: "expected_endloop" });
@@ -435,7 +468,7 @@ fn parse_ascii_bytes(
         return Err(IoError::TruncatedFile { at: end_pos });
     }
 
-    let built = builder.build_mesh(frame, budget, end_pos).map_err(|e| map_build_err(e, end_pos))?;
+    let built = triangles.build(frame, budget, end_pos)?;
     Ok(StlImportResult { built, encoding: StlEncoding::Ascii, header_text: UntrustedText::new(&solid_name) })
 }
 
@@ -459,7 +492,7 @@ pub fn read_stl_bytes(
             let mut body = bytes.get(BINARY_PREAMBLE_LEN..).unwrap_or(&[]);
             parse_binary_body(&header80, tri_count, &mut body, unit, frame, budget)
         }
-        StlEncoding::Ascii => parse_ascii_bytes(bytes, unit, frame, budget),
+        StlEncoding::Ascii => parse_ascii_bytes(bytes, unit, frame, false, budget),
     }
 }
 
@@ -729,6 +762,7 @@ pub fn stl_import_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
         Signature::new(0, Matcher::Predicate(Predicate::StlBinarySize), 90)?,
         Signature::new(0, Matcher::Bytes(b"solid".to_vec()), 40)?,
         Signature::new(0, Matcher::Bytes(b"SOLID".to_vec()), 40)?,
+        Signature::new(0, Matcher::Bytes([BOM, b"solid"].concat()), 40)?,
     ];
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),
@@ -763,17 +797,7 @@ pub fn stl_export_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
             ("type".to_string(), CValue::Str("string".to_string())),
         ])),
     );
-    props.insert(
-        "unit".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("default".to_string(), CValue::Str("m".to_string())),
-            (
-                "enum".to_string(),
-                CValue::Arr(LengthUnit::ALL.iter().map(|u| CValue::Str(u.symbol().to_string())).collect()),
-            ),
-            ("type".to_string(), CValue::Str("string".to_string())),
-        ])),
-    );
+    props.insert("unit".to_string(), unitless::schema());
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),
         ("properties".to_string(), CValue::Obj(props)),
@@ -805,14 +829,25 @@ pub fn register_stl(reg: &mut Registry) -> Result<(), IoError> {
 /// Canonical deterministic binary mesh payload stored in the CAS blob by [`StlReader`].
 /// Layout: magic `"FIDSTL01"` (8B) + vertex count (u64 LE) + face count (u64 LE) +
 /// vertices (`3 * f64` LE each, exact `f32`-widened raw coordinates) + faces (`3 * u64` LE each).
+/// The faces have the numbers of the file.
 pub fn encode_staged_mesh_payload(mesh: &Mesh) -> Vec<u8> {
+    encode_with(AS_IN_FILE, mesh)
+}
+
+const AS_IN_FILE: &[u8; 8] = b"FIDSTL01";
+/// The magic of the same layout for a file without numbers, where corners at one place got one vertex. That
+/// saves space and says nothing of which triangles belong to one body: [`crate::staged::decode_as_in_file`]
+/// gives the corners as the file has them.
+pub(crate) const JOINED_BY_PLACE: &[u8; 8] = b"FIDSTL02";
+
+fn encode_with(magic: &[u8; 8], mesh: &Mesh) -> Vec<u8> {
     let v_count = mesh.vertex_count();
     let f_count = mesh.triangle_count();
     let cap = 24usize
         .saturating_add(usize::try_from(v_count).unwrap_or(0).saturating_mul(24))
         .saturating_add(usize::try_from(f_count).unwrap_or(0).saturating_mul(24));
     let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(b"FIDSTL01");
+    out.extend_from_slice(magic);
     out.extend_from_slice(&v_count.to_le_bytes());
     out.extend_from_slice(&f_count.to_le_bytes());
     for i in 0..v_count {
@@ -849,7 +884,7 @@ pub(crate) fn decode_staged_geometry(
     budget: &mut Budget,
 ) -> Result<BuiltMesh, IoError> {
     let at0 = Position::byte(0);
-    if bytes.get(..8) != Some(b"FIDSTL01".as_slice()) {
+    if ![AS_IN_FILE, JOINED_BY_PLACE].iter().any(|magic| bytes.starts_with(*magic)) {
         return Err(IoError::Malformed { at: at0, reason: "bad_staged_mesh_magic" });
     }
     let read_u64 = |off: usize| -> Result<u64, IoError> {
@@ -908,6 +943,69 @@ pub(crate) fn decode_staged_geometry(
     builder.build_mesh(frame, budget, Position::byte(total)).map_err(|e| map_build_err(e, at0))
 }
 
+/// The effective option of every import since equal corners become one vertex. Entries without it hold
+/// three vertices for each triangle.
+const EQUAL_CORNERS: &str = "equal_corners";
+const JOINED: &str = "joined";
+
+fn joins(options: &CValue) -> bool {
+    matches!(options, CValue::Obj(o) if o.get(EQUAL_CORNERS) == Some(&CValue::Str(JOINED.to_string())))
+}
+
+/// Reads the file of an import. A binary one goes by in chunks. An ASCII one is held whole.
+fn from_source(sink: &mut StageSink<'_, '_>, join: bool) -> Result<StlImportResult, IoError> {
+    let frame = FrameRef::from_bytes([0u8; 16]);
+    let size = sink.file_bytes();
+    let mut raw = vec![0u8; BINARY_PREAMBLE_LEN];
+    let mut got = 0;
+    while got < BINARY_PREAMBLE_LEN {
+        let k = sink.source().read_bounded(raw.get_mut(got..).unwrap_or_default())?;
+        if k == 0 {
+            break;
+        }
+        got += k;
+    }
+    raw.truncate(got);
+    if let Some((n, _)) = binary_expected_len(&raw).filter(|(_, expected)| *expected == size) {
+        let mut triangles = Triangles::new(LengthUnit::M, join);
+        triangles.reserve(u64::from(n), sink.source().budget_mut())?;
+        let mut chunk = vec![0u8; CHUNK_RECORDS * BINARY_RECORD_LEN];
+        let mut byte = BINARY_PREAMBLE_LEN as u64;
+        for need in chunk_sizes(n) {
+            let buf = chunk.get_mut(..need).ok_or(IoError::Malformed { at: Position::byte(byte), reason: "chunk" })?;
+            read_exact_io(sink.source(), buf, byte)?;
+            triangles.records(buf, byte, sink.source().budget_mut())?;
+            byte = byte.saturating_add(need as u64);
+        }
+        if sink.source().read_bounded(&mut [0u8; 1])? != 0 {
+            return Err(IoError::Malformed { at: Position::byte(byte), reason: "stl_trailing_bytes" });
+        }
+        let built = triangles.build(frame, sink.source().budget_mut(), Position::byte(byte))?;
+        let header_text = decode_header_text(raw.get(..BINARY_HEADER_LEN).unwrap_or_default());
+        return Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text });
+    }
+    let mut scratch = vec![0u8; 64 * 1024];
+    loop {
+        let k = sink.source().read_bounded(&mut scratch)?;
+        if k == 0 {
+            break;
+        }
+        let at = Position::byte(u64::try_from(raw.len()).unwrap_or(u64::MAX));
+        sink.source().budget_mut().charge_alloc(u64::try_from(k).unwrap_or(u64::MAX), at)?;
+        raw.try_reserve(k).map_err(|_| IoError::LimitExceeded {
+            limit: LimitKind::Alloc,
+            value: sink.source().budget_mut().limits().alloc(),
+            at,
+        })?;
+        raw.extend_from_slice(scratch.get(..k).unwrap_or_default());
+    }
+    match detect_stl_encoding(&raw)? {
+        StlEncoding::Ascii => parse_ascii_bytes(&raw, LengthUnit::M, frame, join, sink.source().budget_mut()),
+        // The file has got its size since it was opened.
+        StlEncoding::Binary => Err(IoError::Malformed { at: Position::byte(0), reason: "stl_size_mismatch" }),
+    }
+}
+
 /// `fid-io-reg` import reader for `mesh-stl` (`import.mesh_stl@1`).
 #[derive(Debug, Clone)]
 pub struct StlReader {
@@ -916,11 +1014,12 @@ pub struct StlReader {
 }
 
 impl StlReader {
-    /// Constructs the first-party STL reader (`fid-io-mesh-stl` v1.0.0).
+    /// Constructs the first-party STL reader (`fid-io-mesh-stl` v1.1.0; 1.0.0 kept three vertices for each
+    /// triangle, and reads the entries that it wrote).
     pub fn new() -> Result<Self, ImportError> {
         let format = stl_format_id().map_err(|_| ImportError::Internal("invalid mesh-stl format id"))?;
         let id = ReaderId::new("fid-io-mesh-stl").map_err(|_| ImportError::Internal("invalid stl reader id"))?;
-        let version = VersionToken::new("1.0.0").map_err(|_| ImportError::Internal("invalid stl reader version"))?;
+        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid stl reader version"))?;
         Ok(StlReader { format, info: ReaderInfo { id, version } })
     }
 }
@@ -941,36 +1040,22 @@ impl Reader for StlReader {
         if !o.is_empty() {
             return Err("mesh-stl import takes no format options");
         }
-        Ok(CValue::Obj(BTreeMap::new()))
+        Ok(CValue::Obj(BTreeMap::from([(EQUAL_CORNERS.to_string(), CValue::Str(JOINED.to_string()))])))
     }
 
-    fn read(&self, _opts: &CValue, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<(), IoError> {
-        // Read bytes through sink.source() (HashingSource over BoundedSource) under the
-        // single import budget. We buffer in bounded 64 KiB chunks so exact binary size
-        // consistency (`len == 84 + 50 * n`) holds without requiring Seek.
-        let mut raw = Vec::new();
-        let mut scratch = vec![0u8; 64 * 1024];
-        loop {
-            let k = sink.source().read_bounded(&mut scratch)?;
-            if k == 0 {
-                break;
-            }
-            let at = Position::byte(u64::try_from(raw.len()).unwrap_or(u64::MAX));
-            sink.source().budget_mut().charge_alloc(u64::try_from(k).unwrap_or(u64::MAX), at)?;
-            raw.try_reserve(k).map_err(|_| IoError::LimitExceeded {
-                limit: LimitKind::Alloc,
-                value: sink.source().budget_mut().limits().alloc(),
-                at,
-            })?;
-            raw.extend_from_slice(&scratch[..k]);
+    fn recorded_options(&self, recorded: &CValue) -> Result<CValue, &'static str> {
+        match recorded {
+            CValue::Obj(o) if o.is_empty() => Ok(recorded.clone()),
+            _ if joins(recorded) => Ok(recorded.clone()),
+            _ => Err("unknown options"),
         }
+    }
 
-        // Decode with exact f32 -> f64 widening (unit factor 1.0); the skeleton enforces
-        // unit_required (since STL declares no unit) and records the resolved LengthUnit in
-        // SourceProvenance. Callers materialize metres via decode_staged_mesh_payload.
-        let frame = FrameRef::from_bytes([0u8; 16]);
-        let decoded = read_stl_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
-        drop(raw);
+    fn read(&self, opts: &CValue, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<(), IoError> {
+        // Exact f32 -> f64 widening (unit factor 1.0); the skeleton enforces unit_required (since STL
+        // declares no unit) and records the resolved LengthUnit in SourceProvenance. Callers
+        // materialize metres via decode_staged_mesh_payload.
+        let decoded = from_source(sink, joins(opts))?;
 
         if let Ok(ver) = VersionToken::new("1.0") {
             sink.declare_format_version(ver);
@@ -979,6 +1064,7 @@ impl Reader for StlReader {
         sink.declare("source_precision", UntrustedText::new(decoded.built.source_precision.as_str()));
         if decoded.header_text.len() > 0 {
             sink.declare("header", decoded.header_text.clone());
+            sink.free_text(&decoded.header_text);
         }
 
         if let Ok(tn) = TypeName::new("mesh.face") {
@@ -987,21 +1073,17 @@ impl Reader for StlReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, decoded.built.counts.vertices);
         }
-        if decoded.built.counts.degenerate_faces > 0 {
-            if let Ok(code) = Code::new("degenerate_faces") {
-                report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.degenerate_faces.to_string()));
-            }
-        }
-        if decoded.built.counts.non_manifold_edges > 0 {
-            if let Ok(code) = Code::new("non_manifold_edges") {
-                report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.non_manifold_edges.to_string()));
-            }
-        }
+        crate::staged::warn_of_faults(&decoded.built.counts, report);
 
-        let entity_name =
-            if decoded.header_text.len() == 0 { UntrustedText::new("stl-mesh") } else { decoded.header_text.clone() };
-        let payload = encode_staged_mesh_payload(&decoded.built.mesh);
+        // The header of a binary file says which program wrote it, not what the part is.
+        let entity_name = match decoded.encoding {
+            StlEncoding::Ascii => decoded.header_text.clone(),
+            StlEncoding::Binary => UntrustedText::new(""),
+        };
+        let magic = if joins(opts) { JOINED_BY_PLACE } else { AS_IN_FILE };
+        let payload = encode_with(magic, &decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
+        sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
         Ok(())
     }
 }
@@ -1035,6 +1117,7 @@ fn parse_export_opts(v: &CValue) -> Result<StlExportOptions, &'static str> {
         Some(_) => return Err("encoding must be a string"),
     };
     let unit = match o.get("unit") {
+        // Only an entry from before `unitless` has none.
         None => LengthUnit::M,
         Some(CValue::Str(s)) => parse_unit_symbol(s).ok_or("unknown length unit")?,
         Some(_) => return Err("unit must be a string"),
@@ -1055,10 +1138,9 @@ impl Writer for StlWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
-            ("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string())),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        let mut all = BTreeMap::from([("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string()))]);
+        all.insert("unit".to_string(), unitless::chosen(given));
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -1070,6 +1152,7 @@ impl Writer for StlWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        unitless::say(opts, report);
         let summary = write_stl(src, &parsed, sink)?;
         if summary.precision.max_abs_m > 0.0 {
             if let Ok(tn) = TypeName::new("f64_precision") {

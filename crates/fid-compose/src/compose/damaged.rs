@@ -560,6 +560,10 @@ impl Handler for OnTheRest {
         self.handler.kept_params(params)
     }
 
+    fn answers_dry_run(&self) -> bool {
+        self.handler.answers_dry_run()
+    }
+
     fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
         self.call(params, |h| h.ahead(params, ctx))
     }

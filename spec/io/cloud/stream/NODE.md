@@ -74,6 +74,8 @@ Seeded synthetic point generator under `fixtures/io/cloud/stream/` (CC-BY-4.0); 
 
 ## Open questions
 
+- **How many points a file may give.** A file can claim points that take no room in it (E57 fields with one possible value, LAZ records that repeat), and would fill the disk. So the points of one import, all scans together, may take 1 GiB or 64 times the bytes of the file, whichever is more; beyond that it is refused (`limit_exceeded`) and its temporary folder is removed. The points of an import need up to twice that room in the temporary folder while the parts are made. Why 64: a point takes 24 to 65 bytes here, and noise keeps every coding of real scans above about one byte for each point, so a real file of any size stays below. A made file of a perfect plane above 1 GiB of points (45 million) can be refused.
+- `IO.CLOUD.E57.READ` also refuses, before it reads a point, chosen scans that together claim more than 8 points for each byte of the file: a point has at least one bit. The refusal says how many points are claimed and, where it helps, how to import single scans.
 - Depends on the CORE.STO staged-blob lifecycle noted in `IO.REG.ENV` (garbage collection of unreferenced blobs, `CORE.STO.CAS`).
 
 ## Children

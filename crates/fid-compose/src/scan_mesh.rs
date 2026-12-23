@@ -1,22 +1,21 @@
-//! Committed project state that the scan commands take as input: the meshes that
-//! `import.mesh_3mf@1` brought in, and the pose of an alignment. Both are read at the head of the
-//! call. What a call used is recorded with it, so replay reads the same values and never the
-//! latest ones.
+//! Committed project state that the scan commands take as input: the pose of an alignment, and the
+//! meshes that `import.mesh_3mf@1` kept in its event before imports used the project store
+//! ([`crate::assets`]). What a call used is recorded with it, so replay reads the same values and
+//! never the latest ones.
 use crate::interop::imports;
 use fid_bus::{
     error::{BusError, Detail, PreconditionReason, ValidationReason},
     handler::{EntityId, StateView},
 };
 use fid_canon::CValue as V;
-use fid_geo_cmd::valued;
 use fid_geo_frame::Rigid;
 use fid_geo_types::Mesh;
 use fid_io_mesh::tmf;
 use fid_io_reg::{Budget, Principal};
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
-use fid_types::Digest;
 
+/// The type of an imported mesh.
 pub(crate) const MESH_TYPE: &str = "geo.mesh";
 /// Kind of the value of an imported mesh.
 pub(crate) use crate::interop::BYTES_KIND as VALUE_KIND;
@@ -67,15 +66,6 @@ pub(crate) fn decode(body: &V) -> Result<Mesh, BusError> {
 pub(crate) fn stored(view: &dyn StateView, key: &str) -> Result<Mesh, BusError> {
     let value = view.entity(&EntityId::new(key)?).filter(|e| e.kind == VALUE_KIND);
     decode(value.ok_or_else(|| missing("imported mesh unavailable"))?.body)
-}
-
-/// The digest an imported mesh has in the active stage; `None` for any other element.
-pub(crate) fn current(view: &dyn StateView, namespace: Uuid, id: &Uuid) -> Result<Option<Digest>, BusError> {
-    if view.entity(&EntityId::new(&id.to_string())?).is_none_or(|e| e.kind != MESH_TYPE) {
-        return Ok(None);
-    }
-    let stage = active_stage(view, namespace)?;
-    Ok(Some(valued::current_value(view, id, MESH_TYPE, &stage)?.0))
 }
 
 /// Rotation rows, then the translation. Negative zero is written as zero, as canonical JSON does.

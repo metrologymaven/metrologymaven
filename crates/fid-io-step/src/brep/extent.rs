@@ -6,9 +6,11 @@
 //! narrower than the grid can be missed: the result is a statement for people, not a bound.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::BTreeMap;
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, Body, CurveDef, CurveParams, EntityIx, SurfaceDef, TrimClass, TrimIndex, DEFAULT_TOL_M,
+    classify_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimIndex,
+    DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, Curve, NurbsCurve, NurbsSurface, Surface};
 
@@ -36,8 +38,18 @@ impl Extent {
     }
 }
 
-/// `(min, max)` in metres, or `None` when nothing could be evaluated.
-pub(crate) fn extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
+/// `(min, max)` in metres. `None` when nothing could be evaluated, or when a face whose boundary is not
+/// known could reach further than all that is known.
+pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<Corners> {
+    let (known, at_most) = reach(body, pcurves)?;
+    (known == at_most).then_some(known)
+}
+
+/// The smallest and the largest coordinates.
+pub type Corners = ([f64; 3], [f64; 3]);
+
+/// The box around what is known of a body, and the one around all that could belong to it.
+pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)> {
     let mut out = Extent { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
     for v in body.vertices() {
         out.add(v.point());
@@ -49,15 +61,31 @@ pub(crate) fn extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
     }
     let round =
         |s: &SurfaceDef| !matches!(s.as_analytic(), Some(AnalyticSurface::Plane(_) | AnalyticSurface::Cylinder(_)));
-    if body.faces().iter().any(|f| round(f.surface())) {
-        let pcurves = derive_pcurves(body, DEFAULT_TOL_M).ok()?;
-        for f in body.faces().iter().filter(|f| round(f.surface())) {
-            let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
-            face(TrimIndex::build(body, &pcurves, ix).ok(), f.surface(), &mut out);
+    let mut unknown = Vec::new();
+    for f in body.faces().iter().filter(|f| round(f.surface())) {
+        let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
+        let index = TrimIndex::build(body, pcurves, ix).ok().filter(|i| i.undecidable().is_none());
+        if index.is_none() && !whole(body, ix) {
+            unknown.push(f.surface());
+        } else {
+            face(index.as_ref(), f.surface(), &mut out);
         }
     }
+    let known = (out.lo, out.hi);
+    // The whole surface is never smaller than the face on it.
+    unknown.into_iter().for_each(|s| face(None, s, &mut out));
     let ok = out.lo.iter().chain(&out.hi).all(|x| x.is_finite());
-    ok.then_some((out.lo, out.hi))
+    ok.then_some((known, (out.lo, out.hi)))
+}
+
+/// Whether every edge of a face is a seam: used twice by it, so that no other face goes on there.
+fn whole(body: &Body, face: FaceIx) -> bool {
+    let mut uses: BTreeMap<EdgeIx, u32> = BTreeMap::new();
+    let loops = body.face(face).into_iter().flat_map(|f| f.loops()).filter_map(|&l| body.r#loop(l));
+    for c in loops.flat_map(|l| l.coedges()).filter_map(|&c| body.coedge(c)) {
+        *uses.entry(c.edge()).or_default() += 1;
+    }
+    uses.values().all(|&n| n == 2)
 }
 
 fn atan2(y: f64, x: f64) -> f64 {
@@ -138,13 +166,20 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
     }
 }
 
-fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
-    // A boundary that cannot be decided counts as no boundary: the extent is then too large
-    // rather than too small.
-    let known = index.as_ref().is_some_and(|i| i.undecidable().is_none());
-    let inside = |u: f64, v: f64| match &index {
-        Some(i) if known => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
-        _ => true,
+/// The places of a face at which it can reach further than its boundary; of the whole surface without
+/// an index.
+fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for g in index.iter().flat_map(|i| i.segments()) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(g.bbox[0][k]);
+            hi[k] = hi[k].max(g.bbox[1][k]);
+        }
+    }
+    let inside = |u: f64, v: f64| match index {
+        Some(i) => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
+        None => true,
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
@@ -188,18 +223,10 @@ fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         return;
     }
     if let Some(n) = s.as_nurbs() {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for g in index.iter().filter(|_| known).flat_map(|i| i.segments()) {
-            for k in 0..2 {
-                lo[k] = lo[k].min(g.bbox[0][k]);
-                hi[k] = hi[k].max(g.bbox[1][k]);
-            }
-        }
         let ((u0, u1), (v0, v1)) = n.domain();
-        let whole = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
+        let all = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
         let range =
-            if whole { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
+            if all { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
         patch(n, range, &inside, out);
     }
 }

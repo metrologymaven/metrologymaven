@@ -116,7 +116,9 @@ pub(crate) const SHAREABLE: &[&str] = &[
     "feature.sphere",
     "feature.spline",
     "feature.torus",
+    "geo.cad_body",
     "geo.mesh",
+    "geo.point_set",
     "nominal.edge_curves",
     "nominal.surface_points",
 ];

@@ -5,8 +5,7 @@
 //! writes the public header block ([`LasHeader`]), VLRs and EVLRs with bounded, untrusted
 //! payloads ([`Vlr`], [`BoundedBytes`]), and fixed-size point records in formats 0 to 10
 //! with extra bytes ([`RawPointBatch`]: integer coordinates plus typed attribute columns).
-//! Waveform data is counted, never imported ([`WaveformSummary`]). Compression is
-//! `IO.CLOUD.LAS.LAZ`.
+//! Waveform data is counted, never imported ([`WaveformSummary`]).
 //!
 //! Module [`quant`] holds IO.CLOUD.LAS.QUANT: integer coordinates to metres rounded once,
 //! per-axis scale, offset and quantisation uncertainty `scale / sqrt(12)` as point-set
@@ -19,10 +18,13 @@
 //! (`truncated_file{declared, actual}`), bounds each record payload (64 MiB by default)
 //! and charges kept bytes to the IO.REG.LIMITS allocation limit. No code path panics.
 //!
-//! LAZ files set the top bits of the point format byte; this layer rejects them as
-//! `malformed{point_data_format}` and leaves them to the LAZ layer.
+//! LAZ files (IO.CLOUD.LAS.LAZ) set the top bit of the point format byte. [`LasReader::open_with`]
+//! rejects them as `malformed{point_data_format}`; [`LasReader::open_laz`] reads them too, one chunk at
+//! a time, and [`LazWriter`] writes them. The codec is the crate `laz`
+//! ([D-139](../../../decisions/D-139-laz-codec-crate.md)).
 
 mod bytes;
+mod compressed;
 mod error;
 mod format;
 mod header;
@@ -32,6 +34,7 @@ mod reader;
 mod vlr;
 mod writer;
 
+pub use compressed::{LazWriter, CHUNK_POINTS};
 pub use error::{CountUnit, LasError, LasField};
 pub use format::{PointFormat, WAVE_PACKET_LEN};
 pub use header::{standard_header_len, LasHeader, HEADER_LEN_1_0, HEADER_LEN_1_3, HEADER_LEN_1_4, SIGNATURE};

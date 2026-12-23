@@ -22,12 +22,15 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 29] = [
+const READS: [&str; 32] = [
     "accept.check_fixes@1",
     "device.show_devices@1",
     "doctor.run_check@1",
     "doctor.show_report@1",
+    "export.list_formats@1",
     "geo.convert_units@1",
+    "import.list_files@1",
+    "import.list_formats@1",
     "import.score_fidelity@1",
     "job.list_jobs@1",
     "job.show_status@1",

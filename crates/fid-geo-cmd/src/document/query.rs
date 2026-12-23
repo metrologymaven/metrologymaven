@@ -337,7 +337,7 @@ fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection) -> Result<bool, BusE
 
 /// [`is_fresh`] for the commands outside of this document.
 pub(crate) fn is_fresh_in(view: &dyn StateView, state: &GeometryState, id: &Uuid) -> Result<bool, BusError> {
-    is_fresh(&mut Scene::new(view, state, state.decode), id)
+    is_fresh(&mut Scene::new(view, state, &state.decode), id)
 }
 
 /// Asks between two predicates whether the caller still wants an answer.

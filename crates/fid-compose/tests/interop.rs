@@ -69,7 +69,9 @@ fn qif_export_after_reopen_does_not_reread_the_source() {
     source(&base, "io/qif/json/cmd/ok.json", "data.json");
     let import = send(&mut project(&base), "import.qif_json@1", obj(&[("source", s("root:src/data.json"))]));
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    let expected = text_at(&import.result.unwrap(), &["metadata", "qif_digest", "text"]).unwrap();
+    let made = import.result.unwrap();
+    assert!(!created(&made, "qif.").is_empty());
+    let expected = text_at(&made, &["metadata", "qif_digest", "text"]).unwrap();
     let id = import_record(&base, "import.qif_json@1");
     fs::remove_file(base.join("in/data.json")).unwrap();
     let params = obj(&[("source", s(&id)), ("target", s("root:work/copy.json"))]);
@@ -110,7 +112,9 @@ fn import_transcriptions_check_and_fill_stored_template() {
         ]),
     );
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    assert_eq!(text_at(&import.result.unwrap(), &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
+    let made = import.result.unwrap();
+    assert!(created(&made, "results.").len() > 1);
+    assert_eq!(text_at(&made, &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
     import_record(&base, "import.results_csv@1");
     fs::remove_file(base.join("in/measurements.csv")).unwrap();
     let save = send(
@@ -178,8 +182,9 @@ fn dfq_history_keeps_part_identity_and_links_by_id_then_name_after_reopen() {
     write("C1", "Bore", 1, "3.500");
     assert!(import(false).error.is_some());
     assert!(journal_headers(&base.join("p")).is_empty());
-    let created = import(true);
-    assert_eq!(created.outcome, Outcome::Committed, "{created:?}");
+    let first = import(true);
+    assert_eq!(first.outcome, Outcome::Committed, "{first:?}");
+    assert!(created(&first.result.unwrap(), "results.").len() > 1);
     let one = export("one.dfq");
     assert!(one.lines().any(|l| l == "K1001 P1"), "{one}");
     assert!(one.contains("K0001/1/1 3.500"));
@@ -211,6 +216,38 @@ fn results_match_characteristic_items_in_a_saved_qif_document() {
         obj(&[("source", s("root:src/source.csv")), ("map", s("root:src/map.json")), ("source_software", s("Gauge"))]),
     );
     assert_eq!(csv.outcome, Outcome::Committed, "{csv:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A unit of length is asked for only when the table can have a length whose unit it does not say.
+#[test]
+fn a_table_of_angles_needs_no_unit_of_length() {
+    let base = start("angles");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    let import = |name: &str, rows: &str, unit: Option<&str>| {
+        fs::write(base.join("in").join(name), format!("characteristic_id;actual;unit\n{rows}")).unwrap();
+        let mut params = vec![
+            ("source", s(&format!("root:src/{name}"))),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Gauge")),
+            ("create_missing", CValue::Bool(true)),
+        ];
+        params.extend(unit.map(|u| ("unit", s(u))));
+        send(&mut project(&base), "import.results_csv@1", obj(&params))
+    };
+    for (name, rows, unit) in [
+        ("angles.csv", "A1;12,5;deg\nA2;0,2;\u{b0}\nA3;0,1;rad\n", None),
+        ("given.csv", "B1;12,5;deg\n", Some("mm")),
+        ("angle-first.csv", "C1;12,5;deg\nC2;3,5;mm\n", None),
+    ] {
+        let made = import(name, rows, unit);
+        assert_eq!(made.outcome, Outcome::Committed, "{name}: {made:?}");
+    }
+    // A unit that is not known here may be one of length.
+    let asked = import("inch.csv", "D1;12,5;deg\nD2;1,5;inch\n", None);
+    assert_eq!(asked.outcome, Outcome::Failed);
+    let said = asked.error.unwrap().message;
+    assert!(said.contains("does not say its unit of length") && said.contains("`unit`, for example `mm`"), "{said}");
     fs::remove_dir_all(base).unwrap();
 }
 

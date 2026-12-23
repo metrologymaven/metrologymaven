@@ -2402,7 +2402,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U a add alignment allowed_axes anchor angle_unit at b base basis binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset datums decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edge edges element entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces feature field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal nominals note number orientation pairs parent_alignment part part_rev parts payload plan plane point_error_basis points ppap primary project project_id property qpid query radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report result revision revision_label role rule scale scale_factor scans secondary sections selection serial series set_alignment sheet size snapshot sort source source_software source_version statement subgroup suites surfaces symbol symmetry sync tag targets template tertiary title to tolerance translation unit until upper_deviation value values variant version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U a add alignment allowed_axes anchor angle_unit at b base basis binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset datums decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edge edges element entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces feature field file footer form format from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal nominals note number orientation pairs parent_alignment part part_rev parts payload plan plane point_error_basis points ppap primary project project_id property qpid query radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report result revision revision_label role rule scale scale_factor scans secondary sections selection serial series set_alignment sheet size snapshot sort source source_software source_version statement subgroup suites surfaces symbol symmetry sync tag targets template tertiary title to tolerance translation unit until upper_deviation value values variant version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -5414,7 +5414,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 179] = [
+const ARGUMENTS: [(&str, &str); 194] = [
     ("decide.evaluate_rule", r#"{"result":"C01"}"#),
     ("decide.explain_decision", r#"{"result":"C01"}"#),
     ("unc.explain_result", r#"{"result":"C01"}"#),
@@ -5483,6 +5483,24 @@ const ARGUMENTS: [(&str, &str); 179] = [
     ("gdt.get_result", r#"{"char":"$E","run":"active"}"#),
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
+    ("import.cad_step", r#"{"source":"root:in/cube.stp"}"#),
+    (
+        "import.cloud_ascii",
+        r#"{"options":{"map":"x=x,y=y,z=z","role":"actual"},"source":"root:in/points.csv","unit":"mm"}"#,
+    ),
+    ("import.cloud_e57", r#"{"source":"root:in/points.e57"}"#),
+    ("import.cloud_las", r#"{"source":"root:in/points.las"}"#),
+    ("import.cloud_ptx", r#"{"source":"root:in/points.ptx","unit":"m"}"#),
+    ("import.file", r#"{"source":"root:in/cube.stl","unit":"mm"}"#),
+    ("import.mesh_obj", r#"{"source":"root:in/cube.obj","unit":"mm"}"#),
+    ("import.mesh_ply", r#"{"source":"root:in/cube.ply","unit":"mm"}"#),
+    ("import.mesh_stl", r#"{"source":"root:in/cube.stl","unit":"mm"}"#),
+    ("export.cloud_ascii", r#"{"options":{"unit":"mm"},"source":"$E","target":"root:work/{run}.csv"}"#),
+    ("export.cloud_e57", r#"{"source":["$E"],"target":"root:work/{run}.e57"}"#),
+    ("export.cloud_las", r#"{"source":"$E","target":"root:work/{run}.las"}"#),
+    ("export.mesh_obj", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.obj"}"#),
+    ("export.mesh_ply", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.ply"}"#),
+    ("export.mesh_stl", r#"{"options":{"unit":"mm"},"source":"$M","target":"root:work/{run}.stl"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
     ("migrate.import_form", r#"{"form":"root:in/form.xlsx","name":"N"}"#),
     ("align.compare_alignments", r#"{"a":"$AL","b":"$AL"}"#),
@@ -5774,6 +5792,18 @@ fn every_command_inside_a_run(explicit: bool) {
     std::fs::copy(fixtures.join("io/res/aqdef/out/r.golden.dfq"), base.join("in/r.dfq")).unwrap();
     std::fs::copy(fixtures.join("mig/templ/map/acme-form.xlsx"), base.join("in/form.xlsx")).unwrap();
     std::fs::write(base.join("in/timing.json"), "{}").unwrap();
+    for (from, to) in [
+        ("cad/step/brep/cube_ap242.stp", "cube.stp"),
+        ("cloud/e57/read/two_scans.e57", "points.e57"),
+        ("cloud/las/cmd/small_mm.las", "points.las"),
+        ("cloud/ptx/two_scans.ptx", "points.ptx"),
+        ("mesh/obj/cube_quads.obj", "cube.obj"),
+        ("mesh/ply/cube_ascii.ply", "cube.ply"),
+        ("mesh/stl/cube_ascii.stl", "cube.stl"),
+    ] {
+        std::fs::copy(fixtures.join("io").join(from), base.join("in").join(to)).unwrap();
+    }
+    std::fs::write(base.join("in/points.csv"), "x,y,z\n0,0,0\n10,0,0\n10,5,0\n0,5,1\n").unwrap();
     std::fs::write(base.join("in/plan.json"), r#"{"$form":"qif-json/lossless@1"}"#).unwrap();
     let mut t = open(&base, true);
     let first = if explicit { stages(&mut t) } else { Vec::new() };
@@ -5881,9 +5911,18 @@ fn every_command_inside_a_run(explicit: bool) {
 #[test]
 fn every_file_a_command_reads_is_a_parts_unless_listed() {
     use fid_program::output::{is_part_file, AUXILIARY_FILES};
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 16] = [
         "accept.import_timing.source",
+        "import.cad_step.source",
+        "import.cloud_ascii.source",
+        "import.cloud_e57.source",
+        "import.cloud_las.source",
+        "import.cloud_ptx.source",
+        "import.file.source",
         "import.mesh_3mf.source",
+        "import.mesh_obj.source",
+        "import.mesh_ply.source",
+        "import.mesh_stl.source",
         "import.qif_json.source",
         "import.results_aqdef.source",
         "import.results_csv.source",
@@ -6853,6 +6892,80 @@ fn a_negative_zero_in_a_program_file_is_a_zero() {
     let digest = written(&mut t, &base, &doc);
     let ran = done(try_out(&mut t, &digest, &[]));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+}
+
+/// A flat scan of the design in its middle, `up` mm above it.
+fn flat_scan(up: f64) -> String {
+    let at = |x: u32, y: u32| format!("vertex {} {} {up}\n", 5 * x, 5 * y);
+    let facet = |of: [String; 3]| format!("facet normal 0 0 1\nouter loop\n{}endloop\nendfacet\n", of.concat());
+    let cells = (1..7).flat_map(|x| (1..5).map(move |y| (x, y)));
+    let one =
+        |(x, y)| facet([at(x, y), at(x + 1, y), at(x + 1, y + 1)]) + &facet([at(x, y), at(x + 1, y + 1), at(x, y + 1)]);
+    format!("solid scan\n{}endsolid scan\n", cells.map(one).collect::<String>())
+}
+
+/// Two steps that every inspection of a scan has: read the file in its unit, and compare it with the design,
+/// which every part shares. The third writes what was read. A run takes its own file, also when a file has the
+/// name of the last part's and other content.
+#[test]
+fn a_program_compares_the_scan_file_of_each_part_with_one_design() {
+    let base = temp_dir("programs-scan-file");
+    let dir = new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    // A block of 100 x 60 x 40 mm, whose top the scans see.
+    let design = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cad/step/cmd/block.stp");
+    std::fs::copy(design, base.join("in/design.stp")).unwrap();
+    std::fs::write(base.join("in/part1.stl"), flat_scan(40.1)).unwrap();
+    std::fs::write(base.join("in/scan.stl"), flat_scan(40.25)).unwrap();
+    let mut t = open(&base, true);
+    let nominal = send(&mut t, "import.cad_step@1", obj(&[("source", s("root:in/design.stp"))]));
+    let first = |made: &CValue| {
+        let Some(CValue::Arr(ids)) = field(made, "elements") else { panic!("{made:?}") };
+        ids.first().and_then(|id| if let CValue::Str(id) = id { Some(id.clone()) } else { None }).unwrap()
+    };
+    let nominal = first(&done(nominal));
+    let ask = [("role", s("actual")), ("source", s("root:in/part1.stl")), ("unit", s("mm"))];
+    let e = send(&mut t, "import.mesh_stl@1", obj(&ask));
+    let from = e.journal_entry_hash.clone().unwrap_or_else(|| panic!("{e:?}"));
+    let scan = first(&done(e));
+    let compare = |t: &mut Track, scan: &str| {
+        let mut ask = vec![("actual", s(scan)), ("nominal", s(&nominal)), ("alignment", s("none"))];
+        ask.extend([("max_angle", CValue::Num(1.0)), ("max_distance", CValue::Num(0.001)), ("method", s("shortest"))]);
+        done(send(t, "compare.surface_cad@1", obj(&ask)))
+    };
+    compare(&mut t, &scan);
+    let target = ("target", s("root:work/read.stl"));
+    let export = send(&mut t, "export.mesh_stl@1", obj(&[("source", s(&scan)), target]));
+    let to = export.journal_entry_hash.clone().unwrap_or_else(|| panic!("{export:?}"));
+    done(export);
+    let shared = CValue::Arr(vec![s(&nominal)]);
+    let range = obj(&[("from", s(&from)), ("shared", shared), ("to", s(&to))]);
+    let made = done(send(&mut t, "program.from_journal@1", range));
+    let id = text(&made, "program_id");
+    let lift = obj(&[("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&id))]);
+    let digest = text(&done(send(&mut t, "program.lift_parameters@1", lift)), "draft_digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+
+    let mut t = open(&base, false);
+    let mut run = || {
+        let inputs = obj(&[("input_1", s("root:in/scan.stl"))]);
+        let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs), ("program", s(&id))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let all = entries(&dir);
+        let own: Vec<_> = all.into_iter().filter(|e| e.0 == text(&ran, "branch")).collect();
+        let compared = own.iter().find(|e| e.1 == "compare.surface_cad").unwrap();
+        assert_eq!(text(&compared.2, "nominal"), nominal);
+        assert_ne!(text(&compared.2, "actual"), scan);
+        std::fs::read(base.join(format!("read-{}.stl", text(&ran, "run_id")))).unwrap()
+    };
+    // The heights in the binary file that each run wrote, in millimetres: an export without a unit writes them.
+    let height = |stl: Vec<u8>| f32::from_le_bytes(stl[84 + 12 + 8..84 + 12 + 12].try_into().unwrap());
+    assert!((height(run()) - 40.25).abs() < 1e-5);
+    // The next part: the scanner writes to the same name.
+    std::fs::write(base.join("in/scan.stl"), flat_scan(39.6)).unwrap();
+    assert!((height(run()) - 39.6).abs() < 1e-5);
 }
 
 /// D-076, 9: the entries of a batch on the working branch replay without its table and its parts, and also after

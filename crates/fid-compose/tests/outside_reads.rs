@@ -89,6 +89,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),
     ("fid-compose/src/host.rs", SURFACE),
+    ("fid-compose/src/interop/formats.rs", ROOTS),
     ("fid-compose/src/jobs.rs", LIMIT),
     ("fid-compose/src/leftover.rs", SURFACE),
     ("fid-compose/src/lifecycle.rs", LIFECYCLE),
