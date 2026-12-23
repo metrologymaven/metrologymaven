@@ -49,7 +49,7 @@ updated: 2026-12-22
 - **REQ-RPT.CATALOG.IMPORT.BATCH-013** When the folder has tables and neither a column map nor readings are given, the command shall store nothing and shall answer with one reading for each kind of headings, with the first file that has it, its rows as REQ-IO.RES.CSV.IN-011 has them, and the complete command that stores exactly that.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-014** If two tables with the same headings would be read in different ways, then the command shall name the second one, in the order of the names, as faulty, both when it shows the readings and when it stores by them.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-015** If readings are given and the tables of the folder are others than those they were made for, or a table has headings that none of them has, then the command shall fail and store nothing.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-016** When faulty files are left out, the journal entry of the import shall keep their number and, for the first 100 as far as the entry has room, the place, the SHA-256 of the content where it could be read, and the reason.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-016** The journal entry of an import from a folder shall keep the folder, whether the folders inside it were read, the number of the faulty files that were left out, and, for the first 100 as far as the entry has room, the place, the SHA-256 of the content where it could be read, and the reason; the answer shall say when nothing was kept because no file was imported (`faulty_kept`).
 
 ## Acceptance criteria
 
