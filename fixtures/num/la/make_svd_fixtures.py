@@ -95,8 +95,12 @@ def fdot(a, b):
     return r
 
 
+# After this many sweeps a pair counts as orthogonal within the rounding of the test.
+LATE_SWEEP = 40
+LATE_EXTRA = 16
+
+
 def jacobi(r, c, w, v, max_sweeps):
-    tol = c * U
     # nh[j] caches (norm2(w_j), w_j / norm2(w_j)) while column j is unchanged (a function of the
     # column only, so the cache cannot change a result).
     nh = [None] * c
@@ -114,6 +118,7 @@ def jacobi(r, c, w, v, max_sweeps):
         return nh[j]
 
     for sweep in range(1, max_sweeps + 1):
+        tol = c * U if sweep <= LATE_SWEEP else (c + LATE_EXTRA) * U
         rotated = False
         for p in range(c):
             for q in range(p + 1, c):
@@ -567,6 +572,13 @@ def make_svd():
 # ---------------------------------------------------------------- svd-edge-v1
 
 
+STUCK = [
+    "bfe1b3c03b4a9829 bfeaa85c504e4e3a 3fedfd529b91633e 3fd653c758ef357b",
+    "3fedfd529b916545 3fd653c758ef2aa6 bfeed2e414581f0a 3fd13139b16b1564",
+    "bfe1b3c03b4a9bec bfeaa85c504e4bbc 3fedfd529b9164d4 3fd653c758ef2d0a",
+]
+
+
 def edge_cases():
     c = []
 
@@ -586,6 +598,9 @@ def edge_cases():
     add("ac4-limit-1", (50, 50, big), 1e-12, 1)
     add("ac4-limit-0", (2, 2, [1.0, 2.0, 3.0, 4.0]), 1e-12, 0)
     add("limit-1-diagonal", (2, 2, [2.0, 0.0, 0.0, 1.0]), 1e-12, 1)
+    # Two columns whose test stays above 2 u for ever: from the axis search of a small hole.
+    for i, words in enumerate(STUCK):
+        add(f"stuck-{i}", (2, 2, [struct.unpack(">d", bytes.fromhex(w))[0] for w in words.split()]))
     add("one-pos", (1, 1, [2.0]))
     add("one-neg", (1, 1, [-3.0]))
     add("one-zero", (1, 1, [0.0]))
@@ -694,6 +709,14 @@ def self_test():
     # 1 x 1 [-3]: sigma 3, V = [1] (positive), U = [-1].
     s = svd(1, 1, [-3.0], 0.0)
     assert (s.u, s.sigma, s.v) == ([-1.0], [3.0], [1.0])
+    # The stuck ones end one sweep after the bound is raised, and the oracle agrees to 10 n u.
+    for words in STUCK:
+        a = [struct.unpack(">d", bytes.fromhex(w))[0] for w in words.split()]
+        s = svd(2, 2, a, 1e-12)
+        assert s.sweeps == LATE_SWEEP + 1, s.sweeps
+        with decimal.localcontext(CTX):
+            for got, want in zip(s.sigma, oracle_sigma(2, 2, a, s)):
+                assert abs(Decimal(got) - want) <= 20 * Decimal(2) ** -53 * Decimal(s.sigma[0])
     # Zero matrix: sigma 0, U completed to e0, e1 (first candidates), V identity, rank 0,
     # cond infinite, singular.
     s = svd(2, 2, [0.0] * 4, 1e-12)

@@ -41,6 +41,9 @@
 //! 2. `g = red::dot(h_p, h_q)` with the normalised columns `h_p[i] = a_p[i] / np`,
 //!    `h_q[i] = a_q[i] / nq` (one division each). **Skip** when `|g| <= c * u`
 //!    (`u = 2^-53`): the test `|a_p . a_q| <= n u ||a_p|| ||a_q||`.
+//!    After [`LATE_SWEEP`] sweeps the bound is `(c + 16) * u`: about one matrix in 7000 of two columns has
+//!    columns whose test stays a few `u` above `c * u` for ever, because the rotation that is left moves
+//!    them by less than their last digit. They are orthogonal to the rounding of the test itself.
 //! 3. Otherwise `zeta = ((nq / np) - (np / nq)) / (2 * g)`, which is
 //!    `(beta - alpha) / (2 gamma)` without forming any square. If `zeta` is finite and
 //!    `|zeta| >= 2^256`, `t = 0.5 / zeta`; if it is finite and smaller,
@@ -108,6 +111,12 @@ use crate::{f, red};
 
 /// The sweep limit of [`svd`] (REQ-KRN.NUM.LA.SVD-002, `[unverified]` in the spec).
 pub const MAX_SWEEPS: u16 = 60;
+
+/// The number of sweeps after which [`LATE_EXTRA`] counts. No matrix that converged without it needs more than
+/// 24 in 20 million random ones, so none of these changes its result \[unverified for others\].
+pub const LATE_SWEEP: u16 = 40;
+/// What the bound of a pair is raised by then, in units of `2^-53`: the rounding of a rotation and of the test.
+pub const LATE_EXTRA: f64 = 16.0;
 
 const OP: &str = "la.svd";
 
@@ -215,12 +224,13 @@ fn deflated_norm(w: &mut [f64], r: usize, j: usize, floor: f64) -> Result<f64, N
 /// The sweeps of the module docs on `w` (`c` columns of length `r`) and `v` (`c x c`).
 fn jacobi(r: usize, c: usize, w: &mut [f64], v: &mut [f64], max_sweeps: u16) -> Result<u16, NumError> {
     // c <= MAX_DIM, so the product is exact.
-    let tol = c as f64 * U;
+    let (early, late) = (c as f64 * U, (c as f64 + LATE_EXTRA) * U);
     let z_big = pow2(256);
     let mut hp = alloc(OP, r)?;
     let mut hq = alloc(OP, r)?;
     let floor = red::norm2(w).map_err(red_err)? * pow2(DEFLATE_EXP);
     for sweep in 1..=max_sweeps {
+        let tol = if sweep > LATE_SWEEP { late } else { early };
         let mut rotated = false;
         for p in 0..c {
             for q in p + 1..c {
