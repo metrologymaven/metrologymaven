@@ -3,7 +3,7 @@
 
 use core::f64::consts::TAU;
 
-use super::{cross3, dot3, norm3, scale3, sub3, unit3, Incident, DEFAULT_TOL_M, MAP_TOL_M, V3};
+use super::{cross3, dot3, norm3, scale3, sub3, unit3, FaceIx, Incident, DEFAULT_TOL_M, MAP_TOL_M, V3};
 
 /// Two faces meet in an edge or a knife when the sine of the angle between them is less than this.
 const FLAT: f64 = 1e-3;
@@ -36,6 +36,8 @@ pub(super) struct Joint {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Around {
     pub list: Vec<Incident>,
+    /// Per entry its face.
+    pub faces: Vec<FaceIx>,
     /// Per entry the place on the face where its normal is taken.
     pub on: Vec<V3>,
     pub corners: Vec<Corner>,
@@ -99,7 +101,7 @@ impl Around {
     }
 
     fn weighted(&self, v: V3) -> f64 {
-        self.list.iter().fold(0.0, |s, i| s + i.angle * dot3(i.normal, v))
+        weighted(&self.list, v)
     }
 
     /// The largest distance of the foot from one of the faces.
@@ -128,9 +130,25 @@ impl Around {
         }
     }
 
-    /// The entry that says most clearly that `p` is outside (or inside), seen from `foot` as well.
-    pub fn one_for(&self, p: V3, foot: V3, outside: bool) -> Option<usize> {
-        self.nearest(p, foot, outside, false)
+    /// Whether a wall cuts the others off where a place on them lies behind it, on its outer side if `outside`.
+    pub fn cuts(&self, outside: bool) -> Option<bool> {
+        match self.shape() {
+            Shape::Convex => Some(outside),
+            Shape::Concave => Some(!outside),
+            Shape::Mixed | Shape::Unknown => None,
+        }
+    }
+
+    /// The entry that tells most clearly that `v` leads outside (or inside).
+    pub fn clearest(&self, v: V3, outside: bool) -> Option<usize> {
+        let mut best: Option<(f64, usize)> = None;
+        for (k, i) in self.list.iter().enumerate() {
+            let s = if outside { dot3(v, i.normal) } else { 0.0 - dot3(v, i.normal) };
+            if s > 0.0 && best.is_none_or(|b| s > b.0) {
+                best = Some((s, k));
+            }
+        }
+        best.map(|b| b.1)
     }
 
     fn nearest(&self, p: V3, foot: V3, outside: bool, over: bool) -> Option<usize> {
@@ -204,6 +222,11 @@ impl Around {
         }
         (best.0 > CLEAR * gap && best.1 != 0.0).then_some(best.1 > 0.0)
     }
+}
+
+/// Above zero where the angle-weighted normal of `list` says that `v` leads outside.
+pub(super) fn weighted(list: &[Incident], v: V3) -> f64 {
+    list.iter().fold(0.0, |s, i| s + i.angle * dot3(i.normal, v))
 }
 
 /// Whether `w`, in the plane of `n`, lies within `angle` counter-clockwise from `from`.

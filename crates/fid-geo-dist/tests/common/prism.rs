@@ -69,9 +69,33 @@ impl Part {
         }
     }
 
+    /// The direction in which side `k`, 0 or 1, leaves the tip at the origin.
+    fn leaving(&self, k: usize) -> V2 {
+        let (a, b) = (self.corners[k], self.corners[(k + 1) % self.corners.len()]);
+        match self.sides[k] {
+            Side::Arc(r, bulge) => {
+                let (c, _) = arc(a, b, r, bulge);
+                let s = if (k == 0) == bulge { 1.0 } else { -1.0 };
+                [-s * c[1] / r, s * c[0] / r]
+            }
+            _ if k == 0 => dir(b, a).0,
+            _ => dir(a, b).0,
+        }
+    }
+
     pub fn outside(&self, p: [f64; 3]) -> bool {
         let q = [p[0], p[1]];
-        let past = |k: usize| self.beyond(k, q) > 0.0;
+        // Behind the tip a side that bends into the material goes on straight; its circle would close there.
+        let (u, v) = (self.leaving(0), self.leaving(1));
+        let behind = q[0] * (u[0] + v[0]) + q[1] * (u[1] + v[1]) < 0.0;
+        let past = |k: usize| match self.sides[k] {
+            Side::Arc(_, false) if k < 2 && behind => {
+                let s = if k == 0 { 1.0 } else { -1.0 };
+                let d = self.leaving(k);
+                s * (d[0] * q[1] - d[1] * q[0]) > self.off[k]
+            }
+            _ => self.beyond(k, q) > 0.0,
+        };
         let open = if self.notch { past(0) && past(1) } else { past(0) || past(1) };
         open || (2..self.corners.len()).any(past) || p[2] > H + self.cap || p[2] < -self.cap
     }
