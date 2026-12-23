@@ -49,6 +49,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use super::cut::Chart;
 use super::edge::angle;
 use super::face::{abs, cross, dot3, eval1, norm3, sub3, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE};
 use super::predicates::orient;
@@ -622,7 +623,7 @@ fn within([a, b, c]: [[f64; 2]; 3], at: [f64; 2]) -> Option<bool> {
 /// boundary.
 fn triangulation(mesh: &FaceMesh, reversed: bool) -> Option<Cdt> {
     let [su, sv] = mesh.metric;
-    let pts: Vec<[f64; 2]> = mesh.verts.iter().map(|v| [v.uv()[0] * su, v.uv()[1] * sv]).collect();
+    let pts: Vec<[f64; 2]> = mesh.chart.iter().map(|uv| [uv[0] * su, uv[1] * sv]).collect();
     let mut tri = Vec::with_capacity(mesh.tris.len());
     for t in mesh.tris.iter().chain(&mesh.poles) {
         let [a, b, c] = t.map(|v| u32::try_from(v).ok().filter(|v| (*v as usize) < pts.len()));
@@ -678,11 +679,8 @@ pub(super) fn refine_until(
 }
 
 fn same_point(mesh: &FaceMesh, a: u64, b: u64) -> bool {
-    let index = |v: u64| match mesh.verts.get(usize::try_from(v).ok()?)? {
-        VertexRef::Boundary { index, .. } => Some(*index),
-        VertexRef::Interior { .. } => None,
-    };
-    matches!((index(a), index(b)), (Some(a), Some(b)) if a == b)
+    let number = |v: u64| mesh.same.get(usize::try_from(v).ok()?);
+    matches!((number(a), number(b)), (Some(a), Some(b)) if a == b)
 }
 
 type Outcome = Result<RefineReport, (ToleranceCause, RefineReport)>;
@@ -695,7 +693,13 @@ fn refine(
     stop: &dyn Fn() -> bool,
 ) -> Option<Outcome> {
     let f = body.face(mesh.face_ix).filter(|f| *f.id() == mesh.face)?;
-    let surf = Surf::of(f.surface())?;
+    let own = Surf::of(f.surface())?;
+    let turned = mesh.turned;
+    let chart = match &turned {
+        Some(s) => Chart { s: Surf::A(s), own: Some(own) },
+        None => Chart { s: own, own: None },
+    };
+    let surf = chart.s;
     let reversed = f.sense() == Sense::Reversed;
     let cdt = triangulation(mesh, reversed)?;
     let places = mesh.places.clone();
@@ -713,8 +717,8 @@ fn refine(
         probes: Vec::new(),
         probes_of: Vec::new(),
     };
-    for v in &mesh.verts {
-        let normal = work.surface_normal(v.uv());
+    for uv in &mesh.chart {
+        let normal = work.surface_normal(*uv);
         work.normal.push(normal);
     }
     work.lay_probes()?;
@@ -756,12 +760,18 @@ fn refine(
     }
     out.sort_unstable();
     poles.sort_unstable();
+    let mut next = mesh.same.iter().copied().max()?;
     for (at, &xyz) in work.cdt.pts.iter().zip(&work.xyz).skip(before) {
-        mesh.verts.push(VertexRef::Interior { uv: work.uv(*at), xyz });
+        let uv = work.uv(*at);
+        mesh.verts.push(VertexRef::Interior { uv: chart.own_uv(uv).ok()?, xyz });
+        mesh.chart.push(uv);
+        next = next.checked_add(1)?;
+        mesh.same.push(next);
     }
     mesh.places = work.xyz;
     mesh.tris = out;
     mesh.poles = poles;
+    mesh.deviation_m = report.achieved_chordal_m;
     let good = report.achieved_chordal_m <= params.chordal_m && report.achieved_angular_rad <= params.angular_rad;
     Some(match (good, at_limit) {
         (true, _) => Ok(report),

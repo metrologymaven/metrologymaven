@@ -195,9 +195,17 @@ pub struct FaceMeshParams {
     pub max_seeds: usize,
     /// Work bound, 1 to [`MAX_WORK_LIMIT`].
     pub max_work: u64,
+    /// The angular tolerance that the mesh is refined to afterwards, if it is. The refinement does not
+    /// split the cuts of rule 3, so they are divided for it and for half of `chordal_m`.
+    pub refined_to_rad: Option<f64>,
 }
 
 impl FaceMeshParams {
+    /// These, for a mesh that GEO.CAD.TESS.REFINE brings to an angular tolerance afterwards.
+    pub fn refined_to(self, angular_rad: f64) -> FaceMeshParams {
+        FaceMeshParams { refined_to_rad: Some(angular_rad), ..self }
+    }
+
     /// Checked parameters with `trim_tol_m` = [`DEFAULT_TOL_M`], [`DEFAULT_MAX_SEEDS`] and
     /// [`DEFAULT_MAX_WORK`].
     pub fn new(chordal_m: f64) -> Result<FaceMeshParams, FaceFailReason> {
@@ -206,6 +214,7 @@ impl FaceMeshParams {
             trim_tol_m: DEFAULT_TOL_M,
             max_seeds: DEFAULT_MAX_SEEDS,
             max_work: DEFAULT_MAX_WORK,
+            refined_to_rad: None,
         };
         p.check()?;
         Ok(p)
@@ -218,6 +227,9 @@ impl FaceMeshParams {
         }
         if !(self.trim_tol_m.is_finite() && self.trim_tol_m > 0.0) {
             return Err(FaceFailReason::BadParams { what: "trim_tol_m" });
+        }
+        if self.refined_to_rad.is_some_and(|a| !(a.is_finite() && a > 0.0)) {
+            return Err(FaceFailReason::BadParams { what: "refined_to_rad" });
         }
         if self.max_seeds > MAX_SEEDS_LIMIT {
             return Err(FaceFailReason::BadParams { what: "max_seeds" });
@@ -422,6 +434,14 @@ pub struct FaceMesh {
     pub(super) verts: Vec<VertexRef>,
     /// Where each vertex is; of a boundary point this is its shared mesh point.
     pub(super) places: Vec<[f64; 3]>,
+    /// Where each vertex is in the chart of the mesh: copies of a closed surface side by side, and
+    /// a sphere's other axis when it is `turned`.
+    pub(super) chart: Vec<[f64; 2]>,
+    /// The sphere about the axis that the chart belongs to, if that is not the face's own.
+    pub(super) turned: Option<AnalyticSurface>,
+    /// A number for each vertex that those at one point of the body share: the index of a boundary
+    /// point, and one of the face beyond these for the sides of a cut and for the line of a pole.
+    pub(super) same: Vec<u64>,
     pub(super) tris: Vec<[u64; 3]>,
     /// The triangles left out at a pole, whose two boundary points are one point in space. The refinement
     /// needs them as neighbours of the others.
@@ -431,7 +451,7 @@ pub struct FaceMesh {
     pub(super) seeds: SeedReport,
     pub(super) metric: [f64; 2],
     pub(super) twins: Vec<[u64; 2]>,
-    deviation_m: f64,
+    pub(super) deviation_m: f64,
 }
 
 impl FaceMesh {
@@ -2181,6 +2201,9 @@ fn run(
         face_ix: face,
         verts,
         places: xyz,
+        chart: chart_uv,
+        turned: turned.copied(),
+        same: place,
         tris,
         poles: dropped.into_iter().filter_map(numbered).collect(),
         notes,

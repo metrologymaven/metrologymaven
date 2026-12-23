@@ -11,7 +11,7 @@
 //! 2. The faces are worked on by up to `threads` threads, each taking the next face that is left. A result
 //!    has the place of its face, so nothing depends on which thread made it.
 //! 3. Vertices: the samples of the edges that a triangle uses, in the order of GEO.CAD.TESS.EDGE, then the
-//!    inner points face by face. Faces come in ascending order of their ID, as
+//!    inner points face by face, the two sides of a cut (GEO.CAD.TESS.FACE rule 3) as one. Faces come in ascending order of their ID, as
 //!    [`TopologyId`] orders them, and the triangles of a face in the order that GEO.CAD.TESS.REFINE gives.
 //! 4. The edges are sampled at [`EDGE_SHARE`] of the chordal tolerance. The triangles beside an edge are
 //!    never nearer to the surface than the edge is, and with the whole tolerance for the edge nothing would
@@ -235,6 +235,25 @@ impl Job<'_> {
     }
 }
 
+/// A point of the body mesh: one of the shared samples, or one inside the face of a number (from 1).
+type Point = (usize, u64);
+
+/// Of each vertex of the face at `place` its point, if other vertices can have the same: on the boundary,
+/// and on the two sides of a cut.
+fn shared(mesh: &FaceMesh, place: usize) -> Vec<Option<Point>> {
+    let of = |v: &VertexRef| match v {
+        VertexRef::Boundary { index, .. } => Some((0, *index)),
+        VertexRef::Interior { .. } => None,
+    };
+    let mut out: Vec<Option<Point>> = mesh.verts().iter().map(of).collect();
+    for v in mesh.twins().iter().flatten().filter_map(|v| usize::try_from(*v).ok()) {
+        if let (Some(slot), Some(same)) = (out.get_mut(v), mesh.same.get(v)) {
+            *slot = Some((place + 1, *same));
+        }
+    }
+    out
+}
+
 /// The place of a face, and an edge within it as places in the vertices of its mesh.
 type Inner = (usize, [u64; 2]);
 
@@ -242,13 +261,11 @@ type Inner = (usize, [u64; 2]);
 /// as places in the vertices of the face mesh.
 fn doubles(done: &[(usize, Done)]) -> Vec<Vec<[u64; 2]>> {
     // Of each pair of shared points: the triangles at it in all, and the edges within a face.
-    let mut pairs: BTreeMap<[u64; 2], (usize, Vec<Inner>)> = BTreeMap::new();
+    let mut pairs: BTreeMap<[Point; 2], (usize, Vec<Inner>)> = BTreeMap::new();
     for (place, (_, d)) in done.iter().enumerate() {
         let Ok(mesh) = &d.mesh else { continue };
-        let shared = |v: u64| match mesh.verts().get(usize::try_from(v).ok()?)? {
-            VertexRef::Boundary { index, .. } => Some(*index),
-            VertexRef::Interior { .. } => None,
-        };
+        let shared = shared(mesh, place);
+        let at = |v: u64| usize::try_from(v).ok().and_then(|v| shared.get(v).copied().flatten());
         let mut own: Vec<[u64; 2]> = Vec::new();
         for t in mesh.tris() {
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -258,7 +275,7 @@ fn doubles(done: &[(usize, Done)]) -> Vec<Vec<[u64; 2]>> {
         own.sort_unstable();
         for same in own.chunk_by(|x, y| x == y) {
             let [a, b] = same[0];
-            let (Some(i), Some(j)) = (shared(a), shared(b)) else { continue };
+            let (Some(i), Some(j)) = (at(a), at(b)) else { continue };
             let (count, inner) = pairs.entry([i.min(j), i.max(j)]).or_default();
             *count += same.len();
             if same.len() > 1 {
@@ -299,6 +316,7 @@ pub fn tessellate(
     let edge = edge.map_err(|e| TessError::Edges(EdgeTessError::Sample(e)))?;
     let edges = tessellate_edges(body, &pcurves, &edge).map_err(TessError::Edges)?;
     let face = FaceMeshParams::new(tolerance.chordal_m).map_err(|_| TessError::BadTolerance)?;
+    let face = face.refined_to(tolerance.angular_rad);
     let refine = RefineParams {
         max_tris_face: tolerance.max_tris_face,
         ..RefineParams::new(tolerance.chordal_m, tolerance.angular_rad)
@@ -377,13 +395,15 @@ fn join(job: &Job<'_>, frame: FrameRef, done: Vec<(usize, Done)>) -> Result<Tess
             out.coarse_faces.push(FaceIssue { face: id, ix, problem });
         }
         let mut own = Vec::with_capacity(mesh.verts().len());
-        for v in mesh.verts() {
+        // The sides of a cut are one line in the body.
+        let mut inside: BTreeMap<u64, u64> = BTreeMap::new();
+        for (v, same) in mesh.verts().iter().zip(&mesh.same) {
             own.push(match v {
                 VertexRef::Boundary { index: i, .. } => index(*i).and_then(|i| number.get(i).copied().flatten()),
-                VertexRef::Interior { xyz, .. } => {
+                VertexRef::Interior { xyz, .. } => Some(*inside.entry(*same).or_insert_with(|| {
                     points.push(*xyz);
-                    Some(points.len() as u64 - 1)
-                }
+                    points.len() as u64 - 1
+                })),
             });
         }
         for t in mesh.tris() {

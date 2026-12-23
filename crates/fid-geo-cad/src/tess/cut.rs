@@ -30,8 +30,10 @@
 
 use core::cmp::Ordering;
 
+use super::edge::angle;
 use super::face::{
-    abs, dot3, metric_at, norm3, round_k, seed_grid, spend, sub3, uv_box, BPt, FaceMeshParams, Fail, Poly, JOIN_REL,
+    abs, cross, dot3, eval1, metric_at, norm3, round_k, seed_grid, spend, sub3, uv_box, BPt, FaceMeshParams, Fail,
+    Poly, JOIN_REL,
 };
 use super::predicates::orient;
 use crate::topo::pcurve::{hypot, larger, Surf};
@@ -929,19 +931,40 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
     let metric = metric_at(s, lo, hi)?;
     let h = seed_grid(s, lo, hi, metric, params, None)?.spacing.map(|x| x.0);
     let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_)));
+    let between = |a: [f64; 2], b: [f64; 2], i: usize, n: usize| -> [f64; 2] {
+        core::array::from_fn(|c| a[c] + ((b[c] - a[c]) * i as f64) / n as f64)
+    };
+    // The largest angle between the normals at the ends of a part.
+    let bend = |a: [f64; 2], b: [f64; 2], n: usize| -> f64 {
+        let normal = |i: usize| {
+            let (_, su, sv) = eval1(s, between(a, b, i, n)).ok()?;
+            let n = cross(su, sv);
+            norm3(n).filter(|&l| l > 1e-9 * norm3(su).unwrap_or(0.0) * norm3(sv).unwrap_or(0.0)).map(|_| n)
+        };
+        let normals: Vec<_> = (0..=n).map(normal).collect();
+        normals.windows(2).fold(0.0, |most, w| match w {
+            [Some(p), Some(q)] => larger(most, angle(*p, *q)),
+            _ => most,
+        })
+    };
     let parts = |a: [f64; 2], b: [f64; 2]| -> usize {
         let Some(h) = h else { return 1 };
-        let n = (hypot((b[0] - a[0]) * metric[0], (b[1] - a[1]) * metric[1]).unwrap_or(0.0) / h).ceil();
-        if n >= 1.0 && n <= MAX_CUT_POINTS as f64 {
+        let long = hypot((b[0] - a[0]) * metric[0], (b[1] - a[1]) * metric[1]).unwrap_or(0.0) / h;
+        // A half more points halve the sagitta of a part, and more.
+        let n = (if params.refined_to_rad.is_some() { 1.5 * long } else { long }).ceil();
+        let mut n = if n >= 1.0 && n <= MAX_CUT_POINTS as f64 {
             n as usize
         } else if n > 1.0 {
             MAX_CUT_POINTS
         } else {
             1
+        };
+        if let Some(most) = params.refined_to_rad {
+            while n < MAX_CUT_POINTS && bend(a, b, n) > most {
+                n = (2 * n).min(MAX_CUT_POINTS);
+            }
         }
-    };
-    let between = |a: [f64; 2], b: [f64; 2], i: usize, n: usize| -> [f64; 2] {
-        core::array::from_fn(|c| a[c] + ((b[c] - a[c]) * i as f64) / n as f64)
+        n
     };
     // First new point of each cut and its number of parts.
     let mut lines: Vec<(u64, usize)> = Vec::with_capacity(net.cuts.len());
