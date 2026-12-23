@@ -394,6 +394,7 @@ pub fn raw_paths<'a>(major: &'a CliMajor, params: &'a CValue) -> Vec<RawPath<'a>
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
