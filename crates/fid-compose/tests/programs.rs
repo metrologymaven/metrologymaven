@@ -4413,7 +4413,7 @@ fn every_export_says_that_the_disk_is_full() {
     let base = two_parts("programs-small-disk");
     let Some(small) = SmallDisk::at(base.join("small")) else {
         assert!(std::env::var_os("FID_NEEDS_SMALL_DISK").is_none(), "this user may not mount a disk");
-        eprintln!("NOT TRIED: this user may not mount a disk");
+        eprintln!("skipped: no right to mount a small disk");
         return;
     };
     let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
