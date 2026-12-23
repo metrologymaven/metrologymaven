@@ -1,6 +1,6 @@
 # Connect an AI client
 
-An AI client that speaks the Model Context Protocol (MCP) starts `fid mcp` itself and works in one project. You create the project first, and you decide which one it is.
+An AI client that speaks the Model Context Protocol (MCP) starts `fid mcp` itself and works in one project. You decide which one it is.
 
 ## 1. Create the project
 
@@ -10,7 +10,7 @@ An AI client that speaks the Model Context Protocol (MCP) starts `fid mcp` itsel
 fid project create-project --target root:projects/housing --label "Housing"
 ```
 
-An agent has no command that creates a project. It can allow a folder of this computer for `fid`, as you can; `fid settings list-folders` shows which folders there are and who added them. Which project it works in is fixed when the client starts `fid`. Its command `project.open_project` only checks another project and does not switch to it.
+An agent that runs without a project can create one as well, with `project.create_project`, and the journal of the project names it. It can also allow a folder of this computer for `fid`, as you can; `fid settings list-folders` shows which folders there are and who added them. Neither you nor an agent can replace a project that is there. Which project an agent works in is fixed when the client starts `fid`: to have it work in a project that it has created, write that project into the entry below. Its command `project.open_project` only checks another project and does not switch to it.
 
 ## 2. Tell the client how to start `fid`
 

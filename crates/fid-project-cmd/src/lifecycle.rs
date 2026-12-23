@@ -131,8 +131,8 @@ fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
 
-/// Whether an agent has a lifecycle command. An agent writes to a branch of its own, and creating,
-/// copying and closing a project write its `main`; the list names projects that nobody gave the agent.
+/// Whether an agent has a lifecycle command (REQ-014). It does not have the save-as yet: the entry of a
+/// save-as belongs on `main`, and the bus lets an agent write to a branch of its own only.
 #[derive(Clone, Copy)]
 enum Agents {
     Yes,
@@ -216,10 +216,10 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         CREATE_PROJECT,
         "Create project",
-        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID.",
+        "Creates an empty project in an approved root with a new UUIDv7 project ID and random namespace UUID. It never replaces what is at the target. The session that calls it stays in its own project or without one; to work in the new project, start fid with --project and its handle.",
         "W2",
         "write_root",
         "head_move",
@@ -282,10 +282,10 @@ pub fn close_project_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         CLOSE_PROJECT,
         "Close project",
-        "Writes a checkpoint of the journal into the project (when it is writable), releases its lock and ends the session. No entry is added.",
+        "Writes a checkpoint of the journal into the project when it is writable. No entry is added. The command line then ends and releases the project. The app and fid mcp keep the project open until they end.",
         "W1",
         "none",
         "not_undoable",
@@ -367,7 +367,7 @@ pub fn list_projects_def() -> Result<CommandDef, DefError> {
         ("type", text("object")),
     ]);
     base_def(
-        Agents::No,
+        Agents::Yes,
         LIST_PROJECTS,
         "List projects",
         "Lists the user's recent projects sorted by last opened, newest first, at most 100.",

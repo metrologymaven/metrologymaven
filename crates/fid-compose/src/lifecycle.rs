@@ -12,8 +12,8 @@
 //!   at once.
 //! - Create and save-as append their entries themselves
 //!   ([`fid_bus::handler::OWN_ENTRY_COMMANDS`]).
-//! - **An agent** has `open_project` only, and only for a project of an import root, which is opened for
-//!   reading. The other four are `never` on MCP.
+//! - **An agent** has all of them but save-as (REQ-014), under the rules of everybody: the approved folders,
+//!   and a target that is not there yet. The entries name it.
 //! - A dry run resolves the handle and checks the label and the target, and writes nothing.
 //!
 //! **Recent projects** are in `recent-projects.json` beside the user's `settings.json`. They are a
@@ -25,7 +25,6 @@ use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
 use fid_bus::policy::fs::{resolve_folder, Roots};
-use fid_bus::PrincipalKind;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_journal::append::SystemClock;
 use fid_journal::checkpoint::Reason;
@@ -328,17 +327,6 @@ impl Lifecycle {
 
     fn open(&self, params: &CValue, ctx: &HandlerCtx, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
         let handle = text(params, "source").unwrap_or_default();
-        let agent = ctx.principal().kind() == PrincipalKind::Agent;
-        // Before looking for the folder: the refusal is the same whether it exists or not.
-        if agent && self.roots.names_export_root(handle) {
-            return Err(BusError::Policy(
-                PolicyReason::AgentWriteForbidden,
-                Detail::new(
-                    "opening a project for writing takes its lock and writes to `main`; an agent opens a project of \
-                     an import root, for reading",
-                ),
-            ));
-        }
         let folder = resolve_folder(ctx.principal(), &self.def, "source", handle, &self.roots)?;
         if caps.dry_run() {
             folder.open_project()?;
@@ -356,10 +344,7 @@ impl Lifecycle {
         )?;
         self.parts.warnings.lock_taken(session.store().location().uuid(), session.store().lock_warnings());
         drop(session);
-        // The list is of what the user opened.
-        if !agent {
-            self.keep(&touched);
-        }
+        self.keep(&touched);
         Ok(HandlerOutcome::with_result(Vec::new(), Some(opened.to_value())))
     }
 

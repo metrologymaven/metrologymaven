@@ -322,6 +322,27 @@ impl Drop for Session {
     }
 }
 
+/// `CORE.PRJ.CONT.LIFE` REQ-014: an assistant that has only `fid` makes a project, and finds and opens it.
+#[test]
+fn an_assistant_makes_a_project() {
+    let pc = Computer::new("assistant");
+    let commands = r#"["project.create_project@1","project.list_projects@1","project.open_project@1"]"#;
+    let mut session = Session::start(&pc, commands);
+    let target = r#"{"target":"root:projects/housing","label":"Housing"}"#;
+    let made = session.call("project_create_project", target);
+    assert!(made.contains("committed"), "{made}");
+    let again = session.call("project_create_project", target);
+    assert!(again.contains("would_overwrite"), "{again}");
+    assert!(session.call("project_list_projects", "{}").contains("Housing"));
+    let opened = session.call("project_open_project", r#"{"source":"root:projects/housing"}"#);
+    assert!(opened.contains(r#"read_only\":false"#) || opened.contains(r#""read_only":false"#), "{opened}");
+    // The next program works in it, while the assistant is still there.
+    let project = Some("root:projects/housing");
+    pc.done(project, &["project", "create-part", "--label", "Cover"]);
+    let entries = pc.done(project, &["journal", "list-entries"]).1;
+    assert!(format!("{entries:?}").contains("agent"), "the journal names the assistant");
+}
+
 /// D-131: a running `fid mcp` uses a folder that it has allowed itself, or another program.
 #[test]
 fn a_running_session_sees_a_new_folder() {

@@ -157,9 +157,7 @@ fn a_project_open_for_reading_is_not_written() {
     let opened = send(&mut free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
     let Some(CValue::Obj(result)) = &opened.result else { panic!("{opened:?}") };
     assert_eq!(result.get("read_only"), Some(&CValue::Bool(true)));
-    // `free` is an agent, for whom create does not exist (tests/reads.rs).
-    let mut script = session(&base, PortKind::Cli, "import", None);
-    assert_eq!(refusal(&create(&mut script, "root:work/q", "Q")).0, ErrorCode::PolicyRefused);
+    assert_eq!(refusal(&create(&mut free, "root:work/q", "Q")).0, ErrorCode::PolicyRefused);
 
     let mut t = session(&base, PortKind::Cli, "import", Some(("root:work/p", OpenMode::Read)));
     assert_eq!(send(&mut t, CLOSE, obj(&[])).result, Some(obj(&[("checkpointed", CValue::Bool(false))])));
