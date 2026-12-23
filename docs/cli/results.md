@@ -20,7 +20,7 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 
 - Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
 - `all` is the unit of the rows that state none. An angle does not get it. A result counts as an angle if its name says so, as `Angle 1`, `Winkel` or `Axis A` do. A name that can be either, such as `Pitch` or `CYL1 A`, takes the unit of the table, and the answer says so on a line of its own. If it is an angle, give the table a column with the units.
-- `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings, and nothing is compared any more.
+- `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings, and nothing is compared any more but this: numbers below the limits that are allowed deviations are refused.
 - The next table with the same headings is offered with the columns of the reading that you stored. Its unit and its decimal mark are judged by the new table, and so is whether its limits are limits. If the earlier reading has no limits and the new table has some, the answer names their columns: put them into the reading.
 
 ## From the table to a PDF

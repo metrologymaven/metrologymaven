@@ -117,6 +117,8 @@ impl Cell {
         }
     }
 }
+/// What a format with a percent sign of its own does. A quoted one is only a text.
+pub(in crate::csv) const PERCENT: &str = "% as 100 times the number";
 /// What a number format puts beside the number and a reader of the sheet sees: a percent sign, which also makes the
 /// number 100 times as large, a comma that makes it 1000 times smaller, or a text such as a unit.
 fn shows_more(format: &str) -> Option<String> {
@@ -145,7 +147,7 @@ fn shows_more(format: &str) -> Option<String> {
     let seen = seen.trim().to_owned();
     match (percent, seen.is_empty()) {
         _ if scaled => Some("a comma for thousands left out".to_owned()),
-        (true, _) => Some("%".to_owned()),
+        (true, _) => Some(PERCENT.to_owned()),
         (false, false) => Some(seen),
         (false, true) => None,
     }

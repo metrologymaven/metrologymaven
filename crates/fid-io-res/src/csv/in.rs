@@ -244,7 +244,7 @@ pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Optio
 }
 /// Whether a cell is a unit of length or angle, as people write them.
 pub(super) fn is_unit(cell: &str) -> bool {
-    const UNITS: [&str; 42] = [
+    const UNITS: [&str; 46] = [
         "m",
         "dm",
         "cm",
@@ -274,12 +274,16 @@ pub(super) fn is_unit(cell: &str) -> bool {
         "degrees",
         "meter",
         "metre",
+        "meters",
+        "metres",
         "millimeter",
         "millimetre",
         "millimeters",
         "millimetres",
         "centimeter",
         "centimetre",
+        "centimeters",
+        "centimetres",
         "micrometer",
         "micrometre",
         "micrometers",
@@ -620,6 +624,29 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             warnings.push(("lines_not_read", text));
         }
     }
+    // Also a reading that a person wrote, or one for every table with these headings, stores no deviations as limits.
+    let place_of = |field| slots.iter().find(|(c, _)| c.field == field).map(|(_, i)| *i);
+    match headings::judge_limits(&rows, &place_of) {
+        Ok(limits) if limits.are_deviations && guessed => {
+            let column = "the numbers under the limits are allowed deviations and no limits".to_owned();
+            return Err(Error { code: "limits_are_deviations", at: String::new(), column });
+        }
+        Err(why) if guessed => return Err(Error { code: "limits_are_deviations", at: String::new(), column: why }),
+        Ok(limits) if !limits.are_deviations => {
+            if let Some(first) = limits.unclear.first() {
+                let text = format!(
+                    "{} rows have no nominal, and their limits can be allowed deviations from one, the first in line \
+                     {first}. They are read as limits",
+                    limits.unclear.len()
+                );
+                warnings.push(("limits_unclear", text));
+            }
+        }
+        _ => {
+            let text = "numbers under the limits look like allowed deviations. The map says that they are limits";
+            warnings.push(("limits_unclear", text.to_owned()));
+        }
+    }
     // Text with a comma among numbers of the same column is 1.234 or 1234, and nothing says which.
     let numeric: Vec<usize> = slots
         .iter()
@@ -817,6 +844,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 let whole = format!("{} {second}", feature.trim()).trim().to_owned();
                 fields.insert(Field::CharacteristicName, whole);
             }
+            if let (true, Some(heading), Some(given)) = (no_unit, &unit_of_headings, input.unit) {
+                let column =
+                    format!("the row says that it has no unit, the headings name {heading}, and {given} was given");
+                return Err(Error { code: "unit_in_cell", at: row.line.to_string(), column });
+            }
             if let Some(unit) = &unit_of_headings {
                 // An angle in a table in mm is not in mm.
                 let named = [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f));
@@ -845,19 +877,23 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     .filter_map(|f| fields.get(f))
                     .any(|name| headings::is_angle(name));
             let given = input.unit.filter(|_| !angle);
-            let unit = fields.get(&Field::Unit).map(String::as_str).or(given).map(|u| canonical(u).0);
+            let row_unit = fields.get(&Field::Unit).map(String::as_str).or(given).map(|u| canonical(u).0);
             for (at, number, shown) in shown_beside {
                 let words = shown.split_whitespace().chain([shown.trim()]);
                 let beside =
                     words.filter_map(headings::unit_as_read).find(|u| canonical(u).1 || u == "deg" || u == "%");
-                match (&beside, &unit) {
-                    (Some(beside), Some(unit)) if canonical(beside).0 == *unit && beside != "%" => continue,
-                    (Some(beside), Some(unit)) if canonical(beside).1 || beside == "deg" || unit == "%" => {
-                        let column =
-                            format!("the sheet shows {number} with {shown}, and the unit of the row is {unit}");
-                        return Err(Error { code: "unit_in_format", at, column });
-                    }
-                    _ => {}
+                let percent = shown == xlsx::PERCENT;
+                let unit = row_unit.clone();
+                let same = beside.as_ref().zip(unit.as_ref()).is_some_and(|(b, u)| canonical(b).0 == *u);
+                let scaled = percent && unit.as_deref() == Some("%");
+                let another = unit.is_some() && beside.as_ref().is_some_and(|b| canonical(b).1 || b == "deg");
+                if scaled || another && !same {
+                    let unit = unit.unwrap_or_default();
+                    let column = format!("the sheet shows {number} with {shown}, and the unit of the row is {unit}");
+                    return Err(Error { code: "unit_in_format", at, column });
+                }
+                if same {
+                    continue;
                 }
                 formats.entry(shown).or_insert_with(|| (0, format!("{number} in {at}"))).0 += 1;
             }

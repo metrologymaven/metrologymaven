@@ -1100,7 +1100,7 @@ fn what_a_workbook_hides_or_shows_otherwise_is_said() {
     assert!(hidden.contains("the first is row 3") && hidden.contains("the first at B1"), "{hidden}");
     let formats = notes(&batch, "cell_format");
     assert!(
-        formats.len() == 1 && formats[0].contains("1 numbers") && formats[0].contains("shown with \"%\" in"),
+        formats.len() == 1 && formats[0].contains("1 numbers") && formats[0].contains("100 times the number"),
         "{formats:?}"
     );
     assert_eq!(typed("typed_inch.xlsx").unwrap_err().code, "unit_in_format");
@@ -1252,6 +1252,7 @@ fn every_format_that_shows_more_is_named_or_refused() {
     let e = csv::import(&data("csv/in/typed_given.xlsx"), None, None, false, &given).unwrap_err();
     assert_eq!(e.code, "unit_in_format");
     assert_eq!(typed("typed_percent.xlsx").unwrap_err().code, "unit_in_format");
+    assert!(notes(&typed("typed_percent_text.xlsx").unwrap(), "cell_format").is_empty());
 }
 
 #[test]
@@ -1260,4 +1261,45 @@ fn a_name_is_that_of_the_characteristic_only_beside_its_number() {
     assert!(rows[0].starts_with("Bore 1 5 mm"), "{rows:?}");
     let batch = csv::import(b"Char No;Part;Actual [mm];Name\n1;1;5;Miller\n", None, None, false, &shop()).unwrap();
     assert!(!batch.shown.unwrap().rows[0].contains("Miller"));
+}
+
+/// The second look at the same: no way around the judgement of the limits.
+#[test]
+fn no_reading_stores_deviations_as_limits() {
+    let head = "Characteristic;Part;Nominal;Lower limit;Upper limit;Actual [mm]";
+    let table = |rows: &str| format!("{head}\n{rows}\n");
+    let good = csv::import(table("A;1;10;9.9;10.1;10.01").as_bytes(), None, None, false, &shop()).unwrap();
+    let any = fid_io_res::csv::reading::Reading { file: None, ..good.shown.unwrap().reading };
+    let by = |rows: &str| csv::read(table(rows).as_bytes(), csv::How::Reading(&any), None, false, &shop());
+    assert_eq!(by("A;4;10;-0.1;0.1;10.03").unwrap_err().code, "limits_are_deviations");
+    assert_eq!(by("A;4;10;9.9;10.1;10.03").unwrap().transcription.results().len(), 1);
+
+    // Rows without a nominal beside others: far beyond both limits is refused or not read, the rest is said.
+    let shown = |rows: &str| csv::import(table(rows).as_bytes(), None, None, false, &shop());
+    assert_eq!(shown("Len;1;20;19.9;20.1;20.0\nBore;1;;0;0.05;10.01").unwrap_err().code, "headings_unclear");
+    let batch = shown("Flat;1;0;;0.02;0.01\nShaft;1;;-0.05;-0.02;9.97").unwrap();
+    assert!(!format!("{:?}", batch.shown).contains("-0.05"), "{:?}", batch.shown);
+    for rows in ["Len;1;20;;;20.1\nBore;1;;;0.05;10.01", "Flat;1;0;;0.02;0.01\nGap;1;;-0.05;0.05;0.31"] {
+        let said = notes(&shown(rows).unwrap(), "limits_unclear");
+        assert!(said.len() == 1 && said[0].contains("the first in line 3"), "{rows}: {said:?}");
+    }
+}
+
+#[test]
+fn units_of_made_kinds_are_known_and_a_none_is_not_overruled() {
+    for known in ["mNm", "\u{b5}Nm", "\u{b5}m\u{b2}", "inch\u{b2}", "mm4", "m/m"] {
+        let (rows, said) = by_headings(&format!("Feature;Actual;Unit\nB;2;{known}\n")).unwrap();
+        assert!(
+            rows[0].contains(&format!("2 {known} ")) && !said.contains("units_not_known"),
+            "{known}: {rows:?} {said}"
+        );
+    }
+    for made in ["inch3", "m\u{3a9}m"] {
+        by_headings(&format!("Feature;Actual;Unit\nB;2;{made}\n")).unwrap();
+    }
+    let (rows, _) = by_headings("Feature;Actual;Unit\nB;2;centimeters\nC;2;metres\n").unwrap();
+    assert!(rows[0].contains("2 cm ") && rows[1].contains("2 m "), "{rows:?}");
+    let given = Input { unit: Some("in"), ..shop() };
+    let none = b"Characteristic;Actual [mm];Unit\nT;1.5;-\n";
+    assert_eq!(csv::import(none, None, None, false, &given).unwrap_err().code, "unit_in_cell");
 }

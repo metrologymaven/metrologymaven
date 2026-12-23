@@ -8,10 +8,10 @@ cell, NS = mod["cell"], mod["NS"]
 HEAD = cell("A1", "Merkmal") + cell("B1", "Istwert [mm]") + cell("C1", "Datum")
 # 0 General, 1 a day (built in), 2 a day (own), 3 a length with its unit, 4 a duration, 5 a red number, 6 a year,
 # 7 a percentage, 8 a length in inch, 9 pieces, 10 a unit in brackets, 11 degrees, 12 a diameter in inch,
-# 13 a thousandth.
+# 13 a thousandth, 14 a percent sign that is only a text.
 FORMATS = {164: "dd\\.mm\\.yyyy", 165: '0.000 "mm"', 166: "[h]:mm", 167: "[Red]0.00;[$-407]0.00", 168: "e", 169: "0.0%", 170: '0.000" in"', 171: '0" pcs"', 172: "0.0 [$in]",
-           173: '0.0"°"', 174: '"Ø "0.000" in"', 175: "0.000,"}
-STYLES = [0, 14, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175]
+           173: '0.0"°"', 174: '"Ø "0.000" in"', 175: "0.000,", 176: '0.0" %"'}
+STYLES = [0, 14, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176]
 
 
 def write(name, rows, hide=(), head=HEAD):
@@ -81,4 +81,6 @@ for name, style in (("typed_bracket.xlsx", 10), ("typed_degrees.xlsx", 11), ("ty
     write(name, [cell("A2", "Bohrung") + styled("B2", "0.394", style)])
 write("typed_given.xlsx", [cell("A2", "Bohrung") + styled("B2", "0.394", 8)], head=cell("A1", "Merkmal") + cell("B1", "Istwert"))
 write("typed_percent.xlsx", [cell("A2", "Porosity") + styled("B2", "0.005", 7) + cell("C2", "%")],
+      head=cell("A1", "Merkmal") + cell("B1", "Istwert") + cell("C1", "Einheit"))
+write("typed_percent_text.xlsx", [cell("A2", "Porosity") + styled("B2", "0.5", 14) + cell("C2", "%")],
       head=cell("A1", "Merkmal") + cell("B1", "Istwert") + cell("C1", "Einheit"))

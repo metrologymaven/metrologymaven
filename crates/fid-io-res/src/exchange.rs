@@ -68,6 +68,9 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
             "this is nearly a unit of length or an angle. Correct it, or say with --map which column holds what: a map \
              takes units as they are"
         }
+        "limits_are_deviations" => {
+            "take lower= and upper= out of the reading, or write the limits themselves into the table"
+        }
         "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
         "unit_in_format" => "give the row the unit that the sheet shows, or the cell the format of a plain number",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
