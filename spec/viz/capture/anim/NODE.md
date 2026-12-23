@@ -50,7 +50,7 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 
 ## Design
 
-- **Registry command(s):** `capture.render_animation@1`, W2. Parameters: `spec: Turntable { axis_point_m, axis_dir, angle_deg: Decimal, frames, start_view } | Path { views: [NamedViewId], frames_per_segment }`, `width`, `height`, `background`. Result: `{ manifest_digest, frame_count }`.
+- **Registry command(s):** `capture.render_animation@1`, W2. Parameters: `spec: Turntable { axis_point_m, axis_dir, angle_deg: Decimal, frames, start_view } | Path { views: [NamedViewId], frames_per_segment }`, `width`, `height`, `background`, `mark_below_nominal` (as in [SHOT](../shot/NODE.md)). Result: `{ manifest_digest, frame_count }`.
 - **Algorithm:** generate cameras in f64 (rotation by Rodrigues' formula; slerp for orientations); render each frame through the screenshot pipeline without per-frame journal entries; store frames; journal one entry for the manifest.
 - **Errors:** `AnimationTooLarge`, `UnknownView`, `InvalidAxis`, `PolicyForbidden`.
 - **Determinism:** D1 (camera generation is D0; pixels identical on the same adapter and driver).

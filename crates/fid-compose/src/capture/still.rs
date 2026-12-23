@@ -53,9 +53,15 @@ impl Screenshot {
         let name = args.text("view")?.unwrap_or("main");
         let store = self.0.views(state)?;
         let looks = self.0.named(&[name], &store)?;
-        let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut None)?;
+        let mut read = None;
+        let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut read)?;
+        let facing = subject.find_corner(name, read.as_ref(), &|| ctx.cancel().is_cancelled())?;
+        drop(read);
         if format.look == Look::Realistic {
             subject.realistic(all_colours)?;
+        }
+        if args.flag("mark_below_nominal")? {
+            subject.mark_below()?;
         }
         if name.starts_with("fit:") {
             subject.look_for_strays();
@@ -66,7 +72,9 @@ impl Screenshot {
         if format.look == Look::Realistic {
             subject.realistic_in(std::slice::from_ref(&view), &format)?;
         }
-        subject.place_labels(&view)?;
+        subject.place_labels(&view, Some(&super::label_set::key_of(&store, name)?))?;
+        // After the labels, whose lines a picture cannot do without.
+        let direction = facing.map(|f| subject.tell_corner(&f, &view)).transpose()?.flatten();
         subject.backs_in(std::slice::from_ref(&view), &|| ctx.cancel().is_cancelled())?;
         if !name.starts_with("fit:") {
             // The panel has all its lines now.
@@ -118,13 +126,15 @@ impl Screenshot {
             ("notes", notes.clone()),
             ("blob_refs", V::Arr(vec![text(image.as_str()), text(manifest.as_str())])),
         ]);
-        let result = obj([
-            ("image_digest", text(image.as_str())),
-            ("manifest_digest", text(manifest.as_str())),
-            ("notes", notes),
+        let mut result = BTreeMap::from([
+            ("image_digest".to_owned(), text(image.as_str())),
+            ("manifest_digest".to_owned(), text(manifest.as_str())),
+            ("notes".to_owned(), notes),
             // The clock of the journal. The entry's own time is set when it is committed.
-            ("mono_ns", text(&crate::host_time().mono_ns.to_string())),
+            ("mono_ns".to_owned(), text(&crate::host_time().mono_ns.to_string())),
         ]);
+        result.extend(direction.map(|d| ("direction".to_owned(), d)));
+        let result = V::Obj(result);
         Ok((vec![Event::new(EventType::new(OPERATION)?, body)], Some(result)))
     }
 }

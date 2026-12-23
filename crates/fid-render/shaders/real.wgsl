@@ -239,6 +239,12 @@ fn marked(v: Varying) -> vec3f {
     rgb *= select(1., 0.2, (flags & 16u) != 0u && (u32(v.pos.x) + u32(v.pos.y)) % 8u < 2u);
     let blank = (flags & 32u) != 0u && (u32(v.pos.x) / 4u + u32(v.pos.y) / 4u) % 2u == 0u;
     rgb = select(rgb, vec3f(0.11697067), blank);
+    // Bit 10: data below nominal, under level lines, black on a light colour and white on a dark one (level_mark of fid-view-state).
+    // They are as far apart as the size of the picture asks for (level_px of headless/upload.rs).
+    let step=max(u32(camera.eye_offset.w),1u);
+    let level=(flags&1024u)!=0u && (u32(v.pos.y)/step)%7u<2u;
+    let tone=dot(rgb,vec3f(0.2126,0.7152,0.0722));
+    rgb=select(rgb,vec3f(select(0.,1.,tone<0.16)),level);
     let x = u32(v.pos.x) % 12u;
     let y = u32(v.pos.y) % 12u;
     let across = vec2u((x + y) % 12u, (x + 12u - y) % 12u);

@@ -46,7 +46,7 @@ Turns each label into what the user reads: it reads the source's value of record
 - **AC-2** Given a source recomputed to a new digest, then all fields switch in the same frame (UI test with a frame log).
 - **AC-3** Given the same content on Linux, Windows and macOS CI, then `measure` returns identical sizes.
 - **AC-4** Given a `NO_MATCH` label, then "no value" is shown.
-- **AC-5** Given a headless render of 20 labels, then the image matches the golden within tolerance.
+- **AC-5** Given a headless render of 20 labels, then the image matches the golden within tolerance: every pixel has the colour, within 2 of 255, that the golden has there or one pixel beside, and at most one in 200 has that of the one beside, because cards round the edges of letters.
 
 ## Design
 

@@ -84,7 +84,7 @@ pub fn has_shadow(scene: &Scene, view: &ViewState, alpha: f64) -> bool {
 /// The least share of its light that is left of a triangle in a hollow.
 fn share(hollows: Hollows, t: &Triangle) -> f32 {
     let code = t.colour.map(|x| (coded(x) * 255.).round() as u8);
-    hollows.iter().find(|h| h.0 == code && t.paint == Paint::Flat).map_or(1., |h| h.1)
+    hollows.iter().find(|h| h.0 == code && matches!(t.paint, Paint::Flat | Paint::Below)).map_or(1., |h| h.1)
 }
 /// Whether any colour of the scene may be darker in a hollow.
 pub fn has_hollows(scene: &Scene, hollows: Hollows) -> bool {

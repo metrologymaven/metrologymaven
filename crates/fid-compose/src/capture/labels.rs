@@ -1,6 +1,6 @@
 //! The labels of a screenshot (`VIZ.OVERLAY.LABEL` in `VIZ.CAPTURE.SHOT`): what the project's labels on the
 //! shown field say, where they stand in this view, and what the manifest says about them.
-use super::{obj, text, Refusal};
+use super::{label_set::made_for, obj, text, Refusal};
 use fid_canon::CValue as V;
 use fid_geo_frame::LengthUnit;
 use fid_num::{fmt::Limits, kdec::Decimal};
@@ -8,22 +8,30 @@ use fid_overlay::{
     label::{
         draw::{measure, project, resolve, Content, Limited, Placed, Quantity, Reading, Source, Tolerance, Values},
         layout::Rect,
-        model::{Field, Template},
+        model::{Field, LabelSet, Template, ViewKey},
     },
     legend::{self, Pen},
     status::{DisplayState, Evidence, Interpretation, Provenance},
 };
 use fid_project::Uuid;
 use fid_scan_cmd::{Judged, Label};
+use fid_types::Digest;
 use fid_view::{
     draw::{cross, dot, sub, unit, Mesh, Point, Scene},
     state::{Projection, ViewState},
 };
+use std::collections::BTreeMap;
 
 pub(super) struct Labels {
     contents: Vec<Content>,
+    /// Where labels stand by the journal, and what they show of their values.
+    set: LabelSet,
     pen: Pen,
     placed: Option<Placed>,
+    /// Those that stand where a person put them.
+    moved: Vec<Uuid>,
+    /// What the places are made for.
+    basis: Option<Digest>,
 }
 
 /// A limit as it was typed: the shortest decimal that is this f64.
@@ -81,6 +89,7 @@ impl Labels {
     pub fn of(
         field: Uuid,
         all: impl Iterator<Item = (Uuid, Label)>,
+        set: LabelSet,
         unit: LengthUnit,
         place: &dyn Fn(Point) -> Option<Point>,
     ) -> Result<Self, Refusal> {
@@ -92,10 +101,12 @@ impl Labels {
             label.judged = None;
             let Some(source) = source(id, &label, place) else { continue };
             let number = if label.quantity == "deviation" { Field::Deviation } else { Field::Actual };
-            let template = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
-            contents.push(resolve(&source, &template, unit, &pen)?);
+            let own = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
+            // A label that a layout added has the deviation, which a thickness does not have.
+            let chosen = set.of_source(id).map(|l| l.template()).filter(|t| t.fields() != [Field::Deviation]);
+            contents.push(resolve(&source, chosen.unwrap_or(&own), unit, &pen)?);
         }
-        Ok(Self { contents, pen, placed: None })
+        Ok(Self { contents, set, pen, placed: None, moved: Vec::new(), basis: None })
     }
     fn size(view: &ViewState) -> f64 {
         legend::text_px(view) * 0.8
@@ -132,6 +143,7 @@ impl Labels {
     pub fn place(
         &mut self,
         view: &ViewState,
+        key: Option<&ViewKey>,
         scene: &Scene,
         points: &[Point],
         left: f64,
@@ -150,7 +162,9 @@ impl Labels {
         let ((x0, x1), (y0, y1)) = (ends(0), ends(1));
         let part = (x0 <= x1).then_some(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
         let taken = if left > 0. { vec![Rect { x: 0., y: 0., w: left, h: high }] } else { vec![] };
-        let placed = Placed::new(self.contents.clone(), &|_| None, &self.pen, view, Self::size(view), taken, part)?;
+        let stored = self.stored(view, key, left)?;
+        let at = |id: Uuid| stored.get(&id).copied();
+        let placed = Placed::new(self.contents.clone(), &at, &self.pen, view, Self::size(view), taken, part)?;
         let (hidden, all) = (placed.hidden().count(), self.contents.len());
         self.placed = Some(placed);
         Ok(match (hidden, all) {
@@ -158,6 +172,66 @@ impl Labels {
             (0, _) => None,
             _ => Some(format!("{hidden} of {all} labels not shown")),
         })
+    }
+    /// The stored places that are made for this very picture: those that a person chose, and those of a layout when
+    /// nothing has changed that it depended on. All other labels get their place now, around the ones that a person
+    /// chose.
+    fn stored(
+        &mut self,
+        view: &ViewState,
+        key: Option<&ViewKey>,
+        left: f64,
+    ) -> Result<BTreeMap<Uuid, (f64, f64)>, Refusal> {
+        let frame = made_for(view, left)?;
+        let label = |c: &Content| self.set.of_source(c.id);
+        let place = |c: &Content| label(c)?.placement(key?).copied();
+        let is_kept = |c: &Content| key.is_some_and(|k| label(c).is_some_and(|l| l.keeps_place_in(k)));
+        let mut by_hand = BTreeMap::new();
+        let mut basis = vec![text(frame.as_str())];
+        for c in &self.contents {
+            let hand = place(c).filter(|p| is_kept(c) && p.made_for() == Some(frame));
+            let [w, h] = measure(c, &self.pen, Self::size(view))?;
+            let mut line = vec![text(&c.id.to_string()), V::Num(w), V::Num(h)];
+            line.extend(c.anchor_m.map(V::Num));
+            if let Some(p) = hand {
+                let (x, y) = p.at();
+                // One that was only pinned where the layout had put it changes nothing for the others.
+                if p.laid_out().is_none() {
+                    line.extend([V::Num(x), V::Num(y)]);
+                }
+                by_hand.insert(c.id, (x, y));
+            }
+            basis.push(V::Arr(line));
+        }
+        let bytes = fid_canon::to_canonical_bytes(&V::Arr(basis)).map_err(|_| legend::Error::Stale)?;
+        let basis = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        let laid_out = self.contents.iter().filter_map(|c| {
+            let p = place(c).filter(|p| !is_kept(c) && p.laid_out() == Some(basis))?;
+            Some((c.id, p.at()))
+        });
+        let all = laid_out.chain(by_hand.clone()).collect();
+        (self.moved, self.basis) = (by_hand.into_keys().collect(), Some(basis));
+        Ok(all)
+    }
+    /// What the places of the last layout depend on.
+    pub fn basis(&self) -> Option<Digest> {
+        self.basis
+    }
+    pub fn is_moved(&self, id: Uuid) -> bool {
+        self.moved.contains(&id)
+    }
+    /// How many labels a person put in place under this name of a view, but for another camera or size.
+    pub fn moved_elsewhere(&self, key: Option<&ViewKey>) -> usize {
+        let Some(key) = key else { return 0 };
+        let by_hand =
+            |c: &&Content| self.set.of_source(c.id).is_some_and(|l| l.keeps_place_in(key)) && !self.is_moved(c.id);
+        self.contents.iter().filter(by_hand).count()
+    }
+    /// The places as parts of the picture, and the labels that have none.
+    pub fn places(&self, view: &ViewState) -> (Vec<(Uuid, [f64; 2])>, impl Iterator<Item = Uuid> + '_) {
+        let [w, h] = [view.viewport.width_px, view.viewport.height_px].map(f64::from);
+        let shown = self.placed.iter().flat_map(Placed::shown).map(|(c, r)| (c.id, [r.x / w, r.y / h]));
+        (shown.collect(), self.placed.iter().flat_map(Placed::hidden))
     }
     /// Height of the smallest text in pixels.
     pub fn smallest_px(&self) -> Option<f64> {
@@ -181,7 +255,7 @@ impl Labels {
             ])
         };
         let one = |c: &Content| {
-            obj([
+            let V::Obj(mut one) = obj([
                 ("id", text(&c.id.to_string())),
                 ("source_digest", text(c.source_digest.as_str())),
                 ("anchor_m", V::Arr(c.anchor_m.iter().map(|v| V::Num(v + 0.)).collect())),
@@ -190,7 +264,13 @@ impl Labels {
                 ("remarks", V::Arr(c.remarks.iter().map(|r| text(r)).collect())),
                 ("shown", V::Bool(!hidden.contains(&c.id) && !covered.contains(&c.id))),
                 ("covered", V::Bool(covered.contains(&c.id))),
-            ])
+            ]) else {
+                return V::Null;
+            };
+            if self.is_moved(c.id) {
+                one.insert("placed_by".into(), text("person"));
+            }
+            V::Obj(one)
         };
         V::Arr(self.contents.iter().map(one).collect())
     }
@@ -203,7 +283,7 @@ pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
 /// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The
 /// triangles that touch the sample are its own surface: their plane meets the line of sight only there, so they
 /// can hide nothing. Every other one counts, however thin the wall is.
-fn behind(p: Point, view: &ViewState, meshes: &[Mesh]) -> bool {
+pub(super) fn behind(p: Point, view: &ViewState, meshes: &[Mesh]) -> bool {
     let c = &view.camera;
     let to_eye = sub(c.eye_m, p);
     let way = match c.projection {
@@ -374,8 +454,12 @@ mod tests {
     fn no_decision_reaches_a_picture() {
         let all = [(Uuid::from_u128(3), label()), (Uuid::from_u128(4), Label { stale: true, ..label() })];
         let other = Uuid::from_u128(7);
-        assert!(Labels::of(other, all.clone().into_iter(), LengthUnit::Mm, &Some).unwrap().contents.is_empty());
-        let labels = Labels::of(Uuid::from_u128(1), all.into_iter(), LengthUnit::Mm, &Some).unwrap();
+        assert!(Labels::of(other, all.clone().into_iter(), LabelSet::empty(other), LengthUnit::Mm, &Some)
+            .unwrap()
+            .contents
+            .is_empty());
+        let labels =
+            Labels::of(Uuid::from_u128(1), all.into_iter(), LabelSet::empty(other), LengthUnit::Mm, &Some).unwrap();
         let states: Vec<_> = labels.contents.iter().map(|c| c.state).collect();
         assert_eq!(states, [None, Some(DisplayState::Stale)]);
         let said = format!("{:?}", labels.record());

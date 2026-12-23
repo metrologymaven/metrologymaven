@@ -110,6 +110,20 @@ fn notes() -> V {
         ("items", field("string", "Note.")),
     ])
 }
+/// For a grey print, and for those who cannot tell the colours apart.
+fn below() -> (&'static str, V) {
+    (
+        "mark_below_nominal",
+        field(
+            "boolean",
+            "Put level lines on every surface whose band of the key lies below nominal, for a grey print. The colours \
+             stay as they are and the key says what the lines are. From 1600 pixels of width on the lines are 0.5 to 1 mm \
+             apart in a print 16 cm wide, and wider apart in smaller pictures; a smaller place can be without one. It \
+             needs a colour map with bands. Points are too small for lines, and the \
+             picture says so. Default false.",
+        ),
+    )
+}
 fn look() -> [(&'static str, V); 3] {
     [
         (
@@ -194,6 +208,7 @@ fn animation() -> Spec {
                 look,
                 all_colours,
                 contact_shadow,
+                below(),
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
@@ -228,6 +243,56 @@ fn animation() -> Spec {
         ),
     }
 }
+/// What `fit:best` chose.
+fn direction() -> V {
+    let place = record(
+        &["deviation_m", "field", "sight"],
+        [
+            ("field", field("string", "Comparison that it belongs to.")),
+            (
+                "deviation_m",
+                obj([
+                    ("type", s("number")),
+                    ("description", s("Deviation, positive above nominal.")),
+                    ("x-quantity", s("length")),
+                    ("x-unit", s("m")),
+                ]),
+            ),
+            (
+                "sight",
+                obj([
+                    ("type", s("string")),
+                    ("enum", list(&["seen", "far_side", "hidden"])),
+                    (
+                        "description",
+                        s("How it is seen: far_side points away from the viewer, hidden has something in front of it."),
+                    ),
+                ]),
+            ),
+        ],
+    );
+    let mut all = record(
+        &["from", "places"],
+        [
+            ("from", field("string", "Corner where the camera stands, for example +x+y-z.")),
+            (
+                "places",
+                obj([
+                    ("type", s("array")),
+                    (
+                        "description",
+                        s("Of each comparison shown the largest deviation above and the largest below nominal, the farthest from nominal first."),
+                    ),
+                    ("items", place),
+                ]),
+            ),
+        ],
+    );
+    if let V::Obj(o) = &mut all {
+        o.insert("description".into(), s("Only with view fit:best: from where the picture was taken."));
+    }
+    all
+}
 fn screenshot() -> Spec {
     let [look, all_colours, contact_shadow] = look();
     let overlays = obj([
@@ -261,7 +326,15 @@ fn screenshot() -> Spec {
         params: record(
             &["width", "height"],
             [
-                ("view", field("string", "Viewport, named view or fit:<standard view>. Default main.")),
+                (
+                    "view",
+                    field(
+                        "string",
+                        "Viewport, named view or fit:<standard view>. fit:best looks from the one of eight corners that \
+                         shows the largest deviations above and below nominal and most of the front; the answer says \
+                         which one. Default main.",
+                    ),
+                ),
                 ("width", count(1., 65536., "Image width in pixels, 16 to 8192.")),
                 ("height", count(1., 65536., "Image height in pixels, 16 to 8192.")),
                 ("background", field("string", "theme, transparent or solid:#rrggbb. Default theme.")),
@@ -269,6 +342,7 @@ fn screenshot() -> Spec {
                 look,
                 all_colours,
                 contact_shadow,
+                below(),
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
@@ -279,6 +353,7 @@ fn screenshot() -> Spec {
         result: record(
             &["image_digest", "manifest_digest", "mono_ns"],
             [
+                ("direction", direction()),
                 ("unattached", unattached()),
                 ("notes", notes()),
                 ("image_digest", field("string", "SHA-256 of the stored PNG.")),

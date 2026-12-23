@@ -515,14 +515,17 @@ fn files(base: &Path) -> Track {
     tracker(files_host(base).into_transport())
 }
 fn files_host(base: &Path) -> InProcessHost {
+    let mut h = files_closed(base);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    h
+}
+fn files_closed(base: &Path) -> InProcessHost {
     let root = |id: &str, kind: &str, path: PathBuf| {
         obj(&[("id", text(id)), ("kind", text(kind)), ("path", text(path.to_str().unwrap()))])
     };
     let roots = V::Arr(vec![root("work", "export", base.into()), root("in", "import", base.join("in"))]);
     let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
-    let mut h = host(plain_host(), PortKind::Cli, roots);
-    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    h
+    host(plain_host(), PortKind::Cli, roots)
 }
 fn done(base: &Path, command: &str, params: V) -> V {
     // A new process each time, as on the command line: nothing is kept but the journal.
@@ -644,7 +647,7 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
         let e = send(&mut files(&base), RENDER, turntable(3., &shown));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
         let said = words(find(e.result.as_ref().unwrap(), "notes").unwrap());
-        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Hatched or dull")))
+        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Grey with slanted lines")))
     };
     let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
         let V::Arr(f) = &m["frames"] else { panic!() };
@@ -1481,6 +1484,150 @@ impl Rows for V {
     }
 }
 
+/// `VIZ.OVERLAY.LABEL.LAYOUT` and `.MODEL` in a project: every label of a comparison gets a stored place, twice the same.
+/// A label that a person puts somewhere stays there and the others make room, for that camera and size and no other.
+/// Returns the folder, the project and the comparison, with one label put in place for 640 by 480 and one pinned there, and
+/// the first of them and the place at the comparison that a label shows.
+fn placed_by_hand(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String, [String; 2]) {
+    let base = temp_dir(name);
+    let dir = new_project(&base);
+    let (_, _, [_, (field, _), _]) = compared(&base);
+    let search = obj(&[("field", text(&field)), ("count", n(3.)), ("separation", n(0.008))]);
+    let found = done(&base, "compare.extreme_search@1", search);
+    let V::Arr(outputs) = find(&found, "outputs").unwrap() else { panic!() };
+    let extremes = text_at(&outputs[0], &["element"]).unwrap();
+    let made = done(&base, "compare.point_add_labels_extremes@1", obj(&[("extremes", text(&extremes))]));
+    let V::Arr(made) = find(&made, "outputs").unwrap() else { panic!() };
+    let source = text_at(&made[0], &["element"]).unwrap();
+    let command = format!(
+        "view layout-labels --field {field} --view fit:isometric --width 640 --height 480 --project root:work/p --json"
+    );
+    let lay_out = || {
+        let e = line(files_closed(&base), &command);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        e.result.unwrap()
+    };
+    let list = |v: &V, key: &str| words(find(v, key).unwrap());
+    let first = lay_out();
+    let added = list(&first, "added");
+    assert!((4..=6).contains(&added.len()) && list(&first, "hidden").is_empty(), "{first:?}");
+    assert_eq!((find(&first, "moved"), find(&first, "placed")), (Some(&n(0.)), Some(&n(added.len() as f64))));
+    let again = lay_out();
+    assert!(list(&again, "added").is_empty());
+    assert_eq!(find(&again, "label_set_digest"), find(&first, "label_set_digest"));
+
+    // The edge of the picture is no place that the layout takes.
+    let label = &added[0];
+    let edit =
+        format!("view edit-label --label {label} --view fit:isometric --at 0.62 --at 0.01 --width 640 --height 480");
+    let e = line(files_closed(&base), &format!("{edit} --project root:work/p --json"));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let moved = lay_out();
+    assert_eq!((find(&moved, "moved"), find(&moved, "placed")), (Some(&n(1.)), Some(&n(added.len() as f64 - 1.))));
+    // In no other size and under no other view is it where the person put it.
+    for other in ["--view fit:isometric --width 641 --height 480", "--view fit:top --width 640 --height 480"] {
+        let e = line(
+            files_closed(&base),
+            &format!("view layout-labels --field {field} {other} --project root:work/p --json"),
+        );
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let result = e.result.unwrap();
+        assert_eq!(find(&result, "moved"), Some(&n(0.)), "{other}");
+        let elsewhere: &[String] = if other.contains("isometric") { &added[..1] } else { &[] };
+        assert_eq!(list(&result, "elsewhere"), elsewhere, "{other}");
+    }
+    // The layouts since then have not touched it.
+    let after = lay_out();
+    assert_eq!(find(&after, "moved"), Some(&n(1.)));
+    // Another one is pinned where it stands. It stays there too, and nothing else moves.
+    let pin = format!("view edit-label --label {} --view fit:isometric --pinned true", added[1]);
+    let e = line(files_closed(&base), &format!("{pin} --project root:work/p --json"));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let pinned = lay_out();
+    assert_eq!((find(&pinned, "moved"), list(&pinned, "elsewhere").len()), (Some(&n(2.)), 0));
+    assert_eq!(find(&pinned, "label_set_digest"), find(e.result.as_ref().unwrap(), "label_set_digest"));
+    (base, dir, field, [label.clone(), source])
+}
+
+#[test]
+fn a_label_that_a_person_moved_stays_and_the_others_make_room() {
+    let (base, dir, field, [label, source]) = placed_by_hand("labels-by-hand");
+    let before = journal_headers(&dir).len();
+    let refused = |command: &str, why: &str| {
+        let e = line(files_closed(&base), &format!("{command} --project root:work/p --json"));
+        assert_eq!(e.outcome, Outcome::Failed, "{command}: {e:?}");
+        assert!(format!("{e:?}").contains(why), "{command}: {e:?}");
+    };
+    refused(&format!("view add-label --source {field} --template deviation"), "NotLabelable");
+    refused(&format!("view add-label --source {label} --template deviation"), "NotLabelable");
+    refused(&format!("view add-label --source {source} --template name,deviation"), "AlreadyLabelled");
+    refused(&format!("view edit-label --label {field} --view main --at 0.5 --at 0.5"), "UnknownLabel");
+    refused(&format!("view edit-label --label {label} --view fit:top --at 0.5 --at 0.5"), "no size of its own");
+    refused(&format!("view edit-label --label {label} --view main --width 640 --height 480"), "belong to at");
+    refused(&format!("view layout-labels --field {field} --view nowhere --width 640 --height 480"), "UnknownView");
+    assert_eq!(journal_headers(&dir).len(), before);
+    // In a viewport the size is that of the view.
+    let run = |command: &str| {
+        let e = line(files_closed(&base), &format!("{command} --project root:work/p --json"));
+        assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+        e.result.unwrap()
+    };
+    let digest = |v: &V| find(v, "label_set_digest").cloned();
+    // A saved view is the same one by its name and by its ID, and after it got another name.
+    let saved = run("view save-view --viewport main --name Front");
+    let id = text_at(&saved, &["view_id"]).unwrap();
+    run(&format!("view edit-label --label {label} --view Front --at 0.5 --at 0.25 --width 640 --height 480"));
+    let moved = |view: &str| {
+        let result = run(&format!("view layout-labels --field {field} --view {view} --width 640 --height 480"));
+        find(&result, "moved").cloned()
+    };
+    assert_eq!((moved("Front"), moved(&id)), (Some(n(1.)), Some(n(1.))));
+    run(&format!("view rename-view --view-id {id} --name Side"));
+    assert_eq!(moved("Side"), Some(n(1.)));
+    // `fit:best` finds the same corner for the layout as for the picture.
+    run(&format!("view edit-label --label {label} --view fit:best --at 0.5 --at 0.25 --width 640 --height 480"));
+    assert_eq!(moved("fit:best"), Some(n(1.)));
+    let there = run(&format!("view edit-label --label {label} --view main --at 0.5 --at 0.25"));
+    let named = run(&format!("view edit-label --label {label} --template name,deviation"));
+    assert_ne!(digest(&there), digest(&named));
+    let gone = run(&format!("view remove-label --label {label}"));
+    assert_ne!(digest(&named), digest(&gone));
+    refused(&format!("view remove-label --label {label}"), "UnknownLabel");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The picture has the labels where the layout and the person put them.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_picture_has_the_labels_where_they_were_put() {
+    let (base, dir, field, _) = placed_by_hand("labels-by-hand-drawn");
+    let shot = |width: f64| {
+        let overlays = obj(&[("legend", V::Bool(true)), ("labels", V::Bool(true))]);
+        let params = obj(&[
+            ("view", text("fit:isometric")),
+            ("width", n(width)),
+            ("height", n(480.)),
+            ("field", text(&field)),
+            ("overlays", overlays),
+        ]);
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        if let Ok(to) = std::env::var("MOVED_PNG") {
+            let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+            std::fs::write(format!("{to}-{width}.png"), png).unwrap();
+        }
+        let m = manifest(&dir, &e);
+        let V::Arr(labels) = &m["labels"] else { panic!() };
+        let by_hand = labels.iter().filter(|l| text_at(l, &["placed_by"]).as_deref() == Some("person")).count();
+        assert!(labels.iter().all(|l| find(l, "shown") == Some(&V::Bool(true))), "{labels:?}");
+        (by_hand, format!("{:?}", m.get("hints")))
+    };
+    assert_eq!(shot(640.), (2, "None".to_owned()));
+    let (by_hand, hints) = shot(800.);
+    assert!(by_hand == 0 && hints.contains("another camera or size"), "{hints}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// `overlays.labels`: the labels of the extremes stand beside the part with the values of the field, each with
 /// its line, and the manifest says what they say. Those of another field are not in the picture.
 #[test]
@@ -1534,17 +1681,15 @@ fn a_screenshot_has_the_labels_of_its_field() {
     };
     let shown: Vec<_> = labels.iter().map(largest).collect();
     let V::Obj(legend) = &m["legend"] else { panic!() };
-    let Some(V::Num(metres)) = find(&legend["facts"], "largest_m") else { panic!() };
-    let wanted = format!("{:.4}", metres * 1000.);
-    assert!(
-        shown.iter().any(|t| t.trim_start_matches(['+', '-']) == wanted.trim_start_matches('-')),
-        "{shown:?} {wanted}"
-    );
+    let Some(V::Num(metres)) = find(&legend["facts"], "largest_deviation_m") else { panic!() };
+    // With its sign, as at the label.
+    let wanted = format!("{:+.4}", metres * 1000.);
+    assert!(shown.contains(&wanted), "{shown:?} {wanted}");
     assert_ne!(picture, shot(&field, false).0);
     let counts = |m: &BTreeMap<String, V>| ["all", "covered", "hidden"].map(|k| find(&m["label_counts"], k).cloned());
     assert_eq!(counts(&m), [labels.len() as f64, 0., 0.].map(|n| Some(V::Num(n))));
     // The scan is of the outside only, so its walls are seen from behind.
-    let back = "Hatched or dull: back of a surface";
+    let back = "Grey with slanted lines: back of a surface";
     assert_eq!(words(find(&m["legend"], "remarks").unwrap()), [back]);
     // From the front the points lie behind a wall of the part: said at the label and in the legend.
     let (behind, m, _) = shot_from(&field, true, "fit:front");
@@ -1603,5 +1748,197 @@ fn the_map_that_was_set_last_is_the_one_that_is_shown() {
         assert!(largest.contains(&format!(" {unit}")), "{i}: {facts:?}");
         assert_eq!(find(&m, "alignments").map(|a| format!("{a:?}").contains(&fields[i].0)), Some(true), "{i}: {m:?}");
     }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// `fit:best` looks from the corner that shows the largest deviations and most of the front, and says which it is.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_best_corner_shows_the_front() {
+    let base = temp_dir("capture-best");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let hill = |x: f64, y: f64| 0.0008 * (x * 160.).sin() * (y * 110. + 0.6).cos() - 0.00005;
+    corner(&base.join("in/scan.3mf"), 61, hill, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.002).0;
+    let shot = |view: &str| {
+        let mut params = picture(Some(&field), true);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.insert("view".to_owned(), text(view));
+        p.extend([("width".to_owned(), n(1280.)), ("height".to_owned(), n(720.))]);
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        (manifest(&dir, &e), e.result.unwrap(), png)
+    };
+    let explains = |m: &BTreeMap<String, V>| {
+        find(&m["legend"], "remarks").is_some_and(|r| words(r).iter().any(|w| w.contains("back of a surface")))
+    };
+    // The block was scanned on its top, front and left.
+    let (m, result, png) = shot("fit:best");
+    let direction = find(&result, "direction").unwrap();
+    assert_eq!(text_at(direction, &["from"]).as_deref(), Some("-x-y+z"));
+    assert_eq!(&m["direction"], direction);
+    let V::Arr(places) = find(direction, "places").unwrap() else { panic!() };
+    let of = |p: &V| (matches!(find(p, "deviation_m"), Some(V::Num(v)) if *v > 0.), text_at(p, &["sight"]).unwrap());
+    assert_eq!(places.iter().map(of).collect::<Vec<_>>(), [(false, "seen".into()), (true, "seen".into())]);
+    // No back is seen from there, so the key does not explain one.
+    assert!(!explains(&m));
+    let (m, result, _) = shot("fit:isometric");
+    assert!(!m.contains_key("direction") && find(&result, "direction").is_none());
+    assert!(explains(&m));
+    // The same comparison as the window shows it.
+    let mut params = picture(None, false);
+    let V::Obj(p) = &mut params else { panic!() };
+    p.insert("view".to_owned(), text("fit:best"));
+    let e = send(&mut files(&base), SHOT, params);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let shown = e.result.unwrap();
+    let direction = find(&shown, "direction").unwrap();
+    assert_eq!(text_at(direction, &["from"]).as_deref(), Some("-x-y+z"));
+    // The nominal is in this picture too, and it lies over the dent.
+    let V::Arr(places) = find(direction, "places").unwrap() else { panic!() };
+    assert_eq!(places.iter().map(of).collect::<Vec<_>>(), [(false, "hidden".into()), (true, "seen".into())]);
+    if let Ok(to) = std::env::var("BEST_PNG") {
+        std::fs::write(format!("{to}.all.png"), object(&dir, &text_at(&shown, &["image_digest"]).unwrap())).unwrap();
+    }
+    if let Ok(to) = std::env::var("BEST_PNG") {
+        std::fs::write(to, png).unwrap();
+    }
+    // The same scan with its triangles the other way round: seen from the same side, and the picture says why it is grey.
+    let turned = done(&base, "mesh.invert_normals@1", obj(&[("mesh", text(&scan))]));
+    let V::Arr(made) = find(&turned, "outputs").unwrap() else { panic!() };
+    let inwards = text_at(&made[0], &["element"]).unwrap();
+    let field = field_in(&base, (&inwards, &nominal), "none", 0.002).0;
+    let mut params = picture(Some(&field), true);
+    let V::Obj(p) = &mut params else { panic!() };
+    p.insert("view".to_owned(), text("fit:best"));
+    p.extend([("width".to_owned(), n(1280.)), ("height".to_owned(), n(720.))]);
+    let e = send(&mut files(&base), SHOT, params);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let (m, result) = (manifest(&dir, &e), e.result.unwrap());
+    assert_eq!(text_at(&result, &["direction", "from"]).as_deref(), Some("-x-y+z"));
+    let said = words(find(&m["legend"], "remarks").unwrap());
+    assert!(
+        said.contains(&"The triangles of scan and reference face opposite ways".to_owned()) && explains(&m),
+        "{said:?}"
+    );
+    assert!(words(find(&result, "notes").unwrap()).iter().any(|w| w.contains("mesh invert-normals")));
+    // A film names its views.
+    let views = V::Arr(vec![text("fit:best"), text("fit:top")]);
+    let mut path = turntable(1., &[]);
+    let V::Obj(p) = &mut path else { panic!() };
+    p.retain(|k, _| ["width", "height"].contains(&k.as_str()));
+    p.extend([("views".to_owned(), views), ("frames_per_segment".to_owned(), n(2.))]);
+    for film in [turntable(2., &[("start_view", text("fit:best"))]), path] {
+        let e = send(&mut files(&base), RENDER, film);
+        assert!(format!("{e:?}").contains("fit:best is for one picture"), "{e:?}");
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Lines on what is below nominal, for a grey print: on the part and in the key, only when they are asked for, in both
+/// looks and in a film.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn what_is_below_nominal_can_have_lines() {
+    let base = temp_dir("capture-below");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let hill = |x: f64, y: f64| 0.0008 * (x * 160.).sin() * (y * 110. + 0.6).cos() - 0.00005;
+    corner(&base.join("in/scan.3mf"), 121, hill, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.002).0;
+    let mark = ("mark_below_nominal", V::Bool(true));
+    let shot = |legend, more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), legend);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        (manifest(&dir, &e), png)
+    };
+    // Pixels right of the text that differ, and whether as many stayed as they were: the colours between the lines.
+    let on_part = |a: &[u8], b: &[u8]| {
+        let read = |png: &[u8]| {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png.to_vec())).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut rgba).unwrap();
+            (reader.info().width as usize, rgba)
+        };
+        let ((wide, a), (_, b)) = (read(a), read(b));
+        let right = |(i, _): &(usize, _)| i % wide > wide / 2;
+        let coloured = |p: &[u8]| p[0].abs_diff(p[2]) > 20;
+        let pairs = a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate().filter(right);
+        let (other, same): (Vec<_>, Vec<_>) = pairs.map(|(_, p)| p).partition(|(a, b)| a != b);
+        (other.len(), same.iter().filter(|(a, _)| coloured(a)).count() > other.len() / 2)
+    };
+    let under = |m: &BTreeMap<String, V>| -> Vec<bool> {
+        let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
+        rows.iter().map(|r| find(r, "under_lines") == Some(&V::Bool(true))).collect()
+    };
+    let says = |m: &BTreeMap<String, V>| {
+        words(find(&m["legend"], "remarks").unwrap()).contains(&"Level lines: bands below nominal".to_owned())
+    };
+    let (plain, first) = shot(true, &[]);
+    let (off, again) = shot(true, &[("mark_below_nominal", V::Bool(false))]);
+    assert!(first == again && !says(&plain) && !off.contains_key("below_nominal") && !under(&plain).contains(&true));
+    let (lined, png) = shot(true, std::slice::from_ref(&mark));
+    assert!(says(&lined) && png != first && lined.contains_key("below_nominal"));
+    assert_eq!(under(&lined), [false, false, false, true, true]);
+    // The lines are on the part, and between them nothing changed.
+    let (changed, colours_stay) = on_part(&first, &png);
+    assert!(changed > 2000 && colours_stay, "{changed}");
+    let bytes = fid_canon::to_canonical_bytes(&lined["legend"]).unwrap();
+    assert_eq!(lined["legend_digest"], text(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0).as_str()));
+    // The value farthest from nominal is the one below it.
+    let Some(V::Num(largest)) = find(find(&lined["legend"], "facts").unwrap(), "largest_deviation_m") else { panic!() };
+    assert!(*largest < -0.0008, "{largest}");
+    // Without a legend the notes say it.
+    let (noted, _) = shot(false, std::slice::from_ref(&mark));
+    assert!(words(&noted["facts"]).contains(&"Level lines: bands below nominal".to_owned()));
+    let (real, png) = shot(true, &[mark.clone(), ("look", text("realistic"))]);
+    let (_, without) = shot(true, &[("look", text("realistic"))]);
+    assert!(on_part(&without, &png).0 > 2000);
+    assert!(says(&real) && under(&real) == under(&lined));
+    let size = [("width", n(640.)), ("height", n(480.))];
+    let film = |more: &[(&str, V)]| {
+        let shown = [&[("field", text(&field)), ("legend", V::Bool(true))], &size[..], more].concat();
+        let e = send(&mut files(&base), RENDER, turntable(2., &shown));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let V::Arr(frames) = &m["frames"] else { panic!() };
+        let frames: Vec<_> = frames.iter().map(|f| object(&dir, &text_at(f, &["image"]).unwrap())).collect();
+        (m, frames)
+    };
+    let ((m, lined), (_, plain)) = (film(std::slice::from_ref(&mark)), film(&[]));
+    assert!(says(&m));
+    for (a, b) in plain.iter().zip(&lined) {
+        let (changed, colours_stay) = on_part(a, b);
+        assert!(changed > 1000 && colours_stay, "{changed}");
+    }
+    if let Ok(to) = std::env::var("BELOW_PNG") {
+        for (i, (w, h)) in [(1600., 900.), (800., 450.), (1890., 1063.), (4096., 2304.)].into_iter().enumerate() {
+            // The realistic look has a limit of size on a computer without a graphics card.
+            for look in ["measuring", "realistic"].into_iter().take(if w > 4000. { 1 } else { 2 }) {
+                let size = [("width", n(w)), ("height", n(h)), ("view", text("fit:isometric")), ("look", text(look))];
+                std::fs::write(format!("{to}-{i}-{look}.png"), shot(true, &[&[mark.clone()], &size[..]].concat()).1)
+                    .unwrap();
+            }
+        }
+    }
+    // A continuous map has no bands that a line could stand for. Without a field the picture would show it.
+    let ramp = r#"{"mode":"continuous","edges_m":["-0.0002","0.0002"],"display_unit":"mm","palette":{"id":"pal.cont.seq-cvd","version":1},"out_of_range":"clamp_hatch"}"#;
+    let ramp = fid_canon::parse(ramp.as_bytes()).unwrap();
+    done(&base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", ramp)]));
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.insert(mark.0.to_owned(), mark.1);
+    let e = send(&mut files(&base), SHOT, shot);
+    assert!(format!("{e:?}").contains("needs a colour map with bands"), "{e:?}");
     std::fs::remove_dir_all(base).unwrap();
 }

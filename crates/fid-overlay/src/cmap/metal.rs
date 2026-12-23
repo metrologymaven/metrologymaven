@@ -69,7 +69,7 @@ impl Metal {
 
 /// Whether a linear colour is that of an sRGB code: nearer to it than to the codes beside it. Colours come here
 /// from conversions that differ in the last digits.
-fn is_same(colour: Rgb, code: [u8; 3]) -> bool {
+pub(super) fn is_same(colour: Rgb, code: [u8; 3]) -> bool {
     let near = |(i, x): (usize, f32)| {
         let beside = |d: i16| {
             let mut c = code;

@@ -37,6 +37,10 @@ pub enum Paint {
     NoData = 5,
     /// Data outside its tolerance limits: the colour under crossed lines, [`outside_mark`].
     Outside = 9,
+    /// Data below nominal, under level lines, [`level_mark`], so that a grey print shows on which side it lies.
+    Below = 129,
+    /// The same outside its tolerance limits: the crossed lines of [`Paint::Outside`] over the level ones.
+    OutsideBelow = 137,
     /// Data of one band that the realistic look shows as a material. Lit like [`Paint::Lit`], but its back is that of
     /// data.
     Metal = 64,
@@ -58,6 +62,14 @@ pub fn outside_mark(x: u32, y: u32) -> Option<f32> {
     } else {
         across.iter().any(|a| matches!(*a, 2 | 11)).then_some(1.)
     }
+}
+
+/// The level lines of [`Paint::Below`] in a row of the picture, as linear grey; none where the colour of the band is
+/// seen. Black on a light colour and white on a dark one. `width` is half the width of a line in pixels, which a
+/// renderer takes from the size of the picture.
+pub fn level_mark(y: u32, width: u32, colour: Rgb) -> Option<f32> {
+    let tone = 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+    (y / width.max(1) % 7 < 2).then_some(if tone < 0.16 { 1. } else { 0. })
 }
 
 /// The second colour of the chequer of [`Paint::NoData`], in each linear channel (sRGB `0x60`).
