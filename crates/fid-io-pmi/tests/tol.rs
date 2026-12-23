@@ -847,6 +847,11 @@ fn ac19_a_callout_is_compared_and_never_taken_over() {
         "FCF\\w⌖\\w⌀0.1Ⓜ\\wA-B\\wC",
         "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wBⓂ\\wC",
         "FCF\\w⌖\\w⌀0.1Ⓜ/25\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ CZ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1ⓂⓇ\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0.1Ⓜ 0.3 MAX\\wA\\wB\\wC",
+        "FCF\\w⌖\\w⌀0,2Ⓜ\\wA\\wB\\wC",
+        "⌖\\w⌀0.9Ⓜ\\wA\\wB\\wC",
     ];
     let more = [
         "FCF\\w⌖\\w⌀0.1Ⓜ\\wA\\wB\\wC\\n⌀0.05Ⓜ\\wA",
@@ -866,6 +871,16 @@ fn ac19_a_callout_is_compared_and_never_taken_over() {
             assert_eq!(t.segments[0].value.quantity.text(), "0.1");
         }
     }
+    // Something unknown does not hide a wrong value.
+    assert_eq!(doubts(&t(100, "FCF\\w⌖\\w⌀0.7Ⓜ ⓧ\\wA\\wB\\wC")), [DIFFERS, MORE]);
+    // What the callout lacks.
+    let data = |changes: &[(&str, &str)]| {
+        let more = callout(100, &coded(good));
+        doubts(&only(&with(&with(&text, &[("#103=", &more)]), changes)))
+    };
+    assert_eq!(data(&[(MMC, &format!("{MMC}.,.RECIPROCITY_REQUIREMENT"))]), [DIFFERS]);
+    assert_eq!(data(&[(MMC, &format!("{MMC}.,.COMMON_ZONE"))]), [DIFFERS]);
+    assert_eq!(data(&[(",#51,$)", ",#51,(SIMPLE_DATUM_REFERENCE_MODIFIER(.TRANSLATION.)))")]), [DIFFERS]);
     // A long text is told and not compared.
     assert_eq!(doubts(&t(100, &format!("{good}{}", " ".repeat(5000)))), [MORE]);
     // Beside a text that the result has already it says nothing new.
@@ -902,6 +917,9 @@ fn ac19_callouts_of_presentations_and_composite_frames() {
     assert_eq!(t(&[110], both_rows), none);
     assert_eq!(t(&[100, 110], "FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC\\n⌀0.25\\wA"), [DIFFERS]);
     assert_eq!(t(&[100, 110], &format!("{both_rows}\\n⌀0.1\\wA")), [MORE]);
+    // In another order, and with a row less than the data has.
+    assert_eq!(t(&[100, 110], "FCF\\w⌖\\w⌀0.2\\wA\\n⌀0.5\\wA\\wB\\wC"), [DIFFERS]);
+    assert_eq!(t(&[100], "FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC"), [DIFFERS]);
     let left = |text: &str| {
         let g = graph(text);
         let (dims, datums) = (map_dimensions(&g, &DIGEST).unwrap(), map_datums(&g, &DIGEST).unwrap());
@@ -960,4 +978,34 @@ fn ac18_texts_at_datums_and_contradictions() {
 fn one_in_mm(text: &str) -> String {
     let (before, after) = text.split_once("#9252=").unwrap();
     format!("{before}#9252={}", with(after, &[("#8506", "#12")]))
+}
+
+#[test]
+fn ac20_callouts_and_texts_do_not_run_away() {
+    let position = file("tol/position_mmc_abc.stp");
+    let prop = |i: usize, on: u64, name: [&str; 2], text: &str| {
+        format!(
+            "#{i}0=PROPERTY_DEFINITION('{}','',#{on});\n#{i}1=PROPERTY_DEFINITION_REPRESENTATION(#{i}0,#{i}2);\n\
+             #{i}2=REPRESENTATION('',(#{i}3),#12);\n#{i}3=DESCRIPTIVE_REPRESENTATION_ITEM('{}','{text}');\n",
+            name[0], name[1]
+        )
+    };
+    let callout = ["pmi validation property", "equivalent unicode string"];
+    let long = "y ".repeat(2000);
+    // Many texts on one aspect, and many words beside many texts.
+    let aspect: String =
+        (0..1500).map(|i| prop(1000 + i, 44, callout, &format!("NOTE\\\\w{i} {}", "z ".repeat(400)))).collect();
+    let texts: String = (0..100).map(|i| prop(1000 + i, 43, ["semantic text", ""], &long)).collect();
+    let words: String = (0..16).map(|i| prop(2000 + i, 100, callout, &"NOTE\\\\wy\\\\x".repeat(400))).collect();
+    let start = std::time::Instant::now();
+    for more in [aspect, texts + &words] {
+        let g = graph(&with(&position, &[("#103=", &(more + "#103="))]));
+        let datums = map_datums(&g, &DIGEST).unwrap();
+        match map_tolerances(&g, &datums, &DIGEST) {
+            Ok(_) | Err(PmiError::LimitExceeded { .. }) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    // Generous for a debug build: before the fix it was minutes.
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }

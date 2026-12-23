@@ -1039,26 +1039,73 @@ fn a_callout_is_compared_with_the_dimension() {
         (pm, "DIM\\w⌀20. \\u+.1\\n-.05\\u", &[]),
         (pm, "DIM\\w4X ⌀20.00 +0.10 -0.05", &[]),
         (pm, "DIM\\w20 +0.1/-0.05", &[]),
-        (pm, "DIM\\w⌀20 ±0.1", &[differs, more]),
-        (pm, "DIM\\w⌀20 +0.1 -0", &[differs, more]),
-        (pm, "DIM\\w⌀20 -0.1 +0.05", &[differs, more]),
+        (pm, "DIM\\w⌀20,0 +0,1/-0,05", &[]),
+        (pm, "DIM\\wΦ20 mm +0.1 -0.05 mm", &[]),
+        (pm, "DIM\\w4×⌀20mm +0.1 -0.05", &[]),
+        (pm, "DIM\\w⌀20.1\\n19.95", &[]),
+        (pm, "DIM\\w⌀19.95-20.1", &[]),
+        (pm, "DIM\\w⌀20 +0.1 -0.05 [.787 +.004 -.002]", &[]),
+        (pm, "DIM\\w⌀20 ±0.1", &[differs]),
+        (pm, "DIM\\w⌀20 +0.1 -0", &[differs]),
+        (pm, "DIM\\w⌀20 -0.1 +0.05", &[differs]),
         (pm, "DIM\\w⌀20", &[differs]),
-        (pm, "DIM\\w⌀25 +0.1 -0.05", &[differs, more]),
+        (pm, "DIM\\w⌀25 +0.1 -0.05", &[differs]),
         (pm, "DIM\\wR20 +0.1 -0.05", &[differs]),
+        (pm, "DIM\\w↧20 +0.1 -0.05", &[differs]),
+        (pm, "DIM\\w⌀20 in +0.1 -0.05", &[differs]),
         (pm, "DIM\\w[⌀20] +0.1 -0.05", &[differs]),
         (pm, "DIM\\w(⌀20 +0.1 -0.05)", &[differs]),
         (pm, "DIM\\w⌀20 +0.1 -0.05 THRU", &[more]),
         (pm, "DIM\\w⌀20 +0.1 -0.05 ↧35 ±1", &[more]),
+        (pm, "DIM\\w2X \\u↧\\n⌀ \\u35\\n20\\u±1\\n+0.1 -0.05", &[more]),
+        (pm, "DIM\\w⌀35 +0.1 -0.05 ↧20 ±1", &[differs, more]),
+        (pm, "DIM\\w⌀99 M6x1", &[differs, more]),
         (pm, "DIM\\w2 XM20 x 0.5-6g", &[more]),
-        (pm, "TXT\\wBOTH ENDS", &[differs, more]),
+        (pm, "DIM\\wM20", &[more]),
+        (pm, "DIM\\w1/4-20 UNC", &[more]),
+        (pm, "TXT\\wBOTH ENDS", &[more]),
         ("dim/fit_h7.stp", "DIM\\w⌀20 H7", &[]),
-        ("dim/fit_h7.stp", "DIM\\w⌀20 H8", &[differs, more]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20H7", &[]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20 H8", &[differs]),
         ("dim/fit_h7.stp", "DIM\\w⌀20", &[differs]),
         ("dim/basic_only.stp", "DIM\\w[25.]", &[]),
         ("dim/basic_only.stp", "DIM\\w25", &[]),
-        ("dim/basic_only.stp", "DIM\\w25 ±0.2", &[more]),
+        // The data has lost the tolerance.
+        ("dim/basic_only.stp", "DIM\\w25 ±0.2", &[differs]),
     ];
     for (fixture, text, want) in cases {
         assert_eq!(with_callout(fixture, text), (want.to_vec(), !want.is_empty()), "{fixture} {text}");
     }
+}
+
+#[test]
+fn a_callout_of_two_sizes_and_an_angle() {
+    // A depth of 8 beside the diameter of 20, with one callout about both.
+    let made = |text: &str| {
+        let coded = text.replace('⌀', "\\X2\\2300\\X0\\").replace('↧', "\\X2\\21A7\\X0\\").replace('±', "\\X\\B1");
+        let more = format!(
+            "#170=DIMENSIONAL_LOCATION('linear distance','',#40,#41);\n\
+             #171=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(50.),#10)REPRESENTATION_ITEM('nominal value'));\n\
+             #172=SHAPE_DIMENSION_REPRESENTATION('',(#171),#12);\n#173=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#170,#172);\n\
+             #174=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.2),#10);\n#175=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.2),#10);\n\
+             #176=TOLERANCE_VALUE(#174,#175);\n#177=PLUS_MINUS_TOLERANCE(#176,#170);\n\
+             #150=PROPERTY_DEFINITION('pmi validation property','',#158);\n\
+             #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+             #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{coded}');\n\
+             #158=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#159,$);\n#159=DRAUGHTING_CALLOUT('',());\n\
+             #160=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#60,$,#159);\n\
+             #161=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#170,$,#159);\n#60="
+        );
+        let o = map(&file("dim/dia_pm.stp").replacen("#60=", &more, 1));
+        assert_eq!(o.characteristics.len(), 2);
+        let doubts = |i: usize| o.characteristics[i].doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>();
+        (doubts(0), doubts(1))
+    };
+    let (differs, none) = (vec!["differs_from_callout"], vec![]);
+    assert_eq!(made("⌀20 +0.1 -0.05 ↧50 ±0.2"), (none.clone(), none.clone()));
+    assert_eq!(made("⌀ ↧ 20 50 +0.1 -0.05 ±0.2"), (none.clone(), none.clone()));
+    // Tolerances exchanged, sizes exchanged, one of them wrong.
+    assert_eq!(made("⌀20 ±0.2 ↧50 +0.1 -0.05"), (differs.clone(), differs.clone()));
+    assert_eq!(made("⌀50 ±0.2 ↧20 +0.1 -0.05"), (differs.clone(), differs.clone()));
+    assert_eq!(made("⌀20 +0.1 -0.05 ↧50 ±0.3"), (none, differs));
 }

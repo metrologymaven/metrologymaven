@@ -13,10 +13,10 @@ use fid_gdt::chars::model::charac::ToleranceLimits;
 use fid_gdt::chars::model::enums::{ExtentValue, MaterialModifier};
 use fid_gdt::chars::model::fcf::{Extent, Patch, PerUnit, ZoneShape};
 use fid_gdt::chars::model::{CharacteristicKind, Length, QifKind};
-use fid_geo_frame::units::{AngleUnit, AuthoredQuantity, Unit};
+use fid_geo_frame::units::{AngleUnit, AuthoredQuantity, LengthUnit, Unit};
 use fid_io_reg::UntrustedText;
 use fid_io_step::StepText;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The name of the remark that has the text of a callout.
 pub const REMARK: &str = "callout";
@@ -118,7 +118,8 @@ pub(crate) fn blocks(text: &str) -> Vec<Block> {
             };
             Some((*t, after))
         });
-        let (tag, body) = tag.map_or((None, part), |(t, b)| (Some(t), b));
+        let symbol = part.split("\\w").next().is_some_and(|f| kinds(f.trim()).is_some());
+        let (tag, body) = tag.map_or((symbol.then_some("FCF"), part), |(t, b)| (Some(t), b));
         let rows = |body: &str| -> Vec<Vec<String>> {
             let field = |f: &str| f.replace("\\u", " ").trim().to_string();
             let split = |r: &str| r.split("\\w").map(field).collect();
@@ -188,9 +189,15 @@ fn is_letter(c: char) -> bool {
     c.is_alphabetic() && !('Ⓐ'..='ⓩ').contains(&c)
 }
 
+/// A unit or a fit that is written behind a number without a space.
+fn suffix(tail: &str) -> Option<&str> {
+    let word = tail.split(|c: char| !c.is_ascii_alphanumeric()).next()?;
+    (matches!(word, "mm" | "MM" | "in" | "IN") || is_fit(word)).then_some(word)
+}
+
 /// The signs of sizes. Exporters use several characters for one.
 fn size_sign(rest: &str) -> Option<(&'static str, usize)> {
-    const DIAMETER: &[char] = &['⌀', '∅', 'Ø', 'ø'];
+    const DIAMETER: &[char] = &['⌀', '∅', 'Ø', 'ø', 'Φ', 'φ', 'ϕ'];
     let first = rest.chars().next()?;
     if DIAMETER.contains(&first) {
         return Some(("⌀", first.len_utf8()));
@@ -203,7 +210,30 @@ fn size_sign(rest: &str) -> Option<(&'static str, usize)> {
     ["R", "SR", "CR"].into_iter().find(|s| *s == letters).map(|s| (s, s.len()))
 }
 
-fn tokens(text: &str) -> Vec<Token> {
+/// The token of a number that a thread or a fraction begins with, and what is behind it.
+fn code(rest: &str) -> Option<(String, &str)> {
+    let end = |s: &str| s.find(char::is_whitespace).unwrap_or(s.len());
+    let (word, tail) = rest.split_at_checked(end(rest))?;
+    let number = word.strip_prefix('M').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
+    if number {
+        // `M3 x 0.5-6g`: the pitch is no size.
+        let pitch = tail.trim_start().strip_prefix(['x', 'X']).map(str::trim_start);
+        let pitch = pitch.filter(|p| p.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
+        return Some(match pitch.and_then(|p| p.split_at_checked(end(p))) {
+            Some((p, tail)) => (format!("{word} x {p}"), tail),
+            None => (word.to_string(), tail),
+        });
+    }
+    // `1/4-20`, but not `0.1/25`.
+    let (a, b) = word.split_once('/')?;
+    let whole = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let below: String = b.chars().take_while(char::is_ascii_digit).collect();
+    (whole(a) && !below.is_empty()).then(|| (word.to_string(), tail))
+}
+
+fn tokens(text: &str, frame: bool) -> Vec<Token> {
+    let text = text.replace("+/-", "±").replace('×', "x");
+    let text = text.as_str();
     let mut out: Vec<Token> = Vec::new();
     let mut rest = text;
     let mut sign = Sign::None;
@@ -216,12 +246,20 @@ fn tokens(text: &str) -> Vec<Token> {
             continue;
         }
         let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+        if let Some((word, tail)) = code(rest)
+            .filter(|_| !frame && sign == Sign::None && (digit(rest) || spaced || out.last() == Some(&Token::Count)))
+        {
+            out.push(Token::Word(word));
+            rest = tail;
+            spaced = false;
+            continue;
+        }
         if digit(rest) || (c == '.' && digit(after)) {
             let whole = rest.bytes().take_while(u8::is_ascii_digit).count();
             let tail = rest.get(whole..).unwrap_or_default();
-            let part = tail
-                .strip_prefix('.')
-                .map_or(0, |t| t.bytes().take_while(u8::is_ascii_digit).count().saturating_add(1));
+            // A decimal comma, but not that of a list.
+            let point = tail.strip_prefix('.').or_else(|| tail.strip_prefix(',').filter(|t| digit(t)));
+            let part = point.map_or(0, |t| t.bytes().take_while(u8::is_ascii_digit).count().saturating_add(1));
             let (text, tail) = rest.split_at_checked(whole.saturating_add(part)).unwrap_or((rest, ""));
             let x = tail.trim_start().strip_prefix(['x', 'X']);
             // `4X`, but not `25 x 20` and not `4XY`.
@@ -229,6 +267,10 @@ fn tokens(text: &str) -> Vec<Token> {
             if let (Some(x), true, 0, Sign::None) = (x, counts, part, sign) {
                 out.push(Token::Count);
                 rest = x;
+            } else if let Some(word) = suffix(tail) {
+                out.push(Token::Number { sign, text: text.replace(',', "."), degrees: false });
+                out.push(Token::Word(word.to_string()));
+                rest = tail.get(word.len()..).unwrap_or_default();
             } else if tail.starts_with(is_letter) && !x.is_some_and(digit) {
                 let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
                 let (word, tail) = tail.split_at_checked(end).unwrap_or((tail, ""));
@@ -236,7 +278,7 @@ fn tokens(text: &str) -> Vec<Token> {
                 rest = tail;
             } else {
                 let tail_after = tail.strip_prefix('°');
-                out.push(Token::Number { sign, text: text.to_string(), degrees: tail_after.is_some() });
+                out.push(Token::Number { sign, text: text.replace(',', "."), degrees: tail_after.is_some() });
                 rest = tail_after.unwrap_or(tail);
             }
             sign = Sign::None;
@@ -337,14 +379,34 @@ fn remark(c: &PmiCallout) -> Remark {
     Remark { entity: c.entity, what: REMARK, text: UntrustedText::from_string(text) }
 }
 
-/// Whether one of the remarks has these words.
-fn has_words(remarks: &[&Remark], words: &str) -> bool {
-    let words = plain(words);
-    let found = |r: &&&Remark| r.what != REMARK && matches!(r.what, "text" | "text_on_these_faces" | "modifier");
-    remarks.iter().filter(found).any(|r| {
-        let said = plain(&r.text.as_display().to_string().replace("\\u{a}", " "));
-        format!(" {said} ").contains(&format!(" {words} "))
-    })
+/// The words that a result has as remarks already.
+struct Known {
+    /// Each with a space at both ends.
+    texts: Vec<String>,
+    cost: u64,
+}
+
+impl Known {
+    fn of<'a>(remarks: impl Iterator<Item = &'a Remark>, meter: &mut Meter) -> Result<Known, PmiError> {
+        let mut out = Known { texts: Vec::new(), cost: 1 };
+        for r in remarks {
+            meter.step(1)?;
+            if matches!(r.what, "text" | "text_on_these_faces" | "modifier") {
+                let bytes = u64::try_from(r.text.len()).unwrap_or(u64::MAX);
+                meter.step(bytes)?;
+                meter.charge(TEXT_COST.saturating_mul(bytes).saturating_add(INDEX_COST))?;
+                out.texts.push(format!(" {} ", plain(&r.text.as_display().to_string().replace("\\u{a}", " "))));
+                out.cost = out.cost.saturating_add(bytes.saturating_add(1));
+            }
+        }
+        Ok(out)
+    }
+
+    fn has(&self, words: &str, meter: &mut Meter) -> Result<bool, PmiError> {
+        meter.step(self.cost)?;
+        let words = format!(" {} ", plain(words));
+        Ok(self.texts.iter().any(|t| t.contains(&words)))
+    }
 }
 
 fn of_kind<'a>(graph: &'a PmiGraph, c: &'a PmiCallout, kind: PmiKind) -> impl Iterator<Item = u64> + 'a {
@@ -425,48 +487,205 @@ fn dim_remarks(out: &mut DimMapOut, at: (u8, usize)) -> Option<(&mut Vec<Remark>
     }
 }
 
-/// Whether a dimension is in the numbers of a callout. Marks those that are its own.
-fn in_numbers(d: &Shown<'_>, all: &[Token], used: &mut BTreeSet<usize>) -> bool {
-    let mut find = |fits: &dyn Fn(Sign, f64, f64) -> bool| {
-        let mut any = false;
-        for (i, t) in all.iter().enumerate() {
-            let Token::Number { sign, text, degrees } = t else { continue };
-            let unit = match (d.unit, degrees) {
-                (Unit::Length(_), true) => continue,
-                (Unit::Angle(_), true) => Unit::Angle(AngleUnit::Deg),
-                (unit, _) => unit,
-            };
-            if si(text, unit).is_some_and(|(v, half)| fits(*sign, v, half)) {
-                used.insert(i);
-                any = true;
+/// The deviations of an entry, below and above.
+type Deviations = (Option<String>, Option<String>);
+
+/// A size of a callout with what belongs to it.
+#[derive(Debug, Default)]
+struct Entry {
+    sign: Option<&'static str>,
+    depth: bool,
+    text: String,
+    degrees: bool,
+    /// A unit that is written behind it.
+    unit: Option<Unit>,
+    /// A number that follows with a stroke: a second limit, or a deviation below.
+    joined: Option<String>,
+    deviations: Option<Deviations>,
+    fit: Option<String>,
+    /// `MAX` (true) or `MIN`.
+    side: Option<bool>,
+    brackets: bool,
+    parentheses: bool,
+}
+
+#[derive(Debug, Default)]
+struct Entries {
+    all: Vec<Entry>,
+    /// Words that belong to no size.
+    words: BTreeSet<String>,
+    /// There is a sign or a number that was not understood.
+    unknown: bool,
+}
+
+impl Entries {
+    /// Gives the last sizes the deviations that follow them. In a stacked callout several sizes
+    /// come first and then the deviations of each.
+    fn give(&mut self, deviations: &mut Vec<Deviations>) {
+        let free = self.all.iter_mut().filter(|e| e.deviations.is_none() && e.joined.is_none());
+        let mut free: Vec<&mut Entry> = free.collect();
+        let from = free.len().saturating_sub(deviations.len());
+        self.unknown |= free.len() < deviations.len();
+        for (e, d) in free.drain(from..).zip(deviations.drain(..)) {
+            e.deviations = Some(d);
+        }
+        deviations.clear();
+    }
+
+    fn of(tokens: Vec<Token>) -> Entries {
+        let mut out = Entries::default();
+        let mut marks: VecDeque<Option<&'static str>> = VecDeque::new();
+        let mut open: Vec<Deviations> = Vec::new();
+        let (mut brackets, mut parentheses) = (false, false);
+        for t in tokens {
+            match t {
+                Token::Number { sign: Sign::None, text, degrees } => {
+                    let zero = text.parse() == Ok(0.0f64);
+                    match open.last_mut() {
+                        Some((low @ None, _)) if zero => *low = Some(text),
+                        Some((_, up @ None)) if zero => *up = Some(text),
+                        _ => {
+                            out.give(&mut open);
+                            let mark = marks.pop_front();
+                            let depth = mark == Some(None);
+                            let sign = mark.flatten();
+                            out.all.push(Entry {
+                                sign,
+                                depth,
+                                text,
+                                degrees,
+                                brackets,
+                                parentheses,
+                                ..Entry::default()
+                            });
+                        }
+                    }
+                }
+                Token::Number { sign: Sign::Joined, text, .. } => {
+                    match out.all.last_mut().filter(|e| e.joined.is_none() && open.is_empty()) {
+                        Some(e) => e.joined = Some(text),
+                        None => out.unknown = true,
+                    }
+                }
+                Token::Number { sign: Sign::Both, text, .. } => open.push((Some(text.clone()), Some(text))),
+                Token::Number { sign: Sign::Plus, text, .. } => match open.last_mut() {
+                    Some((Some(_), up @ None)) => *up = Some(text),
+                    _ => open.push((None, Some(text))),
+                },
+                Token::Number { sign: Sign::Minus, text, .. } => match open.last_mut() {
+                    Some((low @ None, _)) => *low = Some(text),
+                    _ => open.push((Some(text), None)),
+                },
+                Token::Count => {}
+                Token::Size(s) => marks.push_back(Some(s)),
+                Token::Symbol('↧') => marks.push_back(None),
+                Token::Symbol('⌴' | '⌵' | '/') => {}
+                Token::Symbol(c @ ('[' | ']')) => brackets = c == '[',
+                Token::Symbol(c @ ('(' | ')')) => parentheses = c == '(',
+                Token::Symbol('"' | '″') if !out.all.is_empty() => {
+                    out.all.iter_mut().rev().take(1).for_each(|e| e.unit = Some(Unit::Length(LengthUnit::In)));
+                }
+                Token::Symbol(_) => out.unknown = true,
+                Token::Word(w) => {
+                    let last = out.all.last_mut();
+                    match (w.to_uppercase().trim_end_matches('.'), last) {
+                        ("X", Some(_)) => {}
+                        ("MM", Some(e)) => e.unit = Some(Unit::Length(LengthUnit::Mm)),
+                        ("IN", Some(e)) => e.unit = Some(Unit::Length(LengthUnit::In)),
+                        ("MAX", Some(e)) if e.side.is_none() => e.side = Some(true),
+                        ("MIN", Some(e)) if e.side.is_none() => e.side = Some(false),
+                        (_, Some(e)) if is_fit(&w) && e.fit.is_none() => e.fit = Some(w),
+                        _ => {
+                            out.words.insert(w);
+                        }
+                    }
+                }
             }
         }
-        any
+        out.give(&mut open);
+        out.unknown |= !marks.is_empty();
+        out
+    }
+}
+
+/// Degrees beside radians, which are a rounded number in the file.
+const ANGLE_ROUNDING: f64 = 1e-4;
+
+/// Whether an entry, or with `next` the two as limits, is this dimension. `dual` is another unit
+/// in which a drawing repeats a size, rounded.
+fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) -> bool {
+    let sign = match e.sign {
+        None => true,
+        Some("⌀") => d.kind == QifKind::Diameter,
+        Some("S⌀") => d.kind == QifKind::SphericalDiameter,
+        Some("SR") => d.kind == QifKind::SphericalRadius,
+        Some(_) => d.kind == QifKind::Radius,
     };
-    let unsigned = |s: Sign| matches!(s, Sign::None | Sign::Joined);
+    let round =
+        matches!(d.kind, QifKind::Diameter | QifKind::Radius | QifKind::SphericalDiameter | QifKind::SphericalRadius);
+    if !sign || (e.depth && round) || e.fit != d.fit || (e.parentheses && !d.reference) {
+        return false;
+    }
+    if dual.is_none() && e.brackets && !d.basic {
+        return false;
+    }
+    let unit = match (d.unit, e.degrees, e.unit) {
+        (Unit::Length(_), true, _) | (Unit::Angle(_), _, Some(_)) => return false,
+        (Unit::Angle(_), true, None) => Unit::Angle(AngleUnit::Deg),
+        (own, false, given) => dual.or(given).unwrap_or(own),
+    };
+    let rounded = matches!((d.unit, unit), (Unit::Angle(AngleUnit::Rad), Unit::Angle(AngleUnit::Deg)));
+    // A value and how far another may be from it.
+    let read = |t: &str, coarse: bool| {
+        si(t, unit).map(|(v, half)| {
+            let slack = if coarse || dual.is_some() { half } else { 0.0 };
+            (v, if rounded { slack.max(v.abs() * ANGLE_ROUNDING) } else { slack })
+        })
+    };
+    let is = |a: Option<(f64, f64)>, b: f64| a.is_some_and(|(v, slack)| close(v, b, slack));
+    let Some((value, slack)) = read(&e.text, true) else { return false };
+    let exact = read(&e.text, false);
     let nominal = d.nominal.map(AuthoredQuantity::si);
-    let mut ok = nominal.is_none_or(|n| find(&|s, v, half| s == Sign::None && close(v, n, half)));
-    let [lower, upper] = d.ends;
-    if d.as_limits {
-        let limits = [lower, upper].into_iter().flatten();
-        let there = limits.map(|l| find(&|s, v, _| unsigned(s) && close(v, l, 0.0))).fold(true, |a, b| a & b);
-        // A callout with both limits need not have the nominal value.
-        return there;
+    let at_nominal = nominal.is_some_and(|n| close(value, n, slack));
+    let limits = match (d.as_limits, nominal, d.ends) {
+        (true, _, ends) => ends,
+        (false, Some(n), ends) => ends.map(|e| e.map(|e| n + e)),
+        _ => [None; 2],
+    };
+    let both = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match limits {
+        [Some(low), Some(up)] => (is(a, low) && is(b, up)) || (is(a, up) && is(b, low)),
+        _ => false,
+    };
+    if let Some(next) = next {
+        let bare = |e: &Entry| e.deviations.is_none() && e.joined.is_none() && e.side.is_none();
+        return bare(e) && bare(next) && next.sign.is_none() && !next.depth && both(exact, read(&next.text, false));
     }
-    if let (Some(l), Some(u)) = (lower, upper) {
-        if close(-l, u, 0.0) && find(&|s, v, _| s == Sign::Both && close(v, u, 0.0)) {
-            return ok;
+    if let Some(max) = e.side {
+        return match (d.ends, max) {
+            ([None, Some(end)], true) | ([Some(end), None], false) => d.as_limits && is(exact, end),
+            _ => false,
+        };
+    }
+    let below = |t: &str| read(t, false).map(|(v, slack)| (-v, slack));
+    if let Some(j) = &e.joined {
+        let deviation = !d.as_limits && at_nominal && d.ends.iter().all(Option::is_some);
+        let [low, up] = d.ends.map(|e| e.unwrap_or(0.0));
+        return both(exact, read(j, false)) || (deviation && is(below(j), low) && up == 0.0);
+    }
+    match (&e.deviations, d.as_limits, d.ends) {
+        (None, _, [None, None]) => at_nominal,
+        (Some((low, up)), false, [Some(a), Some(b)]) => {
+            let zero = Some((0.0, 0.0));
+            let low = low.as_ref().map_or(zero, |t| below(t));
+            let up = up.as_ref().map_or(zero, |t| read(t, false));
+            at_nominal && is(low, a) && is(up, b)
         }
+        (Some((Some(low), Some(up))), true, _) => {
+            let add = |x: Option<(f64, f64)>| x.map(|(v, s)| (v + value, s));
+            both(add(below(low)), add(read(up, false)))
+        }
+        _ => false,
     }
-    for end in [lower, upper].into_iter().flatten() {
-        ok &= find(&|s, v, _| match s {
-            Sign::Plus => close(v, end, 0.0),
-            Sign::Minus | Sign::Joined => close(-v, end, 0.0),
-            Sign::None => v == 0.0 && end == 0.0,
-            Sign::Both => false,
-        });
-    }
-    ok
 }
 
 /// Whether a block is about an item of another kind that the callout is about, too.
@@ -480,11 +699,12 @@ fn elsewhere(graph: &PmiGraph, c: &PmiCallout, tag: &str) -> bool {
     }
 }
 
-/// Whether a word has the form of a fit: a few letters and a grade.
+/// Whether a word has the form of a fit: one or two letters and a grade of at most 18.
 fn is_fit(word: &str) -> bool {
     let grade = word.trim_start_matches(|c: char| c.is_ascii_alphabetic());
     let letters = word.len().saturating_sub(grade.len());
-    (1..=2).contains(&letters) && (1..=2).contains(&grade.len()) && grade.bytes().all(|b| b.is_ascii_digit())
+    let small = grade.bytes().all(|b| b.is_ascii_digit()) && grade.parse::<u8>().is_ok_and(|g| g <= 18);
+    (1..=2).contains(&letters) && small
 }
 
 /// Compares the text of a callout with all dimensions it is about. `complete` says that none of
@@ -493,70 +713,58 @@ fn compare_dimensions(
     graph: &PmiGraph,
     c: &PmiCallout,
     dims: &[Shown<'_>],
-    remarks: &[&Remark],
+    known: &Known,
     complete: bool,
-) -> Vec<Found> {
-    let text = raw(&c.text);
-    let mut out = vec![Found::default(); dims.len()];
-    let mut more = false;
+    meter: &mut Meter,
+) -> Result<Vec<Found>, PmiError> {
     let mut all = Vec::new();
-    for b in blocks(&text) {
+    let mut more = false;
+    for b in blocks(&raw(&c.text)) {
         match b.tag {
             Some(tag) if tag != "DIM" && elsewhere(graph, c, tag) => {}
-            Some("TXT" | "NOTE") if has_words(remarks, &b.words()) => {}
-            _ => all.extend(tokens(&b.words())),
+            Some("TXT" | "NOTE") if known.has(&b.words(), meter)? => {}
+            // The mark of all around says nothing about a size that the program knows.
+            Some("AAS") => more = true,
+            _ => all.extend(tokens(&b.words(), false)),
         }
     }
-    let mut used = BTreeSet::new();
-    let there: Vec<bool> = dims.iter().map(|d| in_numbers(d, &all, &mut used)).collect();
-    let mut code = false;
-    let mut fits = BTreeSet::new();
-    let mut wrong_sign = false;
-    for (i, t) in all.iter().enumerate() {
-        match t {
-            Token::Number { .. } => more |= !used.contains(&i) && complete,
-            Token::Count => {}
-            Token::Size(s) => {
-                let is = |d: &Shown<'_>| match *s {
-                    "⌀" => d.kind == QifKind::Diameter,
-                    "S⌀" => d.kind == QifKind::SphericalDiameter,
-                    "SR" => d.kind == QifKind::SphericalRadius,
-                    _ => d.kind == QifKind::Radius,
+    let read = Entries::of(all);
+    for w in &read.words {
+        more = more || !known.has(w, meter)?;
+    }
+    let tries = read.all.len().saturating_mul(dims.len()).saturating_mul(8);
+    meter.step(u64::try_from(tries).unwrap_or(u64::MAX))?;
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    let alone = read.all.iter().all(|e| e.brackets);
+    let mut there = Vec::new();
+    for d in dims {
+        let mut any = false;
+        for (i, e) in read.all.iter().enumerate() {
+            let next = i.saturating_add(1);
+            if is_entry(d, e, None, None) {
+                used.insert(i);
+                any = true;
+            } else if read.all.get(next).is_some_and(|n| is_entry(d, e, Some(n), None)) {
+                used.extend([i, next]);
+                any = true;
+            } else if e.brackets && !alone {
+                let other = match d.unit {
+                    Unit::Length(LengthUnit::In) => LengthUnit::Mm,
+                    _ => LengthUnit::In,
                 };
-                wrong_sign |= complete && !dims.iter().any(is);
-            }
-            Token::Symbol('[' | ']') => wrong_sign |= complete && !dims.iter().any(|d| d.basic),
-            Token::Symbol('(' | ')') => wrong_sign |= complete && !dims.iter().any(|d| d.reference),
-            Token::Symbol('↧' | '⌴' | '⌵' | '/') => {}
-            Token::Word(w) if dims.iter().any(|d| d.fit.as_ref() == Some(w)) => {
-                fits.insert(w.clone());
-            }
-            Token::Word(w) => {
-                let one_sided = |max: bool| {
-                    dims.iter().any(|d| {
-                        d.as_limits && matches!((d.ends, max), ([None, Some(_)], true) | ([Some(_), None], false))
-                    })
-                };
-                let known = match w.to_uppercase().as_str() {
-                    "MAX" | "MAX." => one_sided(true),
-                    "MIN" | "MIN." => one_sided(false),
-                    _ => false,
-                };
-                if !known && !has_words(remarks, w) {
-                    more |= complete;
-                    code |= w.contains(|c: char| c.is_ascii_digit()) && !is_fit(w);
+                if is_entry(d, e, None, Some(Unit::Length(other))) {
+                    used.insert(i);
                 }
             }
-            Token::Symbol(_) => more |= complete,
         }
+        there.push(any);
     }
-    for ((f, d), there) in out.iter_mut().zip(dims).zip(there) {
-        let fit = d.fit.as_ref().is_none_or(|w| fits.contains(w));
-        // The numbers of a code, such as that of a thread, are not taken apart.
-        f.differs = wrong_sign || ((!there || !fit) && !code);
-        f.more = more || ((!there || !fit) && code);
-    }
-    out
+    let left = read.all.len().saturating_sub(used.len());
+    let missing = there.iter().filter(|t| !**t).count();
+    // A size that is wrong for one dimension is not one too many as well.
+    let more = complete && (more || read.unknown || left > missing);
+    let of = |there: bool| Found { differs: !there && !read.all.is_empty(), more };
+    Ok(there.into_iter().map(of).collect())
 }
 
 /// Compares every callout about a dimension.
@@ -588,15 +796,13 @@ pub(crate) fn dimensions(graph: &PmiGraph, out: &mut DimMapOut, meter: &mut Mete
                 .flatten(),
             );
         }
-        for r in &remarks {
-            meter.step(u64::try_from(r.text.len()).unwrap_or(u64::MAX))?;
-        }
+        let known = Known::of(remarks.into_iter(), meter)?;
         let dims: Vec<Shown<'_>> = places.iter().filter_map(|p| shown(out, *p)).collect();
         // One without any number, which has a doubt of its own.
         let all = dims.len() == places.len();
         let complete = all && places.len() == about.len();
         let found = if compared && all {
-            compare_dimensions(graph, c, &dims, &remarks, complete)
+            compare_dimensions(graph, c, &dims, &known, complete, meter)?
         } else {
             vec![Found { differs: false, more: true }; places.len()]
         };
@@ -643,8 +849,12 @@ pub(crate) fn datums(graph: &PmiGraph, out: &mut DatMapOut, meter: &mut Meter) -
         for i in places {
             let Some(d) = out.datums.get_mut(i) else { continue };
             for b in &blocks {
-                let label = plain(&b.words()) == d.label.as_str();
-                agrees &= label;
+                let first = b.rows.first().map(|r| plain(&r.join(" ")));
+                let label = first.is_some_and(|f| f == d.label.as_str());
+                // What stands below the label is told by `texts_left`.
+                agrees &= b.rows.len() <= 1 || b.is_words();
+                // The reader makes words beside a label a text of the feature.
+                agrees &= label || b.is_words();
                 if b.is("DTM") && !label {
                     d.remarks.push(remark(c));
                     if !d.doubts.contains(&DatumDoubt::DiffersFromCallout) {
@@ -672,9 +882,9 @@ fn kinds(symbol: &str) -> Option<&'static [QifKind]> {
         "∥" | "⫽" | "//" => &[QifKind::Parallelism],
         "∠" => &[QifKind::Angularity],
         "▱" | "⏥" => &[QifKind::Flatness],
-        "⏤" => &[QifKind::Straightness],
+        "⏤" | "—" => &[QifKind::Straightness],
         "⌭" => &[QifKind::Cylindricity],
-        "○" | "◯" => &[QifKind::Circularity],
+        "○" | "◯" | "〇" => &[QifKind::Circularity],
         "◎" => &[QifKind::Concentricity, QifKind::Coaxiality],
         "⌯" => &[QifKind::Symmetry],
         "↗" => &[QifKind::CircularRunout],
@@ -703,6 +913,10 @@ struct Cell {
     free_state: bool,
     tangent: bool,
     statistical: bool,
+    reciprocity: bool,
+    common_zone: bool,
+    not_convex: bool,
+    max: Option<String>,
     unit_sign: bool,
     units: Vec<String>,
     unknown: bool,
@@ -712,7 +926,8 @@ fn cell(field: &str) -> Cell {
     let mut out = Cell::default();
     let mut per_unit = false;
     let mut slot = None;
-    for t in tokens(field) {
+    let mut last: Option<String> = None;
+    for t in tokens(field, true) {
         match t {
             Token::Number { sign, text, degrees: false } => match (slot.take(), sign) {
                 (Some('Ⓟ'), Sign::None) => out.projected = Some(text),
@@ -720,6 +935,8 @@ fn cell(field: &str) -> Cell {
                 (Some('Ⓤ'), Sign::Minus) => out.displacement = Some(format!("-{text}")),
                 (_, Sign::None) if per_unit => out.units.push(text),
                 (_, Sign::None) if out.value.is_none() => out.value = Some(text),
+                // Only the word behind it says what it is.
+                (_, Sign::None) if last.is_none() => last = Some(text),
                 _ => out.unknown = true,
             },
             Token::Size("⌀") if per_unit => out.unit_sign = true,
@@ -730,11 +947,17 @@ fn cell(field: &str) -> Cell {
             Token::Symbol('Ⓣ') => out.tangent = true,
             Token::Symbol(c) if material(c).is_some() && out.material.is_none() => out.material = material(c),
             Token::Word(w) if w == "<ST>" => out.statistical = true,
+            Token::Word(w) if w == "CZ" => out.common_zone = true,
+            Token::Word(w) if w == "NC" => out.not_convex = true,
+            Token::Word(w) if w.to_uppercase().trim_end_matches('.') == "MAX" && last.is_some() => {
+                out.max = last.take()
+            }
+            Token::Symbol('Ⓡ') => out.reciprocity = true,
             Token::Word(w) if per_unit && matches!(w.as_str(), "x" | "X") => {}
             _ => out.unknown = true,
         }
     }
-    out.unknown |= slot.is_some();
+    out.unknown |= slot.is_some() || last.is_some();
     out
 }
 
@@ -754,6 +977,12 @@ fn datum_field(field: &str) -> Option<Vec<(String, MaterialModifier)>> {
 fn member(m: &BoxMember) -> (String, MaterialModifier) {
     let of = |d: &DatumModifier| if let DatumModifier::Material(m) = d { Some(*m) } else { None };
     (m.label.as_str().to_string(), m.modifiers.iter().find_map(of).unwrap_or(MaterialModifier::None))
+}
+
+/// Whether the callout of a datum shows all its modifiers. It can have a sign for the material
+/// condition only.
+fn is_plain(m: &BoxMember) -> bool {
+    m.modifiers.iter().all(|d| matches!(d, DatumModifier::Material(_)))
 }
 
 /// A row of a frame.
@@ -806,10 +1035,10 @@ fn shows(row: &Row, t: &MappedTolerance, s: &MappedSegment, boxes: &[DatumBox]) 
         Some(ZoneShape::Spherical(_)) => Some("S⌀"),
         _ => None,
     };
-    let condition = |m: Option<MaterialModifier>| match m {
-        Some(MaterialModifier::MaximumRpr) => MaterialModifier::Maximum,
-        Some(MaterialModifier::LeastRpr) => MaterialModifier::Least,
-        other => other.unwrap_or(MaterialModifier::None),
+    let (condition, reciprocity) = match g.material {
+        Some(MaterialModifier::MaximumRpr) => (MaterialModifier::Maximum, true),
+        Some(MaterialModifier::LeastRpr) => (MaterialModifier::Least, true),
+        other => (other.unwrap_or(MaterialModifier::None), false),
     };
     let texts: Vec<&str> = c.units.iter().map(String::as_str).collect();
     let units = match (&g.per_unit, texts.as_slice()) {
@@ -834,7 +1063,11 @@ fn shows(row: &Row, t: &MappedTolerance, s: &MappedSegment, boxes: &[DatumBox]) 
     row.kinds.is_none_or(|k| k.contains(&t.kind))
         && c.sign == sign
         && c.value.as_ref().is_some_and(|v| same(v, &s.value.quantity))
-        && condition(c.material) == condition(g.material)
+        && c.material.unwrap_or(MaterialModifier::None) == condition
+        && c.reciprocity == reciprocity
+        && c.common_zone == is(t.definition.common_zone)
+        && c.not_convex == is(g.not_convex)
+        && same_length(&c.max, g.max_tolerance.as_ref())
         && same_length(&c.projected, g.projected_zone.as_ref())
         && displacement
         && units
@@ -842,7 +1075,13 @@ fn shows(row: &Row, t: &MappedTolerance, s: &MappedSegment, boxes: &[DatumBox]) 
         && c.tangent == is(g.tangent_plane)
         && c.statistical == is(t.definition.statistical)
         && row.datums.len() == boxes.len()
+        && boxes.iter().all(|b| b.reduced.is_none() && b.members.iter().all(is_plain))
         && row.datums.iter().zip(boxes).all(|(r, b)| *r == b.members.iter().map(member).collect::<Vec<_>>())
+}
+
+/// Whether what was read of a row with something unknown can be this segment.
+fn can_be(row: &Row, t: &MappedTolerance, s: &MappedSegment) -> bool {
+    row.kinds.is_none_or(|k| k.contains(&t.kind)) && row.cell.value.as_ref().is_none_or(|v| same(v, &s.value.quantity))
 }
 
 /// Compares a list of datums such as `A,B-C`.
@@ -861,50 +1100,90 @@ fn boxes_of<'a>(s: &MappedSegment, boxes: &BTreeMap<u64, &'a [DatumBox]>) -> &'a
     s.system.and_then(|n| boxes.get(&n).copied()).unwrap_or_default()
 }
 
+/// The segments that callouts show.
+#[derive(Default)]
+struct Seen {
+    /// By the entity number of the segment.
+    segments: BTreeSet<u64>,
+    /// By the place of the tolerance: a callout of its frame.
+    frames: BTreeMap<usize, usize>,
+}
+
+/// A part of a callout: the place of a tolerance, the tolerance, and one of its segments.
+type Part<'a> = (usize, &'a MappedTolerance, &'a MappedSegment, &'a [DatumBox]);
+
 fn compare_tolerances(
     graph: &PmiGraph,
-    c: &PmiCallout,
-    parts: &[(&MappedTolerance, &MappedSegment, &[DatumBox])],
+    (place, c): (usize, &PmiCallout),
+    parts: &[Part<'_>],
     boxes: &BTreeMap<u64, &[DatumBox]>,
     complete: bool,
-) -> Vec<Found> {
+    seen: &mut Seen,
+    meter: &mut Meter,
+) -> Result<Vec<Found>, PmiError> {
     let text = raw(&c.text);
     if c.what == CalloutKind::Datums {
-        return parts.iter().map(|(_, _, b)| Found { differs: !lists(&text, b), more: false }).collect();
+        return Ok(parts.iter().map(|(.., b)| Found { differs: !lists(&text, b), more: false }).collect());
     }
     let blocks = blocks(&text);
     let rows = rows(&blocks);
-    let remarks: Vec<&Remark> = parts.iter().flat_map(|(t, ..)| &t.remarks).collect();
-    let around = parts.iter().any(|(t, s, _)| {
+    let known = Known::of(parts.iter().flat_map(|(_, t, ..)| &t.remarks), meter)?;
+    let all_around = |t: &MappedTolerance, s: &MappedSegment| {
         matches!(s.segment.extent, Some(Extent::Known(ExtentValue::AllAround)))
             || t.remarks.iter().any(|r| r.what == "all_around")
-    });
-    let more = blocks.iter().any(|b| match b.tag {
-        Some("FCF") => false,
-        Some("AAS") => !around,
-        Some(tag) if elsewhere(graph, c, tag) => false,
-        _ => !b.words().is_empty() && !has_words(&remarks, &b.words()),
-    });
+    };
+    let around = parts.iter().any(|(_, t, s, _)| all_around(t, s));
+    let marked = blocks.iter().any(|b| b.is("AAS"));
+    let mut more = marked && !around;
+    for b in &blocks {
+        let read = match b.tag {
+            Some("FCF" | "AAS") => true,
+            Some(tag) => elsewhere(graph, c, tag),
+            None => false,
+        };
+        more = more || !(read || b.words().is_empty() || known.has(&b.words(), meter)?);
+    }
     let mut used: BTreeSet<usize> = BTreeSet::new();
-    let there: Vec<bool> = parts
-        .iter()
-        .map(|(t, s, b)| {
-            let all: Vec<usize> =
-                (0..rows.len()).filter(|i| rows.get(*i).is_some_and(|r| !r.unknown && shows(r, t, s, b))).collect();
-            used.extend(&all);
-            // An exporter can tie the callout of a composite frame to its first segment only.
-            used.extend((0..rows.len()).filter(|i| {
-                let row = rows.get(*i).filter(|r| !r.unknown);
-                row.is_some_and(|r| t.segments.iter().any(|s| shows(r, t, s, boxes_of(s, boxes))))
-            }));
-            !all.is_empty()
-        })
-        .collect();
+    let mut found = Vec::new();
+    for (at, t, s, b) in parts {
+        let shown = |s: &MappedSegment, b: &[DatumBox]| -> Vec<usize> {
+            let is = |(i, r): (usize, &Row)| (!r.unknown && shows(r, t, s, b)).then_some(i);
+            rows.iter().enumerate().filter_map(is).collect()
+        };
+        let mut ok = !shown(s, b).is_empty();
+        // An exporter can tie the callout of a composite frame to its first segment only.
+        let mut last = None;
+        for s in &t.segments {
+            let all = shown(s, boxes_of(s, boxes));
+            if all.is_empty() {
+                continue;
+            }
+            seen.segments.insert(s.entity);
+            // The rows have to be in the order of the segments.
+            match all.iter().find(|i| last.is_none_or(|l| **i > l)) {
+                Some(i) => last = Some(*i),
+                None => ok = false,
+            }
+            used.extend(all);
+        }
+        if !rows.is_empty() {
+            seen.frames.entry(*at).or_insert(place);
+            ok &= marked || !all_around(t, s);
+        }
+        // Something unknown in the only row that can be meant hides whether it is right.
+        let unclear = !ok && rows.iter().any(|r| r.unknown && can_be(r, t, s));
+        if unclear {
+            seen.segments.extend(t.segments.iter().map(|s| s.entity));
+        }
+        found.push(Found { differs: !ok && !unclear && !rows.is_empty(), more: false });
+    }
     let unknown = rows.iter().any(|r| r.unknown);
     // A row that is wrong for one tolerance is not one too many as well.
-    let left = there.iter().all(|t| *t) && used.len() < rows.len() && complete;
-    let of = |there: &bool| Found { differs: !there && !unknown && !rows.is_empty(), more: more || unknown || left };
-    there.iter().map(of).collect()
+    let left = found.iter().all(|f| !f.differs) && used.len() < rows.len() && complete;
+    for f in &mut found {
+        f.more = more || unknown || left;
+    }
+    Ok(found)
 }
 
 /// Compares every callout about a tolerance.
@@ -925,7 +1204,8 @@ pub(crate) fn tolerances(
         }
     }
     let boxes: BTreeMap<u64, &[DatumBox]> = datums.systems.iter().map(|s| (s.entity, s.boxes.as_slice())).collect();
-    for c in &graph.callouts {
+    let mut seen = Seen::default();
+    for (place, c) in graph.callouts.iter().enumerate() {
         let about: Vec<u64> = of_kind(graph, c, PmiKind::Tolerance).collect();
         let places: Vec<(usize, usize)> = about.iter().filter_map(|n| at.get(n).copied()).collect();
         if places.is_empty() {
@@ -937,20 +1217,18 @@ pub(crate) fn tolerances(
             let part = |(i, k): &(usize, usize)| {
                 let t = out.tolerances.get(*i)?;
                 let s = t.segments.get(*k)?;
-                Some((t, s, boxes_of(s, &boxes)))
+                Some((*i, t, s, boxes_of(s, &boxes)))
             };
             let parts: Vec<_> = places.iter().filter_map(part).collect();
-            for (t, _, b) in &parts {
-                let texts = t.remarks.iter().map(|r| r.text.len()).fold(0usize, usize::saturating_add);
+            for (_, t, _, b) in &parts {
                 let members = b.iter().map(|b| b.members.len()).fold(1usize, usize::saturating_add);
                 // At most one row for two bytes of the text.
-                meter.step(u64::try_from(texts).unwrap_or(u64::MAX))?;
                 let rows = u64::try_from(c.text.len().min(MAX_BYTES)).unwrap_or(u64::MAX);
                 let tries = members.saturating_add(t.segments.len());
                 meter.step(u64::try_from(tries).unwrap_or(u64::MAX).saturating_mul(rows))?;
             }
             if compared {
-                compare_tolerances(graph, c, &parts, &boxes, complete)
+                compare_tolerances(graph, (place, c), &parts, &boxes, complete, &mut seen, meter)?
             } else {
                 vec![Found { differs: false, more: true }; parts.len()]
             }
@@ -970,6 +1248,18 @@ pub(crate) fn tolerances(
             out.callouts.push(c.entity);
         }
     }
+    // A segment that no callout of its frame shows.
+    for (i, place) in seen.frames {
+        let (Some(t), Some(c)) = (out.tolerances.get_mut(i), graph.callouts.get(place)) else { continue };
+        if t.segments.iter().all(|s| seen.segments.contains(&s.entity)) {
+            continue;
+        }
+        if !t.doubts.contains(&ToleranceDoubt::DiffersFromCallout) {
+            meter.charge(TEXT_COST.saturating_mul(u64::try_from(c.text.len()).unwrap_or(u64::MAX)))?;
+            t.remarks.push(remark(c));
+            t.doubts.push(ToleranceDoubt::DiffersFromCallout);
+        }
+    }
     Ok(())
 }
 
@@ -979,7 +1269,7 @@ mod tests {
 
     fn numbers(text: &str) -> Vec<(Sign, String)> {
         let one = |t| if let Token::Number { sign, text, .. } = t { Some((sign, text)) } else { None };
-        tokens(text).into_iter().filter_map(one).collect()
+        tokens(text, false).into_iter().filter_map(one).collect()
     }
 
     #[test]
@@ -993,9 +1283,9 @@ mod tests {
         assert_eq!(numbers("R.022-.012"), [n(Sign::None, ".022"), n(Sign::Joined, ".012")]);
         assert_eq!(numbers("R.012 - .022"), [n(Sign::None, ".012"), n(Sign::Joined, ".022")]);
         assert_eq!(numbers("+.003-.001"), [n(Sign::Plus, ".003"), n(Sign::Minus, ".001")]);
-        assert_eq!(tokens("4X M12x1.75-6H"), [Token::Count, Token::Word("M12x1.75-6H".into())]);
+        assert_eq!(tokens("4X M12x1.75-6H", false), [Token::Count, Token::Word("M12x1.75-6H".into())]);
         assert_eq!(
-            tokens("SR.5"),
+            tokens("SR.5", false),
             [Token::Size("SR"), Token::Number { sign: Sign::None, text: ".5".into(), degrees: false }]
         );
     }
@@ -1034,7 +1324,7 @@ mod tests {
             }
             assert_eq!(raw(&StepText::new(&t)), t);
             rows(&blocks(&t));
-            tokens(&told(&t));
+            Entries::of(tokens(&told(&t), false));
         }
     }
 }

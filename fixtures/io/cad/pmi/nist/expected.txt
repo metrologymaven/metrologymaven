@@ -82,7 +82,7 @@
 #15238 Diameter 0.25 in deviations 0.0 in .. 0.003 in
 #15285 DistanceBetween 0.3 in deviations -0.02 in .. 0.02 in
 #15344 Diameter 0.25 in deviations 0.0 in .. 0.003 in
-#15389 Diameter 0.25 in deviations -0.001 in .. 0.003 in ?differs_from_callout ?callout_says_more
+#15389 Diameter 0.25 in deviations -0.001 in .. 0.003 in ?differs_from_callout
 #15466 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
 #15545 DistanceBetween 0.2999999999 in deviations -0.02 in .. 0.02 in
 #15607 Diameter 0.875 in deviations -0.02 in .. 0.02 in

@@ -1,6 +1,6 @@
 //! The reader: classify, index the link entities, build the items, link presentations.
 
-use crate::callouts::{blocks, lines, plain, raw, told};
+use crate::callouts::{blocks, lines, plain, raw, Block};
 use crate::names::{self, Class};
 use crate::{
     CalloutKind, LooseKind, PmiBound, PmiCallout, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiLoose, PmiNote,
@@ -8,6 +8,7 @@ use crate::{
     ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bytes charged for the decimal form of an integer value (an i64 has at most 20).
@@ -1229,6 +1230,8 @@ impl Ctx<'_> {
                 labels.insert(plain(&raw(t)));
             }
         }
+        // The words that an entity has already.
+        let mut there: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
         for c in callouts {
             let on = file.data.get(&c.on).filter(|i| has(i, names::ITEM_WITHIN));
             let on = match on.and_then(|i| declared(i, names::ITEM_WITHIN, 0, 2)) {
@@ -1246,28 +1249,43 @@ impl Ctx<'_> {
             self.meter.charge(LINK_COST.saturating_mul(count))?;
             c.about = about.into_iter().collect();
             let aspects = c.about.iter().filter(|n| {
-                items.get(n).is_some_and(|i| matches!(i.kind, PmiKind::ShapeAspect | PmiKind::DatumFeature))
+                items.get(n).is_some_and(|i| {
+                    use PmiKind::{Datum, DatumFeature, DatumTarget, ShapeAspect};
+                    matches!(i.kind, ShapeAspect | DatumFeature | Datum | DatumTarget)
+                })
             });
             if c.what != CalloutKind::Text || c.about.is_empty() || aspects.count() < c.about.len() {
                 continue;
             }
             self.meter.step(len64(c.text.len()))?;
             let text = raw(&c.text);
-            let words = told(&text);
+            // Without the label of a datum.
+            let label = |b: &&Block| b.tag != Some("DTM");
+            let words: Vec<String> = blocks(&text).iter().filter(label).map(Block::words).collect();
+            let words = if words.is_empty() { String::new() } else { words.join("\n") };
             let known = plain(&words);
-            if blocks(&text).iter().any(|b| b.tag == Some("DTM")) || labels.contains(&known) {
+            if known.is_empty() || labels.contains(&known) {
                 continue;
             }
             for n in &c.about {
                 self.meter.charge(ITEM_COST.saturating_add(len64(words.len())))?;
                 let at = texts.entry(*n).or_default();
-                self.meter.step(len64(at.len()))?;
-                let there = |t: &PmiText| {
-                    t.texts.iter().map(StepText::len).fold(0usize, usize::saturating_add)
-                        <= words.len().saturating_mul(4)
-                        && plain(&lines(&t.texts)) == known
+                let words_there = match there.entry(*n) {
+                    Entry::Occupied(o) => o.into_mut(),
+                    Entry::Vacant(v) => {
+                        let mut all = BTreeSet::new();
+                        for t in at.iter() {
+                            let bytes = t.texts.iter().map(|t| len64(t.len())).fold(1u64, u64::saturating_add);
+                            self.meter.step(bytes)?;
+                            self.meter.charge(INDEX_COST.saturating_add(bytes))?;
+                            all.insert(plain(&lines(&t.texts)));
+                        }
+                        v.insert(all)
+                    }
                 };
-                if !at.iter().any(there) {
+                self.meter.step(len64(known.len()))?;
+                self.meter.charge(INDEX_COST.saturating_add(len64(known.len())))?;
+                if words_there.insert(known.clone()) {
                     at.push(PmiText { entity: c.entity, texts: vec![StepText::new(&words)] });
                 }
             }

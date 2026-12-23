@@ -441,7 +441,7 @@ impl<'g> Companions<'g> {
 }
 
 /// The datums and datum systems that have a text of the drawing (REQ-IO.CAD.PMI.TOL-016).
-fn datums_with_texts(datums: &DatMapOut, meter: &mut Meter) -> Result<BTreeSet<u64>, PmiError> {
+fn datums_with_texts(graph: &PmiGraph, datums: &DatMapOut, meter: &mut Meter) -> Result<BTreeSet<u64>, PmiError> {
     let mut out = BTreeSet::new();
     let text = |r: &Remark| matches!(r.what, "text" | "text_on_these_faces");
     for d in &datums.datums {
@@ -451,9 +451,17 @@ fn datums_with_texts(datums: &DatMapOut, meter: &mut Meter) -> Result<BTreeSet<u
             out.insert(d.entity);
         }
     }
-    for s in datums.systems.iter().filter(|s| s.remarks.iter().any(text)) {
-        meter.charge(INDEX_COST)?;
-        out.insert(s.entity);
+    for s in &datums.systems {
+        let parts = s.boxes.iter().flat_map(|b| b.members.iter().map(|m| m.entity).chain([b.entity]));
+        let mut any = s.remarks.iter().any(text);
+        for n in parts {
+            meter.step(1)?;
+            any |= graph.texts.contains_key(&n);
+        }
+        if any {
+            meter.charge(INDEX_COST)?;
+            out.insert(s.entity);
+        }
     }
     Ok(out)
 }
@@ -1058,7 +1066,7 @@ pub fn map_tolerances_with(
 ) -> Result<TolMapOut, PmiError> {
     let mut meter = Meter::new(opts);
     let mut with = Companions::of(graph, &mut meter)?;
-    with.texts_at = datums_with_texts(datums, &mut meter)?;
+    with.texts_at = datums_with_texts(graph, datums, &mut meter)?;
     let by_face = FaceTexts::of(graph, &mut meter)?;
     let mut tolerances = Vec::new();
     let mut unsupported: BTreeMap<u64, UnsupportedTolerance> = BTreeMap::new();
