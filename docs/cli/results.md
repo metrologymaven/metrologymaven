@@ -59,7 +59,7 @@ Capital and small letters do not matter. The headings may stand in one of the fi
 A table needs the characteristic and the measured value. Several parts need a column that tells them apart.
 
 - The separator (semicolon, tab or comma) and the decimal mark are recognised too.
-- Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves.
+- Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves. If the numbers can be the one or the other and no row shows which, they are not read either, and the answer says so: add a column with the nominals, or say with `--map` that they are limits.
 - `Min` and `Max` are not read, because they can be limits or measured values. Call limits `Lower limit` and `Upper limit`.
 - A unit can also stand above the table, as in `Units: inch`. If two headings name different units, or a unit column says another length than the headings, the table is refused. An angle gets no unit of length from above the table.
 - Rows such as `Mean` or `Total` that have only a number are left out. The answer says so.
