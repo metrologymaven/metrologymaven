@@ -117,7 +117,8 @@ fn the_lifecycle_of_projects_is_closed_to_the_control_channel() {
     ] {
         let (code, refused) = run(Some(&base), &[&["project"][..], command, &["--app"]].concat());
         // The bus of the app hides the command, and the program says of a hidden one that it knows none.
-        let unknown = format!("unknown command `project {}`", command[0]);
+        let unknown =
+            format!("unknown command `project {}`; `fid project --help` lists the commands of `project`", command[0]);
         assert_eq!((code, refused.error.unwrap().message), (2, unknown.clone()));
         // It does know the command where the caller is no agent.
         let (_, here) = run(None, &[&["project"][..], command].concat());
