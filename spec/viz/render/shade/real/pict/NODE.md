@@ -41,6 +41,7 @@ Let a picture or film be made in the realistic look, and let it say so wherever 
 - **REQ-VIZ.RENDER.SHADE.REAL.PICT-006** The key shall have the metal in place of the colours of that band, with both ends of the band and the words "shown as metal", and no word that judges the part.
 - **REQ-VIZ.RENDER.SHADE.REAL.PICT-007** If the realistic look cannot draw a view that was asked for, then the command shall refuse it, name the reason and name the measuring look, so that no picture has the words or the key of a look that it does not have.
 - **REQ-VIZ.RENDER.SHADE.REAL.PICT-008** The notes shall say only what is in the picture: metal only of an element with triangles, a shadow under the part or darker hollows only where there can be one.
+- **REQ-VIZ.RENDER.SHADE.REAL.PICT-009** Where the shadow below the part is not chosen, a realistic picture shall have it for a part alone and shall not have it where deviations are shown.
 
 ## Acceptance criteria
 
@@ -52,6 +53,7 @@ Let a picture or film be made in the realistic look, and let it say so wherever 
 - **AC-6** Given the choice of all colours, then no triangle of the comparison is metal.
 - **AC-7** Given a view with a transparent part, or a film with one such view, when the realistic look is asked for, then the command is refused with the reason, also in a dry run, and nothing is journalled.
 - **AC-8** Given a comparison of a point cloud, then neither key nor notes name metal or hollows. Given a shadow asked for and a view from below, then the notes do not name it.
+- **AC-9** Given a part alone and no choice of the shadow, then the picture has it and says so; given a comparison and no choice, then it has none; given a choice, then the choice counts in both.
 
 ## Design
 
@@ -69,7 +71,7 @@ The bracket and the flange of `VIZ.CAPTURE.SHOT`.
 
 ## Build prompt
 
-> In `fid-view-defs` and `fid-compose`, add `look` to the picture commands and draw the finished light with the notes of the look in picture and manifest. Draw a comparison with metal within its limits or its middle band, and give the key that row. Tests AC-1..AC-8. Rules: CONSTITUTION §8; D-135.
+> In `fid-view-defs` and `fid-compose`, add `look` to the picture commands and draw the finished light with the notes of the look in picture and manifest. Draw a comparison with metal within its limits or its middle band, and give the key that row. Tests AC-1..AC-9. Rules: CONSTITUTION §8; D-135.
 
 ## Open questions
 
