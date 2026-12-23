@@ -82,7 +82,7 @@ fn value(display: &str, unit: &str, markers: &[&str], labels: &[&str]) -> String
 fn texts(page: &LaidPage) -> Vec<(i64, i64, String)> {
     let line = |item: &Item| match item {
         Item::Line { x, y, runs } => Some((*x, *y, runs.iter().map(|r| r.text.as_str()).collect())),
-        Item::Rule(_) | Item::Tone(_) => None,
+        Item::Rule(_) | Item::Tone(_) | Item::Picture { .. } => None,
     };
     page.boxes.iter().flat_map(|b| &b.items).filter_map(line).collect()
 }
@@ -110,6 +110,7 @@ fn sound(layout: &Layout, setup: &PageSetup) {
                         continue;
                     }
                     Item::Rule(rule) => *rule,
+                    Item::Picture { rect, .. } => *rect,
                     Item::Line { x, y, runs } => {
                         let (size, width) = (runs[0].size_um, runs.iter().map(|r| r.advance_um()).sum());
                         Rect { x: *x, y: y - size * 4 / 5, width, height: size }
@@ -1375,7 +1376,7 @@ fn a_form_has_boxes_and_marks() {
             Item::Line { runs, .. } => {
                 toned.push((runs[0].text.clone(), tone, runs[0].font == strong));
             }
-            Item::Rule(_) => {}
+            Item::Rule(_) | Item::Picture { .. } => {}
         }
     }
     assert_eq!(tone, Tone::Black, "what comes after the form is black");

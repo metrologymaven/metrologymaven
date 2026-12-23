@@ -1161,7 +1161,7 @@ impl Item {
             Item::Rule(rect) => object(rect_members(rect)),
             Item::Picture { rect, png } => {
                 let mut o = rect_members(rect);
-                o.push(("picture", text(&png.digest.to_string())));
+                o.push(("picture", text(png.digest.as_str())));
                 object(o)
             }
             Item::Tone(tone) => object(vec![("tone", text(tone.as_str()))]),

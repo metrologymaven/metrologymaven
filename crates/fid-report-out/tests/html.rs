@@ -21,7 +21,7 @@ fn bracket() -> ResolvedReport {
 }
 
 fn text(report: &ResolvedReport) -> String {
-    String::from_utf8(html(report).unwrap().0).unwrap()
+    String::from_utf8(html(report, &NO_PICTURES).unwrap().0).unwrap()
 }
 
 fn with_first_text(value: &str) -> ResolvedReport {
@@ -136,7 +136,9 @@ fn a_form_has_its_looks() {
 #[test]
 fn a_report_without_a_form_stays_as_it_was() {
     let digest = |report: &ResolvedReport| {
-        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report, &NO_PICTURES).unwrap().0).0)
+            .as_str()
+            .to_owned()
     };
     assert_eq!(digest(&bracket()), "sha256:b6feda1de9b45b6689027997908a2bb88d7685e76598b84d019ce044d498eca7");
     let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();

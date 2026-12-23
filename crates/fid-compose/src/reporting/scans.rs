@@ -262,9 +262,10 @@ fn told_apart(
                 .map(|i| if i.folder.is_empty() { "no folder".to_owned() } else { format!("folder {}", i.folder) })
         };
         let at = |id: &Uuid| time(&import(id)?.entry).map(|at| format!("imported {}", super::about::time(&at)));
-        let ways: [&dyn Fn(&Uuid) -> Option<String>; 3] = [&object, &folder, &at];
+        let ways: [Vec<Option<String>>; 3] =
+            [ids.iter().map(object).collect(), ids.iter().map(folder).collect(), ids.iter().map(at).collect()];
         let told = ways.into_iter().find_map(|way| {
-            let told: Vec<String> = ids.iter().map(way).collect::<Option<_>>()?;
+            let told: Vec<String> = way.into_iter().collect::<Option<_>>()?;
             (told.iter().collect::<BTreeSet<_>>().len() == ids.len()).then_some(told)
         });
         let told = told.unwrap_or_else(|| {
