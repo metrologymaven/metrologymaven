@@ -270,15 +270,19 @@ pub enum Unanswered {
     Narrow,
     /// The edge at the nearest point lies too far off a face ([`Incid::gap_limit_m`]).
     EdgeOffFace,
+    /// The point may be nearest to a face that has no answer for any point: it is not known which part of its
+    /// surface it is, or the surface is not supported.
+    Refused,
 }
 
 impl Unanswered {
-    /// Stable code: `search`, `narrow_face`, `edge_off_face`.
+    /// Stable code: `search`, `narrow_face`, `edge_off_face`, `face_refused`.
     pub const fn code(self) -> &'static str {
         match self {
             Unanswered::Search => "search",
             Unanswered::Narrow => "narrow_face",
             Unanswered::EdgeOffFace => "edge_off_face",
+            Unanswered::Refused => "face_refused",
         }
     }
 }

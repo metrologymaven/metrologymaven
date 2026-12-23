@@ -299,23 +299,8 @@ fn refusals() {
     ] {
         assert_eq!(project_face(&body, ix, [0.1, 0.0, 0.0], bad), Err(FaceError::BadOptions));
     }
-    // A degree-1 NURBS face (two bilinear patches: a crease line at u = 0.5).
-    let mut j = load("saddle_two_minima.json").body;
-    let Json::Obj(top) = &mut j else { panic!() };
-    let faces_json = &mut top.iter_mut().find(|(k, _)| k == "faces").unwrap().1;
-    let Json::Arr(fs) = faces_json else { panic!() };
-    let Json::Obj(f) = &mut fs[0] else { panic!() };
-    f.iter_mut().find(|(k, _)| k == "surface").unwrap().1 = parse_json(
-        r#"{"type": "nurbs", "degree_u": 1, "degree_v": 1, "n_u": 3, "n_v": 2,
-        "knots_u": [0, 0, 0.5, 1, 1], "knots_v": [0, 0, 1, 1],
-        "ctrl": [[0, 0, 0], [0, 1, 0], [0.5, 0, 0.1], [0.5, 1, 0.1], [1, 0, 0], [1, 1, 0]],
-        "weights": null}"#,
-    );
-    let body = build_face_body(&j, "F1");
-    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
-    let e = FaceProjector::new(&body, &pc, only_face(&body)).unwrap_err();
-    assert_eq!(e, FaceError::Unsupported(Unsupported::Crease));
-    assert_eq!(e.code(), "Unsupported");
+    // A surface with a crease inside is none of these: tests/face_crease.rs.
+    assert_eq!(FaceError::Unsupported(Unsupported::Surface).code(), "Unsupported");
 }
 
 /// Features and tie rules on the cube (hand-labelled): over a face centre the foot is

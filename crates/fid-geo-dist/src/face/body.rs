@@ -36,9 +36,14 @@
 //! - **Unbounded faces.** A plane, cylinder or cone face is checked to be bounded: a parameter
 //!   point beyond its boundary (`2 m + 1` with `m` the largest local coordinate of the
 //!   boundary box corners, plane `(far, 0)`, cylinder and cone `(0, +-far)`) must classify
-//!   `Outside`. Otherwise, or when the trim cannot be built or a box cannot be computed, the
+//!   `Outside`. Otherwise, or when a box cannot be computed, the
 //!   face gets the **whole-space box** `[-2^250, 2^250]^3`: it is never pruned and always
 //!   projected, so its own projection (or its error) decides, never a guessed bound.
+//! - **Faces without a trim.** When it cannot be told which part of a surface the face is, no point near it has
+//!   an answer, but points far from it should. Its box then holds every part of the surface that it can be: all
+//!   control points, the whole sphere or torus, and of a plane, cylinder or cone what lies between its boundary
+//!   (and the apex). That last part is an assumption: a face that belongs to a closed shell is the bounded side
+//!   of its loops. In an open shell such a face has the whole-space box.
 //! - **Padding.** Every box is widened by [`PAD_ABS_M`] (or [`PAD_TOL_FACTOR`] times the
 //!   topology tolerance, whichever is larger) plus `2^-40` of its largest coordinate
 //!   magnitude, which covers the trim band of GEO.DIST.FACE.ONE (interior candidates within
@@ -57,10 +62,11 @@
 //! can neither be the minimum nor tie with it (REQ-002). Every other face is projected with
 //! [`FaceProjector::project`] (with the query's `max_distance`), and any error of such a face
 //! is returned (fail closed: a face that might hold the answer and cannot be projected makes
-//! the query fail, never a silently wrong answer). A face whose search did not converge
-//! ([`FaceError::NonConvergence`]) is projected once more after all others, with the bound
-//! above as its maximum distance: what stayed open may lie farther than the answer. Only an
-//! error of that second search, or of the first when no face gave a distance, is returned.
+//! the query fail, never a silently wrong answer). Such a face is held against the bound above
+//! once more after all others: when its box lies beyond it the face does not matter, otherwise it is
+//! projected again with the bound as its maximum distance, because what stayed open may lie farther
+//! than the answer. Only an error of that second search, or of the first when no face gave a distance,
+//! is returned.
 //!
 //! **Choice (REQ-003):** with `dmin` the smallest distance over the projected faces, the
 //! answer is the face of lowest [`TopologyId`] among those with `distance <= dmin + 1e-15`.
@@ -126,7 +132,7 @@ use fid_geo_cad::{
 };
 use fid_geo_frame::{FrameError, FrameId, FrameTree, Transform, XformError};
 use fid_geo_index::{BvhError, PrimitiveBvh};
-use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface, Curve, Placement};
+use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface, Curve, Placement, Surface};
 use fid_geo_types::{Aabb, FrameRef};
 
 use super::incid::{Incid, IncidError, Unanswered};
@@ -223,14 +229,9 @@ pub enum BodyError {
 }
 
 impl BodyError {
-    /// A face that has no answer for this point, which a nearer bound may give.
-    fn left_open(&self) -> bool {
-        matches!(self, BodyError::Face { .. }) && self.of_the_point().is_some()
-    }
-
-    /// The reason, when only this point has no answer. Every other error is one of the target or of the
-    /// query, and other points meet it too. A job over many points can go on without such a point, if it
-    /// says so.
+    /// The reason, when only this point has no answer, or only points that may be nearest to one face. Every other
+    /// error is one of the target or of the query, and all points meet it. A job over many points can go on
+    /// without such a point, if it says so.
     pub fn of_the_point(&self) -> Option<Unanswered> {
         match self {
             BodyError::Incid(e) => e.of_the_point(),
@@ -238,6 +239,10 @@ impl BodyError {
                 // The budget is that of one point's search; it runs out beside the pole of a spline face.
                 FaceError::NonConvergence { .. } | FaceError::Trim(TrimError::Budget) => Some(Unanswered::Search),
                 FaceError::Side => Some(Unanswered::Narrow),
+                FaceError::Trim(TrimError::Undecidable(_))
+                | FaceError::Pcurve(_)
+                | FaceError::NoEdgeGeometry { .. }
+                | FaceError::Unsupported(_) => Some(Unanswered::Refused),
                 _ => None,
             },
             BodyError::Trim { error: TrimError::Budget, .. } => Some(Unanswered::Search),
@@ -440,11 +445,31 @@ impl Acc {
     }
 }
 
-/// The box of one face (module docs), or `None` for the whole-space box.
-fn face_box(body: &Body, face: &Face, trim: Option<&TrimIndex>, tol: f64) -> Option<Bx> {
+/// Whether it can be told which part of its surface the face is: that has one answer for all places.
+fn is_known(face: &Face, trim: &TrimIndex, tol: f64) -> bool {
+    let (u, v) = face.surface().as_nurbs().map_or((0.0, 0.0), |n| {
+        let ((u, _), (v, _)) = n.domain();
+        (u, v)
+    });
+    !matches!(classify_uv(trim, u, v, tol), Err(TrimError::Undecidable(_)))
+}
+
+/// The box of one face (module docs), or `None` for the whole-space box. `closed`: the face is one of a closed shell.
+fn face_box(body: &Body, face: &Face, closed: bool, trim: Option<&TrimIndex>, tol: f64) -> Option<Bx> {
     let mut acc = Acc::new();
-    boundary(body, face, &mut acc)?;
+    let known = boundary(body, face, &mut acc);
     let surf = face.surface();
+    let whole = match surf.as_analytic() {
+        None | Some(AnalyticSurface::Sphere(_) | AnalyticSurface::Torus(_)) => true,
+        Some(_) => false,
+    };
+    if known.is_none() {
+        // These surfaces are bounded without their edges.
+        if trim.is_some() || !whole {
+            return None;
+        }
+        acc = Acc::new();
+    }
     if let Some(n) = surf.as_nurbs() {
         for &c in n.ctrl() {
             acc.point(c);
@@ -462,11 +487,15 @@ fn face_box(body: &Body, face: &Face, trim: Option<&TrimIndex>, tol: f64) -> Opt
         };
         match a {
             AnalyticSurface::Plane(s) => {
-                bounded(&acc, s.placement(), trim, tol, false, None)?;
+                if trim.is_some() || !closed {
+                    bounded(&acc, s.placement(), trim, tol, false, None)?;
+                }
             }
             AnalyticSurface::Cylinder(s) => {
                 let pl = s.placement();
-                bounded(&acc, pl, trim, tol, true, None)?;
+                if trim.is_some() || !closed {
+                    bounded(&acc, pl, trim, tol, true, None)?;
+                }
                 let (o, x, y, z) = (pl.origin(), pl.ref_dir(), pl.y_dir(), pl.axis());
                 for k in 0..3 {
                     if z[k].abs() < NEAR {
@@ -480,7 +509,9 @@ fn face_box(body: &Body, face: &Face, trim: Option<&TrimIndex>, tol: f64) -> Opt
                 let sa = fid_num::f::sin(s.half_angle()).ok()?;
                 let va = -(s.radius() / ta);
                 let nappe = trim.and_then(|t| cone_nappe(t, s.radius(), s.half_angle()));
-                bounded(&acc, pl, trim, tol, true, Some(nappe.unwrap_or((va, 0.0))))?;
+                if trim.is_some() || !closed {
+                    bounded(&acc, pl, trim, tol, true, Some(nappe.unwrap_or((va, 0.0))))?;
+                }
                 let (o, z) = (pl.origin(), pl.axis());
                 let apex = [o[0] + va * z[0], o[1] + va * z[1], o[2] + va * z[2]];
                 let critical = (0..3).any(|k| (z[k].abs() - sa).abs() < NEAR);
@@ -881,13 +912,17 @@ impl<'b> FaceSetTarget<'b> {
             }
         }
         let incid = Incid::new(body).map_err(BodyError::Incid)?;
+        let mut closed: Vec<FaceIx> =
+            body.shells().iter().filter(|s| s.closed()).flat_map(|s| s.faces().iter().copied()).collect();
+        closed.sort();
         let mut members: Vec<Member<'b>> = Vec::new();
         for &ix in &list {
             let face = body.face(ix).ok_or(BodyError::UnknownFace)?;
             let pcurves: &Pcurves = incid.pcurves();
             let projector = FaceProjector::new(body, pcurves, ix);
             let trim = TrimIndex::build(body, pcurves, ix);
-            let bx = face_box(body, face, trim.as_ref().ok(), topo_tol_m)
+            let known = trim.as_ref().ok().filter(|t| is_known(face, t, topo_tol_m));
+            let bx = face_box(body, face, closed.binary_search(&ix).is_ok(), known, topo_tol_m)
                 .unwrap_or([[-WHOLE, -WHOLE, -WHOLE], [WHOLE, WHOLE, WHOLE]]);
             let nappe = match (face.surface().as_analytic(), trim.as_ref()) {
                 (Some(AnalyticSurface::Cone(c)), Ok(t)) => cone_nappe(t, c.radius(), c.half_angle()),
@@ -1018,7 +1053,7 @@ impl<'b> FaceSetTarget<'b> {
             for m in 0..self.members.len() {
                 if self.allowed(m, opts) {
                     match self.eval(m, p, fopts, &mut hits, &mut best) {
-                        Err(e) if e.left_open() => open.push((m, e)),
+                        Err(e @ BodyError::Face { .. }) => open.push((m, e)),
                         r => r?,
                     }
                 }
@@ -1049,7 +1084,7 @@ impl<'b> FaceSetTarget<'b> {
                     }
                     match self.eval(m, p, fopts, &mut hits, &mut best) {
                         Ok(()) => {}
-                        Err(e) if e.left_open() => open.push((m, e)),
+                        Err(e @ BodyError::Face { .. }) => open.push((m, e)),
                         Err(e) => {
                             fail = Some(e);
                             return ControlFlow::Break(());
@@ -1068,7 +1103,11 @@ impl<'b> FaceSetTarget<'b> {
             if !best.is_finite() {
                 return Err(e);
             }
-            let fopts = FaceQueryOptions { max_distance: Some(threshold(best, max)), ..fopts };
+            let reach = threshold(best, max);
+            if self.members.get(m).is_some_and(|mm| box_lower_bound(&p, &mm.bx) > reach) {
+                continue;
+            }
+            let fopts = FaceQueryOptions { max_distance: Some(reach), ..fopts };
             self.eval(m, p, fopts, &mut hits, &mut best)?;
         }
         Ok(self.choose(hits))

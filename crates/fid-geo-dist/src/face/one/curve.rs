@@ -13,6 +13,10 @@
 //!    `g(t) = (C - q) . C'` (bisection whenever the Newton step leaves the bracket of the
 //!    neighbouring midpoints); every seed is refined, in `(value, t)` order.
 //! 3. The answer is the smallest distance found (earliest on a tie).
+//!
+//! **Joints.** Where the curve is only continuous (`joints`: knots of full multiplicity) it can bend, and a leaf
+//! over a bend towards `q` holds two minima, of which the iteration finds one. So a joint is a candidate itself, no
+//! piece reaches over one, and each side is searched up to it with its own tangent.
 
 use core::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -27,6 +31,8 @@ pub const MAX_PIECES: usize = 1 << 14;
 pub const RES_REL: f64 = 1.0 / 4096.0;
 /// Evaluation guard relative to the coordinates (`2^-40`).
 pub const GUARD_REL: f64 = 1.0 / 1_099_511_627_776.0;
+/// How far before a joint its tangent is taken, relative to the piece (`2^-24`).
+const BESIDE_REL: f64 = 1.0 / 16_777_216.0;
 /// Newton and bisection steps per seed.
 pub const MAX_STEPS: usize = 200;
 
@@ -54,12 +60,26 @@ fn inf_norm(a: [f64; 3]) -> f64 {
     fmax(fmax(a[0].abs(), a[1].abs()), a[2].abs())
 }
 
-/// Closest point of `eval` on `[t0, t1]` to `q`; `lip` bounds `|C'|`.
+/// The interior knots of a curve where it is only continuous, ascending.
+pub(super) fn joints(knots: &[f64], degree: usize) -> Vec<f64> {
+    let (first, last) = (knots.first().copied(), knots.last().copied());
+    let mut out: Vec<f64> = Vec::new();
+    for w in knots.windows(if degree > 0 { degree } else { 1 }) {
+        let (Some(&a), Some(&b)) = (w.first(), w.last()) else { continue };
+        if a == b && Some(a) != first && Some(a) != last && out.last() != Some(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Closest point of `eval` on `[t0, t1]` to `q`; `lip` bounds `|C'|`, `joints` as above.
 pub(super) fn closest(
     eval: &dyn Fn(f64) -> Result<Eval3, FaceError>,
     lip: f64,
     t0: f64,
     t1: f64,
+    joints: &[f64],
     q: [f64; 3],
 ) -> Result<CurveFoot, FaceError> {
     let point = |t: f64| -> Result<CurveFoot, FaceError> {
@@ -95,7 +115,17 @@ pub(super) fn closest(
     for k in 0..PIECES {
         let lo = if k == 0 { t0 } else { t0 + (len * k as f64) / PIECES as f64 };
         let hi = if k + 1 == PIECES { t1 } else { t0 + (len * (k + 1) as f64) / PIECES as f64 };
-        let pc = make(lo, hi, &mut best)?;
+        let mut from = lo;
+        for &j in joints.iter().filter(|j| **j > lo && **j <= hi && **j < t1) {
+            consider(&mut best, point(j)?);
+            if j < hi {
+                let pc = make(from, j, &mut best)?;
+                heap.push(Reverse((ord_key(pc.lb), store.len() as u64)));
+                store.push(pc);
+                from = j;
+            }
+        }
+        let pc = make(from, hi, &mut best)?;
         heap.push(Reverse((ord_key(pc.lb), store.len() as u64)));
         store.push(pc);
     }
@@ -120,11 +150,14 @@ pub(super) fn closest(
     leaves.retain(|pc| pc.lb <= best.distance);
     leaves.sort_by(|a, b| a.lo.total_cmp(&b.lo));
     let n = leaves.len();
+    let joint = |t: f64| joints.binary_search_by(|j| j.total_cmp(&t)).is_ok();
     let mut seeds: Vec<(f64, f64, usize)> = Vec::new();
     for i in 0..n {
         let here = leaves[i];
-        let left = if i > 0 && leaves[i - 1].hi == here.lo { Some(leaves[i - 1].value) } else { None };
-        let right = if i + 1 < n && leaves[i + 1].lo == here.hi { Some(leaves[i + 1].value) } else { None };
+        let left =
+            if i > 0 && leaves[i - 1].hi == here.lo && !joint(here.lo) { Some(leaves[i - 1].value) } else { None };
+        let right =
+            if i + 1 < n && leaves[i + 1].lo == here.hi && !joint(here.hi) { Some(leaves[i + 1].value) } else { None };
         if left.map_or(true, |v| here.value <= v) && right.map_or(true, |v| here.value <= v) {
             seeds.push((here.value, here.mid, i));
         }
@@ -132,8 +165,15 @@ pub(super) fn closest(
     seeds.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     for &(_, _, i) in &seeds {
         let here = leaves[i];
-        let a = if i > 0 && leaves[i - 1].hi == here.lo { leaves[i - 1].mid } else { here.lo };
-        let b = if i + 1 < n && leaves[i + 1].lo == here.hi { leaves[i + 1].mid } else { here.hi };
+        let a = if i > 0 && leaves[i - 1].hi == here.lo && !joint(here.lo) { leaves[i - 1].mid } else { here.lo };
+        let b = if joint(here.hi) {
+            // The tangent at a joint is that of the side after it.
+            here.hi - (here.hi - here.lo) * BESIDE_REL
+        } else if i + 1 < n && leaves[i + 1].lo == here.hi {
+            leaves[i + 1].mid
+        } else {
+            here.hi
+        };
         if let Some(t) = refine(eval, q, a, b, here.mid)? {
             consider(&mut best, point(t)?);
         }

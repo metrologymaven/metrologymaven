@@ -155,10 +155,12 @@ pub fn surface(
             positions.push((p, normal));
         }
         let place = |i: usize| selected.get(i).copied().unwrap_or(usize::MAX);
-        evaluate_into(&mut builder, positions.len(), compared, config, cancel, place, |i| {
+        let each = |i: usize| {
             let (point, n) = positions.get(i).ok_or(PointError::Inconsistent)?;
             evaluate(point, n.as_ref(), &nominal, &params)
-        })?;
+        };
+        let refusal = |i: usize| nominal.refusal(&positions.get(i)?.0, &params);
+        evaluate_into(&mut builder, positions.len(), compared, config, cancel, place, each, refusal)?;
     }
     builder.finish().map_err(DevError::Field)
 }

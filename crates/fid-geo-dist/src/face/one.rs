@@ -366,6 +366,8 @@ struct BEdge<'a> {
     /// Whether a foot at the start and at the end is this edge's own. Otherwise a corner or another edge has it.
     keeps: [bool; 2],
     lip: f64,
+    /// Where the curve is only continuous and can bend.
+    joints: Vec<f64>,
 }
 
 /// The closest point on an edge: foot and (for an edge given by its pcurve) the surface
@@ -677,11 +679,16 @@ impl<'a> FaceProjector<'a> {
                     (Geom::OnSurface(pc), on_surface_lip(surf, pc, range[0], range[1])?)
                 }
             };
+            let spline = match e.curve() {
+                Some(cd) => cd.as_nurbs().map(|n| curve::joints(n.knots().as_slice(), n.degree())),
+                None => pc.and_then(Curve2::as_nurbs).map(|n| curve::joints(n.knots().as_slice(), n.degree())),
+            };
+            let joints = spline.unwrap_or_default();
             if count >= 2 {
                 // A seam: crossed, not boundary; on a NURBS face (which may be only C0 there)
                 // a curve candidate over its whole range.
                 if nurbs {
-                    seams.push(BEdge { id, geom, range, keeps: [true; 2], lip });
+                    seams.push(BEdge { id, geom, range, keeps: [true; 2], lip, joints });
                     seam_ends.push([e.start(), e.end()]);
                 }
                 continue;
@@ -694,7 +701,7 @@ impl<'a> FaceProjector<'a> {
                 }
             }
             at_edge.extend([e.start(), e.end()]);
-            edges.push(BEdge { id, geom, range, keeps: [closed; 2], lip });
+            edges.push(BEdge { id, geom, range, keeps: [closed; 2], lip, joints });
         }
         // Where a seam ends on the boundary the foot is the boundary's.
         for (seam, ends) in seams.iter_mut().zip(&seam_ends) {
@@ -847,7 +854,7 @@ impl<'a> FaceProjector<'a> {
                     let (Some(d1), Some(d2)) = (d.d1, d.d2) else { return Err(FaceError::NonFinite) };
                     Ok([d.p, d1, d2])
                 };
-                let cf = curve::closest(&ev, e.lip, t0, t1, q)?;
+                let cf = curve::closest(&ev, e.lip, t0, t1, &e.joints, q)?;
                 if at_end(cf.t) {
                     return Ok(None);
                 }
@@ -856,7 +863,7 @@ impl<'a> FaceProjector<'a> {
             Geom::OnSurface(pc) => {
                 let s = self.surf.dyn_surface();
                 let ev = |t: f64| on_surface_eval(s, pc, t);
-                let cf = curve::closest(&ev, e.lip, t0, t1, q)?;
+                let cf = curve::closest(&ev, e.lip, t0, t1, &e.joints, q)?;
                 if at_end(cf.t) {
                     return Ok(None);
                 }

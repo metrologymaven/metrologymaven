@@ -305,6 +305,7 @@ fn in_words(why: Unanswered) -> &'static str {
         Unanswered::Search => "the search for the nearest point of a face did not come to an end",
         Unanswered::Narrow => "a face is too narrow there",
         Unanswered::EdgeOffFace => "an edge of the nominal lies too far off its faces",
+        Unanswered::Refused => "a face of the nominal that may be the nearest one cannot be compared with",
     }
 }
 
@@ -326,11 +327,20 @@ fn no_answer(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Optio
     let found = places(at.iter().copied(), reach);
     let mut sentence = format!(
         "{} of {compared} points ({:.2} %) were not judged: {}. No deviation is known there and they are within no \
-         limits. More than {limit} would have ended the comparison.",
+         limits.",
         lost.len(),
         share * 100.0,
         why.iter().map(|(w, n)| format!("{} ({n})", in_words(*w))).collect::<Vec<_>>().join(", ")
     );
+    let beside_a_face = why.iter().any(|x| x.0 == Unanswered::Refused);
+    if beside_a_face {
+        sentence.push_str(
+            " Where a face cannot be compared with, more than half of the points would have ended the comparison.",
+        );
+    }
+    if why.len() > usize::from(beside_a_face) {
+        sentence.push_str(&format!(" More than {limit} for another reason would have ended the comparison."));
+    }
     if let Some(most) = found.first() {
         let [x, y, z] = most.centre().map(|c| c * 1e3);
         sentence.push_str(&format!(

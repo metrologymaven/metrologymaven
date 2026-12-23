@@ -436,12 +436,19 @@ impl FieldBuilder {
     }
 
     /// Fails `scan.cmp.not_judged` when too many of `compared` points are so far ([`crate::NOT_JUDGED_LIMIT`]).
+    /// Points beside a face without an answer do not count here ([`FieldBuilder::mostly_refused`]).
     pub(crate) fn enough_judged(&self, compared: u64) -> Result<(), FieldError> {
-        let count = self.not_judged.len() as u64;
-        match self.not_judged.iter().map(|x| x.0).min() {
+        let of_the_point = || self.not_judged.iter().filter(|x| x.1 != Unanswered::Refused);
+        let count = of_the_point().count() as u64;
+        match of_the_point().map(|x| x.0).min() {
             Some(first) if count > most_not_judged(compared) => Err(FieldError::NotJudged { count, compared, first }),
             _ => Ok(()),
         }
+    }
+
+    /// Whether more than half of `compared` points lie beside a face without an answer.
+    pub(crate) fn mostly_refused(&self, compared: u64) -> bool {
+        self.not_judged.iter().filter(|x| x.1 == Unanswered::Refused).count() as u64 > compared / 2
     }
 
     /// The finished field. Fails `scan.cmp.field_incomplete` naming the lowest index that

@@ -47,6 +47,10 @@
 //! [`DeviationField::not_judged`] names every such point and says why. A batch with more than one such
 //! point, and more than one in [`NOT_JUDGED_LIMIT`] of its compared points, is refused.
 //!
+//! A single face can have no answer for any point ([`Unanswered::Refused`]). The points that may be nearest to it
+//! are not judged either, but they do not count for that limit: the rest of the part is compared as it was asked
+//! for. When they are more than half of the compared points the batch is refused, with the face.
+//!
 //! **Method `shortest` on an open boundary** returns the distance without a sign, so never a
 //! negative value: a border has no inside. That holds for a set of some of a body's faces too.
 //! At its border the body's own sign rule cannot be used, because it is only proved for the
@@ -239,6 +243,13 @@ pub enum NominalRef<'r, 'n> {
 }
 
 impl NominalRef<'_, '_> {
+    /// The error of the search for the closest point of `p`, which names the face without an answer.
+    fn refusal(&self, p: &V3, params: &DevParams) -> Option<PointError> {
+        let NominalRef::Cad(c) = self else { return None };
+        let opts = ProjectionOptions { max_distance: Some(params.max_distance), ..ProjectionOptions::default() };
+        c.closest(*p, &opts).err().map(PointError::Body)
+    }
+
     fn sign_rule(self) -> Option<&'static str> {
         match self {
             Self::ActualMesh(_) => Some("winding_normal"),
@@ -730,7 +741,8 @@ pub(crate) fn deviation_batch(
     if let Some(rule) = nominal.sign_rule() {
         builder.actual(rule).map_err(DevError::Field)?;
     }
-    evaluate_into(&mut builder, n, n, config, cancel, |i| i, each)?;
+    let refusal = |i: usize| nominal.refusal(&points.point(i as u64)?, &params);
+    evaluate_into(&mut builder, n, n, config, cancel, |i| i, each, refusal)?;
     Ok(builder)
 }
 
@@ -757,7 +769,8 @@ pub fn deviation_field(
 
 /// Evaluates the points `0 .. n` into the places `place` gives, in parts of about a twentieth of all `compared`
 /// points, and stops at the first part after which too many are without an answer ([`NOT_JUDGED_LIMIT`]): each
-/// can cost as much as thousands of others. The parts depend on `compared` alone, so the outcome is the same for
+/// can cost as much as thousands of others. It stops too when a refused face takes most of them; `refusal` gives the
+/// error of a point. The parts depend on `compared` alone, so the outcome is the same for
 /// any number of threads.
 fn evaluate_into(
     builder: &mut FieldBuilder,
@@ -767,6 +780,7 @@ fn evaluate_into(
     cancel: &AtomicBool,
     place: impl Fn(usize) -> usize,
     each: impl Fn(usize) -> Result<Judged, PointError> + Sync,
+    refusal: impl Fn(usize) -> Option<PointError>,
 ) -> Result<(), DevError> {
     let part = (compared / NOT_JUDGED_LIMIT as usize).clamp(1 << 8, 1 << 14);
     // Blocks small enough that all threads have work in a part.
@@ -781,12 +795,18 @@ fn evaluate_into(
             DevError::NonFinite { index } => DevError::NonFinite { index: at(index as usize) },
             e => e,
         })?;
+        let is_refused = |r: &DevResult| *r == DevResult::NoMatch(NoMatchReason::NotJudged(Unanswered::Refused));
+        let refused = results.iter().position(|(r, _)| is_refused(r));
         for (i, (r, gap_m)) in results.into_iter().enumerate() {
             let at = place(from + i);
             builder.set(at, r).map_err(DevError::Field)?;
             builder.loose(at, r, gap_m);
         }
         builder.enough_judged(compared as u64).map_err(DevError::Field)?;
+        if let (Some(i), true) = (refused, builder.mostly_refused(compared as u64)) {
+            let error = refusal(from + i).unwrap_or(PointError::Inconsistent);
+            return Err(DevError::Point { index: place(from + i) as u64, error });
+        }
         from += size;
         if from >= n {
             return Ok(());
