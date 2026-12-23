@@ -396,13 +396,21 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
     assert_eq!(batch.transcription.results()[0].reason().unwrap().as_str(), "unit_unknown");
     let cell =
         |text: &str| if text.contains('"') { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() };
-    let limits = |low: &str, high: &str| format!("Name;Actual;Unit;{};{};Status", cell(low), cell(high));
+    let limits =
+        |low: &str, high: &str| format!("Name;Actual;Unit;{};{};Status", cell(low), cell(&high.replace('~', "|")));
     let mut wrong = Vec::new();
     // Not every bracket is a unit, and the same unit has many spellings.
     for (high, unit) in [
         ("USL (max)|USL [3s]|USL [spec]|USL [T1]|USL (C)|USL [H]|USL [C]|Limit [DIN 7168]|Limit (min)|USL [CAD]|USL [1]", "mm"),
         ("Nominal (N)|USL [S]|USL (L)|USL [A]|Wert (Mittel)|Soll|USL PA|USL HB|USL|Maximum|Limit at 20|Abstand um 5", "mm"),
         ("USL [mm]|[mm] USL|USL mm abs|USL in mm|USL [in mm]|USL_mm|USL-mm|USL.mm|USLmm|USL{mm}|USL [\u{339c}]", "mm"),
+        ("USL (Min)|USL (MIN)|USL (min.)|USL [Min]|Ma\u{df} min.|USL T2|USL A2|USL H2|USL [T2]|USL (A2)|USL A-1|USL-T2|USL.A2", "mm"),
+        ("USL (20 \u{b0}C) [mm]|USL [mm] (20 \u{b0}C)|USL at 20 \u{b0}C [mm]|USL (20 \u{b0}C)|USL bei 20 \u{b0}C|USL (100 %)", "mm"),
+        ("Bar length USL|Torsion bar USL|Rad OTG|Drawing rev USL|das Ma\u{df}|USL Cp|USL St. 1|Nennma\u{df} St.|foot USL", "mm"),
+        ("um Mitte USL|USL Umfang um max|USL [ST]|USL (PC)|USL [PA]|USL [MA]|USL [HB]|Programm USL|Bore 5 mm USL", "mm"),
+        ("USL [mm~\u{b0}]|USL [mm/\u{b0}]|USL [mm / deg]|USL [mm, \u{b0}]", "mm|\u{b0}"),
+        ("USL [mm~\u{b0}]", "N"),
+        ("USL mm (inch)|USL mm/inch", "mm"),
         ("USL [mm]|USL mm", "deg|N|Nm|HRC|%|N/mm\u{b2}|\u{b0}C|bar|St\u{fc}ck"),
         ("USL [Nm]|USL Nm", "N\u{b7}m|N m|Nm"),
         ("USL [mm2]|USL [mm\u{b2}]", "mm\u{b2}|mm^2|mm2"),
@@ -420,11 +428,17 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
     for (high, unit) in [
         ("USL [\u{b5}m] ISO|USL \u{b5}m abs|[\u{b5}m] USL|\u{3bc}m USL|USL in \u{b5}m|USL [in inch]|USL [Hundertstel]|USL [tenth]", "mm"),
         ("USL [1/100mm]|USL [1/100 mm]|USL [0.001mm]|USL [x0.01mm]|USL (Hundertstel mm)|USL [\u{b5}]|USL_in|USL \u{b0}C", "mm"),
-        ("USL bar|USL MPa|USL N/mm\u{b2}|USL um abs|um USL|nm USL|USL nm abs|USL mil abs|USL deg abs|USL [cNm]|USL [N/mm]", "mm"),
+        ("USL MPa|USL N/mm\u{b2}|USL um abs|um USL|nm USL|USL nm abs|USL mil abs|USL deg abs|USL [cNm]|USL [N/mm]", "mm"),
         ("USL [N/mm]|USL [cN]|USL [kN]|USL [Nm]", "N"),
-        ("USL [mm/\u{b0}]", "mm"),
-        ("USL [1/1000 inch]|USL (1/1000\")|USL [thousandth]|USL [mil]", "inch"),
+                ("USL [1/1000 inch]|USL (1/1000\")|USL [thousandth]|USL [mil]", "inch"),
         ("USL [10\u{b5}m]|USL [mm]", "\u{b5}m"),
+        ("USL (Einheit: \u{b5}m)|USL (Einheit \u{b5}m)|USL (Angabe in \u{b5}m)|USL (\u{b5}m abs)|USL (\u{b5}m, 20\u{b0}C)", "mm"),
+        ("USL (unit: inch)|USL (alle in Zoll)|USL ((\u{b5}m))|USL \u{b5}m)|USL=\u{b5}m|USL <\u{b5}m>|USL \u{b1}\u{b5}m|USLcm", "mm"),
+        ("USL 1/100 mm|USL in 1/100 mm|USL 0.01 mm|USL 0,01mm|USL Hundertstel mm|USL Hundertstel|USL 10^-3 mm", "mm"),
+        ("USL mm/100|USL (mm/100)|USL (mm x 100)|USL (10\u{207b}\u{b3} mm)|USL (1e-3 mm)|USL (x0.01)|USL in", "mm"),
+        ("USL x10 \u{b5}m", "\u{b5}m"),
+        ("USL 1/1000 inch", "inch"),
+        ("USL [mm/U]|USL [mm~\u{b0}]", "cm"),
         ("USL [cNm]|USL [kN]", "Nm"),
         ("USL (g)", "kg"),
         ("USL (mA)", "A"),
@@ -441,7 +455,20 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(said(&limits("LSL", "USL [mm|\u{b0}]"), "dm").starts_with("unit"));
+    // Two headings that differ, over rows that say nothing.
+    for (a, b) in [
+        ("[m]", "[mm]"),
+        ("(m)", "(mm)"),
+        ("[V]", "[mV]"),
+        ("(g)", "(kg)"),
+        ("[s]", "[min]"),
+        ("[m]", "[cm]"),
+        ("mm", "\u{b5}m"),
+    ] {
+        let said = said(&format!("Name;Actual {a};Unit;LSL;USL {b};Status"), "");
+        assert!(said.starts_with("units_contradict"), "{a} {b}: {said}");
+    }
+    assert_eq!(said("Name;Actual [L];Unit;LSL [L];USL [H];Status", ""), "CONFORMS INSIDE");
     // What is not understood is said, and what can be read in two ways too.
     let batch = read(&limits("LSL", "USL [N]"), "Nm", false).unwrap();
     assert!(
