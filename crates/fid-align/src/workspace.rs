@@ -133,6 +133,14 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     }
     Ok(t)
 }
+/// Whether an entry that was made again is the recorded one. Until 2026-12-23 a call could be made with `-0.0`; the
+/// result kept the sign and the parameters in the entry did not, so that no project with such an entry could be read.
+/// The two zeros are the same place, so this difference is none.
+pub(crate) fn same_entry(own: &[u8], recorded: &[u8]) -> bool {
+    let signless = |e: &[u8]| String::from_utf8_lossy(e).replace("0x8000000000000000", "0x0000000000000000");
+    own == recorded || signless(own) == signless(recorded)
+}
+
 pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
     let number = |v: &V| match v {
         V::Num(x) => Ok(*x),
@@ -394,7 +402,7 @@ impl Workspace {
         } else {
             stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
         };
-        if stage.journal.last().map(Vec::as_slice) != Some(event) {
+        if !stage.journal.last().is_some_and(|own| same_entry(own, event)) {
             return Err(EditError::new("replay_mismatch"));
         }
         *self = stage;
