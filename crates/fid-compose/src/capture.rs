@@ -1193,6 +1193,7 @@ mod tests {
                 unjudged: BTreeMap::new(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
+                remarks: BTreeMap::new(),
             },
             field,
         )
@@ -1304,6 +1305,7 @@ mod tests {
                 unjudged: BTreeMap::new(),
                 chunks: BTreeMap::new(),
                 unread: BTreeMap::new(),
+                remarks: BTreeMap::new(),
             },
             field,
         )

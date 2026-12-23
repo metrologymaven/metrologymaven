@@ -41,6 +41,7 @@ use std::{
 };
 use std::{sync::Mutex, time::Duration};
 
+mod kept;
 mod needed;
 pub(crate) mod points;
 
@@ -107,6 +108,9 @@ pub struct Snapshot {
     /// Results that are left out, because computed again they are not what the project recorded, each with a
     /// sentence that names the command. Running the command again replaces them.
     pub unread: BTreeMap<Uuid, String>,
+    /// What a person has to know of results that are here: that another version of the method made one, or that one
+    /// was computed again because what was stored of it is missing or damaged.
+    pub remarks: BTreeMap<Uuid, String>,
 }
 
 impl rebin::Command for Snapshot {
@@ -173,7 +177,12 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
-        let state = self.project(view, cancel, None)?;
+        self.read(view, cancel, false)
+    }
+
+    /// [`Host::snapshot`]; with `verify` everything is computed again, also what is stored.
+    fn read(&self, view: &dyn StateView, cancel: &CancelToken, verify: bool) -> Result<Snapshot, HandlerError> {
+        let state = self.project(view, cancel, None, verify)?;
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
         }
@@ -184,6 +193,7 @@ impl Host {
             unjudged: state.unjudged,
             chunks: state.chunks.versions,
             unread: state.unread,
+            remarks: state.remarks,
         })
     }
 
@@ -193,11 +203,12 @@ impl Host {
         view: &dyn StateView,
         cancel: &'a CancelToken,
         call: Option<&Call>,
+        verify: bool,
     ) -> Result<Projection<'a>, HandlerError> {
         if cancel.is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let mut state = Projection {
+        let state = Projection {
             host: self,
             head: view.head(),
             cancel,
@@ -210,7 +221,10 @@ impl Host {
             poses: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
+            remarks: BTreeMap::new(),
+            kept: kept::Kept::new(view, verify),
         };
+        let mut state = state;
         state.restore(view, call)?;
         Ok(state)
     }
@@ -374,6 +388,10 @@ struct Projection<'a> {
     points: GdtState,
     /// Results that could not be computed again as they were recorded, each with a sentence.
     unread: BTreeMap<Uuid, String>,
+    /// See [`Snapshot::remarks`].
+    remarks: BTreeMap<Uuid, String>,
+    /// The stored results.
+    kept: kept::Kept,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -601,8 +619,8 @@ impl Projection<'_> {
         }
     }
 
-    /// Computes one recorded scan command again.
-    fn again(&mut self, view: &dyn StateView, body: &V) -> Result<(), HandlerError> {
+    /// Reads what one recorded scan command made, or computes it again.
+    fn again(&mut self, view: &dyn StateView, entry: &fid_canon::Digest, body: &V) -> Result<(), HandlerError> {
         let command = string(body, "command")?;
         if matches!(command, PREVIEW | BUILD_LOD | VERIFY | "compare.surface_bin@1") {
             return Err(mismatch());
@@ -613,13 +631,35 @@ impl Projection<'_> {
             self.project.namespace = id(body, "namespace")?;
         }
         self.bind(view, member(body, "bindings").ok_or_else(mismatch)?)?;
-        if points::is(command) {
-            return self.replay_points(body);
-        }
         let params = member(body, "params").ok_or_else(mismatch)?;
+        let stored = match self.read_kept(entry, command, params, body)? {
+            kept::Read::Done => return Ok(()),
+            kept::Read::Compute(stored) => stored,
+        };
+        let done = self.project.journal.len();
+        match (self.compute(entry, command, params, body), stored) {
+            (Err(e), Some(bytes)) if !matches!(e, HandlerError::Cancelled) => {
+                if self.stands(command, params, body, &bytes, done) {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }
+            (computed, _) => computed,
+        }
+    }
+
+    /// Computes one recorded command again and compares the result with what the project recorded.
+    fn compute(&mut self, entry: &fid_canon::Digest, command: &str, params: &V, body: &V) -> Result<(), HandlerError> {
+        if points::is(command) {
+            self.replay_points(body)?;
+            self.note_unkept(entry, command, body, &V::Null);
+            return Ok(());
+        }
         let result = self.apply(command, params, false, member(body, "manifest"))?;
         same_result(body, &result)?;
         self.keep_unjudged(&result);
+        self.note_unkept(entry, command, body, &result);
         Ok(())
     }
 
@@ -627,12 +667,11 @@ impl Projection<'_> {
     /// what the project recorded takes nothing else with it: its results, and what was made from them, are
     /// left out and named in [`Projection::unread`]. A call that depends on them is refused with their name.
     fn restore(&mut self, view: &dyn StateView, call: Option<&Call>) -> Result<(), HandlerError> {
-        let of_scans =
-            |e: &&Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
-        let events: Vec<&V> =
-            view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
-        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names, &call.replaces));
-        for (k, body) in events.into_iter().enumerate() {
+        let of_scans = |e: &Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
+        let events = view.project_events().iter().filter(|(_, e)| of_scans(e)).map(|(entry, e)| (entry, e.body()));
+        let events: Vec<(&fid_canon::Digest, &V)> = events.collect();
+        let needed = call.map(|call| needed::events(events.iter().map(|e| e.1), &call.names, &call.replaces));
+        for (k, (entry, body)) in events.into_iter().enumerate() {
             if needed.as_ref().is_some_and(|(events, _)| events.get(k) != Some(&true)) {
                 continue;
             }
@@ -642,7 +681,7 @@ impl Projection<'_> {
                 Some(V::Arr(rows)) => rows.iter().filter_map(|row| id(row, "element").ok()).collect(),
                 _ => Vec::new(),
             };
-            let again = self.again(view, body);
+            let again = self.again(view, entry, body);
             self.project.namespace = namespace;
             match again {
                 // A command that was run again replaces what could not be read.
@@ -657,6 +696,7 @@ impl Projection<'_> {
                         self.project.selections.remove(i);
                         self.project.effects.remove(i);
                         self.unjudged.remove(i);
+                        self.remarks.remove(i);
                     }
                     let command = string(body, "command")?;
                     if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
@@ -684,6 +724,7 @@ impl Projection<'_> {
                 self.maps.remove(&gone);
                 self.unread.remove(&gone);
                 self.unjudged.remove(&gone);
+                self.remarks.remove(&gone);
             }
         }
         Ok(())
@@ -983,7 +1024,8 @@ fn output_rows(result: &V) -> V {
 /// The results of the scan commands of a project, for a list of its elements. To know whether one can be read all
 /// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
 pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
-    let unread = if check { Some(host.snapshot(view, stop)?.unread) } else { None };
+    let checked = if check { Some(host.read(view, stop, true)?) } else { None };
+    let unread = checked.as_ref().map(|c| &c.unread);
     let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
     let mut order: Vec<Uuid> = Vec::new();
     for (_, event) in view.project_events() {
@@ -992,12 +1034,15 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
         for made in outputs(body) {
             let same = string(body, "reports").ok() == Some(REPORTS);
             let why = unread.as_ref().and_then(|u| u.get(&made));
+            let remark = checked.as_ref().and_then(|c| c.remarks.get(&made));
             let read = match (&unread, why) {
                 (Some(_), None) => "yes",
                 (Some(_), Some(_)) => "no",
+                (None, _) if kept::is_stored(body) => "stored",
                 (None, _) if same => "not_checked",
                 (None, _) => "made_by_another_version",
             };
+            let why = why.or(remark);
             let mut row = BTreeMap::from([
                 ("id".to_owned(), text(&made.to_string())),
                 ("made_by".to_owned(), text(&command)),
@@ -1163,12 +1208,16 @@ impl Command {
                 poses: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
+                remarks: BTreeMap::new(),
+                kept: kept::Kept::default(),
             }
         } else {
             let bindings = Projection::bindings(host.inputs.project.namespace, view, params)?;
             let replaces = if points::is(&self.id) { points::evaluated_by(&self.id, params) } else { BTreeSet::new() };
+            let verifies = ctx.principal().kind() == fid_types::PrincipalKind::System
+                && ctx.principal().id().as_str() == fid_bus::REPLAY_PRINCIPAL_ID;
             let call = Call { names: V::Arr(vec![params.clone(), bindings]), replaces };
-            host.project(view, ctx.cancel(), Some(&call))?
+            host.project(view, ctx.cancel(), Some(&call), verifies)?
         };
         state.principal = match ctx.principal().kind() {
             fid_types::PrincipalKind::Human => PrincipalKind::Human,
@@ -1252,6 +1301,8 @@ impl Command {
                 o.insert("project_outputs".into(), outputs);
                 o.insert(points::EVENT.into(), event);
             }
+            let store = Storage { store: host.store.clone(), cancel: ctx.cancel().clone(), publish: !dry_run };
+            state.keep_results(&self.id, &mut body, &result, &store)?;
             events.push(Event::new(EventType::new(OPERATION)?, body));
         }
         // The report says what the points were placed with, after the digest that replay checks.
@@ -1371,7 +1422,7 @@ mod tests {
             ("max_angle", V::Num(1.)),
         ]);
         let (command, cancel) = ("compare.surface_cad@1", CancelToken::never());
-        let mut state = host.project(&Journal(Vec::new()), &cancel, None).unwrap();
+        let mut state = host.project(&Journal(Vec::new()), &cancel, None, false).unwrap();
         let result = state.apply(command, &params, false, None).unwrap();
         let event = |differs: bool| {
             let digest = if differs { text("another") } else { digest(&result).unwrap() };

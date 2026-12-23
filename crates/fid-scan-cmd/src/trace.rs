@@ -49,7 +49,7 @@ impl Trace {
 /// The warnings of registrations: every code once, then every sentence once.
 pub(crate) fn warnings<'a>(fits: impl Iterator<Item = &'a PairFit> + Clone) -> Vec<&'a str> {
     let mut all: Vec<&str> = Vec::new();
-    let codes = fits.clone().flat_map(|f| f.warnings.iter().copied());
+    let codes = fits.clone().flat_map(|f| f.warnings.iter().map(String::as_str));
     for w in codes.chain(fits.filter_map(|f| f.weakness.as_deref())) {
         if !all.contains(&w) {
             all.push(w);

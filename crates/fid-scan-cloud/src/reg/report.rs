@@ -950,6 +950,39 @@ impl RegisteredMarker {
     pub fn reference_frame(&self) -> FrameRef {
         self.reference_frame
     }
+
+    /// Everything of it, to be kept beside a cloud.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.group_id.to_vec();
+        out.extend(self.report_digest.to_bytes());
+        out.extend(self.reference_frame.to_bytes());
+        out.push(u8::from(self.status == RegStatus::Converged));
+        let pose = self.pose.r().into_iter().flatten().chain(self.pose.t());
+        out.extend(pose.flat_map(|x| x.to_bits().to_le_bytes()));
+        out
+    }
+    /// The marker that [`RegisteredMarker::to_bytes`] gave. Whoever kept the bytes has to know that they are those of
+    /// a registration that ran, by a digest that was recorded then.
+    pub fn of_bytes(bytes: &[u8]) -> Option<RegisteredMarker> {
+        let (group_id, rest) = bytes.split_first_chunk::<16>()?;
+        let (report, rest) = rest.split_first_chunk::<32>()?;
+        let (frame, rest) = rest.split_first_chunk::<16>()?;
+        let (status, rest) = rest.split_first()?;
+        let ([a, b, c, d, e, f, g, h, i, x, y, z], []) = rest.as_chunks::<8>() else { return None };
+        let of = |v: &[u8; 8]| f64::from_bits(u64::from_le_bytes(*v));
+        let r = [[of(a), of(b), of(c)], [of(d), of(e), of(f)], [of(g), of(h), of(i)]];
+        Some(RegisteredMarker {
+            group_id: *group_id,
+            report_digest: Digest::from_bytes(*report),
+            status: match status {
+                1 => RegStatus::Converged,
+                0 => RegStatus::NotConverged,
+                _ => return None,
+            },
+            pose: Rigid::new(r, [of(x), of(y), of(z)]).ok()?,
+            reference_frame: FrameRef::from_bytes(*frame),
+        })
+    }
 }
 
 /// One new registered cloud version: the transformed cloud, the digest of the input version it

@@ -152,6 +152,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
         unjudged: Default::default(),
         chunks: Default::default(),
         unread: Default::default(),
+        remarks: Default::default(),
     });
     let jobs = Jobs::new(JobsConfig { max_running: 1, ..Default::default() }, Arc::new(NullLifecycleSink)).unwrap();
     let mut viewport = Viewport::default();

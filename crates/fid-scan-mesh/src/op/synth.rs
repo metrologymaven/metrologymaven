@@ -80,6 +80,17 @@ impl Synthesized {
         Ok(out)
     }
 
+    /// The flags of `len` triangles from the form of [`Synthesized::to_bytes`]; `None` for any other bytes.
+    pub(super) fn of_bytes(bytes: &[u8], len: u64) -> Option<Synthesized> {
+        let words = bytes.chunks(8).map(|c| {
+            let mut w = [0; 8];
+            w.iter_mut().zip(c).for_each(|(w, b)| *w = *b);
+            u64::from_le_bytes(w)
+        });
+        let flags = Synthesized { words: words.collect(), len };
+        (flags.to_bytes().ok()? == bytes).then_some(flags)
+    }
+
     pub(crate) fn reserve(&mut self, extra: u64) -> Result<(), MeshOpError> {
         let total = self.len.checked_add(extra).ok_or(MeshOpError::AllocationFailed)?;
         let words = usize::try_from(total.div_ceil(64)).map_err(|_| MeshOpError::AllocationFailed)?;

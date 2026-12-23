@@ -112,7 +112,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("warnings", CValue::Arr(out.warnings.iter().map(|w| text(w)).collect())),
     ]);
     let fit = PairFit {
-        warnings: out.warnings,
+        warnings: out.warnings.into_iter().map(str::to_owned).collect(),
         condition_number: out.condition_number,
         pose_uncertainty_at_least: out.pose_uncertainty_at_least,
         weakness: out.weakness,

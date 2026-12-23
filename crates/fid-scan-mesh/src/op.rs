@@ -150,6 +150,7 @@ use fid_types::{CommandId, Determinism, Digest};
 use crate::number::es_number;
 use crate::quality::{mesh_quality, MeshQualityReport, QualityError, DEFAULT_DEGENERATE_AREA};
 
+pub mod bytes;
 mod change;
 mod params;
 mod shift;

@@ -100,12 +100,12 @@
               },
               "readable": {
                 "type": "string",
-                "enum": ["yes", "no", "not_checked", "made_by_another_version"],
-                "description": "Whether it can still be read. Only check_scan_results finds out; a result that another version of the program made may not be readable."
+                "enum": ["yes", "no", "stored", "not_checked", "made_by_another_version"],
+                "description": "Whether it can still be read: stored results are read as they were made, others are computed again. Only check_scan_results finds out, and computes all of them."
               },
               "why": {
                 "type": "string",
-                "description": "Why it cannot be read."
+                "description": "Why it cannot be read, or what to know of it."
               }
             }
           },

@@ -184,7 +184,10 @@ impl Shop {
         self.pc.done(PROJECT, &["journal", "undo"]);
         record(&folder, &last, events);
         self.done.push(format!("which was made to differ ({how:?})"));
-        self.past.last_mut().unwrap().unread.extend(made.iter().cloned());
+        // Of a changed event the stored result is still the recorded one, and stands.
+        if matches!(how, Other::Digest) {
+            self.past.last_mut().unwrap().unread.extend(made.iter().cloned());
+        }
     }
     /// What a copy of the project shows is the newest of everything, and what cannot be read is named.
     fn look(&self) {

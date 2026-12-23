@@ -238,14 +238,14 @@ pub fn element_list_schema() -> CValue {
                 "readable",
                 obj([
                     ("type", text("string")),
-                    ("enum", strs(&["yes", "no", "not_checked", "made_by_another_version"])),
+                    ("enum", strs(&["yes", "no", "stored", "not_checked", "made_by_another_version"])),
                     (
                         "description",
-                        text("Whether it can still be read. Only check_scan_results finds out; a result that another version of the program made may not be readable."),
+                        text("Whether it can still be read: stored results are read as they were made, others are computed again. Only check_scan_results finds out, and computes all of them."),
                     ),
                 ]),
             ),
-            ("why", obj([("type", text("string")), ("description", text("Why it cannot be read."))])),
+            ("why", obj([("type", text("string")), ("description", text("Why it cannot be read, or what to know of it."))])),
         ]),
     );
     object(

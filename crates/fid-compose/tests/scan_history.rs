@@ -87,12 +87,9 @@ fn sheet(n: u64, wave: f64) -> Vec<u8> {
     tmf::write(&[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }], None).unwrap()
 }
 
-/// An alignment to a result of a scan command looks for it among all of them. It is refused or not, but it reads them.
-fn read_all(result: &str, run: impl Fn(&str, &[(&str, V)]) -> Result<(), String>) {
-    let params = [("measured", text(result)), ("reference", text(result))];
-    if let Err(why) = run("align.run_prealign@1", &params) {
-        assert!(!why.contains("bad_reference") && !why.contains("pipeline"), "{why}");
-    }
+/// A list that checks every result computes all of them again and uses nothing that was kept.
+fn read_all(run: impl Fn(&str, &[(&str, V)]) -> Result<(), String>) {
+    run("project.list_elements@1", &[("check_scan_results", V::Bool(true))]).unwrap();
 }
 
 /// What a random project holds so far.
@@ -191,8 +188,7 @@ impl Random {
     }
     /// Reads every recorded command again.
     fn whole(&mut self, history: &[String]) {
-        let Some(one) = self.made.last() else { return };
-        read_all(one, |command, params| made(&self.base, &self.watch, command, params).map(drop));
+        read_all(|command, params| made(&self.base, &self.watch, command, params).map(drop));
         let unread = std::mem::take(&mut *self.watch.0.lock().unwrap());
         assert!(unread.is_empty(), "{unread:?}\nafter {history:#?}");
     }
@@ -299,7 +295,7 @@ fn a_result_that_differs_closes_only_itself() {
     assert_eq!(bins(3e-4, &fields[0]).unwrap(), before);
     let why = bins(3e-4, &fields[1]).unwrap_err();
     assert!(why.contains("compare.surface_cad") && why.contains(&fields[1]), "{why}");
-    read_all(&fields[0], |command, params| run(3e-4, command, params).map(drop));
+    read_all(|command, params| run(3e-4, command, params).map(drop));
     let unread = std::mem::take(&mut *watch.0.lock().unwrap());
     assert_eq!(unread.len(), 1, "{unread:?}");
     assert!(unread[0].starts_with(&fields[1]), "{unread:?}");

@@ -9,10 +9,10 @@ pub const MAX_SHIFTS: usize = 16;
 /// the triangles whose `reach` contains the place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shift {
-    key: Digest,
-    amount: Vec<f64>,
-    reach: Vec<f64>,
-    everywhere: f64,
+    pub(super) key: Digest,
+    pub(super) amount: Vec<f64>,
+    pub(super) reach: Vec<f64>,
+    pub(super) everywhere: f64,
 }
 
 fn blank(n: u64) -> Result<Vec<f64>, MeshOpError> {

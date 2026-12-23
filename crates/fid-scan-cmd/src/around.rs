@@ -751,9 +751,9 @@ impl Allowed {
     /// Of a global one nothing is known, which speaks against the place as a whole.
     fn slack(fits: &[PairFit]) -> Option<f64> {
         fits.iter().try_fold(0., |sum, f| match f.pose_uncertainty_at_least {
-            _ if f.warnings.contains(&"not_converged") => None,
+            _ if f.warnings.iter().any(|w| w == "not_converged") => None,
             Some(u) => Some(sum + u),
-            None if f.warnings.iter().all(|w| *w == "pose_not_known") => Some(sum),
+            None if f.warnings.iter().all(|w| w == "pose_not_known") => Some(sum),
             None => None,
         })
     }

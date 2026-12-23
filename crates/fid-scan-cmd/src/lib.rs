@@ -30,6 +30,7 @@ mod repair;
 mod scans;
 mod sect;
 mod select;
+mod stored;
 mod thk;
 mod told;
 pub use told::{Told, AGAINST};
@@ -54,6 +55,7 @@ pub use record::Record;
 pub use sect::Section;
 pub use select::{Region, Rows};
 use std::collections::{BTreeMap, BTreeSet};
+pub use stored::kept_inputs;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {
@@ -117,8 +119,8 @@ impl Registration {
     /// What is known of the pose. A pose that nothing was said about, and one accepted although the solver
     /// had not settled, are in doubt as well.
     pub fn fits(&self) -> Vec<PairFit> {
-        let doubt = |code, words: &str| PairFit {
-            warnings: vec![code],
+        let doubt = |code: &str, words: &str| PairFit {
+            warnings: vec![code.into()],
             condition_number: None,
             pose_uncertainty_at_least: None,
             weakness: Some(words.into()),
@@ -135,7 +137,8 @@ impl Registration {
 /// How well a pair registration fixes the pose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairFit {
-    pub warnings: Vec<&'static str>,
+    /// Codes.
+    pub warnings: Vec<String>,
     pub condition_number: Option<f64>,
     /// At least so large is the standard deviation in metres of the point that the pose places worst. It is a lower
     /// bound and no uncertainty.
@@ -403,6 +406,9 @@ impl Project {
     }
     fn publish(&mut self, spec: &Spec, params: CValue, mut pending: Pending) -> Result<CValue> {
         self.name_changed(spec, &mut pending);
+        self.commit(spec, params, pending)
+    }
+    fn commit(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
         if pending.outputs.is_empty() {
             // A read returns its answer; a write that made nothing says so.
             if spec.reads() {

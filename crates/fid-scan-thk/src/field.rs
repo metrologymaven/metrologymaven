@@ -145,6 +145,26 @@ impl ThicknessField {
     }
 }
 
+impl ThicknessField {
+    /// A field that was computed before, from its stored columns: status bytes, values and marks of the points. It is
+    /// made only when its digest, calculated anew over all of it, is the one that was `recorded`.
+    pub fn recorded(
+        provenance: ThicknessProvenance,
+        status: &[u8],
+        values: Vec<f64>,
+        edge_limited: Vec<bool>,
+        recorded: Digest,
+    ) -> Option<ThicknessField> {
+        if status.len() != values.len() || edge_limited.len() != values.len() {
+            return None;
+        }
+        let of = |b: &u8| DevStatus::ALL.into_iter().find(|s| s.byte() == *b);
+        let status: Vec<Option<DevStatus>> = status.iter().map(of).collect();
+        let field = ThicknessFieldBuilder { provenance, values, status, edge_limited }.finish().ok()?;
+        (field.digest == recorded).then_some(field)
+    }
+}
+
 /// Collects one result per point. A point that is never set makes the build fail.
 #[derive(Debug, Clone)]
 pub struct ThicknessFieldBuilder {
