@@ -83,13 +83,13 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
 
 /// The flags that every command takes.
 const OPTIONS: &str =
-    "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
+    "    --project <handle>  the project, such as root:projects/housing; else the variable FID_PROJECT names it
     --json              print the whole answer as one line of JSON
     --dry-run           show what the command would do, and write nothing
     --confirm-human     ask the person at this computer to confirm the command, for what only a person may do
-    --params <file>     read parameters from a JSON file, such as root:in/params.json, or from standard input: -
+    --params <file>     read parameters from a JSON file, such as root:incoming/params.json, or from standard input: -
 A list is given by its flag once for each entry. An object goes best into a file for --params.
-A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv
+A file or folder is named by an approved folder and the path in it, such as root:incoming/parts/a.csv
 (docs/cli/first-project.md).
 ";
 
@@ -230,8 +230,8 @@ fn example(cmd: &CliCommand, values: &Obj) -> String {
     match typed(values) {
         Some(flags) => out.push_str(&format!("    {command}{flags}\n")),
         None => {
-            out.push_str(&format!("    {command} --params root:in/params.json\n"));
-            wrap(&mut out, 4, "with this in the file params.json of the approved import folder `in`:");
+            out.push_str(&format!("    {command} --params root:incoming/params.json\n"));
+            wrap(&mut out, 4, "with this in the file params.json of the approved import folder `incoming`:");
             out.push_str(&format!("    {}\n", json(&CValue::Obj(values.clone())).unwrap_or_default()));
         }
     }
@@ -488,13 +488,13 @@ Example:
         let got = schema(r#"{"a":"DATASET_ID","p":[[0.01,2]]}"#);
         let want = "
 Example:
-    fid x y --params root:in/params.json
-    with this in the file params.json of the approved import folder `in`:
+    fid x y --params root:incoming/params.json
+    with this in the file params.json of the approved import folder `incoming`:
     {\"a\":\"DATASET_ID\",\"p\":[[0.01,2]]}
     Words in capitals stand for your own values.
 ";
         assert!(got.ends_with(want), "{got}");
-        assert!(schema(r#"{"a":"5 $"}"#).contains("--params root:in/params.json"));
+        assert!(schema(r#"{"a":"5 $"}"#).contains("--params root:incoming/params.json"));
         assert!(schema(r#"{"a":"Top","p":["x","y"]}"#).ends_with("\nExample:\n    fid x y --a Top --p x --p y\n"));
         let lengths = r#"{"a":{"unit":"mm","value":"2"},"p":[{"unit":"mm","value":"-0.5"}]}"#;
         assert!(schema(lengths).ends_with("\nExample:\n    fid x y --a 2mm --p -0.5mm\n"));

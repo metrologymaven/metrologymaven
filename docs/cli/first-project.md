@@ -19,7 +19,7 @@ fid settings list-folders
 fid settings remove-folder --id metrology
 ```
 
-- `--kind` is `export` for a folder that `fid` writes to, and `import` for one that it only reads. Projects are created in an `export` folder. One folder does not serve both.
+- `--kind` is `export` for a folder that `fid` writes to, and `import` for one that it only reads. Projects are created in an `export` folder. For a folder that serves both, add it twice, once with each kind; each has a name of its own.
 - `--path` is the full path. The folder is made if it is not there.
 - `--id` is the name in commands, here `root:metrology/`. Without it, `fid` makes one from the name of the folder.
 - `remove-folder` deletes nothing on the disk. `fid` only stops using the folder.
@@ -29,6 +29,8 @@ An assistant that is connected to `fid` can do the same. Who added a folder, and
 Some folders cannot be allowed: a whole disk, folders of the system and of programs, your home folder as a whole and the folders in it where programs keep their settings. If a link is put in the place of a folder later, `fid` does not use the folder any more.
 
 If your documents are kept in step with a cloud service such as OneDrive or iCloud, allow a folder outside of them for your projects. The end of this page says why.
+
+If the settings file is damaged, `list-folders` says so. The next `add-folder` starts a new list, keeps the damaged file beside the new one and tells you its name.
 
 The list is no protection against programs that run under your user account. They can read and write your files without `fid`, and can start `fid` with other settings.
 
@@ -63,6 +65,10 @@ What is in the settings file of the computer holds for everybody who uses it:
 | `["/srv", "/data"]` | folders in these |
 | `[]` | none |
 | not there, but `bus.fs_roots` is | none |
+
+Write the place itself in both settings. `fid` follows a link in such a path only if the link and every folder above it belong to `root` and nobody else can write to these folders, as with `/tmp` on macOS. On Windows it follows none. With any other link the folder allows nothing, because whoever can change the link could move your limit; the refusal names the link. For `bus.fs_roots` that holds unless `bus.folder_limit` is `"any"`.
+
+A name that no setting has, such as `bus.folder_limits`, has no effect. `fid settings list-folders` and `fid doctor` warn about it.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes these settings.
 

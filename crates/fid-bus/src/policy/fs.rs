@@ -121,10 +121,11 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, OnceLock};
 use unicode_normalization::is_nfc;
 
+mod limit;
 mod own;
 mod read_folder;
 
-pub use own::{command_defs, Folders, Limit, NewFolder, Places, ADD_FOLDER, HOME_NAME, LIST_FOLDERS, REMOVE_FOLDER};
+pub use own::{command_defs, Folders, NewFolder, Places, ADD_FOLDER, HOME_NAME, LIST_FOLDERS, REMOVE_FOLDER};
 pub use read_folder::{
     resolve_root_folders, EntryKind, FolderEntry, FolderListing, ReadFolder, RootFolders, MAX_FOLDER_ENTRIES,
 };
@@ -296,6 +297,9 @@ fn outside(what: &str) -> BusError {
     policy(PolicyReason::OutsideRoot, what)
 }
 
+/// The refusal of a file that is not there.
+pub const NO_FILE: &str = "the file or its folder does not exist";
+
 fn missing(what: &str) -> BusError {
     BusError::Precondition(PreconditionReason::False, Detail::new(what))
 }
@@ -316,9 +320,9 @@ fn io_refusal(e: &io::Error) -> BusError {
         return outside("the path leads outside its approved root");
     }
     if e.kind() == io::ErrorKind::NotFound {
-        missing("the file or its folder does not exist")
+        missing(NO_FILE)
     } else if e.kind() == io::ErrorKind::AlreadyExists {
-        policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+        policy(PolicyReason::WouldOverwrite, "the target already exists and is not overwritten; choose another name")
     } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
         missing("not_permitted: the operating system does not permit this in that folder")
     } else {
@@ -599,6 +603,9 @@ pub struct Root {
     origin: RootOrigin,
     /// When a user added it, and who did.
     added: Option<(String, String)>,
+    /// `path` has no link in it that counts, and none may take its place. Not so for a folder of the
+    /// administrator's on a computer where users may allow any other folder themselves.
+    fixed: bool,
 }
 
 impl Root {
@@ -724,6 +731,8 @@ struct Snapshot {
     refused: Option<String>,
     /// Why the user's list is not used, if it is not.
     broken: Option<String>,
+    /// What looks wrong in the machine settings and does not keep them from being used.
+    notes: Vec<String>,
     /// Why a user may allow no folder at all, if they may not.
     closed: Option<String>,
     /// The roots of the read after this one.
@@ -732,8 +741,8 @@ struct Snapshot {
 
 impl Snapshot {
     fn same(&self, other: &Snapshot) -> bool {
-        (&self.roots, &self.unused, &self.refused, &self.broken, &self.closed)
-            == (&other.roots, &other.unused, &other.refused, &other.broken, &other.closed)
+        (&self.roots, &self.unused, &self.refused, &self.broken, &self.notes, &self.closed)
+            == (&other.roots, &other.unused, &other.refused, &other.broken, &other.notes, &other.closed)
     }
 }
 
@@ -805,7 +814,7 @@ impl Roots {
                 return err(&format!("duplicate root id {id}"));
             }
             let origin = RootOrigin::Administrator;
-            roots.insert(id.clone(), Root { id, kind, path, extensions, origin, added: None });
+            roots.insert(id.clone(), Root { id, kind, path, extensions, origin, added: None, fixed: false });
         }
         Ok(Snapshot { roots, ..Snapshot::default() })
     }
@@ -928,13 +937,18 @@ impl Roots {
             _ => {}
         }
         let asked = if agent { "the root".to_owned() } else { format!("the root `{id}`") };
-        let more =
-            now.broken.as_ref().map_or_else(String::new, |why| format!("; the user's own list is not used: {why}"));
+        let mut more = now.broken.as_ref().map_or_else(String::new, |why| format!(". {why}"));
+        if let (0, Some((root, why))) = (self.len(), now.unused.values().next()) {
+            more.push_str(&format!(". The folder root:{}/ is not used: {why}", root.id));
+        }
+        if agent && now.closed.is_none() {
+            more.push_str(". The tool settings_add_folder allows a folder");
+        }
         Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}{more}")))
     }
 
-    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: one folder does
-    /// not serve both. It names the approved folders that do; to a caller that may be an agent it does not
+    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: a folder that is
+    /// to serve both is allowed twice, once with each kind. It names the approved folders that do; to a caller that may be an agent it does not
     /// say what the other roots are for, as in [`Roots::approved`]. Without one it says who can approve it.
     pub(crate) fn wrong_kind(&self, root: &Root, caller: Option<PrincipalKind>) -> BusError {
         let (is, only, needs, other) = match root.kind {
@@ -950,7 +964,7 @@ impl Roots {
             format!("{needs} a root of the kind {other}")
         } else if named.is_empty() {
             format!(
-                "{needs} a second folder, approved with the kind {other}, and there is none yet. {}",
+                "{needs} a folder that is allowed with the kind {other}, and there is none yet. {}",
                 self.how_to_allow(other)
             )
         } else {
@@ -965,6 +979,21 @@ impl Roots {
             Some(why) => format!("It cannot be added by a command: {why}"),
             None => format!("Allow one with `fid settings add-folder --kind {kind} --path <folder>`"),
         }
+    }
+
+    /// What looks wrong in the machine settings and does not keep them from being used, for the user to see.
+    pub fn notes(&self) -> &[String] {
+        &self.now().notes
+    }
+
+    /// Why the user's list is not used, if it is not, and what helps.
+    pub fn broken(&self) -> Option<&str> {
+        self.now().broken.as_deref()
+    }
+
+    /// Whether a folder of the user's or of the program is not used, or their whole list: a refusal says why.
+    pub fn leaves_some_out(&self) -> bool {
+        !self.now().unused.is_empty() || self.now().broken.is_some()
     }
 
     /// The root with this ID.
@@ -1250,7 +1279,10 @@ impl ResolvedPath {
         self.dir.open_with(&self.rel, &opts).map(cap_std::fs::File::into_std).map_err(|e| {
             // Whatever the error, something now at the target means the create would overwrite.
             if self.dir.symlink_metadata(&self.rel).is_ok() && !is_escape(&e) {
-                policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
+                policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )
             } else {
                 io_refusal(&e)
             }
@@ -1643,9 +1675,10 @@ fn resolve_handle(
             }
             rel.push(last);
             match dir.symlink_metadata(&rel) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
                 }
@@ -1684,9 +1717,10 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
             let parent = std::fs::canonicalize(parent).map_err(|e| io_refusal(&e))?;
             let dir = Dir::open_ambient_dir(&parent, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
             match dir.symlink_metadata(name) {
-                Ok(_) => {
-                    Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
-                }
+                Ok(_) => Err(policy(
+                    PolicyReason::WouldOverwrite,
+                    "the target already exists and is not overwritten; choose another name",
+                )),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
                 }
@@ -2107,9 +2141,12 @@ fn open_root(root: &Root) -> Result<(PathBuf, Vec<KeyPart>, Dir), BusError> {
         }
     })?;
     let root_key = path_key(&canon).ok_or_else(|| missing("the approved root is not an absolute local path"))?;
-    // The rules for a folder of the user's were applied to its path, so another folder behind it now is refused.
-    if root.origin != RootOrigin::Administrator && !path_key(&root.path).is_some_and(|key| at_or_below(&canon, &key)) {
+    // The rules for this folder were applied to its path, so another folder behind it now is refused.
+    if root.fixed && !path_key(&root.path).is_some_and(|key| at_or_below(&canon, &key)) {
         return Err(outside("a link has taken the place of the approved root"));
+    }
+    if std::fs::metadata(&canon).is_ok_and(|there| !there.is_dir()) {
+        return Err(missing(&format!("what is at the place of root:{}/ is a file and no folder", root.id)));
     }
     let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
     Ok((canon, root_key, dir))
@@ -2291,7 +2328,10 @@ fn resolve_folder_for(
     }
     match (folder_use, entry_state(&dir, &rel)?) {
         (FolderUse::Write, Some(_)) => {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
+            return Err(policy(
+                PolicyReason::WouldOverwrite,
+                "the target already exists and is not overwritten; choose another name",
+            ))
         }
         (FolderUse::Open | FolderUse::Read, None) => return Err(missing("the folder does not exist")),
         (FolderUse::Read, Some(found)) if !found.is_dir() => {
@@ -2325,7 +2365,7 @@ impl FolderTarget {
             if plain_entry(&self.dir, &self.rel)? {
                 return Err(policy(
                     PolicyReason::WouldOverwrite,
-                    "the target already exists; write_root never overwrites",
+                    "the target already exists and is not overwritten; choose another name",
                 ));
             }
             return Err(io_refusal(&e));
@@ -2395,7 +2435,10 @@ impl FolderTarget {
             return Err(invariant("into_copy_target on a folder resolved for opening"));
         }
         if plain_entry(&self.dir, &self.rel)? {
-            return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"));
+            return Err(policy(
+                PolicyReason::WouldOverwrite,
+                "the target already exists and is not overwritten; choose another name",
+            ));
         }
         let name = self
             .rel

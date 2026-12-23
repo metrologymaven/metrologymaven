@@ -109,6 +109,11 @@ impl Warnings {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.extend(texts);
     }
 
+    /// Adds something that the user has to know.
+    pub fn note(&self, text: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((text, None));
+    }
+
     /// What to show now. A text that is shown once per project counts as shown from here on.
     pub fn take(&self) -> Vec<String> {
         let mut found = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -257,11 +262,13 @@ fn event(name: &str, body: CValue) -> Result<Event, BusError> {
 }
 
 /// A refusal because no folder is allowed yet says how to allow one, or who can: without that a first project
-/// cannot be made. Every other error stays as it is; if the machine settings are not used, it already says why
-/// ([`Roots::refused`]).
+/// cannot be made. Every other error stays as it is; if the machine settings, or the folders that there are, are
+/// not used, it already says why.
 pub(crate) fn with_first_root_hint(e: BusError, roots: &Roots) -> BusError {
     match e {
-        BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() && roots.refusal().is_none() => {
+        BusError::Policy(PolicyReason::BadRoot, _)
+            if roots.is_empty() && roots.refusal().is_none() && !roots.leaves_some_out() =>
+        {
             let how = roots.how_to_allow("export");
             BusError::Policy(PolicyReason::BadRoot, Detail::new(&format!("no folder is allowed yet. {how}")))
         }

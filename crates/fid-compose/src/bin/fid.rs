@@ -40,7 +40,20 @@ RELEASE CHECKS:
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = Vec::new();
+    for (n, arg) in std::env::args_os().skip(1).enumerate() {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(arg) => {
+                let message = format!("argument {} is no UTF-8 text: {}", n + 1, arg.to_string_lossy());
+                if std::env::args_os().any(|a| a == "--json") {
+                    return emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &message, None));
+                }
+                eprintln!("error: {message}");
+                return Fx::Usage.into();
+            }
+        }
+    }
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
     }
@@ -136,6 +149,12 @@ fn doctor(args: &[String]) -> ExitCode {
     match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
         Ok(install) => {
             let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+            // The report is about the computer. The folders are no part of it, but keep a user from working too.
+            if fid_doctor::cmd::looks_here(args) {
+                for trouble in fid_compose::folders::troubles() {
+                    let _ = writeln!(stderr, "warning: {trouble}");
+                }
+            }
             fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
         }
         Err(e) => {
@@ -207,11 +226,7 @@ impl HandleReader for CliInputs {
         if handle == "root:builtins/cmap-5bin.json" {
             return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
         }
-        fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
-            .map(|file| Box::new(file) as Box<dyn Read>)
-            .map_err(|_| {
-                "it has to be a .json file in an approved import folder, such as root:in/params.json".to_owned()
-            })
+        Ok(Box::new(fid_compose::open_params(handle)?))
     }
 }
 

@@ -25,7 +25,7 @@ use fid_bus::policy::fs::{
 use fid_canon::CValue;
 use fid_store::settings::{documents_dir, machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 
-use crate::lifecycle::text;
+use crate::lifecycle::{text, Warnings};
 use crate::sources::{FreeParts, ProjectParts};
 
 /// The two commands of the user's journal.
@@ -59,6 +59,20 @@ pub(crate) fn read(user: Option<&Path>, machine: bool) -> Result<Folders, String
         if machine { FileStore::machine().map_err(|e| e.to_string())? } else { at(Scope::Machine, Path::new(""))? };
     Folders::read(&Sources { project: None, user: &user, machine: &machine }, &places())
         .map_err(|e| format!("{} is not used: {e}", machine.path().display()))
+}
+
+/// What `fid doctor` says about the folders of this computer and user: why some or all of them are not used,
+/// and what looks wrong in the machine settings.
+pub fn troubles() -> Vec<String> {
+    match read(user_file().as_deref(), true) {
+        Ok(folders) => {
+            let roots = folders.roots();
+            let mut all = roots.notes().to_vec();
+            all.extend(roots.broken().map(str::to_owned));
+            all
+        }
+        Err(why) => vec![format!("no folder is approved on this computer. {why}")],
+    }
 }
 
 /// What tells one state of a file from another.
@@ -108,8 +122,59 @@ pub(crate) struct FolderFiles {
     user: Option<PathBuf>,
     /// Whether the machine settings of this computer count.
     machine: bool,
-    /// The list that the last handler prepared, for [`FolderFiles::finish`].
-    pending: Mutex<Option<CValue>>,
+    /// What the last handler prepared, for [`FolderFiles::finish`].
+    pending: Mutex<Option<Pending>>,
+}
+
+/// A change of the user's list that the bus has not committed yet.
+#[derive(Debug)]
+struct Pending {
+    list: CValue,
+    keep: Option<Keep>,
+}
+
+/// A damaged settings file that has to be kept.
+#[derive(Debug)]
+struct Keep {
+    copy: PathBuf,
+    /// Nothing in the file can be read, so it makes room for a new one. Otherwise only the list in it is new.
+    whole_file: bool,
+}
+
+impl Keep {
+    /// The name of the copy: beside the file `path`, with the time `at` of the change.
+    fn beside(path: &Path, at: &str, whole_file: bool) -> Keep {
+        let at: String = at.chars().filter(char::is_ascii_alphanumeric).collect();
+        let name = |n: u32| {
+            let mut name = path.file_name().unwrap_or_default().to_owned();
+            name.push(format!(".damaged-{at}"));
+            if n > 1 {
+                name.push(format!("-{n}"));
+            }
+            path.with_file_name(name)
+        };
+        let is_free = |copy: &PathBuf| std::fs::symlink_metadata(copy).is_err();
+        let copy = (1..100).map(name).find(is_free).unwrap_or_else(|| name(100));
+        Keep { copy, whole_file }
+    }
+
+    fn done(&self, path: &Path) -> std::io::Result<()> {
+        if self.whole_file {
+            return std::fs::rename(path, &self.copy);
+        }
+        let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(&self.copy)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut copy)?;
+        copy.sync_all()
+    }
+
+    fn note(&self, path: &Path) -> String {
+        let lost = if self.whole_file { ", and so do all your settings" } else { "" };
+        format!(
+            "{} was damaged. It is kept as {}, and the list of your folders starts anew{lost}.",
+            path.display(),
+            self.copy.display()
+        )
+    }
 }
 
 impl FolderFiles {
@@ -118,21 +183,30 @@ impl FolderFiles {
         FolderFiles { user, machine: true, pending: Mutex::default() }
     }
 
-    fn pending(&self) -> MutexGuard<'_, Option<CValue>> {
+    fn pending(&self) -> MutexGuard<'_, Option<Pending>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends a call: writes the list that its handler prepared, if the bus has `committed` it.
-    pub fn finish(&self, committed: bool) -> Result<(), BusError> {
-        let (Some(list), true, Some(path)) = (self.pending().take(), committed, &self.user) else { return Ok(()) };
-        let file = FileStore::new(Scope::User, path.clone());
-        file.and_then(|file| file.write_committed(OWN_FOLDERS_KEY, Some(&list))).map_err(|e| {
+    /// Ends a call: writes the list that its handler prepared, if the bus has `committed` it. Gives what the user
+    /// has to know about it.
+    pub fn finish(&self, committed: bool) -> Result<Option<String>, BusError> {
+        let (Some(pending), true, Some(path)) = (self.pending().take(), committed, &self.user) else {
+            return Ok(None);
+        };
+        let failed = |e: &dyn fmt::Display| {
             let why = format!(
                 "the change of {OWN_FOLDERS_KEY} is in the journal, but not in {}, so it has no effect: {e}",
                 path.display()
             );
             BusError::Internal(InternalReason::Storage, Detail::new(&why))
-        })
+        };
+        if let Some(keep) = &pending.keep {
+            keep.done(path).map_err(|e| failed(&format!("the damaged file cannot be kept: {e}")))?;
+        }
+        FileStore::new(Scope::User, path.clone())
+            .and_then(|file| file.write_committed(OWN_FOLDERS_KEY, Some(&pending.list)))
+            .map_err(|e| failed(&e))?;
+        Ok(pending.keep.map(|keep| keep.note(path)))
     }
 }
 
@@ -140,6 +214,7 @@ struct FolderCommand {
     id: &'static str,
     roots: Arc<Roots>,
     files: Arc<FolderFiles>,
+    warnings: Warnings,
 }
 
 impl fmt::Debug for FolderCommand {
@@ -151,6 +226,7 @@ impl fmt::Debug for FolderCommand {
 impl FolderCommand {
     fn answer(&self, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Result<HandlerOutcome, BusError> {
         if self.id == LIST_FOLDERS {
+            self.roots.notes().iter().for_each(|note| self.warnings.note(note.clone()));
             return Ok(HandlerOutcome::with_result(Vec::new(), Some(self.roots.list()?)));
         }
         let folders = read(self.files.user.as_deref(), self.files.machine).map_err(|why| {
@@ -182,9 +258,15 @@ impl FolderCommand {
         if made {
             row.insert("made".to_owned(), CValue::Bool(true));
         }
+        // Only an added folder starts the list anew.
+        let keep = folders.damage().zip(self.files.user.as_deref());
+        let keep = keep.map(|(whole_file, path)| Keep::beside(path, &at, whole_file));
+        if let Some(keep) = &keep {
+            row.insert("damaged_settings".to_owned(), CValue::Str(keep.copy.display().to_string()));
+        }
         let body =
             BTreeMap::from([("folder".to_owned(), CValue::Obj(row.clone())), ("folders".to_owned(), list.clone())]);
-        *self.files.pending() = Some(list);
+        *self.files.pending() = Some(Pending { list, keep });
         let event = Event::new(EventType::new(self.id)?, CValue::Obj(body));
         Ok(HandlerOutcome::with_result(vec![event], Some(CValue::Obj(row))))
     }
@@ -215,7 +297,12 @@ fn register(set: &mut HandlerSet, ids: &[&'static str], parts: &FreeParts) -> Re
     let defs = command_defs()
         .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))?;
     for id in ids {
-        let handler = FolderCommand { id, roots: Arc::clone(&parts.roots), files: Arc::clone(&parts.folders) };
+        let handler = FolderCommand {
+            id,
+            roots: Arc::clone(&parts.roots),
+            files: Arc::clone(&parts.folders),
+            warnings: parts.life.warnings.clone(),
+        };
         set.register(crate::reads::definition(&defs, id)?, Box::new(handler))?;
     }
     Ok(())

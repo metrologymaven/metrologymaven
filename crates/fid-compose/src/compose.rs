@@ -861,6 +861,11 @@ pub(crate) struct OpenProject {
 }
 
 impl OpenProject {
+    /// The folder of the project.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.root
+    }
+
     /// Where a run keeps the copies of the files it reads.
     pub(crate) fn scratch(&self) -> PathBuf {
         self.root.join("tmp")

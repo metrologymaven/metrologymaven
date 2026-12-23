@@ -277,6 +277,23 @@ pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
         .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
 }
 
+/// Opens a document of parameters in an approved import folder.
+pub fn open_params(handle: &str) -> Result<std::fs::File, String> {
+    const WHERE: &str = "it has to be a .json file in an approved import folder, such as root:incoming/params.json";
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle).map_err(|e| match e {
+        BusError::Precondition(_, why) if why.as_untrusted_str() == fid_bus::policy::fs::NO_FILE => {
+            format!("there is no file {handle}")
+        }
+        BusError::Precondition(_, why) => why.as_untrusted_str().to_owned(),
+        e @ BusError::Policy(PolicyReason::BadRoot, _) => {
+            let why = crate::lifecycle::with_first_root_hint(e, &roots);
+            format!("{WHERE}: {}", why.detail().as_untrusted_str())
+        }
+        _ => WHERE.to_owned(),
+    })
+}
+
 /// The recording policy of the machine's settings; everything is refused when they cannot be read.
 fn capture_policy_from_settings() -> RecordingPolicy {
     let Some(user) = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)) else {
@@ -567,6 +584,15 @@ impl InProcessHost {
     /// Opens `project` in `mode` and moves the port to its bus (module docs; REQ-010 ..
     /// REQ-012, REQ-014).
     pub fn open_project(&mut self, project: ProjectRef, mode: OpenMode) -> Result<(), HostError> {
+        let folder = match &project {
+            ProjectRef::Handle(handle) => self.roots.path_of(handle),
+            ProjectRef::RawPath(path) => Some(path.clone()),
+        };
+        let places = folder.as_deref().map(|folder| ("the project".to_owned(), folder));
+        self.open(project, mode).map_err(|e| crate::room::of_opening(e, places.as_slice()))
+    }
+
+    fn open(&mut self, project: ProjectRef, mode: OpenMode) -> Result<(), HostError> {
         if self.project.is_some() {
             return Err(HostError::bus(&BusError::Precondition(
                 PreconditionReason::False,
@@ -694,7 +720,17 @@ impl InProcessHost {
 
     fn split(self) -> (Option<ScopedPort>, ClosedPort, Option<ProjectGuard>) {
         let InProcessHost {
-            port, kind, closed, os_user, project, composition, no_project, catalog_settings, desk, ..
+            port,
+            kind,
+            closed,
+            os_user,
+            project,
+            composition,
+            no_project,
+            catalog_settings,
+            desk,
+            roots,
+            ..
         } = self;
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
         let open = project.as_ref().and_then(ProjectGuard::open).filter(|p| p.is_writable());
@@ -705,6 +741,7 @@ impl InProcessHost {
             open,
             composition,
             directory: catalog_settings,
+            roots,
             settings: None,
             on_settings: false,
             desk,
@@ -724,6 +761,7 @@ struct ScopedPort {
     open: Option<Arc<OpenProject>>,
     composition: Composition,
     directory: Option<PathBuf>,
+    roots: Roots,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
     desk: Box<dyn RunDesk>,
@@ -740,7 +778,8 @@ impl ScopedPort {
             .as_ref()
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
-        let opened = open_settings(root)?;
+        let places = [("your settings".to_owned(), root.as_path())];
+        let opened = open_settings(root).map_err(|e| crate::room::of_opening(e, &places))?;
         let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
@@ -759,6 +798,21 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
+        match self.answer(call) {
+            ApiReply::Failed(error) if error.code() == "internal" => {
+                let project = self.open.as_ref().map(|open| ("the project".to_owned(), open.folder()));
+                let settings = self.directory.as_deref().map(|folder| ("your settings".to_owned(), folder));
+                let roots = self.roots.iter().map(|root| (format!("the folder root:{}/", root.id()), root.path()));
+                let places: Vec<_> = project.into_iter().chain(settings).chain(roots).collect();
+                ApiReply::Failed(crate::room::of_call(error, &places, crate::runs::is_run(call)))
+            }
+            reply => reply,
+        }
+    }
+}
+
+impl ScopedPort {
+    fn answer(&mut self, call: &BusCall) -> ApiReply {
         // The catalog belongs to the person and holds the results of every project they registered. An agent
         // works in the one project it was started for: its call stays there, where the bus does not know
         // the command (D-035).
@@ -804,7 +858,10 @@ impl BusPort for ScopedPort {
         let reply = crate::capture::session::unattached(reply, &failed);
         // The file of the user's settings follows their journal.
         let reply = match self.composition.folders().finish(matches!(reply, ApiReply::Committed { .. })) {
-            Ok(()) => reply,
+            Ok(note) => {
+                note.into_iter().for_each(|note| self.composition.warnings().note(note));
+                reply
+            }
             Err(e) => {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Session).unwrap_or_else(|_| self.unavailable.clone()))
             }

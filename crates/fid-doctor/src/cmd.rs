@@ -167,6 +167,11 @@ pub fn is_cli(args: &[String]) -> bool {
         && verb.is_none_or(|v| v.starts_with('-') || v == "run-check" || v == "show-report")
 }
 
+/// Whether the command line `args`, one that [`cli`] answers, looks at this computer.
+pub fn looks_here(args: &[String]) -> bool {
+    !args.iter().any(|a| matches!(a.as_str(), "show-report" | "--help" | "-h"))
+}
+
 /// `fid doctor ...`: `args` without the program name. Returns the exit code.
 pub fn cli(
     args: &[String],

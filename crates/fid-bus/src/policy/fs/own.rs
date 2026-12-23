@@ -16,14 +16,18 @@
 //! the reason.
 //!
 //! **Links.** The list holds the path that the system itself gives after following every link. If the folder is
-//! reached through a link later, somebody has put something else in its place, and it is not used.
+//! reached through a link later, somebody has put something else in its place, and it is not used. The folders
+//! of the program are found anew at each read, so a link of the user's own in their documents leads to them. The
+//! administrator's paths hold as they are written ([`limit`](super::limit)).
 
+use super::limit::place_here;
 use super::{
     has_prefix, path_key, policy, KeyPart, Root, RootId, RootKind, RootOrigin, Roots, RootsError, Snapshot,
     HANDLE_PREFIX, LIMIT_KEY, MAX_ROOTS, OWN_FOLDERS_KEY, ROOTS_KEY,
 };
 use crate::error::{BusError, Detail, PolicyReason, PreconditionReason, ValidationReason};
 use fid_canon::CValue;
+use fid_registry::query::levenshtein;
 use fid_registry::{CommandDef, DefError};
 use fid_store::settings::{
     resolve as resolve_settings, Resolved, Scope, SettingWarning, SettingsRegistry, Source, Sources, WarningReason,
@@ -47,13 +51,30 @@ const ANY: &str = "any";
 
 /// Which folders the administrator lets a user allow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Limit {
+enum Limit {
     /// Every folder that no technical rule excludes.
     Open,
     /// Folders in one of these; an empty list allows none.
-    Within(Vec<PathBuf>),
+    Within(Vec<Bound>),
     /// None, because there is a list of the administrator's and no word about others.
     ByList,
+}
+
+/// One folder of the administrator's limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Bound {
+    /// As the administrator wrote it.
+    written: PathBuf,
+    /// The place that it stands for, or why it stands for none and allows nothing.
+    place: Result<PathBuf, String>,
+}
+
+/// Why the user's list is not used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Broken {
+    why: String,
+    /// The whole settings file cannot be read, and not only the list in it.
+    whole_file: bool,
 }
 
 /// What the host knows about this computer and this user. No command and no setting supplies any of it.
@@ -159,7 +180,7 @@ fn settled(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Without the `\\?\` that Windows puts before a canonical path, where the path means the same without it.
-fn plain(path: PathBuf) -> PathBuf {
+pub(super) fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
     }
@@ -168,7 +189,7 @@ fn plain(path: PathBuf) -> PathBuf {
     short.map(PathBuf::from).unwrap_or(path)
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub(super) fn same(a: &Path, b: &Path) -> bool {
     match (path_key(a), path_key(b)) {
         (Some(a), Some(b)) => a.len() == b.len() && has_prefix(&a, &b),
         _ => false,
@@ -220,37 +241,49 @@ impl Places {
 
     /// Why the administrator does not let a user allow `path`.
     fn beyond(&self, limit: &Limit, path: &Path) -> Option<String> {
-        let settle = |p: &PathBuf| settled(p).unwrap_or_else(|_| p.clone());
+        let mut more = String::new();
         let which = match limit {
             Limit::Open => return None,
-            Limit::Within(folders) if folders.iter().any(|f| within(path, &settle(f))) => return None,
+            Limit::Within(folders) if folders.iter().any(|f| f.place.as_ref().is_ok_and(|p| within(path, p))) => {
+                return None
+            }
             Limit::Within(folders) if folders.is_empty() => {
                 format!("no folder of a user's own, by the setting {LIMIT_KEY}")
             }
             Limit::Within(folders) => {
-                let folders: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+                for bound in folders {
+                    if let Err(why) = &bound.place {
+                        more.push_str(&format!(
+                            ". {} allows nothing: {why}; the setting has to name the place itself",
+                            bound.written.display()
+                        ));
+                    }
+                }
+                let folders: Vec<String> = folders.iter().map(|f| f.written.display().to_string()).collect();
                 format!("only folders in {}, by the setting {LIMIT_KEY}", folders.join(", "))
             }
             Limit::ByList => format!("only the folders of the setting {ROOTS_KEY}, because {LIMIT_KEY} is not set"),
         };
         Some(format!(
-            "the administrator of this computer allows {which} in {}; only an administrator can change that",
+            "the administrator of this computer allows {which} in {}; only an administrator can change that{more}",
             self.machine_file()
         ))
     }
 
     /// Where the folders of [`BUILT_IN`] are.
     fn built_in_folder(&self) -> Option<PathBuf> {
-        let base = self.documents.as_ref().or(self.home.as_ref())?;
-        Some(settled(base).ok()?.join(HOME_NAME))
+        Some(self.documents.as_ref().or(self.home.as_ref())?.join(HOME_NAME))
     }
 }
 
-/// The folders of a user who has no list of their own.
+/// The folders of a user who has no list of their own. A link on the way to them is the user's own, so it is
+/// followed: `Metrology Maven` may lie on a bigger disk.
 fn built_in(places: &Places) -> Vec<Root> {
     let Some(folder) = places.built_in_folder() else { return Vec::new() };
     let root = |(id, kind): &(&str, RootKind)| {
         let path = folder.join(id);
+        // If it leads nowhere, `Folders::unused` says so.
+        let path = settled(&path).unwrap_or(path);
         Some(Root {
             id: RootId::new(id)?,
             kind: *kind,
@@ -258,6 +291,7 @@ fn built_in(places: &Places) -> Vec<Root> {
             extensions: None,
             origin: RootOrigin::Program,
             added: None,
+            fixed: true,
         })
     };
     BUILT_IN.iter().filter_map(root).collect()
@@ -295,6 +329,7 @@ fn own_list(value: &CValue) -> Result<Vec<Root>, String> {
             continue;
         };
         root.origin = RootOrigin::User;
+        root.fixed = true;
         root.added = text(o, "added_at").zip(text(o, "added_by")).map(|(at, by)| (at.to_owned(), by.to_owned()));
         out.push(root);
     }
@@ -327,8 +362,9 @@ pub struct Folders {
     admin: Snapshot,
     limit: Limit,
     own: Vec<Root>,
-    /// Why the user's list is not used.
-    broken: Option<String>,
+    broken: Option<Broken>,
+    /// What looks wrong in the machine settings and does not keep them from being used.
+    notes: Vec<String>,
     places: Places,
 }
 
@@ -352,26 +388,50 @@ impl Folders {
             }
         }
         let list = of(ROOTS_KEY)?;
-        let admin = Roots::parse_value(&list.value)?;
+        let mut admin = Roots::parse_value(&list.value)?;
         let limit = limit(of(LIMIT_KEY)?, list.source != Source::Default)?;
+        if limit != Limit::Open {
+            // The list is the administrator's limit too, so nobody else moves a folder of it.
+            keep_in_place(&mut admin);
+        }
+        let file = sources.user.path().display();
+        let broken_list = |why: &str| {
+            let why = format!("The setting {OWN_FOLDERS_KEY} in {file} is not used: {why}");
+            Some(Broken { why, whole_file: false })
+        };
         let (own, broken) = match (told(Scope::User, OWN_FOLDERS_KEY), &of(OWN_FOLDERS_KEY)?.value) {
-            (Some(w), _) => (Vec::new(), Some(w.to_string())),
+            (Some(w), _) if w.reason == WarningReason::Unreadable => {
+                let why = format!("{file} is damaged and is not used: it is no settings file as fid reads it");
+                (Vec::new(), Some(Broken { why, whole_file: true }))
+            }
+            (Some(_), _) => (Vec::new(), broken_list("it is no list of folders")),
             (None, CValue::Null) => (built_in(places), None),
             (None, value) => match own_list(value) {
                 Ok(mut own) => {
                     // The first change of the list writes the program's folders down, which nobody added.
                     let of_program = built_in(places);
                     for root in own.iter_mut().filter(|r| r.added.is_none()) {
-                        if of_program.iter().any(|b| b.id == root.id && b.kind == root.kind && b.path == root.path) {
-                            root.origin = RootOrigin::Program;
+                        // Written down while the disk that a link leads to was away, it has the path of the link.
+                        let by_name = places.built_in_folder().map(|folder| folder.join(root.id.as_str()));
+                        let same_place = |b: &&Root| b.path == root.path || by_name.as_ref() == Some(&root.path);
+                        let mut same = of_program.iter().filter(|b| b.id == root.id && b.kind == root.kind);
+                        if let Some(own) = same.find(same_place) {
+                            (root.origin, root.path) = (RootOrigin::Program, own.path.clone());
                         }
                     }
                     (own, None)
                 }
-                Err(why) => (Vec::new(), Some(why)),
+                Err(why) => (Vec::new(), broken_list(&why)),
             },
         };
-        Ok(Folders { admin, limit, own, broken, places: places.clone() })
+        let notes = unknown_keys(&warnings, &places.machine_file());
+        Ok(Folders { admin, limit, own, broken, notes, places: places.clone() })
+    }
+
+    /// Whether the user's list is damaged, so that [`Folders::add`] starts a new one, and with it the whole
+    /// settings file.
+    pub fn damage(&self) -> Option<bool> {
+        self.broken.as_ref().map(|b| b.whole_file)
     }
 
     /// Why `root`, one of the user's, is not used.
@@ -380,7 +440,13 @@ impl Folders {
             return Some("a folder of the administrator has the same ID".to_owned());
         }
         match settled(&root.path) {
-            Err(e) => return Some(format!("it cannot be looked at: {e}")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let folder = root.path.display();
+                return Some(format!(
+                    "the way to {folder} is a link to a place that is not there. Is its drive connected?"
+                ));
+            }
+            Err(e) => return Some(format!("{} cannot be looked at: {e}", root.path.display())),
             Ok(path) if !same(&path, &root.path) => {
                 return Some(format!("a link leads from there to {}; remove it and add that folder", path.display()))
             }
@@ -393,41 +459,31 @@ impl Folders {
     /// The approved roots: the administrator's, and the user's that are used.
     pub fn roots(&self) -> Roots {
         let mut all = self.admin.clone();
-        all.broken.clone_from(&self.broken);
+        all.broken = self.broken.as_ref().map(|b| format!("{}. {START_ANEW}", b.why));
+        all.notes.clone_from(&self.notes);
         for root in &self.own {
+            let of_program = root.origin == RootOrigin::Program;
             match self.unused(root) {
                 None => drop(all.roots.insert(root.id.clone(), root.clone())),
-                // Nobody has asked for these.
-                Some(_) if root.origin == RootOrigin::Program => {}
+                // Nobody has asked for these, and they are not missed beside the administrator's.
+                Some(_) if of_program && self.limit != Limit::Open => {}
+                Some(_) if of_program && self.admin.roots.contains_key(&root.id) => {}
                 Some(why) => drop(all.unused.insert(root.id.clone(), (root.clone(), why))),
             }
         }
         all.closed = match &self.limit {
             Limit::Open => None,
-            Limit::Within(folders) if !folders.is_empty() => None,
+            Limit::Within(folders) if folders.iter().any(|f| f.place.is_ok()) => None,
             limit => self.places.beyond(limit, Path::new("")),
         };
         Roots::of(all)
     }
 
-    /// The user's list, or the refusal to change a broken one.
-    fn changeable(&self) -> Result<Vec<Root>, BusError> {
-        match &self.broken {
-            None => Ok(self.own.clone()),
-            Some(why) => Err(BusError::Precondition(
-                PreconditionReason::False,
-                Detail::new(&format!(
-                    "the list of your folders, the setting {OWN_FOLDERS_KEY}, is not used: {why}. Correct it, or start \
-                     again with `fid settings reset-value --key {OWN_FOLDERS_KEY} --scope user`"
-                )),
-            )),
-        }
-    }
-
     /// Allows the folder of `new`: the list with it, and what was added. The folder is made if it is not there,
-    /// unless this is a `dry_run`.
+    /// unless this is a `dry_run`. A damaged list starts anew, as that of a user who has none; the caller keeps
+    /// the file ([`Folders::damage`]).
     pub fn add(&self, new: &NewFolder<'_>, dry_run: bool) -> Result<(CValue, Root, bool), BusError> {
-        let mut list = self.changeable()?;
+        let mut list = if self.broken.is_some() { built_in(&self.places) } else { self.own.clone() };
         let bad = |why: &str| BusError::Validation(ValidationReason::Schema, Detail::new(why));
         let asked = Path::new(new.path);
         if new.path.contains('\0') || !asked.is_absolute() {
@@ -480,14 +536,17 @@ impl Folders {
             })?;
         }
         let added = Some((new.at.to_owned(), new.by.to_owned()));
-        let root = Root { id, kind: new.kind, path, extensions: None, origin: RootOrigin::User, added };
+        let root = Root { id, kind: new.kind, path, extensions: None, origin: RootOrigin::User, added, fixed: true };
         list.push(root.clone());
         Ok((to_value(&list), root, missing))
     }
 
     /// Takes the folder `id` of the user's off the list. Nothing on the disk changes.
     pub fn remove(&self, id: &str) -> Result<(CValue, Root), BusError> {
-        let mut list = self.changeable()?;
+        if let Some(broken) = &self.broken {
+            return Err(damaged(&format!("{}. {START_ANEW}", broken.why)));
+        }
+        let mut list = self.own.clone();
         let Some(at) = list.iter().position(|r| r.id.as_str() == id) else {
             let why = if self.admin.roots.keys().any(|r| r.as_str() == id) {
                 format!(
@@ -504,6 +563,54 @@ impl Folders {
     }
 }
 
+/// What helps with a damaged list.
+const START_ANEW: &str = "Correct it, or allow a folder with `fid settings add-folder`: that starts a new list and \
+keeps the damaged file beside it";
+
+fn damaged(why: &str) -> BusError {
+    BusError::Precondition(PreconditionReason::False, Detail::new(why))
+}
+
+/// Takes the administrator's paths as they are written. One that stands for no place is not used.
+fn keep_in_place(admin: &mut Snapshot) {
+    for (id, mut root) in std::mem::take(&mut admin.roots) {
+        match place_here(&root.path) {
+            Ok(place) => {
+                (root.path, root.fixed) = (place, true);
+                admin.roots.insert(id, root);
+            }
+            Err(why) => {
+                let why = format!("{why}; the setting {ROOTS_KEY} has to name the place itself");
+                admin.unused.insert(id, (root, why));
+            }
+        }
+    }
+}
+
+/// The keys of the bus in the machine settings that no setting has, with the setting that was probably meant. A
+/// limit under a misspelled name limits nothing, and the administrator has to hear of it.
+fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
+    let declared = super::fs_settings().into_iter().chain(crate::policy::egress::egress_settings());
+    let known: Vec<&str> = declared.map(|d| d.key).collect();
+    let near = |key: &str| {
+        let far = |k: &&&str| levenshtein(key, k);
+        known.iter().min_by_key(far).filter(|k| far(k) * 3 <= k.chars().count())
+    };
+    let strange = warnings.iter().filter(|w| w.scope == Scope::Machine && w.reason == WarningReason::UnknownKey);
+    strange
+        .filter_map(|w| match &w.key {
+            Some(key) if key.starts_with("bus.") && !known.contains(&key.as_str()) => {
+                let meant = near(key).map_or_else(String::new, |k| format!("; did you mean {k}?"));
+                Some(format!("{file}: there is no setting {key}, so it has no effect{meant}"))
+            }
+            Some(_) => None,
+            None => Some(format!(
+                "{file}: a name in it cannot be that of a setting, so it has no effect; a name has only a-z, 0-9, _ and dots"
+            )),
+        })
+        .collect()
+}
+
 fn limit(found: &Resolved, has_list: bool) -> Result<Limit, RootsError> {
     let bad = |why: &str| Err(RootsError { key: LIMIT_KEY, why: why.to_owned() });
     match &found.value {
@@ -514,7 +621,10 @@ fn limit(found: &Resolved, has_list: bool) -> Result<Limit, RootsError> {
             let mut folders = Vec::new();
             for item in items {
                 match item {
-                    CValue::Str(p) if !p.contains('\0') && Path::new(p).is_absolute() => folders.push(PathBuf::from(p)),
+                    CValue::Str(p) if !p.contains('\0') && Path::new(p).is_absolute() => {
+                        let written = PathBuf::from(p);
+                        folders.push(Bound { place: place_here(&written), written });
+                    }
                     _ => return bad("each folder is an absolute path"),
                 }
             }
@@ -563,6 +673,9 @@ impl Roots {
     pub fn list(&self) -> Result<CValue, BusError> {
         self.check_usable()?;
         let now = self.now();
+        if let Some(why) = &now.broken {
+            return Err(damaged(why));
+        }
         let used = now.roots.values().map(|r| (r, None));
         let mut all: Vec<_> = used.chain(now.unused.values().map(|(r, why)| (r, Some(why)))).collect();
         all.sort_by(|a, b| (&a.0.id, a.1).cmp(&(&b.0.id, b.1)));
@@ -642,7 +755,8 @@ const ROW: &str = r#"{"type":"object","additionalProperties":false,
 "why_not":{"type":"string","description":"Why the folder is not used."},
 "added_at":{"type":"string"},
 "added_by":{"type":"string"},
-"made":{"type":"boolean","description":"The folder was not there and has been made."}}}"#;
+"made":{"type":"boolean","description":"The folder was not there and has been made."},
+"damaged_settings":{"type":"string","description":"The user's settings file was damaged. It is kept as this file, and the list of folders has started anew."}}}"#;
 
 /// The three commands of the folders.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
@@ -673,7 +787,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         spec(
             "settings.add_folder",
             "Allow a folder",
-            "Allows a folder of this computer, so that commands read files from it (import) or write files into it (export). It is written to the settings of the user, with who added it and when. An administrator of the computer can limit which folders may be added.",
+            "Allows a folder of this computer, so that commands read files from it (import) or write files into it (export). It is written to the settings of the user, with who added it and when. An administrator of the computer can limit which folders may be added. If the user's settings file is damaged, it is kept beside the new one, and the list starts anew.",
             &add,
             ROW,
             true,
@@ -708,7 +822,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use super::super::open_root;
     use super::*;
+    use crate::principal::PrincipalKind;
     use fid_store::settings::FileStore;
     use std::fmt;
     use std::sync::{Arc, Mutex};
@@ -878,10 +994,8 @@ mod tests {
         assert!(!ada.at("home/.ssh").exists() && !ada.at("program/sub").exists());
         assert!(why(none.add(&new(&ada.at("data/file"), RootKind::Import), false)).contains("it is a file"));
         assert!(why(none.add(&new(Path::new("data"), RootKind::Import), false)).contains("whole path"));
-        // A list that is none costs only these folders, and is not overwritten.
-        let broken = ada.folders(r#""bus.own_folders":[{"id":"x"}]"#, "").unwrap();
-        assert!(broken.roots().is_empty());
-        assert!(why(broken.add(&new(&ada.at("data"), RootKind::Import), false)).contains("reset-value"));
+        // A list that is none costs only these folders.
+        assert!(ada.folders(r#""bus.own_folders":[{"id":"x"}]"#, "").unwrap().roots().is_empty());
     }
 
     #[cfg(unix)]
@@ -953,6 +1067,138 @@ mod tests {
         for bad in [r#""bus.folder_limit":["data"]"#, r#""bus.folder_limit":"all""#, r#""bus.fs_roots":7"#] {
             assert!(ada.folders(&mine, bad).is_err(), "{bad}");
         }
+    }
+
+    /// Whoever may rename a folder of the administrator's does not move the limit: a link in its place, or above
+    /// it, leads nowhere, and the refusal says why.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_moves_the_limit_with_a_link() {
+        use std::os::unix::fs::symlink;
+        let ada = User::new("moved");
+        let (limit, outside) = (ada.at("team/metrology"), ada.at("outside"));
+        for folder in [limit.join("parts"), outside.join("parts"), ada.at("elsewhere/metrology")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let quoted = |path: &Path| format!("{:?}", path.to_str().unwrap());
+        let within = format!(r#""bus.folder_limit":[{}]"#, quoted(&limit));
+        let list = format!(r#""bus.fs_roots":[{{"id":"team","kind":"export","path":{}}}]"#, quoted(&limit));
+        let both = format!("{within},{list}");
+        let add = |path: &Path| ada.folders("", &both).unwrap().add(&new(path, RootKind::Export), true);
+        add(&limit.join("parts")).unwrap();
+        assert!(why(add(&outside)).ends_with("only an administrator can change that"));
+        assert_eq!(ids(&ada.folders("", &both).unwrap().roots()), ["team"]);
+        let before = ada.folders("", &both).unwrap().roots();
+
+        let refused = |link: &Path, told: &str| {
+            let told = format!("{} is a link that people who are no administrators can change", ada.at(told).display());
+            for path in [outside.clone(), limit.join("parts"), ada.at("elsewhere/metrology"), link.to_path_buf()] {
+                let e = why(add(&path));
+                assert!(e.contains(&told) && e.contains("allows nothing"), "{}: {e}", path.display());
+            }
+            // Nor does the administrator's own folder move, neither for a new program nor for a running one.
+            let roots = ada.folders("", &both).unwrap().roots();
+            assert!(roots.is_empty());
+            let id = RootId::new("team").unwrap();
+            assert!(why(roots.approved(&id, None)).contains(&told));
+            assert!(why(open_root(before.get(&id).unwrap())).contains("a link has taken the place"));
+            // Nothing can be allowed, so no refusal offers a command for it.
+            let only = ada.folders("", &within).unwrap().roots();
+            assert!(only.how_to_allow("export").contains(&told));
+        };
+        std::fs::rename(&limit, ada.at("team/metrology.old")).unwrap();
+        symlink(&outside, &limit).unwrap();
+        refused(&limit, "team/metrology");
+        std::fs::remove_file(&limit).unwrap();
+        std::fs::rename(ada.at("team/metrology.old"), &limit).unwrap();
+        add(&limit.join("parts")).unwrap();
+
+        std::fs::rename(ada.at("team"), ada.at("team.old")).unwrap();
+        symlink("elsewhere", ada.at("team")).unwrap();
+        refused(&ada.at("team"), "team");
+
+        // Another folder of the limit goes on. Where users may allow any folder, the list is no limit.
+        let two = format!(r#""bus.folder_limit":[{},{}]"#, quoted(&limit), quoted(&ada.at("data")));
+        let folders = ada.folders("", &two).unwrap();
+        folders.add(&new(&ada.at("data/new"), RootKind::Import), true).unwrap();
+        let open = ada.folders("", &format!(r#"{list},"bus.folder_limit":"any""#)).unwrap().roots();
+        open_root(open.get(&RootId::new("team").unwrap()).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_misspelled_setting_of_the_administrator_is_told() {
+        let ada = User::new("misspelled");
+        let notes = |machine: &str| ada.folders("", machine).unwrap().roots().notes().join("; ");
+        let limits = notes(r#""bus.folder_limits":["/data"],"desk.colour":"red""#);
+        assert!(limits.contains("no setting bus.folder_limits") && limits.ends_with("did you mean bus.folder_limit?"));
+        assert!(!limits.contains("desk"));
+        let other = notes(r#""bus.weather":"fair""#);
+        assert!(other.contains("no setting bus.weather") && !other.contains("did you mean"), "{other}");
+        assert!(notes(r#""bus.folder-limit":["/data"]"#).contains("a name in it cannot be that of a setting"));
+        // Every setting of the bus is known.
+        assert_eq!(notes(r#""bus.folder_limit":"any","bus.egress_destinations":[]"#), "");
+    }
+
+    #[test]
+    fn a_damaged_list_is_told_and_starts_anew() {
+        let ada = User::new("damaged");
+        let twice = r#"{"id":"a","kind":"import","path":"/data/a"}"#;
+        for user in [r#""bus.own_folders":"none""#.to_owned(), format!(r#""bus.own_folders":[{twice},{twice}]"#)] {
+            let folders = ada.folders(&user, "").unwrap();
+            assert_eq!(folders.damage(), Some(false));
+            for refused in [why(folders.roots().list()), why(folders.remove("a"))] {
+                assert!(refused.contains("bus.own_folders") && refused.contains("settings.json"), "{refused}");
+                assert!(refused.contains("fid settings add-folder"), "{refused}");
+            }
+            let (list, _, _) = folders.add(&new(&ada.at("data"), RootKind::Import), true).unwrap();
+            let again = ada.folders(&own(&list), "").unwrap();
+            assert_eq!(ids(&again.roots()), ["data", "incoming", "projects"]);
+            assert_eq!(again.damage(), None);
+        }
+        let file = ada.at("home/.config/fiducial/broken.json");
+        std::fs::write(&file, "{").unwrap();
+        let user = FileStore::new(Scope::User, file).unwrap();
+        let machine = FileStore::new(Scope::Machine, ada.at("none.json")).unwrap();
+        let sources = Sources { project: None, user: &user, machine: &machine };
+        let folders = Folders::read(&sources, &Places::default()).unwrap();
+        assert_eq!(folders.damage(), Some(true));
+        assert!(why(folders.roots().list()).contains("broken.json is damaged"));
+    }
+
+    /// The folders of the program may lie on a bigger disk.
+    #[cfg(unix)]
+    #[test]
+    fn the_first_folder_may_be_a_link() {
+        let ada = User::new("bigger");
+        let link = ada.at("home/Documents/Metrology Maven");
+        std::os::unix::fs::symlink(ada.at("data"), &link).unwrap();
+        let roots = ada.folders("", "").unwrap().roots();
+        assert_eq!(ids(&roots), ["incoming", "projects"]);
+        roots.make_built_in("root:projects/p").unwrap();
+        assert!(ada.at("data/projects").is_dir());
+        open_root(roots.get(&RootId::new("projects").unwrap()).unwrap()).unwrap();
+
+        std::fs::rename(ada.at("data"), ada.at("away")).unwrap();
+        let roots = ada.folders("", "").unwrap().roots();
+        assert!(roots.is_empty() && roots.leaves_some_out());
+        let refused = why(roots.approved(&RootId::new("projects").unwrap(), Some(PrincipalKind::Script)));
+        assert!(refused.contains("a link to a place that is not there"), "{refused}");
+
+        // A list that is written now has them again when the disk is back.
+        let (list, _, _) = ada.folders("", "").unwrap().add(&new(&ada.at("other"), RootKind::Import), false).unwrap();
+        assert_eq!(ids(&ada.folders(&own(&list), "").unwrap().roots()), ["other"]);
+        std::fs::rename(ada.at("away"), ada.at("data")).unwrap();
+        assert_eq!(ids(&ada.folders(&own(&list), "").unwrap().roots()), ["incoming", "other", "projects"]);
+    }
+
+    #[test]
+    fn a_file_in_place_of_a_folder_is_named() {
+        let ada = User::new("file");
+        let (list, _, _) = ada.folders("", "").unwrap().add(&new(&ada.at("data"), RootKind::Import), false).unwrap();
+        let roots = ada.folders(&own(&list), "").unwrap().roots();
+        std::fs::remove_dir(ada.at("data")).unwrap();
+        std::fs::write(ada.at("data"), "").unwrap();
+        assert!(why(open_root(roots.get(&RootId::new("data").unwrap()).unwrap())).contains("is a file and no folder"));
     }
 
     #[test]

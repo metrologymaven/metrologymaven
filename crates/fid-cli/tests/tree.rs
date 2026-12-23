@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fid_canon::CValue;
-use fid_cli::{emit, invoke_with_tree, levenshtein, parse_tree, Bus, ExitCode, Output};
+use fid_cli::{emit, invoke_with_tree, levenshtein, nearest_match, parse_tree, Bus, ExitCode, Output};
 use fid_surface::{project, Envelope, ErrorCode, Outcome};
 
 fn repo_root() -> PathBuf {
@@ -86,6 +86,13 @@ fn ac4_typo_fails_with_usage_error_and_suggests_nearest_match() {
     assert_eq!(exit, ExitCode::Usage);
     assert!(stderr.contains("align"), "stderr must suggest align: {stderr}");
     assert_eq!(levenshtein("run-bestfitt", "run-bestfit"), 1);
+    // A command that does something else is no misspelled one.
+    let near = |typed: &str| nearest_match(typed, &["move-element", "list-elements", "undo", "run"]);
+    assert_eq!(near("remove-element"), None);
+    assert_eq!(near("mvoe-element").as_deref(), Some("move-element"));
+    assert_eq!(near("list-element").as_deref(), Some("list-elements"));
+    assert_eq!(near("listelements").as_deref(), Some("list-elements"));
+    assert_eq!((near("udno").as_deref(), near("rn").as_deref()), (Some("undo"), Some("run")));
 }
 
 /// AC-3: Given `fixtures/manifest/two-majors.json` (`demo.show_thing@1` and `@2`),

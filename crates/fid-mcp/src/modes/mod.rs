@@ -29,8 +29,8 @@ use crate::profiles::{
     parse_profile_bytes, resolve_profiles, ProfileIndex, ResolvedProfile, EXIT_USAGE, SHIPPED_PROFILES,
 };
 use crate::session::{
-    manifest_major, validate_agent_name, AgentPrincipal, BranchRef, McpTransport, Session, SessionCatalog,
-    SessionConfig, DEFAULT_AGENT_NAME, DEFAULT_CALL_TIMEOUT,
+    manifest_major, validate_agent_name, AgentPrincipal, BranchRef, CatalogEntry, McpTransport, Session,
+    SessionCatalog, SessionConfig, DEFAULT_AGENT_NAME, DEFAULT_CALL_TIMEOUT,
 };
 use crate::skills::{self, Skill};
 use crate::watch::ClientWatch;
@@ -40,7 +40,7 @@ use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, InstantClock, KeySou
 use fid_surface::roots::is_handle;
 use fid_surface::{project, Envelope, ErrorCode};
 use fid_types::{CommandId, PrincipalKind, SideEffect};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -221,6 +221,8 @@ pub struct EmbeddedSurface {
     manifest_digest: String,
     /// The Skills of the task guides, by guide ID, each with its title and the profile it is for.
     guides: Arc<BTreeMap<String, Skill>>,
+    /// The commands that write, but never to the project of the session.
+    outside_project: BTreeSet<CommandId>,
 }
 
 impl EmbeddedSurface {
@@ -273,7 +275,7 @@ impl EmbeddedSurface {
         let index = resolve_profiles(&projection, &specs).map_err(|e| internal("profiles", &e))?;
         let guides = skills::emit(&projection, &specs).map_err(|e| internal("task guides", &e))?;
         let guides = Arc::new(guides.into_iter().map(|s| (s.guide.clone(), s)).collect());
-        Ok(EmbeddedSurface { catalog, index, manifest_digest, guides })
+        Ok(EmbeddedSurface { catalog, index, manifest_digest, guides, outside_project: BTreeSet::new() })
     }
 
     /// `sha256:` digest of the manifest this surface was made from.
@@ -296,11 +298,17 @@ impl EmbeddedSurface {
 
     /// Leaves `commands` out of every profile. For commands that this program knows and cannot carry out: an
     /// agent is not offered them, and a call by name is one of an unknown tool.
-    pub fn leave_out(&mut self, commands: &std::collections::BTreeSet<CommandId>) {
+    pub fn leave_out(&mut self, commands: &BTreeSet<CommandId>) {
         for profile in &mut self.index.profiles {
             profile.served.retain(|c| !commands.contains(c));
             profile.front_door.retain(|c| !commands.contains(c));
         }
+    }
+
+    /// Names the commands that write, but never to the project of the session: they change the settings of the
+    /// user. A session that may only read its project still has them.
+    pub fn write_elsewhere(&mut self, commands: BTreeSet<CommandId>) {
+        self.outside_project = commands;
     }
 
     /// Marks `command` as one that runs as a job. False if there is no such tool.
@@ -334,7 +342,7 @@ pub enum Access {
 pub struct ModeTransport<T> {
     inner: T,
     access: Access,
-    /// The class of every tool, by command.
+    /// What every tool does to the project of the session, by command.
     classes: BTreeMap<CommandId, SideEffect>,
     /// The domains the profile serves, with the number of its tools in each.
     domains: BTreeMap<String, u64>,
@@ -354,7 +362,12 @@ impl<T> fmt::Debug for ModeTransport<T> {
 impl<T> ModeTransport<T> {
     pub fn new(inner: T, access: Access, surface: &EmbeddedSurface, profile: &ResolvedProfile) -> ModeTransport<T> {
         let entries = surface.catalog.entries_by_command();
-        let classes = entries.iter().map(|e| (e.tool.command.clone(), e.projection.side_effect)).collect();
+        let class = |e: &&CatalogEntry| match surface.outside_project.contains(&e.tool.command) {
+            // To the project it is as good as a read.
+            true => SideEffect::R0,
+            false => e.projection.side_effect,
+        };
+        let classes = entries.iter().map(|e| (e.tool.command.clone(), class(&e))).collect();
         let mut domains = BTreeMap::new();
         for command in &profile.served {
             *domains.entry(crate::profiles::domain_of(command).to_string()).or_insert(0) += 1;

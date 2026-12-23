@@ -783,6 +783,24 @@ pub fn resolve_args(tree: &CliTree, args: &[String]) -> ResolveOutcome {
     ResolveOutcome::Invoke { command_id: selected.command_id.clone(), major: selected.major, json, rest }
 }
 
+/// Whether every word of `input` may be a misspelled one of `cand`: it differs in one letter, in less than a
+/// third of them, or only in their order. `remove` is no misspelled `move`, and a command that does something else
+/// must not be offered.
+fn is_misspelled(input: &str, cand: &str) -> bool {
+    let (a, b): (Vec<&str>, Vec<&str>) = (input.split('-').collect(), cand.split('-').collect());
+    let sorted = |word: &str| {
+        let mut letters: Vec<char> = word.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    let near = |(a, b): (&&str, &&str)| {
+        let longer = a.chars().count().max(b.chars().count());
+        let far = levenshtein(a, b);
+        far <= 1 || far * 3 < longer || sorted(a) == sorted(b)
+    };
+    a.len() != b.len() || a.iter().zip(&b).all(near)
+}
+
 /// Returns the nearest candidate within Levenshtein distance `<= MAX_SUGGEST_DISTANCE` (ties
 /// broken deterministically by ASCII byte order).
 pub fn nearest_match(input: &str, candidates: &[&str]) -> Option<String> {
@@ -795,7 +813,7 @@ pub fn nearest_match(input: &str, candidates: &[&str]) -> Option<String> {
             continue;
         }
         let d = levenshtein(input, cand);
-        if d <= MAX_SUGGEST_DISTANCE {
+        if d <= MAX_SUGGEST_DISTANCE && is_misspelled(input, cand) {
             let better = match best {
                 None => true,
                 Some((bd, bc)) => d < bd || (d == bd && cand.as_bytes() < bc.as_bytes()),

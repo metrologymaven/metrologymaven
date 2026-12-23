@@ -279,6 +279,159 @@ fn a_user_allows_a_folder() {
     pc.done(Some("root:projects/q"), &["project", "list-elements"]);
 }
 
+/// An administrator's limit in the user's own folder: whoever renames that folder and puts a link in its place,
+/// or in the place of one above it, does not move the limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_does_not_move_the_administrators_limit() {
+    let pc = Computer::administered("moved-limit");
+    let (work, outside) = (pc.base.join("work"), pc.base.join("in"));
+    let limit = work.join("team/metrology");
+    std::fs::create_dir_all(&limit).unwrap();
+    std::fs::create_dir_all(outside.join("metrology")).unwrap();
+    let within = |limit: &str| {
+        let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.folder_limit":["{limit}"]}}}}"#);
+        std::fs::write(pc.settings(), text).unwrap();
+        mode(&pc.settings(), 0o644);
+    };
+    within(limit.to_str().unwrap());
+    let add = |path: &Path| {
+        ["settings", "add-folder", "--kind", "export", "--path", path.to_str().unwrap()].map(str::to_owned)
+    };
+    let refused = |path: &Path| {
+        let args = add(path);
+        let (code, message) = pc.refused(None, &args.each_ref().map(String::as_str));
+        assert_eq!(code, ErrorCode::PolicyRefused, "{message}");
+        message
+    };
+    let added = add(&limit.join("parts"));
+    pc.done(None, &added.each_ref().map(String::as_str));
+    let project = Some("root:parts/p");
+    let create = |name: &str| ["project", "create-project", "--label", "P", "--target", name].map(str::to_owned);
+    pc.done(None, &create("root:parts/p").each_ref().map(String::as_str));
+    refused(&outside);
+
+    let empty = |folder: &Path| std::fs::read_dir(folder).unwrap().next().is_none();
+    for (moved, to) in [(limit.clone(), outside.join("metrology")), (work.join("team"), outside.clone())] {
+        let away = moved.with_extension("old");
+        std::fs::rename(&moved, &away).unwrap();
+        std::os::unix::fs::symlink(&to, &moved).unwrap();
+        let link = format!("{} is a link that people who are no administrators can change", moved.display());
+        for path in [&outside, &outside.join("metrology"), &limit, &limit.join("parts"), &limit.join("new")] {
+            let message = refused(path);
+            assert!(message.contains(&link) && message.contains("bus.folder_limit"), "{message}");
+        }
+        for args in [&create("root:parts/q"), &create("root:projects/q")] {
+            pc.refused(None, &args.each_ref().map(String::as_str));
+        }
+        pc.refused(project, &["project", "create-part", "--label", "No"]);
+        assert!(empty(&outside.join("metrology")));
+        std::fs::remove_file(&moved).unwrap();
+        std::fs::rename(&away, &moved).unwrap();
+        pc.done(project, &["project", "list-elements"]);
+    }
+
+    // A link that the system itself has goes on working, where the system shows this user who owns it.
+    use std::os::unix::fs::MetadataExt as _;
+    let (link, root) = (Path::new("/bin"), std::fs::metadata("/").unwrap());
+    if root.uid() == 0 && std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
+        within("/bin");
+        let real = std::fs::canonicalize(link).unwrap();
+        // In the limit, and then refused for another reason.
+        assert!(refused(&real).contains("belongs to the system"));
+        assert!(refused(&outside).ends_with("only an administrator can change that"));
+    }
+}
+
+/// A key that nobody has declared limits nothing. `list-folders` and `doctor` say so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_misspelled_limit_is_told() {
+    let pc = Computer::administered("misspelled");
+    let text = r#"{"format":"fid-settings/1","values":{"bus.folder_limits":["/data"]}}"#;
+    std::fs::write(pc.settings(), text).unwrap();
+    mode(&pc.settings(), 0o644);
+    let told = "there is no setting bus.folder_limits, so it has no effect; did you mean bus.folder_limit?";
+    let (code, envelope, messages) = pc.fid_with_messages(None, &["settings", "list-folders"]);
+    assert!(code == 0 && envelope.error.is_none(), "{envelope:?}");
+    assert!(messages.contains(told) && messages.contains("/etc/fiducial/settings.json"), "{messages}");
+    let doctor = |args: &[&str]| String::from_utf8(pc.program(args).output().unwrap().stderr).unwrap();
+    assert!(doctor(&["doctor", "--json"]).contains(told));
+    assert!(!doctor(&["doctor", "--help"]).contains(told));
+}
+
+/// A settings file of the user that is damaged: `list-folders` says so and does not show an empty list, and
+/// the next folder that is added starts a new one and keeps the damaged file.
+#[test]
+fn a_damaged_settings_file_has_a_way_out() {
+    let pc = Computer::new("damaged");
+    let folder = pc.base.join("home").join(USER_SETTINGS);
+    let file = folder.join("settings.json");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = pc.base.join("work");
+    let add = ["settings", "add-folder", "--kind", "export", "--path", path.to_str().unwrap()];
+    let whole = r#"{"format":"fid-settings/1","values":{"bus.own_folders":"#;
+    let list = r#"{"format":"fid-settings/1","values":{"bus.own_folders":"none","desk.colour":"red"}}"#;
+    for damaged in [whole, list] {
+        std::fs::write(&file, damaged).unwrap();
+        for refused in [&["settings", "list-folders"][..], &["settings", "remove-folder", "--id", "a"]] {
+            let (_, message) = pc.refused(None, refused);
+            assert!(message.contains("settings.json") && message.contains("fid settings add-folder"), "{message}");
+        }
+        pc.done(None, &[&add[..], &["--dry-run"]].concat());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+        let (_, envelope, messages) = pc.fid_with_messages(None, &add);
+        let kept = PathBuf::from(text(&envelope.result.unwrap(), "damaged_settings"));
+        assert!(messages.contains("was damaged. It is kept as") && messages.contains("starts anew"), "{messages}");
+        assert!(kept.parent() == Some(&folder) && std::fs::read_to_string(&kept).unwrap() == damaged);
+        let rows = pc.done(None, &["settings", "list-folders"]).1;
+        let CValue::Arr(rows) = rows else { panic!("{rows:?}") };
+        let ids: Vec<String> = rows.iter().map(|row| text(row, "id")).collect();
+        assert_eq!(ids, ["incoming", "projects", "work"]);
+        // What could be read in it stays.
+        assert_eq!(std::fs::read_to_string(&file).unwrap().contains("desk.colour"), damaged == list);
+        std::fs::remove_file(&file).unwrap();
+    }
+}
+
+/// The first folder of a user may be a link of their own to a bigger disk. If that is not there, the refusal
+/// says it.
+#[test]
+fn the_first_folder_may_lie_on_another_disk() {
+    let pc = Computer::new("bigger-disk");
+    let (documents, disk) = (pc.base.join("home/Documents"), pc.base.join("work/disk"));
+    std::fs::create_dir_all(&documents).unwrap();
+    std::fs::create_dir(&disk).unwrap();
+    std::os::unix::fs::symlink(&disk, documents.join("Metrology Maven")).unwrap();
+    let create = ["project", "create-project", "--label", "P", "--target", "root:projects/p"];
+    let made = pc.done(None, &create).1;
+    assert_eq!(text(&made, "folder"), disk.join("projects/p").to_str().unwrap());
+    pc.done(Some("root:projects/p"), &["project", "create-part", "--label", "Cover"]);
+    std::fs::rename(&disk, pc.base.join("work/away")).unwrap();
+    for message in [pc.refused(None, &create).1, pc.refused(Some("root:projects/p"), &["project", "list-elements"]).1] {
+        assert!(message.contains("a link to a place that is not there"), "{message}");
+    }
+}
+
+/// An argument in the encoding of an old program is refused, with its place.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_argument_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let pc = Computer::new("no-text");
+    let run = |json: bool| {
+        let mut command = pc.program(&["project", "create-part", "--label"]);
+        command.arg(std::ffi::OsStr::from_bytes(b"Geh\xe4use")).args(json.then_some("--json"));
+        command.output().unwrap()
+    };
+    let (plain, json) = (run(false), run(true));
+    assert_eq!((plain.status.code(), json.status.code()), (Some(2), Some(2)));
+    let said = String::from_utf8(plain.stderr).unwrap();
+    assert!(said.contains("argument 4 is no UTF-8 text") && !said.contains("panicked"), "{said}");
+    let error = Envelope::decode(String::from_utf8(json.stdout).unwrap().trim_end().as_bytes()).unwrap().error;
+    assert_eq!(error.unwrap().code, ErrorCode::UsageError);
+}
+
 /// A session of `fid mcp` that stays open. It ends when it is dropped.
 struct Session {
     child: std::process::Child,
@@ -288,7 +441,11 @@ struct Session {
 
 impl Session {
     fn start(pc: &Computer, commands: &str) -> Session {
-        let mut command = pc.program(&["mcp", "--headless", "--agent-name", "claude"]);
+        Session::start_with(pc, commands, &[])
+    }
+
+    fn start_with(pc: &Computer, commands: &str, options: &[&str]) -> Session {
+        let mut command = pc.program(&[&["mcp", "--headless", "--agent-name", "claude"], options].concat());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let output = std::io::BufReader::new(child.stdout.take().unwrap());
         let mut session = Session { input: child.stdin.take(), child, output };
@@ -374,6 +531,24 @@ fn a_running_session_sees_a_new_folder() {
     assert!(templates(&mut session, "mine").contains("bad_root"));
     let list = session.call("settings_list_folders", "{}");
     assert!(list.contains("theirs") && list.contains("script ") && !list.contains("root:mine/"), "{list}");
+}
+
+/// A second session can only read the project that the first one has open. The user's folders are none of the
+/// project, so it still allows one and takes it back.
+#[test]
+fn a_session_that_only_reads_still_allows_folders() {
+    let pc = Computer::new("second-session");
+    pc.done(None, &["project", "create-project", "--target", "root:projects/p", "--label", "P"]);
+    let commands = r#"["settings.add_folder@1","settings.remove_folder@1","project.create_part@1"]"#;
+    let project = ["--project", "root:projects/p"];
+    let _first = Session::start_with(&pc, commands, &project);
+    let mut second = Session::start_with(&pc, commands, &project);
+    assert!(second.call("project_create_part", r#"{"label":"No"}"#).contains("project_locked"));
+    let args = format!(r#"{{"path":"{}","kind":"import"}}"#, pc.base.join("in").display());
+    let added = second.call("settings_add_folder", &args);
+    assert!(added.contains("committed") && added.contains("root:in/"), "{added}");
+    let removed = second.call("settings_remove_folder", r#"{"id":"in"}"#);
+    assert!(removed.contains("committed"), "{removed}");
 }
 
 /// A session that has changed the user's settings does not keep them from the others, and no change is lost:
@@ -469,6 +644,10 @@ fn a_creation_without_room_leaves_nothing() {
         create "$@"
         ls -A "$1/work"
         "$2" journal verify-chain --project root:work/p --json; echo "exit $?"
+        cat /dev/zero > "$1/work/filler" 2> /dev/null
+        "$2" project create-part --label No --project root:work/p --json; echo "exit $?"
+        rm "$1/work/filler"
+        "$2" project create-part --label Yes --project root:work/p --json; echo "exit $?"
     "#;
     let out = Command::new("unshare")
         .args(pc.unshare.unwrap())
@@ -483,13 +662,21 @@ fn a_creation_without_room_leaves_nothing() {
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     let code = |line: &str| Envelope::decode(line.as_bytes()).unwrap().error.map(|e| e.code);
-    let [read_only, four, full, one, filler, made, zero, p, checked, zero_too] = lines[..] else {
+    let [read_only, four, full, one, filler, made, zero, p, checked, zero_too, no_part, not_zero, part, zero_again] =
+        lines[..]
+    else {
         panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr))
     };
     assert_eq!((code(read_only), four), (Some(ErrorCode::PreconditionFailed), "exit 4"));
     assert_eq!((code(full), one, filler), (Some(ErrorCode::InternalError), "exit 1", "filler"));
     assert_eq!((code(made), zero, p), (None, "exit 0", "p"));
     assert_eq!((code(checked), zero_too), (None, "exit 0"));
+    let said = |line: &str| Envelope::decode(line.as_bytes()).unwrap().error.unwrap().message;
+    // Each says what to do, and whether something is there now.
+    assert!(said(full).contains("make room on it") && said(full).contains("Nothing was saved"), "{}", said(full));
+    assert_ne!(not_zero, "exit 0", "{no_part}");
+    assert!(said(no_part).contains("make room on it") && said(no_part).contains(" saved"), "{}", said(no_part));
+    assert_eq!((code(part), zero_again), (None, "exit 0"));
 }
 
 /// The machine settings count only if nobody else can change them, and the refusal says that, not that
@@ -842,7 +1029,7 @@ fn a_params_document_is_read_from_an_approved_folder_only() {
         ("root:in/utf16be.json", "is UTF-16; save it as UTF-8"),
         ("root:in/latin.json", "is not valid JSON"),
         ("root:in/params.txt", folder),
-        ("root:in/none.json", folder),
+        ("root:in/none.json", "there is no file root:in/none.json"),
         // A folder for writing, one that nobody approved, and ways out of the approved one.
         ("root:work/params.json", folder),
         ("root:home/params.json", folder),

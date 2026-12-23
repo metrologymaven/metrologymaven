@@ -52,7 +52,7 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 To adopt a change into `main`, a person has to confirm it. **This version cannot take that confirmation yet**, so `fid journal promote-branch` refuses. Until then you can look at the work and repeat what you want to keep. Close the client first if a command says that the project is in use.
 
 ```sh
-export FID_PROJECT=root:work/housing
+export FID_PROJECT=root:projects/housing
 fid view list-proposals
 fid view show-proposal --id <id>
 ```

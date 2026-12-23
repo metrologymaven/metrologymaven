@@ -30,7 +30,7 @@ mod cli;
 mod compose;
 mod decisions;
 pub mod doctor;
-mod folders;
+pub mod folders;
 mod host;
 pub mod inspection;
 mod interop;
@@ -47,6 +47,7 @@ mod reads;
 mod refdata;
 mod reporting;
 mod requests;
+mod room;
 mod run_results;
 mod run_stage;
 mod runs;
@@ -67,8 +68,8 @@ pub use compose::{
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{
-    open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
-    HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    open_json_input, open_params, port_kind_for, presence_provider, process_label, process_os_user,
+    roots_from_settings, HostError, HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;
