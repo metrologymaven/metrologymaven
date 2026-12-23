@@ -607,7 +607,7 @@ fn the_active_alignment_and_a_comparison() {
     };
     ran(&base, &["align", "create-frame", "--name", "table", "--mode", "nested"]);
     let pair = |p: &str| format!(r#"{{"measured":[{p}],"reference":[{p}]}}"#);
-    let pairs = ["0,0,0", "1,0,0", "0,1,0", "0,0,1"].map(pair);
+    let pairs = ["0,0,0", r#""1m",0,0"#, r#"0,"1m",0"#, r#"0,0,"1m""#].map(pair);
     let mut locked = vec!["align", "run-point-pairs", "--dof-locks", "rz"];
     locked.extend(pairs.iter().flat_map(|p| ["--pairs", p.as_str()]));
     says(
