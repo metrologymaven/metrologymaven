@@ -902,7 +902,7 @@ fn scans_are_named_by_their_files() {
     }
     let second = import("second wedge.3mf");
     let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
-    assert!(missing(&pc).contains("used it: second wedge.3mf."), "{}", missing(&pc));
+    assert!(missing(&pc).contains("1 mesh is not in this report: second wedge.3mf."), "{}", missing(&pc));
     import("tuesday/second wedge.3mf");
     let said = missing(&pc);
     assert!(said.contains("second wedge.3mf (folder root:in)"), "{said}");

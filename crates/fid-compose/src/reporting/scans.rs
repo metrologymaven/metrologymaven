@@ -144,6 +144,8 @@ pub(super) struct Comparisons {
     far: Vec<Far>,
     /// All scans and models, and what was made from them.
     pub elements: BTreeSet<Uuid>,
+    /// The names of the scans and models, also of those that nothing was made from.
+    pub names: BTreeMap<Uuid, String>,
     /// What the project has of scans and the report does not show.
     pub left_out: Vec<LeftOut>,
     /// The pictures of the comparisons in `all` by their place there, or why there are none. A comparison that has no
@@ -259,14 +261,18 @@ impl<'a> Names<'a> {
         view: &dyn StateView,
         time: &dyn Fn(&Uuid) -> Option<String>,
     ) -> Self {
-        let imports: BTreeMap<Uuid, Import> = elements
-            .keys()
-            .filter_map(|id| Some((*id, imported(&crate::scan::import_of(view, id)?.source.to_string()))))
-            .collect();
         let renamed = |id: &Uuid| tree.element(id).is_some_and(fid_project::Element::is_renamed);
         let scans = elements.iter().filter(|(_, element)| matches!(kind(element), Some((Why::Scan, _))));
-        let all = scans.map(|(id, element)| {
-            let object = name(tree, id, Some(element));
+        // Of a mesh that no command has used only the project knows.
+        let is_mesh = |id: &&Uuid| tree.element(id).is_some_and(|e| e.type_id() == crate::scan_mesh::MESH_TYPE);
+        let ids: BTreeSet<Uuid> =
+            scans.map(|(id, _)| *id).chain(tree.tree_order().iter().filter(is_mesh).copied()).collect();
+        let imports: BTreeMap<Uuid, Import> = ids
+            .iter()
+            .filter_map(|id| Some((*id, imported(&crate::scan::import_of(view, id)?.source.to_string()))))
+            .collect();
+        let all = ids.iter().map(|id| {
+            let object = name(tree, id, elements.get(id));
             // What a person called it, or its file. The name of an object in a file is often the same in every file.
             let import = imports.get(id);
             let first = import.filter(|_| !renamed(id)).map_or(&object, |import| &import.file);
@@ -686,6 +692,7 @@ pub(super) fn read(
     // Their IDs have no order that a person sees.
     not_shown.sort_by_cached_key(|left| super::data::natural(&left.name));
     out.left_out.extend(not_shown);
+    out.names = names.of_scans;
     // What could not be read is named, so that nobody takes the report for complete.
     for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
         out.unread.push(*id);

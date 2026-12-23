@@ -344,16 +344,8 @@ impl Host {
             })?;
         }
         let only = own.map(|own| &own.of_run);
-        let mut data = Data::read(
-            view,
-            state.tree(),
-            &at.head,
-            self.namespace,
-            self.project,
-            &comparisons.elements,
-            only,
-            omitted,
-        )?;
+        let mut data =
+            Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons, only, omitted)?;
         data.left_out.extend(comparisons.left_out.iter().cloned());
         // A person knows the part by its serial. The label of the stage is the ID of the run.
         if let Some(own) = own {

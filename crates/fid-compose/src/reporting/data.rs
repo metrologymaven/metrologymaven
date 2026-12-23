@@ -586,8 +586,8 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
-    /// The results at the head of `view`, of every stage or of the run that `only` is about. `scans` are the elements
-    /// that [`super::scans`] takes care of.
+    /// The results at the head of `view`, of every stage or of the run that `only` is about. `scans` is what
+    /// [`super::scans`] takes care of.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn read(
         view: &dyn StateView,
@@ -595,7 +595,7 @@ impl Data {
         head: &Digest,
         namespace: Uuid,
         project: Uuid,
-        scans: &BTreeSet<Uuid>,
+        scans: &super::scans::Comparisons,
         only: Option<&OfRun>,
         omitted: &Omissions,
     ) -> Result<Data, BusError> {

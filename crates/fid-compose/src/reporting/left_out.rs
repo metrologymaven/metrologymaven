@@ -4,6 +4,7 @@
 use super::about::{count, listed, MAX_NAMES};
 use super::measured::name;
 use super::run::OfRun;
+use super::scans::Comparisons;
 use fid_construct_cmd::relate::RELATION_TYPES;
 use fid_geo_cmd::given::POINT_SET_TYPE;
 use fid_project::{Tree, Uuid};
@@ -120,15 +121,15 @@ impl Why {
 }
 
 /// The elements that no part of a report shows. Distances, angles and imported results are
-/// not among them, since `Data` knows which of those it shows, nor are the scans `known`. A report of a run names
+/// not among them, since `Data` knows which of those it shows, nor are the elements that `scans` knows. A report of a run names
 /// only what the run has, and shows its features.
-pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>) -> Vec<LeftOut> {
+pub(super) fn elements(tree: &Tree, scans: &Comparisons, only: Option<&OfRun>) -> Vec<LeftOut> {
     let kind = |id: &Uuid| {
         let element = tree.element(id)?;
         if only.is_some_and(|only| !only.others.contains(id)) {
             return None;
         }
-        if known.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
+        if scans.elements.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
             return None;
         }
         let why = match element.type_id() {
@@ -141,7 +142,7 @@ pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>
             "qif.document" => Why::Plan,
             _ => Why::Other,
         };
-        Some(LeftOut::new(why, name(tree, id)))
+        Some(LeftOut::new(why, scans.names.get(id).cloned().unwrap_or_else(|| name(tree, id))))
     };
     tree.tree_order().iter().filter_map(kind).collect()
 }
