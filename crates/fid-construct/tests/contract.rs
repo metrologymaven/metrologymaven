@@ -405,7 +405,8 @@ fn condition_check_semantics_are_pinned() {
             "no_intersection",
             "skew",
             "not_supported",
-            "not_parallel"
+            "not_parallel",
+            "plane_misses_surface",
         ]
     );
 }

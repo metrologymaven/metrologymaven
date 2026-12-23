@@ -204,8 +204,8 @@ EXIT CODES:
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Parameter documents remain stdin-only. Explicit array file inputs
-/// must pass the bus import-root, extension and safe-open checks.
+/// Parameter documents and array inputs in files must pass the bus import-root, extension and
+/// safe-open checks.
 struct CliInputs;
 
 impl HandleReader for CliInputs {
@@ -216,7 +216,11 @@ impl HandleReader for CliInputs {
         if handle == "root:builtins/cmap-5bin.json" {
             return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
         }
-        Err("this build reads parameters only from standard input (`--params -`)".to_owned())
+        fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
+            .map(|file| Box::new(file) as Box<dyn Read>)
+            .map_err(|_| {
+                "it has to be a .json file in an approved import folder, such as root:in/params.json".to_owned()
+            })
     }
 }
 

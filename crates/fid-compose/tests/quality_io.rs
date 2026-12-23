@@ -43,6 +43,11 @@ fn fixture(base: &Path, path: &str) {
     fs::copy(&from, base.join("in").join(from.file_name().unwrap())).unwrap();
 }
 fn operation(base: &Path, command: &str) -> CValue {
+    let mut bodies = operations(base, command);
+    assert_eq!(bodies.len(), 1);
+    bodies.remove(0)
+}
+fn operations(base: &Path, command: &str) -> Vec<CValue> {
     use fid_journal::{Field, Journal};
     let store = Store::open(&base.join("p"), OpenMode::Write).unwrap();
     let mut bodies = vec![];
@@ -60,8 +65,7 @@ fn operation(base: &Path, command: &str) -> CValue {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(bodies.len(), 1);
-    bodies.remove(0)
+    bodies
 }
 
 #[test]
@@ -88,6 +92,25 @@ fn framed_item_reopens_and_exports_when_source_is_gone() {
     assert_eq!(item.geometry.counts.faces, 12);
     assert_eq!(item.frames[0][10], 0.015);
     assert_eq!(item.frames[1][9], 0.01);
+    // The component moves 10 mm along x, then the build turns it a quarter and moves it 15 mm along y.
+    let placed = item.placed().unwrap();
+    for v in 0..placed.vertex_count() {
+        let (at, from) = (placed.vertex(v).unwrap(), item.geometry.mesh.vertex(v).unwrap());
+        let want = [-from[1], from[0] + 0.025, from[2]];
+        assert!((0..3).all(|k| (at[k] - want[k]).abs() < 1e-15), "{at:?} {from:?}");
+    }
+    // A frame that mirrors keeps the triangles facing out.
+    let mut mirrored = item.clone();
+    mirrored.frames[1][0] = -1.;
+    let volume = |m: &fid_geo_types::Mesh| -> f64 {
+        let six = |t: [u64; 3]| {
+            let [a, b, c] = t.map(|v| m.vertex(v).unwrap());
+            a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+        };
+        m.triangles().map(six).sum()
+    };
+    let (straight, turned) = (volume(&placed), volume(&mirrored.placed().unwrap()));
+    assert!(straight > 0. && (turned - straight).abs() < 1e-18, "{straight} {turned}");
     assert_eq!(journal_headers(&base.join("p")).len(), 2);
     fs::remove_dir_all(base).unwrap();
 }
@@ -270,5 +293,102 @@ fn step_lifts_projected_features_and_uses_the_host_frame_tree() {
     let doc = fs::read_to_string(base.join("projected.step")).unwrap();
     assert!(doc.contains("CIRCLE(") && doc.contains("LINE("), "{doc}");
     assert!(doc.lines().any(|l| l.contains("CARTESIAN_POINT(") && l.contains(",15.")), "{doc}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// Import, clean, compare: every step on the bus of `fid`, in sessions of their own.
+#[test]
+fn an_imported_mesh_can_be_cleaned_and_compared() {
+    let number = CValue::Num;
+    for file in ["cube_mm.3mf", "component.3mf"] {
+        let base = start("mesh-clean");
+        fixture(&base, &format!("mesh/tmf/{file}"));
+        let import = send(&mut project(&base), tmf::IMPORT, obj(&[("source", s(&format!("root:src/{file}")))]));
+        assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
+        let Obj(imported) = operation(&base, tmf::IMPORT) else { panic!() };
+        let record = fid_io_reg::env::import::ImportEvent::from_value(&imported["record"]).unwrap();
+        let mesh = record.entities[0].to_string();
+        fs::remove_file(base.join("in").join(file)).unwrap();
+        let run = |command: &str, params: &[(&str, CValue)]| {
+            let out = send(&mut project(&base), command, obj(params));
+            assert_eq!(out.outcome, Outcome::Committed, "{command}: {out:?}");
+            let Obj(result) = out.result.unwrap() else { panic!() };
+            let Arr(rows) = &result["outputs"] else { panic!() };
+            (text_at(&rows[0], &["element"]).unwrap(), result["report"].clone())
+        };
+        let on = |mesh: &str| ("mesh", s(mesh));
+        let clean = run("mesh.remove_noise@1", &[on(&mesh), ("min_triangles", number(4.))]).0;
+        let smooth = run("mesh.smooth@1", &[on(&mesh), ("max_displacement", number(0.001))]).0;
+        run("mesh.thin@1", &[on(&mesh), ("max_deviation", number(1e-5))]);
+        run("mesh.repair@1", &[on(&clean)]);
+        let (inverted, report) = run("mesh.invert_normals@1", &[on(&mesh)]);
+        let Obj(report) = report else { panic!() };
+        let CValue::Num(turned) = report["inverted_triangles"] else { panic!() };
+        assert!(turned >= 12.);
+        run("mesh.invert_normals@1", &[on(&inverted)]);
+        let compare =
+            [("actual", s(&clean)), ("reference", s(&mesh)), ("method", s("shortest")), ("max_distance", number(0.01))];
+        let Obj(report) = run("compare.surface_actual@1", &compare).1 else { panic!() };
+        assert_eq!(report["no_match"], number(0.));
+        // The file explains where the mesh is from, so its history is not unknown.
+        let Arr(origins) = &report["origins"] else { panic!() };
+        // No noise was there to remove.
+        let want = format!("imported from {file}, earlier processing unknown, nothing changed since");
+        assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
+        assert!(!report.contains_key("history_not_known"));
+        let compare = [
+            ("actual", s(&smooth)),
+            ("reference", s(&mesh)),
+            ("method", s("shortest")),
+            ("max_distance", number(0.01)),
+        ];
+        let Obj(report) = run("compare.surface_actual@1", &compare).1 else { panic!() };
+        let Arr(origins) = &report["origins"] else { panic!() };
+        let want = format!("imported from {file}, earlier processing unknown, changed_inputs says what was done since");
+        assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
+        fs::remove_dir_all(base).unwrap();
+    }
+}
+
+/// A file that this project wrote and reads again is no new measurement.
+#[test]
+fn an_own_export_that_comes_back_is_recognised() {
+    let base = start("mesh-back");
+    fixture(&base, "mesh/tmf/cube_mm.3mf");
+    let import = |file: &str| {
+        let made = send(&mut project(&base), tmf::IMPORT, obj(&[("source", s(file))]));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let Some(Obj(imported)) = operations(&base, tmf::IMPORT).pop() else { panic!() };
+        fid_io_reg::env::import::ImportEvent::from_value(&imported["record"]).unwrap().entities[0].to_string()
+    };
+    let origins = |command: &str, params: CValue| {
+        let out = send(&mut project(&base), command, params);
+        assert_eq!(out.outcome, Outcome::Committed, "{out:?}");
+        let Obj(result) = out.result.unwrap() else { panic!() };
+        let Obj(report) = &result["report"] else { panic!() };
+        let Arr(rows) = &report["origins"] else { panic!() };
+        let mut said: Vec<_> = rows.iter().map(|r| text_at(r, &["origin"]).unwrap()).collect();
+        said.sort();
+        said
+    };
+    let compare = |actual: &str, reference: &str| {
+        let on = [("actual", s(actual)), ("reference", s(reference)), ("method", s("shortest"))];
+        let params: Vec<_> = on.into_iter().chain([("max_distance", CValue::Num(0.01))]).collect();
+        origins("compare.surface_actual@1", obj(&params))
+    };
+    let first = import("root:src/cube_mm.3mf");
+    let target = obj(&[("meshes", Arr(vec![s(&first)])), ("unit", s("mm")), ("target", s("root:work/in/back.3mf"))]);
+    let export = send(&mut project(&base), tmf::EXPORT, target);
+    assert_eq!(export.outcome, Outcome::Committed, "{export:?}");
+    let back = import("root:src/back.3mf");
+    let foreign = "imported from cube_mm.3mf, earlier processing unknown, nothing changed since";
+    let own =
+        "imported from back.3mf, which this project itself wrote: it is no new measurement, nothing changed since";
+    // Alone it is a file like any other but for these words; beside what it was written from it has the
+    // history of that.
+    let alone = obj(&[("source", s(&back)), ("max_thickness", CValue::Num(0.1))]);
+    assert_eq!(origins("compare.thickness_wall@1", alone), [own]);
+    assert_eq!(compare(&first, &back), [own, foreign]);
+    assert_eq!(compare(&back, &first), [own, foreign]);
     fs::remove_dir_all(base).unwrap();
 }

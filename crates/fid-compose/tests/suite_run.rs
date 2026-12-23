@@ -381,6 +381,23 @@ fn a_changed_record_is_refused() {
     let bytes = fid_canon::to_canonical_bytes(&value).unwrap();
     assert!(RunRecord::from_canonical_bytes(&bytes).unwrap_err().to_string().contains("not the form"));
 
+    // A record says in words that no release was tested, or names the kernel, and nobody can swap the two.
+    let note = |v: &CValue| match v {
+        CValue::Obj(o) => o.get("kernel_note").cloned(),
+        _ => panic!(),
+    };
+    let said = Some(CValue::Str("no released version was tested: this record names no kernel manifest".into()));
+    assert_eq!((note(&whole.to_value()), note(&whole.stats_document().unwrap())), (said.clone(), said));
+    let mut named = whole.clone();
+    named.kernel_manifest_digest = Some(digest("a"));
+    assert_eq!((note(&named.to_value()), note(&named.stats_document().unwrap())), (None, None));
+    assert_eq!(read(&named).unwrap(), named);
+    let mut value = whole.to_value();
+    let CValue::Obj(o) = &mut value else { panic!() };
+    o.remove("kernel_note");
+    let bytes = fid_canon::to_canonical_bytes(&value).unwrap();
+    assert!(RunRecord::from_canonical_bytes(&bytes).unwrap_err().to_string().contains("not the form"));
+
     let shards: Vec<RunRecord> = (0..3).map(|i| run(&with_sim(), &mini(), None, Some((i, 3))).unwrap()).collect();
     let merged = |change: &dyn Fn(&mut RunRecord, usize)| {
         let mut all = shards.clone();

@@ -1,21 +1,37 @@
-# Parameters that `fid ... --help` cannot explain, by domain: they have no `description` in the registry.
+# What `fid ... --help` lacks, by domain: parameters without a `description` in the registry, and commands
+# without an example (the first entry of `examples` in the parameter schema).
 # The numbers may only go down (crates/fid-xtask/tests/help_gaps.rs). `cargo xtask help-gaps` lists them.
-accept 5
-agent 1
-align 33
-cloud 43
-compare 25
-construct 9
-correlate 1
-export 11
-expr 2
-geo 91
-import 12
-job 5
-mesh 32
-migrate 16
-report 63
-request 1
-settings 7
-stats 78
-view 13
+# The second number was set once on 2026-12-22 to what there was: the examples were counted for the first time
+# when the branch with this rule met commands that other branches had made without it.
+accept 5 4
+agent 1 3
+align 33 26
+cloud 0 8
+compare 8 4
+construct 9 20
+correlate 1 1
+decide 0 7
+device 0 1
+doctor 0 2
+export 11 5
+expr 2 1
+fit 0 28
+geo 91 37
+import 12 5
+job 5 4
+journal 0 15
+mesh 0 6
+migrate 16 7
+program 0 31
+project 0 26
+rdl 0 8
+registry 0 4
+report 63 52
+request 1 3
+script 0 6
+settings 7 6
+sign 0 3
+stats 78 23
+unc 0 14
+validate 0 1
+view 13 16

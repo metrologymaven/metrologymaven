@@ -109,7 +109,7 @@ impl Warnings {
         let texts = found.iter().map(|w| {
             let once = match w {
                 StoreWarning::UnknownDrive(name) => Some(format!("{uuid} {}", name.escape_default())),
-                StoreWarning::StaleLockTaken(_) | StoreWarning::ForeignFolder(_) => None,
+                StoreWarning::StaleLockTaken(_) | StoreWarning::ForeignFolder(_) | StoreWarning::KernelsMade => None,
             };
             (life::lock_warning(w), once)
         });

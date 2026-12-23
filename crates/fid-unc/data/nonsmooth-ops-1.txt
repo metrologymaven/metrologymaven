@@ -1,0 +1,23 @@
+# nonsmooth-ops@1 (UNC.PROP.SELECT): algorithms whose value has kinks, so that no straight line holds for them.
+# One pattern a line, for an algorithm ID without its version. A star stands for any characters.
+# Project-authored. A changed list is a new version of this file.
+
+# Minimum zone.
+fit.*.mz
+fit.*.mz_*
+# Minimum circumscribed.
+fit.*.mc
+fit.*.mc_*
+fit.*.mcc*
+# Maximum inscribed.
+fit.*.mi
+fit.*.mi_*
+fit.*.mic*
+# Planes in contact with the points.
+fit.*.tan_*
+# The largest or smallest of several values.
+unc.op.max*
+unc.op.min*
+unc.op.range*
+# A position with a tolerance that grows with the size.
+*.position_bonus*

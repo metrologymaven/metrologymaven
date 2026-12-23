@@ -45,6 +45,7 @@
 //! `internal` for a caller's mistake. Every error is from the frozen bus error catalogue;
 //! this module adds no code or reason. Determinism D0: document-order traversal, no clock.
 
+mod allowed;
 mod ecma;
 mod exact;
 mod format;
@@ -513,9 +514,10 @@ impl<'a> Resolved<'a> {
                 *slot = n.si_value();
             }
         }
+        let entered = (!lits.is_empty()).then(|| value.clone());
         let literals = lits.into_iter().map(|(pointer, normalised)| NormalisedParam { pointer, normalised }).collect();
         Ok(Validated {
-            params: ValidParams::from_validated(normalised),
+            params: ValidParams::from_validated(normalised, entered),
             entry_params: crate::policy::fs::kept_params(&self.cmd.def, value),
             literals,
         })

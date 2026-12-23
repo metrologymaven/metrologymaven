@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh, fid-scan-cmd]
 satisfies: [REQ-SCAN.MESHOP.CUT-001, REQ-SCAN.MESHOP.CUT-004, REQ-SCAN.MESHOP.CUT-005, REQ-SCAN.MESHOP.CUT-007]
 covers: [GOM.MSH.10]
 depends_on: [SCAN.MESHOP.PROV, GEO.FRAME.APPLY, GEO.INDEX.KDTREE]
@@ -70,7 +71,7 @@ Outputs of PLANE AC-1 regenerated in the test; `mesh_open_cube` (shared), CC0.
 
 ## Open questions
 
-- None.
+- As built: a weld tolerance that would join whole stretches of the boundary (more than a million and 64 pairs per boundary vertex) fails `scan.mesh.weld_too_large`.
 
 ## Children
 

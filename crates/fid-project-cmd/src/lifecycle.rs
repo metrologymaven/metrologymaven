@@ -572,6 +572,10 @@ pub fn lock_warning(w: &StoreWarning) -> String {
             "the folder {name}, beside the project, is named like a copy that was not finished, but something in it \
              is not from fid. It was left as it is. If nobody needs it, delete it"
         ),
+        StoreWarning::KernelsMade => "the project had no folder `kernels`, and an empty one was made. This \
+                                      version puts nothing there. If a later version did, its files are missing \
+                                      now: compare the project with the original"
+            .to_owned(),
     }
 }
 
@@ -594,9 +598,14 @@ fn store_error_to_bus(e: StoreError) -> BusError {
         {
             BusError::Precondition(PreconditionReason::False, d(format!("the folder cannot be written: {e}")))
         }
-        StoreError::NetworkFsUnsupported | StoreError::RenameUnsupported => {
-            BusError::Precondition(PreconditionReason::False, d(e))
-        }
+        StoreError::NetworkFsUnsupported
+        | StoreError::RenameUnsupported
+        | StoreError::NotPermitted { .. }
+        | StoreError::PartMissing(_)
+        | StoreError::PartEmpty(_)
+        | StoreError::FormatInvalid(_)
+        | StoreError::LayoutTooNew { .. }
+        | StoreError::LeftoverJournal(_) => BusError::Precondition(PreconditionReason::False, d(e)),
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }
@@ -605,6 +614,10 @@ fn txn_error_to_bus(e: TxnError) -> BusError {
     match e {
         TxnError::Store(se) | TxnError::Schema(SchemaError::Store(se)) => store_error_to_bus(se),
         TxnError::ReadOnly => BusError::Policy(PolicyReason::BadRoot, d("read-only store")),
+        // The state of the project, and no fault of this program.
+        TxnError::Schema(SchemaError::SchemaInvalid(_) | SchemaError::SchemaTooNew { .. }) => {
+            BusError::Precondition(PreconditionReason::False, d(e))
+        }
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }

@@ -21,6 +21,8 @@ use std::process::{Command, Stdio};
 struct Computer {
     base: PathBuf,
     unshare: &'static [&'static str],
+    /// What the shell in the namespace starts the program with.
+    start: &'static str,
 }
 
 /// The options with which this user gets a mount namespace.
@@ -47,7 +49,7 @@ impl Computer {
         for folder in ["etc", "etc/fiducial"] {
             mode(&base.join(folder), 0o755);
         }
-        Computer { base, unshare: namespace() }
+        Computer { base, unshare: namespace(), start: "exec" }
     }
 
     fn approve(&self, roots: &[(&str, &str, &Path)]) {
@@ -69,7 +71,7 @@ impl Computer {
         let mut command = Command::new("unshare");
         command
             .args(self.unshare)
-            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .args(["sh", "-c", &format!(r#"mount --bind "$0" /etc && {} "$@""#, self.start)])
             .arg(self.base.join("etc"))
             .arg(env!("CARGO_BIN_EXE_fid"))
             .args(args)
@@ -174,7 +176,9 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(pc.refused(None, &create).0, ErrorCode::PolicyRefused);
     let (mut args, inside) = (create, "root:in/housing");
     args[3] = inside;
-    assert_eq!(pc.refused(None, &args).0, ErrorCode::PolicyRefused, "an import root is not written");
+    let (code, why) = pc.refused(None, &args);
+    assert_eq!(code, ErrorCode::PolicyRefused, "an import root is not written");
+    assert!(why.contains("root in is an import root") && why.contains("kind export: root:work/..."), "{why}");
 
     // Work in it.
     let project = Some("root:work/housing");
@@ -523,4 +527,181 @@ fn a_used_project_opens_from_an_import_folder() {
     assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
     pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
     assert_eq!(files(), before);
+}
+
+/// `CORE.STO.LAYOUT`, "Why a project does not open", as a user meets it: a sound project is not called
+/// missing or damaged, each refusal names its cause, and none changes the folder.
+#[test]
+fn a_project_that_does_not_open_says_why() {
+    let mut pc = Computer::new("why");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let sh =
+        |script: &str| assert!(Command::new("sh").args(["-c", script]).current_dir(&work).status().unwrap().success());
+    let files = |name: &str| {
+        let list = r#"find "$0" -exec stat -c '%n %A' {} + | sort; find "$0" -type f -exec sha256sum {} + | sort -k2"#;
+        let listed = Command::new("sh").args(["-c", list, name]).current_dir(&work).output().unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(Some("root:work/p"), &["project", "create-part", "--label", "Bracket"]);
+    sh("chmod -R a+rwX p ../home");
+    let may_not = "not_permitted: the operating system does not permit this user to";
+    // The change to a copy of the project, whether it needs a user who is not root, and the cause.
+    let mut cases = vec![
+        ("rm -r $p/tmp $p/kernels", false, String::new()),
+        ("rm -r $p/blobs", false, "part_missing: the folder `blobs`".to_owned()),
+        ("rm $p/project.db", false, "part_missing: the file `project.db`".to_owned()),
+        ("rm $p/format", false, "part_missing: the file `format`".to_owned()),
+        (": > $p/project.db", false, "part_missing: the file `project.db` of the project is empty".to_owned()),
+        ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
+        ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
+        ("echo x > $p/format", false, "format_invalid: ".to_owned()),
+        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
+        ("rm -r $p/*", false, "not_a_project: ".to_owned()),
+        ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
+        ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
+        ("chmod 0 $p/blobs", true, format!("{may_not} read the folder `blobs`")),
+        ("chmod 0 $p/project.db", true, format!("{may_not} write the file `project.db`")),
+        ("chmod 555 $p", true, format!("{may_not} write the project folder")),
+        ("chmod 0 $p", true, format!("{may_not} read the project folder")),
+    ];
+    if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0 {
+        pc.start = "exec setpriv --reuid 65534 --regid 65534 --clear-groups";
+    } else {
+        // In the namespace this user passes as root, who may open everything of their own.
+        cases.retain(|(_, ordinary, _)| !ordinary);
+    }
+    for (i, (change, _, cause)) in cases.iter().enumerate() {
+        let name = format!("c{i}");
+        sh(&format!("cp -a p {name} && p={name} && {change}"));
+        let handle = format!("root:work/{name}");
+        let before = files(&name);
+        let open = ["project", "open-project", "--source", &handle];
+        if cause.is_empty() {
+            pc.done(None, &open);
+            pc.done(Some(&handle), &["project", "create-part", "--label", "Plate"]);
+            assert!(work.join(&name).join("tmp").is_dir(), "{change}");
+            continue;
+        }
+        let part = (Some(&*handle), &["project", "create-part", "--label", "No"][..]);
+        let mut uses = vec![(None, &open[..]), part];
+        if cause.contains("project.db` of the project is empty") || cause.starts_with("schema_invalid") {
+            uses.push((Some(&*handle), &["project", "list-elements"]));
+        }
+        for (project, args) in uses {
+            let (code, envelope) = pc.fid(project, args);
+            let said = envelope.error.unwrap().message;
+            assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
+            assert_eq!(code, 4, "{change}, {args:?}: {said}");
+            // What to do is at the end.
+            for (cause, end) in [("leftover_journal", "for it"), ("layout_too_new", "opened it")] {
+                assert!(!said.contains(cause) || said.ends_with(end), "{change}, {args:?}: {said}");
+            }
+        }
+        assert_eq!(files(&name), before, "{change}");
+    }
+    sh("chmod -R u+rwX .");
+}
+
+/// The results of a user are in one store and one catalog beside it, which the first command makes. Commands
+/// at the same time wait for each other, and a store that an interruption left half made says what to do.
+#[test]
+fn the_first_look_at_the_results() {
+    let pc = Computer::new("results");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    let query = ["stats", "query-results"];
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(|| pc.done(Some("root:work/p"), &query))).collect();
+        all.into_iter().for_each(|h| drop(h.join().unwrap()));
+    });
+    let find = |name: &str| {
+        let out = Command::new("find").arg(pc.base.join("home")).args(["-name", name]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let (db, catalog) = (find("project.db"), find("*.sqlite"));
+    std::fs::remove_file(&catalog).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    std::fs::write(&db, b"").unwrap();
+    let (_, said) = pc.refused(Some("root:work/p"), &query);
+    let folder = Path::new(&db).parent().unwrap().display().to_string();
+    assert!(said.contains(&folder) && said.contains("delete it, and the next command makes it again"), "{said}");
+    // Only that is safe to delete. A folder that lost its objects and has its history, or that holds a file of
+    // somebody else, is not.
+    let folder = Path::new(&folder);
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    let keep = |what: &str| {
+        let (_, said) = pc.refused(Some("root:work/p"), &query);
+        assert!(!said.contains("delete") && said.contains("or rename the folder"), "{what}: {said}");
+    };
+    keep("a file of somebody else in an unfinished store");
+    std::fs::remove_dir_all(folder).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    let bytes = std::fs::read(&db).unwrap();
+    std::fs::write(&db, &bytes[..bytes.len() - 1]).unwrap();
+    keep("a store without its last byte");
+    std::fs::write(&db, &bytes).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
+    keep("a store without its objects");
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    keep("only a file of somebody else");
+}
+
+/// A document in an approved folder, as people save one: `--params root:in/<name>.json`.
+#[test]
+fn a_params_document_is_read_from_an_approved_folder_only() {
+    let c = Computer::new("params-file");
+    c.approve(&[("work", "export", &c.base.join("work")), ("in", "import", &c.base.join("in"))]);
+    let put = |name: &str, bytes: &[u8]| std::fs::write(c.base.join(name), bytes).unwrap();
+    let create = ["project", "create-project", "--target", "root:work/p", "--params"];
+    let document = r#"{"label":"Gehäuse Ø 5"}"#;
+
+    // Nothing is made while a document is refused.
+    put("in/latin.json", b"{\"label\":\"Geh\xe4use\"}");
+    let units = |swap: bool| -> Vec<u8> {
+        let pair = |u: u16| if swap { u.to_be_bytes() } else { u.to_le_bytes() };
+        std::iter::once(0xfeff).chain(document.encode_utf16()).flat_map(pair).collect()
+    };
+    put("in/utf16.json", &units(false));
+    put("in/utf16be.json", &units(true));
+    put("in/params.txt", document.as_bytes());
+    put("work/params.json", document.as_bytes());
+    put("home/params.json", document.as_bytes());
+    std::os::unix::fs::symlink(c.base.join("home/params.json"), c.base.join("in/outside.json")).unwrap();
+    std::os::unix::fs::symlink(c.base.join("home"), c.base.join("in/folder")).unwrap();
+    let folder = "a .json file in an approved import folder";
+    for (file, why) in [
+        // `>` in Windows PowerShell 5.1 writes this.
+        ("root:in/utf16.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/utf16be.json", "is UTF-16; save it as UTF-8"),
+        ("root:in/latin.json", "is not valid JSON"),
+        ("root:in/params.txt", folder),
+        ("root:in/none.json", folder),
+        // A folder for writing, one that nobody approved, and ways out of the approved one.
+        ("root:work/params.json", folder),
+        ("root:home/params.json", folder),
+        ("root:in/outside.json", folder),
+        ("root:in/folder/params.json", folder),
+        ("root:in/../home/params.json", ""),
+    ] {
+        let (_, message) = c.refused(None, &[&create[..], &[file]].concat());
+        assert!(message.contains(why), "{file}: {message}");
+        assert!(!message.contains(c.base.to_str().unwrap()), "{message}");
+        assert!(!c.base.join("work/p").exists(), "{file}");
+    }
+
+    // With the byte order mark that Notepad and `Set-Content -Encoding utf8` write; and umlauts arrive.
+    put("in/notepad.json", format!("\u{feff}{}\r\n", document).as_bytes());
+    c.done(None, &[&create[..], &["root:in/notepad.json"]].concat());
+    let projects = c.done(None, &["project", "list-projects"]).1;
+    assert_eq!(text(&items(&projects, "projects")[0], "label"), "Gehäuse Ø 5");
+    // A link that stays in the approved folder leads to an approved file.
+    put("in/plain.json", br#"{"label":"Teil"}"#);
+    std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
+    c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
 }

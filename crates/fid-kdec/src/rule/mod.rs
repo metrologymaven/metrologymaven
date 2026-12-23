@@ -122,6 +122,8 @@ wire_enum! {
         PdfUnavailable => "pdf_unavailable",
         /// The rule is label-only (`dr:as-reported-by-source`).
         LabelOnly => "label_only",
+        /// A program that has not been released calculated the uncertainty (D-108 rule 4).
+        KernelUnreleased => "kernel_unreleased",
     }
 }
 

@@ -173,6 +173,16 @@ def stitch(rows, fans):
         ranked = sorted(alive, key=lambda t: ((-info[t][1], -math.copysign(1.0, info[t][1])), t))
         for t in ranked[2:]:
             fate[t] = ("non_manifold", e)
+    # Two triangles that run along their common edge in the same direction: the worse one goes.
+    def up(t, e):
+        i, j = sorted(t).index(e[0]), sorted(t).index(e[1])
+        return ((i, j) != (0, 2)) != info[t][0]
+
+    for e in sorted(on):
+        alive = [t for t in on[e] if t not in fate]
+        if len(alive) == 2 and up(alive[0], e) == up(alive[1], e):
+            worse = max(alive, key=lambda t: ((-info[t][1], -math.copysign(1.0, info[t][1])), t))
+            fate[worse] = ("winding", e)
     tris = []
     kept = {2: 0, 3: 0}
     for t in sorted(votes):
