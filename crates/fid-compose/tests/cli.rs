@@ -640,6 +640,15 @@ fn an_older_project_is_calculated_again() {
         assert!(why.contains("Another version of the program recorded the entry"), "{why}");
     }
     assert_eq!(listing(&base), before);
+
+    // The same fit of the same points now: the digest of its result, which holds every number, is the recorded one.
+    let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let points = "01a29cfe-df40-7e45-8c0f-1305ba26c463";
+    let fit = ["fit", "ls-circle3", "--project", "root:work/p", "--element", points, "--name", "again"];
+    let (_, envelope) = fid(script, &fit);
+    assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
+    let result = format!("{:?}", envelope.result);
+    assert!(result.contains("sha256:e172bf6a355dbcea371c61b7904bb0d77d805733c0f7093713d27c46b4216e72"), "{result}");
 }
 
 /// VIZ.VIEW.VISIB.CMD AC-1, AC-2 and AC-4 on the project bus: the same call as typed on the command
