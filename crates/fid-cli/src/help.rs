@@ -18,7 +18,7 @@ const WIDTH: usize = 100;
 const DEPTH: usize = 3;
 const NO_TEXT: &str = "(no description yet)";
 
-/// The usage line, the parameters and the example of a command.
+/// The usage line, the parameters and the examples of a command.
 pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> String {
     let empty = Obj::new();
     let root = object(schema).unwrap_or(&empty);
@@ -68,7 +68,7 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
         }
     }
     if let Some(CValue::Arr(examples)) = root.get("examples") {
-        if let Some(e) = examples.first().and_then(object) {
+        for e in examples.iter().filter_map(object) {
             out.push_str(&example(cmd, e));
         }
     }
