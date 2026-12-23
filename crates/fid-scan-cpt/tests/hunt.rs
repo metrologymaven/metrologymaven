@@ -1363,11 +1363,14 @@ fn largest(
     // Nothing is known beyond the map, so no circle is larger than what lies between.
     let reach = radius + 6. * step;
     let n = (reach / cell) as i64;
+    // A sound spot counts at any height, the middle of a circle only within the search radius of the place.
+    let high = radius + 5.;
+    let level = |q: V3| dot(add(q, at, -1.), d).abs() <= radius;
     let spot = |u: f64, v: f64| {
         let q = add(add(at, side, u), [0., 1., 0.], v);
         let on = match collar {
-            Some(Collar(wide, from)) if q[1] > *from => met(wide, half, q, d, radius, least),
-            _ => met(nominal, half, q, d, radius, least),
+            Some(Collar(wide, from)) if q[1] > *from => met(wide, half, q, d, high, least),
+            _ => met(nominal, half, q, d, high, least),
         };
         on.map(|q| (q, out(q)))
     };
@@ -1392,7 +1395,8 @@ fn largest(
         (dot(v, v) - along * along).max(0.).sqrt()
     };
     let free = |k: (i64, i64), q: V3| rim.iter().map(|s| far(*s, q)).fold(reach - within(k), f64::min);
-    let bad = spots.iter().filter(|(k, s)| s.1 && within(**k) <= radius).map(|(k, s)| (free(*k, s.0), *k, s.0));
+    let bad =
+        spots.iter().filter(|(k, s)| s.1 && within(**k) <= radius && level(s.0)).map(|(k, s)| (free(*k, s.0), *k, s.0));
     let Some((coarse, (i, j), middle)) = bad.max_by(|a, b| a.0.total_cmp(&b.0)) else { return 0. };
     // Fine rays from the middle of the largest circle find a sound spot between those of the map.
     let fine = 0.1 * cell;
@@ -1587,4 +1591,71 @@ fn a_point_right_beside_a_riser_is_not_within_the_limits() {
     let all = [0.02, 0.011, 0.009, 0.004, 0.001].map(|x| (x, beside_a_riser(x)));
     println!("beside the riser, points within the limits and could_miss: {all:?}");
     assert!(all.iter().all(|(_, (within, _))| *within == 0.), "{all:?}");
+}
+
+/// Every part of the long searches, by kind, form and seed, in which a defect was larger than `could_miss` of commit
+/// 5bba6ba4. The causes: 11 lies beside a riser; 15 on a neighbouring slope, where a point is placed a little wrong;
+/// 29 has a table within the limits of the sheet; the curved ones from 30 on are measured across the direction of the
+/// place and not in space, or have spots that the search for the height of the face skips.
+const BROKE: [(usize, usize, u64); 31] = [
+    (11, 1, 13_405_641_490_712_741_484),
+    (15, 4, 11_484_066_267_336_733_373),
+    (29, 0, 5_245_011_548_094_638_801),
+    (29, 1, 16_645_726_367_831_556_884),
+    (29, 2, 9_599_697_113_859_185_499),
+    (29, 4, 13_954_382_679_623_470_021),
+    (29, 5, 6_908_353_425_651_100_680),
+    (29, 6, 18_309_068_245_388_018_767),
+    (30, 5, 759_148_724_599_498_506),
+    (30, 5, 10_905_783_632_214_992_648),
+    (30, 7, 15_260_469_197_979_277_233),
+    (31, 0, 13_239_871_961_222_422_737),
+    (31, 1, 1_120_525_253_442_042_135),
+    (31, 2, 2_374_605_165_563_728_217),
+    (31, 2, 12_521_240_073_179_222_361),
+    (31, 2, 12_521_240_073_179_222_363),
+    (31, 3, 5_475_210_819_206_588_830),
+    (31, 3, 10_548_528_273_014_335_901),
+    (31, 3, 10_548_528_273_014_335_902),
+    (31, 4, 3_502_499_019_041_702_341),
+    (31, 4, 16_875_925_638_943_506_885),
+    (31, 5, 14_903_213_838_778_882_568),
+    (31, 5, 14_903_213_838_778_883_683),
+    (31, 7, 811_155_330_833_615_538),
+    (31, 7, 14_184_581_950_735_420_080),
+    (32, 0, 12_163_984_713_978_567_635),
+    (32, 0, 17_237_302_167_786_315_705),
+    (32, 2, 3_145_243_659_841_048_627),
+    (33, 2, 2_069_356_412_597_194_587),
+    (33, 3, 96_644_612_432_570_269),
+    (33, 7, 8_806_015_743_961_400_537),
+];
+
+/// The quick look at a new version: under a minute, where the long searches take many.
+#[test]
+#[ignore = "fails: the parts that broke the claim at 5bba6ba4; run with --release"]
+fn the_parts_that_broke_the_claim_hold() {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let still = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(&(kind, form, seed)) = BROKE.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let set = Setting { kind, good: false, form, lay: lay_of(seed) };
+                    let t = trial(&set, seed, false, &mut BTreeMap::new());
+                    assert!(t.mapped > 0, "{kind} {form} {seed}: no defect to find");
+                    println!(
+                        "{} | {} | {seed}: {} of {} places too small, {} silent, the worst defect {:.2} of could_miss",
+                        KINDS[kind], FORMS[form], t.map_small, t.mapped, t.map_silent, t.closest
+                    );
+                    if t.map_small > 0 {
+                        still.lock().unwrap().push((kind, form, seed));
+                    }
+                }
+            });
+        }
+    });
+    let still = still.into_inner().unwrap();
+    assert!(still.is_empty(), "{} of {} parts still break the claim: {still:?}", still.len(), BROKE.len());
 }
