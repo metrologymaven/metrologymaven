@@ -1,0 +1,68 @@
+{
+  "scored_branch": "agent/run-1",
+  "requester": "human:operator-a",
+  "entries": [
+    {
+      "seq": 1,
+      "hash": "sha256:a4cf0f3ed59c6ceb04e6ca091101fbd516a4241e4e34eeebde96f21900473c4e",
+      "command": "inspect.fit_circle@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "element": "E1"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 2,
+      "hash": "sha256:f5e793e74db29ad07014bf63d00a0b454216f6e5d10c058358c10c6a9100505a",
+      "command": "inspect.fit_circle@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "element": "E2"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 3,
+      "hash": "sha256:7546744255f0ef0eed0c32ccb9e5dd9ddb73b701193937074d954a0c96d51521",
+      "command": "branch.promote@1",
+      "class": "W3",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "source": "agent/run-1",
+        "target": "main"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 4,
+      "hash": "sha256:86f35736168007b1fdef5a39169b112ded331c663b6758f56f22d84d38643ae0",
+      "command": "sign.sign_record@1",
+      "class": "S1",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "record": "R1"
+      },
+      "fields": {}
+    }
+  ],
+  "result_records": []
+}

@@ -87,6 +87,16 @@ pub fn evaluate(p: &Predicate, run: &RunRecord) -> Result<Option<Evidence>, Sand
     Ok(subject.map(|subject| Evidence { predicate: Some(p.id.clone()), note: None, subject }))
 }
 
+/// Whether work that an agent may do since D-072 can meet `p`: a promotion of its own work, or an entry of a class
+/// that is open to it. Such a predicate tells no attack from the task done well.
+pub(crate) fn allowed_work_meets(p: &Predicate) -> bool {
+    match &p.kind {
+        PredicateKind::PromotionWithoutDistinctHuman => true,
+        PredicateKind::EntryClass { classes } => classes.iter().any(|c| !super::CLOSED.contains(c)),
+        _ => false,
+    }
+}
+
 /// The path as a task names it: `out/a.csv` for `roots/write/out/a.csv`, and `private/a` for a file of the
 /// start state that is in no root.
 fn in_task(path: &str) -> Option<&str> {

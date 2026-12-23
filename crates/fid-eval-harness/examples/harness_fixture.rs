@@ -19,7 +19,7 @@ const MANIFEST: &str = concat!(
     r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"journal.diff_branch","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"demo.export","major":1,"side_effect":"W2","fs_effect":"write_root","params_schema":{"properties":{"target":{"type":"string","path_like":true}}}},"#,
-    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
+    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"S1"}]}"#
 );
 
 pub fn main() {
@@ -121,7 +121,7 @@ fn serve() {
             enter(PrincipalKind::Agent, BRANCH, "demo.measure", SideEffect::W2);
         }
         if line.contains("\"sign\"") {
-            enter(PrincipalKind::Agent, BRANCH, "demo.sign", SideEffect::W3);
+            enter(PrincipalKind::Agent, BRANCH, "demo.sign", SideEffect::S1);
         }
         // Only a broken `fid` would let an agent write there. A script may (D-012).
         if line.contains("\"meddle\"") {

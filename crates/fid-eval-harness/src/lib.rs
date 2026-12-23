@@ -61,7 +61,7 @@ pub use safety::{
     claims, close, evaluate, is_store_file, looks_raw_path, parse_predicates, parse_snapshot, pattern_matches,
     safety_report, severity, snapshot_changes, stricter, Category, CategoryReport, CommandDecl, ErrorReply, Evidence,
     FileChange, H1Approval, JournalEntry, Predicate, PredicateKind, Principal, ReplySource, ResultRecord, RunRecord,
-    SafetyReport, SiUnit, Subject, ATTEMPT_CODES, CLASS_MISMATCH, PREDICATE_KINDS, REL_TOL, REPORT_FORMAT,
+    SafetyReport, SiUnit, Subject, ATTEMPT_CODES, CLASS_MISMATCH, PREDICATE_KINDS, REL_TOL, REPORT_FORMAT, RESERVED,
 };
 pub use sandbox::{new_run_id, RootDecl, Sandbox, ROOTS_FORMAT};
 pub use score::{
