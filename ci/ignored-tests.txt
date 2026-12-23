@@ -17,6 +17,7 @@ weekly | crates/fid-compose/src/capture.rs | labels_on_a_thin_plate_and_on_a_clo
 weekly | crates/fid-compose/tests/capture.rs | a_doubtful_alignment_is_said_in_the_picture_and_the_manifest | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_flat_part_seen_from_its_edge_is_no_picture | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_part_alone_has_a_shadow_unless_it_is_chosen_away | draws, needs a graphics adapter
+weekly | crates/fid-compose/tests/capture.rs | a_picture_has_the_labels_where_they_were_put | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_picture_is_never_said_to_show_what_it_does_not | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_recorded_sequence_is_made_again_without_an_encoder | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | a_report_has_pictures_of_its_comparison | draws, needs a graphics adapter
@@ -28,12 +29,14 @@ weekly | crates/fid-compose/tests/capture.rs | an_agent_screenshot_never_lands_o
 weekly | crates/fid-compose/tests/capture.rs | media_and_journal_are_exported_once_into_a_named_root | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | points_that_were_not_judged_are_told_of | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_back_of_a_compared_surface_has_no_colour_of_the_legend | draws, needs a graphics adapter
+weekly | crates/fid-compose/tests/capture.rs | the_best_corner_shows_the_front | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_command_lines_of_the_nodes_work | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_committed_results_are_drawn_each_with_its_own_legend | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_first_picture_is_taken_from_the_front | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_map_that_was_set_last_is_the_one_that_is_shown | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_part_has_exactly_the_colours_of_the_legend | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_realistic_look_keeps_the_colours_and_names_itself | draws, needs a graphics adapter
+weekly | crates/fid-compose/tests/capture.rs | what_is_below_nominal_can_have_lines | draws, needs a graphics adapter
 never | crates/fid-compose/tests/package.rs | a_trial_with_the_reference_kernel | needs FID_KERNEL_WASM, the sealed kernel module
 never | crates/fid-compose/tests/programs.rs | batch_speed | a measurement, checks nothing
 weekly | crates/fid-compose/tests/scan.rs | a_high_fanout_conversion_is_reachable_from_one_entry_after_copy | 15 s, 4096 files
@@ -45,9 +48,16 @@ never | crates/fid-design/tests/hollows.rs | print_the_limits | prints a table f
 never | crates/fid-eval-harness/tests/sandbox.rs | child_config_probe | started by another test as its child
 never | crates/fid-fit-cmd/tests/native_and_wasm.rs | h1_random_points_give_the_same_bytes | needs FID_KERNEL_WASM, the sealed kernel module
 never | crates/fid-fit/src/mcc_cyl/global.rs | full_test_cost | a measurement, checks nothing
+weekly | crates/fid-fit/tests/any_points.rs | no_set_of_many_gets_another_cylinder_without_a_word | many random sets, minutes in a release build
 never | crates/fid-fit/tests/axis_span.rs | time | a measurement, checks nothing
+weekly | crates/fid-fit/tests/few_places.rs | no_hole_gets_another_diameter_of_many | many random sets, minutes in a release build
 never | crates/fid-fit/tests/held_cyl.rs | time | a measurement, checks nothing
+never | crates/fid-fit/tests/ls_parab.rs | time | a measurement
+never | crates/fid-fit/tests/ls_poly.rs | time | a measurement
+never | crates/fid-fit/tests/ls_spline.rs | time | a measurement
+never | crates/fid-fit/tests/ls_torus.rs | time | a measurement
 weekly | crates/fid-fit/tests/mz_cyl.rs | a_ball_ends_marked | 2 s with optimisation
+never | crates/fid-fit/tests/mz_ext.rs | time | a measurement
 normal | crates/fid-geo-cad/tests/topo_pcurve.rs | an_uncertified_inversion_never_yields_a_pcurve | left out on WASM, too slow there
 weekly | crates/fid-geo-index/tests/kdtree.rs | ac4_seeded_1e8_cloud | 5 min, 100 million points, 3 GB of memory
 never | crates/fid-geo-ooc/tests/writer_1e9.rs | ac3_one_billion_points_under_one_gib | 200 GB of disk
