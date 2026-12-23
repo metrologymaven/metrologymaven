@@ -172,14 +172,25 @@ impl ResultFacts {
         let Ok(value) = &self.value else { return false };
         match &self.nominal {
             Some(nominal) if nominal.nearest != 0.0 => 2.0 * value.nearest.abs() < nominal.nearest.abs(),
-            _ => match &self.limits {
-                // Limits as deviations beside a whole length: the value lies far outside both.
-                Ok((Some(lower), upper)) if lower.nearest < 0.0 => {
-                    let widest = upper.as_ref().map_or(0.0, |u| u.nearest.abs()).max(lower.nearest.abs());
-                    upper.is_none() || value.nearest.abs() <= 10.0 * widest
-                }
-                _ => false,
-            },
+            _ => {
+                let below = matches!(&self.limits, Ok((Some(lower), _)) if lower.nearest < 0.0);
+                below && !self.limits_are_deviations()
+            }
+        }
+    }
+
+    /// Whether the limits are deviations from the nominal value and the value is a whole length, such as 300.001 with
+    /// -0.01 and 0.01: the nominal value that the file states, or without one the value beside a lower limit below zero,
+    /// lies more than ten times farther out than both. Read as sizes such limits would reject every part.
+    pub fn limits_are_deviations(&self) -> bool {
+        let (Ok(value), Ok((lower, upper))) = (&self.value, &self.limits) else { return false };
+        let ends = || [lower, upper].into_iter().flatten().map(|l| l.nearest);
+        let Some(widest) = ends().map(f64::abs).reduce(f64::max) else { return false };
+        match &self.nominal {
+            Some(nominal) if nominal.nearest != 0.0 => {
+                nominal.nearest.abs() > 10.0 * widest && 2.0 * value.nearest.abs() >= nominal.nearest.abs()
+            }
+            _ => upper.is_some() && ends().any(|l| l < 0.0) && value.nearest.abs() > 10.0 * widest,
         }
     }
 }
@@ -361,4 +372,58 @@ fn with_pi(ratio: Rational) -> Result<Decimal, ResultsError> {
 /// A binary64 as the shortest decimal that reads back as the same number.
 pub fn shortest(x: f64) -> String {
     format!("{x:?}")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_that_no_size_can_have_are_deviations() {
+        let si = |x: f64| Si { decimal: Decimal::parse(&format!("{x}")).unwrap(), nearest: x };
+        let facts = |value: f64, nominal: Option<f64>, lower: Option<f64>, upper: Option<f64>| ResultFacts {
+            value: Ok(si(value)),
+            nominal: nominal.map(si),
+            limits: Ok((lower.map(si), upper.map(si))),
+            id: String::new(),
+            digest: Digest::from_bytes([0; 32]),
+            known_as: Vec::new(),
+            part: String::new(),
+            measurement: String::new(),
+            characteristic: Characteristic {
+                id: String::new(),
+                quantity: None,
+                dialect: None,
+                results: Vec::new(),
+                part_unclear: false,
+                limits_differ: false,
+            },
+            quantity: None,
+            statement: None,
+            earlier: Vec::new(),
+            uncertainty_reported: false,
+            missing: Uec0Reason::UMissing,
+            basis: Basis::Evaluated,
+        };
+        for (value, nominal, lower, upper, deviations, deviation) in [
+            (300.001, Some(300.0), Some(-0.01), Some(0.01), true, false),
+            // A fit has both deviations above zero, and one limit can be missing.
+            (300.015, Some(300.0), Some(0.01), Some(0.02), true, false),
+            (300.015, Some(300.0), None, Some(0.02), true, false),
+            (300.001, None, Some(-0.01), Some(0.01), true, false),
+            (300.001, Some(300.0), Some(299.99), Some(300.01), false, false),
+            // The value is a deviation as the limits are, or a form with the size of its feature beside it.
+            (0.004, Some(300.0), Some(-0.01), Some(0.01), false, true),
+            (0.004, None, Some(-0.01), Some(0.01), false, true),
+            (0.03, None, None, Some(0.0001), false, false),
+            (-300.0, Some(-300.0), Some(-300.1), Some(-299.9), false, false),
+            // A coordinate near zero, and a value without limits.
+            (0.05, Some(0.0), Some(-0.1), Some(0.1), false, true),
+            (300.0, Some(300.0), None, None, false, false),
+        ] {
+            let f = facts(value, nominal, lower, upper);
+            assert_eq!((f.limits_are_deviations(), f.is_deviation()), (deviations, deviation), "{value} {nominal:?}");
+        }
+    }
 }

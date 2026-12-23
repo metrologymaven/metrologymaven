@@ -97,7 +97,8 @@ fn line(s: &str, unit: &Unit, shape: Shape) -> Option<(String, Dimension)> {
     // Two lines run together would read as one with the deviation of the other.
     // A name without a letter is a number with a blank in it, such as 1 500, and one with a digit in front or a sign
     // for a product is a factor, which there is none.
-    let factor = name.starts_with(|c: char| c.is_ascii_digit()) || name.contains(['*', '/', '=', '\u{d7}', '\u{b7}']);
+    let factor = name.starts_with(|c: char| c.is_ascii_digit())
+        || name.contains(['*', '/', '=', '\u{d7}', '\u{b7}', '\u{22c5}']);
     if name.starts_with(['+', '-']) || factor || name.chars().count() > 40 || !name.chars().any(char::is_alphabetic) {
         return None;
     }
@@ -480,7 +481,7 @@ mod tests {
         assert_eq!(low("+ a 10 +/-0.1"), low("+ a 10 +-0.1"));
         assert_eq!(low("+ a 10 -0.2 0"), low("+ a 10 0 -0.2"));
         assert_eq!(low("+ a 10 -0/+0.2"), low("+ a 10 +0.2 -0"));
-        assert!(ask("+ a\u{b7}2 10 +-0.1", &[]).is_err());
+        assert!(ask("+ a\u{b7}2 10 +-0.1", &[]).is_err() && ask("+ a\u{22c5}2 10 +-0.1", &[]).is_err());
         let chain = "+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1";
         let made = printed(&ask(chain, &[("upper", text("0.7732"))]).unwrap());
         let line = made.lines().find(|l| l.starts_with("root")).unwrap();

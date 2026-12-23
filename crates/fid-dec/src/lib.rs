@@ -72,6 +72,8 @@ pub enum DecError {
     TooManyResults,
     /// The rule cannot be evaluated on this result; the code of the kernel.
     NotEvaluable { code: &'static str },
+    /// The limits are deviations and the value is a whole length, so the two cannot be compared.
+    LimitsAreDeviations,
     /// The journal did not take the event.
     Journal(String),
     /// Recorded bytes do not hold together.
@@ -97,6 +99,7 @@ impl DecError {
             DecError::NotAProposal => "not_a_proposal",
             DecError::TooManyResults => "too_many_results",
             DecError::NotEvaluable { .. } => "not_evaluable",
+            DecError::LimitsAreDeviations => "limits_are_deviations",
             DecError::Journal(_) => "journal_failed",
             DecError::BadEvent(_) => "bad_event",
             DecError::Internal(_) => "internal",
@@ -121,6 +124,12 @@ impl fmt::Display for DecError {
             DecError::ResultsExist { characteristic } => {
                 write!(f, "{code}: {characteristic} has results, or had some in a stage that was removed; decide.change_rule@1 changes its rule")
             }
+            DecError::LimitsAreDeviations => write!(
+                f,
+                "{code}: the limits lie far from the size, so they are deviations from the nominal value, and read as sizes \
+                 they would reject every part. Nothing is decided. Import the file again with limits as sizes, the \
+                 nominal value with each deviation added, such as 299.99 and 300.01 for 300 +-0.01"
+            ),
             DecError::Journal(x) => write!(f, "{code}: {x}"),
             _ => f.write_str(code),
         }

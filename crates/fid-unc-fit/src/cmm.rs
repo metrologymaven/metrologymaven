@@ -123,12 +123,16 @@ impl LengthError {
         if s.contains(',') && !s.contains("Linmm") {
             return Err("write a decimal point and no comma");
         }
-        let s = ["(Linmm)", ",Linmm"].iter().find_map(|remark| s.strip_suffix(remark)).unwrap_or(s);
+        let s = ["(Linmm)", "(LINMM)", "[Linmm]", ",Linmm", ";Linmm"]
+            .iter()
+            .find_map(|remark| s.strip_suffix(remark))
+            .unwrap_or(s);
         // Said before a missing unit, which would be the wrong cause.
-        if s.ends_with("Linm)") || s.ends_with(",Linm") || s.ends_with("/m") {
+        let small = s.to_lowercase();
+        if ["linm", "linm)", "linm]", "/m"].iter().any(|end| small.ends_with(end)) {
             return Err("give the growth for L in mm: 3 um for each metre are L/333, or 3L/1000");
         }
-        if s.ends_with("UM") || s.ends_with("MM") {
+        if ["um", "mm"].iter().any(|u| small.ends_with(u) && !s.ends_with(u)) {
             return Err("write the unit in small letters, um or mm");
         }
         let (s, behind) = unit_behind(s);
@@ -366,7 +370,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     }
     if e0.slope > 0.0 && e0.slope < LEAST_GROWTH {
         doubts.push(format!(
-            "The length error grows by only {} for each metre, which no such machine reaches. Check the L part of the datasheet: L is in mm, so L/333 are 0.003 mm for each metre",
+            "The length error grows by only {} for each metre, which no such machine reaches. Check the L part of the datasheet: L is in mm, so 0.003 mm for each metre are L/333 um or L/333000 mm",
             mm(e0.slope)
         ));
     }
@@ -400,6 +404,8 @@ mod tests {
             ("E0,MPE = +-(1.5 + L/333) um", 1.5, 1.0 / 333.0),
             ("1.5 + L/333 um (L in mm)", 1.5, 1.0 / 333.0),
             ("1.5 + L/333 um, L in mm", 1.5, 1.0 / 333.0),
+            ("1.5 + L/333 um (L IN MM)", 1.5, 1.0 / 333.0),
+            ("1.5 + L/333 um [L in mm]", 1.5, 1.0 / 333.0),
             ("L/333 + 1.5 um", 1.5, 1.0 / 333.0),
             ("1.5 um + L/333", 1.5, 1.0 / 333.0),
             ("0.02 + L/50000 mm", 20.0, 0.02),
@@ -464,6 +470,9 @@ mod tests {
             ("1.5 + L/333 um (L in m)", "for L in mm"),
             ("1.5 um + 3 um/m", "for L in mm"),
             ("1.5 + L/333 UM", "small letters"),
+            ("1.5 + L/333 Um", "small letters"),
+            ("1.5 + L/333 um [L in m]", "for L in mm"),
+            ("1.5 + L/333 um; L in m", "for L in mm"),
         ] {
             assert!(LengthError::parse(s).unwrap_err().contains(why), "{s}");
         }

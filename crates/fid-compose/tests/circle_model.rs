@@ -961,6 +961,16 @@ fn a_datasheet_that_says_too_little_is_refused() {
     // Without a nominal value the limits are known for deviations because the value is far outside them.
     p.done(false, "unc.propagate_auto@1", &[("result", s("X7")), ("seed", n(7.0))]);
     let got = p.done(false, "unc.propagate_auto@1", &[("result", s("X5")), ("seed", n(7.0))]);
+    // Read as sizes the same limits would reject a good part, with or without a nominal value.
+    let decide = |id: &str| [("result", s(id)), ("rule", s("dr:simple-acceptance@1"))];
+    for id in ["X5", "X7"] {
+        let why = p.refused_by("decide.evaluate_rule@1", &decide(id));
+        assert!(why.contains("limits_are_deviations") && why.contains("299.99 and 300.01"), "{why}");
+    }
+    for (id, outcome) in [("X1", "u_missing"), ("X2", "u_missing"), ("X6", "u_missing")] {
+        let d = p.done(false, "decide.evaluate_rule@1", &decide(id));
+        assert_eq!(text_at(&d, &["reason"]).as_deref(), Some(outcome), "{id} {d:?}");
+    }
     let u = |a: f64| ((a * a + 1.9 * 1.9) / 3.0 + 0.04).sqrt() * 1e-6;
     near(number(&got, &["uncertainty", "u_std"]), ((1.5 + 300.0 / 333.0_f64).powi(2) / 3.0 + 0.04).sqrt() * 1e-6, 0.01);
     let advice = texts(&got, "advice").join(" ");
