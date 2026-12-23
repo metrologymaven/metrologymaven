@@ -37,6 +37,11 @@
 //! and by a read-only open. A read-only open never migrates: an older file is refused with
 //! `stats.catalog_read_only` (open it for writing first).
 //!
+//! **Content.** `project_content` has the number of what the indexer took from the journal of each project
+//! ([`crate::index::CONTENT`]). A project with another number, or with none, is read again from its first entry
+//! by the next command that brings the index up to date. So whoever takes more from a journal raises that
+//! number, and no user has to rebuild anything.
+//!
 //! **Creation.** A write open of a missing file creates its directory, creates the file
 //! exclusively (never through a link) and migrates it from version 0, which writes the
 //! `catalog_meta` row with a new UUIDv7 catalog ID drawn from the caller's
@@ -82,14 +87,15 @@ pub const V1_SQL: &str = include_str!("v1.sql");
 pub const V2_SQL: &str = include_str!("v2.sql");
 /// The v2 -> v3 migration adds transcription sources and release lookup.
 pub const V3_SQL: &str = include_str!("v3.sql");
-/// The v3 -> v4 migration gives each stage its own results back; no table changes.
+/// The v3 -> v4 migration gives each stage its own results back and adds the number of what was indexed.
 pub const V4_SQL: &str = include_str!("v4.sql");
 
 /// Newest schema version this build writes and the newest it opens.
 pub const LATEST: u32 = 4;
 
 /// The tables of the latest schema, in DDL order.
-pub const TABLES: [&str; 6] = ["catalog_meta", "project", "entry", "entry_tag", "entry_output", "entry_transcription"];
+pub const TABLES: [&str; 7] =
+    ["catalog_meta", "project", "entry", "entry_tag", "entry_output", "entry_transcription", "project_content"];
 
 /// Longest owner label, in bytes (as the `catalog_meta` check).
 pub const MAX_OWNER_BYTES: usize = 256;
@@ -326,7 +332,11 @@ impl Catalog {
         // file is there; no URI), every hardening setting, the busy timeout.
         let mut conn = open_hardened(&dir, &name, access, busy_timeout)?;
         // Nothing is written before the file has passed these checks.
-        let found = checked_version(&conn, &plan)?;
+        // In one read: another program may be bringing the catalog to a newer version at this moment, and the
+        // version of before with the tables of after would look like damage.
+        let state = conn.transaction()?;
+        let found = checked_version(&state, &plan)?;
+        state.commit()?;
         // SQLite has now opened any -wal/-shm; check them again.
         check_companions_of(&dir, &name)?;
         let version = match mode {

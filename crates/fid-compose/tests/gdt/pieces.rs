@@ -137,6 +137,50 @@ fn the_datum_of_the_next_piece_changes_nothing_for_the_first() {
     assert_eq!(rows(&mut t), old);
 }
 
+fn copied(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let to = to.join(f.file_name());
+        if f.path().is_dir() {
+            copied(&f.path(), &to);
+        } else {
+            std::fs::copy(f.path(), to).unwrap();
+        }
+    }
+}
+
+/// Asks a catalog command, with the settings and the catalog in `base`.
+fn ask(base: &std::path::Path, command: &str, params: &[(&str, CValue)]) -> CValue {
+    let host = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+    let host = host.with_catalog_settings(base.join("settings"));
+    done(send(&mut tracker(host.into_transport()), command, obj(params)))
+}
+
+/// A project and a catalog of a program that kept one result for the two pieces (`fixtures/gdt/old_project`). Both
+/// show the bad first piece again, and nobody has to ask for that.
+#[test]
+fn a_project_of_an_older_program_shows_the_first_piece_again() {
+    let base = temp_dir("gdt-pieces-old");
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gdt/old_project");
+    copied(&old.join("p"), &base.join("p"));
+    for empty in ["kernels", "tmp"] {
+        std::fs::create_dir_all(base.join("p").join(empty)).unwrap();
+    }
+    std::fs::copy(old.join("catalog.sqlite"), base.join("settings.sqlite")).unwrap();
+    let mut t = open(&base, true);
+    let both = [("active 0.1 NONCONFORMS Piece 1".to_owned(), 1), ("active 0.002 CONFORMS Piece 2".to_owned(), 1)];
+    assert_eq!(rows(&mut t), both);
+    drop(t);
+    let seen = || {
+        let all = array(&ask(&base, "stats.query_results@1", &[]), "entries");
+        all.iter().map(|e| id(e, "record_status")).collect::<Vec<_>>()
+    };
+    assert_eq!(id(&ask(&base, "stats.register_catalog@1", &[("project", s("root:work/p"))]), "status"), "registered");
+    assert_eq!(seen(), ["active", "active"]);
+    ask(&base, "stats.reindex_catalog@1", &[]);
+    assert_eq!(seen(), ["active", "active"]);
+}
+
 /// The catalog says what the project says, also after an undo and a redo. The project is named to it in the
 /// short way that every other command takes too.
 #[test]
@@ -146,11 +190,7 @@ fn an_undone_check_does_not_count_in_the_catalog() {
     piece(&mut t, &c, "Piece 1", 0.1);
     top(&mut t, &c, 0.002);
     drop(t);
-    let ask = |command: &str, params: &[(&str, CValue)]| {
-        let roots = roots("work", "export", &c.base);
-        let host = host(plain_host(), PortKind::Cli, roots).with_catalog_settings(c.base.join("settings"));
-        done(send(&mut tracker(host.into_transport()), command, obj(params)))
-    };
+    let ask = |command: &str, params: &[(&str, CValue)]| ask(&c.base, command, params);
     ask("stats.register_catalog@1", &[("project", s("root:work/p"))]);
     let catalogued = || {
         let seen = ask("stats.reindex_catalog@1", &[]);

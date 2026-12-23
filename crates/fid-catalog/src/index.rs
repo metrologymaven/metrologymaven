@@ -3,7 +3,7 @@
 use crate::{Catalog, CatalogEntryRow, CatalogError, CatalogText, ProjectRow, RecordStatus};
 use fid_project::Uuid;
 use fid_types::Digest;
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 mod imports;
 pub use imports::{transcription_changes, Transcription};
@@ -88,6 +88,10 @@ pub fn reindex(c: &mut Catalog, sources: &dyn Sources, only: Option<Uuid>) -> Re
     }
     Ok(out)
 }
+/// The number of what is taken from a journal. Raise it when that changes, such as when the catalog keeps
+/// something more of an entry: every project is then read again from its first entry, once and by itself.
+pub const CONTENT: i64 = 1;
+
 fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) -> Result<Indexed, CatalogError> {
     let mut result = Indexed { project_id: p.project_id, added: 0, updated: 0, status: Status::Available };
     let pid = p.project_id.to_string();
@@ -110,9 +114,17 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         tx.commit()?;
         return Ok(result);
     };
-    let start = p.indexed.map_or(0, |h| h.0);
+    let known: Option<i64> =
+        tx.query_row("SELECT number FROM project_content WHERE project_id=?", [&pid], |r| r.get(0)).optional()?;
+    // Also when a newer program took something else: this one does not know what its rows leave out.
+    let indexed = p.indexed.filter(|_| known == Some(CONTENT));
+    if known != Some(CONTENT) {
+        tx.execute("DELETE FROM entry WHERE project_id=?", [&pid])?;
+        tx.execute("INSERT OR REPLACE INTO project_content (project_id,number) VALUES (?,?)", params![&pid, CONTENT])?;
+    }
+    let start = indexed.map_or(0, |h| h.0);
     let end = j.head();
-    let mut hash = p.indexed.map(|h| h.1);
+    let mut hash = indexed.map(|h| h.1);
     if end > i64::MAX as u64 {
         return Err(CatalogError::Constraint("journal head".into()));
     }
