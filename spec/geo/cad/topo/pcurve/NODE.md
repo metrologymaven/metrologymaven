@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # GEO.CAD.TOPO.PCURVE: Parameter-space curves for coedges
@@ -62,6 +62,7 @@ Trimming is defined in each face's parameter space, but many STEP files give onl
 - **Registry command(s):** none; library leaf.
 - **Data structures:** `TrimCurve { Imported(Curve2), Derived { uv: Vec<[f64; 2]>, t: Vec<f64>, max_dev_m: f64 } }`; `FaceChart { period_u: Option<f64>, period_v: Option<f64>, loop_offsets: Vec<[f64; 2]> }`.
 - **Algorithm:** start with 17 uniform samples on the edge parameter range; invert each onto the surface (analytic closed form or GEO.NURBS.INVERT seeded from the previous sample's uv); unwrap by adding the period multiple that minimises the jump; bisect any segment whose midpoint image is farther than the tolerance from the edge curve, in left-to-right order with a fixed depth limit.
+- **Poles and apexes (added 2026-12-22).** Where an edge curve passes the pole of a sphere or the apex of a cone within the tolerance, the parameter closest to it is a sample of its own, with the azimuths of both sides. The azimuth can turn half a period either way there and rounding may decide which, so both uses of such an edge take their polyline from one computation in the direction of the curve, moved by whole periods. A curve that passes a pole farther away than the tolerance, but by less than the smallest step, still fails with `Tolerance` (fixture `sphere_pole_miss.json`).
 - **Errors:** `PcurveFailed`, `SeamWinding`.
 - **Determinism:** D0 (fixed sample order, fixed iteration limits, KNP-1).
 - **Performance budget:** derivation for a 1 000-coedge body under 200 ms [unverified].
@@ -77,6 +78,7 @@ Trimming is defined in each face's parameter space, but many STEP files give onl
 
 ## Open questions
 
+- Disagreement beyond the end of a surface (D-052, 2026-12-22): CAD systems round pcurves along the side of a spline surface, up to 5e-6 of the parameter range outside of it in the public NIST PMI files. Up to 1/1024 of the range, `pcurve_disagreement` takes the surface at its end and adds the length by which the pcurve lies beyond, in metres; farther out there is no value, as before.
 - The derivation tolerance (1e-8 m) and the 33-sample disagreement check need evidence from IO.CORP STEP files [unverified].
 
 ## Children

@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.STEP.BREP: STEP B-rep topology to GEO CAD bodies
@@ -30,9 +30,11 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 ## Scope
 
 **In:**
-- `manifold_solid_brep`, `brep_with_voids`, `closed_shell`, `open_shell`, `shell_based_surface_model`
-- `advanced_face` (surface + same-sense flag), `face_outer_bound`, `face_bound`, `edge_loop`, `oriented_edge`, `edge_curve`, `vertex_point`, `vertex_loop`
-- Trimming from pcurves when present, else 3D edge curves (as decided in GEO.CAD.TOPO)
+- `manifold_solid_brep`, `brep_with_voids`, `faceted_brep`, `closed_shell`, `open_shell`, `oriented_closed_shell`, `shell_based_surface_model`, `face_based_surface_model`
+- `advanced_face` and `face_surface` (surface + same-sense flag), `oriented_face`, `face_outer_bound`, `face_bound`, `edge_loop`, `poly_loop`, `vertex_loop`, `oriented_edge`, `edge_curve`, `vertex_point`
+- Trimming from the 3D edge curves. The pcurves of the file are not taken over: files leave them out or disagree with their own 3D curves, and one rule for all files is easier to trust. Where GEO.CAD.TOPO.PCURVE cannot derive a trimming curve at its default tolerance because the edge lies off the surface, the builder stores one derived at the tolerance of the file and says so
+- The parameter range of every edge, found from its vertices; edges that cross the seam of a closed curve
+- Curves and surfaces that only appear with a range: `parabola`, `hyperbola`, a straight line swept along a direction or about an axis, offsets of analytic surfaces, `rectangular_trimmed_surface`
 - Imported IDs: entity number per topology entity, and the `name` attribute as untrusted text
 - Colour and layer assignments (`styled_item`, `presentation_layer_assignment`) carried as untrusted metadata per face
 - Collecting GEO.CAD.TOPO validation defects into the import report
@@ -49,32 +51,46 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **REQ-IO.CAD.STEP.BREP-003** If a face, edge or loop references geometry that `IO.CAD.STEP.GEOM` skipped, then the builder shall omit that face, list it with entity number and cause, and mark the body `incomplete`.
 - **REQ-IO.CAD.STEP.BREP-004** The builder shall run GEO.CAD.TOPO validation on every body and list each defect by entity number, and shall not alter the body to remove a defect.
 - **REQ-IO.CAD.STEP.BREP-005** Face colours and layer names shall be attached to faces as untrusted metadata and never used as identifiers.
+- **REQ-IO.CAD.STEP.BREP-006** If GEO.CAD.TOPO.MODEL cannot hold what the file says (an edge used by more than two loops, an open edge in a closed shell, one point with several vertices, an edge without length), then the builder shall record how the body differs from the file as an adjustment with its code and entity number.
+- **REQ-IO.CAD.STEP.BREP-007** If a loop is not closed by its vertices within the tolerance of the file, then the builder shall omit the face with cause `loop_open`, since a body cannot hold such a loop.
+- **REQ-IO.CAD.STEP.BREP-008** The builder shall count, by type, the shape entities of the file that belong to no body (free curves and points, faceted display data and others), so that nothing is left out in silence.
+- **REQ-IO.CAD.STEP.BREP-009** When the caller cancels or a limit of the budget is reached, the builder shall return `cancelled` or `limit_exceeded` and no body.
 
 ## Acceptance criteria
 
 - **AC-1** Given `fixtures/io/cad/step/brep/cube_ap242.stp` (one closed shell, 6 named faces), when built, then one body with 6 faces, 12 edges, 8 vertices exists, each face's imported ID equals its entity number and names match.
 - **AC-2** Given `fixtures/io/cad/step/brep/block_with_hole.stp`, then the cylindrical face has two loops and the body validates without defects.
-- **AC-3** Given `fixtures/io/cad/step/brep/open_loop.stp` (one loop not closed), then the body is created, the report lists defect `open_loop` with the loop's entity number, and the loop is unchanged.
+- **AC-3** Given `fixtures/io/cad/step/brep/open_loop.stp` (a loop whose vertices join and whose edge curve ends 0.1 mm beside its vertex), then the body is created, the report lists defect `OpenLoop` with the loop's entity number and the gap, and the loop is unchanged. Given `loop_apart.stp` (two neighbours in a loop with vertices 1 mm apart), then the face is omitted with cause `loop_open` and the body is `incomplete`.
 - **AC-4** Given `fixtures/io/cad/step/brep/skipped_surface.stp`, then the affected face is omitted, listed with cause `geometry_skipped`, and the body is marked `incomplete`.
 - **AC-5** Given the `accept` entries of `corpus/step.toml` tagged `brep`, then face counts match each entry's expected counts.
+- **AC-6** Given the parts of `fixtures/io/cad/step/brep/occt/` (written by an independent kernel, see its README: boxes, cylinders, cones, spheres, tori, fillets, drilled plates, revolved, lofted and rational B-spline faces, in mm, inch and metre, as AP203, AP214 and AP242), then the number of bodies, faces and edges is that of the reference, and area, volume and extent agree with it within 1e-6 relative; a part that does not is listed in Open questions with its value.
+- **AC-7** Given `non_manifold.stp` (an edge with three faces) and `unsewn.stp` (six faces of a cube, each with its own edges, in a `closed_shell`), then all faces are in the body and the adjustments `edge_shared_by_many` and `shell_not_closed` name the entities.
+- **AC-8** Given arbitrary bytes and mutated parts (fuzz targets `step_brep`), then the builder returns without a panic; the node says how long this ran.
 
 ## Design
 
 - **Registry commands:** none (library, runs inside the CAD worker).
-- **Data structures:** `BrepBuild { bodies: Vec<Body>, incomplete: BTreeSet<BodyIdx>, omitted: Vec<Omitted>, defects: Vec<Defect>, metadata: BTreeMap<u64, FaceMeta> }`; `FaceMeta { colour: Option<[f64; 3]>, layer: Option<Untrusted> }`.
-- **Algorithm:** walk from solids/shells down; memoise edges and vertices by entity number so shared edges are built once; orientation from `same_sense` and `orientation` flags; then `validate(body, tol)` with tol from the context uncertainty or 1e-7 m.
-- **Errors:** `malformed` (topology entity with wrong references); omissions and defects are report entries, not errors.
+- **Data structures:** `BrepBuild { bodies: Vec<StepBody>, unused: BTreeMap<String, u64> }`; `StepBody { entity, kind, name, body, tolerance_m, omitted, adjustments, approximations, validation, faces: BTreeMap<u64, FaceMeta> }`; `FaceMeta { name, colour: Option<[f64; 3]>, layer: Option<Untrusted> }`. A body without a single face is not built and is listed under `empty`.
+- **Algorithm:** walk from solids/shells down; memoise edges and vertices by entity number so shared edges are built once; orientation from `same_sense` and `orientation` flags; then `validate(body, tol)`.
+- **Tolerance:** the uncertainty of the representation context, at least 1e-7 m and at most 1e-5 m; 1e-7 m without one [unverified: the upper bound is a choice]. The report has the value of the file and the one used.
+- **Direction of an edge.** An edge of the body runs along its curve, from the smaller to the larger parameter. An `edge_curve` with `same_sense = .F.` gets its vertices exchanged, and every use of it the opposite sense. A straight edge takes its direction from its vertices, whatever the flag says.
+- **Range of an edge.** On an analytic curve by the closed inversion of the two vertices; a full turn when both are one vertex. On a B-spline the ends of the domain when the vertices lie there, else by GEO.NURBS.INVERT. A range that crosses the seam of a closed B-spline is continued over it by joining the curve to itself, which is exact.
+- **Closed surfaces.** A B-spline surface whose first and last row of control points agree within 1e-9 m is marked periodic in that direction, so that its seam is treated like that of a cylinder.
+- **Whole surfaces.** A `vertex_loop` bounds nothing that a body can hold: on a sphere, a cone or a B-spline pole it names the pole. It is left out and counted; a face that has only that has no loops, which is the whole surface.
+- **A shell with reversed orientation** (the voids of a solid): the sense of each face is exchanged and each loop runs backwards.
+- **Adjustments** (closed list): `vertices_joined` (with the distance), `edge_without_length`, `edge_shared_by_many`, `edge_shared_by_shells`, `shell_not_closed` (with the number of open edges), `vertex_loop_left_out`, `several_outer_bounds`, `trimmed_at_tolerance` (with the distance), `entity_used_twice`.
+- **Errors:** `limit_exceeded`, `cancelled`. A topology entity with wrong references makes its face omitted with cause `malformed`; omissions and defects are report entries, not errors.
 - **Determinism:** D0 (walk order by ascending entity number).
 - **Performance budget:** 10^5 faces in < 10 s, memory < 2 GiB [unverified until measured on the CAx-IF corpus].
 - **Crate:** `fid-io-step`.
 
 ## Test fixtures
 
-Hand-written STEP files under `fixtures/io/cad/step/brep/` (CC-BY-4.0); STEP corpus entries tagged `brep` from `corpus/step.toml` (`IO.CORP.MANIF`).
+Hand-written STEP files under `fixtures/io/cad/step/brep/` (CC-BY-4.0); parts generated by this project with OCCT as an independent program under `fixtures/io/cad/step/brep/occt/`, with the script, the version and the reference values (CC-BY-4.0; the program is a test tool and is never linked); STEP corpus entries tagged `brep` from `corpus/step.toml` (`IO.CORP.MANIF`).
 
 ## Build prompt
 
-> In crate `fid-io-step`, build GEO CAD bodies (`fid-geo-cad` topology types) from STEP topology in a `P21File` plus the geometry map: solids, voids, closed/open shells, shell-based surface models, advanced faces, bounds, edge loops, oriented edges, edge curves, vertices. Each topology entity keeps its STEP entity number as imported ID and its name as untrusted text; colours and layers are untrusted face metadata. Faces whose geometry was skipped are omitted, listed, and the body is marked `incomplete`. Run `validate(body, tol)` and list defects by entity number; never repair. Memoise shared edges/vertices; walk in ascending entity number. CONSTITUTION §8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-5.
+> In crate `fid-io-step`, build GEO CAD bodies (`fid-geo-cad` topology types) from STEP topology in a `P21File` plus the geometry map: solids, voids, closed/open shells, shell-based surface models, advanced faces, bounds, edge loops, oriented edges, edge curves, vertices. Each topology entity keeps its STEP entity number as imported ID and its name as untrusted text; colours and layers are untrusted face metadata. Faces whose geometry was skipped are omitted, listed, and the body is marked `incomplete`. Run `validate(body, tol)` and list defects by entity number; never repair. Where the body model cannot hold what the file says, record an adjustment (Design). Memoise shared edges/vertices; walk in ascending entity number. CONSTITUTION §8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-8.
 
 ## Open questions
 

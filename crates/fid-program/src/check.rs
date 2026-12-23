@@ -189,6 +189,8 @@ pub const FIXED_OUTPUT: &str = "fixed_output";
 /// A step has coordinates or a reading written into it. They are the same in every run: right for a nominal
 /// point, wrong for a point measured on the recorded part, and only a person knows which it is.
 pub const RECORDED_DATA: &str = "recorded_data";
+/// A step exports a report, and a later one can still fail ([`output::reports_not_last`]).
+pub const REPORT_NOT_LAST: &str = "report_not_last";
 
 /// The parameters that take coordinates as they are, by command.
 const DATA: [(&str, &[&str]); 7] = [
@@ -472,6 +474,10 @@ pub fn check_program(
         }
         _ => {}
     });
+    for step in output::reports_not_last(&parsed) {
+        let d = diag(Some(step), None, None, Module::Check, REPORT_NOT_LAST, Severity::Error, vec![]);
+        found.push((step, d));
+    }
     for (step, d) in found {
         c.push(at(Some(step)), d);
     }
@@ -545,6 +551,16 @@ fn echo(s: &str) -> String {
     s.get(..end).unwrap_or_default().to_string()
 }
 
+/// What the code means for whoever records or writes the program, where its name does not say it.
+fn advice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        FIXED_OUTPUT => "every run would write the same file, and the second one finds it there: put {run} or {serial} into the name",
+        REPORT_NOT_LAST => "if a later step fails, its file still looks like a finished report: move the step to the end, where only other exports of a report may follow, and not into a loop or a subroutine",
+        RECORDED_DATA => "this was typed in or measured on the recorded part, and every run uses it as it is",
+        _ => return None,
+    })
+}
+
 fn message(code: &str, slot: Option<&str>, names: &[String]) -> String {
     let mut m = code.to_string();
     if let Some(s) = slot {
@@ -554,6 +570,10 @@ fn message(code: &str, slot: Option<&str>, names: &[String]) -> String {
     if !names.is_empty() {
         m.push_str(": ");
         m.push_str(&names.join(", "));
+    }
+    if let Some(how) = advice(code) {
+        m.push_str("; ");
+        m.push_str(how);
     }
     m
 }
@@ -715,7 +735,7 @@ impl Checker<'_> {
             let names = vec![label.clone(), why.to_owned()];
             out.push(diag(Some(step), None, None, Module::Check, NOT_STAGE_BOUND, Severity::Error, names));
         }
-        for (name, a) in args.iter().filter(|(name, _)| output::writes_file(def, name)) {
+        for (name, a) in args.iter().filter(|(name, _)| output::names_output(def, name)) {
             if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
                 let names = vec![name.clone()];
                 out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
@@ -764,6 +784,7 @@ impl Checker<'_> {
         def: &CommandDef,
         args: &BTreeMap<String, Arg>,
     ) -> BTreeMap<String, ArgProblem> {
+        let args = &output::as_in_a_run(def, args);
         let mut out = BTreeMap::new();
         let schema = &def.params_schema;
         let root = obj(schema);

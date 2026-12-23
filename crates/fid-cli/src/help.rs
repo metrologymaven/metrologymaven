@@ -74,9 +74,26 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
             out.push_str(&example(cmd, e));
         }
     }
+    out.push_str("\nFor every command:\n");
+    for line in OPTIONS.lines().filter(|l| major.dry_run || !l.contains("--dry-run ")) {
+        out.push_str(line);
+        out.push('\n');
+    }
     // What the registry says is shown to a person; it cannot steer the terminal.
     out.chars().map(|c| if c != '\n' && is_forbidden_char(c) { '\u{fffd}' } else { c }).collect()
 }
+
+/// The flags that every command takes.
+const OPTIONS: &str =
+    "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it
+    --json              print the whole answer as one line of JSON
+    --dry-run           show what the command would do, and write nothing
+    --confirm-human     ask the person at this computer to confirm the command, for what only a person may do
+    --params <file>     read parameters from a JSON file, such as root:in/params.json, or from standard input: -
+A list is given by its flag once for each entry. An object goes best into a file for --params.
+A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv
+(docs/cli/first-project.md).
+";
 
 /// The line of a parameter: its flag, type, unit, whether it is needed, and its default.
 pub(crate) fn heading(p: &CliParam) -> String {
@@ -453,7 +470,9 @@ Parameters:
 Example:
     fid x y --a one --b id-1 --b id-2
 ";
+        let (got, every) = got.split_once("\nFor every command:\n").unwrap();
         assert_eq!(got, want, "{got}");
+        assert!(every.contains("--confirm-human") && !every.contains("--dry-run"), "{every}");
     }
 
     #[test]
@@ -473,6 +492,7 @@ Example:
                 r#"{{"type":"object","required":[],"properties":{{"a":{{"type":"string"}},"p":{{"type":"array"}}}},"examples":[{example}]}}"#
             ))
         };
+        let schema = |example: &str| schema(example).split_once("\nFor every command:\n").unwrap().0.to_owned();
         let got = schema(r#"{"a":"DATASET_ID","p":[[0.01,2]]}"#);
         let want = "
 Example:

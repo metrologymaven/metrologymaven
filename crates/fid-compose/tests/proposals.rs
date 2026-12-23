@@ -198,8 +198,8 @@ fn found(v: &CValue, marked: bool, out: &mut Vec<bool>) {
 }
 
 /// D-103: a request may carry any text of an agent, so whatever shows one says whose text it is: in the
-/// proposal the parameters stand under `untrusted`. The list of requests has no handler here yet; what stands
-/// below for it (it names the agent as requester and gives no text unmarked) runs from the day it has one.
+/// proposal the parameters stand under `untrusted`. The list of requests names the agent as requester and
+/// gives no text unmarked; a script hears only how many there are.
 #[test]
 fn a_shown_request_says_that_its_text_is_from_an_agent() {
     let base = temp_dir("brief-request");
@@ -227,9 +227,10 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     found(shown.result.as_ref().unwrap(), false, &mut texts);
     assert!(texts.len() >= 2 && texts.iter().all(|marked| *marked), "{shown:?}");
 
-    if fid_compose::unwired_list().iter().any(|(id, _)| id == "request.list_requests@1") {
-        return;
-    }
+    let hidden = send(&mut t, "request.list_requests@1", obj(&[])).result.unwrap();
+    assert!(matches!(&hidden, CValue::Obj(o) if o["not_shown"] == CValue::Num(1.0)), "{hidden:?}");
+    drop(t);
+    let mut t = agent(&base, "claude");
     let requests = send(&mut t, "request.list_requests@1", obj(&[]));
     let result = requests.result.as_ref().unwrap_or_else(|| panic!("{requests:?}"));
     let CValue::Obj(o) = result else { panic!() };
@@ -302,4 +303,41 @@ fn an_empty_impact_does_not_hide_other_changes() {
     assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
     // The group, the element of the point set, and its value, which is an entity of its own.
     assert_eq!(impact(&mut t), (none, CValue::Num(3.0)));
+}
+
+/// No request for what this program cannot run: of every command that an agent may only ask for, each has an adapter or
+/// is refused with the words for a command that does not exist. Nothing is written either way.
+#[test]
+fn an_agent_asks_only_for_commands_that_there_are() {
+    let base = temp_dir("asks-what-runs");
+    new_project(&base);
+    let mut t = agent(&base, "claude");
+    let words = |t: &mut Track, id: &str| {
+        let e = send(t, id, obj(&[]));
+        let error = e.error.unwrap_or_else(|| panic!("{id}: {:?}", e.outcome));
+        (error.message.replace(id.split_once('@').unwrap().0, "<name>"), e.request_id)
+    };
+    let absent = words(&mut t, "demo.nothing@1");
+    assert!(absent.0.contains("unknown command"), "{absent:?}");
+    let without: Vec<&str> = fid_compose::UNWIRED.iter().map(|(id, _)| *id).collect();
+    let before = journal_headers(&base.join("p")).len();
+    let (mut asked, mut refused) = (0, Vec::new());
+    for def in fid_registry_build::SOURCES.iter().flat_map(|s| (s.defs)().unwrap()) {
+        if fid_bus::policy::projection::mcp_projection(&def) != fid_registry::Projection::RequestOnly {
+            continue;
+        }
+        let id = format!("{}@{}", def.id, def.major);
+        if without.contains(&id.as_str()) {
+            assert_eq!(words(&mut t, &id), absent, "{id}");
+            refused.push(id);
+        } else {
+            // It gets as far as the parameters, of which there are none here, or is asked for without any.
+            let e = send(&mut t, &id, obj(&[("no_such_parameter", CValue::Bool(true))]));
+            let message = e.error.map(|e| e.message).unwrap_or_default();
+            assert!(!message.is_empty() && !message.contains("unknown command"), "{id}: {message}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 5 && refused.contains(&"journal.supersede_record@1".to_string()), "{asked} {refused:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
 }

@@ -27,7 +27,7 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 }
 ```
 
-The client then offers the commands for projects, the journal, alignments and views. For a whole inspection, from import to report, with geometry, fits and results, and so that the agent can attach a summary to what it proposes, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
+The client then offers the commands for projects, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 
@@ -43,6 +43,23 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 
 ## What the agent may do
 
-- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is until you adopt a change.
+- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is.
 - Releases, sending data out and commands to devices are never run for it. It can only file a request that you decide.
 - While the client has the project open, no other program can write to it. If you have it open for writing already, the agent can only read.
+
+## What you can do with its work
+
+To adopt a change into `main`, a person has to confirm it. **This version cannot take that confirmation yet**, so `fid journal promote-branch` refuses. Until then you can look at the work and repeat what you want to keep. Close the client first if a command says that the project is in use.
+
+```sh
+export FID_PROJECT=root:work/housing
+fid view list-proposals
+fid view show-proposal --id <id>
+```
+
+`show-proposal` lists the commands of the agent with their parameters. Run those that you want in `main` yourself; what you do on the command line goes to `main`.
+
+- **The names and texts in it are the agent's words.** Read them, and type them yourself instead of copying them into a terminal: a name can hold a quote and a command after it, or characters that you do not see.
+- **New elements get other IDs.** If a later command of the agent names an element that an earlier one made, put in the ID that you got.
+
+The proposal stays in the list as `open`, since this version cannot reject one either. The branch of the agent stays as it is.

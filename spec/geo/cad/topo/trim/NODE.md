@@ -9,8 +9,6 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
-built_in: [fid-geo-cad]
-built_pr: 295
 satisfies: [REQ-GEO.CAD.TOPO-003]
 covers: []
 depends_on: [GEO.CAD.TOPO.MODEL, GEO.CAD.TOPO.PCURVE, GEO.NURBS.EVAL]
@@ -19,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-22
+built_in: [fid-geo-cad]
 ---
 
 # GEO.CAD.TOPO.TRIM: Trimmed-face point classification
@@ -69,8 +68,17 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
   - *Other faces.* With no periodic direction, use the even-odd ray `+u`. With two periodic directions, use even-odd over chart copies; a winding loop or seam there is `Undecidable`.
   - *Undecidable.* A face whose pcurves failed, whose loop is incomplete, whose NURBS pcurve does not flatten, or which is otherwise undecidable returns a typed `Undecidable` error and never a guess.
   - *Flattening.* Imported NURBS pcurves are flattened at `tol_m / 4` for each query tolerance.
-  - *Band.* The band is a branch and bound with per-surface Lipschitz bounds. Its guard is a stated forward-error bound on evaluation, distance, uv rounding and period drift. Every point within `tol_m` is `OnBoundary`, and the band is closed outward by at most `tol_m·2⁻¹³` plus the guard.
+  - *Band.* The band is a branch and bound with per-surface Lipschitz bounds. On a NURBS surface the bound takes each difference of neighbouring control points with only the control points that count where it does, not the size of the whole net. Its guard is a stated forward-error bound on evaluation, distance, uv rounding and period drift. Every point within `tol_m` is `OnBoundary`, and the band is closed outward by at most `tol_m·2⁻¹³` plus the guard.
   - *Copy limit.* A periodic coordinate more than 2²⁰ periods from the chart is `OutsideDomain`.
+- **Amendment (corrections after the D-075 cross-check, 2026-12-22).** These rules replace the parts of the amendment above that they cover.
+  - *Far end.* It is decided by the whole boundary, not by its topmost vertex, whose neighbourhood is decided by rounding: by the net winding of the loops where that is not zero, otherwise by the sign of the signed area. When the area is no larger than the error that curves off by their tolerance can cause, the face is refused (`FarEnd`).
+  - *Two uses of an edge.* They are compared at all their vertices, not at their ends only. They must run a constant whole number of periods apart from end to end; otherwise the face is refused (`SeamCoincident`).
+  - *Slits.* An edge used twice whose uses coincide and that is no period line has the face on both sides. Its two uses are left out of the count and stay boundary for the band.
+  - *No loops.* A sphere without loops, or with slits only, is the whole sphere. Any other surface without loops is refused.
+  - *Two periodic directions.* Crossings are counted over all chart copies together, so the copy in which a loop is written does not matter. The signed area says whether the loops enclose the material or the windows in it.
+  - *Two periodic directions with a seam or a winding loop.* The point is compared with a reference point whose side follows from the direction of the curves next to it: a path between them that crosses the boundary an odd number of times changes sides. The reference lies in the middle of the widest gaps between the curves. A face whose curves lie closer together than their tolerance allows is refused (`FarEnd`), and so is one whose windings do not add up to zero (`Winding`).
+  - *Half turns.* At a pole or an apex a loop can go on down the opposite side, half a period away. Such a step goes to the side where the material lies, not to the side that rounding picks. With one periodic direction the winding is that of this chain, closing step included.
+  - *Seam lift.* Coincident uses on a period line are a seam only when the loop passes a pole or an apex between them; otherwise they are a slit. The period added at a seam is carried along the loop as far as the pole or apex where it is taken back.
 - **Errors:** `BadTolerance`, `OutsideDomain`, `Undecidable`.
 - **Determinism:** D0.
 - **Performance budget:** median 2 µs per classification on a face with 200 boundary segments [unverified].
@@ -86,6 +94,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 
 ## Open questions
 
+- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change.
 - None; pcurves are primary (GEO.CAD.TOPO.PCURVE) and pcurve disagreement is reported by GEO.CAD.TOPO.VALID, as the parent's open question proposed.
 
 ## Children

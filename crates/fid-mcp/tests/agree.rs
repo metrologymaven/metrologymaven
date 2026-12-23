@@ -15,7 +15,7 @@ use fid_bus::policy::projection::{
 };
 use fid_bus::principal::{Channel, ChannelKind, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::validate::Compiled;
-use fid_canon::Digest;
+use fid_canon::{CValue, Digest};
 use fid_mcp::adapter::PRINCIPAL_KIND;
 use fid_mcp::text::{forbidden, FORBIDDEN_RANGES};
 use fid_mcp::tools::tool_for;
@@ -233,4 +233,102 @@ fn channel_and_principal_kind_are_the_bus_ones() {
     assert_eq!(kind, ChannelKind::Mcp);
     assert!(is_mcp_channel(kind));
     assert_eq!(kind.base_kind().as_str(), PRINCIPAL_KIND);
+}
+
+/// The units a number may be declared in: those in which a handler gets it. A bound or a plain number in any
+/// other unit would be shown as something it is not.
+const SI: [&str; 7] = ["1", "K", "m", "m^2", "m2", "rad", "s"];
+
+fn member<'a>(v: &'a CValue, k: &str) -> Option<&'a CValue> {
+    match v {
+        CValue::Obj(o) => o.get(k),
+        _ => None,
+    }
+}
+
+/// What is shown at one place against what is declared there; returns how many values were compared.
+fn same_place(shown: &CValue, declared: &CValue, top: bool, at: &str) -> usize {
+    let (CValue::Obj(s), CValue::Obj(d)) = (shown, declared) else {
+        assert_eq!(shown, declared, "{at}");
+        return 1;
+    };
+    let unit = d.get("x-unit").map(|u| match u {
+        CValue::Str(u) => u.as_str(),
+        _ => panic!("{at}: x-unit"),
+    });
+    assert!(unit.is_none_or(|u| SI.contains(&u)), "{at}: {unit:?} is not the unit a handler gets");
+    let says = match s.get("description") {
+        Some(CValue::Str(x)) => x.as_str(),
+        _ => "",
+    };
+    if let Some(CValue::Str(own)) = d.get("description") {
+        assert!(says.starts_with(own.as_str()), "{at}: the registry's text is missing");
+    }
+    if d.contains_key("x-quantity") {
+        assert_eq!(says.contains("The unit is ") || says.contains("plain number"), unit.is_some(), "{at}");
+        assert!(unit.is_none_or(|u| u == "1" || says.contains(&format!(" {u}"))), "{at}: {says}");
+    } else {
+        assert_eq!(s.get("description"), d.get("description"), "{at}: a text the registry does not have");
+    }
+    if top && d.contains_key("x-quantity") {
+        return 1; // The literal has members of its own; its words were checked above.
+    }
+    let mut n = 1;
+    for (key, value) in s {
+        let own = d.get(key);
+        match key.as_str() {
+            "description" => {}
+            "type" => {
+                let sorted = |v: &CValue| match v {
+                    CValue::Arr(items) => {
+                        items.iter().map(|x| format!("{x:?}")).collect::<std::collections::BTreeSet<_>>()
+                    }
+                    one => [format!("{one:?}")].into(),
+                };
+                assert_eq!(sorted(value), sorted(own.unwrap()), "{at}: type");
+            }
+            "items" | "additionalProperties" => n += same_place(value, own.unwrap(), false, &format!("{at}/{key}")),
+            "properties" => {
+                let (CValue::Obj(a), Some(CValue::Obj(b))) = (value, own) else { panic!("{at}/{key}") };
+                assert!(a.keys().eq(b.keys()), "{at}/{key}");
+                n += a.iter().map(|(k, v)| same_place(v, &b[k], false, &format!("{at}/{k}"))).sum::<usize>();
+            }
+            "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                let (CValue::Arr(a), Some(CValue::Arr(b))) = (value, own) else { panic!("{at}/{key}") };
+                assert_eq!(a.len(), b.len(), "{at}/{key}");
+                n += a.iter().zip(b).map(|(x, y)| same_place(x, y, false, &format!("{at}/{key}"))).sum::<usize>();
+            }
+            _ => assert_eq!(Some(value), own, "{at}: {key}"),
+        }
+    }
+    // Every limit there is, is shown.
+    for key in ["enum", "const", "pattern", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems"] {
+        assert_eq!(s.contains_key(key), d.contains_key(key), "{at}: {key}");
+    }
+    n
+}
+
+/// AC-9: in the workspace registry a tool shows what is declared at the same place, all of its limits, and no unit
+/// that is not declared.
+#[test]
+fn ac9_every_shown_limit_is_the_registrys() {
+    let defs: Vec<CommandDef> =
+        fid_registry_build::test_support::all_defs().unwrap().into_iter().map(|(_, d)| d).collect();
+    let (mut tools, mut places) = (0, 0);
+    for def in &defs {
+        let Ok(p) = projection_of(def) else { continue };
+        let Some(tool) = tool_for(p.commands.first().unwrap()).unwrap() else { continue };
+        tools += 1;
+        let declared = def.to_value();
+        let declared = member(&declared, "params_schema").unwrap();
+        let (CValue::Obj(shown), own) =
+            (member(&tool.input_schema, "properties").unwrap(), member(declared, "properties"))
+        else {
+            panic!("{}", def.id)
+        };
+        for (name, schema) in shown {
+            places += same_place(schema, member(own.unwrap(), name).unwrap(), true, &format!("{}/{name}", def.id));
+        }
+    }
+    assert!(tools >= 200 && places > 900, "{tools} tools, {places} places");
 }

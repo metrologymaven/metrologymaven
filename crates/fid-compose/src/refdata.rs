@@ -407,8 +407,11 @@ impl Releases {
                 .collect(),
             cancelled: &|| ctx.cancel().is_cancelled(),
         };
-        let mut call =
-            FreezeCtx { human: ctx.principal().kind() == PrincipalKind::Human, inputs, journal: &mut journal };
+        let mut call = FreezeCtx {
+            human: ctx.principal().kind() == PrincipalKind::Human || ctx.before_request(),
+            inputs,
+            journal: &mut journal,
+        };
         let done = freeze::freeze_release(&mut call, params).map_err(|e| match e {
             FreezeError::Cancelled => HandlerError::Cancelled,
             // What the bus refuses to open is its own refusal. For a file that is not there the text of

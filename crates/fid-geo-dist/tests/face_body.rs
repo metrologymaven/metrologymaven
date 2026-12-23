@@ -23,9 +23,9 @@ use fid_geo_cad::{
     Label, Sense, SurfaceDef, SurfaceParams, TopologyId,
 };
 use fid_geo_dist::{
-    encode, project_batch, BatchConfig, BatchError, BodyError, BodyTarget, FaceError, FaceFeature, FaceHit,
-    FaceSetTarget, FaceTarget, HitSign, InstanceTarget, ProjectError, Projection, ProjectionOptions, ProjectionTarget,
-    SignStatus, SignUndefined, TriangleSubset, FACE_REF_FOOT_TOL_M,
+    encode, project_batch, BatchConfig, BatchError, BodyError, BodyTarget, FaceFeature, FaceHit, FaceSetTarget,
+    FaceTarget, HitSign, InstanceTarget, ProjectError, Projection, ProjectionOptions, ProjectionTarget, SignStatus,
+    SignUndefined, TriangleSubset, FACE_REF_FOOT_TOL_M,
 };
 use fid_geo_frame::{AxisAngle, FrameId, FrameKind, FrameTree, Rigid, Similarity, Transform};
 use fid_geo_nurbs::{NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
@@ -479,19 +479,14 @@ fn to_hit(h: &FaceHit) -> Hit {
     Hit { face: label_of(&h.face), feature, foot: h.foot, distance: h.distance }
 }
 
-/// The torus band face F1 is refused by GEO.CAD.TOPO.TRIM (`DoublyPeriodicSeam`); see NODE.md.
-const TRIM_GAP: (&str, &str) = ("torus_segment.json", "F1");
-
 // ------------------------------------------------------------------ AC-1
 
 /// AC-1: the body answer (closest point over every face, lowest face ID within 1e-15 m) of
 /// every `ref_v1` query agrees with the oracle: face, foot and distance within 1e-9 m, the
-/// feature by the fixture rule. All 160 queries of the torus band fail closed on its face F1
-/// (the open trim gap); none of them is answered.
+/// feature by the fixture rule.
 #[test]
 fn ac1_ref_v1_body_queries() {
     let mut compared = 0;
-    let mut gap = 0;
     let mut bad = Vec::new();
     for file in manifest_files() {
         let fx = load(&file);
@@ -518,15 +513,6 @@ fn ac1_ref_v1_body_queries() {
                     }
                 }
                 Ok(None) => bad.push(format!("{} {}: no hit", fx.file, q.id)),
-                Err(BodyError::Face { face, error }) if (fx.file.as_str(), label_of(&face).as_str()) == TRIM_GAP => {
-                    match *error {
-                        FaceError::Trim(fid_geo_cad::TrimError::Undecidable(u)) => {
-                            assert_eq!(u.code(), "DoublyPeriodicSeam")
-                        }
-                        other => panic!("{} {}: {other:?}", fx.file, q.id),
-                    }
-                    gap += 1;
-                }
                 Err(e) => bad.push(format!("{} {}: error {e}", fx.file, q.id)),
             }
         }
@@ -535,9 +521,8 @@ fn ac1_ref_v1_body_queries() {
         eprintln!("{b}");
     }
     assert!(bad.is_empty(), "{} of {compared} queries disagree with the oracle", bad.len());
-    assert!(compared >= 1300, "only {compared} queries compared");
-    assert_eq!(gap, 160, "the torus trim gap has changed: update AC-1 in NODE.md");
-    eprintln!("AC-1: {compared} queries agree, {gap} fail closed on the torus trim gap");
+    assert!(compared >= 1460, "only {compared} queries compared");
+    eprintln!("AC-1: {compared} queries agree");
 }
 
 // ------------------------------------------------------------------ AC-2

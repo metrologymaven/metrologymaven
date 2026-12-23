@@ -69,6 +69,7 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         "invalid_params" | "bad_params" | "convention_unspecified" | "unit_unknown" | "invalid_metric" => {
             BusError::Validation(ValidationReason::Schema, detail)
         }
+        "adopter_not_human" => BusError::Policy(fid_bus::error::PolicyReason::HumanOnly, detail),
         _ => BusError::Precondition(PreconditionReason::False, detail),
     }
 }
@@ -327,7 +328,15 @@ impl Poses {
             let tree = ws.tree().map_err(|e| refusal(&e))?;
             let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
-            (pose, None, rough.into_iter().chain(doubt.poor_fit.then_some(runs::POOR_FIT)).collect())
+            (
+                pose,
+                None,
+                rough
+                    .into_iter()
+                    .chain(doubt.poor_fit.then_some(runs::POOR_FIT))
+                    .chain(doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN))
+                    .collect(),
+            )
         } else {
             return Ok(None);
         };

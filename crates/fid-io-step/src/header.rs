@@ -16,6 +16,8 @@
 //! memory stay linear in the file. There is no recursion and no panic; every refusal is a
 //! typed [`HeaderError`].
 
+mod unit_names;
+
 use crate::{Instance, P21File, Param, StepText};
 use fid_io_reg::prov::{LengthUnit, MAX_DECLARED, MAX_TEXT_BYTES};
 use fid_io_reg::{
@@ -53,6 +55,26 @@ pub const UNCERTAINTY_REEXPRESSED: &str = "step_uncertainty_reexpressed";
 /// Relative difference above which a conversion-based length unit's file factor is
 /// reported (REQ-IO.CAD.STEP.HDR-002).
 pub const LENGTH_FACTOR_TOLERANCE: f64 = 1e-12;
+/// Relative difference up to which a conversion-based unit's file factor is that of a known unit,
+/// written with fewer digits. The survey foot differs from the foot by twice as much.
+pub const LENGTH_FACTOR_ROUNDING: f64 = 1e-6;
+/// The US survey foot and inch in metres, by their definition of 1200/3937 m to the foot. They are
+/// two parts in a million longer than the units of the same names, and no unit of this program.
+const SURVEY_UNITS: &[(&str, f64)] = &[("foot", 1200.0 / 3937.0), ("inch", 100.0 / 3937.0)];
+/// Relative difference up to which a factor is that of a survey unit.
+const SURVEY_ROUNDING: f64 = 1e-7;
+/// The length units that a conversion can define.
+const LENGTH_UNITS: [StepLengthUnit; 7] = [
+    StepLengthUnit::In,
+    StepLengthUnit::Ft,
+    StepLengthUnit::M,
+    StepLengthUnit::Cm,
+    StepLengthUnit::Mm,
+    StepLengthUnit::Um,
+    StepLengthUnit::Nm,
+];
+/// Relative difference above which the factor of a degree contradicts its name.
+pub const ANGLE_FACTOR_ROUNDING: f64 = 1e-3;
 /// Relative difference above which a conversion-based degree's file factor is reported.
 pub const ANGLE_FACTOR_TOLERANCE: f64 = 1e-6;
 /// The f64 nearest to pi/180, the radians in one degree.
@@ -288,11 +310,20 @@ pub struct FileDescription {
 }
 
 /// What a [`HeaderWarning`] reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WarningDetail {
     /// A conversion-based unit's file factor was replaced by the exact one, written as a
     /// decimal (`0.0254`, `0.3048`) or `pi/180`.
     ExactFactor(&'static str),
+    /// The name of the unit says no length; it was read by its factor alone.
+    ByFactor {
+        /// The unit that has this factor.
+        unit: StepLengthUnit,
+        /// The unit that the factor is given in.
+        base: StepLengthUnit,
+        /// The name as written.
+        name: UntrustedText,
+    },
     /// An override moved a context's uncertainty from the file's unit to the effective one.
     Reexpressed {
         /// The file's unit.
@@ -309,7 +340,7 @@ pub enum WarningDetail {
 pub struct HeaderWarning {
     /// The conversion-based unit's entity number, or the context's for a re-expression.
     pub entity: u64,
-    /// `length_factor_mismatch`, `angle_factor_mismatch` or [`UNCERTAINTY_REEXPRESSED`].
+    /// `length_factor_mismatch`, `angle_factor_mismatch`, `length_unit_by_factor` or [`UNCERTAINTY_REEXPRESSED`].
     pub code: &'static str,
     /// The authored factor or uncertainty token of the file.
     pub authored: Arc<str>,
@@ -334,8 +365,13 @@ pub struct StepHeaderInfo {
     pub description: FileDescription,
     /// Every context with a length unit (declared or given), by entity number.
     pub contexts: BTreeMap<u64, UnitContext>,
-    /// Contexts that declare no length unit, own no geometry, and got no caller unit.
+    /// Contexts that declare no length unit and need none, ascending: those that own no geometry
+    /// (when the caller gave no unit), and the two-dimensional parametric contexts of pcurves,
+    /// whose coordinates are surface parameters (a caller unit is not applied to them).
     pub unitless: Vec<u64>,
+    /// How many of `unitless` are two-dimensional parametric contexts, the parameter space of
+    /// pcurves (REQ-IO.CAD.STEP.HDR-005).
+    pub parametric: u64,
     /// Factor warnings, sorted by entity and code, without repeats.
     pub warnings: Vec<HeaderWarning>,
 }
@@ -410,7 +446,7 @@ pub enum HeaderError {
         /// The identifier as written.
         raw: UntrustedText,
     },
-    /// A context owning geometry declares no length unit and the caller gave none, or
+    /// A context owning geometry with lengths declares no length unit and the caller gave none, or
     /// `override_unit` was set without a unit (REQ-IO.CAD.STEP.HDR-003).
     UnitRequired {
         /// The context, if one is concerned.
@@ -426,6 +462,24 @@ pub enum HeaderError {
     UnitUnsupported {
         /// The unit's (or context's) entity number.
         entity: u64,
+    },
+    /// The US survey foot or inch (`step_unit_unsupported`, with a sentence of its own).
+    SurveyUnit {
+        /// The unit's entity number.
+        entity: u64,
+        /// `foot` or `inch`.
+        unit: &'static str,
+    },
+    /// A conversion-based length unit whose name says another unit than its factor.
+    UnitContradiction {
+        /// The unit's entity number.
+        entity: u64,
+        /// The name as written.
+        name: UntrustedText,
+        /// The factor as written.
+        factor: Arc<str>,
+        /// The symbol of the unit that the factor is given in.
+        base: &'static str,
     },
     /// The header or a unit structure breaks the rules this reader checks.
     Malformed {
@@ -450,7 +504,8 @@ impl HeaderError {
             HeaderError::SchemaUnsupported { .. } => "step_schema_unsupported",
             HeaderError::UnitRequired { .. } => "unit_required",
             HeaderError::UnitConflict { .. } => "unit_conflict",
-            HeaderError::UnitUnsupported { .. } => "step_unit_unsupported",
+            HeaderError::UnitUnsupported { .. } | HeaderError::SurveyUnit { .. } => "step_unit_unsupported",
+            HeaderError::UnitContradiction { .. } => "step_unit_contradiction",
             HeaderError::Malformed { .. } => "malformed",
             HeaderError::LimitExceeded { .. } => "limit_exceeded",
         }
@@ -461,7 +516,9 @@ impl HeaderError {
         match self {
             HeaderError::UnitRequired { context } => *context,
             HeaderError::UnitConflict { context } => Some(*context),
-            HeaderError::UnitUnsupported { entity } => Some(*entity),
+            HeaderError::UnitUnsupported { entity }
+            | HeaderError::SurveyUnit { entity, .. }
+            | HeaderError::UnitContradiction { entity, .. } => Some(*entity),
             HeaderError::Malformed { entity, .. } => *entity,
             HeaderError::SchemaUnsupported { .. } | HeaderError::LimitExceeded { .. } => None,
         }
@@ -475,6 +532,13 @@ impl fmt::Display for HeaderError {
             HeaderError::SchemaUnsupported { raw } => {
                 let shown = raw.as_display().to_string();
                 write!(f, ": \"{}\"", shown.replace('"', "\\\""))
+            }
+            HeaderError::SurveyUnit { entity, unit } => {
+                write!(f, ": the unit #{entity} is the US survey {unit}, which is not supported")
+            }
+            HeaderError::UnitContradiction { entity, name, factor, base } => {
+                let name = name.as_display().to_string().replace('"', "\\\"");
+                write!(f, ": the unit #{entity} is named \"{name}\", but the file gives it {factor} {base}")
             }
             HeaderError::LimitExceeded { bound, value } => write!(f, ": bound {} = {value}", bound.as_str()),
             HeaderError::Malformed { entity: Some(n), reason } => write!(f, ": {reason} (#{n})"),
@@ -788,13 +852,6 @@ impl<'f> Walk<'f> {
                     _ => return Err(bad(Some(base_n), "conversion_base_not_si")),
                 };
                 if up.is_length {
-                    let unit = if word.eq_ignore_ascii_case("INCH") {
-                        StepLengthUnit::In
-                    } else if word.eq_ignore_ascii_case("FOOT") {
-                        StepLengthUnit::Ft
-                    } else {
-                        return Err(HeaderError::UnitUnsupported { entity: n });
-                    };
                     let base_unit = match base {
                         Kind::Length(u) => u,
                         _ => return Err(bad(Some(n), "conversion_base_kind")),
@@ -802,15 +859,34 @@ impl<'f> Walk<'f> {
                     if value <= 0.0 {
                         return Err(bad(Some(factor), "conversion_factor_not_positive"));
                     }
-                    let exact = unit.factor_m();
-                    if relative_difference(value * base_unit.factor_m(), exact) > LENGTH_FACTOR_TOLERANCE {
-                        self.warnings.insert(HeaderWarning {
+                    let file_factor = value * base_unit.factor_m();
+                    let survey = |&&(_, m): &&(&str, f64)| relative_difference(file_factor, m) <= SURVEY_ROUNDING;
+                    if let Some(&(unit, _)) = SURVEY_UNITS.iter().find(survey) {
+                        return Err(HeaderError::SurveyUnit { entity: n, unit });
+                    }
+                    let off = |u: StepLengthUnit| relative_difference(file_factor, u.factor_m());
+                    let mut warn = |code, detail| {
+                        let authored = Arc::clone(&authored);
+                        self.warnings.insert(HeaderWarning { entity: n, code, authored, detail, offset: inst.offset });
+                    };
+                    let said = unit_names::metres(word);
+                    if said.is_some_and(|m| relative_difference(file_factor, m) > LENGTH_FACTOR_ROUNDING) {
+                        return Err(HeaderError::UnitContradiction {
                             entity: n,
-                            code: "length_factor_mismatch",
-                            authored,
-                            detail: WarningDetail::ExactFactor(unit.factor_decimal()),
-                            offset: inst.offset,
+                            name: name.to_untrusted(),
+                            factor: authored,
+                            base: base_unit.symbol(),
                         });
+                    }
+                    let Some(unit) = LENGTH_UNITS.into_iter().find(|&u| off(u) <= LENGTH_FACTOR_ROUNDING) else {
+                        return Err(HeaderError::UnitUnsupported { entity: n });
+                    };
+                    if said.is_none() {
+                        let name = name.to_untrusted();
+                        warn("length_unit_by_factor", WarningDetail::ByFactor { unit, base: base_unit, name });
+                    }
+                    if off(unit) > LENGTH_FACTOR_TOLERANCE {
+                        warn("length_factor_mismatch", WarningDetail::ExactFactor(unit.factor_decimal()));
                     }
                     Ok(Kind::Length(unit))
                 } else {
@@ -822,6 +898,14 @@ impl<'f> Walk<'f> {
                     }
                     if value <= 0.0 {
                         return Err(bad(Some(factor), "conversion_factor_not_positive"));
+                    }
+                    if relative_difference(value, DEGREE_IN_RADIANS) > ANGLE_FACTOR_ROUNDING {
+                        return Err(HeaderError::UnitContradiction {
+                            entity: n,
+                            name: name.to_untrusted(),
+                            factor: authored,
+                            base: "rad",
+                        });
                     }
                     if relative_difference(value, DEGREE_IN_RADIANS) > ANGLE_FACTOR_TOLERANCE {
                         self.warnings.insert(HeaderWarning {
@@ -841,6 +925,31 @@ impl<'f> Walk<'f> {
     }
 }
 
+/// What a unit entity defines by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefinedUnit {
+    /// A length.
+    Length(StepLengthUnit),
+    /// A plane angle.
+    Angle(AngleUnit),
+}
+
+/// The unit that entity `n` defines by itself, whether or not a context assigns it. `None` for
+/// another quantity, an unknown unit, an entity that is no valid unit, a unit whose conversion
+/// factor contradicts its name, and one that would be read by its factor alone.
+pub fn defined_unit(file: &P21File, n: u64) -> Option<DefinedUnit> {
+    let mut walk = Walk::new(file);
+    let kind = walk.classify(n);
+    if walk.warnings.iter().any(|w| matches!(w.detail, WarningDetail::ByFactor { .. })) {
+        return None;
+    }
+    match kind {
+        Ok(Kind::Length(u)) => Some(DefinedUnit::Length(u)),
+        Ok(Kind::Angle(a)) => Some(DefinedUnit::Angle(a)),
+        Ok(Kind::Other) | Err(_) => None,
+    }
+}
+
 fn ref_list(ctx: u64, params: &[Param], max: usize, bound: HeaderBound) -> Result<Vec<u64>, HeaderError> {
     let items = match params {
         [Param::List(items)] => items,
@@ -856,6 +965,14 @@ fn ref_list(ctx: u64, params: &[Param], max: usize, bound: HeaderBound) -> Resul
             _ => Err(bad(Some(ctx), "context_reference_expected")),
         })
         .collect()
+}
+
+/// Whether context `n` is the plane of a surface's two parameters: a parametric context
+/// that states two dimensions.
+fn is_parameter_space(inst: &Instance, n: u64) -> Result<bool, HeaderError> {
+    let parametric = part(inst, n, "PARAMETRIC_REPRESENTATION_CONTEXT")?.is_some();
+    let dimension = part(inst, n, "GEOMETRIC_REPRESENTATION_CONTEXT")?;
+    Ok(parametric && matches!(dimension, Some([Param::Int(2)])))
 }
 
 /// The entity numbers among `contexts` that some other instance refers to.
@@ -931,6 +1048,8 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
     let given = opts.unit.map(StepLengthUnit::from);
 
     let mut context_ids = BTreeSet::new();
+    let mut unitless = Vec::new();
+    let mut parametric = 0u64;
     for (n, inst) in &file.data {
         let mut marks = 0usize;
         for (p, _) in &inst.parts {
@@ -942,6 +1061,12 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             0 => {}
             1 => {
                 bounded(inst)?;
+                // There is one for every pcurve, so those without any unit count towards no limit.
+                if part(inst, *n, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?.is_none() && is_parameter_space(inst, *n)? {
+                    parametric = parametric.saturating_add(1);
+                    unitless.push(*n);
+                    continue;
+                }
                 if context_ids.len() >= opts.max_contexts {
                     return Err(limit(HeaderBound::Contexts, opts.max_contexts));
                 }
@@ -954,7 +1079,6 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
 
     let mut walk = Walk::new(file);
     let mut contexts = BTreeMap::new();
-    let mut unitless = Vec::new();
     for &c in &context_ids {
         let inst = get(file, c)?;
         let unit_part = part(inst, c, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
@@ -998,6 +1122,13 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
             }
         }
         let owns_geometry = owned.contains(&c);
+        if length.is_none() && is_parameter_space(inst, c)? {
+            // Its coordinates are surface parameters: no length to scale, by the file's unit
+            // or the caller's.
+            parametric = parametric.saturating_add(1);
+            unitless.push(c);
+            continue;
+        }
         let (effective, source) = match (length, given) {
             (None, None) if owns_geometry => return Err(HeaderError::UnitRequired { context: Some(c) }),
             (None, None) => {
@@ -1044,6 +1175,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         );
     }
 
+    unitless.sort_unstable();
     Ok(StepHeaderInfo {
         schema,
         raw_schema,
@@ -1052,6 +1184,7 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         description,
         contexts,
         unitless,
+        parametric,
         warnings: walk.warnings.into_iter().collect(),
     })
 }
@@ -1250,6 +1383,15 @@ impl StepHeaderInfo {
     /// `too_large` with field `step.units`, and nothing is declared. A value over
     /// `IO.REG.PROV`'s size limit fails as it does there; nothing is truncated.
     pub fn record_provenance(&self, b: &mut ProvenanceBuilder) -> Result<(), ProvError> {
+        for (key, value) in self.provenance_items()? {
+            b.declare(&key, value)?;
+        }
+        Ok(())
+    }
+
+    /// The items [`StepHeaderInfo::record_provenance`] declares, for a reader that hands them to
+    /// the import skeleton (`IO.REG.ENV.IMPORT`) instead of a builder.
+    pub fn provenance_items(&self) -> Result<Vec<(String, UntrustedText)>, ProvError> {
         let groups = self.unit_groups();
         let affected = self.not_declared();
         let runs = if affected.is_empty() { Vec::new() } else { self.not_declared_runs() };
@@ -1264,38 +1406,40 @@ impl StepHeaderInfo {
         if planned > MAX_DECLARED {
             return Err(ProvError::TooLarge { field: "step.units", limit: MAX_DECLARED as u64 });
         }
-        b.declare("step.schema", mine(self.schema.as_str()))?;
-        b.declare("step.schema_identifier", self.raw_schema.to_untrusted())?;
-        b.declare("step.originating_system", self.originating_system.to_untrusted())?;
-        b.declare("step.file_name", self.file_name.name.to_untrusted())?;
-        b.declare("step.time_stamp", self.file_name.time_stamp.to_untrusted())?;
-        b.declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)))?;
-        b.declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)))?;
-        b.declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted())?;
-        b.declare("step.authorization", self.file_name.authorization.to_untrusted())?;
-        b.declare("step.description", UntrustedText::from_string(json_list(&self.description.description)))?;
-        b.declare("step.implementation_level", self.description.implementation_level.to_untrusted())?;
-        b.declare("step.contexts", mine(&self.contexts.len().to_string()))?;
+        let mut out: Vec<(String, UntrustedText)> = Vec::with_capacity(planned);
+        let mut declare = |key: &str, value: UntrustedText| out.push((key.to_string(), value));
+        declare("step.schema", mine(self.schema.as_str()));
+        declare("step.schema_identifier", self.raw_schema.to_untrusted());
+        declare("step.originating_system", self.originating_system.to_untrusted());
+        declare("step.file_name", self.file_name.name.to_untrusted());
+        declare("step.time_stamp", self.file_name.time_stamp.to_untrusted());
+        declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)));
+        declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)));
+        declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted());
+        declare("step.authorization", self.file_name.authorization.to_untrusted());
+        declare("step.description", UntrustedText::from_string(json_list(&self.description.description)));
+        declare("step.implementation_level", self.description.implementation_level.to_untrusted());
+        declare("step.contexts", mine(&self.contexts.len().to_string()));
         if !self.unitless.is_empty() {
-            b.declare("step.unitless_contexts", mine(&self.unitless.len().to_string()))?;
+            declare("step.unitless_contexts", mine(&self.unitless.len().to_string()));
         }
         if mixed {
-            b.declare("step.units.mixed", mine("true"))?;
+            declare("step.units.mixed", mine("true"));
         }
         for (k, (signature, count, first)) in groups.iter().enumerate() {
             let value = format!("{signature} contexts={count} first=#{first}");
-            b.declare(&format!("step.units.group_{}", k + 1), mine(&value))?;
+            declare(&format!("step.units.group_{}", k + 1), mine(&value));
         }
         if !affected.is_empty() {
             let overridden = affected.iter().filter(|c| c.source == UnitSource::Override).count();
             let summary =
                 format!("contexts={} override={} caller={}", affected.len(), overridden, affected.len() - overridden);
-            b.declare("step.units.not_declared", mine(&summary))?;
+            declare("step.units.not_declared", mine(&summary));
             for (k, piece) in runs.iter().enumerate() {
-                b.declare(&format!("step.units.not_declared_{}", k + 1), mine(piece))?;
+                declare(&format!("step.units.not_declared_{}", k + 1), mine(piece));
             }
         }
-        Ok(())
+        Ok(out)
     }
 
     /// `(signature, context count, first context)` per distinct signature, in order of the
@@ -1325,9 +1469,20 @@ impl StepHeaderInfo {
         for w in &self.warnings {
             let code = Code::new(w.code)?;
             let pos = ReportPos::new(Position::byte(w.offset)).ok();
-            let detail = match w.detail {
+            let detail = match &w.detail {
                 WarningDetail::ExactFactor(exact) => {
                     format!("#{}: file factor {} replaced by exact {}", w.entity, w.authored, exact)
+                }
+                WarningDetail::ByFactor { unit, base, name } => {
+                    // Short enough that the end of the sentence is never cut off.
+                    let name: String = name.as_display().to_string().replace('"', "\\\"").chars().take(64).collect();
+                    format!(
+                        "#{}: the unit \"{name}\" is not known and is taken as {}, because the file gives it {} {}",
+                        w.entity,
+                        unit.symbol(),
+                        w.authored,
+                        base.symbol()
+                    )
                 }
                 WarningDetail::Reexpressed { from, to } => format!(
                     "#{}: uncertainty {} re-expressed from {} to {} (unit override)",

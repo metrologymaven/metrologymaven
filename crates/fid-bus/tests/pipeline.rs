@@ -6,10 +6,14 @@
 //! Commits go to a real `fid_journal::Journal`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
-use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason, ValidationReason,
+};
+use fid_bus::handler::{
+    EntityId, EntityRef, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
+};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
-use fid_bus::pipeline::{AppendFailure, AppendOutcome};
+use fid_bus::pipeline::{AppendFailure, AppendOutcome, DecisionState};
 use fid_bus::pipeline::{
     Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, OutputSource, RecordJournal,
     Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
@@ -213,6 +217,17 @@ impl BusEnv for Env {
     }
 }
 
+/// The head of the state that a person decides on, where a test gives one.
+const DECISION_HEAD: Digest = Digest([7; 32]);
+
+struct OnMain;
+
+impl DecisionState for OnMain {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        Ok(Box::new(View { head: DECISION_HEAD }))
+    }
+}
+
 /// The probe handler: behaviour chosen by `target` (see the reference script).
 struct ProbeHandler {
     calls: Arc<AtomicUsize>,
@@ -224,7 +239,26 @@ fn event(t: &str, body: CValue) -> Event {
 }
 
 impl Handler for ProbeHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    /// A target that begins with `dry` stands for what may only be looked at.
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let dry = matches!(obj(params.value()).get("target"), Some(CValue::Str(s)) if s.starts_with("dry"));
+        if dry && !(caps.dry_run() && ctx.before_request()) {
+            return Err(HandlerError::Refused(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("this is no look before a request"),
+            )));
+        }
+        let (events, result) = self.run_with_result(view, params, ctx)?;
+        Ok(HandlerOutcome::with_result(events, result))
+    }
+
+    fn run(&self, view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.emits {
             return Ok(Vec::new());
@@ -239,6 +273,17 @@ impl Handler for ProbeHandler {
                 PreconditionReason::False,
                 Detail::new("probe handler refuses"),
             ))),
+            Some("gone") => {
+                Err(HandlerError::Refused(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("nowhere"))))
+            }
+            Some("forbidden") => {
+                Err(HandlerError::Refused(BusError::Policy(PolicyReason::HumanOnly, Detail::new("not for you"))))
+            }
+            Some("on-main") if view.head() != DECISION_HEAD => Err(HandlerError::Refused(BusError::NotFound(
+                NotFoundReason::UnknownEntity,
+                Detail::new("not on this branch"),
+            ))),
+            Some("cancelled") => Err(HandlerError::Cancelled),
             Some("undeclared") => Ok(vec![event("TestOther", CValue::Obj(body))]),
             _ => Ok(vec![event("TestWritten", CValue::Obj(body))]),
         }
@@ -784,6 +829,53 @@ fn ac3_request_only_files_one_request() {
     assert_eq!(folds[0].events[0].type_id().as_str(), REQUEST_FILED);
     assert_eq!(folds[0].header.principal.kind, PrincipalKind::Agent);
     assert_eq!(folds[0].header.ai_assistance, AiAssistance::Executed);
+}
+
+/// Only for a command that the program names, a dry run of the handler decides whether the parameters of a request rule
+/// it out. Then it is refused with the reason of the handler, and nothing is written.
+#[test]
+fn a_request_that_cannot_work_is_not_filed() {
+    let request =
+        |target: &str| Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#)));
+    let named = |name: &str| {
+        let mut h = harness(name);
+        h.bus.check_before_filing(cid("test.request@1")).unwrap();
+        h
+    };
+    // Not named: filed without a look, as before.
+    let h = harness("cannot");
+    let filed = h.run("mcp", &request("gone")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (0, 1));
+
+    let mut h = named("cannot-named");
+    let mut dry = request("gone");
+    dry.dry_run = true;
+    for refused in [request("gone"), dry, request("on-main")] {
+        assert_err(h.run("mcp", &refused), "not_found", "unknown_entity");
+    }
+    assert_err(h.run("mcp", &request("cancelled")), "cancelled", "requested");
+    assert_eq!(h.tail(), None);
+    // What only the state of the working branch has can be asked for; what neither has cannot.
+    h.bus.set_decision_state(Arc::new(OnMain));
+    assert_err(h.run("mcp", &request("gone")), "not_found", "unknown_entity");
+    assert_eq!(h.tail(), None);
+    let filed = h.run("mcp", &request("on-main")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!(h.tail().unwrap().0, 1);
+
+    // One that can work; one that waits for something a person can do; one that only a person may make; and one whose
+    // handler complains unless the bus only looks.
+    for (i, target) in ["a", "refuse", "forbidden", "dry-run"].into_iter().enumerate() {
+        let h = named(&format!("cannot-{i}"));
+        let filed = h.run("mcp", &request(target)).unwrap();
+        assert!(matches!(filed, CommandResult::Pending { .. }), "{target}: {filed:?}");
+        assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (1, 1), "{target}");
+    }
+    // The same words outside of a request.
+    assert_err(harness("not-dry").run("gui", &write("dry-run", 1)), "validation", "schema");
+    let unknown = named("cannot-unknown").bus.check_before_filing(cid("test.nothing@1")).unwrap_err();
+    assert_eq!((unknown.code().as_str(), unknown.reason()), ("internal", "invariant_violated"));
 }
 
 /// REQ-003 with CORE.BUS.POL.PROJ: a person approves the filed request; the commit carries the

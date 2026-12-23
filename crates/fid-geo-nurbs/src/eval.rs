@@ -20,7 +20,7 @@
 
 use core::fmt;
 
-use crate::basis::{basis, find_span, BasisTable, MAX_ORDER};
+use crate::basis::{basis, find_span, Basis, MAX_ORDER};
 use crate::data::{Dir, NurbsCurve, NurbsSurface};
 
 /// A parameter outside the domain by at most this fraction of the domain width is clamped to
@@ -30,6 +30,22 @@ pub const CLAMP_REL: f64 = 1e-14;
 /// Square of the degeneracy ratio of REQ-GEO.NURBS.EVAL-003: a surface point is degenerate when
 /// `|Su x Sv|^2 < DEGEN2 * (|Su|^2 |Sv|^2)` or any of the three squares is zero.
 pub const DEGEN2: f64 = 1e-28;
+
+/// `2^-53`, the unit roundoff of binary64.
+const UNIT_ROUNDOFF: f64 = 1.110_223_024_625_156_5e-16;
+
+/// Bound on the roundings behind a first derivative of a NURBS surface of degrees `p`, `q`:
+/// `ROUNDINGS_PER_DEGREE (p + q) + ROUNDINGS`, relative to the size of the terms summed.
+///
+/// A basis function is a sum of positive products with 5 roundings per degree (two
+/// differences, a quotient, a product, a sum), its derivative's two parts have no more, and
+/// the sums over the control points add one per term and one per product. So `A10`, `w10`,
+/// `A00` and `w00` each carry at most `6 (p + q) + 5` of them. `S10 = (A10 - w10 (A00 / w00))
+/// / w00` puts three of these together with three operations of its own (the last division
+/// scales the result and cannot make up a direction): `18 (p + q) + 18`, and 2 for the second
+/// order terms and the rounding of the bound itself.
+const ROUNDINGS_PER_DEGREE: f64 = 18.0;
+const ROUNDINGS: f64 = 20.0;
 
 /// Principal directions are not returned (umbilic point) when the half-difference of the
 /// principal curvatures `r` satisfies `r <= UMBILIC_REL * |H|`.
@@ -141,8 +157,32 @@ pub struct SurfaceDerivs {
     pub suu: Option<[f64; 3]>,
     pub suv: Option<[f64; 3]>,
     pub svv: Option<[f64; 3]>,
-    /// Present for order >= 1.
+    /// Present for order >= 1. `Degenerate` where `S_u x S_v` vanishes, or is no larger than
+    /// the rounding error the evaluation may have put into it.
     pub regularity: Option<Regularity>,
+}
+
+impl SurfaceDerivs {
+    /// Unit normal `S_u x S_v / |S_u x S_v|`; `None` at a degenerate point. Needs order >= 1.
+    ///
+    /// Use this rather than [`surface_normal`] on `su` and `sv`: only the evaluation knows how
+    /// large their rounding errors are, and at a pole they may be nothing else.
+    pub fn normal(&self) -> Result<Option<[f64; 3]>, EvalError> {
+        match (self.regularity, self.su, self.sv) {
+            (Some(Regularity::Degenerate), _, _) => Ok(None),
+            (_, Some(su), Some(sv)) => surface_normal(su, sv),
+            _ => Err(EvalError::Inconsistent),
+        }
+    }
+
+    /// Normal, principal curvatures and directions; `None` at a degenerate point. Needs order 2.
+    pub fn curvature(&self) -> Result<Option<Curvature>, EvalError> {
+        match (self.regularity, self.su, self.sv, self.suu, self.suv, self.svv) {
+            (Some(Regularity::Degenerate), _, _, Some(_), Some(_), Some(_)) => Ok(None),
+            (_, Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) => surface_curvature(su, sv, suu, suv, svv),
+            _ => Err(EvalError::Inconsistent),
+        }
+    }
 }
 
 /// Unit normal and curvatures at a regular surface point. Curvatures are signed against
@@ -193,20 +233,12 @@ pub trait Surface {
 
     /// Unit normal at `(u, v)`; `None` at a degenerate point (never a NaN normal).
     fn normal(&self, u: f64, v: f64) -> Result<Option<[f64; 3]>, EvalError> {
-        let d = self.eval(u, v, 1)?;
-        match (d.su, d.sv) {
-            (Some(su), Some(sv)) => surface_normal(su, sv),
-            _ => Err(EvalError::Inconsistent),
-        }
+        self.eval(u, v, 1)?.normal()
     }
 
     /// Normal, principal curvatures and directions at `(u, v)`; `None` at a degenerate point.
     fn curvature(&self, u: f64, v: f64) -> Result<Option<Curvature>, EvalError> {
-        let d = self.eval(u, v, 2)?;
-        match (d.su, d.sv, d.suu, d.suv, d.svv) {
-            (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) => surface_curvature(su, sv, suu, suv, svv),
-            _ => Err(EvalError::Inconsistent),
-        }
+        self.eval(u, v, 2)?.curvature()
     }
 }
 
@@ -311,7 +343,7 @@ fn xyz(a: [f64; 4]) -> [f64; 3] {
 }
 
 /// Span and basis table in one direction.
-fn span_basis(knots: &[f64], p: usize, n: usize, t: f64, order: usize) -> Result<(usize, BasisTable), EvalError> {
+fn span_basis(knots: &[f64], p: usize, n: usize, t: f64, order: usize) -> Result<(usize, Basis), EvalError> {
     let s = find_span(knots, p, n, t).ok_or(EvalError::Inconsistent)?;
     let b = basis(knots, p, s, t, order)?;
     Ok((s, b))
@@ -330,7 +362,7 @@ impl Curve for NurbsCurve {
         let t = clamp_param(Dir::Curve, t, lo, hi)?;
         let p = self.degree();
         let ctrl = self.ctrl();
-        let (s, nb) = span_basis(self.knots().as_slice(), p, ctrl.len(), t, order)?;
+        let (s, Basis { table: nb, .. }) = span_basis(self.knots().as_slice(), p, ctrl.len(), t, order)?;
         // s >= p (find_span), so this cannot underflow.
         let first = s - p;
         // A[d] = sum_{j = 0..=p, increasing} N^(d)_j * Pw[s - p + j], from 0.0.
@@ -408,8 +440,8 @@ impl Surface for NurbsSurface {
         let v = clamp_param(Dir::V, v, vlo, vhi)?;
         let (p, q) = (self.degree_u(), self.degree_v());
         let (n_u, n_v) = self.shape();
-        let (su, nu) = span_basis(self.knots_u().as_slice(), p, n_u, u, order)?;
-        let (sv, nv) = span_basis(self.knots_v().as_slice(), q, n_v, v, order)?;
+        let (su, Basis { table: nu, size1: size_u }) = span_basis(self.knots_u().as_slice(), p, n_u, u, order)?;
+        let (sv, Basis { table: nv, size1: size_v }) = span_basis(self.knots_v().as_slice(), q, n_v, v, order)?;
         let (first_u, first_v) = (su - p, sv - q); // spans are >= the degree
         let (ctrl, weights) = (self.ctrl(), self.weights());
         // tmp[l][i] = sum_{j = 0..=q, increasing} Nv^(l)_j * Pw[(first_u + i) * n_v + first_v + j]
@@ -443,7 +475,29 @@ impl Surface for NurbsSurface {
         for &(k, l) in PAIRS.iter().filter(|(k, l)| k + l <= order) {
             check(&s[k][l])?;
         }
-        let regularity = if order >= 1 { Some(surface_regularity(s[1][0], s[0][1])?) } else { None };
+        let regularity = if order >= 1 {
+            // The size of the terms summed into A10 and A01, and their weights' (module docs).
+            let mut mag = [Magnitude::default(); 2];
+            for (i, row) in tmp[0].iter().enumerate().take(p + 1) {
+                let base = (first_u + i).checked_mul(n_v).ok_or(EvalError::Inconsistent)? + first_v;
+                let (mut m0, mut m1, mut w1) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for (j, (&b, &d)) in nv[0].iter().zip(&size_v).enumerate().take(q + 1) {
+                    let pw = homogeneous(ctrl, weights, base + j)?;
+                    let m = (pw[0].abs() + pw[1].abs()) + pw[2].abs();
+                    m0 += b * m;
+                    m1 += d * m;
+                    w1 += d * pw[3];
+                }
+                let (b, d) = (nu[0][i], size_u[i]);
+                mag[0].add(d * m0, d * row[3], b * m0);
+                mag[1].add(b * m1, b * w1, b * m0);
+            }
+            let c = ROUNDINGS_PER_DEGREE * (p + q) as f64 + ROUNDINGS;
+            let [eu, ev] = mag.map(|m| (c * UNIT_ROUNDOFF) * m.over(a[0][0][3]));
+            Some(evaluated_regularity(s[1][0], s[0][1], eu, ev)?)
+        } else {
+            None
+        };
         let first = order >= 1;
         let second = order >= 2;
         Ok(SurfaceDerivs {
@@ -499,7 +553,45 @@ pub(crate) fn surface_regularity(su: [f64; 3], sv: [f64; 3]) -> Result<Regularit
     }
 }
 
-/// Unit normal `Su x Sv / |Su x Sv|`, or `None` at a degenerate point.
+/// Sizes of the terms behind one first derivative: of `A`, of its weights, and of `A00`.
+#[derive(Clone, Copy, Default)]
+struct Magnitude {
+    a: f64,
+    w: f64,
+    a00: f64,
+}
+
+impl Magnitude {
+    fn add(&mut self, a: f64, w: f64, a00: f64) {
+        self.a += a;
+        self.w += w;
+        self.a00 += a00;
+    }
+
+    /// The size of what the quotient rule subtracts: `(|A| + |w| (|A00| / w00)) / w00`.
+    fn over(self, w00: f64) -> f64 {
+        (self.a + self.w * (self.a00 / w00)) / w00
+    }
+}
+
+/// [`surface_regularity`] for evaluated derivatives whose rounding errors are at most `eu` and
+/// `ev` in length: also degenerate when `|Su x Sv| <= eu |Sv| + ev |Su|`, that is when the
+/// errors alone could make up the cross product. Tested as `c2 <= 2 (eu^2 b2 + ev^2 a2)`, which
+/// that inequality implies.
+fn evaluated_regularity(su: [f64; 3], sv: [f64; 3], eu: f64, ev: f64) -> Result<Regularity, EvalError> {
+    let r = surface_regularity(su, sv)?;
+    let (a2, b2) = (dot(su, su), dot(sv, sv));
+    let cr = cross(su, sv);
+    let limit = 2.0 * ((eu * eu) * b2 + (ev * ev) * a2);
+    check(&[limit])?;
+    if dot(cr, cr) <= limit {
+        return Ok(Regularity::Degenerate);
+    }
+    Ok(r)
+}
+
+/// Unit normal `Su x Sv / |Su x Sv|`, or `None` at a degenerate point. For the derivatives of
+/// an evaluated point use [`SurfaceDerivs::normal`], which knows their rounding errors.
 pub fn surface_normal(su: [f64; 3], sv: [f64; 3]) -> Result<Option<[f64; 3]>, EvalError> {
     if surface_regularity(su, sv)? == Regularity::Degenerate {
         return Ok(None);

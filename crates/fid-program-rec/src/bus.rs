@@ -101,7 +101,7 @@ pub(crate) struct Draft {
 }
 
 /// The parameter that lists what every run shares.
-pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
+pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Files, by their handle, and elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
 
 /// The parameters that several commands have, with what a person gives there.
 const PROGRAM: &str = r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program, by its program_id."}"#;
@@ -120,7 +120,7 @@ fn drafts() -> [Draft; 4] {
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
             params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the first command to take, by its hash."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The title of the new program."},"to":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the last command to take, by its hash."},SHARED"#,
             required: r#""from","to""#,
-            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command"]}}}}"#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command","request_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,
@@ -361,6 +361,8 @@ pub(crate) struct Call<'a> {
     principal: &'a Principal,
     /// The branch that the call commits to, which for an agent is its own; that of the bus otherwise.
     branch: &'a str,
+    /// See `HandlerCtx::before_request`.
+    before_request: bool,
     pub(crate) params: &'a CValue,
 }
 
@@ -386,7 +388,16 @@ impl Handler for Command {
         }
         let host = self.host.as_ref();
         let branch = ctx.commit_branch().or(ctx.review_branch()).unwrap_or(host.branch());
-        let call = Call { host, view, def: &self.def, principal: ctx.principal(), branch, params: params.value() };
+        let before_request = ctx.before_request();
+        let call = Call {
+            host,
+            view,
+            def: &self.def,
+            principal: ctx.principal(),
+            branch,
+            before_request,
+            params: params.value(),
+        };
         (self.run)(&call).map_err(HandlerError::Refused)
     }
 }
@@ -527,7 +538,7 @@ fn run_life(c: &Call<'_>) -> Reply {
     let call = call_of(&command, c.params).map_err(|e| from_life(&e))?;
     let checker = InForce(c.host);
     let view = View { store: state.life(), drafts: &state, provenance: state.provenance(), checker: &checker };
-    let (event, result) = plan(&view, c.principal, c.branch, &call).map_err(|e| from_life(&e))?;
+    let (event, result) = plan(&view, c.principal, c.branch, c.before_request, &call).map_err(|e| from_life(&e))?;
     Ok((vec![c.event(event.to_value())?], Some(result.to_value())))
 }
 
@@ -631,7 +642,8 @@ fn run_check(c: &Call<'_>) -> Reply {
 }
 
 fn not_found(id: Uuid7) -> BusError {
-    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
+    let what = format!("program_not_found: the project has no program {id}, or no open draft of it");
+    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&what))
 }
 
 /// The open draft of program `id`, else its newest identified version, and its state.

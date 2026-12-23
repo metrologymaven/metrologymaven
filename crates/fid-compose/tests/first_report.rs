@@ -815,3 +815,74 @@ fn imported_values_do_not_use_the_best_fit_of_the_project() {
         }
     }
 }
+
+/// The commands of a guide as they stand in it, each split as a shell does: by blanks, but not in single quotes.
+fn typed_in(guide: &str) -> Vec<Vec<String>> {
+    let blocks = guide.split("```sh\n").skip(1).filter_map(|rest| rest.split("```").next());
+    let words = |line: &str| {
+        let parts = line.split('\'').enumerate();
+        parts
+            .flat_map(|(i, part)| match i % 2 {
+                0 => part.split_whitespace().map(str::to_owned).collect(),
+                _ => vec![part.to_owned()],
+            })
+            .collect::<Vec<_>>()
+    };
+    blocks.flat_map(str::lines).filter(|line| line.starts_with("fid ")).map(words).collect()
+}
+
+/// docs/cli/first-program.md, every command typed as it is written there, with the IDs that the answers before
+/// gave. What the guide says needs a confirmed person is refused with the reason that it names, and nothing else
+/// is refused but what needs the released program.
+#[test]
+fn the_guide_to_the_first_program_works_as_written() {
+    let pc = Computer::new("first-program");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    std::fs::copy(fixtures.join("io/res/csv/in/user_map.json"), pc.base.join("in/map.json")).unwrap();
+    for (part, value) in [("part1", "0,0123"), ("part2", "0,0345")] {
+        let rows = format!("characteristic_id;actual;unit\nC01;{value};mm\n");
+        std::fs::write(pc.base.join(format!("in/{part}.csv")), rows).unwrap();
+    }
+    std::fs::write(pc.base.join("in/batch.csv"), "{serial},input_1\nSN-3,root:in/part2.csv\n").unwrap();
+    let guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli/first-program.md");
+    let commands = typed_in(&std::fs::read_to_string(guide).unwrap());
+    assert_eq!(commands.len(), 17, "{commands:#?}");
+    let mut known = std::collections::BTreeMap::from([("run_id", "0190d000-0000-7000-8000-000000000001".to_owned())]);
+    let (mut worked, mut refused) = (0, 0);
+    for words in commands {
+        let fill = |word: &String| {
+            let word =
+                known.iter().fold(word.replace("root:parts", "root:in"), |w, (k, v)| w.replace(&format!("<{k}>"), v));
+            assert!(!word.contains('<'), "nobody gave {word}");
+            word
+        };
+        let words: Vec<String> = words.iter().skip(1).map(fill).collect();
+        let args: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (code, envelope) = pc.fid(&args);
+        let said = envelope.error.as_ref().map(|e| e.message.clone()).unwrap_or_default();
+        if args.contains(&"--confirm-human") {
+            assert!(code != 0 && format!("{envelope:?}").contains("no_presence_provider"), "{args:?}: {envelope:?}");
+            refused += 1;
+        } else if ["run", "run-batch", "show-results", "show-batch"].contains(&args[1]) {
+            assert!(
+                code != 0 && ["not_found", "no_batch", "unknown"].iter().any(|c| said.contains(c)),
+                "{args:?}: {said}"
+            );
+            refused += 1;
+        } else {
+            assert_eq!(code, 0, "{args:?}: {envelope:?}");
+            worked += 1;
+            for key in ["draft_digest", "program_id", "report_id"] {
+                known.extend(envelope.result.as_ref().and_then(|r| text_at(r, &[key])).map(|v| (key, v)));
+            }
+            if args[1] == "check" {
+                assert_eq!(
+                    envelope.result.as_ref().map(|r| format!("{r:?}").contains("\"passed\": Bool(true)")),
+                    Some(true)
+                );
+            }
+        }
+    }
+    assert_eq!((worked, refused), (9, 8));
+    assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
+}
