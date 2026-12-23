@@ -70,7 +70,9 @@ const HELP: &[(&str, &str)] = &[
         "compare.surface_actual",
         "Measures how far each point of a scan (--actual) is from another scan (--reference), along the normals \
          of the reference. Defaults: no alignment, any angle, and at least 0.95 of the points of the \
-         reference need a normal. The element under outputs is the --field for compare surface-bin and compare \
+         reference need a normal. With --method normal a point beyond the edge of the reference or over a hole in it \
+         has no deviation. For a cloud that is told from how its points lie, so uneven ones, as in a line scan or in \
+         several scans put into one, can leave out good points too; a mesh as the reference avoids that. The element under outputs is the --field for compare surface-bin and compare \
          extreme-search.",
     ),
     (

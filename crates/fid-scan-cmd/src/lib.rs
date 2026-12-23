@@ -8,7 +8,7 @@ mod cut;
 mod decim;
 mod earlier;
 mod edge;
-pub use compare::{behind, SURFACE_BIN};
+pub use compare::{behind, beyond_edge, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
