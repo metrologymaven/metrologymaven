@@ -1,10 +1,14 @@
 //! Whether the file of a run is of the part that the run was started for (decision D-125, 12).
 //!
 //! An AQDEF file can name the single piece (`K0014`) and the kind of part (`K1001`) [unverified: from memory of
-//! the format], and other files have one name that may be either. So a name is held against the serial only if it
-//! can be one: it is that of a piece; or an earlier run had its serial in the same place; or the project knows other
-//! parts and none of this name. A kind of part that every piece shares says nothing, and a warning about it on
-//! every run would hide the one that matters.
+//! the format], and other files have one name that may be either. The name of a piece is held against the serial.
+//! Another name is the kind of part if earlier runs of the program had it for other serials, and then every run has
+//! to have it: a file of another kind means another part or the wrong program. It is held against the serial only if
+//! an earlier run had its serial there, or if the project knows other parts and none of this name. A warning about
+//! the kind of part on every run would hide the one that matters.
+//!
+//! A file can also have no name of a part. If it has none of the characteristics that the project has values of, it
+//! is the file of another part, or of another measurement of it.
 
 use crate::interop::records::named;
 use fid_bus::error::BusError;
@@ -34,30 +38,91 @@ fn others(found: &BTreeSet<String>, serial: &str, what: &str) -> Option<String> 
     Some(format!("The file names the {what} {first}{more}, and the run was started for serial {serial}. {ask}"))
 }
 
-/// What the file of the run `record`, whose results are in `stage`, says against its serial.
+/// The first of `names`, short enough for a sentence, with how many more there are.
+fn some(names: &BTreeSet<String>) -> String {
+    let first: String = names.iter().next().map(|n| n.trim().chars().take(80).collect()).unwrap_or_default();
+    match names.len() {
+        0 | 1 => first,
+        n => format!("{first} and {} more", n.saturating_sub(1)),
+    }
+}
+
+/// What the file of the run `record`, whose results are in `stage`, says against its serial and against the part
+/// that the program was made for.
 pub(crate) fn other_part(
     tree: &Tree,
     view: &dyn StateView,
     stage: &Uuid,
     record: &RunRecord,
 ) -> Result<Option<String>, BusError> {
-    let Some(serial) = record.serial() else { return Ok(None) };
     let own = named(tree, view, stage)?;
-    if !own.pieces.is_empty() {
-        return Ok(others(&own.pieces, serial, "piece"));
+    let known = || -> Result<BTreeSet<String>, BusError> {
+        let mut known = BTreeSet::new();
+        for other in tree.live_stages().iter().filter(|other| *other != stage) {
+            known.extend(named(tree, view, other)?.parts);
+        }
+        Ok(known)
+    };
+    if let Some(serial) = record.serial() {
+        if let Some(against) = others(&own.pieces, serial, "piece") {
+            return Ok(Some(against));
+        }
     }
+    if let Some(against) = kind(&own, record, &known)? {
+        return Ok(Some(against));
+    }
+    characteristics(tree, view, stage)
+}
+
+/// What the names of parts in `own` say.
+fn kind(
+    own: &Named,
+    record: &RunRecord,
+    known: &dyn Fn() -> Result<BTreeSet<String>, BusError>,
+) -> Result<Option<String>, BusError> {
+    let before = record.names_before();
     if own.parts.is_empty() {
         return Ok(None);
     }
-    if record.serial_names() {
-        return Ok(others(&own.parts, serial, "part"));
+    let new: BTreeSet<String> = own.parts.difference(&before.seen).cloned().collect();
+    let serial = record.serial().filter(|_| own.pieces.is_empty());
+    if let Some(against) = serial.filter(|_| before.serials).and_then(|s| others(&new, s, "part")) {
+        return Ok(Some(against));
+    }
+    let is_serial = |name: &String| record.serial().is_some_and(|s| s.trim() == name.trim());
+    if own.parts.iter().any(is_serial) || !own.parts.is_disjoint(&before.usual) {
+        return Ok(None);
+    }
+    if !before.usual.is_empty() {
+        let (is, was) = (some(&own.parts), some(&before.usual));
+        let ask = "Is it the right file, and the right program for this part?";
+        return Ok(Some(format!("The file names the part {is}, and the runs of this program before had {was}. {ask}")));
+    }
+    let known = known()?;
+    let new = new.difference(&known).cloned().collect();
+    Ok(serial.filter(|_| !known.is_empty()).and_then(|s| others(&new, s, "part")))
+}
+
+/// Whether the run has values, and none of a characteristic that the project has values of elsewhere.
+fn characteristics(tree: &Tree, view: &dyn StateView, stage: &Uuid) -> Result<Option<String>, BusError> {
+    let of = |stage: &Uuid| -> Result<BTreeSet<String>, BusError> {
+        let rows = crate::interop::records::measured(tree, view, stage)?;
+        Ok(rows.into_iter().map(|row| row.characteristic).filter(|name| !name.is_empty()).collect())
+    };
+    let own = of(stage)?;
+    if own.is_empty() {
+        return Ok(None);
     }
     let mut known = BTreeSet::new();
     for other in tree.live_stages().iter().filter(|other| *other != stage) {
-        known.extend(named(tree, view, other)?.parts);
+        known.extend(of(other)?);
     }
-    let new: BTreeSet<String> = own.parts.difference(&known).cloned().collect();
-    Ok(if known.is_empty() { None } else { others(&new, serial, "part") })
+    if known.is_empty() || !known.is_disjoint(&own) {
+        return Ok(None);
+    }
+    let (is, was) = (some(&own), some(&known));
+    let ask = "Is it the file of this part?";
+    Ok(Some(format!("The file has the characteristic {is}, and none that the project knows, such as {was}. {ask}")))
 }
 
 #[cfg(test)]

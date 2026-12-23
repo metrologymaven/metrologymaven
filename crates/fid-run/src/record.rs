@@ -49,7 +49,7 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 19] = [
+pub const RECORD_KEYS: [&str; 21] = [
     "binding",
     "branch",
     "inputs",
@@ -62,20 +62,93 @@ pub const RECORD_KEYS: [&str; 19] = [
     "program_version",
     "run_id",
     "same_files",
+    "seen_parts",
     "serial",
     "serial_names",
     "shared_files",
     "step_files",
     "trial",
     "use_recorded_inputs",
+    "usual_parts",
     "variant",
 ];
 
-/// The members that records of older builds do not have, and `same_files` and `serial_names` that a record has only if there is
-/// something to say: they gave no serial, shared no files that
-/// they knew of, and nobody said that recorded files may be read.
-const LATER_KEYS: [&str; 6] =
-    ["same_files", "serial", "serial_names", "shared_files", "step_files", "use_recorded_inputs"];
+/// The members that records of older builds do not have: they gave no serial, shared no files that they knew of,
+/// and nobody said that recorded files may be read. A record has [`NamesBefore`] and `same_files` only if there is
+/// something to say.
+const LATER_KEYS: [&str; 8] = [
+    "same_files",
+    "seen_parts",
+    "serial",
+    "serial_names",
+    "shared_files",
+    "step_files",
+    "use_recorded_inputs",
+    "usual_parts",
+];
+
+/// Most names in one list of [`NamesBefore`].
+const MAX_NAMES: usize = 20;
+
+/// What the files of the earlier runs of the program, for the same variant, called their parts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamesBefore {
+    /// A run had its serial there, so that a name can be a serial (`serial_names`).
+    pub serials: bool,
+    /// The names that every run had about which nothing was said: the kind of part (`usual_parts`).
+    pub usual: BTreeSet<String>,
+    /// Every name that is no serial of a run (`seen_parts`).
+    pub seen: BTreeSet<String>,
+}
+
+impl NamesBefore {
+    /// Of the runs `earlier`, each of which has ended.
+    pub(crate) fn of<'a>(earlier: impl Iterator<Item = &'a RunRecord>) -> NamesBefore {
+        let runs: Vec<&RunRecord> = earlier.filter(|r| !r.part_names.is_empty()).collect();
+        let is_serial = |name: &str| runs.iter().any(|r| r.serial.as_deref().is_some_and(|s| s.trim() == name.trim()));
+        let kinds = |r: &RunRecord| -> BTreeSet<String> {
+            r.part_names.iter().filter(|name| !is_serial(name)).cloned().collect()
+        };
+        let fine = || runs.iter().filter(|r| r.notes.iter().all(|n| n.code != OTHER_PART));
+        let own =
+            |r: &&&RunRecord| r.serial.as_ref().is_some_and(|s| r.part_names.iter().any(|n| n.trim() == s.trim()));
+        let few = |names: BTreeSet<String>| names.into_iter().take(MAX_NAMES).collect();
+        let usual = fine().map(|r| kinds(r)).filter(|names| !names.is_empty());
+        let usual = usual.reduce(|all, names| all.intersection(&names).cloned().collect()).unwrap_or_default();
+        let seen = runs.iter().filter(|r| r.serial.is_some()).flat_map(|r| kinds(r)).collect();
+        NamesBefore { serials: fine().any(|r| own(&r)), usual: few(usual), seen: few(seen) }
+    }
+
+    fn members(&self) -> impl Iterator<Item = (&'static str, CValue)> {
+        let list = |names: &BTreeSet<String>| {
+            (!names.is_empty()).then(|| CValue::Arr(names.iter().cloned().map(CValue::Str).collect()))
+        };
+        let serials = self.serials.then_some(CValue::Bool(true));
+        [("seen_parts", list(&self.seen)), ("serial_names", serials), ("usual_parts", list(&self.usual))]
+            .into_iter()
+            .filter_map(|(key, v)| Some((key, v?)))
+    }
+
+    fn read(o: &BTreeMap<String, CValue>) -> Result<NamesBefore, RecordError> {
+        let list = |key: &'static str| match o.get(key) {
+            None => Ok(BTreeSet::new()),
+            Some(CValue::Arr(names)) if (1..=MAX_NAMES).contains(&names.len()) => {
+                let name = |v: &CValue| if let CValue::Str(s) = v { Some(s.clone()) } else { None };
+                names.iter().map(name).collect::<Option<_>>().ok_or(RecordError(key))
+            }
+            Some(_) => Err(RecordError(key)),
+        };
+        let serials = match o.get("serial_names") {
+            None => false,
+            Some(CValue::Bool(b)) => *b,
+            Some(_) => return Err(RecordError("serial_names")),
+        };
+        Ok(NamesBefore { serials, usual: list("usual_parts")?, seen: list("seen_parts")? })
+    }
+}
+
+/// The code of the note that a file is of another part than the run.
+pub const OTHER_PART: &str = "other_part";
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -217,8 +290,7 @@ pub struct RunRecord {
     pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) step_files: BTreeMap<String, Digest>,
     pub(crate) same_files: Vec<SameFile>,
-    /// Whether an earlier run of the project had its serial in its results, so that the names there are serials.
-    pub(crate) serial_names: bool,
+    pub(crate) names_before: NamesBefore,
     /// The names of parts and pieces in the results, from its outcome; no member of the record.
     pub(crate) part_names: BTreeSet<String>,
     /// The notes of its outcome; no member of the record.
@@ -307,9 +379,9 @@ impl RunRecord {
         &self.same_files
     }
 
-    /// Whether an earlier run of the project had its serial in its results.
-    pub fn serial_names(&self) -> bool {
-        self.serial_names
+    /// What the files of the earlier runs of the program called their parts.
+    pub fn names_before(&self) -> &NamesBefore {
+        &self.names_before
     }
 
     /// The notes of the outcome, once the run has ended.
@@ -412,8 +484,9 @@ impl RunRecord {
         ];
         let same = self.same_files.iter().map(SameFile::to_value).collect();
         let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
-        let names = self.serial_names.then_some(("serial_names", CValue::Bool(true)));
-        CValue::Obj(pairs.into_iter().chain(same).chain(names).map(|(k, v)| (k.to_owned(), v)).collect())
+        CValue::Obj(
+            pairs.into_iter().chain(same).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
+        )
     }
 
     /// The canonical bytes (RFC 8785).
@@ -513,7 +586,7 @@ impl RunRecord {
                 }
                 Some(_) => return Err(RecordError("same_files")),
             },
-            serial_names: o.contains_key("serial_names") && flag("serial_names")?,
+            names_before: NamesBefore::read(o)?,
             part_names: BTreeSet::new(),
             notes: Vec::new(),
             unrecorded: BTreeSet::new(),
@@ -553,7 +626,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
         && !record.use_recorded_inputs
         && record.shared_files.is_empty()
         && record.same_files.is_empty()
-        && !record.serial_names
+        && record.names_before == NamesBefore::default()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
@@ -645,7 +718,9 @@ pub const RECORD_SCHEMA: &str = r#"{
         }
       }
     },
+    "seen_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},
     "serial_names": {"type": "boolean"},
+    "usual_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},
     "trial": {"type": "boolean"},
     "use_recorded_inputs": {"type": "boolean"},
     "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 64}

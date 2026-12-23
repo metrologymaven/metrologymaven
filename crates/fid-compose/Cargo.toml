@@ -112,6 +112,10 @@ fid-unc-inst = { path = "../fid-unc-inst" }
 
 # Scratch copies without a name of the files a program run reads. Already in the lock.
 tempfile = "3"
+# What an interrupted run left behind is renamed inside the folder that was opened for it, without following links.
+# Both are in the lock, as fid-bus uses them for the same.
+cap-std = "3.4"
+cap-fs-ext = "3.4"
 
 # AUTO.MCP.MODES: the sessions of AI clients that `fid mcp` serves. Layer services.
 fid-mcp = { path = "../fid-mcp" }

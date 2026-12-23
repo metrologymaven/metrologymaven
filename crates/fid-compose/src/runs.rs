@@ -24,7 +24,7 @@
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
-use crate::leftovers::{left, settle, written, Left};
+use crate::leftovers::{left, settle, written, Later, Left};
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -50,6 +50,7 @@ use fid_run::play::control::RunControl;
 use fid_run::play::live::{noted, BatchNow, RowNow};
 use fid_run::play::said::{refusal, said};
 use fid_run::play::state::{warnings, INTERRUPTED};
+use fid_run::record::OTHER_PART;
 use fid_run::{
     execute_run, open_run_target, run_branch, run_params, run_stage, BatchPlace, FinalOutcome, Live, Note, Outcome,
     Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
@@ -141,7 +142,7 @@ impl RunBus for Session<'_> {
     fn notes(&self) -> (Vec<Note>, Vec<String>) {
         // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
         let (names, against) = self.names().unwrap_or_default();
-        let against = against.map(|text| Note { code: "other_part", text });
+        let against = against.map(|text| Note { code: OTHER_PART, text });
         (against.into_iter().chain(self.imports.borrow().iter().cloned()).collect(), names)
     }
 
@@ -459,25 +460,31 @@ fn free_names(
         return Ok(());
     }
     let (manifest, metas) = (host.parsed_manifest()?, host.metas()?);
-    // The history of a branch has what came before the run too: only the entries on the branch are the run's.
-    let files = |run: Uuid7| -> Result<BTreeMap<String, fid_types::Digest>, BusError> {
-        let branch = run_branch(run);
-        let mut done = host.history(&branch)?;
-        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+    let roots = &place.composition.free_parts().roots;
+    // The history of a branch has what came before it too: only the entries on it are its own.
+    let since = |branch: &str, after: u64| -> Result<BTreeMap<String, fid_types::Digest>, BusError> {
+        let mut done = host.history(branch)?;
+        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch && m.seq > after));
         Ok(written(&done, &manifest))
     };
-    for run in cut {
-        let mut since: BTreeMap<String, Uuid7> = BTreeMap::new();
-        let mine = files(run.run_id())?;
+    let attempts: BTreeSet<String> = own.iter().map(|run| run_branch(*run)).collect();
+    // The last attempt first: a file is of the one that wrote it last.
+    for run in cut.into_iter().rev() {
+        let branch = run_branch(run.run_id());
+        let mine = since(&branch, 0)?;
+        let Some(last) = metas.values().filter(|m| m.branch == branch).map(|m| m.seq).max() else { continue };
         if mine.is_empty() {
             continue;
         }
-        for other in runs.keys().filter(|r| **r > run.run_id() && !own.contains(r)) {
-            since.extend(files(*other)?.into_keys().map(|f| (f, *other)));
+        // Whatever was journaled after it may have written a file: a run, an agent, or a person by hand.
+        let others: BTreeSet<&str> = metas.values().filter(|m| m.seq > last).map(|m| m.branch.as_str()).collect();
+        let mut later = Vec::new();
+        for other in others.into_iter().filter(|b| !attempts.contains(*b)) {
+            let by = other.strip_prefix("run/").map_or_else(|| format!("a command on {other}"), |r| format!("run {r}"));
+            let files = since(other, last)?.into_keys();
+            later.extend(files.map(|file| Later::new(roots, file, by.clone())));
         }
-        let later = |file: &str| since.get(file).map(Uuid7::to_string);
-        let found = left(&run.run_id().to_string(), mine, &place.composition.free_parts().roots, &later);
-        settle(&found, note, &Left::rename)?;
+        settle(&left(&run.run_id().to_string(), mine, roots, &later), note, &Left::rename)?;
     }
     Ok(())
 }

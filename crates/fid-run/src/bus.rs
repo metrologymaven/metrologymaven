@@ -22,7 +22,7 @@ use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
     prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
-use crate::record::{run_branch, run_stage, Outcome, RunRecord, SameFile};
+use crate::record::{run_branch, run_stage, NamesBefore, Outcome, RunRecord, SameFile};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{
@@ -727,8 +727,10 @@ impl Start {
         let state = state_at(project, view)?;
         let record = plan(project, &state, ctx.principal(), &request, run_id, &Known::default())?.record;
         let mut record = if own.is_some() { record.with_branch(branch) } else { record };
-        let own_name = |r: &RunRecord| r.serial().is_some_and(|serial| r.part_names.contains(serial));
-        record.serial_names = project.runs()?.values().any(own_name);
+        let runs = project.runs()?;
+        let same =
+            |r: &&RunRecord| r.program_id == record.program_id && r.variant == record.variant && r.run_id < run_id;
+        record.names_before = NamesBefore::of(runs.values().filter(same));
         record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;

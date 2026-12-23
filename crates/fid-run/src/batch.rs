@@ -104,7 +104,7 @@ const ROWS: [Row; 3] = [
         id: "project.record_batch_run",
         title: "Record batch run",
         description: "Notes which run an entry of a batch is run as, before the run starts, or why it could not start. The process that runs the batch issues it, under the principal that started or resumed the batch.",
-        params: r#"{"type":"object","additionalProperties":false,"required":["batch","index"],"properties":{"batch":{ID,"description":"The batch, by its batch_id."},"error":{"type":"string","minLength":1,"maxLength":512,"description":"Why the entry could not start. Not together with run."},"index":{"type":"integer","minimum":0,"maximum":999,"description":"The place of the entry in the batch, from 0."},"set_aside":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","additionalProperties":false,"required":["file"],"properties":{"file":{"type":"string","minLength":1,"maxLength":4096},"name":{"type":"string","minLength":1,"maxLength":255},"why":{"type":"string","minLength":1,"maxLength":1000}}},"description":"Files of an interrupted run of the entry, each with the name it gets, or why it keeps its own. Alone, before the entry is run again."},"run":{ID,"description":"The run that the entry is run as. Not together with error."}}}"#,
+        params: r#"{"type":"object","additionalProperties":false,"required":["batch","index"],"properties":{"batch":{ID,"description":"The batch, by its batch_id."},"error":{"type":"string","minLength":1,"maxLength":512,"description":"Why the entry could not start. Not together with run."},"index":{"type":"integer","minimum":0,"maximum":999,"description":"The place of the entry in the batch, from 0."},"set_aside":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","additionalProperties":false,"required":["file"],"properties":{"file":{"type":"string","minLength":1,"maxLength":4096},"name":{"type":"string","minLength":1,"maxLength":255},"why":{"type":"string","minLength":1,"maxLength":1000}}},"description":"Files of an interrupted run of the entry, each with the name it gets, or why it keeps its own; with both, the name that it did not get after all. Alone, before the entry is run again."},"run":{ID,"description":"The run that the entry is run as. Not together with error."}}}"#,
         result: r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{"batch_id":{"type":"string"}}}"#,
         event: RECORDED,
         fs_effect: "none",
@@ -170,7 +170,7 @@ pub struct Batch {
     principal: PrincipalRef,
     attempts: Vec<Vec<Attempt>>,
     /// Of each entry, the files that a run of it has left behind: the new name, or why it has none.
-    set_aside: Vec<BTreeMap<String, Result<String, String>>>,
+    set_aside: Vec<Vec<(String, Result<String, String>)>>,
 }
 
 /// Where an entry stands.
@@ -383,14 +383,19 @@ impl Batch {
         });
         let moved = self.set_aside.iter().enumerate().filter(|(_, files)| !files.is_empty()).map(|(index, files)| {
             let row = index.saturating_add(1);
-            let one = |(file, name): (&String, &Result<String, String>)| match name {
+            let one = |(file, name): &(String, Result<String, String>)| match name {
                 Ok(name) => format!("{file} got the name {name}, since no finished run stands behind it"),
                 Err(why) => format!("{file} keeps its name: {why}"),
             };
             let all: Vec<String> = files.iter().map(one).collect();
             obj([
                 ("code", s("set_aside")),
-                ("files", CValue::Arr(files.keys().map(|f| s(f)).collect())),
+                (
+                    "files",
+                    CValue::Arr(
+                        files.iter().map(|(f, _)| f).collect::<BTreeSet<_>>().into_iter().map(|f| s(f)).collect(),
+                    ),
+                ),
                 ("message", s(&format!("row {row}: files of an interrupted run: {}", all.join("; ")))),
                 ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
             ])
@@ -508,7 +513,7 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
             stop_on_failure: o.get("stop_on_failure") == Some(&CValue::Bool(true)),
             use_recorded_inputs: o.get("use_recorded_inputs") == Some(&CValue::Bool(true)),
             attempts: vec![Vec::new(); bindings.len()],
-            set_aside: vec![BTreeMap::new(); bindings.len()],
+            set_aside: vec![Vec::new(); bindings.len()],
             bindings,
             principal: by()?,
         });
@@ -532,12 +537,21 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
         for f in files {
             let CValue::Obj(f) = f else { return Err("a file is no object") };
             let own = |key: &str| text(f.get(key)).map(str::to_owned);
+            let file = own("file").ok_or("a file without its name")?;
             let name = match (own("name"), own("why")) {
                 (Some(name), None) => Ok(name),
                 (None, Some(why)) => Err(why),
-                _ => return Err("a file has either a name or a reason"),
+                // It did not get the name that was noted before.
+                (Some(name), Some(why)) => {
+                    into.retain(|(f, n)| *f != file || n.as_ref() != Ok(&name));
+                    Err(why)
+                }
+                (None, None) => return Err("a file has a name or a reason"),
             };
-            into.insert(own("file").ok_or("a file without its name")?, name);
+            // A resume that was cut off itself notes the same again.
+            if !into.iter().any(|(f, n)| (f, n) == (&file, &name)) {
+                into.push((file, name));
+            }
         }
         return if o.contains_key("run") || o.contains_key("error") { Err("files are noted alone") } else { Ok(()) };
     }
@@ -924,7 +938,7 @@ mod tests {
             bindings: vec![bound],
             principal: PrincipalRef { kind: PrincipalKind::Script, id: PrincipalId::new("p").unwrap() },
             attempts: vec![vec![Attempt::Run(run)]],
-            set_aside: vec![BTreeMap::new()],
+            set_aside: vec![Vec::new()],
         };
         let CValue::Obj(shown) = batch.to_value(&runs, true) else { panic!("no object") };
         let text = String::from_utf8(fid_canon::to_canonical_bytes(&shown["warnings"]).unwrap()).unwrap();
