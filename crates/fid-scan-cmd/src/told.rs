@@ -21,7 +21,7 @@ pub struct Told {
 }
 
 /// Every code against a value with its sentence and what helps, in the order in which they are told.
-pub const AGAINST: [(&str, &str, Option<&str>); 10] = [
+pub const AGAINST: [(&str, &str, Option<&str>); 11] = [
     (
         "no_match",
         "nothing was measured at the place that the value can be taken from",
@@ -38,6 +38,11 @@ pub const AGAINST: [(&str, &str, Option<&str>); 10] = [
             "look at the points that statement.unclear names. If they are dirt or belong to a fixture, leave them \
              out by name with a reason; else the part may have a defect there",
         ),
+    ),
+    (
+        "points_not_judged",
+        "the search for the nearest point of the nominal had no answer for points around the place",
+        Some("look at these points: the part may have a defect there"),
     ),
     (
         "part_thinner_than_limits",
@@ -106,7 +111,7 @@ fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> Strin
     let whence = whence(pose);
     let mut said = Vec::new();
     said.push(match (a.within, a.outside) {
-        (0, 0) if a.unplaced > 0 => "No point of this face could be judged.".to_owned(),
+        (0, 0) if a.unplaced + a.no_answer > 0 => "No point of this face could be judged.".to_owned(),
         (0, 0) => format!("No point in the file is taken for this face within {} of the place.", mm(radius)),
         (_, 0) if all == 1 => {
             format!("The only point in the file that is taken for this face lies within the limits{whence}.")
@@ -118,7 +123,7 @@ fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> Strin
         }
     });
     if a.nothing_here && all > 0 {
-        let how = if a.unplaced > 0 { "No point that could be judged" } else { "None of them" };
+        let how = if a.unplaced + a.no_answer > 0 { "No point that could be judged" } else { "None of them" };
         said.push(format!("{how} was measured right at the place."));
     }
     if a.unclear > 0 {
@@ -138,6 +143,13 @@ fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> Strin
             "{} {} not judged: it is in doubt how their scan lies to the others.",
             points(a.unplaced),
             were(a.unplaced)
+        ));
+    }
+    if a.no_answer > 0 {
+        said.push(format!(
+            "{} {} not judged: the search for the nearest point of the nominal had no answer there.",
+            points(a.no_answer),
+            were(a.no_answer)
         ));
     }
     if a.left_out > 0 {
@@ -267,6 +279,7 @@ impl Told {
                         ("farthest", some(a.behind > 0, a.behind_farthest)),
                         ("other_faces", count(a.elsewhere)),
                         ("scan_in_doubt", count(a.unplaced)),
+                        ("no_answer", count(a.no_answer)),
                         ("left_out", count(a.left_out)),
                         ("left_out_outside_limits", count(a.left_out_outside)),
                         ("left_out_worst", some(a.left_out_outside > 0, a.left_out_worst)),
@@ -314,6 +327,8 @@ impl Told {
                     behind_farthest: read(other.get("farthest")).unwrap_or(0.),
                     elsewhere: n(other, "other_faces")?,
                     unplaced: n(other, "scan_in_doubt")?,
+                    // Not in what was kept before there was such a count.
+                    no_answer: n(other, "no_answer").unwrap_or(0),
                     left_out: n(other, "left_out")?,
                     left_out_outside: n(other, "left_out_outside_limits")?,
                     left_out_worst: read(other.get("left_out_worst")).unwrap_or(0.),
@@ -357,6 +372,7 @@ mod tests {
             unclear_farthest: 0.0003,
             behind: 34,
             behind_farthest: 0.01,
+            no_answer: 2,
             could_miss: Some(0.000591),
             sized: true,
             thin: None,
@@ -372,7 +388,8 @@ mod tests {
             told.words(),
             "1 of 212 points in the file that are taken for this face lies outside the limits, in this alignment. 1 point lies up to 0.30 mm off, and the \
              program cannot tell whether it belongs to this face. 34 points were not judged: they lie beside or \
-             behind the part. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
+             behind the part. 2 points were not judged: the search for the nearest point of the nominal had no answer \
+             there. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
              uncertainty nor whether the part also fits another way."
         );
         told.pose = Some(vec!["fits_another_way".to_owned()]);
