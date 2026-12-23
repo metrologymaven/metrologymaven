@@ -17,6 +17,7 @@ mod places;
 mod refusals;
 mod run;
 mod scans;
+mod stated;
 
 use crate::capture::report::{Drawer, Picture};
 use crate::inspection::align::Poses;
@@ -344,6 +345,7 @@ impl Host {
             let part = own.run.record.serial().unwrap_or("This run");
             data.stages.iter_mut().for_each(|(_, label)| part.clone_into(label));
         }
+        data.stated = stated::lines(view, state.tree(), &data, own.is_some())?;
         Ok((comparisons, points, data))
     }
 

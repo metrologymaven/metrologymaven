@@ -96,6 +96,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "BatchResumed",
     "BatchRunRecorded",
     "BatchStarted",
+    "MetadataSet",
     "OperatorAnswered",
     "ProjectOperation",
     "decide.adopt_rule@1",

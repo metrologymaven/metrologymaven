@@ -1284,6 +1284,40 @@ fn a_result_that_was_left_out_is_named_and_can_come_back() {
     assert!(tables("whole").len() > 2);
 }
 
+/// The first page has what a customer looks for first, and says what nobody stated.
+#[test]
+fn the_first_page_says_which_part_who_measured_and_with_what() {
+    let pc = Computer::new("stated");
+    let planes = block(&pc);
+    distance(&pc, "Height", &planes, &LIMITS);
+    let report = new_report(&pc);
+    let first = |name: &str| {
+        let file = format!("{name}.pdf");
+        pc.done(&["report", "export-pdf", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap()).remove(0)
+    };
+    let page = first("nothing");
+    let missing = "Not stated: the part, the drawing, the serial number, who measured and the measuring device.";
+    assert!(page.contains(missing), "{page}");
+
+    let set = |json: &str| pc.done(&["project", "set-metadata", "--target", "project", "--set", json]);
+    set(r#"{"part_number":"4711","drawing_number":"D-12","drawing_revision":"C","serial_number":"SN 8"}"#);
+    let done = set(r#"{"measured_by":"M. Weber","customer":"ACME"}"#);
+    assert_eq!(text(&done, &["metadata", "customer", "text"]), "ACME");
+    let page = first("some");
+    for line in ["Part: 4711", "Drawing: D-12, revision C", "Serial number: SN 8", "Measured by: M. Weber"] {
+        assert!(page.contains(line), "{line}: {page}");
+    }
+    assert!(page.contains("Not stated: the measuring device.") && !page.contains("ACME"), "{page}");
+
+    set(r#"{"device":"CMM 3, probe 2 mm","part_number":null}"#);
+    pc.done(&["journal", "undo"]);
+    assert!(first("undone").contains("Not stated: the measuring device."));
+    pc.done(&["journal", "redo"]);
+    let page = first("redone");
+    assert!(page.contains("Measured with: CMM 3, probe 2 mm") && page.contains("Not stated: the part."), "{page}");
+}
+
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.
 #[test]
 fn a_comparison_belongs_to_the_stage_of_its_scan() {

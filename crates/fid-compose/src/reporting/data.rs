@@ -141,6 +141,8 @@ pub(super) struct Data {
     pub left_out: Vec<LeftOut>,
     /// The results among `values`, and those that somebody left out.
     pub results: [Vec<Shown>; 2],
+    /// The lines about the part and who measured it with what ([`super::stated`]).
+    pub stated: Vec<String>,
     /// What the report is of: `this project`, or `this run` on the branch of a program run.
     pub here: &'static str,
     /// The records of the values that the project has an uncertainty for ([`Value::evaluated`]).
@@ -630,6 +632,7 @@ impl Data {
             files: vec![],
             left_out: vec![],
             results: Default::default(),
+            stated: vec![],
             here: if only.is_some() { "this run" } else { "this project" },
             evaluated: BTreeSet::new(),
             order: BTreeMap::new(),
