@@ -1523,10 +1523,13 @@ fn a_screenshot_has_the_labels_of_its_field() {
     assert_ne!(picture, shot(&field, false).0);
     let counts = |m: &BTreeMap<String, V>| ["all", "covered", "hidden"].map(|k| find(&m["label_counts"], k).cloned());
     assert_eq!(counts(&m), [labels.len() as f64, 0., 0.].map(|n| Some(V::Num(n))));
-    assert!(find(&m["legend"], "remarks").is_none());
+    // The scan is of the outside only, so its walls are seen from behind.
+    let back = "Hatched or dull: back of a surface";
+    assert_eq!(words(find(&m["legend"], "remarks").unwrap()), [back]);
     // From the front the points lie behind a wall of the part: said at the label and in the legend.
     let (behind, m, _) = shot_from(&field, true, "fit:front");
-    assert_eq!(words(find(&m["legend"], "remarks").unwrap()), ["Open mark: point behind the surface"]);
+    let said = words(find(&m["legend"], "remarks").unwrap());
+    assert_eq!(said.iter().filter(|w| *w != back).collect::<Vec<_>>(), ["Open mark: point behind the surface"]);
     if let Ok(to) = std::env::var("BEHIND_PNG") {
         std::fs::write(to, behind).unwrap();
     }
