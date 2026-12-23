@@ -274,6 +274,33 @@ fn a_spline_ball_without_edges() {
     }
 }
 
+/// A sieve: 900 windows in a ring. The time of the check goes with the number of windows, not with its square,
+/// and one window that is turned round is found among them.
+#[test]
+fn a_ring_with_many_windows() {
+    let mut rects = Vec::new();
+    for i in 0..30 {
+        for j in 0..30 {
+            let (u, v) = (TAU * f64::from(i) / 30.0, TAU * f64::from(j) / 30.0);
+            rects.push(Rect::new([u, u + 0.1], [v, v + 0.12], true));
+        }
+    }
+    for turned in [None, Some(437)] {
+        if let Some(r) = turned.and_then(|i: usize| rects.get_mut(i)) {
+            r.hole = false;
+        }
+        let body = torus_face(SKEW, 30.0, 10.0, Sense::Same, &rects, false).unwrap();
+        let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+        let ix = TrimIndex::build(&body, &pc, body.loops()[0].face()).unwrap();
+        let refused = matches!(ix.undecidable(), Some(Undecidable::LoopsDisagree { .. }));
+        assert_eq!(refused, turned.is_some(), "{:?}", ix.undecidable());
+        if turned.is_none() {
+            assert_eq!(classify_uv(&ix, 0.05, 0.06, 1e-8), Ok(TrimClass::Outside));
+            assert_eq!(classify_uv(&ix, 0.15, 0.06, 1e-8), Ok(TrimClass::Inside));
+        }
+    }
+}
+
 /// `x` with `f` done to every vector of its geometry (`true`: a point).
 fn place(x: &J, at: Place) -> J {
     let turned = |v: &J, point: bool| {

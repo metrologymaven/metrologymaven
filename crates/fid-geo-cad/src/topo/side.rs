@@ -22,6 +22,9 @@ use super::trim::TrimSeg;
 
 /// Lines tried through one loop.
 const LINES: usize = 8;
+/// Most strips of [`Strips`], and most of them that one segment is entered in.
+const MAX_STRIPS: usize = 4096;
+const WIDE: f64 = 64.0;
 /// Two crossings are told apart when they are farther from each other than this many times what
 /// the curve tolerance can do.
 const CLEAR: f64 = 4.0;
@@ -42,9 +45,9 @@ pub(crate) enum Fault {
 }
 
 /// A crossing of the boundary with a line of constant `p`.
-pub(crate) struct Hit {
-    pub n: f64,
-    pub enters: bool,
+struct Hit {
+    n: f64,
+    enters: bool,
     /// How far the curve tolerance can move it.
     by: f64,
 }
@@ -80,12 +83,12 @@ impl View<'_> {
         self.s.speeds(at)
     }
 
-    /// The crossings with the line `p = at` in all its copies, in ascending order along `n`
+    /// The crossings of `segments` with the line `p = at` in all its copies, in ascending order along `n`
     /// (within one period where `n` has one).
-    pub fn hits(&self, p: usize, at: f64) -> Option<Vec<Hit>> {
+    fn hits<'s>(&self, p: usize, at: f64, segments: impl Iterator<Item = &'s TrimSeg>) -> Option<Vec<Hit>> {
         let (n, period) = (1 - p, self.periods[p]?);
         let mut out = Vec::new();
-        for g in self.cycle {
+        for g in segments {
             let dp = g.b[p] - g.a[p];
             let (lo, hi) = if dp < 0.0 { (g.b[p], g.a[p]) } else { (g.a[p], g.b[p]) };
             let mut k = floor((lo - at) / period);
@@ -114,7 +117,7 @@ impl View<'_> {
     }
 
     /// Whether the crossings enter and leave by turns; `None` when their order is not clear.
-    pub fn turns(&self, p: usize, hits: &[Hit]) -> Option<bool> {
+    fn turns(&self, p: usize, hits: &[Hit]) -> Option<bool> {
         let mut good = true;
         for w in hits.windows(2) {
             let [a, b] = w else { continue };
@@ -165,24 +168,89 @@ impl View<'_> {
         uv[n] = place;
         Some((uv, inside))
     }
+}
 
-    /// The longest segments of one loop along `p`, at most [`LINES`].
-    fn longest(&self, j: usize, p: usize) -> Vec<&TrimSeg> {
-        let mut out: Vec<&TrimSeg> = Vec::with_capacity(LINES + 1);
-        let long = |g: &TrimSeg| abs(g.b[p] - g.a[p]);
-        for g in self.cycle.iter().filter(|g| g.loop_ix == j && long(g) > 0.0) {
-            let place = out.iter().position(|o| long(g) > long(o)).unwrap_or(out.len());
-            if place < LINES {
-                out.insert(place, g);
-                out.truncate(LINES);
+/// The longest segments of a loop along `p`, at most [`LINES`].
+fn longest(row: &[TrimSeg], p: usize) -> Vec<&TrimSeg> {
+    let mut out: Vec<&TrimSeg> = Vec::with_capacity(LINES + 1);
+    let long = |g: &TrimSeg| abs(g.b[p] - g.a[p]);
+    for g in row.iter().filter(|g| long(g) > 0.0) {
+        let place = out.iter().position(|o| long(g) > long(o)).unwrap_or(out.len());
+        if place < LINES {
+            out.insert(place, g);
+            out.truncate(LINES);
+        }
+    }
+    out
+}
+
+/// The segments of the cycle by where they lie along `p`, so that a line of constant `p` meets few of
+/// them: a face with a thousand holes asks for a thousand lines.
+struct Strips {
+    lo: f64,
+    period: f64,
+    /// Per strip of the period the segments that reach into it, in the order of the cycle.
+    strips: Vec<Vec<usize>>,
+    /// Segments that reach into more than [`WIDE`] strips.
+    wide: Vec<usize>,
+}
+
+impl Strips {
+    fn new(view: &View<'_>, p: usize) -> Option<Strips> {
+        let (lo, period) = (view.domain[p].0, view.periods[p]?);
+        let count = (view.cycle.len() / 8).clamp(1, MAX_STRIPS);
+        let mut out = Strips { lo, period, strips: vec![Vec::new(); count], wide: Vec::new() };
+        for (i, g) in view.cycle.iter().enumerate() {
+            let (a, b) = if g.a[p] < g.b[p] { (g.a[p], g.b[p]) } else { (g.b[p], g.a[p]) };
+            // One strip more on either side: rounding never leaves a segment out.
+            let (from, to) = (out.place(a) - 1.0, out.place(b) + 1.0);
+            if to - from > WIDE {
+                out.wide.push(i);
+                continue;
+            }
+            let mut k = from;
+            while k <= to {
+                let at = out.strip(k);
+                if let Some(s) = out.strips.get_mut(at).filter(|s| s.last() != Some(&i)) {
+                    s.push(i);
+                }
+                k += 1.0;
             }
         }
+        Some(out)
+    }
+
+    /// The number of the strip that holds `x`, counted on beyond the period.
+    fn place(&self, x: f64) -> f64 {
+        floor((x - self.lo) / self.period * self.strips.len() as f64)
+    }
+
+    /// The strip of a number.
+    fn strip(&self, k: f64) -> usize {
+        let n = self.strips.len() as f64;
+        (k - floor(k / n) * n) as usize
+    }
+
+    /// The segments that can meet the line `at`, in the order of the cycle.
+    fn near(&self, at: f64) -> Vec<usize> {
+        let mut out = self.strips.get(self.strip(self.place(at))).cloned().unwrap_or_default();
+        out.extend(&self.wide);
+        out.sort_unstable();
+        out.dedup();
         out
     }
 }
 
-/// The place of a loop, a point beside it, and whether that point is material by the loop's direction.
-pub(crate) type Beside = (usize, [f64; 2], bool);
+/// What the direction of a loop says.
+pub(crate) struct Beside {
+    /// The place of the loop.
+    pub place: usize,
+    /// A point beside it, and whether it is material.
+    pub uv: [f64; 2],
+    pub inside: bool,
+    /// Whether the material goes on to the upper end of `n`, where `n` has no period.
+    pub top: Option<bool>,
+}
 
 /// Whether every loop of the counted cycle has the material on its left (its right on a reversed
 /// face), on a surface with a period (module docs).
@@ -190,35 +258,41 @@ pub(crate) type Beside = (usize, [f64; 2], bool);
 /// Gives for each loop a point beside it and whether it is material by the direction of that loop:
 /// loops that no line has in common can still contradict each other.
 pub(crate) fn loops_agree(view: &View<'_>) -> Result<Vec<Beside>, Fault> {
-    let mut last = None;
     let mut out = Vec::new();
-    for g in view.cycle {
-        let j = g.loop_ix;
-        if last == Some(j) {
-            continue;
-        }
-        last = Some(j);
-        if view.cycle.iter().filter(|g| g.loop_ix == j).all(|g| g.seam) {
+    let mut strips = [None, None];
+    for row in view.cycle.chunk_by(|a, b| a.loop_ix == b.loop_ix) {
+        let Some(place) = row.first().map(|g| g.loop_ix) else { continue };
+        if row.iter().all(|g| g.seam) {
             // Nothing but the joints between seams: no curve.
             continue;
         }
-        let mut clear = None;
+        let mut found = None;
         for p in (0..2).filter(|&p| view.periods[p].is_some()) {
-            for g in view.longest(j, p) {
+            if strips[p].is_none() {
+                strips[p] = Strips::new(view, p);
+            }
+            let Some(strips) = &strips[p] else { return Err(Fault::Unclear) };
+            for g in longest(row, p) {
                 let line = (g.a[p] + g.b[p]) * 0.5;
-                let hits = view.hits(p, line).ok_or(Fault::Unclear)?;
+                let near = strips.near(line);
+                let segments = near.iter().filter_map(|&i| view.cycle.get(i));
+                let hits = view.hits(p, line, segments).ok_or(Fault::Unclear)?;
                 match view.turns(p, &hits) {
-                    Some(true) => clear = view.beside(p, line, &hits).map(|(uv, inside)| (j, uv, inside)),
-                    Some(false) => return Err(Fault::Disagree(j)),
+                    Some(true) => {
+                        let top = hits.last().filter(|_| view.periods[1 - p].is_none()).map(|h| h.enters);
+                        let beside = |(uv, inside)| Beside { place, uv, inside, top };
+                        found = view.beside(p, line, &hits).map(beside);
+                    }
+                    Some(false) => return Err(Fault::Disagree(place)),
                     None => continue,
                 }
                 break;
             }
-            if clear.is_some() {
+            if found.is_some() {
                 break;
             }
         }
-        out.push(clear.ok_or(Fault::Unclear)?);
+        out.push(found.ok_or(Fault::Unclear)?);
     }
     Ok(out)
 }
