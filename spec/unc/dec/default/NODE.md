@@ -50,6 +50,7 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **REQ-UNC.DEC.DEFAULT-007** If the project does not hold the model of an evaluated uncertainty, or no binding connected that model to the characteristic, then the decision shall have the flag `model_not_connected` and shall not be releasable. Who made the model or the binding shall not matter (D-072).
 - **REQ-UNC.DEC.DEFAULT-008** If result files of one plan give different limits for the characteristic, or one gives a limit that another does not, or a limit of one of several cannot be read, then the decision shall have the flag `limits_differ` and shall not be releasable.
 - **REQ-UNC.DEC.DEFAULT-009** While the tolerances of the plan are not compared with the limits in a result file, every decision with such limits shall say so (`limits_checked: result_files_only`).
+- **REQ-UNC.DEC.DEFAULT-010** If the limits of a result are deviations and its value is a whole length, that is, if the nominal value, or without one the value beside a lower limit below zero, lies more than ten times farther out than both limits [factor unverified], then `decide.evaluate_rule@1` shall be refused with `limits_are_deviations` and shall say how to write the limits, because read as sizes they would reject every part.
 
 ## Acceptance criteria
 
