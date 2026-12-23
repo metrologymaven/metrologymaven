@@ -59,6 +59,11 @@ fn main() -> ExitCode {
     if names_command(&args, fid_store::settings::SET_ADMIN_VALUE) {
         return by_hand(&args);
     }
+    let help = args.iter().any(|a| a == "--help" || a == "-h");
+    let nobody_asks = fid_compose::presence_provider(fid_compose::Platform::current()).is_none();
+    if names_command(&args, fid_store::privacy::SET_TELEMETRY_CONSENT) && !help && nobody_asks {
+        return own_consent(&args);
+    }
     if args.first().map(String::as_str) == Some(KERNEL_CALL) {
         return kernel_call(&args[1..]);
     }
@@ -172,6 +177,15 @@ fn by_hand(args: &[String]) -> ExitCode {
     }
     let json = args.iter().any(|a| a == "--json");
     emit(json, &Envelope::failed(fid_store::settings::SET_ADMIN_VALUE, ErrorCode::PolicyRefused, &said, None))
+}
+
+/// `settings.set_telemetry_consent@1` is hidden from everybody who has not confirmed, like the one above. Whoever types it
+/// is told why it does not run and not "unknown command".
+fn own_consent(args: &[String]) -> ExitCode {
+    let said = "a person gives this consent in their own name, and this version of fid cannot ask a person at the \
+                command line yet; nothing was run and nothing is sent (fid settings show-privacy)";
+    let json = args.iter().any(|a| a == "--json");
+    emit(json, &Envelope::failed(fid_store::privacy::SET_TELEMETRY_CONSENT, ErrorCode::PolicyRefused, said, None))
 }
 
 /// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
