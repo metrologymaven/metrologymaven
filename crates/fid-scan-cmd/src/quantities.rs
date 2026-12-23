@@ -12,8 +12,13 @@ const LENGTHS: &[(&str, &str)] = &[
         "changed_inputs[].max_displacement changed_inputs[].steps[].max_displacement \
          changed_inputs[].steps[].removed_distance",
     ),
-    ("compare.surface_actual", "max mean min not_judged.largest_distance"),
-    ("compare.surface_cad", "max mean min not_judged.largest_distance"),
+    ("compare.surface_actual", "max mean min not_judged.largest_distance not_judged.largest_distance_at_least"),
+    (
+        "compare.surface_cad",
+        "loose_edges.largest loose_edges.nominal loose_edges.points[].off max mean min not_judged.largest_distance not_judged.largest_distance_at_least \
+         not_judged.no_answer.places[].centre[] not_judged.no_answer.places[].size \
+         not_judged.no_answer.points[].point[]",
+    ),
     ("compare.surface_bin", "summary[].lower summary[].upper"),
     ("compare.extreme_search", "negative[].position[] negative[].value positive[].position[] positive[].value"),
     ("compare.point_add_label", "anchor[] asked_at_m[] asked_distance_m value"),

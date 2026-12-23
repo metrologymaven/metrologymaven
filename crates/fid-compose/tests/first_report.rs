@@ -1529,15 +1529,24 @@ fn points_beyond_the_search_distance_are_on_the_first_page() {
     let pc = Computer::new("too-far");
     let scan = wedge(&pc);
     let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
-    let below = "60 35 0; 62 35 0.01; 60 37 -5; 62 37 -3";
-    let below = ["geo", "create-point-set", "--name", "low", "--unit", "mm", "--coordinates", below];
-    let below = element(&pc, &below);
-    let compare = ["compare", "surface-actual", "--actual", &below, "--reference", &mesh, "--method", "normal"];
-    pc.done(&[&compare[..], &["--max-distance", "1 mm"]].concat());
+    // No distance is known beyond a kilometre.
+    let clouds = [("known", "60 37 -5"), ("some", "60 37 -5; 60 39 -2000000"), ("unknown", "60 39 -2000000")];
+    for (name, far) in clouds {
+        let points = format!("60 35 0; 62 35 0.01; 62 37 -3; {far}");
+        let below =
+            element(&pc, &["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", &points]);
+        let compare = ["compare", "surface-actual", "--actual", &below, "--reference", &mesh, "--method", "normal"];
+        pc.done(&[&compare[..], &["--max-distance", if name == "unknown" { "4 mm" } else { "1 mm" }]].concat());
+    }
     let id = new_report(&pc);
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "a.pdf"]);
     let shown = pdf_pages(&std::fs::read(pc.base.join("out/a.pdf")).unwrap()).swap_remove(0);
-    let said = "2 measured points of scan comparison 1 were not judged, because the reference is more than 1.0000 mm \
-                away: the farthest is at least 5.0000 mm away.";
-    assert!(shown.contains(said), "{shown}");
+    let why = "not judged, because the reference is more than";
+    for said in [
+        format!("were {why} 1.0000 mm away: the farthest is 5.0000 mm away. The deviations"),
+        format!("were {why} 1.0000 mm away: the farthest is at least 5.0000 mm away. The deviations"),
+        format!("was {why} 4.0000 mm away. The deviations"),
+    ] {
+        assert_eq!(shown.matches(&said).count(), 1, "{said}: {shown}");
+    }
 }
