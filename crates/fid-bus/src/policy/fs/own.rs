@@ -1099,6 +1099,65 @@ mod tests {
         assert!(rows.contains("a link leads from there"), "{rows}");
     }
 
+    /// The path of a folder may itself lead over a link, of the system (`/tmp` and `/var` of macOS) or of the person: a
+    /// home folder on another disk, a linked folder with measurements. It is resolved when the folder is allowed or the
+    /// program starts, and what the link leads to later changes nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_behind_a_link_works() {
+        use std::os::unix::fs::symlink;
+        let ada = User::new("behind");
+        let (disk, other) = (ada.at("disk"), ada.at("other"));
+        for folder in [disk.join("home/Measurements"), disk.join("work"), other.join("home"), other.join("work")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let link = ada.at("linked");
+        symlink(&disk, &link).unwrap();
+        // The home folder is behind the link, and with it the folders of the program.
+        let user = FileStore::new(Scope::User, ada.at("user.json")).unwrap();
+        let machine = FileStore::new(Scope::Machine, ada.at("machine.json")).unwrap();
+        let read = |machine_text: &str, user_text: &str| {
+            let file = |values: &str| format!(r#"{{"format":"fid-settings/1","values":{{{values}}}}}"#);
+            std::fs::write(ada.at("user.json"), file(user_text)).unwrap();
+            std::fs::write(ada.at("machine.json"), file(machine_text)).unwrap();
+            let places = Places { home: Some(link.join("home")), ..Places::default() };
+            Folders::read(&Sources { project: None, user: &user, machine: &machine }, &places).unwrap()
+        };
+        let written = |roots: &Roots, id: &str| {
+            let root = roots.get(&RootId::new(id).unwrap()).unwrap();
+            root.open().unwrap().write(format!("{id}.txt"), id).unwrap();
+            let handle = format!("root:{id}/{id}.txt");
+            assert!(roots.path_of(&handle).unwrap().is_file(), "{handle}");
+        };
+        let first = read("", "").roots();
+        first.make_built_in("root:projects/p").unwrap();
+        written(&first, "projects");
+        assert!(disk.join("home").join(HOME_NAME).join("projects/projects.txt").is_file());
+        // One of the user's, and one of the administrator's.
+        let (list, added, _) =
+            read("", "").add(&new(&link.join("home/Measurements"), RootKind::Export), false).unwrap();
+        let id = added.id().to_string();
+        let admin = format!(
+            r#""bus.folder_limit":"any","bus.fs_roots":[{{"id":"work","kind":"export","path":{:?}}}]"#,
+            link.join("work").to_str().unwrap()
+        );
+        let all = read(&admin, &own(&list)).roots();
+        written(&all, &id);
+        written(&all, "work");
+        assert!(disk.join("home/Measurements").join(format!("{id}.txt")).is_file());
+        assert!(disk.join("work/work.txt").is_file());
+
+        // The link leads to another disk now. Those of the user and of the program stay where they were.
+        std::fs::remove_file(&link).unwrap();
+        symlink(&other, &link).unwrap();
+        for id in [id.as_str(), "projects"] {
+            all.get(&RootId::new(id).unwrap()).unwrap().open().unwrap().write("later", "x").unwrap();
+        }
+        assert!(disk.join("home/Measurements/later").is_file());
+        assert!(disk.join("home").join(HOME_NAME).join("projects/later").is_file());
+        assert_eq!(std::fs::read_dir(other.join("home")).unwrap().count(), 0);
+    }
+
     /// Point 3 of D-131: what the administrator has written holds for everybody.
     #[test]
     fn the_administrator_can_limit_the_folders() {
