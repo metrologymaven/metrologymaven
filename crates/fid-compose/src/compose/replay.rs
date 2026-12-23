@@ -294,6 +294,20 @@ fn session_of(sessions: &BTreeMap<u64, Session>, seq: u64) -> Option<&Session> {
     sessions.range(..=seq).next_back().map(|(_, session)| session)
 }
 
+/// The branch of the agent whose work the entry brings to another branch, if an agent promoted it. The entry
+/// stands on the target, and no entry names the branch of the session that promoted. Any branch of an agent
+/// gives the same entry: a promotion reads the journal and writes to its target.
+fn promoted_by_agent(entry: &VerifiedEntry) -> Option<BranchName> {
+    let header = entry.header();
+    let promotes = matches!(&header.body, HeaderBody::Command(c) if fid_bus::route::is_promotion(&c.id));
+    if !promotes || header.agent_coedited || header.principal.kind != fid_types::PrincipalKind::Agent {
+        return None;
+    }
+    let Some(CValue::Obj(args)) = entry.payload().values.get(&Field::Args) else { return None };
+    let Some(CValue::Str(source)) = args.get("source") else { return None };
+    BranchName::parse(source).ok().filter(|b| b.owner() == fid_journal::branch::Owner::Agent)
+}
+
 /// The command writes a file and changes nothing in the project.
 pub(super) fn only_exports(def: &CommandDef) -> bool {
     def.side_effect == fid_types::SideEffect::W1 && def.fs_effect == FsEffect::WriteRoot
@@ -733,7 +747,7 @@ impl<'a> Replay<'a> {
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
         let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, version };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
-        let on = self.made_on(entry.header())?;
+        let on = self.made_on(entry.header())?.or_else(|| promoted_by_agent(&entry));
         let run = || self.run.command(&entry, on.as_ref(), self.cancel);
         let made = self.again(steps, &entry, &record, outside, writes, run)?;
         let same = made.outputs == recorded.outputs

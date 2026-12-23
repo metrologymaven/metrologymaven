@@ -544,6 +544,11 @@ pub fn build(sources: &[Source], catalogue: &Catalogue) -> Result<Export, BuildE
 }
 
 /// [`build`] over [`SOURCES`].
+///
+/// It is built when the program starts, once per process, and not by a build script. A script would need every
+/// crate that declares a command as a build dependency: 86 of the 120 crates of the program would be compiled
+/// twice, to save less than a tenth of a second at the start (measured in December 2026). What a call needs of
+/// the manifest is kept small instead: `fid_compose::workspace_tree_for` makes the command tree of one noun.
 pub fn build_workspace(catalogue: &Catalogue) -> Result<Export, BuildError> {
     build(&SOURCES, catalogue)
 }

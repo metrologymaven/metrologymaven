@@ -1249,11 +1249,8 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("compare.surface_cad@1", NO_CAD),
     ("compare.thickness_material@1", NO_CAD),
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
-    ("agent.attach_brief@1", NOBODY_LOOKED),
     ("journal.accept_loss@1", "it tells what the project lacked when it ran, which no later one can show"),
-    ("journal.promote_branch@1", MOVES_BRANCHES),
-    ("journal.promote_protected_branch@1", MOVES_BRANCHES),
-    ("journal.request_promote_branch@1", MOVES_BRANCHES),
+    ("journal.promote_protected_branch@1", NEVER_AGAIN),
     ("program.answer_step@1", PROGRAMS),
     ("program.deprecate@1", NEVER_AGAIN),
     ("program.from_journal@1", PROGRAMS),
@@ -1271,12 +1268,9 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("script.register@1", PROGRAMS),
     ("script.release@1", PROGRAMS),
     ("script.unregister@1", PROGRAMS),
-    ("view.reject_proposal@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
     ("unc.propagate_commit@1", NOBODY_LOOKED),
-    ("request.file_request@1", NOBODY_LOOKED),
-    ("request.withdraw_request@1", NOBODY_LOOKED),
-    ("request.reject_request@1", NOBODY_LOOKED),
+    ("request.file_request@1", "the bus files it itself, and a replay runs only what a handler makes"),
     ("sign.export_package@1", NOBODY_LOOKED),
     ("capture.attach_segment@1", NOBODY_LOOKED),
     ("capture.attach_track_segment@1", NOBODY_LOOKED),
@@ -1293,7 +1287,6 @@ const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries ha
 const NEVER_AGAIN: &str = "it is of class W3, and no replay runs one";
 const PROGRAMS: &str =
     "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
-const MOVES_BRANCHES: &str = "it changes branches and not the project, and nobody has checked what it reads";
 const NO_MODEL: &str = "it needs a stored model, which needs a released kernel; `fid` has none yet";
 const NO_ALIGNMENTS: &str =
     "no test here makes the groups or points that it needs, so nobody has shown that it replays";
@@ -1315,9 +1308,12 @@ fn every_command_that_commits_is_replayed_or_named() {
             ["run(", "step(", "made(&mut lab,"].iter().any(|call| before.ends_with(call))
         });
         let fit = matches!(def.id.strip_prefix("fit.ls_"), Some("plane"));
-        // `replay_programs.rs` replays every program command of the list, and fails if one is not run there.
-        let program = id.starts_with("program.") && AUDITED.contains(&id.as_str());
-        let run = called || fit || program;
+        // `replay_programs.rs` and `replay_branches.rs` replay these commands of the list, and fail if one is not
+        // run there.
+        let branches = ["journal.promote_branch@1", "journal.request_promote_branch@1", "view.reject_proposal@1"];
+        let elsewhere = ["program.", "request.", "agent."].iter().any(|noun| id.starts_with(noun))
+            || branches.contains(&id.as_str());
+        let run = called || fit || (elsewhere && AUDITED.contains(&id.as_str()));
         let named = NOT_RUN.iter().any(|(n, _)| *n == id);
         if wired.contains(&id) && !read {
             // The gap of the catalog commands is no lack of an audit, but they are not complete either.

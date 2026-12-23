@@ -143,8 +143,7 @@ impl Any {
     }
 }
 
-/// Checks that each branch gives a report in which nothing differs, and that only promotions, whose inputs
-/// nobody has checked yet (`replay_record.rs`), are not replayed.
+/// Checks that each branch gives a report in which every entry is made again as it is.
 fn replays(base: &Path, proposals: &[Proposal], done: &[String]) {
     let mut t = open(base, Who::Script, OpenMode::Read);
     let checked = send(&mut t, "journal.verify_chain@1", obj(&[])).result.unwrap();
@@ -158,9 +157,7 @@ fn replays(base: &Path, proposals: &[Proposal], done: &[String]) {
         assert!(!entries.is_empty(), "{branch}");
         for entry in entries {
             let said = text_at(entry, &["outcome"]).unwrap();
-            let promotion = text_at(entry, &["command"]).as_deref() == Some("journal.promote_branch@1");
-            let fine = if promotion { said == "NOT_REPLAYABLE" } else { said == "IDENTICAL" };
-            assert!(fine, "{branch}: {entry:?}\n{done:#?}");
+            assert_eq!(said, "IDENTICAL", "{branch}: {entry:?}\n{done:#?}");
         }
     }
 }

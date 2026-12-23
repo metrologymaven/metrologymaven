@@ -167,8 +167,7 @@ fn a_session_header_outdates_no_proposal() {
     assert_eq!(stale, [true, true, true, false]);
 }
 
-/// A promotion is not run again, and neither that nor what it brought to main keeps the rest of main from
-/// being replayed.
+/// A promotion replays, and what it brought to main keeps neither it nor the rest of main from being replayed.
 #[test]
 fn main_replays_after_a_promotion() {
     let base = temp_dir("replay-agents-promoted");
@@ -192,8 +191,8 @@ fn main_replays_after_a_promotion() {
     drop(t);
     let (outcomes, aggregate, report) = replay(&base, "main");
     // What was before it, the promotion, and what came after.
-    assert_eq!(outcomes, ["IDENTICAL", "NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
-    assert_eq!(aggregate, "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(outcomes, ["IDENTICAL"; 3], "{report:?}");
+    assert_eq!(aggregate, "IDENTICAL", "{report:?}");
     assert_eq!(replay(&base, "agent/claude/1").1, "IDENTICAL");
 }
 

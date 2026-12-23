@@ -39,7 +39,7 @@ use crate::policy::projection::RequestId;
 use crate::principal::{
     Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, PrincipalRef, SessionId, SessionKey, SessionTable,
 };
-use crate::route::{BranchState, SessionRouter};
+use crate::route::{is_promotion, BranchState, SessionRouter};
 use crate::validate::CommandTable;
 use fid_canon::{CValue, Digest};
 use fid_journal::append::{AppendRequest, EntryHash};
@@ -421,6 +421,10 @@ fn caller(entry: &VerifiedEntry, made_on: Option<&BranchName>) -> Result<Caller,
             let parsed = BranchName::parse(branch).ok().filter(|b| b.owner() == Owner::Agent);
             let parsed = parsed.ok_or_else(|| match entry.header().agent_coedited {
                 true => bad("what a person let it write there is not replayed"),
+                // It may promote what it did not make itself (D-072), and then no entry names its own branch.
+                false if matches!(&entry.header().body, HeaderBody::Command(c) if is_promotion(&c.id)) => {
+                    bad("the entry does not say on which branch the agent worked")
+                }
                 false => NotRun::Never(format!("an agent principal cannot have made an entry on the branch {branch}")),
             })?;
             let client = branch.split('/').nth(1).unwrap_or_default();
