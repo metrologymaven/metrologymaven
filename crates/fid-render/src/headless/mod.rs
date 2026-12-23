@@ -7,6 +7,7 @@ use crate::{
     shade::{
         mesh::{EdgeCache, ShadeStats},
         oit::Quality,
+        real::{self, Instead, Look, Material, Progress},
     },
 };
 use fid_types::Digest;
@@ -74,17 +75,61 @@ pub struct Options {
     pub absolute_f32_control: bool,
     /// Linear RGBA where nothing is drawn by [`Renderer::render`].
     pub background: [f64; 4],
+    pub look: Look,
+    /// What uncoloured parts look made of in the realistic look.
+    pub material: Material,
+    /// Meshes from this place on are writing over the picture, which the realistic look leaves without light.
+    pub over: usize,
+    /// Colours that the realistic look darkens a little where the sky is hidden, so that a hole does not look closed.
+    pub hollows: real::Hollows,
+    /// A faint shadow on the background under the parts, in the realistic look.
+    pub contact_shadow: bool,
+    /// Light of 1 from everywhere in place of the lamps, to check the realistic look against what can be calculated.
+    pub even_light: bool,
+}
+impl Options {
+    /// A finished picture in the measuring look.
+    pub const REPORT: Self = Self {
+        force_software: false,
+        quality: Quality::REPORT,
+        read_ids: true,
+        absolute_f32_control: false,
+        background: [0., 0., 0., 1.],
+        look: Look::Measuring,
+        material: Material::METAL,
+        over: usize::MAX,
+        hollows: &[],
+        contact_shadow: false,
+        even_light: false,
+    };
 }
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            force_software: false,
-            quality: Quality::REPORT,
-            read_ids: true,
-            absolute_f32_control: false,
-            background: [0., 0., 0., 1.],
+        Self::REPORT
+    }
+}
+
+fn digest_of(
+    meshes: &[fid_view_state::draw::Mesh],
+    points: &[(fid_uuid::Uuid, Vec<fid_view_state::draw::Sprite>)],
+) -> Digest {
+    let mut all = Vec::with_capacity(meshes.len() * 80);
+    for mesh in meshes {
+        all.extend(mesh.digest().as_str().bytes());
+        // The digest of a mesh says nothing about how its triangles are filled.
+        all.extend(mesh.triangles.iter().map(|t| t.paint as u8));
+    }
+    for (id, sprites) in points {
+        all.extend(id.as_bytes());
+        all.extend((sprites.len() as u64).to_le_bytes());
+        for s in sprites {
+            all.extend(s.id.iter().flat_map(|x| x.to_le_bytes()));
+            all.extend(s.position.iter().flat_map(|x| x.to_le_bytes()));
+            all.extend(s.colour.iter().flat_map(|x| x.to_le_bytes()));
+            all.extend(s.size_px.to_le_bytes());
         }
     }
+    Digest::from_bytes(fid_canon::digest_bytes(&all).0)
 }
 
 fn validate_size([w, h]: [u32; 2], limit: u32) -> Result<(), HeadlessError> {
@@ -102,6 +147,13 @@ pub struct Renderer {
     edge_cache: EdgeCache,
     targets: Option<FrameTargets>,
     pub(crate) tier: CapabilityTier,
+    real: std::rc::Rc<std::cell::RefCell<real::Real>>,
+    /// The number that the owner of the scene gave it.
+    revision: Option<u64>,
+    progress: Option<Progress>,
+    instead: Option<Instead>,
+    /// Microseconds that the card took for the last frame of the realistic look.
+    pace: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 impl Renderer {
     pub fn new(software: bool) -> Result<Self, HeadlessError> {
@@ -117,7 +169,17 @@ impl Renderer {
         };
         let graph = FrameGraph::create(source, order, None)?;
         let tier = graph.capability_tier();
-        Ok(Self { graph, edge_cache: EdgeCache::default(), targets: None, tier })
+        Ok(Self {
+            graph,
+            edge_cache: EdgeCache::default(),
+            targets: None,
+            tier,
+            real: Default::default(),
+            revision: None,
+            progress: None,
+            instead: None,
+            pace: Default::default(),
+        })
     }
     /// The device, queue and adapter the renderer draws with.
     pub fn graph(&self) -> &FrameGraph {
@@ -131,7 +193,92 @@ impl Renderer {
     /// edges. The caller gives another number whenever the scene changes; `None` reads every scene.
     pub fn follow_scene(&mut self, revision: Option<u64>) {
         self.edge_cache.follow(revision);
+        self.revision = revision;
     }
+    /// How far the last picture is, when it was drawn in the realistic look. While it is refining, the same call
+    /// again makes it better.
+    pub fn progress(&self) -> Option<Progress> {
+        self.progress
+    }
+    /// Why the last picture has the measuring look although the realistic one was asked for.
+    pub fn instead(&self) -> Option<Instead> {
+        self.instead
+    }
+    /// How long the last finished frame of the realistic look took. Where that would hold a person up who turns
+    /// the part, the caller draws the measuring look until the part stands still.
+    pub fn pace(&self) -> Option<std::time::Duration> {
+        let micros = self.pace.load(std::sync::atomic::Ordering::Relaxed);
+        (micros > 0).then(|| std::time::Duration::from_micros(micros))
+    }
+    fn draw_real(
+        &mut self,
+        scene: &Scene,
+        view: &ViewState,
+        size: [u32; 2],
+        opts: Options,
+        clear: wgpu::Color,
+    ) -> Result<ShadeStats, HeadlessError> {
+        if self.targets.as_ref().is_none_or(|t| [t.width(), t.height()] != size) {
+            self.targets = Some(FrameTargets::new_srgb(&self.graph, size[0], size[1])?);
+        }
+        let targets = self.targets.as_ref().ok_or(HeadlessError::InvalidGeometry)?;
+        let key = match self.revision {
+            Some(n) => real::Key::Revision(n),
+            None => {
+                real::Key::Content(digest_of(scene.meshes.get(..opts.over).unwrap_or(&scene.meshes), &scene.points))
+            }
+        };
+        let writing = real::Key::Content(digest_of(scene.meshes.get(opts.over..).unwrap_or(&[]), &[]));
+        let asked = real::Asked {
+            scene,
+            over: opts.over,
+            writing,
+            view,
+            key,
+            clear,
+            material: opts.material,
+            hollows: opts.hollows,
+            contact: opts.contact_shadow,
+            even: opts.even_light,
+            tier: self.tier,
+            software: self.graph.backend() == Backend::Software
+                || self.graph.adapter_info().device_type == wgpu::DeviceType::Cpu,
+        };
+        let on = (self.graph.device(), self.graph.queue());
+        let before = self.progress.take();
+        let progress = self.real.borrow_mut().prepare(on, targets, &mut self.edge_cache, &asked)?;
+        self.progress = Some(progress);
+        let total = scene.meshes.iter().map(|m| m.triangles.len() as u64).sum();
+        let exaggerated = scene.meshes.iter().map(|m| m.exaggeration).rfind(|e| *e > 1);
+        let stats = ShadeStats { tri_displayed: total, tri_total: total, exaggerated, ..Default::default() };
+        if before == Some(progress) && !progress.is_refining() {
+            return Ok(stats);
+        }
+        self.graph.reset_passes();
+        self.graph.register(PassDecl {
+            id: PassId("realistic"),
+            order: 10,
+            inputs: vec![],
+            outputs: FRAME_TARGETS.to_vec(),
+            run: Box::new(real::RealPass { real: self.real.clone(), view: view.clone(), clear }),
+        })?;
+        let begun = std::time::Instant::now();
+        let submitted = self.graph.render(targets, clear);
+        self.graph.reset_passes();
+        if let Err(e) = submitted {
+            // Nothing of a frame that failed may be taken for a part of the picture.
+            self.real.borrow_mut().clear();
+            self.progress = None;
+            return Err(e.into());
+        }
+        let pace = self.pace.clone();
+        self.graph.queue().on_submitted_work_done(move || {
+            let micros = u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
+            pace.store(micros.max(1), std::sync::atomic::Ordering::Relaxed);
+        });
+        Ok(stats)
+    }
+
     /// Draws into the targets, over `clear`, and reads nothing back.
     pub fn draw(
         &mut self,
@@ -149,6 +296,21 @@ impl Renderer {
         if view.clips.len() > 8 {
             return Err(HeadlessError::TooManyPlanes);
         }
+        self.instead = None;
+        if opts.look == Look::Realistic {
+            self.instead = Instead::of(scene, view);
+            if self.instead.is_none() {
+                match self.draw_real(scene, view, size, opts, clear) {
+                    Err(HeadlessError::MeshTooLarge | HeadlessError::SizeExceedsAdapterLimit) => {
+                        self.instead = Some(Instead::Room);
+                    }
+                    done => return done,
+                }
+            }
+        }
+        self.progress = None;
+        // The targets will have another picture, so the next one in the realistic look begins again.
+        self.real.borrow_mut().forget();
         let draw = upload::prepare(scene, view, size, opts, &mut self.edge_cache)?;
         let mut stats = draw.stats;
         let visibility = pass::culling::Visibility::default();
@@ -210,7 +372,10 @@ impl Renderer {
     ) -> Result<OffscreenImage, HeadlessError> {
         let [width, height] = size;
         let view_digest = view.digest().map_err(|_| HeadlessError::InvalidView)?;
-        let stats = self.draw(scene, view, size, opts, clear)?;
+        let mut stats = self.draw(scene, view, size, opts, clear)?;
+        while self.progress.is_some_and(|p| p.is_refining()) {
+            stats = self.draw(scene, view, size, opts, clear)?;
+        }
         let targets = self.targets.as_ref().ok_or(HeadlessError::InvalidGeometry)?;
         let mut rgba = Vec::new();
         let mut ids = Vec::new();

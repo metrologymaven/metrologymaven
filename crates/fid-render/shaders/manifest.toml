@@ -233,3 +233,108 @@ group = 0
 binding = 1
 name = "depth"
 class = "depth"
+
+[[module]]
+path = "shaders/real.wgsl"
+
+[[module.binding]]
+group = 0
+binding = 0
+name = "camera"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 1
+name = "triangles"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 20
+name = "spread_map"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 21
+name = "mirror_map"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 22
+name = "plain_map"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 23
+name = "shares_map"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 24
+name = "spread_sum"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 25
+name = "mirror_sum"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 26
+name = "plain_sum"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 27
+name = "shares_sum"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 28
+name = "spread_done"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 29
+name = "mirror_done"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 30
+name = "plain_done"
+class = "colour"
+
+[[module.binding]]
+group = 0
+binding = 31
+name = "shares_done"
+class = "colour"
+
+[[module.binding]]
+group = 1
+binding = 0
+name = "frame"
+class = "input"
+
+[[module.binding]]
+group = 1
+binding = 1
+name = "shadow_map"
+class = "depth"
+
+[[module.binding]]
+group = 1
+binding = 2
+name = "shadow_sampler"
+class = "input"

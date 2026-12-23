@@ -103,7 +103,40 @@ fn notes() -> V {
         ("items", field("string", "Note.")),
     ])
 }
+fn look() -> [(&'static str, V); 3] {
+    [
+        (
+            "look",
+            obj([
+                ("type", s("string")),
+                ("enum", list(&["measuring", "realistic"])),
+                (
+                    "description",
+                    s("How it is drawn. realistic: metal in a lit room, to look at and not to measure with. Colours \
+                       of a comparison are never lit, and the picture says which look it has. Default measuring."),
+                ),
+            ]),
+        ),
+        (
+            "all_colours",
+            field(
+                "boolean",
+                "With look realistic: draw every value in the colour of the key. Without it, what lies within the \
+                 middle band of the key is metal, and the key says so.",
+            ),
+        ),
+        (
+            "contact_shadow",
+            field(
+                "boolean",
+                "With look realistic: a faint shadow on the background under the part. It is not in the data, and the \
+                 picture says so. None from below, over a transparent background or where a part is cut.",
+            ),
+        ),
+    ]
+}
 fn animation() -> Spec {
+    let [look, all_colours, contact_shadow] = look();
     let segment = record(
         &["seq", "segment", "manifest"],
         [
@@ -149,6 +182,9 @@ fn animation() -> Spec {
                 ("height", count(1., 65536., "Image height in pixels, 16 to 8192.")),
                 ("background", field("string", "theme, transparent or solid:#rrggbb. Default theme.")),
                 ("supersample", count(1., 4., "Render this many times larger and average down. Default 1.")),
+                look,
+                all_colours,
+                contact_shadow,
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
@@ -184,6 +220,7 @@ fn animation() -> Spec {
     }
 }
 fn screenshot() -> Spec {
+    let [look, all_colours, contact_shadow] = look();
     let overlays = obj([
         ("type", s("object")),
         ("additionalProperties", V::Bool(false)),
@@ -220,6 +257,9 @@ fn screenshot() -> Spec {
                 ("height", count(1., 65536., "Image height in pixels, 16 to 8192.")),
                 ("background", field("string", "theme, transparent or solid:#rrggbb. Default theme.")),
                 ("supersample", count(1., 4., "Render this many times larger and average down. Default 1.")),
+                look,
+                all_colours,
+                contact_shadow,
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),

@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report add-balloon, fid report move-balloon, fid report renumber-balloon, fid report relink-balloon, fid report remove-balloon, fid report list-balloon]
 mcp: [report_add_balloon, report_move_balloon, report_renumber_balloon, report_relink_balloon, report_remove_balloon, report_list_balloon]
 journal: [report.add_balloon@1, report.move_balloon@1, report.renumber_balloon@1, report.relink_balloon@1, report.remove_balloon@1]
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.REG: Balloon register and renumbering
@@ -96,6 +96,7 @@ The register of balloons on a drawing revision: each balloon has a stable ID, a 
 
 ## Open questions
 
+- **No handler yet:** nobody can run the commands of this leaf from `fid`: they are registered, `fid-compose` has no handler for them, and a call answers `handler not wired`. The library and its tests are done; the handlers are open.
 - Should removing a balloon that already has readings be refused? Assumed allowed, because readings are linked to the characteristic, not the balloon; `RPT.FORMS` then reports the characteristic as unballooned.
 
 ## Children

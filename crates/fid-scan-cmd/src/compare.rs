@@ -127,17 +127,33 @@ impl Project {
     }
 }
 
+/// The most points whose bands are listed one by one: a result on the bus holds about a million values.
+const MAX_LISTED: usize = 1_000_000;
+/// The bands of a field. The band of every single point comes only with `summary_only` false, because
+/// there are millions of them on a real scan.
 fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
     let id = a.id("field")?;
     let scalar = p.scalar(id).ok_or_else(|| Error::new("scan.cmp.field_not_found"))?;
     let bands = band::BandSet::new(a.numbers("bands").map_err(|_| Error::new("scan.cmp.bad_band_set"))?, None, None)
         .map_err(|e| Error::new(e.code()))?;
     let selected = p.selection(a, "selection", scalar.source, "geo.selection.stale", Rows::Points)?;
-    let binned =
+    let each = a.has("summary_only") && !a.flag("summary_only");
+    if each && scalar.values.len() > MAX_LISTED {
+        let why = format!(
+            "the field has {} points; their bands are listed one by one only up to {MAX_LISTED}. Leave out \
+             --summary-only false",
+            scalar.values.len()
+        );
+        return Err(Error::with("scan.cmp.too_many_points", why));
+    }
+    let mut binned =
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
+    if !each {
+        binned.bins.clear();
+    }
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let mut report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
-    if let (true, CValue::Obj(members)) = (a.flag("summary_only"), &mut report) {
+    if let (false, CValue::Obj(members)) = (each, &mut report) {
         members.remove("bins");
     }
     Ok(Pending { inputs: vec![], outputs: vec![], report, effect: None })
@@ -362,6 +378,9 @@ pub(super) fn surface_field(
         is_actual,
         a.num("min_valid_normal_fraction").unwrap_or(MIN_NORMALS),
         |target| {
+            if actual == nominal {
+                return Err(refused(format!("--actual and --{role} are the same element")));
+            }
             let provenance = FieldProvenance {
                 method,
                 max_distance_m: a.num("max_distance")?,
@@ -389,9 +408,6 @@ pub(super) fn surface_field(
             Ok((field, far))
         },
     )?;
-    if actual == nominal {
-        return Err(refused(format!("--actual and --{role} are the same element")));
-    }
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
     let report = obj([
         ("valid", CValue::Num(stats.valid as f64)),
