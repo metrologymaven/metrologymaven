@@ -63,6 +63,13 @@ pub(crate) fn not_exported(e: fid_io_reg::env::export::ExportError) -> BusError 
         _ => bad(e),
     }
 }
+/// An import that failed. That the project has no room for what it brings is no fault of the file.
+fn not_imported(e: fid_io_reg::env::import::ImportError) -> BusError {
+    match e.bus_code() {
+        ("internal", "storage") => BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())),
+        _ => bad(e),
+    }
+}
 fn failure(text: impl std::fmt::Display) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text.to_string()))
 }
@@ -278,7 +285,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
-        .map_err(bad)?;
+        .map_err(not_imported)?;
         files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
@@ -337,5 +344,11 @@ mod tests {
         assert_eq!(full.to_string(), "internal/storage");
         assert_eq!(not_exported(ExportError::Io(IoError::TargetExists)).to_string(), "policy/would_overwrite");
         assert_eq!(not_exported(ExportError::BadOptions("x")).to_string(), "validation/schema");
+        // An import keeps what it reads, for which there has to be room.
+        use fid_io_reg::env::import::ImportError;
+        let at = Default::default();
+        let full = not_imported(ImportError::Io(IoError::Io { kind: ErrorKind::StorageFull, at }));
+        assert_eq!(full.to_string(), "internal/storage");
+        assert_eq!(not_imported(ImportError::BadOptions("x")).to_string(), "validation/schema");
     }
 }

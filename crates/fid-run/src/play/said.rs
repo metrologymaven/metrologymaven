@@ -93,6 +93,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             ("The program would read files of the part it was recorded with.", Some("Name the files of this part."))
         }
         "request_filed" => ("The step needs the approval of a person. A request was filed.", None),
+        "scratch_copy_failed" => (
+            "The project has no room for a copy of a file of this part, or cannot write it.",
+            Some("Make room on the disk of the project, then start the part again."),
+        ),
         "serial_missing" => {
             ("The program names a file by the serial, and no serial was given.", Some("Enter the serial."))
         }

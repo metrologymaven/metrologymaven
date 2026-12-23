@@ -370,7 +370,8 @@ impl RunTarget {
         let id = command(crate::inputs::RECORD_INPUTS)
             .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
         let run = CValue::Str(self.run_id.to_string());
-        let params = known.members().chain([("run".to_owned(), run)]).collect();
+        let changed = known.note.as_ref().map(|n| ("changed".to_owned(), CValue::Str(n.text.clone())));
+        let params = known.members().chain([("run".to_owned(), run)]).chain(changed).collect();
         committed(self.send(bus, &Invocation::new(id, CValue::Obj(params)))?)
             .map(|_| ())
             .map_err(|w| ExecError::Bus(BusError::Internal(InternalReason::InvariantViolated, Detail::new(w))))

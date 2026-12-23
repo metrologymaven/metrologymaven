@@ -4379,7 +4379,7 @@ fn a_name_that_a_parameter_gives_follows_the_rules_of_a_resume() {
     assert!(words_of(&std::fs::read(base.join("B.html")).unwrap()).contains("0.0345"));
 }
 
-/// A disk of 64 KiB at `at`, for as long as it is held. `None` where this user may not make one.
+/// A small disk, for as long as it is held.
 #[cfg(target_os = "linux")]
 struct SmallDisk(std::path::PathBuf);
 
@@ -4391,10 +4391,16 @@ impl SmallDisk {
             || run(std::process::Command::new("sudo").arg("-n").args(args))
     }
 
-    fn at(at: std::path::PathBuf) -> Option<SmallDisk> {
+    /// `None` after it has said so.
+    fn at(at: std::path::PathBuf, kib: usize) -> Option<SmallDisk> {
         std::fs::create_dir_all(&at).unwrap();
-        let place = at.to_str().unwrap();
-        SmallDisk::sudo(&["mount", "-t", "tmpfs", "-o", "size=64k,mode=777", "tmpfs", place]).then_some(SmallDisk(at))
+        let (place, size) = (at.to_str().unwrap(), format!("size={kib}k,mode=777"));
+        if SmallDisk::sudo(&["mount", "-t", "tmpfs", "-o", &size, "tmpfs", place]) {
+            return Some(SmallDisk(at));
+        }
+        assert!(std::env::var_os("FID_NEEDS_SMALL_DISK").is_none(), "this user may not mount a disk");
+        eprintln!("skipped: no right to mount a small disk");
+        None
     }
 }
 
@@ -4411,11 +4417,7 @@ impl Drop for SmallDisk {
 #[test]
 fn every_export_says_that_the_disk_is_full() {
     let base = two_parts("programs-small-disk");
-    let Some(small) = SmallDisk::at(base.join("small")) else {
-        assert!(std::env::var_os("FID_NEEDS_SMALL_DISK").is_none(), "this user may not mount a disk");
-        eprintln!("skipped: no right to mount a small disk");
-        return;
-    };
+    let Some(small) = SmallDisk::at(base.join("small"), 64) else { return };
     let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
     let mut t = open(&base, true);
@@ -4464,6 +4466,178 @@ fn every_export_says_that_the_disk_is_full() {
     assert!(tried >= 9, "{tried}");
 }
 
+/// D-125, 15: the disk of the project has no room for the files of a part. The rows stay open, whichever copy failed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_part_whose_file_has_no_room_in_the_project_is_measured_again() {
+    let base = two_parts("programs-project-disk");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = importing(1, INPUT_1);
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    // The files have a column that nobody asks for, so that they need room.
+    let mut any = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut part = || {
+        // Numbers that no compression makes short (xorshift64).
+        let mut long = || {
+            let mut out = String::new();
+            while out.len() < 60 << 10 {
+                any ^= any << 13;
+                any ^= any >> 7;
+                any ^= any << 17;
+                out += &any.to_string();
+            }
+            out
+        };
+        let rows: String = (0..32).map(|i| format!("N{i:02};0,0345;mm;{}\n", long())).collect();
+        let file = format!("characteristic_id;actual;unit;note\n{rows}");
+        std::fs::write(base.join("in/part2.csv"), &file).unwrap();
+        file.len()
+    };
+    std::fs::rename(base.join("p"), base.join("moved")).unwrap();
+    let Some(disk) = SmallDisk::at(base.join("p"), 48 << 10) else { return };
+    let copied = std::process::Command::new("cp").arg("-a").arg(base.join("moved/.")).arg(&disk.0).status();
+    assert!(copied.unwrap().success());
+    // Whichever write finds the disk full, no part is lost.
+    let mut kinds = std::collections::BTreeSet::new();
+    for (step, more) in [0, 16, 48, 96, 144, 250, 500, 800, 1300].into_iter().enumerate() {
+        // Each part is another file, since the project keeps one content once.
+        let left = part() + (more << 10);
+        let fill = |bytes: usize| std::fs::write(disk.0.join("fill"), vec![1; bytes]);
+        let mut size = 48 << 20;
+        while fill(size).is_err() {
+            size -= 64 << 10;
+        }
+        fill(size - left).unwrap();
+        let ask = batch_of(&[&format!("S{step}")]);
+        let ran = send(&mut open(&base, false), "program.run_batch@1", ask);
+        std::fs::remove_file(disk.0.join("fill")).unwrap();
+        let Some(ran) = ran.result else {
+            kinds.insert("the call".to_owned());
+            assert_eq!(states(&resume(&base)), ["succeeded"]);
+            continue;
+        };
+        if states(&ran) == ["failed"] {
+            let Some(CValue::Arr(runs)) = field(&ran, "runs") else { panic!() };
+            kinds.insert(text(&runs[0], "error").chars().take(40).collect());
+            assert_eq!(states(&resume(&base)), ["succeeded"], "{ran:?}");
+        }
+    }
+    assert!(kinds.len() >= 2, "{kinds:?}");
+}
+
+/// Without an ID, a resume takes the batch that was cut off before one whose part could not write its file.
+#[test]
+fn a_batch_that_was_cut_off_comes_before_one_that_could_not_write() {
+    let base = two_parts("programs-cut-first");
+    let mut t = open(&base, true);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let cut = done(send(&mut t, "program.run_batch@1", batch_of(&["A"])));
+    assert_eq!(states(&cut), ["cancelled"]);
+    drop(t);
+    let change_at = Some((2, base.join("B.dfq"), "somebody's".to_owned()));
+    let (mut t, _) = open_desk(&base, false, Script { change_at, ..Script::default() });
+    let other = done(send(&mut t, "program.run_batch@1", batch_of(&["B"])));
+    assert_eq!(states(&other), ["failed"]);
+    drop(t);
+    for batch in [cut, other] {
+        assert_eq!(text(&resume(&base), "batch_id"), text(&batch, "batch_id"));
+    }
+}
+
+/// D-125, 13: a run that goes past a step says nothing of it, so the step is still compared with the run that carried
+/// it out. An import and an export can give other numbers with another `fid` too.
+#[test]
+fn a_run_that_goes_past_a_step_does_not_hide_that_it_may_have_changed() {
+    let base = two_parts("programs-past-a-step");
+    let mut t = open(&base, true);
+    let params = format!(r#"{},{{"name":"write","required":true,"type":"boolean"}}"#, file_param("input_1", "part1"));
+    let choice = format!(
+        r#"{{"branches":[{{"body":[{}],"cond":"write"}}],"else_body":[],"kind":"if","step_id":"{}"}}"#,
+        exporting_to(3, OUT),
+        written_step(2)
+    );
+    let main = format!("{},{choice}", importing(1, INPUT_1));
+    let doc = format!(r#"{MAPPED},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    release(&mut t, &digest);
+    drop(t);
+    let run = |t: &mut Track, write: bool| {
+        let binding = [("input_1", s("root:in/part2.csv")), ("write", CValue::Bool(write))];
+        let ran = done(send(
+            t,
+            "program.run@1",
+            obj(&[("binding", obj(&binding)), ("program", s(WRITTEN)), ("serial", s("S"))]),
+        ));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    let mut t = open_older(&base, Script::default());
+    assert_eq!(run(&mut t, true), "");
+    drop(t);
+    let mut t = open(&base, false);
+    assert!(run(&mut t, false).contains("whether step 1 still calculates as then"));
+    assert_eq!(run(&mut t, false), "");
+    assert!(run(&mut t, true).contains("whether step 3 still calculates as then"));
+    assert_eq!(run(&mut t, true), "");
+}
+
+/// D-125, 14: what an operator entered and what the caller gave are inputs of this part. A value of a variant was
+/// written with the program and is none.
+#[test]
+fn a_run_says_what_came_from_an_answer_or_a_value_and_not_from_a_variant() {
+    let base = two_parts("programs-came-from");
+    let mut t = open(&base, true);
+    let ask = format!(
+        r#"{{"descriptor":{{"fields":[{{"label":"Points","name":"read","response":"text"}}],"format":"operator-v1","prompt":"Read."}},"kind":"operator","step_id":"{}"}}"#,
+        written_step(1)
+    );
+    let set = |n: u32, name: &str, of: &str| {
+        format!(
+            r#"{{"args":{{"coordinates":{{"expr":"{of}"}},"name":{{"literal":"{name}"}},"unit":{{"literal":"mm"}}}},"command":"geo.create_point_set","kind":"invoke","major":1,"step_id":"{}"}}"#,
+            written_step(n)
+        )
+    };
+    let main = [ask, set(2, "a", "read"), set(3, "b", "given")].join(",");
+    let params = r#"{"name":"given","required":true,"type":"string"}"#;
+    let variants = r#"{"binding":{"given":"0 0 0; 1 0 0"},"name":"V"}"#;
+    let read = r#"{"name":"read","type":"string"}"#;
+    let doc = format!(
+        r#""meta":{{"title":"T"}},"params":[{params}],"variants":[{variants}],"variables":[{read}],"subroutines":[],"main":[{main}]"#
+    );
+    let digest = written(&mut t, &base, &doc);
+    drop(t);
+    let rows = |more: (&str, CValue)| {
+        let answers = vec![obj(&[("read", s("0 0 0; 0 2 0"))])];
+        let (mut t, _) = open_desk(&base, true, Script { answers, ..Script::default() });
+        let ran = done(try_out(&mut t, &digest, &[more]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        drop(t);
+        let all = entries(&base.join("p"));
+        let branch = text(&ran, "branch");
+        let end = all.iter().find(|e| e.0 == branch && e.1 == "project.finalise_run").unwrap();
+        let Some(CValue::Arr(rows)) = field(&end.2, "from_inputs") else { panic!("{end:?}") };
+        let mut got: Vec<_> = rows.iter().map(|r| [text(r, "step"), text(r, "parameter"), text(r, "input")]).collect();
+        got.sort();
+        got.dedup();
+        got
+    };
+    let row = |n: u32, input: &str| [written_step(n), "coordinates".to_owned(), input.to_owned()];
+    let answered = row(2, &format!("answer:{}", written_step(1)));
+    let given = obj(&[("given", s("0 0 0; 1 0 0"))]);
+    assert_eq!(rows(("binding", given)), [answered.clone(), row(3, "given")]);
+    assert_eq!(rows(("variant", s("V"))), [answered]);
+}
+
 /// D-125, 13: the commands that need no word about their calculation are commands of a program whose registry row
 /// has none. Every other command without one counts as one of which nobody can tell.
 #[test]
@@ -4480,23 +4654,25 @@ fn a_command_that_calculates_nothing_names_nothing() {
     let nameless = defs.iter().filter(|d| allowed.contains(d.id.as_str()) && d.algorithms.is_empty());
     let nameless: BTreeSet<&str> = nameless.map(|d| d.id.as_str()).filter(|id| !harmless(id)).collect();
     // This list only becomes shorter: a new command that calculates names its calculations in the registry.
-    let known = "accept.check_fixes align.create_frame align.set_parent cloud.estimate_normals \
-        cloud.merge_clouds cloud.orient_normals cloud.register_global cloud.register_pair \
-        cloud.remove_outliers cloud.split_cloud cloud.subsample_count cloud.subsample_curvature \
-        cloud.subsample_grid cloud.subsample_random compare.edge_trim compare.extreme_search \
-        compare.point_add_label compare.point_add_labels_extremes compare.section_compare \
-        compare.section_create compare.section_fit_slice compare.section_slice_cloud \
-        compare.surface_actual compare.surface_bin compare.surface_cad compare.surface_preview \
-        compare.thickness_material compare.thickness_stats compare.thickness_wall geo.build_lod \
-        geo.convert_chunks geo.describe_body geo.evaluate_curve geo.evaluate_surface \
-        geo.extract_nominal geo.invert_point geo.project_points geo.validate_body import.score_fidelity \
-        mesh.check_defects mesh.clip_box mesh.clip_halfspace mesh.close mesh.cut_curve mesh.cut_plane \
-        mesh.cut_selection mesh.delete_selection mesh.fill_hole mesh.fill_holes mesh.invert_normals \
-        mesh.isolate_selection mesh.merge_meshes mesh.polygonize_cloud mesh.polygonize_scans \
-        mesh.refine mesh.remove_noise mesh.remove_spikes mesh.repair mesh.select_curvature \
-        mesh.select_on_surface mesh.select_patch mesh.select_visible mesh.smooth mesh.thin \
-        rdl.check_suite rdl.run_selftest unc.bind_instrument_model unc.bind_model \
-        unc.declare_uncertainty unc.derive_circle_model";
+    let known = "accept.check_fixes accept.import_timing align.create_frame align.set_parent \
+        cloud.estimate_normals cloud.merge_clouds cloud.orient_normals cloud.register_global \
+        cloud.register_pair cloud.remove_outliers cloud.split_cloud cloud.subsample_count \
+        cloud.subsample_curvature cloud.subsample_grid cloud.subsample_random compare.edge_trim \
+        compare.extreme_search compare.point_add_label compare.point_add_labels_extremes \
+        compare.section_compare compare.section_create compare.section_fit_slice \
+        compare.section_slice_cloud compare.surface_actual compare.surface_bin compare.surface_cad \
+        compare.surface_preview compare.thickness_material compare.thickness_stats \
+        compare.thickness_wall export.cad_step export.mesh_3mf export.qif_json export.results_aqdef \
+        export.results_piweb geo.build_lod geo.convert_chunks geo.create_point_set geo.describe_body \
+        geo.evaluate_curve geo.evaluate_surface geo.extract_nominal geo.invert_point geo.project_points \
+        geo.validate_body import.mesh_3mf import.qif_json import.results_aqdef import.results_csv \
+        import.score_fidelity mesh.check_defects mesh.clip_box mesh.clip_halfspace mesh.close \
+        mesh.cut_curve mesh.cut_plane mesh.cut_selection mesh.delete_selection mesh.fill_hole \
+        mesh.fill_holes mesh.invert_normals mesh.isolate_selection mesh.merge_meshes \
+        mesh.polygonize_cloud mesh.polygonize_scans mesh.refine mesh.remove_noise mesh.remove_spikes \
+        mesh.repair mesh.select_curvature mesh.select_on_surface mesh.select_patch mesh.select_visible \
+        mesh.smooth mesh.thin migrate.fill_form migrate.import_form rdl.check_suite rdl.run_selftest \
+        unc.bind_instrument_model unc.bind_model unc.declare_uncertainty unc.derive_circle_model";
     assert_eq!(nameless, known.split_whitespace().collect::<BTreeSet<_>>());
 }
 
@@ -4890,7 +5066,7 @@ fn a_run_says_that_a_step_may_calculate_otherwise_than_before() {
         obj(&[("program", s(id)), ("program_digest", s(digest)), ("trial", CValue::Bool(true))])
     };
     let told = |v: &CValue| text_in(v, "warnings", "message").concat();
-    let changed = "nobody can tell whether step 3 still calculates as then";
+    let changed = "nobody can tell whether steps 1, 3 still calculate as then";
     // Neither a run that did not succeed nor one of another program is the last run.
     let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(4), ..Script::default() });
     let stopped = done(send(&mut t, "program.run@1", trial(&id, &digest)));

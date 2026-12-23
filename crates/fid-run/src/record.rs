@@ -309,10 +309,12 @@ pub struct RunRecord {
     /// The part is measured again, and the names of its files may be taken: each file that is known before the run
     /// starts, with the name that this run gives it.
     pub(crate) other_names: Option<BTreeMap<String, String>>,
-    /// What the last run of the program calculated with ([`crate::recalc`]).
+    /// What the runs of the program before this one calculated with ([`crate::recalc`]).
     pub(crate) last_calculated: Option<Calculated>,
     /// What this one calculated with, from its outcome or, before that, from what it noted; no member of the record.
     pub(crate) calculated: Option<Calculated>,
+    /// What of that is not as before, in words, from what the run noted before a report; no member of the record.
+    pub(crate) changed: Option<String>,
     /// The names of parts and pieces in the results, from its outcome; no member of the record.
     pub(crate) part_names: BTreeSet<String>,
     /// The notes of its outcome; no member of the record.
@@ -431,7 +433,13 @@ impl RunRecord {
         self.from_inputs = event.get("from_inputs").map(read).transpose()?;
         let read = |v| Calculated::read(v).ok_or(RecordError("calculated"));
         self.calculated = event.get("calculated").map(read).transpose()?;
+        self.changed = if let Some(CValue::Str(s)) = event.get("changed") { Some(s.clone()) } else { None };
         Ok(self)
+    }
+
+    /// What its steps so far calculate otherwise than before, in words, if a report is made in the run.
+    pub fn changed(&self) -> Option<&str> {
+        self.changed.as_deref()
     }
 
     /// The elements that steps made from an input of the run; `None` for a run of an older build, which did not
@@ -453,7 +461,7 @@ impl RunRecord {
     /// Whether the run failed because it could not write a file: the disk was full, the folder closed or the name
     /// taken. That says nothing of the part, so a batch that is resumed measures it again (decision D-125, 15).
     pub fn could_not_write(&self) -> bool {
-        const CODES: [&str; 2] = ["internal/storage", "policy/would_overwrite"];
+        const CODES: [&str; 3] = ["internal/storage", "policy/would_overwrite", "scratch_copy_failed"];
         let code = self.failure.as_ref().map(|f| f.code.split(": ").next().unwrap_or_default());
         self.outcome == Outcome::Failed && code.is_some_and(|c| CODES.contains(&c))
     }
@@ -665,6 +673,7 @@ impl RunRecord {
                 Some(v) => Some(Calculated::read(v).ok_or(RecordError("last_calculated"))?),
             },
             calculated: None,
+            changed: None,
             part_names: BTreeSet::new(),
             notes: Vec::new(),
             unrecorded: BTreeSet::new(),
@@ -804,15 +813,24 @@ pub const RECORD_SCHEMA: &str = r#"{
     "last_calculated": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["algorithms", "unnamed"],
+      "required": ["steps"],
       "properties": {
-        "algorithms": {
-          "type": "object",
-          "maxProperties": 200,
-          "additionalProperties": {"type": "array", "items": {"type": "integer", "minimum": 1}}
-        },
-        "fid": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-        "unnamed": {"type": "array", "items": {"type": "integer", "minimum": 1}}
+        "older": {"type": "array", "maxItems": 100000, "items": {"type": "string"}},
+        "steps": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["algorithms", "steps", "unnamed"],
+            "properties": {
+              "algorithms": {"type": "array", "maxItems": 1000, "items": {"type": "string"}},
+              "fid": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+              "steps": {"type": "array", "minItems": 1, "maxItems": 100000, "items": {"type": "string"}},
+              "unnamed": {"type": "boolean"}
+            }
+          }
+        }
       }
     },
     "seen_parts": {"type": "array", "minItems": 1, "maxItems": 20, "uniqueItems": true, "items": {"type": "string"}},
@@ -832,6 +850,29 @@ pub fn record_schema() -> Result<CValue, RecordError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what says nothing of the part leaves its row open. The code is the one that the outcome of a run has.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_run_that_could_not_write_says_so_by_its_code() {
+        let expected = parse(include_bytes!("../../../fixtures/auto/run/bind/expected.json")).unwrap();
+        let CValue::Obj(expected) = expected else { unreachable!() };
+        let CValue::Str(record) = &expected["ac1_record"] else { unreachable!() };
+        let record = RunRecord::from_canonical_bytes(record.as_bytes()).unwrap();
+        let failed = |code: &str, outcome: Outcome| {
+            let mut run = record.clone().with_outcome(outcome);
+            run.failure = Some(Failure { code: code.to_owned(), text: String::new(), step: None });
+            run.could_not_write()
+        };
+        for code in ["internal/storage", "policy/would_overwrite", "scratch_copy_failed", "internal/storage: io"] {
+            assert!(failed(code, Outcome::Failed), "{code}");
+            assert!(!failed(code, Outcome::Succeeded), "{code}");
+        }
+        for code in ["validation/schema", "input_changed", "precondition/false: output_unusable", "internal/other"] {
+            assert!(!failed(code, Outcome::Failed), "{code}");
+        }
+        assert!(!record.with_outcome(Outcome::Failed).could_not_write());
+    }
 
     #[test]
     fn the_usual_name_is_that_of_most_runs() {

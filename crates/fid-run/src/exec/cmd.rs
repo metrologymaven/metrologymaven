@@ -216,7 +216,7 @@ struct TargetBus<'a> {
     reaching: BTreeMap<Uuid7, BTreeMap<String, Inputs>>,
     /// The elements that came from one.
     from_inputs: BTreeSet<FromInput>,
-    /// What the steps calculated with, and what those of the last run of the program did.
+    /// What the steps calculated with, and what is known of them from the runs before.
     calculated: Calculated,
     last: Option<&'a Calculated>,
     place: &'a BTreeMap<Uuid7, usize>,
@@ -483,7 +483,7 @@ impl TargetBus<'_> {
 
     fn known(&self) -> Known {
         let rows: Vec<FromInput> = self.from_inputs.iter().cloned().collect();
-        let changed = self.last.map(|last| crate::recalc::compare(last, &self.calculated));
+        let changed = self.last.map(|last| crate::recalc::compare(last, &self.calculated, self.place));
         let note = changed.as_ref().and_then(told).map(|text| Note { code: ALGORITHM_CHANGED, text });
         Known { from_inputs: crate::inputs::member(&rows), calculated: Some(self.calculated.to_value()), note }
     }
@@ -551,8 +551,8 @@ impl TargetBus<'_> {
                 if entry.is_some() {
                     self.came(step, &events);
                 }
-                if let (Some(def), Some(index)) = (def, self.place.get(&step.step.step_id)) {
-                    self.calculated.step(*index, def, &result, &events);
+                if let Some(def) = def {
+                    self.calculated.step(step.step.step_id, self.bus.sources(), def, &result, &events);
                 }
                 self.elements.made(&result, entry.is_some());
                 self.elements.entry(step.step.step_id, &events);
@@ -730,7 +730,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         sent: Vec::new(),
         reaching,
         from_inputs: BTreeSet::new(),
-        calculated: Calculated { fid: bus.sources(), ..Calculated::default() },
+        calculated: Calculated::default(),
         last: plan.record.last_calculated.as_ref(),
         place: &place,
         noted: None,
@@ -906,5 +906,38 @@ fn start_detail(e: &StartError) -> CValue {
     match e {
         StartError::CheckFailed(r) => r.to_value(),
         StartError::BindingInvalid(_) | StartError::Internal(_) => message(&e.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn value(text: &str) -> CValue {
+        fid_canon::parse(text.as_bytes()).unwrap()
+    }
+
+    /// Some commands name an element by what it is computed from. Then it can be in the project already, and the step
+    /// made it all the same.
+    #[test]
+    fn an_element_that_was_there_is_made_again() {
+        let (known, new) = ("0190d000-0000-7000-8000-0000000000aa", "0190d000-0000-7000-8000-0000000000bb");
+        let own = Own { before: BTreeSet::from([digits(known)]), ..Own::default() };
+        let step = Uuid7::from_parts(1, [1; 10]);
+        let event = |body: &str| value(&format!(r#"{{"body":{body},"type":"x"}}"#));
+        let made = |body: String| own.fresh(step, &[event(&body)]).into_iter().collect::<Vec<_>>();
+        assert_eq!(made(format!(r#"{{"cloud":"{known}","made":"{new}"}}"#)), [new]);
+        let named = format!(r#"{{"cloud":"{known}","record":{{"project_outputs":[{{"element":"{known}"}}]}}}}"#);
+        assert_eq!(made(named), [known]);
+    }
+
+    #[test]
+    fn a_scan_result_of_another_version_has_advice() {
+        let refused = BusError::Precondition(PreconditionReason::False, Detail::new("scan.replay_mismatch"));
+        let said = advice("compare.surface_cad", &BTreeMap::new(), &refused).unwrap();
+        assert!(said.contains("another version") && said.contains("program.import_draft"), "{said}");
+        let other = BusError::Precondition(PreconditionReason::False, Detail::new("scan.no_overlap"));
+        assert_eq!(advice("compare.surface_cad", &BTreeMap::new(), &other), None);
     }
 }

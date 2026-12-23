@@ -348,6 +348,7 @@ pub fn prepare_run(
         other_names: None,
         last_calculated: None,
         calculated: None,
+        changed: None,
         part_names: BTreeSet::new(),
         notes: Vec::new(),
         unrecorded: BTreeSet::new(),

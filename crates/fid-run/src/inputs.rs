@@ -33,7 +33,7 @@ pub(crate) const DEF: &str = r#"{
  "description":"Notes on the run's own branch which elements its steps made from its inputs so far and what they calculated with, before a step makes a report. The process that runs the program issues it.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["run"],
   "examples":[{"from_inputs":[],"run":"0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"}],
-  "properties":{"calculated":{CALCULATED},"from_inputs":{ROWS},"run":{"type":"string","description":"The run, by its run_id."}}},
+  "properties":{"calculated":{CALCULATED},"changed":{"type":"string","minLength":1,"maxLength":500,"description":"What of it is not as in the runs before, in words, for the report."},"from_inputs":{ROWS},"run":{"type":"string","description":"The run, by its run_id."}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string"}}},
  "side_effect":"W2","mcp_projection":"never","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunInputsRecorded"],"algorithms":[],"exposure":["cli"],

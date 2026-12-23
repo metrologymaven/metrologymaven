@@ -693,6 +693,7 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         let run = runs.get_mut(&id).filter(pending).filter(|_| own(id));
         let run = run.ok_or_else(|| refuse("the inputs do not follow from their entry"))?;
         (run.from_inputs, run.calculated) = (from_inputs, calculated);
+        run.changed = text(body.get("changed")).map(str::to_owned);
         return Ok(());
     }
     let outcome = text(body.get("outcome")).and_then(Outcome::parse).ok_or_else(|| refuse("no outcome"))?;
@@ -775,7 +776,7 @@ fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
-    /// What the last run of the program that `record` is of calculated with.
+    /// What is known of the steps of the program that `record` is of: from its last run, and from what that one knew.
     fn last_calculated(
         &self,
         record: &RunRecord,
@@ -787,18 +788,16 @@ impl Start {
             r.program_id == record.program_id && r.run_id < record.run_id && r.outcome == Outcome::Succeeded && counts
         };
         let Some(last) = runs.values().rev().find(ended) else { return Ok(None) };
-        if last.calculated.is_some() {
-            return Ok(last.calculated.clone());
+        let known = last.last_calculated.clone().unwrap_or_default();
+        if let Some(own) = &last.calculated {
+            return Ok(Some(known.after(own)));
         }
         // A run of an older build has not noted it. What the events of its steps name is what is left.
         let project = self.0.as_ref();
         let (branch, metas) = (run_branch(last.run_id), project.metas()?);
-        let mut named = BTreeSet::new();
         let steps = project.history(&branch)?;
         let own = steps.iter().filter(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
-        own.flat_map(|c| &c.events).for_each(|e| crate::recalc::named_in(e, &mut named));
-        let algorithms = named.into_iter().map(|id| (id, BTreeSet::new())).collect();
-        Ok(Some(Calculated { fid: None, algorithms, unnamed: BTreeSet::new() }))
+        Ok(Some(known.after(&Calculated::of_older_build(own.flat_map(|c| &c.events)))))
     }
 
     fn answer(

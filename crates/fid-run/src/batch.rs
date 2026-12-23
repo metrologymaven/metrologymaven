@@ -874,8 +874,9 @@ fn resume(
     let left = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final());
     let named = text(o.get("batch")).and_then(Uuid7::parse);
     // Without an ID the batch that was cut off, since its caller never saw one. One that only has
-    // entries that could not start ended with an answer, so it comes after.
-    let cut = |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final() && e.error.is_none());
+    // entries that could not start or could not write a file ended with an answer, so it comes after.
+    let cut =
+        |b: &Batch, runs: &Runs| b.entries(runs).iter().any(|e| !e.is_final() && e.error.is_none() && !e.not_written);
     let found = match named {
         Some(id) => batch_with_runs(project, view, |b, _| b.id == id)?,
         None => match batch_with_runs(project, view, cut)? {
