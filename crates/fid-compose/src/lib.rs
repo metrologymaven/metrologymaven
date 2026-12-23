@@ -43,6 +43,7 @@ mod lifecycle;
 mod managed;
 pub mod mcp;
 mod pins;
+mod places;
 pub mod presence;
 mod programs;
 mod proposals;
@@ -73,15 +74,18 @@ pub use compose::{
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
 pub use fid_bus::port::CallCanceller;
-pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
+pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NEIGHBOUR_COLOUR, NO_DATA_COLOURS};
+pub use fid_scan_cmd::default_number;
 pub use host::{
-    open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
-    HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    is_folder_name, open_json_input, port_kind_for, presence_provider, process_label, process_os_user,
+    roots_from_settings, HostError, HostMessages, HostPort, HostTransport, InProcessHost, Platform, ProjectRef,
+    PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use jobs::{job_owner, JobPool};
 pub use ledger::Ledger;
 pub use managed::{has_a_default_of_the_computer, machine_settings_findings, MACHINE_SETTINGS_ERROR};
+pub use places::Places;
 pub use reads::Commands;
 pub use runs::RunDesk;
 #[doc(hidden)]
@@ -91,4 +95,7 @@ pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
-pub use views::interactive::{Applied, DisplayFrame, Displays, Extreme, KeyRow, Made, MappedField};
+pub use views::interactive::{
+    beginnings, neighbour_colour, Applied, DisplayFrame, Displays, Extreme, Fit, KeyRow, Made, MappedField, Moves,
+    Rooms, BODY,
+};

@@ -31,7 +31,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
-pub(crate) use reports::book;
+pub(crate) use reports::{book, list as list_reports};
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 

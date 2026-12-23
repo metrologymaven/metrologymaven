@@ -3,8 +3,8 @@
 #![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use fid_shell::{
-    evaluate_rail, AxRole, DockHost, ElementState, InspectionOptions, PanelHost as _, PanelScaleContext, RailSpec,
-    ResultOutcome, StepState, TreeRowModel, WorkflowRail,
+    evaluate_rail, AxRole, DockHost, ElementState, InspectionOptions, PanelHost as _, PanelScaleContext, RailFacts,
+    RailSpec, ResultOutcome, StepState, TreeRowModel, WorkflowRail,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -97,6 +97,44 @@ fn an_outdated_match_is_never_done() {
     // The query of the step asks for decided results; one that went stale still counts.
     doc.push(result(2, ResultOutcome::Stale));
     assert_eq!(third(&doc), Outdated);
+}
+
+/// REQ-005: a later success stands for the step, and what failed before is still said.
+#[test]
+fn a_replaced_failure_is_no_state_of_its_step() {
+    let mut doc = document();
+    let mut old = alignment(ResultOutcome::NotEvaluated);
+    old.entity_id = "00000000-0000-8000-8000-0000000000f1".into();
+    old.state = ElementState::Failed;
+    doc.push(alignment(ResultOutcome::NotEvaluated));
+    let replaced = std::collections::BTreeSet::from([old.entity_id.clone()]);
+    let replaced = RailFacts { replaced, ..Default::default() };
+    doc.insert(0, old);
+    let mut rail = WorkflowRail::new(spec());
+    rail.update(&doc);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Failed, false));
+    rail.update_with(&doc, &replaced);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Done, true));
+    // Without the success nothing is done.
+    doc.pop();
+    rail.update_with(&doc, &replaced);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Todo, false));
+}
+
+/// REQ-006: results that do not cover what the step before made are not all there is to do.
+#[test]
+fn a_step_that_is_behind_the_one_before_it_is_not_done() {
+    let doc = vec![alignment(ResultOutcome::NotEvaluated)];
+    let step = spec().steps[1].id.clone();
+    for (behind, partly) in [(Todo, true), (Outdated, false)] {
+        let more = RailFacts { behind: [(step.clone(), behind)].into(), ..Default::default() };
+        let mut rail = WorkflowRail::new(spec());
+        rail.update_with(&doc, &more);
+        assert_eq!((rail.statuses()[1].state, rail.statuses()[1].partly), (behind, partly));
+        // Without a result of its own it is simply to do.
+        rail.update_with(&[], &more);
+        assert_eq!((rail.statuses()[1].state, rail.statuses()[1].partly), (Todo, false));
+    }
 }
 
 #[test]

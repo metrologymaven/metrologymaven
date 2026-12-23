@@ -14,16 +14,30 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+pub mod chooser;
 pub mod details;
 pub mod dialog;
 pub mod error;
+pub mod files;
+pub mod findings;
+mod fits;
+mod guide;
 pub mod input;
+mod kept;
 mod names;
+mod notice;
 pub mod paint;
+mod place;
+pub mod plain;
 pub mod pointer;
 pub mod present;
+mod refusal;
+pub mod remove;
+mod scale;
 pub mod session;
+pub mod start;
 pub mod still;
+pub mod system;
 mod triad;
 pub mod view3d;
 pub mod window;

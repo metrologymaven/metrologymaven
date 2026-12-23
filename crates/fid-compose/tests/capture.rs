@@ -755,12 +755,12 @@ fn a_field_of_another_stage_is_not_drawn() {
         assert!(format!("{e:?}").contains("field_outdated"), "{e:?}");
     }
     assert_eq!(journal_headers(&dir).len(), before);
-    // A picture of the whole project is still made, and says it.
-    // Two elements with five doubts take more room than 320 by 240 pixels have.
+    // A picture of the whole project is still made, and says it. The scan does not lie in this stage, so it is not in
+    // the picture. What was made from it still is, and should go too: nothing would be left to see then.
     let command = CommandId::parse(RENDER).unwrap();
     let params = turntable(4., &[("start_view", text("fit:top"))]);
     let reply = files_host(&base).into_port().call(&BusCall { command, params, dry_run: true });
-    assert!(format!("{reply:?}").contains("make it larger"), "{reply:?}");
+    assert!(format!("{reply:?}").contains("DryRun"), "{reply:?}");
     let large = [("width", n(640.)), ("height", n(480.))];
     assert!(notes(&base, &large).contains(&"data changed since the comparison".to_owned()));
     go(0);

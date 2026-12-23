@@ -190,6 +190,8 @@ impl Painter<'_> {
             let shift = (column.width - column.rest - before).max(0.);
             inner = Rect::new(rect.x + shift, rect.y, rect.w - shift, rect.h);
         }
+        self.signed = node.role == UiRole::Status;
         self.label(text(node), self.face(node), d.font, inner, ink, clip.intersect(rect));
+        self.signed = false;
     }
 }

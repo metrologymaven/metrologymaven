@@ -24,10 +24,10 @@ pub mod search;
 pub use forms::{
     check_manifest_forms, is_valid_entity_id, is_valid_root_handle, param_label_message_id, AlwaysEnabledFormEvaluator,
     CommandForm, ConditionalConstraint, DisplayUnitPrefs, EmptySelectionSource, EntityRef, EntityType, FieldKind,
-    FieldValue, FormFieldSpec, FormPreconditionEvaluator, FormPrincipalPolicy, FormSpec, FormSubmitOutcome,
-    FormValidationError, FormValidationKind, ManifestFormAudit, ManifestFormFinding, NumericBounds, QuantityCatalog,
-    QuantityKindSpec, QuantityUnitSpec, SelectionSource, StaticSelectionSource, StringConstraints, StringFormat,
-    UnionKind, UnionVariantSpec, UnitFactor, UnsupportedConstruct, GEO_FRAME_PI_HEX, MAX_ARRAY_ITEMS_UI,
+    FieldValue, FormChoice, FormFieldSpec, FormHelp, FormPreconditionEvaluator, FormPrincipalPolicy, FormSpec,
+    FormSubmitOutcome, FormValidationError, FormValidationKind, ManifestFormAudit, ManifestFormFinding, NumericBounds,
+    QuantityCatalog, QuantityKindSpec, QuantityUnitSpec, SelectionSource, StaticSelectionSource, StringConstraints,
+    StringFormat, UnionKind, UnionVariantSpec, UnitFactor, UnsupportedConstruct, GEO_FRAME_PI_HEX, MAX_ARRAY_ITEMS_UI,
     MAX_ENTITY_ID_BYTES, MAX_FORM_FIELDS, MAX_QUANTITY_CATALOGUE_BYTES, MAX_QUANTITY_KINDS, MAX_SAFE_JSON_INT,
     MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_TEXT_INPUT_BYTES, MAX_UNITS_PER_KIND, PALETTE_FORM_PANEL_ID,
     QUANTITY_CATALOGUE_FORMAT, QUANTITY_KINDS_FORMAT,
@@ -42,10 +42,10 @@ pub use keymap::{
 };
 pub use search::{
     command_title_message_id, normalize_precondition_message_id, AlwaysEnabledEvaluator, CommandPalette,
-    ContextGeneration, PaletteCommandDef, PaletteEntry, PaletteExecution, PaletteIndex, PaletteScope, PreconditionDecl,
-    PreconditionError, PreconditionEvaluator, PreconditionFailure, ReasonMessage, RecencyList, RecencyLoadReport,
-    StaticPreconditionEvaluator, DEFAULT_MAX_VISIBLE_ROWS, MAX_CANDIDATE_TEXT_CHARS, MAX_MANIFEST_BYTES,
-    MAX_MANIFEST_COMMANDS, MAX_MANIFEST_DEPTH, MAX_PRECONDITIONS_PER_COMMAND, MAX_QUERY_BYTES, MAX_QUERY_CHARS,
-    MAX_QUERY_TOKENS, MAX_RECENCY_DEPTH, MAX_RECENCY_ENTRIES, MAX_RECENCY_FILE_BYTES, MAX_SYNONYMS_PER_COMMAND,
-    MAX_VISIBLE_ROWS_CAP, PALETTE_PANEL_ID, RECENCY_FORMAT_ID, RECENCY_FORMAT_VERSION,
+    ContextGeneration, PaletteCommandDef, PaletteEntry, PaletteExecution, PaletteGuide, PaletteIndex, PaletteScope,
+    PreconditionDecl, PreconditionError, PreconditionEvaluator, PreconditionFailure, ReasonMessage, RecencyList,
+    RecencyLoadReport, StaticPreconditionEvaluator, DEFAULT_MAX_VISIBLE_ROWS, MAX_CANDIDATE_TEXT_CHARS,
+    MAX_MANIFEST_BYTES, MAX_MANIFEST_COMMANDS, MAX_MANIFEST_DEPTH, MAX_PRECONDITIONS_PER_COMMAND, MAX_QUERY_BYTES,
+    MAX_QUERY_CHARS, MAX_QUERY_TOKENS, MAX_RECENCY_DEPTH, MAX_RECENCY_ENTRIES, MAX_RECENCY_FILE_BYTES,
+    MAX_SYNONYMS_PER_COMMAND, MAX_VISIBLE_ROWS_CAP, PALETTE_PANEL_ID, RECENCY_FORMAT_ID, RECENCY_FORMAT_VERSION,
 };

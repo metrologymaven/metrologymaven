@@ -119,6 +119,7 @@ fn generated_form_only_commits_to_the_draft() {
                 .map(|(i, position)| Sprite { id: [1, i as u32], position, colour: [1.; 3], size_px: 4 })
                 .collect(),
         )],
+        lines: vec![],
     };
     let image = gpu.render(&scene, &view, [301, 301], Options { force_software: true, ..Default::default() }).unwrap();
     let mut ids = IdTable::new();

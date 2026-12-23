@@ -93,6 +93,23 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
     values.collect()
 }
 
+/// Where the project view has the name of the file that an element was read from.
+pub(crate) fn source_file_key(element: &Uuid) -> Result<EntityId, BusError> {
+    EntityId::new(&format!("source_file:{element}"))
+}
+
+/// The name of the file for each element of an import. A name is no part of what was read, so an import
+/// without one is not refused.
+pub(crate) fn source_files(body: &CValue) -> Result<Vec<(EntityId, CValue)>, BusError> {
+    let record = fields(get(fields(body)?, "record")?)?;
+    let named = || text(fields(record.get("provenance")?).ok()?, "source_name").ok();
+    let handle = || text(record, "source").ok()?.rsplit('/').next();
+    let Some(file) = named().or_else(handle).filter(|f| !f.is_empty()) else { return Ok(Vec::new()) };
+    let Arr(entities) = get(record, "entities")? else { return Err(failure("imported entities expected")) };
+    let ids = entities.iter().filter_map(|e| if let Str(id) = e { Uuid::parse(id).ok() } else { None });
+    ids.map(|id| Ok((source_file_key(&id)?, Str(file.to_string())))).collect()
+}
+
 /// The record in the event of an import, by the digest of its provenance.
 pub(crate) fn import_record(body: &CValue) -> Result<(EntityId, &CValue), BusError> {
     let record = get(fields(body)?, "record")?;

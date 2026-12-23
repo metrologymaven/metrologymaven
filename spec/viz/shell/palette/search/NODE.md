@@ -30,7 +30,7 @@ The keyboard-first entry to everything: a palette that lists every registry comm
 
 ## Scope
 
-**In:** palette panel and overlay; candidate set from the manifest filtered by the app's enabled namespaces; fuzzy ranking; recent list stored locally; enabled state and reason via FPL precondition evaluation; execution through `ShellBus`; accessible list semantics.
+**In:** palette panel and overlay; candidate set from the manifest filtered by the app's enabled namespaces; ranking by words, names and synonyms; what comes first and what is left out, as the application says; recent list stored locally; enabled state and reason via FPL precondition evaluation; execution through `ShellBus`; accessible list semantics.
 **Out:** argument forms (`VIZ.SHELL.PALETTE.FORMS`); menus and key bindings (`VIZ.SHELL.PALETTE.KEYMAP`); the registry (`CORE.REG`); agent invocation (`AUTO.MCP`).
 
 ## Requirements
@@ -41,6 +41,9 @@ The keyboard-first entry to everything: a palette that lists every registry comm
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-004** Executing a command from the palette shall submit the same registry command ID and parameters through `ShellBus` as the menu, CLI and MCP would, with no palette-only path.
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-005** The palette shall open within 100 ms of its shortcut and filter 2 000 commands within 16 ms per keystroke on H1 [unverified].
 - **REQ-VIZ.SHELL.PALETTE.SEARCH-006** Every palette entry shall carry the `command` attribute in the accessibility tree.
+- **REQ-VIZ.SHELL.PALETTE.SEARCH-007** Without a query, the palette shall list the commands that the application names for the present state of the project before all others, in that order, where they can run. With a query, those of them whose title has every word of it shall come first.
+- **REQ-VIZ.SHELL.PALETTE.SEARCH-008** The palette shall leave out the commands that the application names as meant for developers and operators, unless the query begins their ID with its whole area or is their title.
+- **REQ-VIZ.SHELL.PALETTE.SEARCH-009** A query word shall match a command where a word of its title, ID or synonyms begins with it; only when it matches no command so shall a part of such a word, or the beginning of a word of the description, match.
 
 ## Acceptance criteria
 
@@ -49,12 +52,15 @@ The keyboard-first entry to everything: a palette that lists every registry comm
 - **AC-3** Given the same query and recency twice, then the ranked lists are identical.
 - **AC-4** Given execution of a no-parameter command from the palette and the same command via the CLI on a copy of the project, then the two journal entries differ only in principal, session and time fields.
 - **AC-5** Given the accessibility inspection, then each entry has role list item, its title as name and the `command` attribute.
+- **AC-6** Given a project with a comparison, when the palette opens in the desktop application, then the commands for colours and reports stand first, and given an empty project then the import commands do.
+- **AC-7** Given the desktop application, when `smooth` is typed, then `mesh.smooth@1` is the only match; `manifest` finds no command of `registry`, and `registry.` finds them.
+- **AC-8** Given a query whose letters occur in a title only scattered, then it matches nothing.
 
 ## Design
 
 - **Registry command(s):** none of its own.
 - **Data structures:** `PaletteEntry { command: CommandId, title: MessageId, class, enabled: Result<(), ReasonMessage> }`; local recency file in the user profile (UI state, not a setting; contains command IDs only).
-- **Algorithm:** subsequence fuzzy score over localised title, English title and ID; tie by recency then ID; precondition evaluation via `CORE.REG.DEF.PRED` interpreter with the current context; execution opens FORMS when the command has required parameters, else submits.
+- **Algorithm:** score over the words of the localised title, English title, ID and synonyms, in two passes (the beginnings of words, then parts of words and the words of descriptions); letters that are scattered over a text are no match; tie by recency then ID; the application gives a `PaletteGuide { first, by_name }`; precondition evaluation via `CORE.REG.DEF.PRED` interpreter with the current context; execution opens FORMS when the command has required parameters, else submits.
 - **Errors:** `PreconditionError` shown as disabled with an error reason.
 - **Determinism:** D0 (ranking).
 - **Performance budget:** REQ-005.
@@ -66,7 +72,7 @@ The keyboard-first entry to everything: a palette that lists every registry comm
 
 ## Build prompt
 
-> In crate `fid-shell`, add `palette::search`: a command palette listing all GUI-visible registry commands of the app's enabled namespaces, with title, ID and class; enabled state from FPL precondition evaluation and the reason message when disabled; deterministic local fuzzy ranking with a local recency list (no network); execution through `ShellBus` exactly like menus, CLI and MCP (open the generated form when parameters are required). Entries carry the `command` accessibility attribute. Tests AC-1..AC-5 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §3, §8; C3, C7.
+> In crate `fid-shell`, add `palette::search`: a command palette listing all GUI-visible registry commands of the app's enabled namespaces, with title, ID and class; enabled state from FPL precondition evaluation and the reason message when disabled; deterministic local ranking by words with a local recency list (no network); execution through `ShellBus` exactly like menus, CLI and MCP (open the generated form when parameters are required). Entries carry the `command` accessibility attribute. Tests AC-1..AC-8 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §3, §8; C3, C7.
 
 ## Open questions
 

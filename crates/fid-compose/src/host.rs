@@ -56,6 +56,7 @@ use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
+use fid_store::layout::DB_COMPANIONS;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
@@ -264,6 +265,11 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
+/// Whether a project folder can have this name on every system (`CORE.BUS.POL.FS`).
+pub fn is_folder_name(name: &str) -> bool {
+    fid_bus::policy::fs::plain_segment(name)
+}
+
 /// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that is not valid, or a file that somebody else than an administrator can
 /// change ([`fid_store::settings::FileStore::machine`]), gives no roots: every handle is refused, with
 /// that reason (D-101).
@@ -359,6 +365,8 @@ pub struct InProcessHost {
     display_units: (Units, Vec<String>),
     /// Whether there is a way to confirm that a person is present.
     asks_a_person: bool,
+    /// Whether opened projects go on the list of recent ones.
+    remembers: bool,
     desk: Box<dyn RunDesk>,
 }
 
@@ -487,6 +495,7 @@ impl InProcessHost {
             machine_ignored: Vec::new(),
             display_units: Default::default(),
             asks_a_person,
+            remembers: false,
             desk: Box::new(Quiet),
         })
     }
@@ -574,6 +583,38 @@ impl InProcessHost {
     /// Whether the port is still open.
     pub fn is_port_open(&self) -> bool {
         self.port.is_some()
+    }
+
+    /// Puts the projects that this host opens on the user's list of recent projects, as
+    /// `project.open_project@1` does. For an application in which a person opens them; a command that
+    /// names its project with every call does not.
+    pub fn remembering(mut self) -> Self {
+        self.remembers = true;
+        self
+    }
+
+    /// The folder of this user for what a window keeps of the projects that a person opens: beside the list of the
+    /// recent ones, and like that only for a host that remembers them.
+    pub fn window_folder(&self) -> Option<PathBuf> {
+        let list = self.composition.recent_projects().filter(|_| self.remembers)?;
+        Some(list.parent()?.join("window"))
+    }
+
+    /// Where the approved folders are.
+    pub fn places(&self) -> crate::Places {
+        crate::Places::of(&self.roots)
+    }
+
+    /// The names of the folders in which projects can be made, as they were approved.
+    pub fn export_roots(&self) -> Vec<String> {
+        self.roots_of(fid_bus::policy::fs::RootKind::Export)
+    }
+    /// The names of the folders from which files can be imported.
+    pub fn import_roots(&self) -> Vec<String> {
+        self.roots_of(fid_bus::policy::fs::RootKind::Import)
+    }
+    fn roots_of(&self, kind: fid_bus::policy::fs::RootKind) -> Vec<String> {
+        self.roots.iter().filter(|r| r.kind() == kind).map(|r| r.id().as_str().to_string()).collect()
     }
 
     /// Whether a project is open.
@@ -681,6 +722,7 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
+        let store = opened.scan_store();
         let (uuid, found) = opened.lock_warnings();
         self.composition.warnings().lock_taken(uuid, found);
         let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
@@ -705,7 +747,24 @@ impl InProcessHost {
             return Err(raw_path_refused());
         }
         self.project = Some(guard);
+        if let (true, ProjectRef::Handle(handle), Some(path)) =
+            (self.remembers, &project, self.composition.recent_projects())
+        {
+            crate::lifecycle::remember(path, handle, &store);
+        }
         Ok(())
+    }
+
+    /// Whether changes that are not part of the database yet lie beside it. A database that does not
+    /// check out may then belong to other changes, so it is not certain that it is damaged. False too
+    /// where the folder cannot be asked.
+    pub fn has_unmerged_changes(&self, handle: &str) -> bool {
+        let Ok(def) = fid_project_cmd::lifecycle::open_project_def() else { return false };
+        let Ok(principal) = resolve_principal(&self.os_user) else { return false };
+        let folder = resolve_folder(&principal, &def, "source", handle, &self.roots).and_then(|t| t.open_project());
+        let Ok(folder) = folder else { return false };
+        let file = std::fs::symlink_metadata(folder.folder_path().join(DB_COMPANIONS[0]));
+        file.is_ok_and(|m| m.is_file() && m.len() > 0)
     }
 
     /// Resolves `handle` through the approved roots and opens the project folder in `mode`.
@@ -748,13 +807,14 @@ impl InProcessHost {
     /// Hands out the port itself, for a surface that calls in process and waits for each answer
     /// (`VIZ.SHELL.DOCK.WINDOW`). It keeps the project open, as the transport does.
     pub fn into_port(self) -> HostPort {
+        let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
         let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostPort { port, canceller, _project: project }
+        HostPort { port, canceller, messages: HostMessages(warnings), _project: project }
     }
 
     /// The namespace of the open project, under which its viewports are published
@@ -987,10 +1047,28 @@ impl BusPort for ClosedPort {
 pub struct HostPort {
     port: Box<dyn BusPort + Send>,
     canceller: CallCanceller,
+    messages: HostMessages,
     _project: Option<ProjectGuard>,
 }
 
+/// What the user of this process has to know and no answer says, such as that the lock of a program that
+/// has ended was taken over. It is for the person at the computer: a front end shows it, and gives it to no
+/// agent.
+#[derive(Debug, Clone, Default)]
+pub struct HostMessages(Warnings);
+
+impl HostMessages {
+    /// What has come since the last call.
+    pub fn take(&self) -> Vec<String> {
+        self.0.take()
+    }
+}
+
 impl HostPort {
+    /// What this host has to tell its user, now and after later calls.
+    pub fn messages(&self) -> HostMessages {
+        self.messages.clone()
+    }
     /// What cancels a call of this port from another thread.
     pub fn canceller(&self) -> CallCanceller {
         self.canceller.clone()

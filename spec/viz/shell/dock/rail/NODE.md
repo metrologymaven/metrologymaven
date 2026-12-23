@@ -37,6 +37,8 @@ A non-modal stepper (import, align, inspect, report, for example) whose step com
 - **REQ-VIZ.SHELL.DOCK.RAIL-002** A step whose matching elements exist but are outdated shall show `outdated`, never `done`.
 - **REQ-VIZ.SHELL.DOCK.RAIL-003** Activating a step shall open the argument form of its start command and shall not invoke any command directly.
 - **REQ-VIZ.SHELL.DOCK.RAIL-004** Evaluating the same `RailSpec` on the same document state shall give the same step states.
+- **REQ-VIZ.SHELL.DOCK.RAIL-005** When a later attempt of a step succeeded, the rail shall show the state without the earlier attempts that it replaced, and shall say that an earlier one failed.
+- **REQ-VIZ.SHELL.DOCK.RAIL-006** Where the step before has made something for which this step has no result yet, the rail shall show this step as partly done, and where it has only older results as `outdated`, never as `done`; a fit after which its scan was moved roughly is `outdated` too; the app shall work this out from the document each time.
 
 ## Acceptance criteria
 
@@ -44,6 +46,8 @@ A non-modal stepper (import, align, inspect, report, for example) whose step com
 - **AC-2** Given the import changed so the alignment is outdated, then step 2 shows `outdated`.
 - **AC-3** Given an undo of the alignment, then step 2 returns to `todo` with no UI action.
 - **AC-4** Given activation of step 3, then the palette form of its start command opens and the journal is unchanged.
+- **AC-5** Given a failed element and a later one that is up to date, then the step is `done` and its words say that an earlier one failed; without the later one it is not done.
+- **AC-6** Given two fitted scans of which one is compared, then the step of the comparison is `todo` and its words say that it is partly done; with the second compared it is `done`, and after another fit of that scan it is `outdated`.
 
 ## Design
 

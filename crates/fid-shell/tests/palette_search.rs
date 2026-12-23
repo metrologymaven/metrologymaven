@@ -1025,3 +1025,49 @@ fn invalidate_context_clears_stale_verdicts_and_matches_execute_command() {
     assert_eq!(eval_calls.load(Ordering::SeqCst), calls_before + index.len());
     assert!(pal.results().iter().find(|e| e.command == bestfit).unwrap().enabled.is_ok());
 }
+
+// ------------------------------------------------------------------ REQ-007 & REQ-008: what comes first, few matches
+
+#[test]
+fn a_guide_puts_what_fits_first_and_hides_what_is_only_found_by_name() {
+    let index = PaletteIndex::from_manifest_bytes(&load_palette_manifest_bytes(), &load_test_app_scope()).unwrap();
+    let text = build_palette_ui_text(&index, "en");
+    let id = |name: &str| CommandId::parse(name).unwrap();
+    let last = index.commands().last().unwrap().command.clone();
+    let (bestfit, features) = (id("align.run_bestfit@1"), id("align.run_bestfit_features@1"));
+    let mut eval = StaticPreconditionEvaluator::new();
+    for command in index.commands() {
+        eval.enable(command.command.clone());
+    }
+    eval.disable(features.clone(), "align.no_selection");
+    let all = index.len();
+    let mut pal = CommandPalette::new(index, RecencyList::new());
+    let first = vec![features.clone(), last.clone()];
+    pal.set_guide(fid_shell::PaletteGuide { first, by_name: [bestfit.clone()].into() });
+    pal.open(ContextGeneration::new(1), &eval, text.as_ref());
+    // The one that cannot run now is not put first.
+    assert_eq!(pal.results()[0].command, last);
+    assert_eq!(pal.results().len(), all - 1);
+    let mut finds = |query: &str| {
+        pal.set_query(query);
+        pal.results().iter().any(|e| e.command == bestfit)
+    };
+    assert!(!finds("bestfit") && !finds("fit") && !finds("al"));
+    assert!(finds("align.run_best") && finds("align"));
+}
+
+#[test]
+fn letters_that_are_only_scattered_over_a_name_are_no_match() {
+    let index = PaletteIndex::from_manifest_bytes(&load_palette_manifest_bytes(), &load_test_app_scope()).unwrap();
+    let text = build_palette_ui_text(&index, "en");
+    let mut pal = CommandPalette::new(index, RecencyList::new());
+    pal.open(ContextGeneration::new(1), &AlwaysEnabledEvaluator, text.as_ref());
+    pal.set_query("bstft");
+    assert!(pal.results().is_empty());
+    // A word that begins so wins over one that only has it inside, and without one that will do.
+    pal.set_query("run_best");
+    let whole = pal.results().len();
+    assert!(whole > 0);
+    pal.set_query("estfi");
+    assert!(!pal.results().is_empty());
+}

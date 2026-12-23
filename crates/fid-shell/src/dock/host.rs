@@ -629,6 +629,7 @@ pub struct DockHost {
     status_bar: Option<Arc<Mutex<crate::dock::statbar::StatusBar>>>,
     active_dialog: Option<DialogSpec>,
     announcements: std::collections::VecDeque<&'static str>,
+    command_lock: Option<Arc<crate::panel::CommandLock>>,
 }
 
 impl std::fmt::Debug for DockHost {
@@ -685,6 +686,7 @@ impl DockHost {
             status_bar: None,
             active_dialog: None,
             announcements: std::collections::VecDeque::new(),
+            command_lock: None,
         }
     }
 
@@ -774,8 +776,15 @@ impl DockHost {
             return Err(DockError::UnknownPanel(id.clone()));
         };
         let mut ui = PanelUi::with_l10n(id.clone(), ctx, ui_text);
+        ui.set_command_lock(self.command_lock.clone());
         (panel.render)(&mut ui);
         Ok(ui.finish())
+    }
+
+    /// Locks commands in every panel: their actions are drawn disabled, and the reason is their
+    /// description. A host shows it when such an action is pressed.
+    pub fn set_command_lock(&mut self, lock: Option<crate::panel::CommandLock>) {
+        self.command_lock = lock.map(Arc::new);
     }
 
     /// Returns all currently open panel IDs in deterministic pre-order: primary dock tree first,

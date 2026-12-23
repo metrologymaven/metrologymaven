@@ -183,6 +183,42 @@ tol_rgba = [2, 2, 2, 0]
 exclude = []
 
 [[path]]
+id = "contour-data"
+fixture = "contour-data"
+module = "contour"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "contour-steps"
+fixture = "contour-steps"
+module = "contour"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "nominal-lines"
+fixture = "nominal-lines"
+module = "transition"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
+id = "nominal-lines-near"
+fixture = "nominal-lines-near"
+module = "transition"
+mode = "shaded"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
 id = "transp-stack"
 fixture = "transp-stack"
 module = "composite"

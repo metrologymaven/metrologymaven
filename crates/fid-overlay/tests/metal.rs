@@ -79,7 +79,7 @@ fn metal_is_the_middle_band_and_the_key_says_which() {
     assert_eq!(metal, Metal::Band([0xf5, 0xf5, 0xf5]));
     let mut other = part(2, &[[shading.samples[0]; 3]]);
     other.triangles[0].paint = Paint::Lit;
-    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples)), other], points: vec![] };
+    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples)), other], points: vec![], lines: vec![] };
     let colours: Vec<_> = scene.meshes[0].triangles.iter().map(|t| t.colour).collect();
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     // One corner outside or without a value is enough.
@@ -115,7 +115,7 @@ fn with_limits_metal_is_what_lies_within_them() {
     let (spec, shading, mut legend) = shaded(FIVE, limits);
     let metal = Metal::of(&shading, true);
     assert!(matches!(metal, Metal::Limits(l, _) if l == limits));
-    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![] };
+    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![], lines: vec![] };
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     assert_eq!(paints(&scene.meshes[0]), [Paint::Metal, Paint::Outside, Paint::NoData, Paint::Outside, Paint::Metal]);
     legend.show_metal(metal).unwrap();
@@ -146,7 +146,8 @@ fn a_corner_without_a_value_is_never_hidden_under_metal() {
     let wide = Limits { lower: Some(-0.001), upper: Some(0.001) };
     let (_, shading, mut legend) = shaded(FIVE, wide);
     let s = &shading.samples;
-    let mut scene = Scene { meshes: vec![part(1, &[[s[4], s[4], s[5]], [s[4]; 3], [s[1]; 3]])], points: vec![] };
+    let mut scene =
+        Scene { meshes: vec![part(1, &[[s[4], s[4], s[5]], [s[4]; 3], [s[1]; 3]])], points: vec![], lines: vec![] };
     let metal = Metal::of(&shading, true);
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), metal)]));
     assert_eq!(paints(&scene.meshes[0]), [Paint::Flat, Paint::Flat, Paint::Metal]);
@@ -170,7 +171,7 @@ fn points_are_never_metal() {
 #[test]
 fn all_colours_and_a_key_without_a_middle_have_no_metal() {
     let (spec, mut shading, mut legend) = shaded(FIVE, Limits::default());
-    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![] };
+    let mut scene = Scene { meshes: vec![part(1, &corners(&shading.samples))], points: vec![], lines: vec![] };
     let before = paints(&scene.meshes[0]);
     dress(&mut scene, &BTreeMap::from([(Uuid::from_u128(1), Metal::Nothing)]));
     assert_eq!(paints(&scene.meshes[0]), before);
@@ -184,7 +185,7 @@ fn all_colours_and_a_key_without_a_middle_have_no_metal() {
     }
     assert_eq!(Metal::of(&shading, true), Metal::Nothing);
     // A scene without a comparison is metal as it is.
-    let mut plain = Scene { meshes: vec![part(1, &[])], points: vec![] };
+    let mut plain = Scene { meshes: vec![part(1, &[])], points: vec![], lines: vec![] };
     dress(&mut plain, &BTreeMap::new());
     assert!(plain.meshes[0].triangles.is_empty());
 }

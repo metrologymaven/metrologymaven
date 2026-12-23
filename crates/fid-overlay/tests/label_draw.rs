@@ -252,7 +252,8 @@ fn twenty_labels_are_all_in_the_picture() {
         let placed = Placed::new(contents(), &|_| None, &pen, &view, text, vec![legend], Some(part)).unwrap();
         assert_eq!(placed.hidden().count(), 0);
         let mesh = placed.draw(&pen, &view, Uuid::from_u128(99), &mut IdTable::new()).unwrap();
-        let frame = gpu.render(&Scene { meshes: vec![mesh], points: vec![] }, &view, size, Options::default()).unwrap();
+        let frame =
+            gpu.render(&Scene { meshes: vec![mesh], ..Scene::default() }, &view, size, Options::default()).unwrap();
         let at = |x: f64, y: f64| -> [u8; 3] {
             let i = y as usize * size[0] as usize + x as usize;
             [frame.rgba[i][0], frame.rgba[i][1], frame.rgba[i][2]]
@@ -269,7 +270,8 @@ fn twenty_labels_are_all_in_the_picture() {
         let far: Vec<_> = contents().into_iter().take(1).map(|c| Content { behind: true, ..c }).collect();
         let far = Placed::new(far, &|_| None, &pen, &view, text, vec![legend], Some(part)).unwrap();
         let mesh = far.draw(&pen, &view, Uuid::from_u128(99), &mut IdTable::new()).unwrap();
-        let open = gpu.render(&Scene { meshes: vec![mesh], points: vec![] }, &view, size, Options::default()).unwrap();
+        let open =
+            gpu.render(&Scene { meshes: vec![mesh], ..Scene::default() }, &view, size, Options::default()).unwrap();
         let [x, y] = project(&view, contents()[0].anchor_m).unwrap();
         let pixel = |x: f64| open.ids[y as usize * size[0] as usize + x as usize][0];
         assert!(pixel(x) == 0 && pixel(x - text * 0.42) != 0, "a frame around nothing");

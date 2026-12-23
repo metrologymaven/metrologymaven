@@ -1,12 +1,18 @@
 //! The place of the worst deviation in the 3D view: the direction to see it from, and a mark on it.
 use fid_view::draw::{cross, dot, sub, unit, Point, Scene};
 use fid_view::state::{Camera, Projection};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether something of the scene's surfaces lies between a point and an eye far away in a direction.
-fn is_covered(scene: &Scene, at: Point, towards: Point, reach: f64) -> bool {
+/// A search that was given up finds everything covered.
+fn is_covered(scene: &Scene, at: Point, towards: Point, reach: f64, stop: &AtomicBool) -> bool {
     let from: Point = std::array::from_fn(|k| at[k] + towards[k] * reach * 1e-4);
-    scene.meshes.iter().any(|m| {
-        m.triangles.iter().filter_map(|t| m.triangle(t)).any(|v| {
+    let mut parts = scene.meshes.iter().flat_map(|m| m.triangles.chunks(4096).map(move |t| (m, t)));
+    parts.any(|(m, triangles)| {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        triangles.iter().filter_map(|t| m.triangle(t)).any(|v| {
             let [a, b, c] = v.map(|v| v.position);
             // Moeller and Trumbore (1997).
             let (ab, ac) = (sub(b, a), sub(c, a));
@@ -30,10 +36,18 @@ const MAX_TESTS: usize = 60_000_000;
 /// The direction from a point of the scene to an eye that sees it: the present one if it does, then
 /// the one that the surface faces, then others that see the surface from its front, steeply first.
 /// None when no direction that was tried sees it, as for a place deep in a narrow hole.
-pub(crate) fn eye_direction(scene: &Scene, at: Point, facing: Option<Point>, now: Point, reach: f64) -> Option<Point> {
+/// `stop` ends it early, without an answer.
+pub(crate) fn eye_direction(
+    scene: &Scene,
+    at: Point,
+    facing: Option<Point>,
+    now: Point,
+    reach: f64,
+    stop: &AtomicBool,
+) -> Option<Point> {
     let front = facing.unwrap_or(now);
     let steep = |d: &Point, least: f64| facing.is_none_or(|f| dot(*d, f) > least);
-    let sees = |d: &Point| !is_covered(scene, at, *d, reach);
+    let sees = |d: &Point| !stop.load(Ordering::Relaxed) && !is_covered(scene, at, *d, reach, stop);
     let sorted = |mut all: Vec<Point>| {
         all.retain(|d| *d != [0.; 3]);
         all.sort_by(|a, b| dot(*b, front).total_cmp(&dot(*a, front)));
@@ -94,10 +108,27 @@ pub(crate) fn ring(side: u32) -> Vec<u8> {
     out
 }
 
+/// A dark cross with light edges, `side` pixels wide, with straight alpha. Its middle stays free.
+pub(crate) fn middle(side: u32) -> Vec<u8> {
+    let half = f64::from(side) / 2.;
+    let mut out = Vec::with_capacity(side as usize * side as usize * 4);
+    for i in 0..side * side {
+        let [x, y] = [i % side, i / side].map(|v| (f64::from(v) + 0.5 - half).abs());
+        let (across, along) = (x.min(y), x.max(y));
+        let (free, thin) = (half * 0.3, half * 0.09);
+        let light = along > free && across < 2. * thin + 0.5;
+        let dark = across < thin.max(0.6) && along > free + 1. && along < half - 1.;
+        out.extend(if dark { [0, 0, 0, 255] } else { [255, 255, 255, if light { 255 } else { 0 }] });
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    static GO: AtomicBool = AtomicBool::new(false);
     use fid_view::draw::{Mesh, MeshDisplayMode, Paint, Triangle, Vertex};
 
     /// A square of two triangles in a plane z, over -1 to 1.
@@ -119,18 +150,25 @@ mod tests {
         let up = [0., 0., 1.];
         let slanted = unit([0., 1., 1.]);
         let mut scene = Scene { meshes: vec![sheet(0.)], ..Scene::default() };
-        let from = |scene: &Scene, now| eye_direction(scene, [0.5, 0.2, 0.], Some(up), now, 1.);
+        let from = |scene: &Scene, now| eye_direction(scene, [0.5, 0.2, 0.], Some(up), now, 1., &GO);
         // A view that sees it is kept; one from behind goes to the front.
         assert_eq!(from(&scene, slanted), Some(slanted));
         assert_eq!(from(&scene, [0., 0., -1.]), Some(up));
         // A lid close above covers the front: the eye looks in from the side where the lid ends.
         scene.meshes.push(sheet(0.6));
         let seen = from(&scene, up).unwrap();
-        assert!(!is_covered(&scene, [0.5, 0.2, 0.], seen, 1.) && dot(seen, up) > 0.3, "{seen:?}");
+        assert!(!is_covered(&scene, [0.5, 0.2, 0.], seen, 1., &GO) && dot(seen, up) > 0.3, "{seen:?}");
         // Under a lid without end nothing sees it, and that is the answer.
         scene.meshes[1].vertices.iter_mut().for_each(|v| v.position = v.position.map(|x| x * 100.));
         scene.meshes[1].vertices.iter_mut().for_each(|v| v.position[2] = 0.6);
         assert_eq!(from(&scene, slanted), None);
+    }
+
+    #[test]
+    fn a_search_that_is_given_up_has_no_answer() {
+        let scene = Scene { meshes: vec![sheet(0.)], ..Scene::default() };
+        let up = [0., 0., 1.];
+        assert_eq!(eye_direction(&scene, [0.5, 0.2, 0.], Some(up), up, 1., &AtomicBool::new(true)), None);
     }
 
     /// A round hole, open at both ends, 1 wide and `deep` long, and a place on its wall in the middle.
@@ -154,8 +192,8 @@ mod tests {
         let (sin, cos) = (std::f64::consts::PI / f64::from(n)).sin_cos();
         let r = 0.5 * cos;
         let (place, facing) = ([r * cos, r * sin, 0.01], [-cos, -sin, 0.]);
-        let d = eye_direction(&scene, place, Some(facing), [0., 0., 1.], deep.max(1.))?;
-        assert!(!is_covered(&scene, place, d, 1.) && dot(d, facing) > 0.05, "{d:?}");
+        let d = eye_direction(&scene, place, Some(facing), [0., 0., 1.], deep.max(1.), &GO)?;
+        assert!(!is_covered(&scene, place, d, 1., &GO) && dot(d, facing) > 0.05, "{d:?}");
         Some(d)
     }
 

@@ -85,6 +85,17 @@ pub fn points(n: u32, cols: u32) -> Vec<Sprite> {
         .collect()
 }
 
+/// Two plates before a larger one, by less and by more than the step of a contour: 9 and 15 pixels.
+fn steps(z: f64, y: f64, pixel: f64) -> [Mesh; 3] {
+    [(16, 1.2, -1.5, 0.), (17, 0.2, -2.1, 9.), (18, 0.2, -0.9, 15.)].map(|(id, half, x, before)| {
+        let mut plate = plane(id, z + before * pixel, [0.; 3]);
+        for v in &mut plate.vertices {
+            (v.position[0], v.position[1]) = (v.position[0] * half + x, v.position[1] * half.min(0.3) + y);
+        }
+        plate
+    })
+}
+
 /// 250 by 200 quads. Seeded height field with two elongated lobes and a rounded body.
 /// A smooth unit sphere, 48 by 24, in the colour of a band around zero,
 /// with a cap without data and a belt outside the limits.
@@ -197,6 +208,76 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
         "sphere-data" => {
             view = fixture("golden-cube")?.1;
             scene.meshes.push(sphere(view.camera.eye_m));
+        }
+        // Bodies of one colour without perspective, one before the other: only the contour tells them
+        // apart. Narrow strips beside them keep their colour. No pixel centre lies on an edge.
+        "contour-data" => {
+            view.camera.projection = Projection::Ortho { height_m: 4.93 };
+            // The far side is left out, as seen from far away.
+            let mut ball = sphere([0., 0., 1e6]);
+            ball.mode = MeshDisplayMode::Shaded;
+            scene.meshes.push(ball);
+            // Straight edges, half a pixel or so away from the pixel centres.
+            for (id, wide, at) in [(13, 1.2, 1.1), (14, 0.007, -2.), (15, 0.026, -2.5)] {
+                let mut plate = plane(id, -1.7, [0.; 3]);
+                for v in &mut plate.vertices {
+                    (v.position[0], v.position[1]) = (v.position[0] * wide + at, v.position[1] * 1.6 + 0.4);
+                }
+                scene.meshes.push(plate);
+            }
+            scene.meshes.extend(steps(-1.7, -1.9, 4.93 / 480.));
+            // One value on a rim of two pixels keeps its colour, and on one of twenty it has a line.
+            for (id, x, wide) in [(19, 34., 2.), (20, 104., 20.)] {
+                let mut plate = plane(id, -1.7, [0.; 3]);
+                let at = |x: f64, y: f64| Vertex::at([x, y, -1.7], [0., 0., 1.]);
+                let corners = |from: f64, to: f64| [(from, -205.), (to, -205.), (to, -165.), (from, -165.)];
+                let all = corners(x, x + 40.).into_iter().chain(corners(x - wide, x));
+                plate.vertices = all.map(|(x, y)| at(x * 4.93 / 480., y * 4.93 / 480.)).collect();
+                let rim = plate.triangles.clone().into_iter().map(|t| Triangle {
+                    id: [id, t.id[1] + 2],
+                    corners: t.corners.map(|c| c + 4),
+                    ..t
+                });
+                plate.triangles.extend(rim);
+                scene.meshes.push(plate);
+            }
+            for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
+                let rim = t.id[0] > 18 && t.id[1] > 1;
+                (t.paint, t.colour) = (Paint::Flat, if rim { [0.6, 0.02, 0.02] } else { [0.91; 3] });
+            }
+        }
+        // Lines of a nominal shape on a ball: one that lies on it, one that lies too far away, one
+        // that belongs to a body that is not there, and one that faces away, as on the back of a thin
+        // wall. The far side of the first is hidden. The same with perspective.
+        "nominal-lines" | "nominal-lines-near" => {
+            view = fixture("golden-cube")?.1;
+            if name == "nominal-lines-near" {
+                view.camera.projection = Projection::Perspective { fov_y_rad: 0.9 };
+            }
+            let ball = sphere(view.camera.eye_m);
+            let ring = |radius: f64, z: f64| -> Vec<NominalLine> {
+                let at = |i: u32| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 48.;
+                    [radius * a.cos(), radius * a.sin(), z]
+                };
+                (0..48).map(|i| NominalLine { ends: [at(i), at(i + 1)], normal: at(i) }).collect()
+            };
+            let line = |entity, radius: f64, z: f64| NominalLines { entity, segments: ring(radius, z), within_m: 0.02 };
+            let nobody = Uuid::from_u128(99);
+            let mut away = line(ball.entity, 0.866, 0.5);
+            away.segments.iter_mut().for_each(|s| s.normal = s.normal.map(|n| -n));
+            let on = line(ball.entity, 0.714, 0.7);
+            scene.lines = vec![on, line(ball.entity, 1.2, 0.), line(nobody, 1., 0.), away];
+            scene.meshes.push(ball);
+        }
+        // The least step with perspective.
+        "contour-steps" => {
+            view.camera.projection = Projection::Perspective { fov_y_rad: 0.9 };
+            let away = 5.;
+            scene.meshes.extend(steps(view.camera.eye_m[2] - away, 0., 2. * away * 0.45_f64.tan() / 480.));
+            for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
+                (t.paint, t.colour) = (Paint::Flat, [0.91; 3]);
+            }
         }
         "mesh-bunny-like" => {
             // At 640 x 600 each grid cell covers 2 x 2.5 px. A quarter-pixel

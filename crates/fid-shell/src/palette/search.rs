@@ -1433,6 +1433,15 @@ fn build_command_aliases(command: &CommandId, surf: &SurfaceProjection, synonyms
 
 // ------------------------------------------------------------------ Deterministic O(N) Scorer
 
+/// Where a query has to be found in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    /// At the start of a word.
+    AtWord,
+    /// Anywhere, in one piece.
+    Inside,
+}
+
 /// Scores `needle` (with precomputed `needle_mask`) against pre-lowercased `field` in `O(|hay|)`
 /// with zero heap allocations and pure integer arithmetic (`D0`).
 ///
@@ -1444,6 +1453,7 @@ fn score_field(
     field: &FieldHaystack,
     field_weight: i64,
     suffix_bonus: bool,
+    found: Found,
 ) -> Option<i64> {
     if (field.mask & needle_mask) != needle_mask {
         return None;
@@ -1459,7 +1469,7 @@ fn score_field(
         return Some(field_weight + 10_000);
     }
 
-    // Fast path for single-character queries (avoids slice comparisons and Tier-5 scan).
+    // Fast path for single-character queries (avoids slice comparisons).
     if needle.len() == 1 {
         let target = needle[0];
         if hay[0] == target {
@@ -1489,7 +1499,9 @@ fn score_field(
         if let Some(score) = best_boundary {
             return Some(score);
         }
-        return first_substr.map(|pos| field_weight + 4_000 - (pos as i64) * 4 - hay_len);
+        return first_substr
+            .filter(|_| found == Found::Inside)
+            .map(|pos| field_weight + 4_000 - (pos as i64) * 4 - hay_len);
     }
 
     // Tier 2: Prefix match.
@@ -1526,45 +1538,10 @@ fn score_field(
     if let Some(score) = best_boundary {
         return Some(score);
     }
-    if let Some(pos) = first_substr {
+    if let Some(pos) = first_substr.filter(|_| found == Found::Inside) {
         return Some(field_weight + 4_000 - (pos as i64) * 4 - hay_len);
     }
 
-    // Tier 5: Single-pass greedy subsequence match with boundary & adjacency bonuses.
-    let mut ni = 0usize;
-    let mut first_pos: Option<usize> = None;
-    let mut prev_match: Option<usize> = None;
-    let mut consecutive: i64 = 0;
-    let mut boundary_hits: i64 = 0;
-    let mut gaps: i64 = 0;
-
-    for (hi, &hc) in hay.iter().enumerate() {
-        if hc == needle[ni] {
-            if first_pos.is_none() {
-                first_pos = Some(hi);
-            }
-            if hi == 0 || is_word_sep(hay[hi - 1]) {
-                boundary_hits += 1;
-            }
-            if let Some(prev) = prev_match {
-                if hi == prev + 1 {
-                    consecutive += 1;
-                } else {
-                    gaps += (hi - prev - 1) as i64;
-                }
-            }
-            prev_match = Some(hi);
-            ni += 1;
-            if ni == needle.len() {
-                let start_pen = (first_pos.unwrap_or(0) as i64) * 2;
-                let raw = (field_weight / 2) + 1_000 + consecutive * 120 + boundary_hits * 150
-                    - gaps * 5
-                    - start_pen
-                    - hay_len;
-                return Some(raw.max(1));
-            }
-        }
-    }
     None
 }
 
@@ -1581,29 +1558,32 @@ fn score_token_against_command(
     token_mask: u64,
     idx_cmd: &IndexedCommand,
     loc: &LocalizedHaystack,
+    found: Found,
 ) -> Option<i64> {
     if ((idx_cmd.all_mask | loc.title.mask) & token_mask) != token_mask {
         return None;
     }
 
-    let mut title_best = score_field(token, token_mask, &loc.title, WEIGHT_LOCALIZED_TITLE, false);
+    let mut title_best = score_field(token, token_mask, &loc.title, WEIGHT_LOCALIZED_TITLE, false, found);
     title_best =
-        max_opt(title_best, score_field(token, token_mask, &loc.title_compact, WEIGHT_LOCALIZED_COMPACT, false));
+        max_opt(title_best, score_field(token, token_mask, &loc.title_compact, WEIGHT_LOCALIZED_COMPACT, false, found));
     if loc.differs_from_english {
-        title_best =
-            max_opt(title_best, score_field(token, token_mask, &idx_cmd.english_title, WEIGHT_ENGLISH_TITLE, false));
         title_best = max_opt(
             title_best,
-            score_field(token, token_mask, &idx_cmd.english_title_compact, WEIGHT_ENGLISH_COMPACT, false),
+            score_field(token, token_mask, &idx_cmd.english_title, WEIGHT_ENGLISH_TITLE, false, found),
+        );
+        title_best = max_opt(
+            title_best,
+            score_field(token, token_mask, &idx_cmd.english_title_compact, WEIGHT_ENGLISH_COMPACT, false, found),
         );
     }
 
-    let mut id_best = score_field(token, token_mask, &idx_cmd.verb, WEIGHT_VERB, true);
-    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.verb_compact, WEIGHT_VERB_COMPACT, true));
-    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.name, WEIGHT_NAME, false));
-    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.id, WEIGHT_ID, false));
+    let mut id_best = score_field(token, token_mask, &idx_cmd.verb, WEIGHT_VERB, true, found);
+    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.verb_compact, WEIGHT_VERB_COMPACT, true, found));
+    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.name, WEIGHT_NAME, false, found));
+    id_best = max_opt(id_best, score_field(token, token_mask, &idx_cmd.id, WEIGHT_ID, false, found));
     for alias in &idx_cmd.aliases {
-        id_best = max_opt(id_best, score_field(token, token_mask, alias, WEIGHT_ALIAS, false));
+        id_best = max_opt(id_best, score_field(token, token_mask, alias, WEIGHT_ALIAS, false, found));
     }
 
     let primary = match (title_best, id_best) {
@@ -1612,10 +1592,11 @@ fn score_token_against_command(
         (None, Some(i)) => Some(i),
         (None, None) => None,
     };
-    if primary.is_some() {
+    // The words of a description say what a command is about, not what it is called.
+    if primary.is_some() || found == Found::AtWord {
         return primary;
     }
-    score_field(token, token_mask, &idx_cmd.description, WEIGHT_DESCRIPTION, false)
+    score_field(token, token_mask, &idx_cmd.description, WEIGHT_DESCRIPTION, false, Found::AtWord)
 }
 
 fn parse_query_tokens(query: &str) -> (Vec<Vec<char>>, Vec<char>, Vec<char>) {
@@ -1656,6 +1637,9 @@ fn parse_query_tokens(query: &str) -> (Vec<Vec<char>>, Vec<char>, Vec<char>) {
     (tokens, full, compact)
 }
 
+/// Less than what tells the kinds of matches apart.
+const FITS_NOW: i64 = 600;
+
 fn recency_bonus(rank: Option<usize>) -> i64 {
     match rank {
         Some(r) if r < MAX_RECENCY_ENTRIES => ((MAX_RECENCY_ENTRIES - r) as i64) * 2,
@@ -1669,6 +1653,27 @@ fn is_non_refused_outcome(outcome: &Outcome) -> bool {
 
 // ------------------------------------------------------------------ CommandPalette State Machine
 
+/// What an application puts first, and what it leaves out until it is asked for
+/// (REQ-VIZ.SHELL.PALETTE.SEARCH-007).
+#[derive(Debug, Clone, Default)]
+pub struct PaletteGuide {
+    /// The commands that fit the present state, the most likely one first. Without a query those that
+    /// can run stand above all others.
+    pub first: Vec<CommandId>,
+    /// Commands for whoever develops or operates the program: listed only for a query that begins their
+    /// ID or is their title.
+    pub by_name: BTreeSet<CommandId>,
+}
+
+impl PaletteGuide {
+    fn hides(&self, def: &PaletteCommandDef, title: &str, query: &str) -> bool {
+        let id = def.command.as_str();
+        let area = def.command.name().split('.').next().unwrap_or_default();
+        let named = (query.len() >= area.len() && id.starts_with(query)) || title.to_lowercase() == query;
+        self.by_name.contains(&def.command) && !named
+    }
+}
+
 /// Interactive command palette controller (`VIZ.SHELL.PALETTE.SEARCH`).
 ///
 /// Holds the verified [`PaletteIndex`], local [`RecencyList`], memoised per-[`ContextGeneration`]
@@ -1676,6 +1681,7 @@ fn is_non_refused_outcome(outcome: &Outcome) -> bool {
 /// keyboard selection cursor, and `PanelUi` / `AxTree` renderer.
 pub struct CommandPalette {
     index: PaletteIndex,
+    guide: PaletteGuide,
     recency: RecencyList,
     open: bool,
     query: String,
@@ -1722,6 +1728,7 @@ impl CommandPalette {
         let raw_verdicts = vec![Err(PreconditionFailure::Error(PreconditionError::EvaluatorMissing)); count];
         Self {
             index,
+            guide: PaletteGuide::default(),
             recency,
             open: false,
             query: String::new(),
@@ -1849,6 +1856,12 @@ impl CommandPalette {
     /// Underlying verified [`PaletteIndex`].
     pub fn index(&self) -> &PaletteIndex {
         &self.index
+    }
+
+    /// Sets what comes first and what is left out, and ranks again.
+    pub fn set_guide(&mut self, guide: PaletteGuide) {
+        self.guide = guide;
+        self.recompute_results(false);
     }
 
     /// Current local [`RecencyList`].
@@ -2151,45 +2164,101 @@ impl CommandPalette {
         let mut scored: Vec<(i64, usize, usize)> = Vec::with_capacity(self.index.len());
         let cmds = self.index.commands();
 
+        let asked: String = full_query.iter().collect();
+        let hidden = |idx: usize| {
+            let title = self.localized_haystacks.get(idx).map_or("", |h| h.display_title.as_str());
+            cmds.get(idx).is_none_or(|def| self.guide.hides(def, title, &asked))
+        };
+
         if tokens.is_empty() {
-            for (idx, &rank) in recency_ranks.iter().enumerate() {
+            let first = self.guide.first.iter().enumerate();
+            let first: BTreeMap<&CommandId, usize> = first.rev().map(|(at, c)| (c, at)).collect();
+            for (idx, &rank) in recency_ranks.iter().enumerate().filter(|(idx, _)| !hidden(*idx)) {
                 let r_opt = if rank == usize::MAX { None } else { Some(rank) };
-                scored.push((recency_bonus(r_opt), rank, idx));
+                let at = cmds.get(idx).and_then(|c| first.get(&c.command));
+                let runs = self.resolved_verdicts.get(idx).is_some_and(Result::is_ok);
+                // The next step stays the next step, whatever was run last.
+                let ahead = at.filter(|_| runs).map(|&at| 1_000_000 - i64::try_from(at).unwrap_or(0));
+                scored.push((ahead.unwrap_or_else(|| recency_bonus(r_opt)), rank, idx));
             }
         } else {
-            for (idx, (&rank, (idx_cmd, loc))) in
-                recency_ranks.iter().zip(self.index.indexed.iter().zip(self.localized_haystacks.iter())).enumerate()
-            {
-                let mut total_score: i64 = 0;
-                let mut all_matched = true;
-                for (tok, &tok_mask) in tokens.iter().zip(token_masks.iter()) {
-                    if let Some(s) = score_token_against_command(tok, tok_mask, idx_cmd, loc) {
-                        total_score = total_score.saturating_add(s);
-                    } else {
-                        all_matched = false;
-                        break;
-                    }
-                }
-                if !all_matched {
-                    continue;
-                }
-
-                // Multi-token full-phrase bonus so contiguous multi-word matches beat scattered hits.
-                if tokens.len() > 1
-                    && (score_field(&full_query, full_mask, &loc.title, 0, false).is_some()
-                        || (loc.differs_from_english
-                            && score_field(&full_query, full_mask, &idx_cmd.english_title, 0, false).is_some())
-                        || (!compact_query.is_empty()
-                            && (score_field(&compact_query, compact_mask, &loc.title_compact, 0, false).is_some()
-                                || score_field(&compact_query, compact_mask, &idx_cmd.verb_compact, 0, false)
-                                    .is_some())))
+            // Words and names first. Only when nothing is called so, a part of a word or a word of a
+            // description will do.
+            for found in [Found::AtWord, Found::Inside] {
+                for (idx, (&rank, (idx_cmd, loc))) in
+                    recency_ranks.iter().zip(self.index.indexed.iter().zip(self.localized_haystacks.iter())).enumerate()
                 {
-                    total_score = total_score.saturating_add(500);
-                }
+                    if hidden(idx) {
+                        continue;
+                    }
+                    let mut total_score: i64 = 0;
+                    let mut all_matched = true;
+                    for (tok, &tok_mask) in tokens.iter().zip(token_masks.iter()) {
+                        if let Some(s) = score_token_against_command(tok, tok_mask, idx_cmd, loc, found) {
+                            total_score = total_score.saturating_add(s);
+                        } else {
+                            all_matched = false;
+                            break;
+                        }
+                    }
+                    if !all_matched {
+                        continue;
+                    }
 
-                let r_opt = if rank == usize::MAX { None } else { Some(rank) };
-                total_score = total_score.saturating_add(recency_bonus(r_opt));
-                scored.push((total_score, rank, idx));
+                    // Multi-token full-phrase bonus so contiguous multi-word matches beat scattered hits.
+                    if tokens.len() > 1
+                        && (score_field(&full_query, full_mask, &loc.title, 0, false, Found::Inside).is_some()
+                            || (loc.differs_from_english
+                                && score_field(
+                                    &full_query,
+                                    full_mask,
+                                    &idx_cmd.english_title,
+                                    0,
+                                    false,
+                                    Found::Inside,
+                                )
+                                .is_some())
+                            || (!compact_query.is_empty()
+                                && (score_field(
+                                    &compact_query,
+                                    compact_mask,
+                                    &loc.title_compact,
+                                    0,
+                                    false,
+                                    Found::Inside,
+                                )
+                                .is_some()
+                                    || score_field(
+                                        &compact_query,
+                                        compact_mask,
+                                        &idx_cmd.verb_compact,
+                                        0,
+                                        false,
+                                        Found::Inside,
+                                    )
+                                    .is_some())))
+                    {
+                        total_score = total_score.saturating_add(500);
+                    }
+
+                    let r_opt = if rank == usize::MAX { None } else { Some(rank) };
+                    total_score = total_score.saturating_add(recency_bonus(r_opt));
+                    // Of what is called alike, the step that fits now comes first.
+                    let step = cmds.get(idx).and_then(|c| self.guide.first.iter().position(|f| *f == c.command));
+                    if let Some(step) = step {
+                        let titled = |(tok, mask): (&Vec<char>, &u64)| {
+                            score_field(tok, *mask, &loc.title, 0, false, Found::AtWord).is_some()
+                        };
+                        // One whose title has every word is what was asked for, before all that only sounds like it.
+                        let is_titled = tokens.iter().zip(&token_masks).all(titled);
+                        let ahead = if is_titled { 100_000 - i64::try_from(step).unwrap_or(0) } else { FITS_NOW };
+                        total_score = total_score.saturating_add(ahead);
+                    }
+                    scored.push((total_score, rank, idx));
+                }
+                if !scored.is_empty() {
+                    break;
+                }
             }
         }
 

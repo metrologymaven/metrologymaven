@@ -18,7 +18,7 @@ use fid_geo_cmd::{
     scan_def::{obj, text},
     valued, TreeEntry,
 };
-use fid_geo_frame::Rigid;
+use fid_geo_frame::{units::LengthUnit, Rigid};
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_io_reg::env::{
@@ -28,6 +28,7 @@ use fid_io_reg::env::{
 use fid_jobs::{commands::Caller, JobId, JobOpts, JobState, Jobs, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
+use fid_overlay::cmap::usual;
 use fid_overlay::legend::Unjudged;
 use fid_project::{StageListing, Uuid, ELEMENTS_DELETED};
 use fid_project_cmd::BusView;
@@ -99,9 +100,9 @@ pub struct Host {
 pub struct Snapshot {
     /// Input and derived scan elements.
     pub project: Project,
-    /// Latest committed colour map per deviation field.
+    /// The colour map of each deviation field: the one that was set last, or its usual scale.
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
-    /// The mapped fields in the order in which their maps were set, the last one last.
+    /// The mapped fields in the order in which they were made or their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
     /// The points that a comparison did not judge, by its field. A field without any is not here.
     pub unjudged: BTreeMap<Uuid, Unjudged>,
@@ -181,7 +182,8 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
-        let state = self.project(view, cancel, None)?;
+        let mut state = self.project(view, cancel, None)?;
+        state.usual_maps();
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
         }
@@ -808,6 +810,7 @@ impl Projection<'_> {
         let mut result = self.apply(command, params, false, member(body, "manifest"))?;
         self.as_recorded(body, &mut result);
         same_result(body, &result)?;
+        self.note_fields(&result);
         self.keep_unjudged(&result);
         Ok(())
     }
@@ -948,6 +951,76 @@ impl Projection<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A comparison is what is looked at next, as if its colour map had just been set.
+    fn note_fields(&mut self, result: &V) {
+        let V::Arr(outputs) = output_rows(result) else { return };
+        for made in outputs.iter().filter_map(|o| id(o, "element").ok()) {
+            if matches!(self.project.elements.get(&made), Some(Element::Field { .. })) {
+                self.map_order.retain(|f| *f != made);
+                self.map_order.push(made);
+            }
+        }
+    }
+
+    /// A field without a colour map gets the usual scale of its values: a comparison is seen at once. It is
+    /// a way to show the field and no part of the project. All that was compared with one target has one scale, so
+    /// that a colour means the same on each: the one that was set last for one of them, or the usual one of all.
+    fn usual_maps(&mut self) {
+        let fields: std::collections::BTreeSet<String> = self.map_order.iter().map(ToString::to_string).collect();
+        let maps_of = |resolution| {
+            let catalogue = Catalogue::shipped(resolution).ok()?;
+            Some(Maps::new(self.project.namespace, fields.clone(), catalogue))
+        };
+        // Five colours have a palette of their own.
+        let (Some(mut five), Some(mut native)) = (maps_of(Resolution::FiveStepCvd), maps_of(Resolution::Native)) else {
+            return;
+        };
+        let given: std::collections::BTreeSet<Uuid> = self.maps.keys().copied().collect();
+        // One scale for each target: the one that was given last, or as far as the largest of its fields asks. Of a
+        // scan only its last comparison counts, and one that was made without a fit only where there is no other: how
+        // far the parts lay from each other says nothing about their shape.
+        let mut last = BTreeMap::new();
+        for id in &self.map_order {
+            if let Some(Element::Field { actual, field, .. }) = self.project.elements.get(id) {
+                last.insert((field.provenance().nominal_digest, *actual), *id);
+            }
+        }
+        let is_fitted = |id: &Uuid| match self.project.elements.get(id) {
+            Some(Element::Field { field, .. }) => field.provenance().alignment_id.as_str() != "identity",
+            _ => false,
+        };
+        let with_fit: std::collections::BTreeSet<_> =
+            last.iter().filter(|(_, id)| is_fitted(id)).map(|((target, _), _)| *target).collect();
+        let mut scales = BTreeMap::new();
+        for id in &self.map_order {
+            let Some(Element::Field { actual, field, .. }) = self.project.elements.get(id) else { continue };
+            let (set, most) = scales.entry(field.provenance().nominal_digest).or_insert((None, 0_f64));
+            if let Some(spec) = self.maps.get(id).filter(|_| given.contains(id)) {
+                *set = Some(spec.input().clone());
+            }
+            let target = field.provenance().nominal_digest;
+            if last.get(&(target, *actual)) == Some(id) && (is_fitted(id) || !with_fit.contains(&target)) {
+                *most = most.max(usual::limit_for(field.values()));
+            }
+        }
+        for id in &self.map_order {
+            if self.maps.contains_key(id) {
+                continue;
+            }
+            let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
+            let Some((set, most)) = scales.get(&field.provenance().nominal_digest) else { continue };
+            let scale = set.clone().or_else(|| usual::symmetric(*most, 9, LengthUnit::Mm));
+            let name = id.to_string();
+            let is_five = scale.as_ref().is_some_and(|s| s.edges_m.len() == 4);
+            let maps = if is_five { &mut five } else { &mut native };
+            if scale.is_some_and(|scale| maps.set_colormap(&name, scale).is_ok()) {
+                if let Some(spec) = maps.get(&name) {
+                    self.maps.insert(*id, spec.clone());
+                }
+            }
+        }
     }
 
     fn preview(&self, raw: &[u8], publish: bool) -> Result<V, HandlerError> {

@@ -20,8 +20,8 @@ pub use layout::{
     MIN_MONITOR_SCALE_BPS, VIEW_APPLY_LAYOUT_CMD, VIEW_LIST_LAYOUTS_CMD, VIEW_SAVE_LAYOUT_CMD,
 };
 pub use rail::{
-    evaluate as evaluate_rail, RailError, RailSpec, RailStep, StepState, StepStatus, WorkflowRail, MAX_RAIL_BYTES,
-    MAX_RAIL_STEPS, RAIL_FORMAT, RAIL_PANEL_ID,
+    evaluate as evaluate_rail, RailError, RailFacts, RailSpec, RailStep, StepState, StepStatus, WorkflowRail,
+    MAX_RAIL_BYTES, MAX_RAIL_STEPS, RAIL_FORMAT, RAIL_PANEL_ID,
 };
 pub use statbar::{
     clipboard_digest, is_unattested_kernel_digest, short_digest, wire_digest, AngleStyle, CapabilityTier,

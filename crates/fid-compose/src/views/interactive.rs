@@ -3,18 +3,23 @@
 use super::*;
 use crate::inspection::align::Poses;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
+use fid_geo_frame::{Rigid, Transform};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
 use fid_overlay::cmap::shade::{Shade, NEIGHBOUR_COLOUR};
-use fid_pick::{Frame, Target, Targets};
+use fid_pick::{
+    readout::{About, Deviations},
+    Frame, Target, Targets,
+};
 use fid_render::{
     headless::{render_offscreen, Options},
     scene::idtab::{IdTable, Identity},
 };
 use fid_scan_cmd::Element;
+use fid_scan_cmp::DevStatus;
 use fid_view::{
     clip,
-    draw::{Mesh, MeshDisplayMode, Paint, Scene, Sprite, Triangle, Vertex},
+    draw::{opacity, Mesh, MeshDisplayMode, NominalLines, Paint, Scene, Sprite, Triangle, Vertex},
     edit, interaction, multi,
     state::ViewState,
     transp,
@@ -25,7 +30,7 @@ use fid_view::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::Instant,
 };
 
@@ -33,10 +38,17 @@ pub(crate) mod colour;
 mod display;
 mod document;
 mod extreme;
+mod moves;
+mod nominal;
+mod origin;
 mod points;
+mod shared;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
+pub use moves::{beginnings, Moves, Rooms};
+pub use origin::Fit;
+pub use shared::Facings;
 
 pub(crate) struct Interactive {
     tool: String,
@@ -48,6 +60,9 @@ pub(crate) struct Interactive {
     geometry: Arc<dyn GeometryHost>,
     scan: Option<Arc<crate::scan::Host>>,
     poses: Arc<Poses>,
+    nominal: Arc<nominal::Found>,
+    imported: Arc<points::Imported>,
+    place: Mutex<Option<LastPlace>>,
 }
 pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -74,7 +89,12 @@ pub(crate) fn samples(element: &GeometryElement) -> u64 {
 }
 
 /// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
-const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+pub const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+
+/// The colour of a body beside a mapped one, as the scene has it.
+pub fn neighbour_colour() -> [f32; 3] {
+    colour::rgb(NEIGHBOUR_COLOUR)
+}
 
 pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
@@ -165,6 +185,9 @@ fn shown(
     }
     Ok(targets)
 }
+/// What the last readout was made from: the head of the history with the entries that name an element, and the element.
+type LastPlace = ((fid_canon::Digest, [Option<CValue>; 3]), Arc<fid_pick::Session>);
+
 impl Interactive {
     pub(crate) fn new(parts: &ProjectParts, tool: String, poses: Arc<Poses>) -> Self {
         Interactive {
@@ -177,6 +200,9 @@ impl Interactive {
             geometry: parts.geometry.clone(),
             scan: parts.scan.clone(),
             poses,
+            nominal: Arc::default(),
+            imported: Arc::default(),
+            place: Mutex::default(),
         }
     }
 
@@ -195,6 +221,92 @@ impl Interactive {
             .or_else(|| Digest::parse(source).ok())
             .map(Some)
             .ok_or_else(|| invalid("UnknownBranch"))
+    }
+
+    /// The same as [`Self::at_place`], kept for the next readout: a pointer that goes over a part asks for one place
+    /// after the other, and only a change of the project or another element makes it anew.
+    fn last_place(
+        &self,
+        state: &dyn StateView,
+        ctx: &HandlerCtx,
+        args: &BTreeMap<String, CValue>,
+    ) -> Result<Arc<fid_pick::Session>, HandlerError> {
+        let of = (state.head(), ["entity", "frame", "field"].map(|name| args.get(name).cloned()));
+        let kept = |place: &Mutex<Option<LastPlace>>| {
+            let place = place.lock().unwrap_or_else(PoisonError::into_inner);
+            place.as_ref().filter(|(was, _)| *was == of).map(|(_, session)| Arc::clone(session))
+        };
+        if let Some(session) = kept(&self.place) {
+            return Ok(session);
+        }
+        let session = Arc::new(self.at_place(state, ctx, args)?);
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = Some((of, Arc::clone(&session)));
+        Ok(session)
+    }
+
+    /// What a readout of one element needs: its geometry, its name, the frame and its deviations.
+    fn at_place(
+        &self,
+        state: &dyn StateView,
+        ctx: &HandlerCtx,
+        args: &BTreeMap<String, CValue>,
+    ) -> Result<fid_pick::Session, HandlerError> {
+        let id = |key: &str| match args.get(key) {
+            Some(CValue::Str(s)) => Some(Uuid::parse(s)),
+            _ => None,
+        };
+        let entity = id("entity").and_then(Result::ok).ok_or_else(|| invalid("UnknownEntity"))?;
+        let (mut elements, mapped, document) = self.read(state, ctx, None, &[])?;
+        let geometry = elements.remove(&entity).ok_or_else(|| invalid("UnknownEntity"))?;
+        let facts = document.facts();
+        let row = facts.iter().find(|f| f.id.to_string() == entity.to_string());
+        let frame = if args.get("frame") == Some(&CValue::Str("none".into())) {
+            None
+        } else {
+            let asked = id("frame").transpose().map_err(|_| invalid("UnknownFrame"))?;
+            let placed = self.poses.placed(state, ctx, asked, Some(entity))?;
+            if asked.is_some() && placed.is_none() {
+                return Err(invalid("UnknownFrame").into());
+            }
+            placed.map(|p| (p.id.to_string(), Transform::Rigid(p.pose)))
+        };
+        let asked = id("field").transpose().map_err(|_| invalid("UnknownField"))?;
+        let shown = || mapped.fields.iter().rfind(|f| f.element == entity).map(|f| f.field);
+        let mut deviations = None;
+        if let Some((field, host)) = asked.or_else(shown).zip(self.scan.as_ref()) {
+            let snapshot = host.snapshot(state, ctx.cancel())?;
+            let Some(Element::Field { actual, field: values }) = snapshot.project.elements.get(&field) else {
+                return Err(invalid("UnknownField").into());
+            };
+            if *actual != entity {
+                return Err(invalid("UnknownField").into());
+            }
+            let of = |(value, status): (&f64, &DevStatus)| match status {
+                DevStatus::Valid => Ok(*value),
+                DevStatus::NoMatch => Err("NO_MATCH"),
+                DevStatus::Excluded => Err("EXCLUDED"),
+            };
+            let limits = mapped.fields.iter().find(|f| f.field == field).map(|f| f.limits);
+            deviations = Some(Deviations {
+                field,
+                digest: values.digest().to_string(),
+                values: values.values().iter().zip(values.statuses()).map(of).collect(),
+                limits: limits.map_or([None; 2], |l| [l.lower, l.upper]),
+            });
+        }
+        let still = || ("none".to_string(), Transform::Rigid(Rigid::IDENTITY));
+        let about = About {
+            name: row.map(|r| r.name.to_string()).unwrap_or_default(),
+            kind: row.map(|r| r.kind.to_string()).unwrap_or_default(),
+            frame: frame.unwrap_or_else(still),
+            deviations,
+        };
+        let target = Target::new(geometry, false).map_err(|_| invalid("InvalidGeometry"))?;
+        Ok(fid_pick::Session {
+            targets: BTreeMap::from([(entity, target)]),
+            about: BTreeMap::from([(entity, about)]),
+            ..Default::default()
+        })
     }
 
     /// The drawable elements of a revision, their colours and the entities of its document.
@@ -224,6 +336,10 @@ impl Interactive {
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, &|| ctx.cancel().is_cancelled())?;
+            colours.nominal = self.nominal.of(&snapshot, &colours.fields);
+            for field in &mut colours.fields {
+                field.unsigned_edge = self.nominal.has_unsigned_edge(&snapshot, field);
+            }
             colours.made = colour::made(&snapshot.project);
             colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
                 self.poses.states(state, ctx)
@@ -238,7 +354,21 @@ impl Interactive {
                 elements.insert(id, element);
             }
         }
+        colours.fits = self.poses.fits(state, ctx)?;
+        if !(colours.fits.is_empty() && colours.fields.is_empty()) {
+            let places = origin::places(state);
+            let at = |id: &Uuid| places.get(id).copied().unwrap_or_default();
+            colours.fits.iter_mut().for_each(|f| f.at = at(&f.id));
+            colours.fields.iter_mut().for_each(|f| f.at = at(&f.field));
+            // By the history and not by the clock of the computer, which the IDs carry.
+            colours.fits.sort_by_key(|f| f.at);
+        }
+        colours.files = origin::files(state, self.namespace)?;
+        colours.reports = crate::inspection::list_reports(state)?;
+        colours.units = origin::units(state, colours.files.keys().copied());
+        colours.saved = origin::saved_report(state);
         points::read(state, self.namespace, ctx, &mut elements)?;
+        points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
         Ok((elements, colours, document))
     }
@@ -283,7 +413,7 @@ impl Interactive {
         view: &ViewState,
     ) -> Result<(Scene, display::Extras), HandlerError> {
         let (targets, mapped, hidden) = self.targets(active, ctx, source, view)?;
-        let (working, table) = scene(&targets, &mapped.colours)?;
+        let (mut working, table) = scene(&targets, &mapped.colours)?;
         // A field that is not drawn on its element has no key either.
         let count = |id: &Uuid| mapped.colours.get(id).map(|c| c.len() as u64);
         let drawn =
@@ -294,8 +424,38 @@ impl Interactive {
                 extreme::place(field, &target.geometry);
             }
         }
+        // Lines belong to colours that are seen, on an opaque body: the key names both.
+        let is_seen = |n: &&nominal::Nominal| {
+            fields.iter().any(|f| f.field == n.field)
+                && opacity(view, n.element) == 1.
+                && working.meshes.iter().any(|m| m.entity == n.element)
+        };
+        let lines = mapped.nominal.iter().filter(is_seen).map(|n| self.nominal.lines(n, ctx));
+        let lines: Vec<Option<NominalLines>> = lines.collect::<Result<_, _>>()?;
+        working.lines = lines.into_iter().flatten().collect();
         let made = mapped.made.clone().into();
-        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
+        let (fits, files, reports) = (mapped.fits.into(), mapped.files.into(), mapped.reports.into());
+        let facings = targets.iter().filter_map(|(id, t)| {
+            let GeometryElement::PointCloud(cloud) = &t.geometry else { return None };
+            let normals: Option<Vec<_>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
+            Some((*id, normals?))
+        });
+        let facings = Arc::new(facings.collect());
+        Ok((
+            working,
+            display::Extras {
+                table,
+                fields: fields.into(),
+                hidden: hidden.into(),
+                made,
+                fits,
+                files,
+                reports,
+                facings,
+                units: Arc::new(mapped.units),
+                saved: mapped.saved,
+            },
+        ))
     }
 }
 impl Interactive {
@@ -410,6 +570,12 @@ impl Handler for Interactive {
                 let result = self.displays.publish((self.namespace, viewport), drawn, session, extras, p.value(), c)?;
                 Ok((vec![], Some(result)))
             }
+            "view_get_readout" => {
+                let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
+                let session = self.last_place(state, c, args)?;
+                let value = session.invoke_mcp(&self.tool, p.value()).map_err(|e| invalid(&format!("{e:?}")))?;
+                Ok((vec![], Some(value)))
+            }
             _ => {
                 let (id, view) = view_state(&store, p.value())?;
                 let source = self.source(&store, &id, &heads)?;
@@ -432,9 +598,15 @@ impl Handler for Interactive {
 }
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
     let poses = Arc::new(Poses::of(parts));
+    let (nominal, imported) = (Arc::default(), Arc::default());
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
-        set.register(def, Box::new(Interactive::new(parts, tool, Arc::clone(&poses))))?;
+        let interactive = Interactive {
+            nominal: Arc::clone(&nominal),
+            imported: Arc::clone(&imported),
+            ..Interactive::new(parts, tool, Arc::clone(&poses))
+        };
+        set.register(def, Box::new(interactive))?;
     }
     Ok(())
 }

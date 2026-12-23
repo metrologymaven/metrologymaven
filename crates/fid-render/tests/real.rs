@@ -76,7 +76,7 @@ fn sphere(steps: u32) -> Mesh {
     mesh(1, &points, &triangles)
 }
 fn scene(meshes: Vec<Mesh>) -> Scene {
-    Scene { meshes, points: vec![] }
+    Scene { meshes, points: vec![], lines: vec![] }
 }
 fn light_of(code: u8) -> f64 {
     let x = f64::from(code) / 255.;
@@ -593,7 +593,7 @@ fn nothing_is_said_that_is_not_there() {
     let ball = scene(vec![sphere(8)]);
     assert!(has_shadow(&ball, &view, 1.) && !has_shadow(&ball, &view, 0.));
     let sprite = Sprite { id: [9, 0], position: [0.; 3], colour: [0.5; 3], size_px: 4 };
-    let cloud = Scene { meshes: vec![], points: vec![(Uuid::from_u128(9), vec![sprite])] };
+    let cloud = Scene { meshes: vec![], points: vec![(Uuid::from_u128(9), vec![sprite])], lines: vec![] };
     assert!(!has_shadow(&cloud, &view, 1.));
     let mut cut = view.clone();
     cut.clips.push(ClipPlane { id: 1, normal: [1., 0., 0.], offset_m: 0. });

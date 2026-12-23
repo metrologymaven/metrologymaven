@@ -1540,6 +1540,7 @@ mod tests {
             scene: Scene {
                 meshes: vec![mesh],
                 points: vec![(Uuid::from_u128(8), (0..).zip(points).map(sprite).collect())],
+                lines: vec![],
             },
             ids: IdTable::new(),
             colormap: None,

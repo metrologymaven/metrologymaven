@@ -8,6 +8,7 @@ use fid_render_oracle::raster;
 use fid_shell::Rgb8;
 use fid_view::draw::{Id, Scene};
 use fid_view::state::ViewState;
+use std::time::Duration;
 
 /// How far from the pointer a click still finds an element, in physical pixels.
 pub const PICK_REACH: u32 = 3;
@@ -42,7 +43,14 @@ pub struct View3d {
     /// The IDs of the last image, where the CPU drew it.
     ids: Option<(Key, Vec<Id>)>,
     metrics: Metrics,
+    /// How long the last picture took.
+    took: Duration,
+    /// [`crate::Session::content`] of the last picture.
+    content: Option<u64>,
 }
+
+/// What takes longer than this is felt as a wait.
+const FELT: Duration = Duration::from_millis(80);
 
 impl std::fmt::Debug for View3d {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,7 +78,43 @@ impl View3d {
         Self::with(Engine::Cpu)
     }
     fn with(engine: Engine) -> Self {
-        Self { engine, drawn: None, image: None, ids: None, metrics: Metrics::default() }
+        Self {
+            engine,
+            drawn: None,
+            image: None,
+            ids: None,
+            metrics: Metrics::default(),
+            took: Duration::ZERO,
+            content: None,
+        }
+    }
+
+    /// Notes how long it took from the start of a picture to its end, which on the GPU only the caller
+    /// sees.
+    pub fn note(&mut self, took: Duration) {
+        self.took = took;
+    }
+    /// Notes what the last picture shows.
+    pub fn shows(&mut self, content: u64) {
+        self.content = Some(content);
+    }
+    /// Whether the panels should not wait for the next picture: it is another one than the last, that
+    /// took long, and it shows the same elements in the same size, so that nothing beside it is wrong.
+    pub fn can_follow(&self, session: &crate::Session, view: &ViewState, size: [u32; 2], clear: Rgb8) -> bool {
+        let last = if self.is_cpu() { self.image.as_ref().map(|(key, _)| key) } else { self.drawn.as_ref() };
+        last.is_some_and(|k| {
+            let same = self.content == Some(session.content()) && k.size == size && k.clear == clear.to_array();
+            same && (k.view != *view || k.revision != session.scene().1) && self.took > FELT
+        })
+    }
+    /// Whether the last picture was taken by the camera of a view: what lies over it is then in its place.
+    pub fn is_seen_by(&self, view: &ViewState) -> bool {
+        let last = if self.is_cpu() { self.image.as_ref().map(|(key, _)| key) } else { self.drawn.as_ref() };
+        last.is_some_and(|k| k.view.camera == view.camera)
+    }
+    /// The last picture as it is.
+    pub fn last_pixels(&self) -> &[u8] {
+        self.image.as_ref().map(|(_, rgba)| rgba.as_slice()).unwrap_or_default()
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -180,6 +224,7 @@ impl View3d {
     ) -> Result<&[u8], DesktopError> {
         let key = Key { revision, view: view.clone(), size, clear: clear.to_array() };
         if self.image.as_ref().is_none_or(|(k, _)| *k != key) {
+            let started = std::time::Instant::now();
             let rgba = match &mut self.engine {
                 Engine::Gpu(renderer) => {
                     let [r, g, b] = key.clear.map(linear);
@@ -200,6 +245,7 @@ impl View3d {
                 }
             };
             self.metrics.passes += 1;
+            self.took = started.elapsed();
             self.image = Some((key, rgba));
         }
         Ok(self.image.as_ref().map(|(_, rgba)| rgba.as_slice()).unwrap_or_default())

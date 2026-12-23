@@ -537,7 +537,7 @@ pub(super) fn surface_field(
         nominal,
         target_sel,
         is_actual,
-        a.num("min_valid_normal_fraction").unwrap_or(MIN_NORMALS),
+        a.num_or_default("compare.surface_actual", "min_valid_normal_fraction")?,
         |target| {
             if actual == nominal {
                 return Err(refused(format!("--actual and --{role} are the same element")));
