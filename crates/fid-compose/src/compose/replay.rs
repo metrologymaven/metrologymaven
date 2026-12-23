@@ -897,6 +897,8 @@ struct Findings {
     skipped: Vec<CValue>,
     registries: BTreeSet<String>,
     kernels: BTreeSet<String>,
+    /// Those of them that were in development.
+    unreleased: BTreeSet<String>,
     /// The session headers of the journal, by sequence.
     sessions: BTreeMap<u64, Session>,
     /// The versions of the program that recorded the entries.
@@ -1020,6 +1022,9 @@ impl Findings {
             let m = &e.header.manifests;
             self.registries.insert(m.registry.to_string());
             self.kernels.insert(m.kernel.to_string());
+            if m.kernel_state.is_some() {
+                self.unreleased.insert(m.kernel.to_string());
+            }
             self.attested &= fid_journal::same_attested_kernel(m, own);
             self.any = true;
             if let Some(session) = session_of(&self.sessions, e.header.seq) {
@@ -1709,7 +1714,7 @@ impl Replayer {
         Ok(self.report(mode, span, query, found))
     }
 
-    fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, found: Findings) -> CValue {
+    fn report(&self, mode: Mode, span: &Span, query: &ReplayQuery, mut found: Findings) -> CValue {
         let aggregate = found.aggregate();
         let nothing = !found.any_change() && found.skipped.is_empty() && !found.cancelled;
         let (seq, head) = found.head.unwrap_or((0, GENESIS_PREV));
@@ -1734,6 +1739,18 @@ impl Replayer {
             recorded_by.push(("note", text(fid_journal::replay::NOT_CHECKED)));
         }
         let recorded_by = object(recorded_by);
+        let mut kernel = vec![
+            ("recorded", all(&found.kernels)),
+            ("used", text(&used.kernel.to_string())),
+            ("attested", CValue::Bool(found.any && found.attested)),
+        ];
+        // Whoever shows such a kernel says what it is (CORE.JRN.ENTRY REQ-027).
+        let own = used.kernel_state.is_some().then(|| used.kernel.to_string());
+        found.unreleased.extend(own);
+        if !found.unreleased.is_empty() {
+            kernel.push(("development", all(&found.unreleased)));
+            kernel.push(("note", text(fid_journal::replay::UNRELEASED_KERNEL)));
+        }
         let first = found.items.iter().find(|(_, (o, _))| *o == ReplayOutcome::Divergent).map(|(seq, _)| *seq);
         let mut report = vec![
             ("schema", text(REPORT_SCHEMA)),
@@ -1746,14 +1763,7 @@ impl Replayer {
                 "registry",
                 object(vec![("recorded", all(&found.registries)), ("used", text(&used.registry.to_string()))]),
             ),
-            (
-                "kernel",
-                object(vec![
-                    ("recorded", all(&found.kernels)),
-                    ("used", text(&used.kernel.to_string())),
-                    ("attested", CValue::Bool(found.any && found.attested)),
-                ]),
-            ),
+            ("kernel", object(kernel)),
             ("program", program(all(&found.versions), &self.composition.free.version)),
             ("profile", profile(all(&found.profiles), self.composition.profile)),
             // A replay shows that the results follow from what was recorded, not that the recording is

@@ -18,7 +18,14 @@ fn id(i: usize) -> ElementId {
     ElementId::parse(&format!("018ee362-73fa-7000-8000-{i:012}")).unwrap()
 }
 fn options(unit: Unit) -> Options<'static> {
-    Options { frame: FrameId::WORLD, margin_m: 0., unit, journal_timestamp: T, skip_unsupported: false }
+    Options {
+        frame: FrameId::WORLD,
+        margin_m: 0.,
+        unit,
+        journal_timestamp: T,
+        program_version: env!("CARGO_PKG_VERSION"),
+        skip_unsupported: false,
+    }
 }
 fn select<'a>(id: usize, name: &'a str, geom: &'a Geometry, extent: Option<Extent>) -> ElementInput<'a> {
     ElementInput { element: self::id(id), name, frame: FrameId::WORLD, geom, extent, points: None }
@@ -144,11 +151,11 @@ fn planned_step() {
         ("target".into(), Str("root://out/out.step".into())),
         ("unit".into(), Str("mm".into())),
     ]);
-    let err = run(&env, &tree, &items, T, &Obj(args.clone())).err().unwrap();
+    let err = run(&env, &tree, &items, T, env!("CARGO_PKG_VERSION"), &Obj(args.clone())).err().unwrap();
     assert_eq!((err.code, err.element), ("element_unsupported", Some(id(5))));
     assert!(!temp.join("out.step").exists());
     args.insert("skip_unsupported".into(), CValue::Bool(true));
-    let result = run(&env, &tree, &items, T, &Obj(args)).unwrap();
+    let result = run(&env, &tree, &items, T, env!("CARGO_PKG_VERSION"), &Obj(args)).unwrap();
     assert!(result.report.warnings_total() >= 6);
     parse(&fs::read(temp.join("out.step")).unwrap()).unwrap();
     fs::remove_dir_all(temp).unwrap();

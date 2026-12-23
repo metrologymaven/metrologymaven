@@ -12,7 +12,8 @@
 //!   sibling of the undone state (`REQ-004`).
 //! - **Most recently visited child.** Each state records `visited_at`, initialised to its commit
 //!   sequence and updated to the sequence of any `head_move` entry whose `to` is that state. Redo
-//!   without a `child` parameter selects the child with the highest `visited_at` (`REQ-002`, `AC-3`).
+//!   without a `child` parameter selects the child that its own branch came to last, by a commit or at the end of a move (`REQ-002`, `AC-3`).
+//!   `visited_at` counts the moves of all branches.
 //! - **Barriers (all-or-nothing, `REQ-005`, `REQ-006`, `REQ-008`).** Walking `steps` (`1..=100`)
 //!   backwards from the current head checks every crossed command entry before committing anything:
 //!   - A W3 entry returns `UndoError::ReleasedRecord` (`precondition/released_record`).

@@ -141,8 +141,14 @@ pub(crate) struct Host {
     project_root: Option<Arc<std::path::PathBuf>>,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
+    version: Arc<str>,
 }
 impl Host {
+    /// The version of the program, for a file that names it.
+    pub(crate) fn version(&self) -> String {
+        observe::program_version(&self.version)
+    }
+
     /// Records the files with these handles before the command reads them. A dry run keeps no copy.
     pub(crate) fn files(
         &self,
@@ -191,6 +197,7 @@ pub(crate) fn register(
             project_root: parts.free.project_root.clone(),
             def: def.clone(),
             id,
+            version: Arc::clone(&parts.free.version),
         };
         set.register(def, Box::new(Adapter(host, run)))?;
     }

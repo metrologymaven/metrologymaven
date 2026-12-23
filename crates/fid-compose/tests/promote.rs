@@ -367,3 +367,35 @@ fn ac7_undone_work_on_main_needs_no_rebase() {
     let params = binding(&mut t, BRANCH);
     assert_eq!(reason(&send(&mut t, PROMOTE, params)), "capability_missing");
 }
+
+/// AC-7: an export on main that an undo went over changed nothing, so an agent that began behind it is not kept
+/// from a fast-forward.
+#[test]
+fn ac7_an_export_that_was_passed_over_needs_no_rebase() {
+    let base = temp_dir("promote-export");
+    new_project(&base);
+    let mut t = script(&base, OpenMode::Write);
+    group(&mut t, "first");
+    let at = |i: u32| CValue::Arr([f64::from(i % 2), f64::from(i / 2), 0.0].map(CValue::Num).to_vec());
+    let points = CValue::Arr((0..4).map(at).collect());
+    let ring = committed(send(&mut t, "geo.create_point_set@1", obj(&[("name", s("p")), ("points", points)])));
+    let ring = s(&text_at(&ring, &["element"]).unwrap());
+    let plane = committed(send(&mut t, "fit.ls_plane@1", obj(&[("element", ring), ("name", s("plane"))])));
+    let step = obj(&[
+        ("elements", CValue::Arr(vec![s(&text_at(&plane, &["element"]).unwrap())])),
+        ("target", s("root:work/plane.step")),
+        ("unit", s("mm")),
+        ("frame", s("world")),
+    ]);
+    committed(send(&mut t, "export.cad_step@1", step));
+    drop(t);
+    let own = group(&mut agent(&base), "own");
+    let mut t = script(&base, OpenMode::Write);
+    // Back over the export and the plane, and forth to the plane.
+    committed(send(&mut t, "journal.undo@1", obj(&[])));
+    committed(send(&mut t, "journal.redo@1", obj(&[])));
+    let params = binding(&mut t, BRANCH);
+    let result = committed(send(&mut t, PROMOTE, params));
+    assert_eq!(text_at(&result, &["promotion", "mode"]).as_deref(), Some("fast_forward"));
+    assert_eq!(rename(&mut t, &own), Outcome::Committed);
+}

@@ -473,7 +473,7 @@ fn ac6_an_unknown_version_or_member_is_refused() {
     assert_eq!((two.plan.results.len(), two.not_replayable().count()), (3, 0));
 
     type Change = fn(&mut std::collections::BTreeMap<String, CValue>);
-    let cases: [(&str, &str, Change); 5] = [
+    let cases: [(&str, &str, Change); 6] = [
         ("entry_version", "schema_version 99", |h| {
             h.insert("schema_version".into(), CValue::Num(99.0));
         }),
@@ -483,7 +483,11 @@ fn ac6_an_unknown_version_or_member_is_refused() {
         ("unknown_member", "\"zeta\"", |h| {
             h.insert("zeta".into(), CValue::Null);
         }),
-        ("unknown_member", "manifests.\"kernel_state\"", |h| {
+        ("unknown_member", "manifests.\"kernel_note\"", |h| {
+            inside(h, "manifests").insert("kernel_note".into(), CValue::Str("development".into()));
+        }),
+        // It is a member of version 6 only.
+        ("shape", "manifests.kernel_state", |h| {
             inside(h, "manifests").insert("kernel_state".into(), CValue::Str("development".into()));
         }),
         ("unknown_member", "command.\"zeta\"", |h| {

@@ -595,7 +595,9 @@ def v6_ok(h, kind):
     c = h["command"] if kind == "command" else {}
     if "replay_commit" in c and not is_digest(c["replay_commit"]):
         return False
-    if "event_sources" in c and all(x == "handler" for x in c["event_sources"]):
+    sources = ("handler", "bus_route", "bus_release", "bus_approval")
+    if "event_sources" in c and (all(x == "handler" for x in c["event_sources"])
+                                 or any(x not in sources for x in c["event_sources"])):
         return False
     origin = [k in h for k in ("promoted_from", "promoted_entry")]
     if any(origin) and not (all(origin) and "replay_commit" in c):
@@ -793,6 +795,12 @@ def walk(m, stream, first, prev, trusted):
             if n.get("prev") != prev or r["prev_hash"] != prev or any(
                     x["prev_hash"] != n["hash"] or prev_said(x) != n["hash"] for x in after):
                 raise Fail(p, "link", "broken")
+            known = [(s, head) for s, _, head in cps] + ([(trusted["seq"], trusted["head"])] if trusted else [])
+            if any(s == p and head != n["hash"] for s, head in known):
+                raise Fail(p, "checkpoint", "forked_head")
+            beyond = [s for s, _ in known if s > p]
+            if not after and beyond:
+                raise Fail(min(beyond), "checkpoint", "truncated")
         h = check_row(r, p, stream)
         if h["prev"] != prev:
             raise Fail(p, "link", "genesis" if p == 1 else "broken")
@@ -1018,9 +1026,20 @@ def cases(good):
         h["schema_version"] = 7
         edit(h)
         h = rehash(h)
-        add(name, [{"op": "set_header", "seq": 500, "header": canon(h)},
-                   {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
-                   {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}])
+        ops = [{"op": "set_header", "seq": 500, "header": canon(h)},
+               {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
+               {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}]
+        add(name, [{"op": "drop_checkpoints"}] + ops)
+        if name == "newer_last":
+            add("newer_against_checkpoint", ops)
+    # The end of the journal cut off and such an entry put there, which the checkpoints show.
+    h = header_of(good, 60)
+    h["schema_version"] = 7
+    h = rehash(h)
+    cut = [{"op": "truncate", "keep": 60}, {"op": "set_header", "seq": 60, "header": canon(h)},
+           {"op": "set_column", "seq": 60, "column": "hash", "value": h["hash"]}]
+    add("newer_after_a_cut", cut)
+    add("newer_after_a_cut_without_checkpoints", cut + [{"op": "drop_checkpoints"}])
     # Versions 4 and 5, each well formed and not. After the well-formed v4 the next entry
     # links to another hash; that v5 commits to a replay record that its payload does not hold.
     def v4(h, profile=sha(b"lean")):

@@ -16,6 +16,9 @@ pub const NOT_CHECKED: &str = "The file says a person made these entries. This w
 /// What a report says when a session ran under another profile than the replay.
 pub const OTHER_PROFILE: &str = "A session was recorded under another profile than the one this program runs under. \
                                  No command reads the profile, so this changes no outcome.";
+/// What a report says when it names a kernel that was not released (D-128).
+pub const UNRELEASED_KERNEL: &str = "The kernels listed under `development` were not released. Nothing that they \
+                                     calculated is attested.";
 /// What a report says when another version of the program recorded a session.
 pub const OTHER_PROGRAM: &str = "Another version of the program than this one recorded entries. Where a result names \
                                  the version, the recorded one was put in, so that this alone is no difference. Any \
@@ -219,6 +222,11 @@ fn result() -> CValue {
                 "attested".to_string(),
                 flag("Recording and replay ran under one released kernel. False for every unreleased build."),
             );
+            p.insert(
+                "development".to_string(),
+                list("Those of the recorded and used kernels that were not released, if any.", string("Digest.")),
+            );
+            p.insert("note".to_string(), string("That a kernel was not released, and what that means."));
         }
         k.insert("required".to_string(), strs(&["attested", "recorded", "used"]));
     }

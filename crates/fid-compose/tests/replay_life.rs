@@ -867,7 +867,18 @@ fn a_text_that_names_the_version_is_no_difference() {
         std::fs::read(base.join(name)).unwrap()
     };
     let mut t = open(Some(older));
-    cloud(&mut t, "a", 0.0);
+    let ring = cloud(&mut t, "a", 0.0);
+    let fitted = [("element", s(&ring)), ("name", s("plane"))];
+    let plane = at(&run(&mut t, "fit.ls_plane@1", &fitted), &["element"]);
+    let step = [
+        ("elements", CValue::Arr(vec![s(&plane)])),
+        ("target", s("root:work/plane.step")),
+        ("unit", s("mm")),
+        ("frame", s("world")),
+    ];
+    run(&mut t, "export.cad_step@1", &step);
+    let written = String::from_utf8(std::fs::read(base.join("plane.step")).unwrap()).unwrap();
+    assert_eq!(written.matches(&format!("fid {older}")).count(), 2, "{written}");
     let first = export(&mut t, "older.pdf");
     drop(t);
     let now = env!("CARGO_PKG_VERSION");
