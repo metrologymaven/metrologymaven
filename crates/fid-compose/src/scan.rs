@@ -345,16 +345,24 @@ fn differs(body: &V) -> HandlerError {
     refused("scan.earlier_version: another version of the program recorded it, and this one computes something else")
 }
 
-/// Says which result is left out and why.
-fn unread(command: &str, made: &[Uuid], e: HandlerError) -> String {
+/// Says which result is left out and why, and what can be done. `from` is what it was made from, if that is left out
+/// too: then the same command gives a result of its own, because it is one of another comparison.
+fn unread(command: &str, made: &[Uuid], from: Option<&Uuid>, e: HandlerError) -> String {
     let e = e.into_bus_error();
     let ids: Vec<String> = made.iter().map(Uuid::to_string).collect();
+    let (ids, command) = (ids.join(", "), command.split('@').next().unwrap_or(command));
     // The names first: a long text is cut at its end.
+    if let Some(from) = from {
+        return format!(
+            "the results {ids} of {command} cannot be read: they were made from {from} as it was recorded, and that \
+             cannot be computed so any more. Run the command of {from} again if you have not yet, then this one: it \
+             gives new results, and the old ones stay in the list as not readable. The rest of the project is not \
+             affected."
+        );
+    }
     format!(
-        "the results {} of {} cannot be read. Run that command again to replace them; the rest of the project is not \
-         affected. {}",
-        ids.join(", "),
-        command.split('@').next().unwrap_or(command),
+        "the results {ids} of {command} cannot be read. Run that command again to replace them, and then make again \
+         what was made from them, such as labels; the rest of the project is not affected. {}",
         e.detail().as_untrusted_str()
     )
 }
@@ -717,7 +725,10 @@ impl Projection<'_> {
                         self.maps.remove(&field);
                         self.map_order.retain(|of| *of != field);
                     }
-                    let why = unread(command, &made, e);
+                    let mut names = BTreeSet::new();
+                    member(body, "params").into_iter().for_each(|p| needed::ids(p, &mut names));
+                    let from = names.iter().find(|i| self.unread.contains_key(i) && !made.contains(i));
+                    let why = unread(command, &made, from, e);
                     self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
                 }
             }
