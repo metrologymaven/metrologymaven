@@ -95,7 +95,7 @@ fn recorded_draft(e: &LifeEvent) -> Option<Recorded> {
 }
 
 /// Whether a principal of `kind` may have committed `e` (class rule, then branch rule).
-fn may_commit(kind: PrincipalKind, e: &LifeEvent) -> bool {
+pub(crate) fn may_commit(kind: PrincipalKind, e: &LifeEvent) -> bool {
     let person = is_person(kind);
     (person || !e.verb.is_w3()) && branch_allowed(person, &e.branch).is_ok()
 }
@@ -116,7 +116,9 @@ fn step(
         return ReplayOutcome::Divergent;
     };
     let derived = {
-        let view = View { store: &*store, drafts: &drafts, provenance, checker };
+        // Who wrote what by then: a later edit does not unmake a release.
+        let provenance = provenance.before(recorded.journal_entry);
+        let view = View { store: &*store, drafts: &drafts, provenance: &provenance, checker };
         prepare(&view, e.verb, &e.artifact, &e.digest, &Actor { by: &e.by, branch: &e.branch }, e.note.clone())
     };
     match derived {

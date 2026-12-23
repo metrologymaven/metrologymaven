@@ -4,11 +4,14 @@
 //! file of an import states, which alignment was used, which program and journal head it comes from, and
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
+//!
+//! On the branch of a program run a report shows the part of the run alone ([`run`], decision D-125).
 
 mod about;
 mod data;
 mod places;
 mod refusals;
+mod run;
 mod scans;
 
 use crate::inspection::align::Poses;
@@ -200,7 +203,15 @@ impl Host {
             ));
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
-        let data = Data::read(view, state.tree(), &at.head, self.namespace, self.project)?;
+        let own = crate::run_stage::own_run(view, self.namespace)?;
+        let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
+        let stage = own.as_ref().map(|own| own.run.stage);
+        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, stage)?;
+        // A person knows the part by its serial. The label of the stage is the ID of the run.
+        if let Some(own) = &own {
+            let part = own.run.record.serial().unwrap_or("This run");
+            data.stages.iter_mut().for_each(|(_, label)| part.clone_into(label));
+        }
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
         let mut env = GenerateCmdEnv {
@@ -222,8 +233,14 @@ impl Host {
         let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
         let mut points = places::Points::default();
         let comparisons = match &self.scan {
-            Some(host) => scans::read(host, view, state.tree(), ctx.cancel(), &mut points)?,
-            None => vec![],
+            Some(host) => {
+                let only = own.as_ref().map(|own| own.compared(view));
+                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
+                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
+                let wanted = scans::Wanted { only: only.as_ref(), remark: &remark, of_reference: &of_reference };
+                scans::read(host, &self.poses, view, ctx, state.tree(), &wanted, &mut points)?
+            }
+            None => scans::Comparisons::default(),
         };
         if !points.is_empty() {
             points.states = self.poses.states(view, ctx).map_err(|e| match e {
@@ -239,7 +256,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, (&comparisons, &points), view, &at, self.namespace)
+        about::add(report, of, &data, (&comparisons, &points), own.as_ref(), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.

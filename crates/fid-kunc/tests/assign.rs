@@ -546,6 +546,14 @@ fn contributors_must_be_exactly_the_assigned_ones() {
     let mut p = parts_for(&o, ok.clone());
     p.contributors[0].input_id = "d".to_owned();
     assert_eq!(o.statement(p), Err(AssignError::ContributorMismatch));
+    // None at all says that no shares can be stated. The sources still have to be there.
+    let mut p = parts_for(&o, ok.clone());
+    p.contributors.clear();
+    assert!(o.statement(p).unwrap().contributors().is_empty());
+    let u = run(&row("modelled_lpu_one_unsourced")).unwrap();
+    let mut p = parts_for(&u, vec![]);
+    p.contributors.clear();
+    assert!(u.statement(p).is_err());
     // Order does not matter.
     let mut p = parts_for(&o, ok);
     p.contributors.reverse();

@@ -30,7 +30,7 @@ use fid_shell::{
     MAX_MONITOR_SCALE_BPS, MIN_MONITOR_SCALE_BPS,
 };
 use fid_store::settings::{replay_outcome, ReplayOutcome};
-use fid_store::{OpenMode, ProjectLocation};
+use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_types::{Digest, PrincipalKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -770,17 +770,15 @@ impl UserSettingsLayoutBus {
         clock: Arc<dyn JournalClock>,
         fixed_utc: Option<String>,
     ) -> Result<Self, BusError> {
-        let (loc, lock) = if settings_store_dir.join("format").exists() {
-            let (loc, opt_lock) = ProjectLocation::open(settings_store_dir, OpenMode::Write)
+        if !settings_store_dir.join("format").exists() {
+            Store::create_own(settings_store_dir)
                 .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))?;
-            let lock = opt_lock.ok_or_else(|| {
-                BusError::Internal(InternalReason::Storage, Detail::new("expected write lock on settings store"))
-            })?;
-            (loc, lock)
-        } else {
-            ProjectLocation::create(settings_store_dir)
-                .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))?
-        };
+        }
+        let (loc, lock) = ProjectLocation::open(settings_store_dir, OpenMode::Write)
+            .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))?;
+        let lock = lock.ok_or_else(|| {
+            BusError::Internal(InternalReason::Storage, Detail::new("expected write lock on settings store"))
+        })?;
 
         let journal = Arc::new(
             Journal::open_with_clock(loc, lock, USER_SETTINGS_JOURNAL_STREAM, clock)

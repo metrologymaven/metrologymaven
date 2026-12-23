@@ -154,9 +154,13 @@ fn commands_incremental_and_idempotent() {
     for input in ["../p1", "root://projects/../test", "C:\\raw\\p1"] {
         assert!(api.register(Principal::Agent, input).is_err());
     }
-    for n in [2, 3] {
-        api.register(Principal::Script, &format!("root://projects/p{n}")).unwrap();
+    // The handle as the file policy writes it names the same project, and is kept in the form of the catalog.
+    assert_eq!(api.register(Principal::Script, "root:projects/p1").unwrap().status(), "already_registered");
+    for project in ["root:projects/p2", "root://projects/p3"] {
+        api.register(Principal::Script, project).unwrap();
     }
+    let kept = |n: u128| api.catalog.project(&Uuid::from_u128(n)).unwrap().unwrap().handle;
+    assert_eq!([kept(2), kept(3)], ["root://projects/p2", "root://projects/p3"].map(CatalogText::new));
     api.reindex(None).unwrap();
     assert_eq!(api.catalog.count_entries().unwrap(), 160);
     assert_eq!(api.catalog.entry(&id, &text("r000000001")).unwrap().unwrap().journal_entry_hash, hash(1));

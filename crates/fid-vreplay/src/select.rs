@@ -80,6 +80,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_types::Digest;
@@ -123,8 +124,10 @@ pub const MAX_ENTRIES: usize = 1_000_000;
 pub const MAX_DIGESTS_PER_ENTRY: usize = 4096;
 /// Most algorithms in a kernel manifest.
 pub const MAX_ALGORITHMS: usize = 4096;
-/// Most JSON elements parsed from one member or line.
+/// Most JSON elements parsed from one member.
 const MAX_ELEMENTS: usize = 8 * 1024 * 1024;
+/// Most JSON elements parsed from one line of the journal.
+const MAX_LINE_ELEMENTS: usize = 1024 * 1024;
 /// Deepest JSON nesting accepted.
 const MAX_DEPTH: usize = 64;
 
@@ -339,8 +342,9 @@ pub struct KernelCall {
     pub entry_hash: Digest,
     /// Algorithm ID with exact version, as the kernel manifest lists it.
     pub algorithm_id: String,
-    /// Parameters: the entry's committed `args`.
-    pub params: CValue,
+    /// Parameters: the RFC 8785 bytes of the entry's committed `args` (the KCI parameter bytes). Kept as bytes: a
+    /// value tree of many small elements takes a hundred times their length.
+    pub params: Arc<Vec<u8>>,
     /// Recorded seed.
     pub seed: Option<u64>,
     /// Input digests, in recorded order.
@@ -352,9 +356,9 @@ pub struct KernelCall {
 }
 
 impl KernelCall {
-    /// RFC 8785 bytes of [`KernelCall::params`] (the KCI parameter bytes).
+    /// The KCI parameter bytes.
     pub fn params_bytes(&self) -> Vec<u8> {
-        to_canonical_bytes(&self.params).unwrap_or_default()
+        self.params.as_ref().clone()
     }
 }
 
@@ -431,7 +435,7 @@ impl Selection {
                 m.insert("entry_index".to_string(), s(&c.entry_index.to_string()));
                 m.insert("entry_hash".to_string(), s(c.entry_hash.as_str()));
                 m.insert("algorithm_id".to_string(), s(&c.algorithm_id));
-                m.insert("params".to_string(), c.params.clone());
+                m.insert("params".to_string(), parse_json(SEGMENT_PATH, &c.params).unwrap_or(CValue::Null));
                 m.insert("seed".to_string(), c.seed.map_or(CValue::Null, |x| s(&x.to_string())));
                 m.insert("inputs".to_string(), CValue::Arr(c.inputs.iter().map(|d| s(d.as_str())).collect()));
                 m.insert("outputs".to_string(), CValue::Arr(c.outputs.iter().map(|d| s(d.as_str())).collect()));
@@ -549,7 +553,7 @@ struct Command {
     algorithms: Vec<String>,
     /// `Some(Ok(args))` when the payload's args reproduce `args_commit`; `Some(Err(()))` when
     /// they do not; `None` when absent.
-    args: Option<Result<CValue, ()>>,
+    args: Option<Args>,
 }
 
 struct Entry {
@@ -571,8 +575,12 @@ impl Entry {
 
 type Obj = BTreeMap<String, CValue>;
 
-fn parse_json(member: &str, bytes: &[u8]) -> Result<CValue, SelectError> {
-    fid_canon::parse_with_budget(bytes, bytes.len(), MAX_DEPTH, MAX_ELEMENTS)
+pub(crate) fn parse_json(member: &str, bytes: &[u8]) -> Result<CValue, SelectError> {
+    parse_with(member, bytes, MAX_ELEMENTS)
+}
+
+fn parse_with(member: &str, bytes: &[u8], max_elements: usize) -> Result<CValue, SelectError> {
+    fid_canon::parse_with_budget(bytes, bytes.len(), MAX_DEPTH, max_elements)
         .map_err(|e| bad(member, "json", e.to_string()))
 }
 
@@ -768,13 +776,12 @@ fn parse_salt(s: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+/// The bytes of `args`, or that they do not reproduce their commitment.
+type Args = Result<Arc<Vec<u8>>, ()>;
+
 /// The payload's `args` checked against the header's `args_commit` (CORE.JRN.ENTRY: SHA-256
 /// over the 16-byte salt followed by the RFC 8785 value).
-fn payload_args(
-    m: &str,
-    payload: Option<&CValue>,
-    args_commit: &Digest,
-) -> Result<Option<Result<CValue, ()>>, SelectError> {
+fn payload_args(m: &str, payload: Option<&CValue>, args_commit: &Digest) -> Result<Option<Args>, SelectError> {
     let Some(p) = payload else { return Ok(None) };
     let p = as_obj(m, p, "payload")?;
     let salts = match p.get("salts") {
@@ -785,9 +792,9 @@ fn payload_args(
     let (Some(value), Some(salt)) = (p.get("args"), salts.get("args")) else { return Ok(None) };
     let CValue::Str(salt) = salt else { return Err(bad(m, "shape", "payload.salts.args: not a string")) };
     let Some(salt) = parse_salt(salt) else { return Err(bad(m, "shape", "payload.salts.args: not a salt")) };
-    let mut bytes = salt.to_vec();
-    bytes.extend_from_slice(&canonical(m, value)?);
-    Ok(Some(if sha256(&bytes) == *args_commit { Ok(value.clone()) } else { Err(()) }))
+    let args = canonical(m, value)?;
+    let same = sha256(&[&salt[..], &args].concat()) == *args_commit;
+    Ok(Some(if same { Ok(Arc::new(args)) } else { Err(()) }))
 }
 
 fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
@@ -795,7 +802,7 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     if line.len() > MAX_LINE_BYTES {
         return Err(SelectError::Limit { member: m.to_string(), what: "line_size" });
     }
-    let v = parse_json(m, line).map_err(|e| match e {
+    let v = parse_with(m, line, MAX_LINE_ELEMENTS).map_err(|e| match e {
         SelectError::Malformed { member, reason, detail } => {
             SelectError::Malformed { member, reason, detail: format!("line {index}: {detail}") }
         }
@@ -856,7 +863,11 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
                     _ => return Err(bad(m, "shape", format!("line {index}: algorithm {a:?}"))),
                 }
             }
-            let args = payload_args(m, o.get("payload"), &args_commit)?;
+            // Only a kernel call needs them again.
+            let args = match (algorithms.len(), payload_args(m, o.get("payload"), &args_commit)?) {
+                (1, args) => args,
+                (_, args) => args.map(|a| a.map(|_| Arc::default())),
+            };
             Some(Command { determinism_n, seed, inputs, outputs, algorithms, args })
         }
         other => return Err(bad(m, "shape", format!("line {index}: kind {other:?}"))),

@@ -10,7 +10,7 @@ use fid_store::cas::address_of;
 use fid_store::layout::DB_FILE;
 use fid_store::schema::{is_append_only, TABLES};
 use fid_store::txn::{CommitEvent, CommitProbe};
-use fid_store::{OpenMode, ProjectLocation, Store, StoreError, TxnError, Value};
+use fid_store::{OpenMode, Store, StoreError, TxnError, Value};
 use fid_types::Digest;
 use rusqlite::Connection;
 use sha2::{Digest as _, Sha256};
@@ -44,12 +44,11 @@ impl Drop for TempDir {
     }
 }
 
-/// A new project (layout only), lock released.
+/// A new project, closed.
 fn new_project(tag: &str) -> (TempDir, PathBuf) {
     let t = TempDir::new(tag);
     let root = t.0.join("p");
-    let (_loc, lock) = ProjectLocation::create(&root).unwrap();
-    drop(lock);
+    drop(Store::create(&root).unwrap());
     (t, root)
 }
 

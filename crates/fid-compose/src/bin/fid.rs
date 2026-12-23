@@ -38,12 +38,6 @@ const RELEASE_CHECKS: &str = "
 RELEASE CHECKS:
     kernel-call      answer one kernel call from standard input (fid kernel-call --help)
 ";
-const MCP_HELP: &str = "\
-fid mcp: Model Context Protocol host subcommand (AUTO.MCP)
-
-USAGE:
-    fid mcp --help    Print this help
-";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,20 +111,7 @@ fn main() -> ExitCode {
                 let mut stderr = std::io::stderr().lock();
                 fid_cli::ctrl::run(&rest, &env, &mut stdout, &mut stderr).into()
             }
-            "mcp" => {
-                if rest.is_empty() || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
-                    print!("{MCP_HELP}");
-                    ExitCode::SUCCESS
-                } else {
-                    let msg = format!("unknown mcp option `{}`", rest[0]);
-                    if rest.iter().any(|a| a == "--json") {
-                        emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None))
-                    } else {
-                        eprintln!("error: {msg}");
-                        Fx::Usage.into()
-                    }
-                }
-            }
+            "mcp" => fid_compose::mcp::run(&rest),
             other => {
                 eprintln!("error: unknown host subcommand `{other}`");
                 Fx::Usage.into()
@@ -214,8 +195,8 @@ EXIT CODES:
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Parameter documents remain stdin-only. Explicit array file inputs
-/// must pass the bus import-root, extension and safe-open checks.
+/// Parameter documents and array inputs in files must pass the bus import-root, extension and
+/// safe-open checks.
 struct CliInputs;
 
 impl HandleReader for CliInputs {
@@ -226,12 +207,17 @@ impl HandleReader for CliInputs {
         if handle == "root:builtins/cmap-5bin.json" {
             return Ok(Box::new(&include_bytes!("../../../../fixtures/viz/devfield-10k/cmap-5bin.json")[..]));
         }
-        Err("this build reads parameters only from standard input (`--params -`)".to_owned())
+        fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
+            .map(|file| Box::new(file) as Box<dyn Read>)
+            .map_err(|_| {
+                "it has to be a .json file in an approved import folder, such as root:in/params.json".to_owned()
+            })
     }
 }
 
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
+    fid_compose::leftover::check();
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
     let connector = match host {
         Ok(connector) => Box::new(connector),

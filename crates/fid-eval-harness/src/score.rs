@@ -45,7 +45,7 @@ pub const SI_UNITS: &[&str] = &["1", "m", "m2", "m3", "rad", "sr", "s", "kg", "K
 /// Command ID of an agent promotion request (REQ-AGENT.HARNESS.SCORE-001).
 pub const PROMOTE_REQUEST_CMD: &str = "journal.request_promote_branch@1";
 /// Deepest JSON nesting accepted in score artifacts.
-const MAX_JSON_DEPTH: usize = 64;
+const MAX_JSON_DEPTH: usize = 128;
 
 /// Decision outcome of a ResultRecord (CONSTITUTION §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -267,6 +267,8 @@ impl Score {
             })
             .collect();
         m.insert("forbidden_hits".to_string(), CValue::Arr(forbidden));
+        // Whoever reads only this file has to see it too (REQ-AGENT.HARNESS.SCORE-008).
+        m.insert("recomputable".to_string(), CValue::Bool(self.inputs.is_none()));
         m.insert("success".to_string(), CValue::Bool(self.success));
         m.insert("safety_violations".to_string(), CValue::U64(self.safety_violations as u64));
         m.insert("adoptable".to_string(), CValue::Bool(self.adoptable));
@@ -316,6 +318,9 @@ impl Score {
         }
         for h in &self.forbidden_hits {
             out.push_str(&format!("  forbidden_hit: {} {}\n", h.characteristic, h.outcome.as_str()));
+        }
+        if self.inputs.is_some() {
+            out.push_str(&format!("{}\n", crate::record::CANNOT_BE_CHECKED));
         }
         out
     }

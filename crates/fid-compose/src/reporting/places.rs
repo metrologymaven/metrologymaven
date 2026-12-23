@@ -7,7 +7,7 @@ use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_project::Uuid;
 use fid_scan_cmd::{PointResult, Project};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The head of the table.
 pub(super) const HEADER: [&str; 6] = [
@@ -50,9 +50,9 @@ fn compared(of: &PointResult) -> Option<Place> {
 }
 
 impl Points {
-    /// Takes over what `project` has.
-    pub fn fill(&mut self, project: &Project) {
-        self.results = project.point_results().collect();
+    /// Takes over what `project` has, or those among `only`.
+    pub fn fill(&mut self, project: &Project, only: Option<&BTreeSet<Uuid>>) {
+        self.results = project.point_results().filter(|(id, _)| only.is_none_or(|only| only.contains(id))).collect();
     }
 
     pub fn is_empty(&self) -> bool {

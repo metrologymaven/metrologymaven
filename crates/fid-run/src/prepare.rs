@@ -44,7 +44,7 @@ use fid_program_rec::life::{ArtifactId, LifeState, LifeStore, RunGate};
 use fid_registry::QuantityCatalogue;
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 
@@ -122,6 +122,24 @@ pub struct RunPlan {
     pub default_digests: BTreeMap<String, Digest>,
 }
 
+impl RunPlan {
+    /// The plan of a record [`prepare_run`] made for `program`, whose digest it must be: for a host
+    /// that got the record from the bus.
+    pub fn for_record(record: RunRecord, program: &Program) -> Result<RunPlan, RunError> {
+        if program.digest().ok() != Some(record.program_digest) || program.program_id != record.program_id {
+            return Err(internal("the record is for another program"));
+        }
+        Ok(RunPlan { record, steps_retargetable: retargetable(program), default_digests: BTreeMap::new() })
+    }
+}
+
+/// Every step with whether it may run on re-targeted inputs. AUTO.PROG.FMT has no per-step
+/// `retargetable` field yet (AUTO.REC.LIFT open question), so no stored program can mark a step
+/// `false`: every step is re-targetable.
+fn retargetable(program: &Program) -> Vec<(Uuid7, bool)> {
+    program.step_ids().into_iter().map(|id| (id, true)).collect()
+}
+
 /// Errors of `prepare_run`. [`RunError::code`] is the stable code.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunError {
@@ -179,7 +197,11 @@ impl RunError {
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::NotReleased { state } => write!(f, "not_released: the program is {}", state.as_str()),
+            RunError::NotReleased { state } => {
+                let how =
+                    "a person can try it out with trial, confirmed as a person; once it is released anybody can run it, but for a program that asks a person";
+                write!(f, "not_released: the program is {}; {how}", state.as_str())
+            }
             RunError::Deprecated { version } => write!(f, "deprecated: version {version} is deprecated"),
             RunError::BindingInvalid { errors } => {
                 let codes: Vec<String> =
@@ -232,7 +254,8 @@ pub(crate) fn principal_rule(
     }
 }
 
-fn sha256_stream(mut r: impl Read) -> Result<Digest, String> {
+/// The digest of all that `r` gives; `Err` is display-safe.
+pub fn sha256_stream(mut r: impl Read) -> Result<Digest, String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; HASH_CHUNK];
     loop {
@@ -296,9 +319,12 @@ pub fn prepare_run(
     }
 
     // 4. Inputs: every data handle, bound or by default.
+    let used = fid_program::output::words(&program);
     let mut inputs = BTreeMap::new();
     for d in family.params().iter().filter(|d| d.ty == ParamType::DataHandle) {
-        let handle = match bound.get(&d.name).or(d.default.as_ref()) {
+        // A default that no step reads is no input of the run.
+        let default = d.default.as_ref().filter(|_| used.contains(&d.name));
+        let handle = match bound.get(&d.name).or(default) {
             Some(BoundValue::Text(h)) => h.clone(),
             Some(_) => return Err(internal("data handle is not text after the binding check")),
             None => continue,
@@ -324,14 +350,20 @@ pub fn prepare_run(
         variant,
         inputs,
         principal: principal.reference(),
+        serial: None,
+        shared_files: BTreeMap::new(),
+        step_files: BTreeMap::new(),
+        unrecorded: BTreeSet::new(),
+        last_row: None,
+        failure: None,
+        steps_missing: None,
+        use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,
         branch: None,
         outcome: Outcome::Pending,
     };
-    // AUTO.PROG.FMT has no per-step `retargetable` field yet (AUTO.REC.LIFT open question),
-    // so no stored program can mark a step `false`: every step is re-targetable.
-    let steps_retargetable = program.step_ids().into_iter().map(|id| (id, true)).collect();
+    let steps_retargetable = retargetable(&program);
     // No recorded default digests until FMT stores them (module docs).
     Ok(RunPlan { record, steps_retargetable, default_digests: BTreeMap::new() })
 }

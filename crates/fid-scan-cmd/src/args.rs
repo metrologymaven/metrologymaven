@@ -19,6 +19,9 @@ impl Spec {
         let read = self.reads();
         let mut params = schema(self.fields);
         params::describe(self.id, &mut params);
+        if let (CValue::Obj(schema), Some(example)) = (&mut params, help::example(self)) {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example]));
+        }
         let mut def = definition(
             self.id,
             self.title,

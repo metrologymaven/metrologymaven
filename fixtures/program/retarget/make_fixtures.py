@@ -227,6 +227,7 @@ def build():
         "program_id": PROGRAM_ID,
         "recorded_defaults": recorded,
         "scan_sha256": {"bracket-120": digests[SCAN], "bracket-120-shifted": digests[SHIFTED]},
+        "shared_files": {},
         "steps": STEPS,
     }
     return {

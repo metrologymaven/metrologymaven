@@ -10,14 +10,16 @@
 //!   (`CORE.STO.SQL.SCHEMA`), one `(branch, entry_hash)` row per branch. It can always be
 //!   rebuilt from `entries` ([`Journal::rebuild_heads`]), and the journal always wins: every
 //!   answer of [`Journal::head`] and [`Journal::heads`] is read from `entries` in the same
-//!   read transaction as the cache row, and a missing row or one naming another entry
-//!   triggers a rebuild of the whole cache before the journal's answer is returned. Schema v1
+//!   read transaction as the cache row. Before it is returned, the cache is put right: a row that
+//!   an append left behind, naming an earlier entry of its branch, is written alone, and so is the
+//!   first row of a new branch; a cache without rows, or a row naming anything else, is rebuilt
+//!   whole. Schema v1
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
 //!   removed; it is never answered (the journal says there is no head).
 //! - **Rebuild.** One read of `entries` (the last entry of every branch, through the
-//!   `entries_by_branch` index), then one transaction upserting every branch's row, both
+//!   `entries_by_branch` index), then one transaction upserting every row that differs, both
 //!   under the journal's store lock so no append interleaves. At most [`MAX_BRANCHES`]
 //!   branches (`input_limit` beyond).
 //! - **Checkpoint (REQ-001, REQ-002, REQ-005).** Under the store lock: the verified chain
@@ -85,7 +87,7 @@ fn branch_head(branch: String, seq: i64, hash: &str) -> Result<BranchHead, Journ
 
 impl Core<'_> {
     /// The head of `branch` (module documentation): from the journal, after checking the
-    /// cache row and rebuilding the cache if the row is missing or names another entry.
+    /// cache row and writing it again if it is missing or names another entry.
     /// `None` if the branch has no entry.
     pub(crate) fn head(&self, branch: &str) -> Result<Option<BranchHead>, JournalError> {
         self.check_poison()?;
@@ -103,10 +105,43 @@ impl Core<'_> {
             })
             .map_err(|e| failed("read head", e))?;
         let Some((seq, hash)) = journal else { return Ok(None) };
+        let head = branch_head(branch.to_string(), seq, &hash)?;
         if cached.as_deref() != Some(hash.as_str()) {
-            self.rebuild_heads()?;
+            self.cache_head(branch, cached.as_deref())?;
         }
-        branch_head(branch.to_string(), seq, &hash).map(Some)
+        Ok(Some(head))
+    }
+
+    /// Writes the cache row of `branch` alone. Every append leaves the row of its own branch behind, so
+    /// writing the rows of all branches here would make each command wait for every branch there is.
+    ///
+    /// That is for a row left behind: `cached` is an earlier entry of the branch, or the branch is new to
+    /// a cache that has others. A cache without any row is missing, and a row that names anything else is
+    /// wrong: then the whole cache is rebuilt (REQ-004), for the other rows may be wrong too.
+    fn cache_head(&self, branch: &str, cached: Option<&str>) -> Result<(), JournalError> {
+        let left_behind = self.store.read(|conn| match cached {
+            None => conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]),
+            Some(hash) => conn.prepare("SELECT 1 FROM entries WHERE hash = ?1 AND branch = ?2")?.exists([hash, branch]),
+        });
+        if !left_behind.map_err(|e| failed("read head cache", e))? {
+            return self.rebuild_heads().map(|_| ());
+        }
+        let _gate = guard(self.gate);
+        self.check_poison()?;
+        // Read again under the gate: an append may have come in between.
+        let hash = self
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare("SELECT hash FROM entries WHERE branch = ?1 ORDER BY seq DESC LIMIT 1")?;
+                let mut rows = st.query_map([branch], |r| r.get::<_, String>(0))?;
+                rows.next().transpose()
+            })
+            .map_err(|e| failed("read head", e))?;
+        let Some(hash) = hash else { return Ok(()) };
+        branch_head(branch.to_string(), 0, &hash)?;
+        let mut txn = self.store.transaction();
+        txn.upsert("heads", &[("branch", Value::Text(branch.to_string()))], &[("entry_hash", Value::Text(hash))]);
+        txn.commit().map_err(|e| failed("write head cache", e)).map(|_| ())
     }
 
     /// The head of every branch, in branch order, checked against the cache as
@@ -144,16 +179,21 @@ impl Core<'_> {
         self.check_poison()?;
         let rows = self.read_heads()?;
         let mut txn = self.store.transaction();
-        for (branch, seq, hash, _) in &rows {
+        let mut behind = false;
+        for (branch, seq, hash, cached) in &rows {
             // Checked before writing: the cache only ever names well-formed rows.
             branch_head(branch.clone(), *seq, hash)?;
+            if cached.as_ref() == Some(hash) {
+                continue;
+            }
+            behind = true;
             txn.upsert(
                 "heads",
                 &[("branch", Value::Text(branch.clone()))],
                 &[("entry_hash", Value::Text(hash.clone()))],
             );
         }
-        if rows.is_empty() {
+        if !behind {
             txn.abort();
         } else {
             txn.commit().map_err(|e| failed("write head cache", e))?;
@@ -164,7 +204,7 @@ impl Core<'_> {
 
 impl Journal {
     /// The head of `branch` (module documentation): from the journal, after checking the
-    /// cache row and rebuilding the cache if the row is missing or names another entry.
+    /// cache row and writing it again if it is missing or names another entry.
     /// `None` if the branch has no entry.
     pub fn head(&self, branch: &str) -> Result<Option<BranchHead>, JournalError> {
         self.core().head(branch)

@@ -13,6 +13,7 @@ use fid_kunc::prop::mcm::adapt::{decide, AdaptProfile, BlockSummary, Decision, G
 use fid_kunc::prop::mcm::block::{run_block, BlockModel, BlockOut, BlockSpec, SamplingPlan};
 use fid_kunc::prop::mcm::interval::summarize;
 use fid_kunc::prop::mcm::samples::{self, SampleSetHeader};
+use fid_kunc::{Mark, UncertaintyStatement};
 use fid_types::Digest;
 use fid_unc::propagate::{PropagateError, PROPAGATE_LPU, PROPAGATE_MCM};
 use std::cell::Cell;
@@ -233,6 +234,50 @@ fn a_thread_that_breaks_off() {
     assert_eq!(run(&w).unwrap_err().code(), "kernel_unavailable");
 }
 
+/// A thread that panics in the middle of its block. The block is missing, so the run ends there with an error; the
+/// other threads would wait for it for ever if nobody said whose block it was. With one thread it is the same.
+#[test]
+fn a_thread_that_breaks_off_in_a_block() {
+    for threads in [1.0, 4.0] {
+        for at in [3, 15_000] {
+            let (tell, told) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut w = sum();
+                w.breaks_at = Some(at);
+                let _ = tell.send(mcm(&w, 7, &[("max_trials", 40_000.0), ("threads", threads)]));
+            });
+            let got = told.recv_timeout(std::time::Duration::from_secs(60)).expect("it hangs or panics");
+            assert_eq!(got.unwrap_err(), PropagateError::Internal("a thread broke off"), "{threads} {at}");
+        }
+    }
+}
+
+/// D-108: the uncertainty that a result has from a program that is not released is shown with what it is, also by a
+/// released one.
+#[test]
+fn an_unreleased_uncertainty_in_force_says_so() {
+    let mut w = sum();
+    let file = include_bytes!("../../../fixtures/unc/stmt/valid/uec1_lpu_marks.json");
+    let mut parts = UncertaintyStatement::parse_canonical(file).unwrap().to_parts();
+    parts.marks = vec![Mark::KernelUnreleased];
+    w.statement = Some(UncertaintyStatement::new(parts).unwrap());
+    let got = w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+    assert!(texts(&got, "marks").is_empty(), "the new number is of a released kernel");
+    let before = get(&got, "in_force");
+    assert_eq!(text(before, "notice"), "calculated by a version that has not been released");
+    assert_eq!((texts(before, "marks"), text(before, "U")), (vec!["kernel_unreleased".to_owned()], "3e-6".to_owned()));
+    assert!(matches!(&got, CValue::Obj(o) if !o.contains_key("calculated_not_used")));
+    // With a declaration both are there, in both commands.
+    w.declare("1");
+    let calls = [w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap(), mcm(&w, 7, &[]).unwrap()];
+    for got in calls {
+        assert_eq!(text(get(&got, "in_force"), "U"), "1e-6");
+        let other = get(&got, "calculated_not_used");
+        assert_eq!(text(other, "U"), "3e-6");
+        assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
+    }
+}
+
 /// If the thread that looks at the blocks unwinds, the others end. Before, they waited for it for ever.
 #[test]
 fn a_panic_of_the_host_does_not_hang() {
@@ -249,10 +294,10 @@ fn a_panic_of_the_host_does_not_hang() {
             }
             false
         });
-        let run = std::panic::AssertUnwindSafe(|| mcm(&w, 7, &[("threads", 4.0)]).is_ok());
-        let _ = tell.send(std::panic::catch_unwind(run).is_err());
+        let _ = tell.send(mcm(&w, 7, &[("threads", 4.0)]));
     });
-    assert_eq!(told.recv_timeout(std::time::Duration::from_secs(60)), Ok(true));
+    let got = told.recv_timeout(std::time::Duration::from_secs(60)).expect("it hangs or panics");
+    assert_eq!(got.unwrap_err(), PropagateError::Internal("a thread broke off"));
 }
 
 /// D-089 rule 5: the same few failures end the run if the moved distribution reaches below zero.

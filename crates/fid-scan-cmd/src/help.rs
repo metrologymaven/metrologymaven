@@ -1,6 +1,7 @@
 //! What the help of each command says beyond its title: what it does, defaults, what has to be given
 //! together, and which command uses its result.
 use super::Spec;
+use fid_canon::CValue;
 
 const HELP: &[(&str, &str)] = &[
     (
@@ -239,6 +240,86 @@ const HELP: &[(&str, &str)] = &[
     ("mesh.isolate_selection", "Makes a mesh of the selected triangles alone."),
 ];
 
+/// A first call of each command, as the parameters of the registry. The words in capitals stand for IDs.
+const EXAMPLES: &[(&str, &str)] = &[
+    ("cloud.group_clouds", r#"{"clouds":["CLOUD_ID","OTHER_CLOUD_ID"],"name":"Housing"}"#),
+    ("cloud.merge_clouds", r#"{"clouds":["CLOUD_ID","OTHER_CLOUD_ID"]}"#),
+    ("cloud.register_pair", r#"{"fixed":"CLOUD_ID","moving":"OTHER_CLOUD_ID"}"#),
+    ("cloud.split_cloud", r#"{"by":"grid","cell":{"unit":"mm","value":"50"},"cloud":"CLOUD_ID"}"#),
+    (
+        "compare.edge_trim",
+        r#"{"actual":"SCAN_ID","edges":"EDGE_ID","face":"FACE_ID","nominal":"CAD_ID","search":{"unit":"mm","value":"2"},"spacing":{"unit":"mm","value":"5"}}"#,
+    ),
+    ("compare.extreme_search", r#"{"count":1,"field":"COMPARISON_ID","separation":{"unit":"mm","value":"5"}}"#),
+    (
+        "compare.point_add_label",
+        r#"{"at":[{"unit":"mm","value":"10"},{"unit":"mm","value":"20"},{"unit":"mm","value":"0"}],"source":"COMPARISON_ID"}"#,
+    ),
+    ("compare.point_add_labels_extremes", r#"{"extremes":"EXTREMES_ID"}"#),
+    (
+        "compare.section_compare",
+        r#"{"max_distance":{"unit":"mm","value":"2"},"section":"SECTION_ID","spacing":{"unit":"mm","value":"1"}}"#,
+    ),
+    ("compare.section_create", r#"{"actual":"MESH_ID","definition":"single:z=10mm","nominal":"CAD_ID"}"#),
+    ("compare.section_fit_slice", r#"{"fit":"fit.ls_circle2","slice":"SLICE_ID"}"#),
+    (
+        "compare.section_slice_cloud",
+        r#"{"cloud":"CLOUD_ID","definition":"single:z=10mm","thickness":{"unit":"mm","value":"0.5"}}"#,
+    ),
+    (
+        "compare.thickness_material",
+        r#"{"alignment":"ALIGNMENT_ID","max_thickness":{"unit":"mm","value":"5"},"opposite_faces":"SELECTION_ID","source":"MESH_ID"}"#,
+    ),
+    (
+        "compare.thickness_stats",
+        r#"{"field":"THICKNESS_ID","max":{"unit":"mm","value":"2.2"},"min":{"unit":"mm","value":"1.8"}}"#,
+    ),
+    ("compare.thickness_wall", r#"{"max_thickness":{"unit":"mm","value":"5"},"source":"MESH_ID"}"#),
+    ("mesh.check_defects", r#"{"mesh":"MESH_ID"}"#),
+    (
+        "mesh.clip_box",
+        r#"{"max":[{"unit":"mm","value":"50"},{"unit":"mm","value":"50"},{"unit":"mm","value":"20"}],"mesh":"MESH_ID","min":[{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"}]}"#,
+    ),
+    (
+        "mesh.clip_halfspace",
+        r#"{"mesh":"MESH_ID","normal":[0,0,1],"point":[{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"10"}]}"#,
+    ),
+    ("mesh.close", r#"{"mesh":"MESH_ID"}"#),
+    (
+        "mesh.cut_curve",
+        r#"{"direction":[0,0,-1],"mesh":"MESH_ID","polyline":[{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"20"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"20"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"0"}],"side":"inside"}"#,
+    ),
+    (
+        "mesh.cut_plane",
+        r#"{"mesh":"MESH_ID","normal":[0,0,1],"point":[{"unit":"mm","value":"0"},{"unit":"mm","value":"0"},{"unit":"mm","value":"10"}],"side":"positive"}"#,
+    ),
+    ("mesh.cut_selection", r#"{"mesh":"MESH_ID","mode":"remove","selection":"SELECTION_ID"}"#),
+    ("mesh.delete_selection", r#"{"mesh":"MESH_ID","selection":"SELECTION_ID"}"#),
+    ("mesh.invert_normals", r#"{"mesh":"MESH_ID"}"#),
+    ("mesh.isolate_selection", r#"{"mesh":"MESH_ID","selection":"SELECTION_ID"}"#),
+    ("mesh.merge_meshes", r#"{"meshes":["MESH_ID","OTHER_MESH_ID"]}"#),
+    (
+        "mesh.polygonize_scans",
+        r#"{"max_gap":{"unit":"mm","value":"2"},"overlap_distance":{"unit":"mm","value":"0.5"},"resolution":{"unit":"mm","value":"0.5"},"rule":"incidence_angle","scans":["CLOUD_ID","OTHER_CLOUD_ID"]}"#,
+    ),
+    ("mesh.refine", r#"{"max_edge":{"unit":"mm","value":"1"},"mesh":"MESH_ID"}"#),
+    ("mesh.repair", r#"{"mesh":"MESH_ID"}"#),
+    ("mesh.select_curvature", r#"{"max":"110","mesh":"MESH_ID","min":"90"}"#),
+    ("mesh.select_on_surface", r#"{"distance":{"unit":"mm","value":"0.5"},"mesh":"MESH_ID","reference":"CAD_ID"}"#),
+    ("mesh.select_patch", r#"{"max_dihedral":{"unit":"deg","value":"20"},"mesh":"MESH_ID","seed_triangle":0}"#),
+    (
+        "mesh.select_visible",
+        r#"{"direction":[0,0,-1],"mesh":"MESH_ID","projection":"orthographic","selection":"SELECTION_ID"}"#,
+    ),
+    ("mesh.thin", r#"{"max_deviation":{"unit":"mm","value":"0.01"},"mesh":"MESH_ID"}"#),
+];
+
+/// The example of a command, if it has one.
+pub(crate) fn example(spec: &Spec) -> Option<CValue> {
+    let (_, text) = EXAMPLES.iter().find(|(id, _)| *id == spec.id)?;
+    fid_canon::parse(text.as_bytes()).ok()
+}
+
 /// The help of a command.
 pub(crate) fn help(spec: &Spec) -> &'static str {
     HELP.iter().find(|(id, _)| *id == spec.id).map_or(spec.title, |(_, h)| h)
@@ -247,6 +328,13 @@ pub(crate) fn help(spec: &Spec) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every example can be read and is of a command.
+    #[test]
+    fn every_example_is_of_a_command() {
+        let shown = crate::specs().filter(|s| example(s).is_some()).count();
+        assert_eq!(shown, EXAMPLES.len());
+    }
 
     /// Every command has a text, every text a command, and every flag it names is one of a command.
     #[test]
