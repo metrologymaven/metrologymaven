@@ -108,6 +108,8 @@ pub struct Snapshot {
     pub project: Project,
     /// The colour map of each deviation field: the one that was set last, or its usual scale.
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
+    /// The fields whose map nobody set: [`Self::color_maps`] has their usual scale.
+    pub usual_maps: BTreeSet<Uuid>,
     /// The mapped fields in the order in which they were made or their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
     /// The points that a comparison did not judge, by its field. A field without any is not here.
@@ -206,13 +208,14 @@ impl Host {
     ) -> Result<Snapshot, HandlerError> {
         let mut state = self.project(view, cancel, None)?;
         let called = state.unread.keys().map(|i| (*i, state.called(&[*i]))).collect();
-        state.usual_maps();
+        let usual_maps = state.usual_maps();
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
         }
         Ok(Snapshot {
             project: state.project,
             color_maps: state.maps,
+            usual_maps,
             map_order: state.map_order,
             unjudged: state.unjudged,
             reversed: state.reversed,
@@ -1021,7 +1024,9 @@ impl Projection<'_> {
     /// A field without a colour map gets the usual scale of its values: a comparison is seen at once. It is
     /// a way to show the field and no part of the project. All that was compared with one target has one scale, so
     /// that a colour means the same on each: the one that was set last for one of them, or the usual one of all.
-    fn usual_maps(&mut self) {
+    /// Returns the fields that got one.
+    fn usual_maps(&mut self) -> BTreeSet<Uuid> {
+        let mut usual_maps = BTreeSet::new();
         let fields: std::collections::BTreeSet<String> = self.map_order.iter().map(ToString::to_string).collect();
         let maps_of = |resolution| {
             let catalogue = Catalogue::shipped(resolution).ok()?;
@@ -1029,7 +1034,7 @@ impl Projection<'_> {
         };
         // Five colours have a palette of their own.
         let (Some(mut five), Some(mut native)) = (maps_of(Resolution::FiveStepCvd), maps_of(Resolution::Native)) else {
-            return;
+            return usual_maps;
         };
         let given: std::collections::BTreeSet<Uuid> = self.maps.keys().copied().collect();
         // One scale for each target: the one that was given last, or as far as the largest of its fields asks. Of a
@@ -1072,9 +1077,11 @@ impl Projection<'_> {
             if scale.is_some_and(|scale| maps.set_colormap(&name, scale).is_ok()) {
                 if let Some(spec) = maps.get(&name) {
                     self.maps.insert(*id, spec.clone());
+                    usual_maps.insert(*id);
                 }
             }
         }
+        usual_maps
     }
 
     /// Whether a result has points or a mesh, which are the design or a measurement.

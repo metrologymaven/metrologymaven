@@ -380,7 +380,9 @@ impl Drawer<'_> {
             true => vec![mark("A", at_high, high)],
             false => vec![mark("A", at_high, high), mark("B", at_low, low)],
         };
-        let own = match snapshot.color_maps.get(&id).filter(|map| map.input().mode == Mode::Stepped) {
+        // The usual scale of the project is a choice of the program, which the report then makes and says itself.
+        let is_set = |map: &&ColorMapSpec| !snapshot.usual_maps.contains(&id) && map.input().mode == Mode::Stepped;
+        let own = match snapshot.color_maps.get(&id).filter(is_set) {
             Some(_) => None,
             None => Some(own_map(&id, field).ok_or_else(|| because("no scale holds its deviations"))?),
         };
