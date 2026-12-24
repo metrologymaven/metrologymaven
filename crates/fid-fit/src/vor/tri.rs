@@ -9,6 +9,9 @@ use crate::vor::pred::{incircle, orient2d, orient2d_value};
 use fid_num::f;
 
 const NONE: u32 = u32::MAX;
+/// Symbolic point-at-infinity vertex for `delaunay_nearest` (eliminates finite `2^60`
+/// super-triangle cancellation and prevents losing hull triangles at extreme circumradii).
+const INF: u32 = u32::MAX - 1;
 
 /// A vertex of a Voronoi diagram (circumcenter of a Delaunay triangle).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,8 +55,14 @@ pub(crate) struct Tri {
 }
 
 impl Tri {
+    #[inline]
     fn new(a: u32, b: u32, c: u32) -> Self {
         Tri { v: [a, b, c], adj: [NONE, NONE, NONE], alive: true }
+    }
+
+    #[inline]
+    fn is_inf(&self) -> bool {
+        self.v[0] == INF || self.v[1] == INF || self.v[2] == INF
     }
 }
 
@@ -64,7 +73,7 @@ pub(crate) fn monotone_hull(pts: &[[f64; 2]]) -> Result<Vec<u32>, FitError> {
     if n < 3 {
         return Err(FitError::TooFewPoints { n, need: 3 });
     }
-    let mut lower: Vec<u32> = Vec::new();
+    let mut lower: Vec<u32> = Vec::with_capacity(n);
     for (i, &p) in pts.iter().enumerate() {
         while lower.len() >= 2 {
             let a = pts[lower[lower.len() - 2] as usize];
@@ -77,7 +86,7 @@ pub(crate) fn monotone_hull(pts: &[[f64; 2]]) -> Result<Vec<u32>, FitError> {
         }
         lower.push(i as u32);
     }
-    let mut upper: Vec<u32> = Vec::new();
+    let mut upper: Vec<u32> = Vec::with_capacity(n);
     for (i, &p) in pts.iter().enumerate().rev() {
         while upper.len() >= 2 {
             let a = pts[upper[upper.len() - 2] as usize];
@@ -99,48 +108,169 @@ pub(crate) fn monotone_hull(pts: &[[f64; 2]]) -> Result<Vec<u32>, FitError> {
     Ok(lower)
 }
 
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn dilate16(v: u16) -> u32 {
+    let mut x = v as u32;
+    x = (x | (x << 8)) & 0x00FF_00FF;
+    x = (x | (x << 4)) & 0x0F0F_0F0F;
+    x = (x | (x << 2)) & 0x3333_3333;
+    (x | (x << 1)) & 0x5555_5555
+}
+
+#[inline]
+fn quantize16(v: f64, lo: f64, inv_span: f64) -> u16 {
+    let t = (v - lo) * inv_span;
+    if t.is_nan() || t <= 0.0 {
+        0
+    } else if t >= 65535.0 {
+        65535
+    } else {
+        t as u16
+    }
+}
+
+/// Exact zero-rounding check whether distinct collinear point `p` lies strictly on open segment `(a, b)`.
+#[inline]
+fn strictly_between(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    if a[0] != b[0] {
+        (a[0] < p[0] && p[0] < b[0]) || (b[0] < p[0] && p[0] < a[0])
+    } else {
+        (a[1] < p[1] && p[1] < b[1]) || (b[1] < p[1] && p[1] < a[1])
+    }
+}
+
+/// Exact Bowyer-Watson conflict test on the closed 2-sphere (finite + symbolic `INF` triangles).
+#[inline]
+fn tri_in_cavity(t: &Tri, pts: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let [v0, v1, v2] = t.v;
+    if v0 != INF && v1 != INF && v2 != INF {
+        return incircle(pts[v0 as usize], pts[v1 as usize], pts[v2 as usize], p) > 0;
+    }
+    let (u, v) = if v0 == INF {
+        (v1, v2)
+    } else if v1 == INF {
+        (v2, v0)
+    } else {
+        (v0, v1)
+    };
+    let pu = pts[u as usize];
+    let pv = pts[v as usize];
+    let o = orient2d(pu, pv, p);
+    if o > 0 {
+        true
+    } else if o < 0 {
+        false
+    } else {
+        strictly_between(pu, pv, p)
+    }
+}
+
 /// Deterministic incremental Bowyer-Watson Delaunay triangulation on deduplicated,
-/// lexicographically sorted points `pts` scaled near `[-2, 2]^2`.
+/// lexicographically sorted points `pts` scaled near `[-2, 2]^2`, using symbolic point-at-infinity
+/// (`INF`), deterministic BRIO (Biased Randomized Insertion Order) with Morton Z-order spatial
+/// locality, O(|cavity|) zero-alloc boundary ring walk, and cavity-slot reuse.
 pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
     let n = pts.len();
     if n < 3 {
         return Err(FitError::TooFewPoints { n, need: 3 });
     }
-    let mut all_pts: Vec<[f64; 2]> = Vec::with_capacity(n + 3);
-    all_pts.extend_from_slice(pts);
 
-    // Compute a safe super-triangle enclosing all points (exact integers in f64).
-    let mut max_abs = 1.0_f64;
-    for &[x, y] in pts {
-        max_abs = f::total_max(max_abs, x.abs()).map_err(FitError::Num)?;
-        max_abs = f::total_max(max_abs, y.abs()).map_err(FitError::Num)?;
+    // 1. Pick strictly non-collinear seed triangle (i0, i1, i2) deterministically.
+    // `pts` is lex-sorted by (x, y), so 0 and n-1 are maximally separated extreme vertices.
+    let mut i0: u32 = 0;
+    let mut i1: u32 = (n - 1) as u32;
+    let p0 = pts[i0 as usize];
+    let p1 = pts[i1 as usize];
+    let mut best_i2: Option<u32> = None;
+    let mut best_area = -1.0_f64;
+    for (i, &pi) in pts.iter().enumerate().take(n - 1).skip(1) {
+        let a = orient2d_value(p0, p1, pi).abs();
+        if a > best_area && orient2d(p0, p1, pi) != 0 {
+            best_area = a;
+            best_i2 = Some(i as u32);
+        }
     }
-    // A hull triangle is lost when its circumcircle reaches a corner of the super-triangle, so that
-    // has to be further away than any centre that matters. The predicates are exact at 2^60.
-    let r = max_abs * 1_152_921_504_606_846_976.0;
-    let s0 = n as u32;
-    let s1 = (n + 1) as u32;
-    let s2 = (n + 2) as u32;
-    all_pts.push([-2.0 * r, -r]);
-    all_pts.push([2.0 * r, -r]);
-    all_pts.push([0.0, 3.0 * r]);
+    let Some(i2) = best_i2 else {
+        return Err(FitError::Collinear { n, rank: 1, cond: f64::INFINITY });
+    };
+    if orient2d(pts[i0 as usize], pts[i1 as usize], pts[i2 as usize]) < 0 {
+        core::mem::swap(&mut i0, &mut i1);
+    }
 
-    let mut tris: Vec<Tri> = Vec::with_capacity(2 * n + 8);
-    tris.push(Tri::new(s0, s1, s2));
+    // 2. Build deterministic BRIO insertion order (Morton-sorted within each doubling round).
+    let mut x_lo = pts[0][0];
+    let mut x_hi = pts[0][0];
+    let mut y_lo = pts[0][1];
+    let mut y_hi = pts[0][1];
+    for &[x, y] in pts.iter().skip(1) {
+        if x < x_lo {
+            x_lo = x;
+        }
+        if x > x_hi {
+            x_hi = x;
+        }
+        if y < y_lo {
+            y_lo = y;
+        }
+        if y > y_hi {
+            y_hi = y;
+        }
+    }
+    let span_x = x_hi - x_lo;
+    let span_y = y_hi - y_lo;
+    let inv_x = if span_x > 0.0 && span_x.is_finite() { 65535.0 / span_x } else { 0.0 };
+    let inv_y = if span_y > 0.0 && span_y.is_finite() { 65535.0 / span_y } else { 0.0 };
+    let rounds = (usize::BITS - n.leading_zeros()).saturating_sub(4);
 
-    let mut stamp: Vec<u32> = vec![0; 2 * n + 8];
+    let mut order: Vec<(u64, u32)> = Vec::with_capacity(n - 3);
+    for (idx, &[x, y]) in pts.iter().enumerate() {
+        let u = idx as u32;
+        if u == i0 || u == i1 || u == i2 {
+            continue;
+        }
+        let round = if rounds == 0 {
+            0u32
+        } else {
+            let tz = splitmix64(idx as u64 ^ 0x517C_C1B7_2722_0A95).trailing_zeros();
+            rounds.saturating_sub(tz)
+        };
+        let qx = quantize16(x, x_lo, inv_x);
+        let qy = quantize16(y, y_lo, inv_y);
+        let morton = dilate16(qx) | (dilate16(qy) << 1);
+        let key = ((round as u64) << 32) | (morton as u64);
+        order.push((key, u));
+    }
+    order.sort_unstable_by_key(|&(k, u)| (k, u));
+
+    // 3. Initialize closed 4-triangle sphere on (i0, i1, i2, INF).
+    // Every triangle edge has an exact live opposite neighbor (no NONE boundaries).
+    let cap = 2 * n + 4;
+    let mut tris: Vec<Tri> = Vec::with_capacity(cap);
+    tris.push(Tri { v: [i0, i1, i2], adj: [1, 2, 3], alive: true });
+    tris.push(Tri { v: [i1, i0, INF], adj: [0, 3, 2], alive: true });
+    tris.push(Tri { v: [i2, i1, INF], adj: [0, 1, 3], alive: true });
+    tris.push(Tri { v: [i0, i2, INF], adj: [0, 2, 1], alive: true });
+
+    let mut stamp: Vec<u32> = vec![0; cap];
     let mut cur_stamp: u32 = 0;
-    let mut cavity: Vec<u32> = Vec::with_capacity(64);
-    let mut queue: Vec<u32> = Vec::with_capacity(64);
-    let mut boundary: Vec<(u32, u32, u32)> = Vec::with_capacity(64);
-    let mut ring: Vec<(u32, u32, u32)> = Vec::with_capacity(64);
-    let mut new_ids: Vec<u32> = Vec::with_capacity(64);
+    let mut cavity: Vec<u32> = Vec::with_capacity(32);
+    let mut queue: Vec<u32> = Vec::with_capacity(32);
+    let mut ring: Vec<(u32, u32, u32)> = Vec::with_capacity(32);
+    let mut new_ids: Vec<u32> = Vec::with_capacity(32);
 
-    let mut last_tri: u32 = 0;
+    let mut last_finite_tri: u32 = 0;
 
-    for p_idx in 0..n {
-        let p = all_pts[p_idx];
-        let start = locate_triangle(&tris, &all_pts, last_tri, p)?;
+    for &(_, p_idx) in &order {
+        let p = pts[p_idx as usize];
+        let (start, on_edge_mask) = locate_triangle_inf(&tris, pts, last_finite_tri, p)?;
 
         cur_stamp = cur_stamp.wrapping_add(1);
         if cur_stamp == 0 {
@@ -157,15 +287,12 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
         stamp[start as usize] = cur_stamp;
         queue.push(start);
 
-        // If `p` lies exactly on an edge of `start`, also seed the adjacent triangle across that edge
-        // so the cavity boundary stays strictly star-shaped with no zero-area triangles.
-        let st = tris[start as usize];
-        for k in 0..3 {
-            let a = all_pts[st.v[k] as usize];
-            let b = all_pts[st.v[(k + 1) % 3] as usize];
-            if orient2d(a, b, p) == 0 {
-                let nb = st.adj[k];
-                if nb != NONE && tris[nb as usize].alive && stamp[nb as usize] != cur_stamp {
+        // If `p` landed on an edge of a finite triangle (reported via `on_edge_mask`),
+        // also seed the adjacent triangle (finite or infinite) across that edge.
+        if on_edge_mask != 0 {
+            let st = tris[start as usize];
+            for (k, &nb) in st.adj.iter().enumerate() {
+                if (on_edge_mask & (1u8 << k)) != 0 && stamp[nb as usize] != cur_stamp {
                     stamp[nb as usize] = cur_stamp;
                     queue.push(nb);
                 }
@@ -179,74 +306,91 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
             cavity.push(t_id);
             let t = tris[t_id as usize];
             for &nb in &t.adj {
-                if nb == NONE {
-                    continue;
-                }
                 let nb_idx = nb as usize;
-                if !tris[nb_idx].alive || stamp[nb_idx] == cur_stamp {
+                if stamp[nb_idx] == cur_stamp {
                     continue;
                 }
-                let nt = tris[nb_idx];
-                let a = all_pts[nt.v[0] as usize];
-                let b = all_pts[nt.v[1] as usize];
-                let c = all_pts[nt.v[2] as usize];
-                if incircle(a, b, c, p) > 0 {
+                if tri_in_cavity(&tris[nb_idx], pts, p) {
                     stamp[nb_idx] = cur_stamp;
                     queue.push(nb);
                 }
             }
         }
 
-        // Collect boundary edges (u, v, outside_neighbor) of the cavity.
-        boundary.clear();
-        for &t_id in &cavity {
-            tris[t_id as usize].alive = false;
-        }
-        for &t_id in &cavity {
+        // Trace the CCW cavity boundary directly in O(|cavity|) with zero allocations.
+        let mut start_t = NONE;
+        let mut start_k = 0usize;
+        'find_start: for &t_id in &cavity {
             let t = tris[t_id as usize];
             for k in 0..3 {
-                let nb = t.adj[k];
-                let outside = nb == NONE || stamp[nb as usize] != cur_stamp;
-                if outside {
-                    boundary.push((t.v[k], t.v[(k + 1) % 3], nb));
+                if stamp[t.adj[k] as usize] != cur_stamp {
+                    start_t = t_id;
+                    start_k = k;
+                    break 'find_start;
                 }
             }
         }
+        if start_t == NONE {
+            return Err(FitError::Collinear { n, rank: 1, cond: f64::INFINITY });
+        }
 
-        // Order boundary edges into a CCW ring: edge[i].1 == edge[i+1].0.
         ring.clear();
-        if !boundary.is_empty() {
-            ring.push(boundary[0]);
-            let b_len = boundary.len();
-            let mut used = vec![false; b_len];
-            used[0] = true;
-            for _ in 1..b_len {
-                let target = ring[ring.len() - 1].1;
-                let mut found = None;
-                for j in 1..b_len {
-                    if !used[j] && boundary[j].0 == target {
-                        found = Some(j);
-                        break;
-                    }
-                }
-                if let Some(j) = found {
-                    used[j] = true;
-                    ring.push(boundary[j]);
-                } else {
+        let mut cur_t = start_t;
+        let mut cur_k = start_k;
+        let max_steps = cavity.len() * 3 + 1;
+        for _ in 0..max_steps {
+            let t = tris[cur_t as usize];
+            let u = t.v[cur_k];
+            let v = t.v[(cur_k + 1) % 3];
+            let out_nb = t.adj[cur_k];
+            ring.push((u, v, out_nb));
+
+            let mut t_walk = cur_t;
+            let mut e_walk = (cur_k + 1) % 3;
+            for _ in 0..max_steps {
+                let nb = tris[t_walk as usize].adj[e_walk];
+                if stamp[nb as usize] != cur_stamp {
+                    cur_t = t_walk;
+                    cur_k = e_walk;
                     break;
                 }
+                let w = tris[t_walk as usize].v[(e_walk + 1) % 3];
+                let nt = tris[nb as usize];
+                let e_in = if nt.v[0] == w && nt.v[1] == v {
+                    0
+                } else if nt.v[1] == w && nt.v[2] == v {
+                    1
+                } else {
+                    2
+                };
+                t_walk = nb;
+                e_walk = (e_in + 1) % 3;
+            }
+            if cur_t == start_t && cur_k == start_k {
+                break;
             }
         }
 
-        // Fan-triangulate the cavity around `p_idx`.
+        // Fan-triangulate the cavity around `p_idx`, reusing every deleted cavity slot in-place.
         let k_ring = ring.len();
         new_ids.clear();
-        for &(u, v, out_nb) in &ring {
-            let tid = tris.len() as u32;
-            let mut nt = Tri::new(u, v, p_idx as u32);
-            nt.adj[0] = out_nb;
-            tris.push(nt);
+        for (i, &(u, v, out_nb)) in ring.iter().enumerate() {
+            let tid = if i < cavity.len() {
+                cavity[i]
+            } else {
+                let id = tris.len() as u32;
+                tris.push(Tri::new(u, v, p_idx));
+                id
+            };
+            tris[tid as usize] = Tri { v: [u, v, p_idx], adj: [out_nb, NONE, NONE], alive: true };
             new_ids.push(tid);
+            if u != INF && v != INF {
+                last_finite_tri = tid;
+            }
+        }
+        // Mark any leftover cavity slots dead (normally k_ring == cavity.len() + 2, so none).
+        for &dead in cavity.iter().skip(k_ring) {
+            tris[dead as usize].alive = false;
         }
         if stamp.len() < tris.len() {
             stamp.resize(tris.len(), 0);
@@ -260,24 +404,16 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
             tris[tid as usize].adj[2] = prev_tid;
 
             let (u, v, out_nb) = ring[i];
-            if out_nb != NONE {
-                replace_neighbor(&mut tris[out_nb as usize], v, u, tid);
-            }
-        }
-
-        if let Some(&first_new) = new_ids.first() {
-            last_tri = first_new;
+            replace_neighbor(&mut tris[out_nb as usize], v, u, tid);
         }
     }
 
-    // Strip all triangles touching any super-triangle vertex (`>= n`).
-    let n_u32 = n as u32;
+    // Strip infinite triangles, clear boundary links, and compact into dense finite mesh.
     for t in &mut tris {
-        if t.alive && (t.v[0] >= n_u32 || t.v[1] >= n_u32 || t.v[2] >= n_u32) {
+        if t.alive && t.is_inf() {
             t.alive = false;
         }
     }
-    // Clear adjacency links to dead triangles.
     let alive_flags: Vec<bool> = tris.iter().map(|t| t.alive).collect();
     for t in &mut tris {
         if !t.alive {
@@ -290,207 +426,300 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
         }
     }
 
-    // Verify/legalize all surviving interior edges for nearest-point Delaunay (`incircle <= 0`).
-    legalize_mesh(&mut tris, pts, true);
-
     Ok(compact_mesh(&tris))
 }
 
-fn locate_triangle(tris: &[Tri], pts: &[[f64; 2]], start: u32, p: [f64; 2]) -> Result<u32, FitError> {
+fn locate_triangle_inf(tris: &[Tri], pts: &[[f64; 2]], start: u32, p: [f64; 2]) -> Result<(u32, u8), FitError> {
     let mut cur = start;
-    if cur as usize >= tris.len() || !tris[cur as usize].alive {
-        cur = tris.iter().position(|t| t.alive).map_or(0, |i| i as u32);
+    if cur as usize >= tris.len() || !tris[cur as usize].alive || tris[cur as usize].is_inf() {
+        cur = tris.iter().position(|t| t.alive && !t.is_inf()).map_or(0, |i| i as u32);
     }
 
     let max_steps = tris.len().saturating_add(1);
     for _ in 0..max_steps {
         let t = tris[cur as usize];
-        let mut stepped = false;
-        for k in 0..3 {
-            let a = pts[t.v[k] as usize];
-            let b = pts[t.v[(k + 1) % 3] as usize];
-            if orient2d(a, b, p) < 0 {
-                let nb = t.adj[k];
-                if nb != NONE && tris[nb as usize].alive {
-                    cur = nb;
-                    stepped = true;
-                    break;
-                }
+        let a = pts[t.v[0] as usize];
+        let b = pts[t.v[1] as usize];
+        let o0 = orient2d(a, b, p);
+        if o0 < 0 {
+            let nb = t.adj[0];
+            if tris[nb as usize].is_inf() {
+                return Ok((nb, 0));
             }
+            cur = nb;
+            continue;
         }
-        if !stepped {
-            // Confirm `cur` contains `p` (all 3 orientations >= 0).
-            let a = pts[t.v[0] as usize];
-            let b = pts[t.v[1] as usize];
-            let c = pts[t.v[2] as usize];
-            if orient2d(a, b, p) >= 0 && orient2d(b, c, p) >= 0 && orient2d(c, a, p) >= 0 {
-                return Ok(cur);
+        let c = pts[t.v[2] as usize];
+        let o1 = orient2d(b, c, p);
+        if o1 < 0 {
+            let nb = t.adj[1];
+            if tris[nb as usize].is_inf() {
+                return Ok((nb, 0));
             }
-            break;
+            cur = nb;
+            continue;
         }
+        let o2 = orient2d(c, a, p);
+        if o2 < 0 {
+            let nb = t.adj[2];
+            if tris[nb as usize].is_inf() {
+                return Ok((nb, 0));
+            }
+            cur = nb;
+            continue;
+        }
+        let mask = ((o0 == 0) as u8) | (((o1 == 0) as u8) << 1) | (((o2 == 0) as u8) << 2);
+        return Ok((cur, mask));
     }
 
-    // Deterministic fallback scan (bounded by `tris.len()`).
+    // Deterministic fallback scan over finite triangles, then infinite hull triangles.
     for (idx, t) in tris.iter().enumerate() {
-        if !t.alive {
+        if !t.alive || t.is_inf() {
             continue;
         }
         let a = pts[t.v[0] as usize];
         let b = pts[t.v[1] as usize];
         let c = pts[t.v[2] as usize];
-        if orient2d(a, b, p) >= 0 && orient2d(b, c, p) >= 0 && orient2d(c, a, p) >= 0 {
-            return Ok(idx as u32);
+        let o0 = orient2d(a, b, p);
+        if o0 < 0 {
+            continue;
+        }
+        let o1 = orient2d(b, c, p);
+        if o1 < 0 {
+            continue;
+        }
+        let o2 = orient2d(c, a, p);
+        if o2 >= 0 {
+            let mask = ((o0 == 0) as u8) | (((o1 == 0) as u8) << 1) | (((o2 == 0) as u8) << 2);
+            return Ok((idx as u32, mask));
         }
     }
-    Err(FitError::Collinear { n: pts.len().saturating_sub(3), rank: 1, cond: f64::INFINITY })
+    for (idx, t) in tris.iter().enumerate() {
+        if t.alive && t.is_inf() && tri_in_cavity(t, pts, p) {
+            return Ok((idx as u32, 0));
+        }
+    }
+    Err(FitError::Collinear { n: pts.len(), rank: 1, cond: f64::INFINITY })
 }
 
 /// Farthest-point Delaunay triangulation of a strictly convex CCW polygon `hull[0..h]`.
 ///
-/// Initialises with an iterative balanced-chord triangulation (depth `ceil(log2 h)`) and then
-/// runs Lawson edge flips until every interior diagonal satisfies `incircle(a, b, c, d) >= 0`.
+/// Uses Chew's (1989) deterministic reverse-deletion / forward re-insertion algorithm in expected
+/// `O(h)` time with O(1) ear lookup, O(|cavity|) boundary tracing, and zero Lawson flip passes.
 pub(crate) fn delaunay_farthest(pts: &[[f64; 2]], hull: &[u32]) -> Result<Vec<Tri>, FitError> {
     let h = hull.len();
     if h < 3 {
         return Err(FitError::Collinear { n: pts.len(), rank: 1, cond: f64::INFINITY });
     }
+    if h == 3 {
+        return Ok(vec![Tri::new(hull[0], hull[1], hull[2])]);
+    }
 
+    // Deterministic Fisher-Yates permutation of polygon indices 0..h (D0).
+    let mut perm: Vec<u32> = (0..h as u32).collect();
+    let mut rng = 0x243F_6A88_85A3_08D3_u64 ^ (h as u64);
+    for i in (1..h).rev() {
+        rng = splitmix64(rng);
+        let j = (rng % ((i + 1) as u64)) as usize;
+        perm.swap(i, j);
+    }
+
+    // Phase 1: reverse deletion on circular doubly-linked convex polygon, recording (l, r) ears.
+    let mut prev: Vec<u32> = (0..h as u32).map(|i| if i == 0 { (h - 1) as u32 } else { i - 1 }).collect();
+    let mut next: Vec<u32> = (0..h as u32).map(|i| if i + 1 == h as u32 { 0 } else { i + 1 }).collect();
+    let mut ears: Vec<(u32, u32)> = vec![(0, 0); h];
+    for &u in perm[3..h].iter().rev() {
+        let l = prev[u as usize];
+        let r = next[u as usize];
+        ears[u as usize] = (l, r);
+        next[l as usize] = r;
+        prev[r as usize] = l;
+    }
+
+    // Phase 2: base CCW triangle on the 3 surviving polygon vertices.
+    let a0 = perm[0];
+    let b0 = next[a0 as usize];
+    let c0 = next[b0 as usize];
     let mut tris: Vec<Tri> = Vec::with_capacity(h - 2);
-    // Explicit stack items: (lo, hi, parent_tri, parent_edge)
-    let mut stack: Vec<(usize, usize, u32, usize)> = Vec::with_capacity(h);
-    stack.push((0, h - 1, NONE, 0));
+    tris.push(Tri::new(a0, b0, c0));
+    let mut edge_tri: Vec<u32> = vec![NONE; h];
+    edge_tri[a0 as usize] = 0;
+    edge_tri[b0 as usize] = 0;
+    edge_tri[c0 as usize] = 0;
 
-    while let Some((lo, hi, parent_tri, parent_edge)) = stack.pop() {
-        if hi <= lo + 1 {
+    let mut stamp: Vec<u32> = vec![0; h - 2];
+    let mut cur_stamp: u32 = 0;
+    let mut cavity: Vec<u32> = Vec::with_capacity(16);
+    let mut queue: Vec<u32> = Vec::with_capacity(16);
+    let mut ring: Vec<(u32, u32, u32)> = Vec::with_capacity(16);
+    let mut new_ids: Vec<u32> = Vec::with_capacity(16);
+
+    // Phase 3: forward re-insertion in O(1) expected cavity size per vertex.
+    for &u in &perm[3..h] {
+        let (l, r) = ears[u as usize];
+        let start_t = edge_tri[l as usize];
+        let pu = pts[hull[u as usize] as usize];
+
+        let st = tris[start_t as usize];
+        let st_illegal = incircle(
+            pts[hull[st.v[0] as usize] as usize],
+            pts[hull[st.v[1] as usize] as usize],
+            pts[hull[st.v[2] as usize] as usize],
+            pu,
+        ) < 0;
+
+        if !st_illegal {
+            // Fast ear attachment: 0 cavity triangles deleted!
+            let tid = tris.len() as u32;
+            tris.push(Tri { v: [l, u, r], adj: [NONE, NONE, start_t], alive: true });
+            replace_neighbor(&mut tris[start_t as usize], l, r, tid);
+            edge_tri[l as usize] = tid;
+            edge_tri[u as usize] = tid;
             continue;
         }
-        let mid = lo + (hi - lo) / 2;
-        let tid = tris.len() as u32;
-        let mut t = Tri::new(hull[lo], hull[mid], hull[hi]);
-        if parent_tri != NONE {
-            // Edge 2 is (hull[hi], hull[lo]), shared with `parent_tri`'s `parent_edge`.
-            t.adj[2] = parent_tri;
-            tris[parent_tri as usize].adj[parent_edge] = tid;
-        }
-        tris.push(t);
-        if mid > lo + 1 {
-            // Edge 0 is (hull[lo], hull[mid]).
-            stack.push((lo, mid, tid, 0));
-        }
-        if hi > mid + 1 {
-            // Edge 1 is (hull[mid], hull[hi]).
-            stack.push((mid, hi, tid, 1));
-        }
-    }
 
-    legalize_mesh(&mut tris, pts, false);
-    Ok(tris)
-}
-
-/// Runs a bounded Lawson flip pass over all interior edges of `tris`.
-/// - `nearest == true`: legal iff `incircle(a, b, c, d) <= 0` (flips when `> 0`).
-/// - `nearest == false`: legal iff `incircle(a, b, c, d) >= 0` (flips when `< 0`).
-fn legalize_mesh(tris: &mut [Tri], pts: &[[f64; 2]], nearest: bool) {
-    let m = tris.len();
-    if m < 2 {
-        return;
-    }
-    let mut work: Vec<(u32, usize)> = Vec::with_capacity(m * 3);
-    for (ti, t) in tris.iter().enumerate() {
-        if !t.alive {
-            continue;
+        cur_stamp = cur_stamp.wrapping_add(1);
+        if cur_stamp == 0 {
+            stamp.fill(0);
+            cur_stamp = 1;
         }
-        for (k, &nb) in t.adj.iter().enumerate() {
-            if nb != NONE && (ti as u32) < nb {
-                work.push((ti as u32, k));
+        cavity.clear();
+        queue.clear();
+        stamp[start_t as usize] = cur_stamp;
+        queue.push(start_t);
+
+        let mut head = 0usize;
+        while head < queue.len() {
+            let t_id = queue[head];
+            head += 1;
+            cavity.push(t_id);
+            let t = tris[t_id as usize];
+            for &nb in &t.adj {
+                if nb == NONE {
+                    continue;
+                }
+                let nb_idx = nb as usize;
+                if stamp[nb_idx] == cur_stamp {
+                    continue;
+                }
+                let nt = tris[nb_idx];
+                if incircle(
+                    pts[hull[nt.v[0] as usize] as usize],
+                    pts[hull[nt.v[1] as usize] as usize],
+                    pts[hull[nt.v[2] as usize] as usize],
+                    pu,
+                ) < 0
+                {
+                    stamp[nb_idx] = cur_stamp;
+                    queue.push(nb);
+                }
+            }
+        }
+
+        // Trace the CCW cavity boundary starting at polygon boundary edge (l, r) of `start_t`.
+        let Some(start_k) = find_edge(&tris[start_t as usize], l, r) else {
+            return Err(FitError::Collinear { n: pts.len(), rank: 1, cond: f64::INFINITY });
+        };
+        ring.clear();
+        let mut cur_t = start_t;
+        let mut cur_k = start_k;
+        let max_steps = cavity.len() * 3 + 1;
+        for _ in 0..max_steps {
+            let t = tris[cur_t as usize];
+            let a = t.v[cur_k];
+            let b = t.v[(cur_k + 1) % 3];
+            let out_nb = t.adj[cur_k];
+            ring.push((a, b, out_nb));
+
+            let mut t_walk = cur_t;
+            let mut e_walk = (cur_k + 1) % 3;
+            for _ in 0..max_steps {
+                let nb = tris[t_walk as usize].adj[e_walk];
+                if nb == NONE || stamp[nb as usize] != cur_stamp {
+                    cur_t = t_walk;
+                    cur_k = e_walk;
+                    break;
+                }
+                let w = tris[t_walk as usize].v[(e_walk + 1) % 3];
+                let nt = tris[nb as usize];
+                let e_in = if nt.v[0] == w && nt.v[1] == b {
+                    0
+                } else if nt.v[1] == w && nt.v[2] == b {
+                    1
+                } else {
+                    2
+                };
+                t_walk = nb;
+                e_walk = (e_in + 1) % 3;
+            }
+            if cur_t == start_t && cur_k == start_k {
+                break;
+            }
+        }
+
+        // ring[0] is removed boundary edge (l, r, NONE); fan-triangulate ring[1..] around u.
+        let m = ring.len().saturating_sub(1);
+        new_ids.clear();
+        for i in 0..m {
+            let (a, b, out_nb) = ring[i + 1];
+            let tid = if i < cavity.len() {
+                cavity[i]
+            } else {
+                let id = tris.len() as u32;
+                tris.push(Tri::new(a, b, u));
+                id
+            };
+            tris[tid as usize] = Tri { v: [a, b, u], adj: [out_nb, NONE, NONE], alive: true };
+            new_ids.push(tid);
+        }
+
+        for i in 0..m {
+            let tid = new_ids[i];
+            let (a, b, out_nb) = ring[i + 1];
+            if out_nb != NONE {
+                replace_neighbor(&mut tris[out_nb as usize], b, a, tid);
+            } else {
+                edge_tri[a as usize] = tid;
+            }
+            if i + 1 < m {
+                tris[tid as usize].adj[1] = new_ids[i + 1];
+            } else {
+                // Last triangle edge (b == l, u) is new polygon boundary edge (l -> u).
+                edge_tri[l as usize] = tid;
+            }
+            if i > 0 {
+                tris[tid as usize].adj[2] = new_ids[i - 1];
+            } else {
+                // First triangle edge (u, a == r) is new polygon boundary edge (u -> r).
+                edge_tri[u as usize] = tid;
             }
         }
     }
 
-    let max_flips = m.saturating_mul(m).saturating_add(m);
-    let mut flips = 0usize;
+    // Remap polygon vertex indices 0..h back to `pts` indices via `hull`.
+    for t in &mut tris {
+        t.v[0] = hull[t.v[0] as usize];
+        t.v[1] = hull[t.v[1] as usize];
+        t.v[2] = hull[t.v[2] as usize];
+    }
 
-    while let Some((t1_id, e1)) = work.pop() {
-        if flips >= max_flips {
-            break;
-        }
-        let t1 = tris[t1_id as usize];
-        if !t1.alive {
-            continue;
-        }
-        let t2_id = t1.adj[e1];
-        if t2_id == NONE {
-            continue;
-        }
-        let t2 = tris[t2_id as usize];
-        if !t2.alive {
-            continue;
-        }
+    Ok(tris)
+}
 
-        // Edge in t1: a -> b, opposite vertex c.
-        let a = t1.v[e1];
-        let b = t1.v[(e1 + 1) % 3];
-        let c = t1.v[(e1 + 2) % 3];
-
-        // Find matching edge b -> a in t2, opposite vertex d.
-        let Some(e2) = find_edge(&t2, b, a) else {
-            continue;
-        };
-        let d = t2.v[(e2 + 2) % 3];
-
-        let ic = incircle(pts[a as usize], pts[b as usize], pts[c as usize], pts[d as usize]);
-        let illegal = if nearest { ic > 0 } else { ic < 0 };
-        if !illegal {
-            continue;
-        }
-        // Only flip strictly convex quads (c, a, d, b) so orientation stays CCW.
-        if orient2d(pts[c as usize], pts[d as usize], pts[b as usize]) <= 0
-            || orient2d(pts[d as usize], pts[c as usize], pts[a as usize]) <= 0
-        {
-            continue;
-        }
-
-        // Outer neighbors of the quad:
-        // t1 edges: e1=(a,b), (e1+1)%3=(b,c) -> nb_bc, (e1+2)%3=(c,a) -> nb_ca
-        // t2 edges: e2=(b,a), (e2+1)%3=(a,d) -> nb_ad, (e2+2)%3=(d,b) -> nb_db
-        let nb_bc = t1.adj[(e1 + 1) % 3];
-        let nb_ca = t1.adj[(e1 + 2) % 3];
-        let nb_ad = t2.adj[(e2 + 1) % 3];
-        let nb_db = t2.adj[(e2 + 2) % 3];
-
-        // New t1: (c, d, b) with edges (c,d)->t2, (d,b)->nb_db, (b,c)->nb_bc
-        // New t2: (d, c, a) with edges (d,c)->t1, (c,a)->nb_ca, (a,d)->nb_ad
-        tris[t1_id as usize] = Tri { v: [c, d, b], adj: [t2_id, nb_db, nb_bc], alive: true };
-        tris[t2_id as usize] = Tri { v: [d, c, a], adj: [t1_id, nb_ca, nb_ad], alive: true };
-
-        if nb_db != NONE {
-            replace_neighbor(&mut tris[nb_db as usize], b, d, t1_id);
-        }
-        if nb_ca != NONE {
-            replace_neighbor(&mut tris[nb_ca as usize], a, c, t2_id);
-        }
-
-        // Re-check the 4 outer edges of the flipped quad.
-        if nb_db != NONE {
-            work.push((t1_id, 1));
-        }
-        if nb_bc != NONE {
-            work.push((t1_id, 2));
-        }
-        if nb_ca != NONE {
-            work.push((t2_id, 1));
-        }
-        if nb_ad != NONE {
-            work.push((t2_id, 2));
-        }
-        flips += 1;
+#[inline]
+fn find_edge(t: &Tri, u: u32, v: u32) -> Option<usize> {
+    if t.v[0] == u && t.v[1] == v {
+        Some(0)
+    } else if t.v[1] == u && t.v[2] == v {
+        Some(1)
+    } else if t.v[2] == u && t.v[0] == v {
+        Some(2)
+    } else {
+        None
     }
 }
 
-fn find_edge(t: &Tri, u: u32, v: u32) -> Option<usize> {
-    (0..3).find(|&k| t.v[k] == u && t.v[(k + 1) % 3] == v)
-}
-
+#[inline]
 fn replace_neighbor(t: &mut Tri, u: u32, v: u32, new_nb: u32) {
     if let Some(k) = find_edge(t, u, v) {
         t.adj[k] = new_nb;
@@ -500,7 +729,7 @@ fn replace_neighbor(t: &mut Tri, u: u32, v: u32, new_nb: u32) {
 /// Compacts alive triangles into a dense vector `0..k`, remapping `adj` indices.
 fn compact_mesh(tris: &[Tri]) -> Vec<Tri> {
     let mut remap = vec![NONE; tris.len()];
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(tris.len());
     for (i, t) in tris.iter().enumerate() {
         if t.alive {
             remap[i] = out.len() as u32;
@@ -519,6 +748,7 @@ fn compact_mesh(tris: &[Tri]) -> Vec<Tri> {
 
 /// Computes the circumcenter of a non-collinear triangle `(a, b, c)`. The area has its exact sign, so
 /// the center of a triangle that is almost a line is never on the wrong side of it.
+#[inline]
 pub(crate) fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
     let bx = b[0] - a[0];
     let by = b[1] - a[1];
@@ -605,4 +835,79 @@ pub(crate) fn build_voronoi_dual(
     }
 
     Ok(VoronoiDiagram { vertices, edges })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tri_legality_tests {
+    use super::*;
+
+    fn assert_delaunay_legal(tris: &[Tri], pts: &[[f64; 2]], nearest: bool, label: &str) {
+        assert!(!tris.is_empty(), "{label}: empty triangulation");
+        for (ti, t) in tris.iter().enumerate() {
+            assert!(t.alive, "{label}: dead tri {ti}");
+            let a = pts[t.v[0] as usize];
+            let b = pts[t.v[1] as usize];
+            let c = pts[t.v[2] as usize];
+            assert!(orient2d(a, b, c) > 0, "{label}: tri {ti} not strictly CCW");
+            for k in 0..3 {
+                let nb = t.adj[k];
+                if nb == NONE {
+                    continue;
+                }
+                let nt = tris[nb as usize];
+                let u = t.v[k];
+                let v = t.v[(k + 1) % 3];
+                let e2 = find_edge(&nt, v, u).expect("reciprocal adjacency edge");
+                assert_eq!(nt.adj[e2], ti as u32, "{label}: asymmetric adjacency");
+                let d = pts[nt.v[(e2 + 2) % 3] as usize];
+                let ic = incircle(a, b, c, d);
+                if nearest {
+                    assert!(ic <= 0, "{label}: nearest edge ({ti},{k}) violates Delaunay (ic={ic})");
+                } else {
+                    assert!(ic >= 0, "{label}: farthest edge ({ti},{k}) violates Delaunay (ic={ic})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_and_farthest_delaunay_satisfy_exact_empty_and_full_circle_invariants() {
+        // 1. 7x7 integer grid (collinear edges + cocircular squares!)
+        let mut grid = Vec::new();
+        for x in -3..=3 {
+            for y in -3..=3 {
+                grid.push([f64::from(x) * 0.25, f64::from(y) * 0.25]);
+            }
+        }
+        let hull_g = monotone_hull(&grid).unwrap();
+        let near_g = delaunay_nearest(&grid).unwrap();
+        let far_g = delaunay_farthest(&grid, &hull_g).unwrap();
+        assert_delaunay_legal(&near_g, &grid, true, "grid_7x7_near");
+        assert_delaunay_legal(&far_g, &grid, false, "grid_7x7_far");
+
+        // 2. 128-point noisy circle (high hull count + nearly cocircular chords)
+        let mut pts = Vec::with_capacity(128);
+        let mut s = 0xCAFE_BABE_1234_5678_u64;
+        for i in 0..128 {
+            s = splitmix64(s);
+            let jitter = ((s >> 11) as f64 / ((1u64 << 53) as f64) - 0.5) * 0.01;
+            let ang = (i as f64) * core::f64::consts::TAU / 128.0;
+            let r = 1.0 + jitter;
+            pts.push([r * f::cos(ang).unwrap(), r * f::sin(ang).unwrap()]);
+        }
+        pts.sort_unstable_by(|a, b| {
+            let cx = f::total_cmp(a[0], b[0]).unwrap();
+            if cx != core::cmp::Ordering::Equal {
+                cx
+            } else {
+                f::total_cmp(a[1], b[1]).unwrap()
+            }
+        });
+        let hull_c = monotone_hull(&pts).unwrap();
+        let near_c = delaunay_nearest(&pts).unwrap();
+        let far_c = delaunay_farthest(&pts, &hull_c).unwrap();
+        assert_delaunay_legal(&near_c, &pts, true, "circle_128_near");
+        assert_delaunay_legal(&far_c, &pts, false, "circle_128_far");
+    }
 }
