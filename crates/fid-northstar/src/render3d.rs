@@ -328,83 +328,92 @@ pub fn run_render3d_suite(repo_root: &Path) -> Result<Render3dSuiteOutput, North
     let mut p2_metrics = Vec::with_capacity(4);
 
     // Stage 1: Real `fid-render::scene::proj` full + dirty-set + stale/recomputed cycle.
+    // All 2,000-element Documents and the 5,600-node SceneGraph drop before Stage 2 allocates
+    // `assembly`, `id_buf`, and `depth_buf`.
     p1_metrics.push(run_scene_projection_bench()?);
 
-    // Stage 2: Build the 3-component non-convex metrology assembly (150 tris, 8 live RenderIds,
-    // 650 real characteristic anchors) and render at 320x240 via dual-backend FrameGraph/CPU ref.
-    let assembly = build_metrology_assembly()?;
-    let (backend, frame_med_ms, id_buf, depth_buf) = run_viewport_render(repo_root, &assembly)?;
+    // Stage 2 & 3: Build the 3-component non-convex metrology assembly (150 tris, 8 live RenderIds,
+    // 650 real characteristic anchors), render at 320x240, and run Z-buffer occlusion + 2-opt layout.
+    let (backend, id_buf, depth_buf, coverage_pct, occlusion_errors, overlap_count, crossing_pct) = {
+        let assembly = build_metrology_assembly()?;
+        let (backend, frame_med_ms, id_buf, depth_buf) = run_viewport_render(repo_root, &assembly)?;
 
-    let audit_cfg = ViewportAuditConfig {
-        width: VIEWPORT_W,
-        height: VIEWPORT_H,
-        id_buf: &id_buf,
-        depth_buf: &depth_buf,
-        ids: assembly.graph.ids(),
-        probes: &assembly.probes,
-        occluded_render_ids: &assembly.occluded_render_ids,
+        let audit_cfg = ViewportAuditConfig {
+            width: VIEWPORT_W,
+            height: VIEWPORT_H,
+            id_buf: &id_buf,
+            depth_buf: &depth_buf,
+            ids: assembly.graph.ids(),
+            probes: &assembly.probes,
+            occluded_render_ids: &assembly.occluded_render_ids,
+        };
+        let (coverage_pct, base_buf_digest) = audit_viewport_buffers(&audit_cfg)?;
+        let frame_digest = match &backend {
+            Render3dBackend::Wgpu { backend: b, adapter, tier } => {
+                digest_bytes(format!("{base_buf_digest}|{b}|{adapter}|{tier}|{}", assembly.view_digest).as_bytes())
+                    .to_string()
+            }
+            Render3dBackend::CpuRef { tried_summary } => {
+                digest_bytes(format!("{base_buf_digest}|cpu_ref|{tried_summary}|{}", assembly.view_digest).as_bytes())
+                    .to_string()
+            }
+        };
+
+        p1_metrics.push(RawMetric {
+            id: "p1.render.viewport_frame_ms".to_owned(),
+            value: round2(frame_med_ms),
+            unit: "ms".to_owned(),
+            digest: frame_digest.clone(),
+            detail: format!(
+                "{VIEWPORT_W}x{VIEWPORT_H}, {ASSEMBLY_TRI_COUNT} tris, median 5 reps; {}",
+                backend.detail_label()
+            ),
+        });
+
+        p2_metrics.push(RawMetric {
+            id: "p2.render3d.viewport_coverage_pct".to_owned(),
+            value: round2(coverage_pct),
+            unit: "%".to_owned(),
+            digest: frame_digest,
+            detail: format!(
+                "{VIEWPORT_W}x{VIEWPORT_H} ID+depth audited (4 probes, 0 rear px); {}",
+                backend.detail_label()
+            ),
+        });
+
+        // Stage 3: 650-anchor live Z-buffer occlusion vs f64 Möller–Trumbore ray oracle + 500-callout
+        // 4-edge perimeter 2-opt uncrossing layout.
+        let proj = CameraProjection::from_camera(&assembly.camera, VIEWPORT_W, VIEWPORT_H)?;
+        let (occlusion_errors, overlap_count, crossing_pairs, crossing_pct, callout_digest) =
+            run_callout_occlusion_and_layout(&assembly, &proj, &depth_buf)?;
+
+        p2_metrics.push(RawMetric {
+            id: "p2.callout3d.occlusion_errors".to_owned(),
+            value: occlusion_errors as f64,
+            unit: "count".to_owned(),
+            digest: callout_digest.clone(),
+            detail: format!(
+                "650 SceneGraph anchors (500 visible + 150 rear/boss-occluded) vs Moller-Trumbore oracle; {}",
+                backend.detail_label()
+            ),
+        });
+        p2_metrics.push(RawMetric {
+            id: "p2.callout3d.overlap_count".to_owned(),
+            value: overlap_count as f64,
+            unit: "count".to_owned(),
+            digest: callout_digest.clone(),
+            detail: "500 Z-buffer-visible 3D-projected callout boxes checked (pairwise AABB in 3840x2160)".to_owned(),
+        });
+        p2_metrics.push(RawMetric {
+            id: "p2.callout3d.crossing_pct".to_owned(),
+            value: crossing_pct,
+            unit: "%".to_owned(),
+            digest: callout_digest,
+            detail: format!("{crossing_pairs} leader crossing pairs across 500 real 3D-projected callouts after 2-opt"),
+        });
+
+        (backend, id_buf, depth_buf, coverage_pct, occlusion_errors, overlap_count, crossing_pct)
     };
-    let (coverage_pct, base_buf_digest) = audit_viewport_buffers(&audit_cfg)?;
-    let frame_digest = match &backend {
-        Render3dBackend::Wgpu { backend: b, adapter, tier } => {
-            digest_bytes(format!("{base_buf_digest}|{b}|{adapter}|{tier}|{}", assembly.view_digest).as_bytes())
-                .to_string()
-        }
-        Render3dBackend::CpuRef { tried_summary } => {
-            digest_bytes(format!("{base_buf_digest}|cpu_ref|{tried_summary}|{}", assembly.view_digest).as_bytes())
-                .to_string()
-        }
-    };
-
-    p1_metrics.push(RawMetric {
-        id: "p1.render.viewport_frame_ms".to_owned(),
-        value: round2(frame_med_ms),
-        unit: "ms".to_owned(),
-        digest: frame_digest.clone(),
-        detail: format!(
-            "{VIEWPORT_W}x{VIEWPORT_H}, {ASSEMBLY_TRI_COUNT} tris, median 5 reps; {}",
-            backend.detail_label()
-        ),
-    });
-
-    p2_metrics.push(RawMetric {
-        id: "p2.render3d.viewport_coverage_pct".to_owned(),
-        value: round2(coverage_pct),
-        unit: "%".to_owned(),
-        digest: frame_digest,
-        detail: format!("{VIEWPORT_W}x{VIEWPORT_H} ID+depth audited (4 probes, 0 rear px); {}", backend.detail_label()),
-    });
-
-    // Stage 3: 650-anchor live Z-buffer occlusion vs f64 Möller–Trumbore ray oracle + 500-callout
-    // 4-edge perimeter 2-opt uncrossing layout.
-    let proj = CameraProjection::from_camera(&assembly.camera, VIEWPORT_W, VIEWPORT_H)?;
-    let (occlusion_errors, overlap_count, crossing_pairs, crossing_pct, callout_digest) =
-        run_callout_occlusion_and_layout(&assembly, &proj, &depth_buf)?;
-
-    p2_metrics.push(RawMetric {
-        id: "p2.callout3d.occlusion_errors".to_owned(),
-        value: occlusion_errors as f64,
-        unit: "count".to_owned(),
-        digest: callout_digest.clone(),
-        detail: format!(
-            "650 SceneGraph anchors (500 visible + 150 rear/boss-occluded) vs Moller-Trumbore oracle; {}",
-            backend.detail_label()
-        ),
-    });
-    p2_metrics.push(RawMetric {
-        id: "p2.callout3d.overlap_count".to_owned(),
-        value: overlap_count as f64,
-        unit: "count".to_owned(),
-        digest: callout_digest.clone(),
-        detail: "500 Z-buffer-visible 3D-projected callout boxes checked (pairwise AABB in 3840x2160)".to_owned(),
-    });
-    p2_metrics.push(RawMetric {
-        id: "p2.callout3d.crossing_pct".to_owned(),
-        value: crossing_pct,
-        unit: "%".to_owned(),
-        digest: callout_digest,
-        detail: format!("{crossing_pairs} leader crossing pairs across 500 real 3D-projected callouts after 2-opt"),
-    });
 
     Ok(Render3dSuiteOutput {
         backend,
@@ -511,140 +520,143 @@ fn status_for_index(idx: usize) -> DisplayStatus {
 }
 
 fn run_scene_projection_bench() -> Result<RawMetric, NorthStarError> {
-    let reg = build_projector_registry()?;
-    let mesh_kind = ElementKind::new("mesh")
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("ElementKind('mesh') failed: {e}")))?;
-    let char_kind = ElementKind::new("characteristic")
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("ElementKind('characteristic') failed: {e}")))?;
-
     let n_meshes = 200usize;
     let n_chars = 1_800usize;
     let n_total = n_meshes + n_chars;
     let expected_nodes = n_meshes + n_chars * 3; // 5,600 SceneNodes (>= 5,000)
     let dirty_count = 50usize;
 
-    let mut base_elems = Vec::with_capacity(n_total);
-    let mut dirty_elems = Vec::with_capacity(n_total);
-    let mut recomp_elems = Vec::with_capacity(n_total);
-    let mut dirty_ids = Vec::with_capacity(dirty_count);
+    let (expected_digest, med_s) = {
+        let reg = build_projector_registry()?;
+        let mesh_kind = ElementKind::new("mesh")
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("ElementKind('mesh') failed: {e}")))?;
+        let char_kind = ElementKind::new("characteristic")
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("ElementKind('characteristic') failed: {e}")))?;
 
-    for i in 0..n_total {
-        let entity = EntityId::from_u128(0x5CE0_0000_0000_0001u128 + (i as u128));
-        let is_mesh = i < n_meshes;
-        let x = ((i % 40) as f64) * 0.005 - 0.10;
-        let y = (((i / 40) % 25) as f64) * 0.006 - 0.075;
-        let z = ((i / 1000) as f64) * 0.025;
-        let origin = [x, y, z];
-        let bounds = Aabb::new([x - 0.002, y - 0.002, z - 0.002], [x + 0.002, y + 0.002, z + 0.002])
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Aabb failed: {e}")))?;
-        let base_el = ElementView {
-            entity,
-            kind: if is_mesh { mesh_kind.clone() } else { char_kind.clone() },
-            frame: FrameId::WORLD,
-            origin_m: origin,
-            bounds_m: bounds,
-            status: if is_mesh { DisplayStatus::NotEvaluated } else { status_for_index(i - n_meshes) },
-            data_digest: make_digest(&format!("scene-el-{i}-v0")),
+        let mut base_elems = Vec::with_capacity(n_total);
+        let mut dirty_elems = Vec::with_capacity(n_total);
+        let mut recomp_elems = Vec::with_capacity(n_total);
+        let mut dirty_ids = Vec::with_capacity(dirty_count);
+
+        for i in 0..n_total {
+            let entity = EntityId::from_u128(0x5CE0_0000_0000_0001u128 + (i as u128));
+            let is_mesh = i < n_meshes;
+            let x = ((i % 40) as f64) * 0.005 - 0.10;
+            let y = (((i / 40) % 25) as f64) * 0.006 - 0.075;
+            let z = ((i / 1000) as f64) * 0.025;
+            let origin = [x, y, z];
+            let bounds = Aabb::new([x - 0.002, y - 0.002, z - 0.002], [x + 0.002, y + 0.002, z + 0.002])
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Aabb failed: {e}")))?;
+            let base_el = ElementView {
+                entity,
+                kind: if is_mesh { mesh_kind.clone() } else { char_kind.clone() },
+                frame: FrameId::WORLD,
+                origin_m: origin,
+                bounds_m: bounds,
+                status: if is_mesh { DisplayStatus::NotEvaluated } else { status_for_index(i - n_meshes) },
+                data_digest: make_digest(&format!("scene-el-{i}-v0")),
+            };
+
+            let is_dirty = !is_mesh && (i - n_meshes) < dirty_count;
+            if is_dirty {
+                dirty_ids.push(entity);
+                let mut d_el = base_el.clone();
+                d_el.origin_m = [x + 0.001, y, z];
+                d_el.data_digest = make_digest(&format!("scene-el-{i}-v1"));
+                dirty_elems.push(d_el);
+
+                let mut r_el = base_el.clone();
+                r_el.origin_m = [x + 0.002, y, z];
+                r_el.data_digest = make_digest(&format!("scene-el-{i}-v2"));
+                recomp_elems.push(r_el);
+            } else {
+                dirty_elems.push(base_el.clone());
+                recomp_elems.push(base_el.clone());
+            }
+            base_elems.push(base_el);
+        }
+
+        let doc_base = Document::new(base_elems)
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new failed: {e}")))?;
+        let doc_dirty = Document::new(dirty_elems)
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new(dirty) failed: {e}")))?;
+        let doc_recomp = Document::new(recomp_elems)
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new(recomp) failed: {e}")))?;
+
+        let run_once = || -> Result<Digest, NorthStarError> {
+            let (mut graph, out_full) = SceneGraph::project(&reg, &doc_base)
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::project failed: {e}")))?;
+            if !out_full.diagnostics.is_empty() || graph.len() != expected_nodes {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!(
+                        "SceneGraph::project produced {} nodes (expected {expected_nodes}) and {} diagnostics",
+                        graph.len(),
+                        out_full.diagnostics.len()
+                    ),
+                ));
+            }
+
+            let out_dirty = graph
+                .reproject(&reg, &doc_dirty, &dirty_ids)
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::reproject failed: {e}")))?;
+            if !out_dirty.diagnostics.is_empty() || out_dirty.batch.updated.len() != dirty_count * 3 {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!(
+                        "SceneGraph::reproject updated {} nodes (expected {}) with {} diagnostics",
+                        out_dirty.batch.updated.len(),
+                        dirty_count * 3,
+                        out_dirty.diagnostics.len()
+                    ),
+                ));
+            }
+
+            let mark = graph
+                .mark_outdated(&dirty_ids)
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::mark_outdated failed: {e}")))?;
+            if mark.stale_count != dirty_count * 3 {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!("mark_outdated expected {} stale nodes, got {}", dirty_count * 3, mark.stale_count),
+                ));
+            }
+
+            let recomp = graph
+                .recomputed(&reg, &doc_recomp, &dirty_ids, &dirty_ids)
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::recomputed failed: {e}")))?;
+            if !recomp.diagnostics.is_empty() || recomp.stale_count != 0 {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!(
+                        "recomputed left {} stale nodes and {} diagnostics",
+                        recomp.stale_count,
+                        recomp.diagnostics.len()
+                    ),
+                ));
+            }
+
+            graph.digest().map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::digest failed: {e}")))
         };
 
-        let is_dirty = !is_mesh && (i - n_meshes) < dirty_count;
-        if is_dirty {
-            dirty_ids.push(entity);
-            let mut d_el = base_el.clone();
-            d_el.origin_m = [x + 0.001, y, z];
-            d_el.data_digest = make_digest(&format!("scene-el-{i}-v1"));
-            dirty_elems.push(d_el);
-
-            let mut r_el = base_el.clone();
-            r_el.origin_m = [x + 0.002, y, z];
-            r_el.data_digest = make_digest(&format!("scene-el-{i}-v2"));
-            recomp_elems.push(r_el);
-        } else {
-            dirty_elems.push(base_el.clone());
-            recomp_elems.push(base_el.clone());
+        // Warmup + 3 timed reps with strict D0 digest identity.
+        let expected_digest = run_once()?;
+        let reps = 3usize;
+        let mut secs = Vec::with_capacity(reps);
+        for rep in 0..reps {
+            let t0 = Instant::now();
+            let d = run_once()?;
+            secs.push(t0.elapsed().as_secs_f64());
+            if d != expected_digest {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!("SceneGraph::digest drifted on rep {rep}: {d} != {expected_digest}"),
+                ));
+            }
         }
-        base_elems.push(base_el);
-    }
-
-    let doc_base = Document::new(base_elems)
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new failed: {e}")))?;
-    let doc_dirty = Document::new(dirty_elems)
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new(dirty) failed: {e}")))?;
-    let doc_recomp = Document::new(recomp_elems)
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("Document::new(recomp) failed: {e}")))?;
-
-    let run_once = || -> Result<Digest, NorthStarError> {
-        let (mut graph, out_full) = SceneGraph::project(&reg, &doc_base)
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::project failed: {e}")))?;
-        if !out_full.diagnostics.is_empty() || graph.len() != expected_nodes {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!(
-                    "SceneGraph::project produced {} nodes (expected {expected_nodes}) and {} diagnostics",
-                    graph.len(),
-                    out_full.diagnostics.len()
-                ),
-            ));
-        }
-
-        let out_dirty = graph
-            .reproject(&reg, &doc_dirty, &dirty_ids)
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::reproject failed: {e}")))?;
-        if !out_dirty.diagnostics.is_empty() || out_dirty.batch.updated.len() != dirty_count * 3 {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!(
-                    "SceneGraph::reproject updated {} nodes (expected {}) with {} diagnostics",
-                    out_dirty.batch.updated.len(),
-                    dirty_count * 3,
-                    out_dirty.diagnostics.len()
-                ),
-            ));
-        }
-
-        let mark = graph
-            .mark_outdated(&dirty_ids)
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::mark_outdated failed: {e}")))?;
-        if mark.stale_count != dirty_count * 3 {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!("mark_outdated expected {} stale nodes, got {}", dirty_count * 3, mark.stale_count),
-            ));
-        }
-
-        let recomp = graph
-            .recomputed(&reg, &doc_recomp, &dirty_ids, &dirty_ids)
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::recomputed failed: {e}")))?;
-        if !recomp.diagnostics.is_empty() || recomp.stale_count != 0 {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!(
-                    "recomputed left {} stale nodes and {} diagnostics",
-                    recomp.stale_count,
-                    recomp.diagnostics.len()
-                ),
-            ));
-        }
-
-        graph.digest().map_err(|e| NorthStarError::new("NS-ORACLE", format!("SceneGraph::digest failed: {e}")))
+        (expected_digest, median_f64(&mut secs).max(1e-9))
     };
 
-    // Warmup + 3 timed reps with strict D0 digest identity.
-    let expected_digest = run_once()?;
-    let reps = 3usize;
-    let mut secs = Vec::with_capacity(reps);
-    for rep in 0..reps {
-        let t0 = Instant::now();
-        let d = run_once()?;
-        secs.push(t0.elapsed().as_secs_f64());
-        if d != expected_digest {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!("SceneGraph::digest drifted on rep {rep}: {d} != {expected_digest}"),
-            ));
-        }
-    }
-    let med_s = median_f64(&mut secs).max(1e-9);
     let kelem_s = (n_total as f64 / 1000.0) / med_s;
 
     Ok(RawMetric {

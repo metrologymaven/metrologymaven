@@ -56,9 +56,14 @@
 //! [`Proposal::uncertified_sets`], and a `Proposal` cannot be built.
 
 use core::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use super::{CertError, Undetermined};
 use crate::conic::{Cone, ConicProblem, ConicSolution};
+
+/// Per-session deterministic cache of exact OverCap basis reductions keyed on the exact IEEE-754
+/// bit patterns `(rows_bits, q_bits)` passed to [`super::basis::reduce_flat`].
+pub(crate) type BasisCache = BTreeMap<(Vec<u64>, Vec<u64>), Option<Vec<usize>>>;
 
 /// The most candidate sets [`extract`] lists (REQ-KRN.SOLV.CERT.AS-003, cap [unverified]).
 pub const MAX_CANDIDATES: usize = 256;
@@ -323,27 +328,108 @@ pub(crate) fn strongly_active_only(
     Ok(strongly_active)
 }
 
-/// Candidate plan for [`super::ct::certify`]: on an OverCap linear LP, defers materializing
-/// the [`MAX_CANDIDATES`] lexicographic fallback sets until the reduced basis fails
-/// recomputation or KKT checking.
+/// Candidate plan for [`super::ct::certify`]: yields candidate active sets lazily in exact
+/// tie-break order without allocating unused combinations on the heap.
 pub(crate) struct CertifyProposal {
-    pub(crate) first: Vec<Vec<RowLabel>>,
-    pub(crate) lazy_fallback: Option<(Vec<RowLabel>, usize)>,
+    /// Reduced exact LP basis tried first on an OverCap linear LP (`None` otherwise).
+    pub(crate) basis: Option<Vec<RowLabel>>,
+    /// Sorted small-slack pool from which lexicographic `expected`-subsets are drawn.
+    pub(crate) pool: Vec<RowLabel>,
+    /// Target active-set size (`expected <= pool.len()`).
+    pub(crate) expected: usize,
+    /// Maximum number of lexicographic combinations considered (`usize::MAX` within cap,
+    /// `MAX_CANDIDATES` when over cap). Matches `combinations(pool, expected, limit)` followed by
+    /// skipping `basis` if present.
+    pub(crate) lex_limit: usize,
     pub(crate) tie_broken: bool,
 }
 
-/// Materializes the deferred OverCap fallback combinations (the first [`MAX_CANDIDATES`]
-/// lexicographic sets of `small`, excluding `basis_set`).
-pub(crate) fn fallback_combinations(small: &[RowLabel], expected: usize, basis_set: &[RowLabel]) -> Vec<Vec<RowLabel>> {
-    let mut lex = combinations(small, expected, MAX_CANDIDATES);
-    lex.retain(|s| s.as_slice() != basis_set);
-    lex
+impl CertifyProposal {
+    /// Iterates candidate active sets in exact try order, writing each into `buf` without
+    /// per-candidate heap allocation.
+    pub(crate) fn iter(&self) -> ProposalIter<'_> {
+        let mut idx = Vec::new();
+        if self.expected <= self.pool.len() {
+            idx.extend(0..self.expected);
+        }
+        ProposalIter {
+            basis: self.basis.as_deref(),
+            yielded_basis: false,
+            pool: &self.pool,
+            expected: self.expected,
+            lex_limit: self.lex_limit,
+            lex_emitted: 0,
+            idx,
+            done: self.expected == 0 || self.expected > self.pool.len(),
+        }
+    }
+}
+
+/// Lazy zero-allocation iterator over [`CertifyProposal`] candidate sets.
+pub(crate) struct ProposalIter<'a> {
+    basis: Option<&'a [RowLabel]>,
+    yielded_basis: bool,
+    pool: &'a [RowLabel],
+    expected: usize,
+    lex_limit: usize,
+    lex_emitted: usize,
+    idx: Vec<usize>,
+    done: bool,
+}
+
+impl ProposalIter<'_> {
+    /// Advances to the next candidate active set, populating `buf`, or returns `false` when
+    /// exhausted.
+    pub(crate) fn next_into(&mut self, buf: &mut Vec<RowLabel>) -> bool {
+        if let Some(b) = self.basis {
+            if !self.yielded_basis {
+                self.yielded_basis = true;
+                buf.clear();
+                buf.extend_from_slice(b);
+                return true;
+            }
+        }
+        let n = self.pool.len();
+        let k = self.expected;
+        while !self.done && self.lex_emitted < self.lex_limit {
+            self.lex_emitted += 1;
+            buf.clear();
+            for &i in &self.idx {
+                if let Some(&label) = self.pool.get(i) {
+                    buf.push(label);
+                }
+            }
+            // Advance indices to the next lexicographic k-subset.
+            let mut advanced = false;
+            for i in (0..k).rev() {
+                let limit = n - k + i;
+                let Some(v) = self.idx.get(i).copied() else { break };
+                if v < limit {
+                    for (off, slot) in self.idx.iter_mut().skip(i).enumerate() {
+                        *slot = v + 1 + off;
+                    }
+                    advanced = true;
+                    break;
+                }
+            }
+            if !advanced {
+                self.done = true;
+            }
+            if let Some(b) = self.basis {
+                if buf.as_slice() == b {
+                    continue;
+                }
+            }
+            return true;
+        }
+        false
+    }
 }
 
 /// Crate-internal proposal builder for [`super::ct::certify`]. Identical candidate sequence
-/// and errors to [`propose`], except that on an OverCap linear LP the fallback combinations
-/// are deferred into `CertifyProposal::lazy_fallback`, and the validated [`LabelIndex`] is
-/// returned for reuse in `recompute` and `kkt::check`.
+/// and errors to [`propose`], except that combinations are yielded lazily via
+/// [`CertifyProposal::iter`], and the validated [`LabelIndex`] is returned for reuse in
+/// `recompute` and `kkt::check`.
 pub(crate) fn propose_for_certify<'a>(
     problem: &ConicProblem,
     solution: &ConicSolution,
@@ -351,22 +437,31 @@ pub(crate) fn propose_for_certify<'a>(
     expected: usize,
     thresholds: &Thresholds,
     linear: bool,
+    basis_cache: Option<&mut BasisCache>,
 ) -> Result<(CertifyProposal, LabelIndex<'a>), CertError> {
     let (pool, label_index) = classify(problem, solution, labels, expected, thresholds)?;
     if binomial_within_cap(pool.small.len(), expected) {
         let tie_broken = pool.small.len() > expected;
-        let sets = combinations(&pool.small, expected, usize::MAX);
-        return Ok((CertifyProposal { first: sets, lazy_fallback: None, tie_broken }, label_index));
+        return Ok((
+            CertifyProposal { basis: None, pool: pool.small, expected, lex_limit: usize::MAX, tie_broken },
+            label_index,
+        ));
     }
     if linear && problem.p().is_none() && problem.n() == expected {
-        return match reduce_pool_rows(problem, &label_index, &pool.small)? {
+        return match reduce_pool_rows(problem, &label_index, &pool.small, basis_cache)? {
             Some(idx) => {
                 let set: Vec<RowLabel> = idx.iter().filter_map(|&k| pool.small.get(k).copied()).collect();
                 if set.len() != expected {
                     return Err(pool.undetermined(Undetermined::NoBasis));
                 }
                 Ok((
-                    CertifyProposal { first: vec![set], lazy_fallback: Some((pool.small, expected)), tie_broken: true },
+                    CertifyProposal {
+                        basis: Some(set),
+                        pool: pool.small,
+                        expected,
+                        lex_limit: MAX_CANDIDATES,
+                        tie_broken: true,
+                    },
                     label_index,
                 ))
             }
@@ -374,8 +469,10 @@ pub(crate) fn propose_for_certify<'a>(
         };
     }
     let tie_broken = pool.small.len() > expected;
-    let sets = combinations(&pool.small, expected, MAX_CANDIDATES);
-    Ok((CertifyProposal { first: sets, lazy_fallback: None, tie_broken }, label_index))
+    Ok((
+        CertifyProposal { basis: None, pool: pool.small, expected, lex_limit: MAX_CANDIDATES, tie_broken },
+        label_index,
+    ))
 }
 
 /// The proposal the certificate pipeline (`KRN.SOLV.CERT.CT`) uses (REQ-KRN.SOLV.CERT.AS-007).
@@ -410,7 +507,7 @@ pub(crate) fn propose(
         return Ok(pool.into_proposal(sets));
     }
     if linear && problem.p().is_none() && problem.n() == expected {
-        return match reduce_pool_rows(problem, &label_index, &pool.small)? {
+        return match reduce_pool_rows(problem, &label_index, &pool.small, None)? {
             Some(idx) => {
                 let set: Vec<RowLabel> = idx.iter().filter_map(|&k| pool.small.get(k).copied()).collect();
                 if set.len() != expected {
@@ -472,12 +569,29 @@ impl Pool {
     }
 }
 
+fn reduce_flat_cached(rows: &[f64], k: usize, q: &[f64], cache: Option<&mut BasisCache>) -> Option<Vec<usize>> {
+    if let Some(cache) = cache {
+        let key = (
+            rows.iter().map(|v| v.to_bits()).collect::<Vec<u64>>(),
+            q.iter().map(|v| v.to_bits()).collect::<Vec<u64>>(),
+        );
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+        let res = super::basis::reduce_flat(rows, k, q);
+        cache.insert(key, res.clone());
+        return res;
+    }
+    super::basis::reduce_flat(rows, k, q)
+}
+
 /// Extracts the dense flat rows of `problem.a()` for `set` (using stack buffers when `m <= 128`
 /// and `set.len() * n <= 128`) and runs [`super::basis::reduce_flat`] directly.
 fn reduce_pool_rows(
     problem: &ConicProblem,
     label_index: &LabelIndex<'_>,
     set: &[RowLabel],
+    basis_cache: Option<&mut BasisCache>,
 ) -> Result<Option<Vec<usize>>, CertError> {
     const STACK_M: usize = 128;
     const STACK_ELEMS: usize = 128;
@@ -515,7 +629,7 @@ fn reduce_pool_rows(
                 }
             }
         }
-        return Ok(super::basis::reduce_flat(rows.get(..total).unwrap_or(&[]), set.len(), problem.q()));
+        return Ok(reduce_flat_cached(rows.get(..total).unwrap_or(&[]), set.len(), problem.q(), basis_cache));
     }
 
     let mut position: Vec<Option<usize>> = vec![None; m];
@@ -544,7 +658,7 @@ fn reduce_pool_rows(
             }
         }
     }
-    Ok(super::basis::reduce_flat(&rows, set.len(), problem.q()))
+    Ok(reduce_flat_cached(&rows, set.len(), problem.q(), basis_cache))
 }
 
 /// The input checks and the classification of [`extract`]; `TooFewRows` here.

@@ -109,7 +109,7 @@ use fid_num::f::{total_max, total_min};
 use fid_num::{red, NumError};
 
 use crate::cert::active::{check_labels_sorted_and_unique, strongly_active_only, Thresholds};
-use crate::cert::ct::{certify_with_labels, DEFAULT_THRESHOLD_REL};
+use crate::cert::ct::{certify_with_labels, CertCache, DEFAULT_THRESHOLD_REL};
 use crate::cert::{ActiveSetProblem, CertConfig, CertError, CertKind, Certified, RowLabel};
 use crate::conic::{
     solve_lp, solve_socp, Cone, ConicCause, ConicError, ConicProblem, ConicProblemBuilder, ConicSolution, Csc,
@@ -482,22 +482,120 @@ struct Final {
     p: Vec<f64>,
 }
 
-/// Runs the driver from `start` (see the module docs for the pinned procedure) and returns the
-/// certified result only.
+/// Optional per-parameter outer trust-region bounds `(lo, hi)`.
+type OuterRegion = Option<Vec<(f64, f64)>>;
+
+/// Reusable multi-start session for a fixed `(problem, cfg)` pair.
 ///
-/// # Errors
-///
-/// [`SolverError`] with the cause, the last active set and diagnostics, and no value.
-pub fn solve<P: LinearisableProblem + ?Sized>(
+/// Validates problem-level invariants (`cfg`, `scales`, `outer_region`, `data_scale`,
+/// `row_labels`) once and caches per-active-set certification outcomes across starts of the same
+/// problem. Because certification depends strictly on `(problem, set, kind, cfg)` and never on
+/// solver iterates (`REQ-KRN.SOLV.CERT.CT-003`), every call to [`SeqSession::solve`] produces
+/// bit-identical results and errors to [`solve`].
+pub struct SeqSession<'a, P: LinearisableProblem + ?Sized> {
+    problem: &'a P,
+    cfg: SeqConfig,
+    /// Pre-validated `(n_params, scales)` or the first problem/config error.
+    head: Result<(usize, Vec<f64>), SeqCause>,
+    /// Lazily validated `outer_region` populated on the first finite `n`-length start.
+    region: Option<Result<OuterRegion, SeqCause>>,
+    /// Lazily validated `Checked` populated on the first in-region start.
+    checked: Option<Result<Checked, SeqCause>>,
+    /// Per-candidate-set certification cache across starts of this problem.
+    cert_cache: CertCache,
+}
+
+impl<'a, P: LinearisableProblem + ?Sized> SeqSession<'a, P> {
+    /// Creates a multi-start session for `problem` and `cfg`.
+    pub fn new(problem: &'a P, cfg: &SeqConfig) -> SeqSession<'a, P> {
+        let head = check_head(problem, cfg);
+        SeqSession { problem, cfg: *cfg, head, region: None, checked: None, cert_cache: CertCache::default() }
+    }
+
+    /// Runs the pinned sequential linearisation procedure from `start`, reusing pre-checked
+    /// problem invariants and cached active-set certificates.
+    pub fn solve(&mut self, start: &[f64]) -> Result<SeqOutcome, SolverError> {
+        let st = State { active_set: Vec::new(), radius: self.cfg.radius_0, iterations: 0 };
+        let (n, scales_ref) = match &self.head {
+            Ok((n, s)) => (*n, s),
+            Err(c) => return Err(st.fail(c.clone())),
+        };
+        if start.len() != n || !start.iter().all(|v| v.is_finite()) {
+            return Err(st.fail(invalid("start")));
+        }
+        if self.region.is_none() {
+            self.region = Some(check_region(self.problem, n));
+        }
+        let region_ref = match self.region.as_ref() {
+            Some(Ok(r)) => r,
+            Some(Err(c)) => return Err(st.fail(c.clone())),
+            None => return Err(st.fail(invalid("outer_region"))),
+        };
+        if let Some(r) = region_ref {
+            if !r.iter().zip(start).all(|((lo, hi), x)| lo <= x && x <= hi) {
+                return Err(st.fail(invalid("start")));
+            }
+        }
+        if self.checked.is_none() {
+            self.checked = Some(check_tail(self.problem, scales_ref.clone(), region_ref.clone()));
+        }
+        let checked = match self.checked.as_ref() {
+            Some(Ok(c)) => c,
+            Some(Err(c)) => return Err(st.fail(c.clone())),
+            None => return Err(st.fail(invalid("start"))),
+        };
+        solve_with_checked(self.problem, start, &self.cfg, checked, Some(&mut self.cert_cache))
+    }
+}
+
+fn check_head<P: LinearisableProblem + ?Sized>(problem: &P, cfg: &SeqConfig) -> Result<(usize, Vec<f64>), SeqCause> {
+    cfg.check()?;
+    let n = problem.n_params();
+    if n == 0 {
+        return Err(invalid("n_params"));
+    }
+    let scales = problem.scales();
+    if scales.len() != n || !scales.iter().all(|s| s.is_finite() && *s > 0.0) {
+        return Err(invalid("scales"));
+    }
+    Ok((n, scales))
+}
+
+fn check_region<P: LinearisableProblem + ?Sized>(problem: &P, n: usize) -> Result<OuterRegion, SeqCause> {
+    let region = problem.outer_region();
+    if let Some(r) = &region {
+        if r.len() != n || !r.iter().all(|(lo, hi)| !lo.is_nan() && !hi.is_nan() && lo <= hi) {
+            return Err(invalid("outer_region"));
+        }
+    }
+    Ok(region)
+}
+
+fn check_tail<P: LinearisableProblem + ?Sized>(
+    problem: &P,
+    scales: Vec<f64>,
+    region: OuterRegion,
+) -> Result<Checked, SeqCause> {
+    let data_scale = problem.data_scale().map_err(SeqCause::Callback)?;
+    if !(data_scale.is_finite() && data_scale > 0.0) {
+        return Err(invalid("data_scale"));
+    }
+    let labels = problem.row_labels();
+    let (labels_sorted, first_dup_label) = check_labels_sorted_and_unique(&labels);
+    Ok(Checked { scales, data_scale, region, labels, labels_sorted, first_dup_label })
+}
+
+fn solve_with_checked<P: LinearisableProblem + ?Sized>(
     problem: &P,
     start: &[f64],
     cfg: &SeqConfig,
+    checked: &Checked,
+    mut cache: Option<&mut CertCache>,
 ) -> Result<SeqOutcome, SolverError> {
     let mut st = State { active_set: Vec::new(), radius: cfg.radius_0, iterations: 0 };
     let mut history = Vec::with_capacity(8);
-    let checked = check_inputs(problem, start, cfg).map_err(|c| st.fail(c))?;
     let region = checked.region.as_deref();
-    let mut fin = iterate(problem, start, cfg, &checked, region, &mut st, &mut history)?;
+    let mut fin = iterate(problem, start, cfg, checked, region, &mut st, &mut history)?;
     let mut result = certify_with_labels(
         problem,
         &fin.local,
@@ -506,6 +604,7 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
         &cfg.cert,
         &checked.labels,
         checked.data_scale,
+        cache.as_deref_mut(),
     );
     if let (Err(_), Some(r)) = (&result, region) {
         if near_boundary(&fin.p, &checked.scales, r, cfg.boundary_tol_rel) {
@@ -513,7 +612,7 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
             // without it, so the certified point (not the iterate) decides the boundary flag.
             // Any error from here on follows a converged run that stopped on the boundary.
             let flagged = |e: SolverError| SolverError { on_trust_boundary: true, converged: true, ..e };
-            fin = iterate(problem, &fin.p, cfg, &checked, None, &mut st, &mut history).map_err(flagged)?;
+            fin = iterate(problem, &fin.p, cfg, checked, None, &mut st, &mut history).map_err(flagged)?;
             result = certify_with_labels(
                 problem,
                 &fin.local,
@@ -522,6 +621,7 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
                 &cfg.cert,
                 &checked.labels,
                 checked.data_scale,
+                cache,
             );
             if let Err(e) = result {
                 return Err(flagged(st.fail(SeqCause::Cert(e))));
@@ -545,6 +645,22 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
     Ok(SeqOutcome { certified, iterations: st.iterations, on_trust_boundary, history })
 }
 
+/// Runs the driver from `start` (see the module docs for the pinned procedure) and returns the
+/// certified result only.
+///
+/// # Errors
+///
+/// [`SolverError`] with the cause, the last active set and diagnostics, and no value.
+pub fn solve<P: LinearisableProblem + ?Sized>(
+    problem: &P,
+    start: &[f64],
+    cfg: &SeqConfig,
+) -> Result<SeqOutcome, SolverError> {
+    let st = State { active_set: Vec::new(), radius: cfg.radius_0, iterations: 0 };
+    let checked = check_inputs(problem, start, cfg).map_err(|c| st.fail(c))?;
+    solve_with_checked(problem, start, cfg, &checked, None)
+}
+
 /// Runs [`solve`] from every start of `spec` in index order through [`mstart::run`]
 /// (REQ-009). Starts are compared by their **certified** value and parameters; the selected
 /// start's certificate gets `local_optimum_only` when the certified results disagree within
@@ -563,8 +679,9 @@ pub fn solve_multi<P: LinearisableProblem + ?Sized>(
     spec: &StartSpec,
     cfg: &SeqConfig,
 ) -> Result<MultiStartOutcome<SeqOutcome, SolverError>, MultiError> {
+    let mut session = SeqSession::new(problem, cfg);
     let mut out = mstart::run(spec, |start| {
-        let outcome = solve(problem, start, cfg)?;
+        let outcome = session.solve(start)?;
         let value = outcome.certified.value();
         let params = outcome.certified.params().to_vec();
         Ok((outcome, value, params))
@@ -706,8 +823,8 @@ fn iterate<P: LinearisableProblem + ?Sized>(
     // a proven global KKT optimum of the shrunken-box LP whenever `lo_new <= dp* <= hi_new`, and
     // `st.active_set` already holds its exact strongly-active set.
     let mut cached_box_free: Option<(ConicProblem, f64, ConicSolution, f64, f64)> = None;
-    let mut warm_basis: Option<[usize; crate::seq_lp::MAX_N]> = None;
     let is_linear = problem.is_linear();
+    let mut warm_basis: Option<[usize; crate::seq_lp::MAX_N]> = None;
     // Each call (phase) has its own budget of `max_iter` iterations; `st.iterations` counts on.
     for _ in 0..cfg.max_iter {
         if st.radius < cfg.radius_min {

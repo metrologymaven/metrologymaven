@@ -11,6 +11,7 @@ use fid_canon::CValue;
 use fid_surface::inproc::envelope_for;
 use fid_surface::{project, Envelope, Projection};
 use fid_types::{CommandId, Digest, SideEffect};
+use std::sync::Arc;
 
 /// Maximum chronological command IDs retained in [`ShellBus::submitted_commands`].
 pub const MAX_SUBMITTED_HISTORY: usize = 4_096;
@@ -18,7 +19,7 @@ pub const MAX_SUBMITTED_HISTORY: usize = 4_096;
 /// Single bus client handle owned by the shell (`REQ-VIZ.SHELL.DOCK.HOST-001`).
 pub struct ShellBus {
     port: Box<dyn BusPort>,
-    manifest: Option<Projection>,
+    manifest: Option<Arc<Projection>>,
     submitted: Vec<CommandId>,
     last_committed_head: Option<Digest>,
 }
@@ -45,12 +46,18 @@ impl ShellBus {
     /// `fid_surface::project` (zero `fid-registry` dependency!).
     pub fn with_manifest_bytes(mut self, manifest_bytes: &[u8]) -> Result<Self, ShellError> {
         let projection = project(manifest_bytes).map_err(|e| ShellError::Data(format!("invalid manifest: {e}")))?;
-        self.manifest = Some(projection);
+        self.manifest = Some(Arc::new(projection));
         Ok(self)
     }
 
     /// Attaches an already-verified [`Projection`].
     pub fn with_projection(mut self, projection: Projection) -> Self {
+        self.manifest = Some(Arc::new(projection));
+        self
+    }
+
+    /// Attaches a shared, already-verified [`Projection`] without cloning command definitions.
+    pub fn with_shared_projection(mut self, projection: Arc<Projection>) -> Self {
         self.manifest = Some(projection);
         self
     }
@@ -72,7 +79,7 @@ impl ShellBus {
 
     /// Currently loaded Registry Manifest projection, if any.
     pub fn manifest(&self) -> Option<&Projection> {
-        self.manifest.as_ref()
+        self.manifest.as_deref()
     }
 
     /// Chronological list of command IDs dispatched through this handle (capped at
@@ -312,6 +319,27 @@ mod tests {
         assert_eq!(bus.submitted_commands().first(), Some(&next));
         assert_eq!(bus.submitted_commands().last(), Some(&last));
         assert!(!bus.submitted_commands().contains(&first));
+        Ok(())
+    }
+
+    #[test]
+    fn with_shared_projection_enforces_r0_and_exposes_manifest() -> Result<(), ShellError> {
+        let r0_cmd = CommandId::parse("demo.read@1").map_err(|e| ShellError::Data(e.to_string()))?;
+        let unlisted = CommandId::parse("demo.other@1").map_err(|e| ShellError::Data(e.to_string()))?;
+        let shared = Arc::new(make_projection(&r0_cmd, SideEffect::R0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut bus = ShellBus::new(Box::new(StubPort { kind: StubReplyKind::Computed, calls: Arc::clone(&calls) }))
+            .with_shared_projection(Arc::clone(&shared));
+
+        assert_eq!(bus.manifest().map(|p| p.manifest_digest), Some(shared.manifest_digest));
+        let rejected = bus.query(unlisted, CValue::Obj(BTreeMap::new()));
+        assert!(matches!(rejected, Err(ShellError::QueryMutated { .. })));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let env = bus.query(r0_cmd.clone(), CValue::Obj(BTreeMap::new()))?;
+        assert_eq!(env.outcome, Outcome::Computed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(bus.submitted_commands(), &[r0_cmd]);
         Ok(())
     }
 }
