@@ -3,8 +3,8 @@ mod common;
 
 use common::*;
 use fid_io_reg::LimitRequest;
-use fid_io_surface::sdf::{parse_sdf, write_sdf_binary_f64};
-use fid_io_surface::{HeightSign, RowOrder, SurfaceData, SurfaceError, SurfaceFormat};
+use fid_io_surface::sdf::{parse_sdf, write_sdf_binary_f64, SdfOrigin};
+use fid_io_surface::{HeightSign, RowOrder, SurfaceData, SurfaceError, SurfaceFormat, SurfaceMap};
 
 fn read(bytes: &[u8]) -> Result<SurfaceData, SurfaceError> {
     decode(bytes, "a.sdf")
@@ -107,16 +107,49 @@ fn one_profile_is_a_profile_and_may_have_no_y_scale() {
     assert_eq!(reason(read(two.as_bytes())), "sdf_bad_yscale");
 }
 
+const ORIGIN: SdfOrigin<'_> = SdfOrigin { manufacturer: "LAB", created: "290220241559", modified: "010220261200" };
+
 #[test]
 fn the_writer_writes_what_the_reader_reads() {
     let m = map(read(&int16()).unwrap());
-    let bytes = write_sdf_binary_f64(&m).unwrap();
-    assert_eq!((bytes[78], bytes[79], bytes[80]), (0, 7, 0));
-    let back = map(read(&bytes).unwrap());
-    assert_eq!(back.heights_m, m.heights_m);
-    let mut unknown = m;
-    unknown.row_order = RowOrder::FileOrderUnverified;
-    assert_eq!(write_sdf_binary_f64(&unknown).unwrap_err().code(), "malformed");
+    let file = write_sdf_binary_f64(&m, &ORIGIN).unwrap();
+    // The documented layout, byte by byte.
+    let heights = [1.0, 2.0, 3.0, 4.0, f64::NAN, -6.0].map(|v: f64| v.to_le_bytes().to_vec());
+    let mut wanted = binary(b"bISO-1.0", 7, 1.0, &heights);
+    wanted[18..30].copy_from_slice(b"290220241559");
+    assert_eq!(file.bytes, wanted);
+    let back = map(read(&file.bytes).unwrap());
+    check_map(back, SurfaceFormat::SdfBinary, RowOrder::TopFirst);
+    // The manufacturer and the last date are the same in the file; the rest is lost and named.
+    assert_eq!(file.lost_metadata.iter().collect::<Vec<_>>(), ["createdate", "version"]);
+}
+
+#[test]
+fn the_writer_refuses_what_the_format_cannot_say() {
+    let good = map(read(&int16()).unwrap());
+    let why = |change: &dyn Fn(&mut SurfaceMap)| {
+        let mut m = good.clone();
+        change(&mut m);
+        reason(Err(write_sdf_binary_f64(&m, &ORIGIN).unwrap_err().into()))
+    };
+    assert_eq!(why(&|m| m.row_order = RowOrder::FileOrderUnverified), "sdf_needs_a_known_row_order");
+    assert_eq!(why(&|m| m.sign = HeightSign::NotRead), "sdf_needs_a_known_sign");
+    assert_eq!(why(&|m| m.x_offset_m = 1e-3), "sdf_cannot_hold_an_offset");
+    assert_eq!(why(&|m| m.y_offset_m = -1e-3), "sdf_cannot_hold_an_offset");
+    assert_eq!(why(&|m| (m.nx, m.ny) = (6, 1)), "sdf_one_row_is_a_profile");
+    assert_eq!(why(&|m| m.dx_m = f64::NAN), "sdf_bad_pitch");
+    assert_eq!(why(&|m| m.heights_m[0] = Some(f64::NAN)), "non_finite_height");
+    assert_eq!(why(&|m| m.heights_m.truncate(5)), "sdf_height_count_mismatch");
+    assert_eq!(why(&|m| m.nx = 65_536), "sdf_binary_dim_exceeds_u16");
+
+    let origin = |o: SdfOrigin<'_>| reason(Err(write_sdf_binary_f64(&good, &o).unwrap_err().into()));
+    for id in ["", "   ", "ELEVEN CHAR", "L\u{e4}b", "a\nb"] {
+        assert_eq!(origin(SdfOrigin { manufacturer: id, ..ORIGIN }), "sdf_bad_manufacturer");
+    }
+    for date in ["", "            ", "290220231559", "310420260000", "010020260000", "010120262400", "010120260060"] {
+        assert_eq!(origin(SdfOrigin { created: date, ..ORIGIN }), "sdf_bad_date", "{date}");
+        assert_eq!(origin(SdfOrigin { modified: date, ..ORIGIN }), "sdf_bad_date", "{date}");
+    }
 }
 
 #[test]

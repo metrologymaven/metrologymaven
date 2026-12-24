@@ -31,7 +31,9 @@
 //!   says so for `aBCR-1.0`, `bBCR-1.0` and `aB46-1.0`: [`RowOrder::FileOrderUnverified`].
 //! - One profile is a [`Profile1D`]; its Y scale may be zero, as in the files NIST publishes.
 
-use fid_io_reg::{Budget, IoError, Position};
+use std::collections::BTreeSet;
+
+use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 
 use crate::read::{
     ascii, bad, build_heights, byte_len, count, finite, height, once, positive, take, truncated, Line, Lines, Meta,
@@ -354,27 +356,92 @@ fn parse_binary(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceD
     header.data(heights, bytes.get(end..).unwrap_or_default(), end, meta, budget)
 }
 
+/// The header fields of an SDF file that a [`SurfaceMap`] does not hold. The caller must know them:
+/// ISO 25178-71:2012, 5.2.2 to 5.2.4 define no value for "unknown".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SdfOrigin<'a> {
+    /// Where the data come from: 1 to 10 printable ASCII characters.
+    pub manufacturer: &'a str,
+    /// When the measurement was completed, as `DDMMYYYYHHMM`.
+    pub created: &'a str,
+    /// When the file was last modified, as `DDMMYYYYHHMM`.
+    pub modified: &'a str,
+}
+
+/// An SDF file and what it could not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenSdf {
+    /// The file.
+    pub bytes: Vec<u8>,
+    /// The keys of the metadata of the map that are not in the file.
+    pub lost_metadata: BTreeSet<String>,
+}
+
+/// Whether `text` is a date and time `DDMMYYYYHHMM`.
+fn is_date(text: &str) -> bool {
+    let part = |from: usize, to: usize| text.get(from..to).and_then(|t| t.parse::<u32>().ok()).unwrap_or(u32::MAX);
+    if text.len() != 12 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let (day, month, year) = (part(0, 2), part(2, 4), part(4, 8));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(leap),
+        1..=12 => 31,
+        _ => 0,
+    };
+    (1..=days).contains(&day) && part(8, 10) < 24 && part(10, 12) < 60
+}
+
 /// Encodes a [`SurfaceMap`] as an ISO 25178-71 binary `bISO-1.0` file with data type 7 (64-bit
-/// float) and a Z scale of one metre. A map whose row order is unverified is refused, because the
-/// format fixes the first row.
-pub fn write_sdf_binary_f64(map: &SurfaceMap) -> Result<Vec<u8>, IoError> {
+/// float) and a Z scale of one metre.
+///
+/// Refused, because the file would say something else than the map:
+/// - a map whose row order or sign is not known (the format fixes the first row);
+/// - a map with an X or Y offset, which the format has no field for;
+/// - a map of one row, which reads back as a profile;
+/// - a height or pitch that is not finite (NaN is the void of the format).
+///
+/// The metadata are not written; [`WrittenSdf::lost_metadata`] names what is lost.
+pub fn write_sdf_binary_f64(map: &SurfaceMap, origin: &SdfOrigin<'_>) -> Result<WrittenSdf, IoError> {
     let (Ok(nx), Ok(ny)) = (u16::try_from(map.nx), u16::try_from(map.ny)) else {
         return Err(bad(0, "sdf_binary_dim_exceeds_u16"));
     };
     if map.row_order != RowOrder::TopFirst {
         return Err(bad(0, "sdf_needs_a_known_row_order"));
     }
+    if map.sign != HeightSign::Stated {
+        return Err(bad(0, "sdf_needs_a_known_sign"));
+    }
+    if map.x_offset_m != 0.0 || map.y_offset_m != 0.0 {
+        return Err(bad(0, "sdf_cannot_hold_an_offset"));
+    }
+    if ny == 1 {
+        return Err(bad(0, "sdf_one_row_is_a_profile"));
+    }
+    if ![map.dx_m, map.dy_m].iter().all(|p| p.is_finite() && *p > 0.0) {
+        return Err(bad(0, "sdf_bad_pitch"));
+    }
+    let printable = |b: u8| b == b' ' || b.is_ascii_graphic();
+    let id = origin.manufacturer;
+    if id.trim().is_empty() || id.len() > 10 || !id.bytes().all(printable) {
+        return Err(bad(0, "sdf_bad_manufacturer"));
+    }
+    if !is_date(origin.created) || !is_date(origin.modified) {
+        return Err(bad(0, "sdf_bad_date"));
+    }
     let expected = usize::from(nx).saturating_mul(usize::from(ny));
-    if map.heights_m.len() != expected {
+    if expected == 0 || map.heights_m.len() != expected {
         return Err(bad(0, "sdf_height_count_mismatch"));
     }
     let mut out = Vec::new();
     out.try_reserve_exact(BINARY_HEADER_LEN.saturating_add(expected.saturating_mul(8)))
         .map_err(|_| bad(0, "allocation_failed"))?;
     out.extend_from_slice(b"bISO-1.0");
-    out.extend_from_slice(b"MM-CLEANRM");
-    out.extend_from_slice(b"010120260000");
-    out.extend_from_slice(b"010120260000");
+    out.extend_from_slice(format!("{id:<10}").as_bytes());
+    out.extend_from_slice(origin.created.as_bytes());
+    out.extend_from_slice(origin.modified.as_bytes());
     out.extend_from_slice(&nx.to_le_bytes());
     out.extend_from_slice(&ny.to_le_bytes());
     out.extend_from_slice(&map.dx_m.to_le_bytes());
@@ -384,7 +451,13 @@ pub fn write_sdf_binary_f64(map: &SurfaceMap) -> Result<Vec<u8>, IoError> {
     out.extend_from_slice(&(-1.0_f64).to_le_bytes());
     out.extend_from_slice(&[0, 7, 0]);
     for &cell in &map.heights_m {
+        if cell.is_some_and(|z| !z.is_finite()) {
+            return Err(bad(0, "non_finite_height"));
+        }
         out.extend_from_slice(&cell.unwrap_or(f64::NAN).to_le_bytes());
     }
-    Ok(out)
+    let written = [("manufacid", id.trim()), ("createdate", origin.created), ("moddate", origin.modified)];
+    let kept = |key: &str, text: &UntrustedText| written.contains(&(key, text.as_display().to_string().as_str()));
+    let lost_metadata = map.metadata.iter().filter(|(k, v)| !kept(k, v)).map(|(k, _)| k.clone()).collect();
+    Ok(WrittenSdf { bytes: out, lost_metadata })
 }
