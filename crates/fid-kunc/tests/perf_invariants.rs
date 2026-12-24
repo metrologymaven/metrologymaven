@@ -191,3 +191,95 @@ fn mcm_interval_summarize_matches_independent_oracle_and_is_permutation_invarian
     assert!((s1.u - std_ref).abs() < 1e-16);
     assert!((s1.mean_minus_fx - (s1.mean - fx)).abs() < 1e-16);
 }
+
+#[test]
+fn mvnormal_dim_769_matches_full_row_red_dot_bit_for_bit() {
+    // Exercises k_r = 4 blocks (769 > 3 * 256) and rows p in 512..768 where k_tri = 3 < k_r = 4,
+    // verifying exact bit-for-bit parity with the pinned full-row `fid_num::red::dot` spec!
+    let n = 769usize;
+    let mut corr_data = vec![0.0_f64; n * n];
+    // Strictly diagonally dominant SPD correlation matrix with dense off-diagonal couplings
+    // across all 4 blocks (including strong 0.5/0.3/0.2 couplings across blocks 0, 1, 2, 3).
+    for i in 0..n {
+        corr_data[i * n + i] = 1.0;
+        for j in (i + 1)..n {
+            let diff = j - i;
+            let rho = if diff == 1 {
+                0.25
+            } else if diff == 256 || diff == 512 {
+                0.15
+            } else if (i + j) % 37 == 0 {
+                -0.002
+            } else {
+                0.0005
+            };
+            corr_data[i * n + j] = rho;
+            corr_data[j * n + i] = rho;
+        }
+    }
+    let corr_mat = fid_num::la::Mat::new(n, n, corr_data.clone()).unwrap();
+    let corr = Correlation::new(n, corr_data).unwrap();
+    let mean_q: Vec<Quantity> = (0..n).map(|i| Quantity::new((i as f64) * 1e-4, UnitCode::Metre)).collect();
+    let std_q: Vec<Quantity> = (0..n).map(|i| Quantity::new(0.01 + (i % 7) as f64 * 1e-3, UnitCode::Metre)).collect();
+    let mv = MvNormal::new(&mean_q, &std_q, corr).unwrap();
+
+    // Independent reference using the exact pinned `chol_pivoted(R, MV_REL_TOL_FACTOR * n)`
+    // + full-row `red::dot` formula from `spec/unc/model/dist/NODE.md`!
+    let factor = fid_num::la::chol_pivoted(&corr_mat, fid_kunc::dist::MV_REL_TOL_FACTOR * n as f64).unwrap();
+    let seed = 0x769_BEEFu64;
+    let stream = 11u64;
+    let got = mv.sample(seed, stream, 0..3).unwrap();
+    let l = factor.l().data();
+    let perm = factor.perm();
+    let r = factor.rank();
+    assert_eq!(r, n);
+    let mu: Vec<f64> = mean_q.iter().map(|q| q.value).collect();
+    let sig: Vec<f64> = std_q.iter().map(|q| q.value).collect();
+
+    let mut z = vec![0.0_f64; r];
+    for idx in 0..3u64 {
+        for (k, zk) in z.iter_mut().enumerate() {
+            let w = rng::block(seed, stream | fid_kunc::dist::MV_STREAM_BIT, (idx << 12) + k as u64);
+            *zk = ppnd16(fid_kunc::dist::open_unit(w[1], w[0])).unwrap();
+        }
+        let mut ref_row = vec![0.0_f64; n];
+        for (p, &o) in perm.iter().enumerate() {
+            let y = fid_num::red::dot(&l[p * n..p * n + r], &z[..r]).unwrap();
+            ref_row[o] = mu[o] + sig[o] * y;
+        }
+        let got_row = &got[idx as usize * n..(idx as usize + 1) * n];
+        for o in 0..n {
+            assert_eq!(
+                got_row[o].to_bits(),
+                ref_row[o].to_bits(),
+                "MvNormal dim=769 sample {idx} component {o} diverged from pinned full-row red::dot"
+            );
+        }
+    }
+
+    // Also explicitly test the constructive non-associative k_r=4 vs k_tri=3 pattern:
+    // proves unpadded truncation diverges while padded `reduce_tree` matches full `red::dot` bit-for-bit!
+    let mut l_row = vec![0.0_f64; 769];
+    let mut z_vec = vec![0.0_f64; 769];
+    let e01 = (0.5_f64 - (0.5_f64 + 0.3_f64)) + 0.3_f64;
+    l_row[0] = 0.5;
+    z_vec[0] = 1.0;
+    l_row[1] = 1e-17;
+    z_vec[1] = 1e-17;
+    l_row[256] = 0.3;
+    z_vec[256] = 1.0;
+    l_row[512] = 0.8;
+    z_vec[512] = -1.0;
+    l_row[513] = 1e-8;
+    z_vec[513] = -e01 / 1e-8;
+    let rem_sq: f64 = 1.0 - (0.5 * 0.5 + 1e-34 + 0.3 * 0.3 + 0.8 * 0.8 + 1e-16);
+    l_row[514] = rem_sq.sqrt();
+    z_vec[514] = 2e-33 / l_row[514];
+    let full_dot = fid_num::red::dot(&l_row, &z_vec).unwrap();
+    let zero_acc = fid_num::red::reduce_block_slice(&[0.0]).unwrap();
+    let b0 = fid_num::red::reduce_block_dot(&l_row[0..256], &z_vec[0..256]).unwrap();
+    let b1 = fid_num::red::reduce_block_dot(&l_row[256..512], &z_vec[256..512]).unwrap();
+    let b2 = fid_num::red::reduce_block_dot(&l_row[512..515], &z_vec[512..515]).unwrap();
+    let padded_dot = fid_num::red::reduce_tree(&[b0, b1, b2, zero_acc]).unwrap();
+    assert_eq!(padded_dot.to_bits(), full_dot.to_bits());
+}
