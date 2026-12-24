@@ -18,6 +18,7 @@
 //! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
 //! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
 //! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CIRCLE`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
+//! | DMIS output `.dmo` | feature nominals and actuals, tolerance results | [`dmo`] |
 //! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
@@ -26,6 +27,7 @@
 pub mod calypso;
 pub mod detect;
 mod digest;
+pub mod dmo;
 pub mod dxf;
 pub mod geometry;
 pub mod leica;
@@ -441,6 +443,7 @@ pub fn decode_dimensional_with(
         }
         DimFormat::AutoCadDxf => Ok(DimDocument::Geometry(dxf::parse_dxf(bytes, options, budget)?)),
         DimFormat::VdaFs => Ok(DimDocument::Geometry(vda_fs::parse_vda_fs(bytes, options, budget)?)),
+        DimFormat::DmisOutput => Ok(DimDocument::Transcribed(dmo::parse_dmo(bytes, options, budget)?)),
         fmt if fmt.requires_plugin() => Err(DimError::PluginRequired(fmt)),
         fmt => Err(DimError::UnimplementedFormat(fmt)),
     }

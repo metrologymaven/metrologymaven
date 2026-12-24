@@ -4,6 +4,7 @@
 
 mod calypso;
 mod detect;
+mod dmo;
 mod dxf;
 mod leica;
 mod vda_fs;
