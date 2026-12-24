@@ -17,13 +17,14 @@ const OWN_UNITS: [(&str, &str); 3] = [
 ];
 
 /// The commands with a unit that is not for the numbers beside it, which are in SI units, each with what it is for.
-const FOR_ANOTHER: [(&str, &str); 3] = [
+const FOR_ANOTHER: [(&str, &str); 4] = [
     (
         "check.eval_distance@1",
         "`authored_unit` is that of a second value in the answer; the sizes name theirs by the key",
     ),
     ("export.cad_step@1", "`unit` is that of the file; margin and extents state their own"),
     ("geo.create_point_set@1", "`unit` is that of the text in `coordinates`; it is refused beside `points`"),
+    ("view.get_readout@1", "`unit` is that of the lengths in the answer; `point_m` is in metres, as its name says"),
 ];
 
 /// The SI unit of a kind; none for a kind that this test does not know.

@@ -229,6 +229,12 @@ impl<'s> Search<'s> {
             }
             CValue::Obj(o) => {
                 for (key, x) in o {
+                    // `{"mm": 0.05}`: the key says the unit (I18N.UNITS.INPUT).
+                    let says = ["mm", "deg"].contains(&key.as_str());
+                    if says && schemas.iter().any(|s| member(s, "properties").is_some_and(|p| member(p, key).is_some()))
+                    {
+                        continue;
+                    }
                     let of = |s: &&'s CValue| {
                         let own = member(s, "properties").and_then(|p| member(p, key));
                         own.or_else(|| member(s, "additionalProperties"))
@@ -416,6 +422,21 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(all[0].starts_with("2 numbers without a unit in `definition` were read as rad; the first, 0.5,"));
         assert!(all[1].starts_with("`definition`: 5 was read as 5 m, which is 5000 mm."), "{all:?}");
+    }
+
+    /// `{"mm": 0.05}` says its unit with its key, alone and as a list, and a number beside it still does not.
+    #[test]
+    fn a_key_that_is_the_unit_leaves_nothing_to_say() {
+        let of = |kind: &str| format!(r#"{{"type":"number","x-quantity":"{kind}"}}"#);
+        let (length, angle) = (of("length"), of("angle"));
+        let schema = format!(
+            r#"{{"properties":{{"u":{{"properties":{{"mm":{length},"deg":{angle}}}}},
+            "at":{{"properties":{{"mm":{{"items":{length}}}}}}},"gap":{{"properties":{{"wide":{length}}}}}}}}}"#
+        );
+        for said in [r#"{"u":{"mm":0.05}}"#, r#"{"u":{"deg":1.5}}"#, r#"{"at":{"mm":[10,-10,0]}}"#] {
+            assert!(notes("x.y@1", &schema, said).is_empty(), "{said}");
+        }
+        assert_eq!(notes("x.y@1", &schema, r#"{"gap":{"wide":0.05}}"#).len(), 1);
     }
 
     /// The form that is advised is the one that the parameter takes, in a unit of the right kind for every reader.

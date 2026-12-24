@@ -378,7 +378,18 @@ impl<'s> Walk<'s> {
             },
             (CValue::Obj(o), None) => CValue::Obj(
                 o.iter()
-                    .map(|(k, x)| Ok((k.clone(), self.typed(x, &self.of_member(schemas, k, x), say, depth + 1)?)))
+                    .map(|(k, x)| {
+                        let next = self.of_member(schemas, k, x);
+                        // `{"mm": 0.05}`: the key says the unit of a plain number (I18N.UNITS.INPUT).
+                        let own = |v: &CValue, kind: &str, unit: Option<&str>| match v {
+                            CValue::Num(_) => Ok(v.clone()),
+                            v => say(v, kind, unit),
+                        };
+                        let named = ["mm", "deg"].contains(&k.as_str())
+                            && schemas.iter().any(|s| member(s, "properties").is_some_and(|p| member(p, k).is_some()));
+                        let say: &Say<'_> = if named { &own } else { say };
+                        Ok((k.clone(), self.typed(x, &next, say, depth + 1)?))
+                    })
                     .collect::<Result<_, String>>()?,
             ),
             _ => v.clone(),

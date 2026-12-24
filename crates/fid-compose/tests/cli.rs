@@ -664,12 +664,22 @@ impl Typed {
         envelope.result.unwrap()
     }
 
+    /// The result, or why there is none.
+    fn tried(&self, argv: &[&str]) -> Result<fid_canon::CValue, String> {
+        let host = host(plain_host(), PortKind::Cli, roots("work", "export", &self.0));
+        let (exit, envelope) = fid(host, &[argv, &["--project", "root:work/p"]].concat());
+        if exit != ExitCode::Success {
+            return Err(format!("{:?}", envelope.error));
+        }
+        Ok(envelope.result.unwrap())
+    }
+
     fn id(&self, field: &str, argv: &[&str]) -> String {
         text_at(&self.run(argv), &[field]).unwrap()
     }
 
     fn points(&self, name: &str, p: Vec<[f64; 3]>) -> String {
-        let rows: Vec<String> = p.iter().map(|[x, y, z]| format!("--points=[{x},{y},{z}]")).collect();
+        let rows: Vec<String> = p.iter().map(|[x, y, z]| format!(r#"--points=["{x}m","{y}m","{z}m"]"#)).collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
         self.id("element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
     }
@@ -789,6 +799,70 @@ fn headless_a_position_as_typed() {
     assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("CONFORMS"), "{decided:?}");
     let decided = fid.run(&[&decide[..], &of[..], &uncertainty[..]].concat());
     assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("uncertainty_of_something_else"), "{decided:?}");
+    std::fs::remove_dir_all(&fid.0).unwrap();
+}
+
+/// A number under `mm` or `deg` with a unit of its own is that quantity or is refused, whichever way it is typed. It
+/// is never read as so many millimetres of what it counts in metres (I18N.UNITS.INPUT-004).
+#[test]
+fn headless_a_unit_under_a_key_that_is_a_unit() {
+    let base = temp_dir("cli-own-unit");
+    new_project(&base);
+    let fid = Typed(base);
+    let h = hole(&fid);
+    let flat = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
+    let flat = fid.characteristic(&h.plan, flat);
+    let of = ["--char", &flat, "--run", &h.run];
+    let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
+    fid.run(&[&["check", "eval-flatness", "--points", &h.bottom, size, "--one-setup"], &of[..]].concat());
+    let decide = |value: &str| {
+        let value = format!(r#"{{"mm":{value}}}"#);
+        let rest = ["--rule", "dr:simple-acceptance@1", "--coverage-factor", "2", "--basis", "certificate"];
+        let call = ["check", "decide-result", "--uncertainty-of", "this_value", "--expanded-uncertainty", &value];
+        fid.tried(&[&call[..], &rest, &of].concat()).map(|d| mm(&d, &["expanded_uncertainty"]))
+    };
+    let mut taken = 0;
+    for value in [
+        "0.004",
+        r#""4um""#,
+        r#""0.004mm""#,
+        r#""4e-6m""#,
+        r#"{"unit":"um","value":"4"}"#,
+        r#"{"unit":"mm","value":"0.004"}"#,
+        r#"{"unit":"m","value":"4e-6"}"#,
+    ] {
+        if let Ok(got) = decide(value) {
+            assert!((got - 0.004).abs() < 1e-12, "{value}: {got}");
+            taken += 1;
+        }
+    }
+    assert!(taken >= 4, "{taken}");
+    for wrong in [r#""4deg""#, r#"{"unit":"deg","value":"4"}"#] {
+        assert!(decide(wrong).is_err(), "{wrong}");
+    }
+
+    // The front face, which is at a right angle to the bottom.
+    let body = r#"{"definition":{},"fcf":{"segments":[{"datums":[{"datum":{"datum":{"component":"ACTUAL","label":"A","material":"NONE"}},"precedence":{"known":"PRIMARY"}}],"material":"NONE","tolerance":{"text":"0.05","unit":"mm"},"zone_shape":{"planar":{}}}],"symbol":"Angularity"},"kind":{"qif":"Angularity"}}"#;
+    let slope = fid.characteristic(&h.plan, body);
+    let front =
+        fid.points("other front", (0..9).map(|i| [f64::from(i % 3) * 0.01, 0.0, f64::from(i / 3) * 0.01]).collect());
+    let angle = |value: &str| {
+        let value = format!(r#"{{"deg":{value}}}"#);
+        let of = ["--char", &slope, "--run", &h.run, "--points", &front, "--basic-angle", &value];
+        fid.tried(&[&["check", "eval-angularity"], &of[..]].concat()).map(|d| mm(&d, &["measured"]))
+    };
+    let (right, less) = (angle("90").unwrap(), angle("89.5").unwrap());
+    assert!(right < 1e-9 && less > 0.01, "{right} {less}");
+    for (value, want) in [
+        (r#""89.5deg""#, less),
+        (r#"{"unit":"deg","value":"89.5"}"#, less),
+        (r#"{"unit":"deg","value":"90"}"#, right),
+        (r#"{"unit":"arcmin","value":"5400"}"#, right),
+    ] {
+        if let Ok(got) = angle(value) {
+            assert!((got - want).abs() < 1e-9, "{value}: {got} and not {want}");
+        }
+    }
     std::fs::remove_dir_all(&fid.0).unwrap();
 }
 

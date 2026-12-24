@@ -59,7 +59,8 @@ fn found(v: &CValue, depth: usize, out: &mut BTreeSet<&'static str>) {
                 "angle" => Some("radians"),
                 _ => None,
             });
-            o.values().for_each(|v| found(v, depth + 1, out));
+            // A number under `mm` or `deg` has the unit that its key says.
+            o.iter().filter(|(k, _)| !["mm", "deg"].contains(&k.as_str())).for_each(|(_, v)| found(v, depth + 1, out));
         }
         CValue::Arr(all) => all.iter().for_each(|v| found(v, depth + 1, out)),
         _ => {}

@@ -14,7 +14,7 @@ fn id(pc: &Computer, field: &str, args: &[&str]) -> String {
 }
 
 fn points(pc: &Computer, name: &str, points: &[[f64; 3]]) -> String {
-    let rows: Vec<String> = points.iter().map(|[x, y, z]| format!("--points=[{x},{y},{z}]")).collect();
+    let rows: Vec<String> = points.iter().map(|[x, y, z]| format!(r#"--points=["{x}m","{y}m","{z}m"]"#)).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
     id(pc, "element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
 }
