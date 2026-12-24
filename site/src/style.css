@@ -202,6 +202,12 @@ footer.foot a{color:var(--ink-2)}
 .wb-cmdk-item.active,.wb-cmdk-item:hover{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
 .wb-cmdk-meta{font:11.5px var(--mono);opacity:.85}
 .wb-kbd{display:inline-block;font:600 12px var(--mono);padding:2px 6px;border:1px solid var(--ink);background:var(--paper);color:var(--ink)}
+/* Wave 3 Native WebGPU 3D Studio viewport (D-069) — token-only colors, zero literal hex. */
+.wb-gpu-canvas{display:block;width:100%;height:420px;border:1.5px solid var(--ink);background:var(--paper);cursor:grab;touch-action:none}
+.wb-gpu-canvas:active{cursor:grabbing}
+.wb-gpu-hud{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:8px 10px;border:1px solid var(--rule);background:var(--paper)}
+.wb-gpu-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--rule);background:var(--sheet)}
+.wb-gpu-range{width:min(220px,100%);margin:0}
 @media print{
   body{background:var(--sheet);background-image:none;color:var(--ink);font-size:11pt}
   header.top,footer.foot,.skip,.notice,.wb-util-bar,.wb-drawer,.wb-modal-wrap,.wb-tabs,.wb-cat-bar,.wb-tool-bar,.wb-downloads,.wb-actions,.wb-drop,.lab-bar,.btns{display:none!important}
