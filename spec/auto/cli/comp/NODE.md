@@ -76,6 +76,7 @@ Completion scripts for bash, zsh, fish and PowerShell, generated from the same C
 ## Open questions
 
 - **Listed texts (solved 2026-12-22).** The tree of the program carries the texts that a parameter's `enum` lists (`choices`), and the scripts offer them after its flag. A text that a script would have to quote is not offered, and the help shows all of them.
+- **2026-12-24, the budget in bash is not met here:** `bash_answers_within_the_budget` (5,000 made-up commands) needed 100 to 171 ms for its first or second question in six runs on the build machine, 131 ms in a run of its own; the budget is 100 ms. The answers themselves are right. The program has 523 commands; its time has not been measured. The test stays red. Next: make the script look up a command without going through all of them, or measure on a named reference machine.
 - **zsh and fish** scripts are checked byte for byte against the independent generator, but no test loads them in zsh or fish: CI has neither shell.
 - **The host subcommands** `ctrl` and `mcp` are offered as first words; their own arguments are not completed.
 - **Windows PowerShell 5.1** does not call a native completer for a bare `-` or `--`, so `--<Tab>` offers nothing there (`--o<Tab>` works). Where a script offers nothing (a free value, an empty number), PowerShell falls back to file names.
