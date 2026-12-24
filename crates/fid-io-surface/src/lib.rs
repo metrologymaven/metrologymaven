@@ -20,7 +20,9 @@
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
-//! its document and marks what the document leaves open with `[unverified]`.
+//! its document and marks what the document leaves open with `[unverified]`. A doubt that touches
+//! the numbers of a map or profile goes with it: as a typed field ([`SurfaceMap::row_order`]) or
+//! as a metadata entry whose key starts with `unverified.`.
 //!
 //! # Orientation
 //! [`SurfaceMap::heights_m`] is row-major, X fastest, X to the right. Row 0 is the **top row seen
@@ -306,7 +308,9 @@ pub struct Profile1D {
     pub format: SurfaceFormat,
     /// Lateral sample spacing along the trace in metres (`> 0`, finite).
     pub dx_m: f64,
-    /// Position of the first sample along the trace in metres (`0` when the file states none).
+    /// Position of the first sample along the trace in metres. `0` when the file states none, and
+    /// also when it states one in a way no document settles: the metadata then has the key
+    /// `unverified.x_offset`.
     pub x_offset_m: f64,
     /// Height samples along the trace in metres (`None` = invalid/drop-out).
     pub heights_m: Vec<Option<f64>>,

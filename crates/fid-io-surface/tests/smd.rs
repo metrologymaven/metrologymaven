@@ -103,3 +103,22 @@ fn hostile_files_are_refused() {
     let mut tight = small(LimitRequest::default().alloc(100));
     assert_eq!(parse_smd(&good, &mut tight).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn an_offset_that_is_not_applied_is_named() {
+    let with = |line: &str| {
+        let text = String::from_utf8(interleaved()).unwrap().replace("COMMENT", &format!("{line}\r\nCOMMENT"));
+        read(&close(
+            text[..text.rfind("\x03\r\n\x1A").unwrap()].rsplit_once("\x03\r\n").unwrap().0.to_string() + "\x03\r\n",
+        ))
+    };
+    // The keyword as in the table and as in the example of the description.
+    for (line, key) in [("OFFSET_mm 1.5", "smd.offset_mm"), ("OFFSET\x001.5 ", "smd.offset")] {
+        let p = profile(with(line).unwrap());
+        assert_eq!(p.x_offset_m, 1.0, "the X values of the file alone");
+        assert_eq!(p.metadata[key].as_display().to_string(), "1.5");
+        assert!(p.metadata["unverified.x_offset"].as_display().to_string().contains("not applied"));
+    }
+    assert!(!profile(read(&interleaved()).unwrap()).metadata.contains_key("unverified.x_offset"));
+    assert_eq!(reason(with("OFFSET_mm 1\r\nOFFSET_mm 2")), "duplicate_header_field");
+}

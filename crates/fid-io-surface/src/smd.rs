@@ -18,6 +18,11 @@
 //!   alternates X and Z. Both readings are tried; the file is read only if exactly one of them
 //!   gives evenly spaced, rising X values (within a thousandth of the spacing).
 //! - Whether the scale factor applies to an increment: refused unless it is 1.
+//! - The keyword `OFFSET_mm` of record 2 (table 4; `OFFSET` without a unit in the example) is the
+//!   offset of the start of the measurement from "the origin". The description says neither which
+//!   way it counts nor whether an absolute X axis contains it already, and calls record 2
+//!   information only. It is not applied: the metadata has the number as `smd.offset_mm` or
+//!   `smd.offset`, and `unverified.x_offset` says so.
 //! - No mark for a missing point exists; anything that is not a number is refused.
 //!
 //! Refused: polar data, relative axes, and the areal files the 2012 edition allows, because no
@@ -158,8 +163,17 @@ pub fn parse_smd(bytes: &[u8], budget: &mut Budget) -> Result<Profile1D, IoError
             b"INSTRUMENT_SERIAL" => "instrument.serial",
             b"LAST_CALIBRATION" => "calibration_date",
             b"COMMENT" => "comment",
+            b"OFFSET_mm" => "smd.offset_mm",
+            b"OFFSET" => "smd.offset",
             _ => continue,
         };
+        if key.starts_with("smd.offset") {
+            if meta.0.contains_key(key) {
+                return Err(IoError::Malformed { at: line.at(), reason: "duplicate_header_field" });
+            }
+            let doubt = b"the file states an offset from an origin; not applied, its sign and origin are undocumented";
+            meta.put(budget, line.at(), "unverified.x_offset", doubt)?;
+        }
         let text = line.trimmed().strip_prefix(word).unwrap_or_default();
         meta.put(budget, line.at(), key, text)?;
     }
