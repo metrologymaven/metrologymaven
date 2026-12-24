@@ -15,6 +15,8 @@
 //! | Gwyddion `.gwy` (`GWYP`) | [`gwy`] | the first height channel |
 //! | Zygo MetroPro `.dat`, ASCII and XYZ data files | [`zygo`] | maps; `.dat` needs a pitch from the caller |
 //! | ISO 5436-2 softgauge `.smd` | [`smd`] | cartesian profiles |
+//! | Wyko Vision ASCII `.asc`, format 2 0 1 | [`wyko`] | maps; needs a pitch from the caller |
+//! | NanoScope `.spm` | [`nanoscope`] | the first height image; needs a pitch from the caller |
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
@@ -30,10 +32,12 @@ pub mod bcr;
 pub mod detect;
 pub mod gwy;
 mod md5;
+pub mod nanoscope;
 mod read;
 pub mod sdf;
 pub mod smd;
 pub mod undocumented;
+pub mod wyko;
 pub mod x3p;
 mod zip;
 pub mod zygo;
@@ -391,7 +395,9 @@ pub fn decode_surface_with(
         SurfaceFormat::ZygoAscii => zygo::parse_ascii(bytes, options, budget).map(SurfaceData::Map),
         SurfaceFormat::ZygoXyz => zygo::parse_xyz(bytes, options, budget).map(SurfaceData::Map),
         SurfaceFormat::Smd => Ok(SurfaceData::Profile(smd::parse_smd(bytes, budget)?)),
-        // MORE-FORMATS
+        SurfaceFormat::WykoAscii => wyko::parse_ascii(bytes, options, budget).map(SurfaceData::Map),
+        SurfaceFormat::NanoScope => nanoscope::parse_nanoscope(bytes, options, budget).map(SurfaceData::Map),
+        // Every other format has left above: it has a reason or a plugin.
         _ => Err(SurfaceError::Io(IoError::FormatUnknown)),
     }
 }

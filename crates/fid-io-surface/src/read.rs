@@ -119,7 +119,6 @@ pub(crate) struct Line<'a> {
     pub offset: usize,
     pub number: u32,
     /// False only for a last line that the file ends without a terminator.
-    #[allow(dead_code)]
     pub terminated: bool,
 }
 
