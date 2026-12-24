@@ -1,8 +1,8 @@
 //! Simultaneous point-to-plane registration in a common world frame.
 mod rows;
 use crate::{
-    overlap_fraction, pair_graph, stride_sample, write_registered, CloudProjection, NewCloudVersion,
-    OrientedCloudTarget, PairGraph, PairResiduals, PairStat, RegError, RegistrationReport, ScanInput, SolverSummary,
+    overlap_fraction, stride_sample, write_registered, CloudProjection, NewCloudVersion, OrientedCloudTarget,
+    PairGraph, PairResiduals, PairStat, RegError, RegistrationReport, ScanInput, SolverSummary,
 };
 use fid_align_solve::{StopCriteria, StopMonitor};
 use fid_geo_dist::ProjectionOptions;
@@ -239,18 +239,11 @@ fn solve(scans: &[ScanInput<'_>], origins: &[ScanInput<'_>], p: &Params) -> Resu
         return Err(Error::Invalid);
     }
     p.stop.validate().map_err(|_| Error::Invalid)?;
-    let graph = pair_graph(
-        scans,
-        &vec![Rigid::IDENTITY; scans.len()],
-        p.overlap_distance,
-        p.min_overlap,
-        p.max_samples_per_edge,
-    )?;
+    let (graph, targets) =
+        super::graph::pair_graph_identity(scans, p.overlap_distance, p.min_overlap, p.max_samples_per_edge, 1)?;
     if graph.components().len() != 1 {
         return Err(Error::Disconnected(graph.components().to_vec()));
     }
-    let targets =
-        scans.iter().map(|s| OrientedCloudTarget::new(s.cloud, s.valid)).collect::<std::result::Result<_, _>>()?;
     let problem = Problem { scans, targets, graph, params: p };
     let mut poses = vec![Transform::Rigid(Rigid::IDENTITY); scans.len()];
     let mut best = poses.clone();
