@@ -7,6 +7,7 @@ mod detect;
 mod dmo;
 mod dxf;
 mod leica;
+mod pcdmis;
 mod vda_fs;
 
 use fid_io_reg::{Budget, IoError, LimitRequest, Principal, UntrustedText};

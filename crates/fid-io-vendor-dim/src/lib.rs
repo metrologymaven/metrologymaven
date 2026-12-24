@@ -19,6 +19,7 @@
 //! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
 //! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CIRCLE`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
 //! | DMIS output `.dmo` | feature nominals and actuals, tolerance results | [`dmo`] |
+//! | PC-DMIS generic text export | dimensions, circles and hits; the caller gives the unit | [`pcdmis`] |
 //! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
@@ -31,6 +32,7 @@ pub mod dmo;
 pub mod dxf;
 pub mod geometry;
 pub mod leica;
+pub mod pcdmis;
 mod text;
 mod units;
 pub mod vda_fs;
@@ -444,6 +446,7 @@ pub fn decode_dimensional_with(
         DimFormat::AutoCadDxf => Ok(DimDocument::Geometry(dxf::parse_dxf(bytes, options, budget)?)),
         DimFormat::VdaFs => Ok(DimDocument::Geometry(vda_fs::parse_vda_fs(bytes, options, budget)?)),
         DimFormat::DmisOutput => Ok(DimDocument::Transcribed(dmo::parse_dmo(bytes, options, budget)?)),
+        DimFormat::PcDmisGeneric => Ok(DimDocument::Transcribed(pcdmis::parse_generic_export(bytes, options, budget)?)),
         fmt if fmt.requires_plugin() => Err(DimError::PluginRequired(fmt)),
         fmt => Err(DimError::UnimplementedFormat(fmt)),
     }

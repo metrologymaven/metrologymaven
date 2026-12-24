@@ -14,6 +14,8 @@ fn documented_signatures_win_over_the_name() {
         ("$$ comment\n\nfilnam/'part',04.0\n", DimFormat::DmisOutput),
         ("PART = HEADER / 20\n", DimFormat::VdaFs),
         ("planid\tpartnb\tid\n", DimFormat::ZeissCalypsoTable),
+        ("LOC1 AX:X, 1.0, 0.1, 0.1, 1.0, 0.0, 0.0\n", DimFormat::PcDmisGeneric),
+        ("C1, 1, 2, 3, 0, 0, 1, 9\nC1 HITS, 1, 2, 3, 1, 0, 0\n", DimFormat::PcDmisGeneric),
     ] {
         assert_eq!(found(text.as_bytes(), None), Some((format, true)), "{text:?}");
         assert_eq!(found(text.as_bytes(), Some("wrong.pts")), Some((format, true)), "{text:?}");

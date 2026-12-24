@@ -9,6 +9,7 @@
 //! | DXF, binary | the 22-byte sentinel | see [`crate::dxf`] |
 //! | VDA-FS | first line `name = HEADER / n` | see [`crate::vda_fs`] |
 //! | DMIS output | first statement `FILNAM/` | see [`crate::dmo`] |
+//! | PC-DMIS generic export | ` AX:` or ` HITS` rows | see [`crate::pcdmis`] |
 //! | CALYPSO | file names `*_chr.txt`, `*_hdr.txt`, `*_fet.txt`; first column `planid` | see [`crate::calypso`] |
 //! | FARO `.fls` | OLE2 compound file, together with the extension | PRONOM `fmt/1397`, <https://www.nationalarchives.gov.uk/PRONOM/fmt/1397> |
 //!
@@ -177,7 +178,7 @@ fn text_signature(head: &[u8]) -> Option<DimFormat> {
     if first.bytes.starts_with(b"planid\t") {
         return Some(DimFormat::ZeissCalypsoTable);
     }
-    None
+    crate::pcdmis::looks_like_generic_export(head).then_some(DimFormat::PcDmisGeneric)
 }
 
 /// Detects a dimensional vendor/standard format from leading bytes and optional filename.
