@@ -177,6 +177,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-cad-export" = "services"
 # AP242 PMI entity graph extraction and classification (IO.CAD.PMI.READ): needs fid-io-step (services).
 "fid-io-pmi" = "services"
+# AP242 semantic PMI to datum hierarchy, inspection plan, fid-program and QIF 3.0 compiler (Wave 5.2).
+"fid-pmi-plan" = "services"
 "fid-cad-proto" = "services"
 "fid-io-res" = "services"
 "fid-xml" = "services"
