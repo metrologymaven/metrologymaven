@@ -1557,6 +1557,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-desktop"
+version = "0.0.1"
+dependencies = [
+ "fid-desktop-host",
+]
+
+[[package]]
+name = "fid-desktop-host"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-fit",
+ "fid-geo-frame",
+ "fid-geo-types",
+ "fid-gps",
+ "fid-io-e57",
+ "fid-io-las",
+ "fid-io-mesh",
+ "fid-io-reg",
+ "fid-kdec",
+ "fid-num",
+ "fid-pkg",
+ "fid-render",
+ "fid-render-oracle",
+ "fid-shell",
+ "fid-types",
+ "fid-uuid",
+ "fid-view-state",
+ "png",
+]
+
+[[package]]
 name = "fid-doctor"
 version = "0.0.1"
 dependencies = [
