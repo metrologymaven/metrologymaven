@@ -30,6 +30,10 @@
 //!   profiles following in Y: row 0 is the top in `aISO-1.0` and `bISO-1.0`. Neither NIST nor Zygo
 //!   says so for `aBCR-1.0`, `bBCR-1.0` and `aB46-1.0`: [`RowOrder::FileOrderUnverified`].
 //! - One profile is a [`Profile1D`]; its Y scale may be zero, as in the files NIST publishes.
+//! - A file with more values than its header states is refused. NIST's own `sine.sdf` is one: it
+//!   states 8000 points and holds 8001.
+//! - A header record with an unknown name is skipped; none of the documents puts the sign of the data
+//!   into the header.
 
 use std::collections::BTreeSet;
 

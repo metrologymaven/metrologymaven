@@ -25,6 +25,8 @@
 //! than one layer, and files with a validity bit field, because no document that could be read
 //! names the XML element that links it.
 //!
+//! A `main.xml` whose root element has no namespace is refused, as in a sample of the x3ptools package.
+//!
 //! Left open by the documents `[unverified]`, and said in the metadata of the map or profile:
 //! - an absent or empty `Offset` is read as zero (`unverified.offset`);
 //! - an entry of the archive that nothing in `main.xml` links may be a validity bit field under
