@@ -2435,6 +2435,10 @@ impl DecisionState for ProjectState {
 
 impl CallParts for ProjectState {
     fn roots_of(&self, who: &Principal, call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        // Before the parameters are checked: what is lost would only be called unknown there.
+        if let Some(why) = self.past.as_ref().and_then(|p| p.left.as_ref()?.refusal(&call.params)) {
+            return Err(why);
+        }
         crate::jobs::roots_of(&self.jobs, who, call)
     }
 

@@ -264,6 +264,13 @@ impl Left {
     }
 
     /// The first thing that `v` names and that is lost, with the entry that wrote it.
+    /// Why a call with these parameters has no answer: they name something that is lost.
+    pub(super) fn refusal(&self, params: &CValue) -> Option<BusError> {
+        let (name, seq) = self.names(params)?;
+        let text = format!("{name} was written by entry {seq}, which is left out. {}", self.said);
+        Some(BusError::Precondition(PreconditionReason::False, Detail::new(&text)))
+    }
+
     fn names(&self, v: &CValue) -> Option<(String, u64)> {
         match v {
             CValue::Str(s) => {
@@ -529,8 +536,8 @@ impl OnTheRest {
         if self.refused {
             return refuse(&format!("{}. This command would say nothing of what is missing", self.left.said));
         }
-        if let Some((name, seq)) = self.left.names(params.value()) {
-            return refuse(&format!("{name} was written by entry {seq}, which is left out. {}", self.left.said));
+        if let Some(why) = self.left.refusal(params.value()) {
+            return Err(HandlerError::Refused(why));
         }
         run(self.handler.as_ref()).map_err(|e| match e {
             // It reads all of the journal, not what is left of it, as the lists of branches and of runs do.
