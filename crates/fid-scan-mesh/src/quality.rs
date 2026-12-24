@@ -253,25 +253,50 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
         angles.push(min_angle(p[0], p[1], p[2]).map_err(non_finite)?);
     }
 
-    // Edge records `[lo, hi, triangle]` of the live triangles, sorted (keys are unique: a
-    // live triangle has three distinct undirected edges).
-    let mut edges: Vec<[u64; 3]> = alloc(live_count.checked_mul(3).ok_or(QualityError::AllocationFailed)?)?;
-    // Vertex incidences `[vertex, triangle]`, sorted (unique for the same reason).
-    let mut inc: Vec<[u64; 2]> = alloc(live_count.checked_mul(3).ok_or(QualityError::AllocationFailed)?)?;
+    // Vertex incidences `(vertex, triangle, corner)`, sorted (unique on `(v, t)`).
+    let mut inc: Vec<(u64, u64, u8)> = alloc(live_count.checked_mul(3).ok_or(QualityError::AllocationFailed)?)?;
     for ((t, tri), &is_live) in mesh.triangles().enumerate().zip(live.iter()) {
         if !is_live {
             continue;
         }
         let t = t as u64;
-        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            edges.push(if a < b { [a, b, t] } else { [b, a, t] });
-        }
-        for v in tri {
-            inc.push([v, t]);
+        inc.push((tri[0], t, 0));
+        inc.push((tri[1], t, 1));
+        inc.push((tri[2], t, 2));
+    }
+    inc.sort_unstable();
+
+    // Map each live triangle corner directly to its sorted incidence index (O(1) lookup).
+    let mut tri_inc: Vec<[usize; 3]> = alloc(t_len)?;
+    tri_inc.resize(t_len, [0usize; 3]);
+    for (pos, &(_, t, corner)) in inc.iter().enumerate() {
+        let ti = to_usize(t)?;
+        if let Some(slot) = tri_inc.get_mut(ti) {
+            slot[usize::from(corner)] = pos;
         }
     }
+
+    // Edge records sorted by `(lo, hi, tri)` carrying direct incidence indices for both ends.
+    let mut edges: Vec<EdgeRec> = alloc(live_count.checked_mul(3).ok_or(QualityError::AllocationFailed)?)?;
+    for ((t, tri), &is_live) in mesh.triangles().enumerate().zip(live.iter()) {
+        if !is_live {
+            continue;
+        }
+        let inc_t = tri_inc[t];
+        let t64 = t as u64;
+        for (ca, cb) in [(0usize, 1usize), (1, 2), (2, 0)] {
+            let a = tri[ca];
+            let b = tri[cb];
+            let rec = if a < b {
+                EdgeRec { lo: a, hi: b, tri: t64, inc_lo: inc_t[ca], inc_hi: inc_t[cb] }
+            } else {
+                EdgeRec { lo: b, hi: a, tri: t64, inc_lo: inc_t[cb], inc_hi: inc_t[ca] }
+            };
+            edges.push(rec);
+        }
+    }
+    drop(tri_inc);
     edges.sort_unstable();
-    inc.sort_unstable();
 
     let mut tri_parent: Vec<usize> = alloc(t_len)?;
     tri_parent.extend(0..t_len);
@@ -279,7 +304,7 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
     fan_parent.extend(0..inc.len());
 
     let (mut edge_count, mut boundary_count, mut nonmanifold_edges) = (0u64, 0usize, 0u64);
-    for run in edges.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
+    for run in edges.chunk_by(|x, y| x.lo == y.lo && x.hi == y.hi) {
         edge_count += 1;
         match run.len() {
             1 => boundary_count += 1,
@@ -287,13 +312,13 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
             _ => nonmanifold_edges += 1,
         }
         let Some((first, rest)) = run.split_first() else { continue };
-        let t0 = to_usize(first[2])?;
-        let lo0 = incidence(&inc, first[0], first[2])?;
-        let hi0 = incidence(&inc, first[1], first[2])?;
+        let t0 = to_usize(first.tri)?;
+        let lo0 = first.inc_lo;
+        let hi0 = first.inc_hi;
         for h in rest {
-            union(&mut tri_parent, t0, to_usize(h[2])?);
-            union(&mut fan_parent, lo0, incidence(&inc, h[0], h[2])?);
-            union(&mut fan_parent, hi0, incidence(&inc, h[1], h[2])?);
+            union(&mut tri_parent, t0, to_usize(h.tri)?);
+            union(&mut fan_parent, lo0, h.inc_lo);
+            union(&mut fan_parent, hi0, h.inc_hi);
         }
     }
 
@@ -306,7 +331,7 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
 
     let mut nonmanifold_vertices = 0u64;
     let mut base = 0usize;
-    for group in inc.chunk_by(|x, y| x[0] == y[0]) {
+    for group in inc.chunk_by(|x, y| x.0 == y.0) {
         let mut fans = 0u64;
         for k in base..base + group.len() {
             if find(&mut fan_parent, k) == k {
@@ -318,7 +343,7 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
         }
         base += group.len();
     }
-    let boundary_loops = boundary_walks(&edges, boundary_count, &inc, &mut fan_parent)?;
+    let boundary_loops = boundary_walks(&edges, boundary_count, &mut fan_parent)?;
     drop(fan_parent);
     drop(inc);
 
@@ -336,6 +361,15 @@ pub fn mesh_quality(mesh: &Mesh, degenerate_area: f64) -> Result<MeshQualityRepo
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct EdgeRec {
+    lo: u64,
+    hi: u64,
+    tri: u64,
+    inc_lo: usize,
+    inc_hi: usize,
+}
+
 /// An empty vector with room for `n` elements, or `AllocationFailed`.
 fn alloc<T>(n: usize) -> Result<Vec<T>, QualityError> {
     let mut v = Vec::new();
@@ -345,12 +379,6 @@ fn alloc<T>(n: usize) -> Result<Vec<T>, QualityError> {
 
 fn to_usize(x: u64) -> Result<usize, QualityError> {
     usize::try_from(x).map_err(|_| QualityError::AllocationFailed)
-}
-
-/// The position of the incidence `[v, t]` in the sorted list. Every edge endpoint of a live
-/// triangle is one of its incidences, so a miss cannot happen; it fails closed.
-fn incidence(inc: &[[u64; 2]], v: u64, t: u64) -> Result<usize, QualityError> {
-    inc.binary_search(&[v, t]).map_err(|_| QualityError::InvalidIndex { triangle: t, index: v })
 }
 
 /// A NaN or infinite intermediate in the area or angle of a triangle.
@@ -382,30 +410,30 @@ fn area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Result<f64, NotFinite> {
     Ok(0.5 * r)
 }
 
-/// The interior angle at `p` between the directions to `next` and `prev`.
-fn corner_angle(p: [f64; 3], next: [f64; 3], prev: [f64; 3]) -> Result<f64, NotFinite> {
-    let u = sub(next, p);
-    let v = sub(prev, p);
-    let c = dot(u, v) / (fid_num::f::sqrt(dot(u, u))? * fid_num::f::sqrt(dot(v, v))?);
-    // A NaN or infinite cosine (a zero or underflowed length) is an error, never clamped.
-    if !c.is_finite() {
+/// The smallest interior angle, corners in stored order.
+/// Computes each of the 3 edge lengths once and calls `acos` once on the largest cosine
+/// (`acos` is strictly decreasing on `[-1, 1]`), matching the 3-corner definition bit-for-bit.
+fn min_angle(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Result<f64, NotFinite> {
+    let ab = sub(b, a);
+    let bc = sub(c, b);
+    let ca = sub(a, c);
+    let lab = fid_num::f::sqrt(dot(ab, ab))?;
+    let lbc = fid_num::f::sqrt(dot(bc, bc))?;
+    let lca = fid_num::f::sqrt(dot(ca, ca))?;
+    let cos_a = -dot(ab, ca) / (lab * lca);
+    let cos_b = -dot(bc, ab) / (lbc * lab);
+    let cos_c = -dot(ca, bc) / (lca * lbc);
+    if !(cos_a.is_finite() && cos_b.is_finite() && cos_c.is_finite()) {
         return Err(NotFinite);
     }
-    Ok(fid_num::f::acos(fid_num::f::total_clamp(c, -1.0, 1.0)?)?)
-}
-
-/// The smallest interior angle, corners in stored order.
-fn min_angle(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Result<f64, NotFinite> {
-    let mut m = corner_angle(a, b, c)?;
-    let y = corner_angle(b, c, a)?;
-    if y < m {
-        m = y;
+    let mut max_cos = cos_a;
+    if cos_b > max_cos {
+        max_cos = cos_b;
     }
-    let z = corner_angle(c, a, b)?;
-    if z < m {
-        m = z;
+    if cos_c > max_cos {
+        max_cos = cos_c;
     }
-    Ok(m)
+    Ok(fid_num::f::acos(fid_num::f::total_clamp(max_cos, -1.0, 1.0)?)?)
 }
 
 /// The 1-based nearest rank `ceil(p * n / 100)`, at least 1, as a 0-based index.
@@ -416,10 +444,39 @@ fn nearest_rank_index(p: u64, n: usize) -> usize {
 }
 
 fn angle_stats(angles: &mut [f64]) -> Result<AngleStats, QualityError> {
-    angles.sort_unstable_by(|a, b| a.total_cmp(b));
     let n = angles.len();
-    let at = |p: u64| angles.get(nearest_rank_index(p, n)).copied();
-    Ok(AngleStats { count: n as u64, min: angles.first().copied(), p1: at(1), p5: at(5), median: at(50) })
+    if n == 0 {
+        return Ok(AngleStats { count: 0, min: None, p1: None, p5: None, median: None });
+    }
+    let i50 = nearest_rank_index(50, n);
+    let i5 = nearest_rank_index(5, n);
+    let i1 = nearest_rank_index(1, n);
+    let (left50, med_ref, _) = angles.select_nth_unstable_by(i50, f64::total_cmp);
+    let median = *med_ref;
+    let p5 = if i5 == i50 {
+        median
+    } else {
+        let (_, r, _) = left50.select_nth_unstable_by(i5, f64::total_cmp);
+        *r
+    };
+    let p1 = if i1 == i5 {
+        p5
+    } else {
+        let (_, r, _) = left50[..i5].select_nth_unstable_by(i1, f64::total_cmp);
+        *r
+    };
+    let min = if i1 == 0 {
+        p1
+    } else {
+        let mut m = left50[0];
+        for &v in &left50[1..i1] {
+            if v.total_cmp(&m).is_lt() {
+                m = v;
+            }
+        }
+        m
+    };
+    Ok(AngleStats { count: n as u64, min: Some(min), p1: Some(p1), p5: Some(p5), median: Some(median) })
 }
 
 /// The number of boundary loops (runs of length 1 in the sorted edge list), as pinned in
@@ -427,20 +484,15 @@ fn angle_stats(angles: &mut [f64]) -> Result<AngleStats, QualityError> {
 /// (vertex, fan) pairs and whose edges are the boundary edges, each connected component
 /// counts `max(1, odd / 2)`, `odd` being its number of odd-degree nodes. A fan is named by
 /// its union-find root in the incidence list, so it is unique per vertex.
-fn boundary_walks(
-    edges: &[[u64; 3]],
-    boundary_count: usize,
-    inc: &[[u64; 2]],
-    fan_parent: &mut [usize],
-) -> Result<u64, QualityError> {
+fn boundary_walks(edges: &[EdgeRec], boundary_count: usize, fan_parent: &mut [usize]) -> Result<u64, QualityError> {
     // Boundary edge ends as nodes `(vertex, fan, edge id)`: two per boundary edge.
     let len = boundary_count.checked_mul(2).ok_or(QualityError::AllocationFailed)?;
     let mut ends: Vec<(u64, usize, usize)> = alloc(len)?;
     let mut id = 0usize;
-    for run in edges.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
+    for run in edges.chunk_by(|x, y| x.lo == y.lo && x.hi == y.hi) {
         if let [e] = run {
-            ends.push((e[0], find(fan_parent, incidence(inc, e[0], e[2])?), id));
-            ends.push((e[1], find(fan_parent, incidence(inc, e[1], e[2])?), id));
+            ends.push((e.lo, find(fan_parent, e.inc_lo), id));
+            ends.push((e.hi, find(fan_parent, e.inc_hi), id));
             id += 1;
         }
     }

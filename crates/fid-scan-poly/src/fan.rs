@@ -325,8 +325,10 @@ fn fan_one(ctx: &Ctx<'_>, k: usize) -> Result<Fan, PolyError> {
             cand.push((hit.dist2, q.source, m));
         }
     }
-    cand.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    cand.truncate(MAX_NEIGHBOURS);
+    if cand.len() > MAX_NEIGHBOURS {
+        cand.select_nth_unstable_by(MAX_NEIGHBOURS, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        cand.truncate(MAX_NEIGHBOURS);
+    }
 
     let (e1, e2) = basis(c.normal)?;
     let mut pts: Vec<Local> = Vec::new();
@@ -344,79 +346,191 @@ fn fan_one(ctx: &Ctx<'_>, k: usize) -> Result<Fan, PolyError> {
     star(&pts, ctx.g2_short)
 }
 
-/// The kept Delaunay star of `pts[0]` (steps 4 to 6).
-fn star(pts: &[Local], g2_short: f64) -> Result<Fan, PolyError> {
-    let centre = pts.first().ok_or(PolyError::Inconsistent)?;
-    let short = |a: &Local, b: &Local| dist2(a.pos, b.pos) < g2_short;
-    let mut tris: Vec<(usize, usize)> = Vec::new();
-    for (j, pj) in pts.iter().enumerate().skip(1) {
-        if !short(centre, pj) {
-            continue;
+/// Exact comparison along open rays from the origin: angular order, then exact distance
+/// along the ray (via the non-zero coordinate magnitude), then ascending `id` for exact duplicates.
+fn ray_cmp(a: &Local, b: &Local) -> Ordering {
+    half(a.uv).cmp(&half(b.uv)).then_with(|| match orient2d([0.0, 0.0], a.uv, b.uv) {
+        1 => Ordering::Less,
+        -1 => Ordering::Greater,
+        _ => {
+            let ma = if a.uv[0] != 0.0 { a.uv[0].abs() } else { a.uv[1].abs() };
+            let mb = if b.uv[0] != 0.0 { b.uv[0].abs() } else { b.uv[1].abs() };
+            ma.total_cmp(&mb).then_with(|| a.id.cmp(&b.id))
         }
-        for (kk, pk) in pts.iter().enumerate().skip(1) {
-            if kk == j || orient2d(centre.uv, pj.uv, pk.uv) <= 0 || !short(centre, pk) || !short(pj, pk) {
-                continue;
-            }
-            let empty = pts
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter(|(l, _)| *l != j && *l != kk)
-                .all(|(_, pl)| perturbed_incircle([centre, pj, pk, pl]) < 0);
-            if empty {
-                tris.try_reserve(1).map_err(|_| PolyError::Allocation)?;
-                tris.push((j, kk));
-            }
-        }
-    }
-
-    let mut link: Vec<usize> = tris.iter().flat_map(|&(j, kk)| [j, kk]).collect();
-    link.sort_unstable();
-    link.dedup();
-    let mut keyed: Vec<(usize, &Local)> = Vec::new();
-    keyed.try_reserve_exact(link.len()).map_err(|_| PolyError::Allocation)?;
-    for &i in &link {
-        keyed.push((i, pts.get(i).ok_or(PolyError::Inconsistent)?));
-    }
-    keyed.sort_unstable_by(|a, b| angular(a.1, b.1));
-    let mut rank = vec![0usize; pts.len()];
-    for (r, (i, _)) in keyed.iter().enumerate() {
-        *rank.get_mut(*i).ok_or(PolyError::Inconsistent)? = r;
-    }
-    tris.sort_unstable_by_key(|&(j, _)| rank.get(j).copied().unwrap_or(usize::MAX));
-
-    let id = |i: usize| pts.get(i).map(|p| p.id).ok_or(PolyError::Inconsistent);
-    let neighbours = keyed.iter().map(|(_, p)| p.id).collect();
-    let mut triangles = Vec::new();
-    triangles.try_reserve_exact(tris.len()).map_err(|_| PolyError::Allocation)?;
-    for &(j, kk) in &tris {
-        triangles.push([centre.id, id(j)?, id(kk)?]);
-    }
-    let status = status_of(pts, !triangles.is_empty())?;
-    Ok(Fan { centre: centre.id, status, neighbours, triangles })
+    })
 }
 
-/// Step 7. `kept` says whether a triangle survived; a contradiction with the geometry (a
-/// hidden or degenerate centre with triangles) is [`PolyError::Inconsistent`], never `Ok`.
-fn status_of(pts: &[Local], kept: bool) -> Result<FanStatus, PolyError> {
+#[inline]
+fn can_pop(centre: &Local, a: &Local, b: &Local, c: &Local) -> bool {
+    orient2d(centre.uv, a.uv, b.uv) > 0
+        && orient2d(centre.uv, b.uv, c.uv) > 0
+        && orient2d(centre.uv, a.uv, c.uv) > 0
+        && perturbed_incircle([centre, a, c, b]) < 0
+}
+
+/// The kept Delaunay star of `pts[0]` (steps 4 to 7), computed in O(K log K) via exact
+/// ray deduplication and cyclic angular lower-hull sweep under `perturbed_incircle`.
+fn star(pts: &[Local], g2_short: f64) -> Result<Fan, PolyError> {
     let centre = pts.first().ok_or(PolyError::Inconsistent)?;
     let others = pts.get(1..).unwrap_or(&[]);
-    let twin = others.iter().filter(|q| q.uv == [0.0, 0.0] && q.id < centre.id).map(|q| q.id).min();
-    let status = if let Some(by) = twin {
-        FanStatus::Hidden { by }
-    } else if others.len() < 2 {
-        FanStatus::NoNeighbours
-    } else if others.iter().all(|a| others.iter().all(|b| orient2d(centre.uv, a.uv, b.uv) == 0)) {
-        FanStatus::Degenerate
-    } else if kept {
-        return Ok(FanStatus::Ok);
-    } else {
-        FanStatus::AllEdgesLong
-    };
-    if kept {
-        return Err(PolyError::Inconsistent);
+
+    // Step 7.1: any neighbour at (0, 0) with a smaller source hides the centre.
+    let mut hidden_by: Option<u64> = None;
+    for q in others {
+        if q.uv == [0.0, 0.0] && q.id < centre.id && hidden_by.is_none_or(|b| q.id < b) {
+            hidden_by = Some(q.id);
+        }
     }
-    Ok(status)
+    if let Some(by) = hidden_by {
+        return Ok(Fan {
+            centre: centre.id,
+            status: FanStatus::Hidden { by },
+            neighbours: Vec::new(),
+            triangles: Vec::new(),
+        });
+    }
+    if others.len() < 2 {
+        return Ok(Fan {
+            centre: centre.id,
+            status: FanStatus::NoNeighbours,
+            neighbours: Vec::new(),
+            triangles: Vec::new(),
+        });
+    }
+
+    // Collect non-zero neighbours, sort by ray + radial order, and keep only the closest
+    // (smallest-id on exact duplicates) representative per open ray from the origin.
+    let mut sorted: Vec<usize> = Vec::new();
+    sorted.try_reserve_exact(others.len()).map_err(|_| PolyError::Allocation)?;
+    for (idx, q) in pts.iter().enumerate().skip(1) {
+        if q.uv != [0.0, 0.0] {
+            sorted.push(idx);
+        }
+    }
+    sorted.sort_unstable_by(|&ia, &ib| ray_cmp(&pts[ia], &pts[ib]));
+
+    let mut rays: Vec<usize> = Vec::new();
+    rays.try_reserve_exact(sorted.len()).map_err(|_| PolyError::Allocation)?;
+    for idx in sorted {
+        if let Some(&prev) = rays.last() {
+            let pa = &pts[prev];
+            let pb = &pts[idx];
+            if half(pa.uv) == half(pb.uv) && orient2d(centre.uv, pa.uv, pb.uv) == 0 {
+                continue;
+            }
+        }
+        rays.push(idx);
+    }
+
+    let m = rays.len();
+    if m < 2 || (m == 2 && orient2d(centre.uv, pts[rays[0]].uv, pts[rays[1]].uv) == 0) {
+        return Ok(Fan {
+            centre: centre.id,
+            status: FanStatus::Degenerate,
+            neighbours: Vec::new(),
+            triangles: Vec::new(),
+        });
+    }
+
+    // If a >= pi gap exists, start right after it so no wrap-around is possible; otherwise
+    // start at the nearest ray point (guaranteed on the Delaunay link) with wrap cleanup.
+    let mut gap_start: Option<usize> = None;
+    for i in 0..m {
+        let next = if i + 1 == m { 0 } else { i + 1 };
+        if orient2d(centre.uv, pts[rays[i]].uv, pts[rays[next]].uv) <= 0 {
+            gap_start = Some(next);
+            break;
+        }
+    }
+    let start = match gap_start {
+        Some(s) => s,
+        None => {
+            let mut best = 0usize;
+            let p0 = &pts[rays[0]];
+            let mut best_r2 = p0.uv[0] * p0.uv[0] + p0.uv[1] * p0.uv[1];
+            let mut best_id = p0.id;
+            for (i, &idx) in rays.iter().enumerate().skip(1) {
+                let p = &pts[idx];
+                let r2 = p.uv[0] * p.uv[0] + p.uv[1] * p.uv[1];
+                let ord = r2.total_cmp(&best_r2).then_with(|| p.id.cmp(&best_id));
+                if ord == Ordering::Less {
+                    best = i;
+                    best_r2 = r2;
+                    best_id = p.id;
+                }
+            }
+            best
+        }
+    };
+
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    stack.try_reserve_exact(m).map_err(|_| PolyError::Allocation)?;
+    for step in 0..m {
+        let rank = (start + step) % m;
+        let idx = rays[rank];
+        while stack.len() >= 2 {
+            let len = stack.len();
+            if can_pop(centre, &pts[stack[len - 2].0], &pts[stack[len - 1].0], &pts[idx]) {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+        stack.push((idx, rank));
+    }
+
+    let mut head = 0usize;
+    if gap_start.is_none() {
+        while stack.len() - head >= 3 {
+            let len = stack.len();
+            if can_pop(centre, &pts[stack[len - 2].0], &pts[stack[len - 1].0], &pts[stack[head].0]) {
+                stack.pop();
+            } else if can_pop(centre, &pts[stack[len - 1].0], &pts[stack[head].0], &pts[stack[head + 1].0]) {
+                head += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let link = &stack[head..];
+
+    let short = |a: &Local, b: &Local| dist2(a.pos, b.pos) < g2_short;
+    let mut used = Vec::new();
+    used.try_reserve_exact(m).map_err(|_| PolyError::Allocation)?;
+    used.resize(m, false);
+    let mut tris: Vec<(usize, usize, usize)> = Vec::new();
+    tris.try_reserve_exact(link.len()).map_err(|_| PolyError::Allocation)?;
+    let l_len = link.len();
+    for i in 0..l_len {
+        let (j, rj) = link[i];
+        let (kk, rk) = link[if i + 1 == l_len { 0 } else { i + 1 }];
+        if j != kk
+            && orient2d(centre.uv, pts[j].uv, pts[kk].uv) > 0
+            && short(centre, &pts[j])
+            && short(centre, &pts[kk])
+            && short(&pts[j], &pts[kk])
+        {
+            used[rj] = true;
+            used[rk] = true;
+            tris.push((rj, j, kk));
+        }
+    }
+    tris.sort_unstable_by_key(|&(rj, _, _)| rj);
+
+    let mut neighbours = Vec::new();
+    neighbours.try_reserve_exact(l_len).map_err(|_| PolyError::Allocation)?;
+    for (r, &is_used) in used.iter().enumerate() {
+        if is_used {
+            neighbours.push(pts[rays[r]].id);
+        }
+    }
+    let mut triangles = Vec::new();
+    triangles.try_reserve_exact(tris.len()).map_err(|_| PolyError::Allocation)?;
+    for &(_, j, kk) in &tris {
+        triangles.push([centre.id, pts[j].id, pts[kk].id]);
+    }
+    let status = if triangles.is_empty() { FanStatus::AllEdgesLong } else { FanStatus::Ok };
+    Ok(Fan { centre: centre.id, status, neighbours, triangles })
 }
 
 /// The half plane of step 6: 0 for `v > 0` or (`v = 0`, `u > 0`), else 1.
@@ -426,16 +540,6 @@ fn half(p: [f64; 2]) -> u8 {
     } else {
         1
     }
-}
-
-/// The angular order of step 6 about the origin, then source (a tie is not reachable for
-/// the vertices of a Delaunay star).
-fn angular(a: &Local, b: &Local) -> Ordering {
-    half(a.uv).cmp(&half(b.uv)).then_with(|| match orient2d([0.0, 0.0], a.uv, b.uv) {
-        1 => Ordering::Less,
-        -1 => Ordering::Greater,
-        _ => a.id.cmp(&b.id),
-    })
 }
 
 /// The in-circle sign of `d` against `(a, b, c)` under the source-ordered symbolic
@@ -553,5 +657,154 @@ mod tests {
         let pts = [pt(0, 0.0, 0.0), pt(1, 1.0, 0.0), pt(2, 0.5, h)];
         assert_eq!(star(&pts, 1.0 * 1.0 * EDGE_MARGIN).unwrap().triangles.len(), 0);
         assert_eq!(star(&pts, 1.01 * 1.01 * EDGE_MARGIN).unwrap().triangles, vec![[0, 1, 2]]);
+    }
+
+    fn star_brute_force(pts: &[Local], g2_short: f64) -> Fan {
+        let centre = &pts[0];
+        let short = |a: &Local, b: &Local| dist2(a.pos, b.pos) < g2_short;
+        let mut tris: Vec<(usize, usize)> = Vec::new();
+        for (j, pj) in pts.iter().enumerate().skip(1) {
+            if !short(centre, pj) {
+                continue;
+            }
+            for (kk, pk) in pts.iter().enumerate().skip(1) {
+                if kk == j || orient2d(centre.uv, pj.uv, pk.uv) <= 0 || !short(centre, pk) || !short(pj, pk) {
+                    continue;
+                }
+                let empty = pts
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter(|(l, _)| *l != j && *l != kk)
+                    .all(|(_, pl)| perturbed_incircle([centre, pj, pk, pl]) < 0);
+                if empty {
+                    tris.push((j, kk));
+                }
+            }
+        }
+        let mut link: Vec<usize> = tris.iter().flat_map(|&(j, kk)| [j, kk]).collect();
+        link.sort_unstable();
+        link.dedup();
+        let mut keyed: Vec<(usize, &Local)> = link.iter().map(|&i| (i, &pts[i])).collect();
+        keyed.sort_unstable_by(|a, b| {
+            half(a.1.uv).cmp(&half(b.1.uv)).then_with(|| match orient2d([0.0, 0.0], a.1.uv, b.1.uv) {
+                1 => Ordering::Less,
+                -1 => Ordering::Greater,
+                _ => a.1.id.cmp(&b.1.id),
+            })
+        });
+        let mut rank = vec![0usize; pts.len()];
+        for (r, (i, _)) in keyed.iter().enumerate() {
+            rank[*i] = r;
+        }
+        tris.sort_unstable_by_key(|&(j, _)| rank[j]);
+        let neighbours = keyed.iter().map(|(_, p)| p.id).collect();
+        let triangles: Vec<[u64; 3]> = tris.iter().map(|&(j, kk)| [centre.id, pts[j].id, pts[kk].id]).collect();
+        let others = &pts[1..];
+        let mut twin: Option<u64> = None;
+        for q in others {
+            if q.uv == [0.0, 0.0] && q.id < centre.id && twin.is_none_or(|b| q.id < b) {
+                twin = Some(q.id);
+            }
+        }
+        let status = if let Some(by) = twin {
+            FanStatus::Hidden { by }
+        } else if others.len() < 2 {
+            FanStatus::NoNeighbours
+        } else if others.iter().all(|a| others.iter().all(|b| orient2d(centre.uv, a.uv, b.uv) == 0)) {
+            FanStatus::Degenerate
+        } else if !triangles.is_empty() {
+            FanStatus::Ok
+        } else {
+            FanStatus::AllEdgesLong
+        };
+        Fan { centre: centre.id, status, neighbours, triangles }
+    }
+
+    #[test]
+    fn star_sweep_matches_brute_force_across_random_and_adversarial_clouds() {
+        struct Lcg(u64);
+        impl Lcg {
+            fn next_u64(&mut self) -> u64 {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                self.0
+            }
+            fn coord(&mut self) -> f64 {
+                let v = (self.next_u64() >> 48) as i32 - 32768;
+                f64::from(v) / 4096.0
+            }
+        }
+        let mut rng = Lcg(0x1234_5678_9abc_def0);
+
+        // 1. 200 random clouds of size K = 0..=32 (both full-circle and tight gap).
+        for case in 0..200u64 {
+            let k = (case % 33) as usize;
+            let mut pts = Vec::with_capacity(k + 1);
+            pts.push(pt(1000 + case, 0.0, 0.0));
+            for i in 0..k {
+                let id = (rng.next_u64() % 5000) + (i as u64) * 5001;
+                let u = rng.coord();
+                let v = if case % 5 == 0 { rng.coord().abs() } else { rng.coord() };
+                pts.push(pt(id, u, v));
+            }
+            let g2 = if case % 3 == 0 { 4.0 } else { 1000.0 };
+            assert_eq!(star(&pts, g2).unwrap(), star_brute_force(&pts, g2), "random case {case}");
+        }
+
+        // 2. Integer grid (heavily cocircular + collinear rays) with shuffled source IDs.
+        for perm in 0..24u64 {
+            let mut pts = vec![pt(50 + perm, 0.0, 0.0)];
+            let mut idx = 1u64;
+            for j in -2i32..=2 {
+                for i in -2i32..=2 {
+                    if i == 0 && j == 0 {
+                        continue;
+                    }
+                    let id = ((idx.wrapping_mul(17).wrapping_add(perm * 7)) % 97) * 100 + idx;
+                    pts.push(pt(id, f64::from(i), f64::from(j)));
+                    idx += 1;
+                }
+            }
+            assert_eq!(star(&pts, 10.0).unwrap(), star_brute_force(&pts, 10.0), "grid perm {perm}");
+            assert_eq!(star(&pts, 3.0).unwrap(), star_brute_force(&pts, 3.0), "grid tight perm {perm}");
+        }
+
+        // 3. Adversarial: duplicate points, duplicate rays, collinear, hidden/visible origin twins.
+        let cases: Vec<Vec<Local>> = vec![
+            // Hidden by smaller-id origin twin + larger-id origin twin.
+            vec![pt(10, 0.0, 0.0), pt(5, 0.0, 0.0), pt(20, 0.0, 0.0), pt(11, 1.0, 0.0), pt(12, 0.0, 1.0)],
+            // Visible with larger-id origin twin only.
+            vec![pt(10, 0.0, 0.0), pt(20, 0.0, 0.0), pt(11, 1.0, 0.0), pt(12, 0.0, 1.0), pt(13, -1.0, -1.0)],
+            // Duplicate rays with different distances and exact duplicate coordinates with swapped IDs.
+            vec![
+                pt(10, 0.0, 0.0),
+                pt(30, 2.0, 0.0),
+                pt(20, 1.0, 0.0),
+                pt(5, 1.0, 0.0),
+                pt(40, 0.0, 3.0),
+                pt(15, 0.0, 1.0),
+                pt(25, 0.0, 1.0),
+                pt(35, -1.0, 0.0),
+                pt(45, 0.0, -1.0),
+            ],
+            // Strictly collinear through origin (Degenerate).
+            vec![pt(10, 0.0, 0.0), pt(1, 2.0, 4.0), pt(2, -1.0, -2.0), pt(3, 3.0, 6.0)],
+            // Upper half-plane including exact +/-x axis (180-degree opposite rays).
+            vec![pt(10, 0.0, 0.0), pt(1, 1.0, 0.0), pt(2, 0.5, 0.8), pt(3, -0.5, 0.2), pt(4, -1.0, 0.0)],
+            // Points on exact circle (1,0), (0,1), (-1,0), (0,-1), (3/5,4/5), (-3/5,4/5), (4/5,-3/5).
+            vec![
+                pt(10, 0.0, 0.0),
+                pt(1, 1.0, 0.0),
+                pt(2, 0.6, 0.8),
+                pt(3, 0.0, 1.0),
+                pt(4, -0.6, 0.8),
+                pt(5, -1.0, 0.0),
+                pt(6, 0.8, -0.6),
+                pt(7, 0.0, -1.0),
+            ],
+        ];
+        for (ci, pts) in cases.iter().enumerate() {
+            assert_eq!(star(pts, 100.0).unwrap(), star_brute_force(pts, 100.0), "adversarial case {ci}");
+        }
     }
 }

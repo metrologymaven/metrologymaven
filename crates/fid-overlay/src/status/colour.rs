@@ -67,17 +67,28 @@ impl Vision {
     }
 }
 
-fn linear(v: u8) -> f64 {
-    let c = f64::from(v) / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+fn linear_lut() -> &'static [f64; 256] {
+    use std::sync::OnceLock;
+    static LUT: OnceLock<[f64; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = (i as f64) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
 }
 
-fn seen(v: Vision, c: Rgb) -> [f64; 3] {
-    let lin = [linear(c[0]), linear(c[1]), linear(c[2])];
+#[inline]
+fn linear_rgb(c: Rgb) -> [f64; 3] {
+    let lut = linear_lut();
+    [lut[usize::from(c[0])], lut[usize::from(c[1])], lut[usize::from(c[2])]]
+}
+
+fn seen_linear(v: Vision, lin: [f64; 3]) -> [f64; 3] {
     let Some(m) = v.matrix() else {
         return lin;
     };
@@ -120,11 +131,11 @@ fn pow7(x: f64) -> f64 {
 
 /// CIEDE2000 between two CIELAB colours.
 pub fn delta_e2000(p: [f64; 3], q: [f64; 3]) -> f64 {
+    const K25: f64 = 6_103_515_625.0;
     let (l1, a1, b1) = (p[0], p[1], p[2]);
     let (l2, a2, b2) = (q[0], q[1], q[2]);
-    let k25 = pow7(25.0);
     let cbar7 = pow7(((a1 * a1 + b1 * b1).sqrt() + (a2 * a2 + b2 * b2).sqrt()) / 2.0);
-    let g = 0.5 * (1.0 - (cbar7 / (cbar7 + k25)).sqrt());
+    let g = 0.5 * (1.0 - (cbar7 / (cbar7 + K25)).sqrt());
     let (a1p, a2p) = ((1.0 + g) * a1, (1.0 + g) * a2);
     let (c1p, c2p) = ((a1p * a1p + b1 * b1).sqrt(), (a2p * a2p + b2 * b2).sqrt());
     let (h1p, h2p) = (hue(b1, a1p), hue(b2, a2p));
@@ -158,7 +169,7 @@ pub fn delta_e2000(p: [f64; 3], q: [f64; 3]) -> f64 {
     let e = (hbar - 275.0) / 25.0;
     let dtheta = 30.0 * (-(e * e)).exp();
     let cbarp7 = pow7(cbarp);
-    let rc = 2.0 * (cbarp7 / (cbarp7 + k25)).sqrt();
+    let rc = 2.0 * (cbarp7 / (cbarp7 + K25)).sqrt();
     let l50 = (lbar - 50.0) * (lbar - 50.0);
     let sl = 1.0 + 0.015 * l50 / (20.0 + l50).sqrt();
     let sc = 1.0 + 0.045 * cbarp;
@@ -170,14 +181,16 @@ pub fn delta_e2000(p: [f64; 3], q: [f64; 3]) -> f64 {
 
 /// CIEDE2000 between two sRGB colours as seen under `v`.
 pub fn delta_e2000_under(v: Vision, a: Rgb, b: Rgb) -> f64 {
-    delta_e2000(lab(seen(v, a)), lab(seen(v, b)))
+    delta_e2000(lab(seen_linear(v, linear_rgb(a))), lab(seen_linear(v, linear_rgb(b))))
 }
 
 /// The smallest CIEDE2000 over the four vision conditions, and the condition that gives it.
 pub fn min_delta_e2000(a: Rgb, b: Rgb) -> (f64, Vision) {
+    let lin_a = linear_rgb(a);
+    let lin_b = linear_rgb(b);
     let mut worst = (f64::INFINITY, Vision::Normal);
     for v in Vision::ALL {
-        let d = delta_e2000_under(v, a, b);
+        let d = delta_e2000(lab(seen_linear(v, lin_a)), lab(seen_linear(v, lin_b)));
         if d < worst.0 {
             worst = (d, v);
         }
