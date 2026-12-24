@@ -45,9 +45,10 @@ pub enum Resolution {
     FiveStepCvd,
 }
 
-pub struct Catalogue(BTreeMap<Palette, (Mode, Vec<String>)>);
+#[derive(Clone)]
+pub struct Catalogue(std::sync::Arc<BTreeMap<Palette, (Mode, Vec<String>)>>);
 impl Catalogue {
-    pub fn shipped(resolution: Resolution) -> Result<Self> {
+    fn build_shipped(resolution: Resolution) -> Result<Self> {
         let index = include_bytes!("../../../../design/tokens/palettes/catalogue.json");
         let V::Obj(root) = parse_with_limits(index, 32768, 5).map_err(|_| Error::UnknownPalette)? else {
             return Err(Error::UnknownPalette);
@@ -91,7 +92,20 @@ impl Catalogue {
             }
             table.insert(Palette { id, version: 1 }, (mode, list));
         }
-        Ok(Self(table))
+        Ok(Self(std::sync::Arc::new(table)))
+    }
+    pub fn shipped(resolution: Resolution) -> Result<Self> {
+        use std::sync::OnceLock;
+        match resolution {
+            Resolution::Native => {
+                static NATIVE: OnceLock<Result<Catalogue>> = OnceLock::new();
+                NATIVE.get_or_init(|| Self::build_shipped(Resolution::Native)).clone()
+            }
+            Resolution::FiveStepCvd => {
+                static FIVE_STEP: OnceLock<Result<Catalogue>> = OnceLock::new();
+                FIVE_STEP.get_or_init(|| Self::build_shipped(Resolution::FiveStepCvd)).clone()
+            }
+        }
     }
     pub fn colours(&self, p: &Palette) -> Option<&[String]> {
         self.0.get(p).map(|(_, c)| c.as_slice())
@@ -247,11 +261,13 @@ impl Maps {
         Ok(entry)
     }
     pub fn replay(&mut self, e: &Entry) -> Result<()> {
-        let check = self.prepare(&e.field, e.input.clone())?;
-        if check.digest != e.digest || check.id != e.spec_id {
+        let s = self.prepare(&e.field, e.input.clone())?;
+        if s.digest != e.digest || s.id != e.spec_id {
             return Err(Error::ReplayMismatch);
         }
-        self.set_colormap(&e.field, e.input.clone())?;
+        let entry = Entry { field: s.field.clone(), input: s.input.clone(), spec_id: s.id, digest: s.digest };
+        self.specs.insert(e.field.clone(), s);
+        self.journal.push(entry);
         Ok(())
     }
     pub fn invoke_mcp(&mut self, tool: &str, params: &[u8]) -> Result<Entry> {

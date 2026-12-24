@@ -414,15 +414,22 @@ pub(crate) fn cell_of(p: [f64; 3], o: [f64; 3], h: f64) -> Result<[u32; 3], Poly
     Ok(c)
 }
 
+/// Spreads the 32 bits of `v` into positions `0, 3, 6, ..., 93` of a `u128`.
+#[inline]
+fn split3(v: u32) -> u128 {
+    let mut x = u128::from(v);
+    x = (x | (x << 32)) & 0x0000_0000_0000_0000_ffff_0000_0000_ffff_u128;
+    x = (x | (x << 16)) & 0x0000_0000_0000_ff00_00ff_0000_ff00_00ff_u128;
+    x = (x | (x << 8)) & 0x0000_0000_00f0_0f00_f00f_00f0_0f00_f00f_u128;
+    x = (x | (x << 4)) & 0x0000_0000_0c30_c30c_30c3_0c30_c30c_30c3_u128;
+    x = (x | (x << 2)) & 0x0000_0000_2492_4924_9249_2492_4924_9249_u128;
+    x
+}
+
 /// The 96-bit Morton key: bit `b` of x, y, z at bits `3b`, `3b + 1`, `3b + 2`.
+#[inline]
 pub(crate) fn morton(c: [u32; 3]) -> u128 {
-    let mut key = 0u128;
-    for b in 0..32 {
-        for (axis, &v) in c.iter().enumerate() {
-            key |= u128::from((v >> b) & 1) << (3 * b + axis);
-        }
-    }
-    key
+    split3(c[0]) | (split3(c[1]) << 1) | (split3(c[2]) << 2)
 }
 
 /// One representative per occupied cell, in Morton order.
@@ -644,6 +651,35 @@ mod tests {
         assert_eq!(morton([2, 0, 0]), 8);
         assert_eq!(morton([3, 3, 3]), 63);
         assert_eq!(morton([u32::MAX, u32::MAX, u32::MAX]), (1u128 << 96) - 1);
+    }
+
+    #[test]
+    fn morton_matches_reference_all_bits_and_random() {
+        let ref_morton = |c: [u32; 3]| -> u128 {
+            let mut key = 0u128;
+            for b in 0..32 {
+                for (axis, &v) in c.iter().enumerate() {
+                    key |= u128::from((v >> b) & 1) << (3 * b + axis);
+                }
+            }
+            key
+        };
+        for axis in 0..3 {
+            for b in 0..32 {
+                let mut c = [0u32; 3];
+                c[axis] = 1u32 << b;
+                assert_eq!(morton(c), ref_morton(c), "single-bit mismatch axis={axis} bit={b}");
+            }
+        }
+        let mut s = 0x517c_c1b7_2722_0a95_u64;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 32) as u32
+        };
+        for _ in 0..1000 {
+            let c = [next(), next(), next()];
+            assert_eq!(morton(c), ref_morton(c), "random mismatch for {c:?}");
+        }
     }
 
     #[test]

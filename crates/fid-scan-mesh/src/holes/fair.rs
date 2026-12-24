@@ -2,7 +2,7 @@
 //! boundary edges stay fixed so the patch cannot introduce a T junction.
 use crate::{edit::*, MeshOpError};
 use fid_geo_types::Mesh;
-use fid_num::la::{lstsq, Mat};
+use fid_num::la::{lstsq, qr_pivoted, solve_upper, Mat};
 use std::collections::{BTreeMap, BTreeSet};
 const FAILED: MeshOpError = MeshOpError::Op { code: "scan.mesh.fair_failed" };
 type Edges = BTreeMap<[u64; 2], Vec<(usize, Tri)>>;
@@ -106,11 +106,11 @@ impl Lifting {
         let h = self.height.iter().zip(self.terms(p)).map(|(a, b)| a * b).sum();
         scale(self.normal, h)
     }
-    fn fit(v: &[V], patch: &[Tri], base: usize, ring: &[BTreeSet<usize>]) -> Result<Option<Self>> {
+    fn fit(v: &[V], patch: &[Tri], base: usize, ring: &Adjacency) -> Result<Option<Self>> {
         let rim = patch.iter().flatten().map(|&i| i as usize).filter(|&i| i < base).collect::<BTreeSet<_>>();
         let mut fixed = rim.clone();
         for &i in &rim {
-            fixed.extend(ring[i].iter().copied().filter(|&j| j < base));
+            fixed.extend(ring.neighbors(i).iter().copied().filter(|&j| j < base));
         }
         if rim.len() < 3 || fixed.len() < 6 {
             return Ok(None);
@@ -130,7 +130,10 @@ impl Lifting {
         let x = scale(tangent, 1. / norm(tangent)?);
         let mut size = 0f64;
         for &i in &fixed {
-            size = size.max(norm(sub(v[i], origin))?);
+            let d = norm(sub(v[i], origin))?;
+            if d > size {
+                size = d;
+            }
         }
         if size == 0. {
             return Ok(None);
@@ -158,43 +161,86 @@ impl Lifting {
 }
 
 type Sparse = Vec<BTreeMap<usize, f64>>;
+
+struct Csr {
+    offsets: Vec<usize>,
+    cols: Vec<usize>,
+    vals: Vec<f64>,
+    diag: Vec<f64>,
+}
+impl Csr {
+    fn from_sparse(a: &Sparse) -> Result<Self> {
+        let n = a.len();
+        let nnz: usize = a.iter().map(BTreeMap::len).sum();
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut cols = Vec::with_capacity(nnz);
+        let mut vals = Vec::with_capacity(nnz);
+        let mut diag = Vec::with_capacity(n);
+        offsets.push(0);
+        for (i, row) in a.iter().enumerate() {
+            let d = row.get(&i).copied().filter(|d| *d > 0.).ok_or(FAILED)?;
+            diag.push(d);
+            for (&j, &x) in row {
+                cols.push(j);
+                vals.push(x);
+            }
+            offsets.push(cols.len());
+        }
+        Ok(Self { offsets, cols, vals, diag })
+    }
+    fn spmv(&self, p: &[f64], out: &mut [f64]) {
+        for (i, slot) in out.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            let start = self.offsets[i];
+            let end = self.offsets[i + 1];
+            for k in start..end {
+                sum += self.vals[k] * p[self.cols[k]];
+            }
+            *slot = sum;
+        }
+    }
+    fn solve_cg(&self, b: &[f64]) -> Result<Vec<f64>> {
+        let n = b.len();
+        let mut x = vec![0.0; n];
+        let mut r = b.to_vec();
+        let mut z = vec![0.0; n];
+        for i in 0..n {
+            z[i] = r[i] / self.diag[i];
+        }
+        let mut p = z.clone();
+        let mut ap = vec![0.0; n];
+        let mut rho = inner(&r, &p);
+        for _ in 0..500 {
+            if rho == 0. {
+                break;
+            }
+            self.spmv(&p, &mut ap);
+            let alpha = rho / inner(&p, &ap);
+            if !alpha.is_finite() {
+                return Err(FAILED);
+            }
+            let mut next = 0.0;
+            for i in 0..n {
+                x[i] += alpha * p[i];
+                r[i] -= alpha * ap[i];
+                let zi = r[i] / self.diag[i];
+                z[i] = zi;
+                next += r[i] * zi;
+            }
+            let beta = next / rho;
+            for i in 0..n {
+                p[i] = z[i] + beta * p[i];
+            }
+            rho = next;
+        }
+        Ok(x)
+    }
+}
+
 fn inner(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
-fn cg(a: &Sparse, b: &[f64]) -> Result<Vec<f64>> {
-    let apply = |p: &[f64]| a.iter().map(|row| row.iter().map(|(&j, &x)| x * p[j]).sum::<f64>()).collect::<Vec<_>>();
-    let diagonal = a
-        .iter()
-        .enumerate()
-        .map(|(i, row)| row.get(&i).copied().filter(|d| *d > 0.).ok_or(FAILED))
-        .collect::<Result<Vec<_>>>()?;
-    let pre = |r: &[f64]| r.iter().zip(&diagonal).map(|(&s, &d)| s / d).collect::<Vec<_>>();
-    let mut x = vec![0.; b.len()];
-    let mut r = b.to_vec();
-    let mut p = pre(&r);
-    let mut rho = inner(&r, &p);
-    for _ in 0..500 {
-        if rho == 0. {
-            break;
-        }
-        let ap = apply(&p);
-        let alpha = rho / inner(&p, &ap);
-        if !alpha.is_finite() {
-            return Err(FAILED);
-        }
-        for i in 0..x.len() {
-            x[i] += alpha * p[i];
-            r[i] -= alpha * ap[i];
-        }
-        let z = pre(&r);
-        let next = inner(&r, &z);
-        for i in 0..x.len() {
-            p[i] = z[i] + next / rho * p[i];
-        }
-        rho = next;
-    }
-    Ok(x)
-}
+
 pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>) -> Result<f64> {
     if !positive(target) || (v.len() as u64) < mesh.vertex_count() {
         return Err(BAD);
@@ -213,9 +259,11 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
         let offset = |p: V| lifting.as_ref().map_or([0.; 3], |m| m.offset(p));
         let mut a = vec![BTreeMap::new(); n];
         let mut rhs = vec![[0.; 3]; n];
+        let mut free = Vec::with_capacity(16);
         // Assemble L^T L from every row touching an interior vertex, including
         // boundary rows with the outside one-ring held at measured positions.
-        for (i, ns) in ring.iter().enumerate() {
+        for i in 0..ring.len() {
+            let ns = ring.neighbors(i);
             if i < base && !ns.iter().any(|&j| j >= base) {
                 continue;
             }
@@ -223,8 +271,9 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
                 return Err(FAILED);
             }
             let mut fixed = [0.; 3];
-            let mut free = Vec::new();
-            for (j, w) in std::iter::once((i, 1.)).chain(ns.iter().map(|&j| (j, -1. / ns.len() as f64))) {
+            free.clear();
+            let inv_deg = -1. / ns.len() as f64;
+            for (j, w) in std::iter::once((i, 1.)).chain(ns.iter().map(|&j| (j, inv_deg))) {
                 if j < base {
                     fixed = add(fixed, scale(sub(v[j], offset(v[j])), w));
                 } else {
@@ -238,20 +287,42 @@ pub fn fair_patch(mesh: &Mesh, patch: &mut Vec<Tri>, target: f64, v: &mut Vec<V>
                 rhs[k] = sub(rhs[k], scale(fixed, w));
             }
         }
-        let mat = if n <= 3000 {
+        let qr_fac = if n <= 3000 {
             let mut data = vec![0.; n * n];
             for (i, row) in a.iter().enumerate() {
                 for (&j, &x) in row {
                     data[i * n + j] = x;
                 }
             }
-            Some(Mat::new(n, n, data).map_err(|_| FAILED)?)
+            let mat = Mat::new(n, n, data).map_err(|_| FAILED)?;
+            let q = qr_pivoted(&mat, 1e-14).map_err(|_| FAILED)?;
+            if q.diag().rank < n {
+                return Err(FAILED);
+            }
+            let r = q.r().map_err(|_| FAILED)?;
+            Some((q, r))
         } else {
             None
         };
+        let csr = if qr_fac.is_none() { Some(Csr::from_sparse(&a)?) } else { None };
+        let mut b = vec![0.0; n];
         for k in 0..3 {
-            let b = rhs.iter().map(|x| x[k]).collect::<Vec<_>>();
-            let sol = if let Some(m) = &mat { lstsq(m, &b, 1e-14).map_err(|_| FAILED)?.x } else { cg(&a, &b)? };
+            for (slot, row) in b.iter_mut().zip(&rhs) {
+                *slot = row[k];
+            }
+            let sol = if let Some((q, r)) = &qr_fac {
+                let c = q.apply_qt(&b).map_err(|_| FAILED)?;
+                let y = solve_upper(r, &c[..n], 1e-14).map_err(|_| FAILED)?;
+                let mut x = vec![0.0; n];
+                for (&p, &yi) in q.perm().iter().zip(&y) {
+                    x[p] = yi;
+                }
+                x
+            } else if let Some(csr) = &csr {
+                csr.solve_cg(&b)?
+            } else {
+                return Err(FAILED);
+            };
             for (p, x) in v[base..].iter_mut().zip(sol) {
                 if !x.is_finite() {
                     return Err(FAILED);

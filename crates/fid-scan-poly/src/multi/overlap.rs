@@ -247,8 +247,13 @@ impl OverlapSets {
     pub fn scans_of(&self, k: usize) -> Option<Vec<u32>> {
         match self {
             OverlapSets::Bits(b) => {
-                let mask = *b.get(k)?;
-                Some((0u32..64).filter(|&j| (mask >> j) & 1 == 1).collect())
+                let mut mask = *b.get(k)?;
+                let mut out = Vec::with_capacity(mask.count_ones() as usize);
+                while mask != 0 {
+                    out.push(mask.trailing_zeros());
+                    mask &= mask - 1;
+                }
+                Some(out)
             }
             OverlapSets::Lists { offsets, scans } => {
                 let lo = usize::try_from(*offsets.get(k)?).ok()?;
@@ -265,7 +270,11 @@ impl OverlapSets {
                 let mask = *b.get(k)?;
                 Some(j < 64 && (mask >> j) & 1 == 1)
             }
-            OverlapSets::Lists { .. } => Some(self.scans_of(k)?.binary_search(&j).is_ok()),
+            OverlapSets::Lists { offsets, scans } => {
+                let lo = usize::try_from(*offsets.get(k)?).ok()?;
+                let hi = usize::try_from(*offsets.get(k.checked_add(1)?)?).ok()?;
+                Some(scans.get(lo..hi)?.binary_search(&j).is_ok())
+            }
         }
     }
 }
@@ -438,10 +447,12 @@ fn against(view: &dyn ScanView, n_points: usize, p: &ScanPoint, d: f64, d2: f64)
         if dist2(p.position, q.position) > d2 {
             return Err(PolyError::Inconsistent);
         }
-        if compatible(p.normal, q.normal) {
-            seen = Contribution::Overlap;
-        } else if seen == Contribution::Nothing {
-            seen = Contribution::Incompatible;
+        if seen != Contribution::Overlap {
+            if compatible(p.normal, q.normal) {
+                seen = Contribution::Overlap;
+            } else {
+                seen = Contribution::Incompatible;
+            }
         }
     }
     Ok(seen)

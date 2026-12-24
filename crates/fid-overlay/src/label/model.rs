@@ -513,12 +513,23 @@ impl Label {
 pub struct LabelSet {
     id: LabelSetId,
     labels: Vec<Label>,
+    index: BTreeMap<LabelId, usize>,
+}
+
+fn digest_with_labels<'a>(id: LabelSetId, labels: impl Iterator<Item = &'a Label>) -> Result<Digest, LabelError> {
+    let val = obj([
+        ("id", text(&id.to_string())),
+        ("labels", CValue::Arr(labels.map(Label::to_value).collect())),
+        ("schema", CValue::Num(f64::from(LABEL_SET_SCHEMA))),
+    ]);
+    let d = canon_digest(&val).map_err(|e| LabelError::Schema { reason: format!("digest: {}", e.code()) })?;
+    Ok(Digest::from_bytes(d.0))
 }
 
 impl LabelSet {
     /// Creates an empty `LabelSet` with the given stable ID.
     pub fn empty(id: LabelSetId) -> Self {
-        Self { id, labels: Vec::new() }
+        Self { id, labels: Vec::new(), index: BTreeMap::new() }
     }
 
     pub fn id(&self) -> LabelSetId {
@@ -538,7 +549,8 @@ impl LabelSet {
     }
 
     pub fn get(&self, id: LabelId) -> Option<&Label> {
-        self.labels.iter().find(|l| l.id == id)
+        let &pos = self.index.get(&id)?;
+        self.labels.get(pos)
     }
 
     /// Canonical `CValue` representation: `{"id", "labels", "schema": 1}`.
@@ -558,9 +570,7 @@ impl LabelSet {
 
     /// SHA-256 of the RFC 8785 canonical JSON bytes.
     pub fn digest(&self) -> Result<Digest, LabelError> {
-        let d = canon_digest(&self.to_value())
-            .map_err(|e| LabelError::Schema { reason: format!("digest: {}", e.code()) })?;
-        Digest::parse(&d.to_string()).map_err(|e| LabelError::Schema { reason: format!("digest format: {e}") })
+        digest_with_labels(self.id, self.labels.iter())
     }
 
     /// Parses a [`LabelSet`] from canonical `CValue`, failing closed.
@@ -588,22 +598,26 @@ impl LabelSet {
             return Err(LabelError::LimitExceeded { what: "labels", max: MAX_LABELS });
         }
         let mut labels = Vec::with_capacity(arr.len());
-        let mut seen = BTreeSet::new();
+        let mut index = BTreeMap::new();
         for item in arr {
             let lbl = Label::from_value(item)?;
-            if !seen.insert(lbl.id) {
+            let pos = labels.len();
+            if index.insert(lbl.id, pos).is_some() {
                 return Err(LabelError::Schema { reason: format!("duplicate label id {}", lbl.id) });
             }
             labels.push(lbl);
         }
-        Ok(Self { id, labels })
+        Ok(Self { id, labels, index })
     }
 
     /// Updates a placement from automatic layout (`VIZ.OVERLAY.LABEL.LAYOUT`), refusing to
     /// move any pinned placement (REQ-004: a pinned placement changes only through
     /// `view.edit_label@1`).
     pub fn set_unpinned_placement(&mut self, label: LabelId, view: ViewKey, x: f64, y: f64) -> Result<(), LabelError> {
-        let Some(lbl) = self.labels.iter_mut().find(|l| l.id == label) else {
+        let Some(&pos) = self.index.get(&label) else {
+            return Err(LabelError::UnknownLabel { label });
+        };
+        let Some(lbl) = self.labels.get_mut(pos) else {
             return Err(LabelError::UnknownLabel { label });
         };
         if lbl.is_pinned_in(&view) {
@@ -626,39 +640,49 @@ impl LabelSet {
                 reason: format!("event targets LabelSet {}, expected {}", event.label_set_id, self.id),
             });
         }
-        let mut next = self.clone();
         match &event.kind {
             LabelEventKind::Added { label } => {
-                if next.labels.len() >= MAX_LABELS {
+                if self.labels.len() >= MAX_LABELS {
                     return Err(LabelError::LimitExceeded { what: "labels", max: MAX_LABELS });
                 }
-                if next.labels.iter().any(|l| l.id == label.id) {
+                if self.index.contains_key(&label.id) {
                     return Err(LabelError::Id(IdError::IdCollision(label.id)));
                 }
-                next.labels.push(label.clone());
+                let actual = digest_with_labels(self.id, self.labels.iter().chain(std::iter::once(label)))?;
+                if actual != event.label_set_digest {
+                    return Err(LabelError::DigestMismatch {
+                        expected: event.label_set_digest.as_str().to_string(),
+                        actual: actual.as_str().to_string(),
+                    });
+                }
+                let pos = self.labels.len();
+                self.labels.push(label.clone());
+                self.index.insert(label.id, pos);
             }
             LabelEventKind::Edited { label, template, pinned, view, at } => {
-                let Some(existing) = next.labels.iter_mut().find(|l| l.id == *label) else {
+                let Some(&pos) = self.index.get(label) else {
                     return Err(LabelError::UnknownLabel { label: *label });
                 };
+                let Some(orig) = self.labels.get(pos) else {
+                    return Err(LabelError::UnknownLabel { label: *label });
+                };
+                let mut edited = orig.clone();
                 if let Some(t) = template {
-                    existing.template = t.clone();
+                    edited.template = t.clone();
                 }
                 match (view, at, pinned) {
                     (Some(vk), Some((x, y)), _) => {
                         let pl = Placement::new(*x, *y, true)?;
-                        if !existing.placements.contains_key(vk)
-                            && existing.placements.len() >= MAX_PLACEMENTS_PER_LABEL
-                        {
+                        if !edited.placements.contains_key(vk) && edited.placements.len() >= MAX_PLACEMENTS_PER_LABEL {
                             return Err(LabelError::LimitExceeded {
                                 what: "placements",
                                 max: MAX_PLACEMENTS_PER_LABEL,
                             });
                         }
-                        existing.placements.insert(vk.clone(), pl);
+                        edited.placements.insert(vk.clone(), pl);
                     }
                     (Some(vk), None, Some(pin)) => {
-                        let Some(pl) = existing.placements.get_mut(vk) else {
+                        let Some(pl) = edited.placements.get_mut(vk) else {
                             return Err(LabelError::Schema {
                                 reason: format!("label {label} has no placement for view {vk:?}"),
                             });
@@ -666,7 +690,7 @@ impl LabelSet {
                         pl.pinned = *pin;
                     }
                     (None, None, Some(pin)) => {
-                        existing.pinned = *pin;
+                        edited.pinned = *pin;
                     }
                     (None, None, None) => {}
                     (Some(_), None, None) | (None, Some(_), _) => {
@@ -675,31 +699,44 @@ impl LabelSet {
                         });
                     }
                 }
+                let actual = digest_with_labels(
+                    self.id,
+                    self.labels[..pos].iter().chain(std::iter::once(&edited)).chain(self.labels[pos + 1..].iter()),
+                )?;
+                if actual != event.label_set_digest {
+                    return Err(LabelError::DigestMismatch {
+                        expected: event.label_set_digest.as_str().to_string(),
+                        actual: actual.as_str().to_string(),
+                    });
+                }
+                self.labels[pos] = edited;
             }
             LabelEventKind::Removed { label } => {
-                let before = next.labels.len();
-                next.labels.retain(|l| l.id != *label);
-                if next.labels.len() == before {
+                let Some(&pos) = self.index.get(label) else {
                     return Err(LabelError::UnknownLabel { label: *label });
+                };
+                let actual =
+                    digest_with_labels(self.id, self.labels[..pos].iter().chain(self.labels[pos + 1..].iter()))?;
+                if actual != event.label_set_digest {
+                    return Err(LabelError::DigestMismatch {
+                        expected: event.label_set_digest.as_str().to_string(),
+                        actual: actual.as_str().to_string(),
+                    });
+                }
+                self.labels.remove(pos);
+                self.index.remove(label);
+                for (new_pos, l) in self.labels.iter().enumerate().skip(pos) {
+                    self.index.insert(l.id, new_pos);
                 }
             }
         }
-
-        let actual = next.digest()?;
-        if actual != event.label_set_digest {
-            return Err(LabelError::DigestMismatch {
-                expected: event.label_set_digest.as_str().to_string(),
-                actual: actual.as_str().to_string(),
-            });
-        }
-        *self = next;
         Ok(())
     }
 }
 
 impl IdIndex for LabelSet {
     fn contains_id(&self, id: &Uuid) -> bool {
-        self.id == *id || self.labels.iter().any(|l| l.id == *id)
+        self.id == *id || self.index.contains_key(id)
     }
 }
 
@@ -907,9 +944,7 @@ pub fn add_label(
         placements: BTreeMap::new(),
     };
 
-    let mut preview = label_set.clone();
-    preview.labels.push(label.clone());
-    let digest = preview.digest()?;
+    let digest = digest_with_labels(label_set.id, label_set.labels.iter().chain(std::iter::once(&label)))?;
 
     let event = LabelEvent {
         command: ADD_LABEL,
@@ -954,10 +989,13 @@ pub fn edit_label(label_set: &LabelSet, params: &EditLabelParams) -> Result<Labe
     };
     let effective_pinned = if normalized_at.is_some() { Some(true) } else { params.pinned };
 
-    let mut preview = label_set.clone();
-    let Some(lbl) = preview.labels.iter_mut().find(|l| l.id == params.label) else {
+    let Some(&pos) = label_set.index.get(&params.label) else {
         return Err(LabelError::UnknownLabel { label: params.label });
     };
+    let Some(orig) = label_set.labels.get(pos) else {
+        return Err(LabelError::UnknownLabel { label: params.label });
+    };
+    let mut lbl = orig.clone();
     if let Some(ref t) = params.template {
         lbl.template = t.clone();
     }
@@ -986,7 +1024,10 @@ pub fn edit_label(label_set: &LabelSet, params: &EditLabelParams) -> Result<Labe
         }
     }
 
-    let digest = preview.digest()?;
+    let digest = digest_with_labels(
+        label_set.id,
+        label_set.labels[..pos].iter().chain(std::iter::once(&lbl)).chain(label_set.labels[pos + 1..].iter()),
+    )?;
     let event = LabelEvent {
         command: EDIT_LABEL,
         major: 1,
@@ -1009,13 +1050,11 @@ pub fn edit_label(label_set: &LabelSet, params: &EditLabelParams) -> Result<Labe
 
 /// Plans `view.remove_label@1` (W2, D0): removes `params.label` and journals the new digest.
 pub fn remove_label(label_set: &LabelSet, params: &RemoveLabelParams) -> Result<LabelCommandOutput, LabelError> {
-    let mut preview = label_set.clone();
-    let before = preview.labels.len();
-    preview.labels.retain(|l| l.id != params.label);
-    if preview.labels.len() == before {
+    let Some(&pos) = label_set.index.get(&params.label) else {
         return Err(LabelError::UnknownLabel { label: params.label });
-    }
-    let digest = preview.digest()?;
+    };
+    let digest =
+        digest_with_labels(label_set.id, label_set.labels[..pos].iter().chain(label_set.labels[pos + 1..].iter()))?;
     let event = LabelEvent {
         command: REMOVE_LABEL,
         major: 1,
