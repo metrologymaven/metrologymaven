@@ -24,37 +24,29 @@ fn one(body: &str) -> GeomShape {
 fn points_point_sets_and_vectors() {
     let g = geometry(
         &file(
-            "$$ remark = with / signs\nP001=POINT/10.5,-10.,12.5\nS1 = BEGINSET\n\
-             PF001=PSET/2,5.,3.,0.,\n2.5,0.55,10.\nS1 = ENDSET\n\
-             DI1=MDI/2,5.,3.,0.,1.3,9.2,1.,2.5,.5,1.,.9,1.2,1.",
+            "$$ remark = with / signs\nP001=POINT/21.5,-34.,46.25\nS1 = BEGINSET\n\
+             PF001=PSET/2,7.,8.,9.,\n3.5,0.75,11.\nS1 = ENDSET\n\
+             DI1=MDI/2,6.,4.,2.,0.,0.,1.,3.5,.25,8.,.6,.8,0.",
         ),
         "a.vda",
         MM,
     );
     assert_eq!(g.entities[0].name, Some(key("P001")));
     assert_eq!((g.entities[0].group.clone(), g.entities[1].group.clone()), (None, Some(key("S1"))));
-    assert_eq!(g.entities[0].shape, GeomShape::Point([0.0105, -0.01, 0.0125]));
-    assert_eq!(g.entities[1].shape, GeomShape::PointSequence(vec![[0.005, 0.003, 0.0], [0.0025, 0.00055, 0.01]]));
+    assert_eq!(g.entities[0].shape, GeomShape::Point([0.0215, -0.034, 0.04625]));
+    assert_eq!(g.entities[1].shape, GeomShape::PointSequence(vec![[0.007, 0.008, 0.009], [0.0035, 0.00075, 0.011]]));
     let GeomShape::PointVectorSequence(v) = &g.entities[2].shape else { panic!() };
     // The direction keeps the file's numbers.
-    assert_eq!(v[1], ([0.0025, 0.0005, 0.001], [0.9, 1.2, 1.0]));
+    assert_eq!(v[1], ([0.0035, 0.00025, 0.008], [0.6, 0.8, 0.0]));
     assert_eq!(g.metadata.get("name"), Some(&key("PART")));
 }
 
 #[test]
-fn circle_angles_are_degrees() {
-    let GeomShape::Arc { center_m, radius_m, x_axis, y_axis, start_rad, end_rad } =
-        one("C1 = CIRCLE / 1.0,1.0,1.4,2.0,0.,1.,0.,0.,0.,1.,30.0,138.0")
-    else {
-        panic!()
-    };
-    assert_eq!((center_m, radius_m), ([1.0, 1.0, 1.4], 2.0));
-    assert_eq!((x_axis, y_axis), ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
-    assert_eq!((start_rad, end_rad), (30f64.to_radians(), 138f64.to_radians()));
-    // The document's own example has axes rounded to one digit.
-    let g = geometry(&file("CIR1 = CIRCLE /1.0,1.0,1.4,1.0,-0.5, -0.5,0.7,0.7,-0.7,0.0,30.0,138.0"), "a.vda", M);
+fn a_circle_is_counted_because_its_axes_are_not_documented() {
+    let g = geometry(&file("C1 = CIRCLE / 4.,5.,6.,2.,0.,1.,0.,0.,0.,1.,20.,75.\nP = POINT / 1.,2.,3."), "a.vda", M);
+    assert_eq!(g.entities.len(), 1);
     assert_eq!(g.skipped.get(&key("CIRCLE")), Some(&1));
-    assert_eq!(g.notes.get("circle_axes_not_orthonormal"), Some(&1));
+    assert_eq!(g.notes.get("circle_axes_not_documented"), Some(&1));
 }
 
 #[test]
@@ -86,6 +78,10 @@ fn patches_are_put_in_the_order_in_which_they_meet() {
     let first = one(&format!("{head}{}{}{}{}", patch(0, 0), patch(1, 0), patch(0, 1), patch(1, 1)));
     let second = one(&format!("{head}{}{}{}{}", patch(0, 0), patch(0, 1), patch(1, 0), patch(1, 1)));
     assert_eq!(first, second);
+    let notes = |order: [String; 4]| geometry(&file(&format!("{head}{}", order.concat())), "a.vda", M).notes;
+    assert!(notes([patch(0, 0), patch(1, 0), patch(0, 1), patch(1, 1)]).is_empty());
+    let turned = notes([patch(0, 0), patch(0, 1), patch(1, 0), patch(1, 1)]);
+    assert_eq!(turned.get("surface_patches_reordered"), Some(&1));
     let GeomShape::PolynomialSurface { patches, .. } = &first else { panic!() };
     assert_eq!(
         patches.iter().map(|p| p.coefficients_m[0]).collect::<Vec<_>>(),
@@ -133,7 +129,6 @@ fn bad_files_fail() {
         ("A = BEGINSET", "vda_set_not_ended"),
         ("X = END", "vda_end_name_differs"),
         ("PART = END", "vda_text_after_end"),
-        ("C = CIRCLE / 0.,0.,0.,0.,1.,0.,0.,0.,1.,0.,0.,90.", "vda_bad_radius"),
     ] {
         assert_eq!(failure(&file(body), "a.vda", M), reason, "{body:?}");
     }

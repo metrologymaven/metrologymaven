@@ -1,5 +1,4 @@
-//! VDA-FS (`DIN 66301`), versions 1.0 and 2.0: `POINT`, `PSET`, `MDI`, `CIRCLE`, `CURVE` and
-//! `SURF`.
+//! VDA-FS (`DIN 66301`), versions 1.0 and 2.0: `POINT`, `PSET`, `MDI`, `CURVE` and `SURF`.
 //!
 //! # Documents
 //!
@@ -24,9 +23,10 @@
 //! - **Patch order.** Whether the first or the second parameter counts fastest over the
 //!   patches of a surface with several in both directions is `[unverified]`. Such a surface is
 //!   read in the order in which neighbouring patches meet; if neither or both orders meet, it
-//!   is counted as skipped with a note.
-//! - **Circles** whose two axis vectors are not orthonormal within [`AXES_TOLERANCE`] are
-//!   counted and noted.
+//!   is counted as skipped. Both the reordering and the refusal are noted.
+//! - **Circles** are counted and noted, not read. The document gives two vectors and two
+//!   angles, but not which direction angle 0 has nor which way the angle runs; no public
+//!   document that says it was found.
 //! - **Counted, not read** ([`GeometrySet::skipped`]): `CONS`, `FACE`, `TOP`, `GROUP`, `TMAT`,
 //!   `TLIST` and unknown elements. Surfaces are therefore untrimmed, and a transformation list
 //!   is not applied to the elements it names (noted).
@@ -38,9 +38,6 @@ use fid_io_reg::{Budget, IoError, Position};
 use crate::geometry::{CurveSegment, SurfacePatch};
 use crate::text::{end_of, malformed, number, push, tally, unsigned, untrusted, Lines};
 use crate::{DecodeOptions, DimFormat, FileUnit, GeomEntity, GeomShape, GeometrySet};
-
-/// Largest deviation of a circle's axis vectors from orthonormal.
-pub const AXES_TOLERANCE: f64 = 1e-5;
 
 /// Columns 1 to 72 hold the text, 73 to 80 the sequence number.
 const TEXT_COLUMNS: usize = 72;
@@ -352,31 +349,6 @@ fn element(
             }
             GeomShape::PointVectorSequence(out)
         }
-        b"CIRCLE" => {
-            let (center, at) = tokens.vector(FIRST)?;
-            let (radius, _) = tokens.real(NEXT)?;
-            let (v, _) = tokens.vector(NEXT)?;
-            let (w, _) = tokens.vector(NEXT)?;
-            let (start, _) = tokens.real(NEXT)?;
-            let (end, _) = tokens.real(NEXT)?;
-            if radius <= 0.0 {
-                return Err(malformed(at, "vda_bad_radius"));
-            }
-            let dot = |[a, b, c]: [f64; 3], [p, q, r]: [f64; 3]| a * p + b * q + c * r;
-            let off = [dot(v, v) - 1.0, dot(w, w) - 1.0, dot(v, w)];
-            if !off.iter().all(|d| d.abs() <= AXES_TOLERANCE) {
-                set.note("circle_axes_not_orthonormal");
-                return Ok(None);
-            }
-            GeomShape::Arc {
-                center_m: unit.metres3(center, at)?,
-                radius_m: unit.metres(radius, at)?,
-                x_axis: v,
-                y_axis: w,
-                start_rad: start.to_radians(),
-                end_rad: end.to_radians(),
-            }
-        }
         b"CURVE" => {
             let n = tokens.positive(FIRST, budget)?;
             let params = tokens.borders(n, budget)?;
@@ -405,7 +377,10 @@ fn element(
             if nu > 1 && nv > 1 {
                 match first_direction_fastest(&patches, nu as usize, nv as usize) {
                     Some(true) => {}
-                    Some(false) => patches = transposed(patches, nu as usize, nv as usize, budget, tokens.at)?,
+                    Some(false) => {
+                        patches = transposed(patches, nu as usize, nv as usize, budget, tokens.at)?;
+                        set.note("surface_patches_reordered");
+                    }
                     None => {
                         set.note("surface_patch_order_unclear");
                         return Ok(None);
@@ -415,8 +390,10 @@ fn element(
             GeomShape::PolynomialSurface { params_u, params_v, patches }
         }
         _ => {
-            if kind == b"TLIST" {
-                set.note("transformation_list_not_applied");
+            match kind {
+                b"TLIST" => set.note("transformation_list_not_applied"),
+                b"CIRCLE" => set.note("circle_axes_not_documented"),
+                _ => {}
             }
             tokens.skip_parameters()?;
             return Ok(None);
