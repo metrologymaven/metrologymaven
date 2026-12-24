@@ -245,3 +245,9 @@ group = 0
 binding = 1
 name = "depth"
 class = "depth"
+
+[[module.binding]]
+group = 0
+binding = 2
+name = "ssao_cfg"
+class = "input"
