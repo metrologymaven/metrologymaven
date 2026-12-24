@@ -318,3 +318,15 @@ fn command_roundtrip() {
     assert_eq!(writer.replay(&export, &report.event, &model).unwrap(), ReplayOutcome::Identical);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn linear_tolerance_shared_choice_element_roundtrips_without_duplication() {
+    let ir = schema().unwrap();
+    let xml = br#"<QIFDocument xmlns="http://qifstandards.org/xsd/qif3" versionQIF="3.0.0" idMax="4"><QPId>4fe4bc76-78c7-4bfa-a14f-09e3159df650</QPId><StandardsDefinitions n="1"><Standard id="1"><Organization><StandardsOrganizationEnum>ISO</StandardsOrganizationEnum></Organization><Designator>1101</Designator></Standard></StandardsDefinitions><FileUnits><PrimaryUnits><LinearUnit><UnitName>mm</UnitName></LinearUnit></PrimaryUnits></FileUnits><Characteristics><FormalStandardId>1</FormalStandardId><CharacteristicDefinitions n="1"><DiameterCharacteristicDefinition id="2"><Tolerance><MaxValue linearUnit="mm">0.15</MaxValue><MinValue linearUnit="mm">-0.1</MinValue><DefinedAsLimit>false</DefinedAsLimit></Tolerance></DiameterCharacteristicDefinition></CharacteristicDefinitions><CharacteristicNominals n="1"><DiameterCharacteristicNominal id="3"><CharacteristicDefinitionId>2</CharacteristicDefinitionId><TargetValue linearUnit="mm">12.5</TargetValue></DiameterCharacteristicNominal></CharacteristicNominals><CharacteristicItems n="1"><DiameterCharacteristicItem id="4"><CharacteristicNominalId>3</CharacteristicNominalId></DiameterCharacteristicItem></CharacteristicItems></Characteristics></QIFDocument>"#;
+    let report = validate(ir, xml);
+    assert_eq!(report.total, 0, "{report:?}");
+    let model = proj::from_xml_with(ir, xml).unwrap();
+    let json = proj::to_json_with(ir, &model).unwrap();
+    let round_tripped = proj::from_json_with(ir, &json).unwrap();
+    assert_eq!(round_tripped, model);
+}
