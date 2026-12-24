@@ -10,8 +10,11 @@
 //!   what an axis letter means.
 //! - Hexagon, PC-DMIS Help Center, "Edit Text Reporting",
 //!   <https://docs.hexagonmi.com/pcdmis/2021.2/en/helpcenter/mergedProjects/core/reporting/Edit_Text_Reporting.htm>:
-//!   the lower limit is the nominal value minus "Minus Tol", so a lower tolerance is the
-//!   negated number of the file.
+//!   the lower limit is the nominal value minus "Minus Tol".
+//! - Hexagon, PC-DMIS Help Center, "Minus Tols Show Negative" and "Positive Reporting",
+//!   `https://docs.hexagonmi.com/pcdmis/2019.1/en/helpcenter/mergedProjects/core/06_pref_topics/`
+//!   `Minus_Tols_Show_Negative.htm` and `Positive_Reporting.htm`: two display settings that
+//!   change signs.
 //!
 //! # Reading
 //!
@@ -19,6 +22,14 @@
 //! - **Axes** `X`, `Y`, `Z`, `D`, `R`, `L` and `H` are lengths. `A` is an angle whose unit the
 //!   documents leave open, and every other letter may be one or an area; their numbers stay as
 //!   written with [`Quantity::Unknown`].
+//! - **Minus tolerance.** The setting "Minus Tols Show Negative" is off by default. Off, 0.2 is
+//!   a limit 0.2 below the nominal value and -0.2 one above it; on, it is the other way round,
+//!   and the export does not say which holds. A negative number is therefore refused. A
+//!   positive one is read by the default, which is also what the export's own example shows;
+//!   the metadata entry `minus_tolerance` says so.
+//! - **Signs.** "Positive Reporting" can turn the signs of nominal and measured values on the
+//!   negative side of the origin, or of deviations alone, and swaps the tolerances with them.
+//!   The export does not show it, so it cannot be detected; the metadata entry `signs` says so.
 //! - **Deviation and out-of-tolerance** are the file's own numbers.
 //! - Feature lines are documented with a diameter only. A line without it, or of any other
 //!   form, is counted in [`TranscribedTable::skipped`].
@@ -27,7 +38,7 @@
 //! PC-DMIS's XML export and its statistics files (`XSTATS11.TMP`, `.stats`) have no public
 //! layout and stay [`DimFormat::PcDmisStats`], recognised and refused.
 
-use fid_io_reg::{Budget, IoError, Position};
+use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 
 use crate::text::{end_of, malformed, number, number_at, push, tally, untrusted, Lines};
 use crate::{
@@ -39,7 +50,7 @@ fn first_field(line: &[u8]) -> &[u8] {
     line.split(|&b| b == b',').next().unwrap_or(&[]).trim_ascii()
 }
 
-/// `LOC1 AX:X` split into label and axis letters.
+/// `POS7 AX:X` split into label and axis letters.
 fn dimension_label(field: &[u8]) -> Option<(&[u8], &[u8])> {
     let at = field.windows(3).rposition(|w| w == b"AX:")?;
     let axis = field.get(at + 3..)?.trim_ascii();
@@ -48,7 +59,7 @@ fn dimension_label(field: &[u8]) -> Option<(&[u8], &[u8])> {
         .then_some((label, axis))
 }
 
-/// `CIR1 HITS` without its last word.
+/// `BORE HITS` without its last word.
 fn hits_label(field: &[u8]) -> Option<&[u8]> {
     let label = field.strip_suffix(b"HITS")?;
     (label.ends_with(b" ") && !label.trim_ascii().is_empty()).then(|| label.trim_ascii())
@@ -95,6 +106,12 @@ pub fn parse_generic_export(
     budget.charge_bytes(bytes.len() as u64)?;
     let unit = FileUnit::resolve(None, options.length_unit)?;
     let mut table = TranscribedTable::new(DimFormat::PcDmisGeneric);
+    for (name, text) in [
+        ("minus_tolerance", "read as below nominal, the default of the setting Minus Tols Show Negative"),
+        ("signs", "as exported; the setting Positive Reporting can have turned them and leaves no trace"),
+    ] {
+        table.metadata.insert(name.to_string(), UntrustedText::new(text));
+    }
     // The feature line that hits may still follow.
     let mut last: &[u8] = b"";
     for line in Lines::new(bytes) {
@@ -112,6 +129,10 @@ pub fn parse_generic_export(
             let Some(v) = reals::<6>(&fields, at)? else {
                 return Err(malformed(at, "pcdmis_bad_dimension_line"));
             };
+            let [_, _, written_minus, ..] = v;
+            if written_minus < 0.0 {
+                return Err(malformed(at, "pcdmis_sign_of_minus_tolerance_unclear"));
+            }
             let is_length = matches!(axis, b"X" | b"Y" | b"Z" | b"D" | b"R" | b"L" | b"H");
             let mut out = [0.0; 6];
             for (slot, v) in out.iter_mut().zip(v) {
