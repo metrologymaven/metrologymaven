@@ -20,8 +20,10 @@
 //! Left open by the document:
 //! - The guide does not say where the binary header keeps the lateral resolution, so the caller must
 //!   give the pitch ([`crate::DecodeOptions::lateral_pitch_m`]).
-//! - `DataSign` 1 means "inverted", but the conversion formula has no sign. The heights are left as
-//!   the formula gives them and the metadata carries the flag `[unverified]`.
+//! - `DataSign` 1 means "inverted", but the guide does not say whether the stored numbers have been
+//!   turned already, so a peak could be a valley. ASCII and XYZ files with the flag are refused. The
+//!   guide does not say where the binary header keeps the flag: the metadata of every `.dat` map
+//!   says that it was not read.
 //! - The XYZ example counts 412 columns and 413 rows where its header line says `413 412`. The
 //!   coordinates of the points decide; the header may name the two sizes in either order.
 
@@ -127,6 +129,8 @@ pub fn parse_dat(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     let end = start + phase;
 
     let mut meta = Meta::default();
+    let sign = b"not read: an inverted map would have peaks and valleys exchanged";
+    meta.put(budget, Position::byte(0), "zygo.data_sign", sign)?;
     let rest = bytes.get(end..).unwrap_or_default();
     if !rest.is_empty() {
         if signature(rest)?.is_none() {
@@ -217,7 +221,10 @@ fn text_header(
         meta.put(budget, line.at(), key, raw.strip_suffix(b"\"").unwrap_or(raw))?;
     }
     if int(l11, 7)? != 0 {
-        meta.put(budget, l11.at(), "zygo.data_sign", b"inverted, not applied")?;
+        return Err(SurfaceError::UndocumentedLayout {
+            format,
+            reason: "the guide does not say whether inverted data are stored inverted",
+        });
     }
     let (origin, size) = ([int(l4, 0)?, int(l4, 1)?], [int(l4, 2)?, int(l4, 3)?]);
     Ok(TextHeader { intensity, origin, size, scale, pitch, meta })

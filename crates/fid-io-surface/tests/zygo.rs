@@ -54,6 +54,9 @@ fn check(got: SurfaceMap, format: SurfaceFormat) {
 
 #[test]
 fn binary_files_of_all_three_header_formats() {
+    // Where the header keeps the sign of the data is not documented, and the map says so.
+    let sign = map(read(&format_2()).unwrap()).metadata["zygo.data_sign"].as_display().to_string();
+    assert!(sign.starts_with("not read"), "{sign}");
     check(map(read(&format_2()).unwrap()), SurfaceFormat::ZygoDat);
     let scaled = |by: i32| PHASE.map(|v| if v == VOID { i32::MAX } else { v * by });
     check(map(read(&dat(0x881B_036F, 1, 834, 1, &scaled(8))).unwrap()), SurfaceFormat::ZygoDat);
@@ -155,7 +158,8 @@ fn text_files_give_the_same_map() {
         check(map(read(unknown.as_bytes()).unwrap()), format);
         assert_eq!(read(text.as_bytes()).unwrap_err(), SurfaceError::LateralPitchConflict(format));
         let inverted = text.replace("0 0 20 1 0 0 0 0 0", "0 0 20 1 0 0 0 1 0");
-        assert!(map(read_text(inverted.as_bytes()).unwrap()).metadata.contains_key("zygo.data_sign"));
+        let refused = read_text(inverted.as_bytes()).unwrap_err();
+        assert!(matches!(refused, SurfaceError::UndocumentedLayout { format: f, .. } if f == format));
     }
     // The guide's own XYZ example names the sizes the other way round.
     let swapped = map(read_text(xyz().replace("\n0 0 3 2\n", "\n0 0 2 3\n").as_bytes()).unwrap());
