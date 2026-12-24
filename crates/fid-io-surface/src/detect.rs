@@ -1,15 +1,22 @@
 //! Content-signature and extension detection for surface & optical metrology formats (`D-068`).
+//!
+//! Signatures come from the documents named in the reader modules and in
+//! [`crate::undocumented`]. Three have no document behind them and are used only to say *which*
+//! format is refused `[unverified]`: `AliconaImaging`, `VK6_` / `VK7_`, and ZIP for `.vk6` /
+//! `.vk7` / `.plux` (the last seen in a published sample file).
+
+use crate::bcr;
 
 /// Recognized surface texture and optical profilometry formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SurfaceFormat {
-    /// ISO 25178-71 Surfstand ASCII (`aISO-1.0` / `aBCR-1.0` style header).
+    /// ISO 25178-71 ASCII (`aISO-1.0`, `aBCR-1.0`).
     SdfAscii,
-    /// ISO 25178-71 Surfstand binary (`bISO-1.0`).
+    /// ISO 25178-71 binary (`bISO-1.0`, `bBCR-1.0`).
     SdfBinary,
-    /// ISO 25178-72 OpenGPS `.x3p` (ZIP containing `main.xml` + binary height/profile data).
+    /// ISO 25178-72 `.x3p` (ZIP containing `main.xml` and usually binary data).
     X3p,
-    /// Digital Surf MountainsMap `.sur` (`DIGITAL SURF` binary header).
+    /// Digital Surf MountainsMap `.sur` / `.pro`.
     DigitalSurfSur,
     /// BCR-STM 16-bit integer `.bcr`.
     Bcr,
@@ -19,23 +26,33 @@ pub enum SurfaceFormat {
     GwyddionGwy,
     /// Zygo MetroPro binary `.dat`.
     ZygoDat,
+    /// Zygo MetroPro ASCII data file.
+    ZygoAscii,
+    /// Zygo MetroPro XYZ data file.
+    ZygoXyz,
     /// Zygo Mx `.datx` (HDF5 container).
     ZygoDatx,
-    /// Keyence laser scanning microscope `.vk3`/`.vk4`/`.vk6`/`.vk7` (`VK4_`/`VK6_` or ZIP).
+    /// Keyence laser scanning microscope `.vk3` / `.vk4` / `.vk6` / `.vk7`.
     KeyenceVk,
-    /// Alicona InfiniteFocus `.al3d` (`AliconaImaging` header).
+    /// Alicona InfiniteFocus `.al3d`.
     AliconaAl3d,
     /// Sensofar `.plu` / `.plux`.
     SensofarPlu,
-    /// Bruker / Veeco Wyko `.opd` / `.asc` or NanoScope `.spm`.
-    BrukerSurface,
+    /// Wyko Vision binary `.opd`.
+    WykoOpd,
+    /// Wyko Vision ASCII `.asc`.
+    WykoAscii,
+    /// Bruker / Veeco NanoScope `.spm`.
+    NanoScope,
     /// Taylor Hobson stylus `.prf`.
     TaylorHobsonPrf,
-    /// Mahr / Mitutoyo `.smd` / `.s3d`.
-    MahrSmd,
+    /// ISO 5436-2 softgauge `.smd`.
+    Smd,
+    /// `.s3d`.
+    S3d,
     /// Olympus LEXT `.ols` / `.lext`.
     OlympusOls,
-    /// Nanofocus `.nms` or Park Systems PSIA `.tiff`.
+    /// Nanofocus `.nms` (closed; plugin only).
     OpticalVendorOther,
 }
 
@@ -51,13 +68,18 @@ impl SurfaceFormat {
             SurfaceFormat::Bcrf => "surface.bcrf",
             SurfaceFormat::GwyddionGwy => "surface.gwy",
             SurfaceFormat::ZygoDat => "surface.zygo.dat",
+            SurfaceFormat::ZygoAscii => "surface.zygo.ascii",
+            SurfaceFormat::ZygoXyz => "surface.zygo.xyz",
             SurfaceFormat::ZygoDatx => "surface.zygo.datx",
             SurfaceFormat::KeyenceVk => "surface.keyence.vk",
             SurfaceFormat::AliconaAl3d => "surface.alicona.al3d",
             SurfaceFormat::SensofarPlu => "surface.sensofar.plu",
-            SurfaceFormat::BrukerSurface => "surface.bruker",
+            SurfaceFormat::WykoOpd => "surface.wyko.opd",
+            SurfaceFormat::WykoAscii => "surface.wyko.ascii",
+            SurfaceFormat::NanoScope => "surface.nanoscope.spm",
             SurfaceFormat::TaylorHobsonPrf => "surface.taylor_hobson.prf",
-            SurfaceFormat::MahrSmd => "surface.mahr.smd",
+            SurfaceFormat::Smd => "surface.smd",
+            SurfaceFormat::S3d => "surface.s3d",
             SurfaceFormat::OlympusOls => "surface.olympus.ols",
             SurfaceFormat::OpticalVendorOther => "surface.optical.other",
         }
@@ -66,6 +88,11 @@ impl SurfaceFormat {
     /// True if this format is closed/NDA-encrypted and must route to `fid-io-plugin` (`D-068`).
     pub const fn requires_plugin(self) -> bool {
         matches!(self, SurfaceFormat::OpticalVendorOther)
+    }
+
+    /// True if the reader needs [`crate::DecodeOptions::lateral_pitch_m`].
+    pub const fn needs_lateral_pitch(self) -> bool {
+        matches!(self, SurfaceFormat::ZygoDat | SurfaceFormat::WykoAscii | SurfaceFormat::NanoScope)
     }
 }
 
@@ -78,6 +105,40 @@ pub struct FormatDetection {
     pub by_magic: bool,
 }
 
+/// Leading bytes that name one format by themselves.
+const SIGNATURES: &[(&[u8], SurfaceFormat)] = &[
+    (b"aISO-1.0", SurfaceFormat::SdfAscii),
+    (b"aBCR-1.0", SurfaceFormat::SdfAscii),
+    // The version field of the profile files NIST publishes.
+    (b"aB46-1.0", SurfaceFormat::SdfAscii),
+    (b"bISO-1.0", SurfaceFormat::SdfBinary),
+    (b"bBCR-1.0", SurfaceFormat::SdfBinary),
+    (b"DIGITAL SURF", SurfaceFormat::DigitalSurfSur),
+    (b"DSCOMPRESSED", SurfaceFormat::DigitalSurfSur),
+    (b"GWYP", SurfaceFormat::GwyddionGwy),
+    (b"\x88\x1B\x03\x6F", SurfaceFormat::ZygoDat),
+    (b"\x88\x1B\x03\x70", SurfaceFormat::ZygoDat),
+    (b"\x88\x1B\x03\x71", SurfaceFormat::ZygoDat),
+    (b"Zygo ASCII Data File", SurfaceFormat::ZygoAscii),
+    (b"Zygo XYZ Data File", SurfaceFormat::ZygoXyz),
+    (b"Wyko ASCII Data File", SurfaceFormat::WykoAscii),
+    (b"\\*File list", SurfaceFormat::NanoScope),
+    (b"ISO 5436", SurfaceFormat::Smd),
+    (b"VK4_", SurfaceFormat::KeyenceVk),
+    (b"VK6_", SurfaceFormat::KeyenceVk),
+    (b"VK7_", SurfaceFormat::KeyenceVk),
+    (b"AliconaImaging", SurfaceFormat::AliconaAl3d),
+];
+
+/// Containers that hold many kinds of file: the extension must name the format.
+const CONTAINERS: &[(&[u8], &str, SurfaceFormat)] = &[
+    (b"PK\x03\x04", "x3p", SurfaceFormat::X3p),
+    (b"PK\x03\x04", "plux", SurfaceFormat::SensofarPlu),
+    (b"PK\x03\x04", "vk6", SurfaceFormat::KeyenceVk),
+    (b"PK\x03\x04", "vk7", SurfaceFormat::KeyenceVk),
+    (b"\x89HDF\r\n\x1A\n", "datx", SurfaceFormat::ZygoDatx),
+];
+
 fn extension_lower(filename: &str) -> Option<String> {
     let (_, ext) = filename.rsplit_once('.')?;
     if ext.is_empty() || ext.len() > 16 {
@@ -86,63 +147,27 @@ fn extension_lower(filename: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
-/// Detects a surface format from leading bytes (up to 64 KiB inspected) and optional filename.
+/// Detects a surface format from its leading bytes and, failing that, the filename extension.
 pub fn detect_surface_format(bytes: &[u8], filename: Option<&str>) -> Option<FormatDetection> {
     let ext = filename.and_then(extension_lower);
-    let head = if bytes.len() > 4096 { &bytes[..4096] } else { bytes };
-
-    if head.starts_with(b"aISO-1.0") || head.starts_with(b"aBCR-1.0") {
-        return Some(FormatDetection { format: SurfaceFormat::SdfAscii, by_magic: true });
-    }
-    if head.starts_with(b"bISO-1.0") || head.starts_with(b"bBCR-1.0") {
-        return Some(FormatDetection { format: SurfaceFormat::SdfBinary, by_magic: true });
-    }
-    if head.starts_with(b"fileformat = bcrstm\n")
-        || head.starts_with(b"fileformat = bcrstm\r\n")
-        || head.starts_with(b"fileformat=bcrstm")
-    {
-        return Some(FormatDetection { format: SurfaceFormat::Bcr, by_magic: true });
-    }
-    if head.starts_with(b"fileformat = bcrf\n")
-        || head.starts_with(b"fileformat = bcrf\r\n")
-        || head.starts_with(b"fileformat=bcrf")
-    {
-        return Some(FormatDetection { format: SurfaceFormat::Bcrf, by_magic: true });
-    }
-    if head.starts_with(b"DIGITAL SURF") {
-        return Some(FormatDetection { format: SurfaceFormat::DigitalSurfSur, by_magic: true });
-    }
-    if head.starts_with(b"GWYP") {
-        return Some(FormatDetection { format: SurfaceFormat::GwyddionGwy, by_magic: true });
-    }
-    if head.starts_with(b"AliconaImaging") {
-        return Some(FormatDetection { format: SurfaceFormat::AliconaAl3d, by_magic: true });
-    }
-    if head.starts_with(b"VK4_") || head.starts_with(b"VK6_") || head.starts_with(b"VK7_") {
-        return Some(FormatDetection { format: SurfaceFormat::KeyenceVk, by_magic: true });
-    }
-    if head.starts_with(&[0x89, b'H', b'D', b'F', 0x0D, 0x0A, 0x1A, 0x0A]) && ext.as_deref() == Some("datx") {
-        return Some(FormatDetection { format: SurfaceFormat::ZygoDatx, by_magic: true });
-    }
-    if head.starts_with(b"PK\x03\x04") {
-        match ext.as_deref() {
-            Some("x3p") => return Some(FormatDetection { format: SurfaceFormat::X3p, by_magic: true }),
-            Some("plux") => return Some(FormatDetection { format: SurfaceFormat::SensofarPlu, by_magic: true }),
-            Some("vk6") | Some("vk7") => {
-                return Some(FormatDetection { format: SurfaceFormat::KeyenceVk, by_magic: true });
-            }
-            _ => {}
-        }
-    }
-    if head.starts_with(b"\\*File list") {
-        return Some(FormatDetection { format: SurfaceFormat::BrukerSurface, by_magic: true });
+    let magic = SIGNATURES
+        .iter()
+        .find(|(sig, _)| bytes.starts_with(sig))
+        .map(|&(_, format)| format)
+        .or_else(|| bcr::sniff(bytes))
+        .or_else(|| {
+            let found = CONTAINERS.iter().find(|(sig, e, _)| bytes.starts_with(sig) && ext.as_deref() == Some(*e));
+            found.map(|&(_, _, format)| format)
+        });
+    if let Some(format) = magic {
+        return Some(FormatDetection { format, by_magic: true });
     }
 
-    // Extension fallback for formats without unambiguous leading ASCII magic.
-    let fmt = match ext.as_deref()? {
+    // Extension fallback. A reader still checks the content.
+    let format = match ext.as_deref()? {
         "sdf" => SurfaceFormat::SdfAscii,
         "x3p" => SurfaceFormat::X3p,
-        "sur" => SurfaceFormat::DigitalSurfSur,
+        "sur" | "pro" => SurfaceFormat::DigitalSurfSur,
         "bcr" => SurfaceFormat::Bcr,
         "bcrf" => SurfaceFormat::Bcrf,
         "gwy" => SurfaceFormat::GwyddionGwy,
@@ -151,12 +176,14 @@ pub fn detect_surface_format(bytes: &[u8], filename: Option<&str>) -> Option<For
         "vk3" | "vk4" | "vk6" | "vk7" => SurfaceFormat::KeyenceVk,
         "al3d" => SurfaceFormat::AliconaAl3d,
         "plu" | "plux" => SurfaceFormat::SensofarPlu,
-        "opd" | "spm" => SurfaceFormat::BrukerSurface,
+        "opd" => SurfaceFormat::WykoOpd,
+        "spm" => SurfaceFormat::NanoScope,
         "prf" => SurfaceFormat::TaylorHobsonPrf,
-        "smd" | "s3d" => SurfaceFormat::MahrSmd,
+        "smd" => SurfaceFormat::Smd,
+        "s3d" => SurfaceFormat::S3d,
         "ols" | "lext" => SurfaceFormat::OlympusOls,
         "nms" => SurfaceFormat::OpticalVendorOther,
         _ => return None,
     };
-    Some(FormatDetection { format: fmt, by_magic: false })
+    Some(FormatDetection { format, by_magic: false })
 }

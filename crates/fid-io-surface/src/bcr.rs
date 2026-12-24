@@ -1,211 +1,230 @@
-//! Clean-room BCR-STM `.bcr` (16-bit signed integer) and `.bcrf` (32-bit float) reader.
+//! BCR-STM `.bcr` (16-bit integer) and `.bcrf` (32-bit float) height maps.
 //!
-//! Public BCR-STM format layout: fixed-length ASCII key=value header (`headersize`, default
-//! 2048 bytes) declaring `fileformat` (`bcrstm` or `bcrf`), `xpixels`, `ypixels`, `xlength`,
-//! `ylength`, `xyunit`, `zunit`, `bit2nm`, `intelmode`, and optional `voidpixels` sentinel,
-//! immediately followed by `xpixels * ypixels` samples.
+//! Document: Image Metrology, *SPIP 6 Reference Guide*, "BCR-STM File Format",
+//! <https://www.imagemet.com/WebHelp6/Content/Reference_Guide/BCR_STM_File_Format.htm>.
+//!
+//! What it says and this reader does:
+//! - `fileformat` is `bcrstm`, `bcrf`, `bcrstm_unicode` or `bcrf_unicode`. `headersize` counts
+//!   **characters** (2048 when absent); a Unicode character takes two bytes. The data follow
+//!   directly and end the file, so any other file length is refused.
+//! - `xunit`, `yunit` and `zunit` are separate; nm is the documented default of each.
+//! - `bit2nm` turns the integers into **nm**, whatever `zunit` says.
+//! - `xoffset` and `yoffset` are in nm.
+//! - Void is 32767 for integers and 3.402823466E+38 (the largest `f32`) for floats.
+//! - `intelmode` 1 is little endian, 0 big endian. No default is documented: it must be there.
+//! - `forcecurve = 1` and `data = xyscatter` are not height maps and are refused.
+//!
+//! Left open by the document `[unverified]`:
+//! - which row comes first: the map says [`RowOrder::FileOrderUnverified`];
+//! - whether `xlength` spans `xpixels` or `xpixels - 1` steps: read as `xpixels`;
+//! - the byte order of the Unicode header: only little endian (with or without a byte order mark
+//!   that `headersize` counts) is read.
 
-use std::collections::BTreeMap;
+use fid_io_reg::{Budget, IoError, Position};
 
-use fid_io_reg::{Budget, IoError, Position, UntrustedText};
+use crate::read::{bad, build_heights, byte_len, count, finite, height, once, per_metre, positive, take, Meta};
+use crate::{alloc_vec, checked_grid_cells, RowOrder, SurfaceFormat, SurfaceMap};
 
-use crate::{alloc_vec, checked_grid_cells, SurfaceFormat, SurfaceMap};
+const NM_PER_M: f64 = 1e9;
+const DEFAULT_HEADER_CHARS: usize = 2048;
+const MAX_HEADER_CHARS: usize = 65_536;
 
-const DEFAULT_HEADER_SIZE: usize = 2048;
-const MAX_HEADER_SIZE: usize = 65_536;
+/// How many bytes one header character takes, and how many mark the byte order.
+fn char_width(bytes: &[u8]) -> (usize, usize) {
+    match bytes {
+        [0xFF, 0xFE, ..] => (2, 2),
+        [b'f' | b'F', 0, ..] => (2, 0),
+        _ => (1, 0),
+    }
+}
+
+/// The header characters `0..chars`. Characters outside Latin-1 become `?`; no keyword or number
+/// has any.
+fn header_text(bytes: &[u8], chars: usize, budget: &mut Budget) -> Result<String, IoError> {
+    let (width, skip) = char_width(bytes);
+    let end = byte_len(chars, width, 0)?.min(bytes.len());
+    let raw = bytes.get(skip..end).unwrap_or_default();
+    // A Latin-1 character takes at most two bytes of UTF-8.
+    let buf: Vec<u8> = alloc_vec(raw.len().saturating_mul(2), budget, Position::byte(0))?;
+    let mut text = String::from_utf8(buf).unwrap_or_default();
+    if width == 1 {
+        match std::str::from_utf8(raw) {
+            Ok(s) => text.push_str(s),
+            Err(_) => text.extend(raw.iter().map(|&b| char::from(b))),
+        }
+    } else {
+        text.extend(raw.chunks_exact(2).map(|c| match c {
+            [lo, 0] => char::from(*lo),
+            [0xBC, 0x03] => '\u{3bc}',
+            _ => '?',
+        }));
+    }
+    Ok(text)
+}
+
+/// `key` and `value` of one header line; `None` for comments, padding and blank lines.
+fn field(line: &str) -> Option<(String, &str)> {
+    let line = line.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    if line.starts_with(['%', '#']) {
+        return None;
+    }
+    let (key, value) = line.split_once('=')?;
+    Some((key.trim().to_ascii_lowercase(), value.trim()))
+}
+
+fn file_format(value: &str) -> Option<(SurfaceFormat, usize)> {
+    // The document writes both `bcrstm_unicode` and `bcrstm Unicode`.
+    match value.to_ascii_lowercase().replace(' ', "_").as_str() {
+        "bcrstm" => Some((SurfaceFormat::Bcr, 1)),
+        "bcrf" => Some((SurfaceFormat::Bcrf, 1)),
+        "bcrstm_unicode" => Some((SurfaceFormat::Bcr, 2)),
+        "bcrf_unicode" => Some((SurfaceFormat::Bcrf, 2)),
+        _ => None,
+    }
+}
+
+/// Recognizes the first header line.
+pub(crate) fn sniff(bytes: &[u8]) -> Option<SurfaceFormat> {
+    let (width, skip) = char_width(bytes);
+    let raw = bytes.get(skip..)?;
+    let line: String = raw.chunks(width).take(64).filter_map(|c| c.first()).map(|&b| char::from(b)).collect();
+    let (key, value) = field(line.lines().next()?)?;
+    if key != "fileformat" {
+        return None;
+    }
+    file_format(value).map(|(format, _)| format)
+}
 
 /// Parses a BCR-STM `.bcr` or `.bcrf` height map into SI metres under `budget`.
 pub fn parse_bcr(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoError> {
     budget.charge_bytes(bytes.len() as u64)?;
-    if bytes.len() < 32 {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
-    }
-    let probe_len = bytes.len().min(MAX_HEADER_SIZE);
-    let probe = &bytes[..probe_len];
+    let (width, _) = char_width(bytes);
 
-    let mut header_size = DEFAULT_HEADER_SIZE;
-    let mut format: Option<SurfaceFormat> = None;
-    let mut nx: Option<u32> = None;
-    let mut ny: Option<u32> = None;
-    let mut xlength: Option<f64> = None;
-    let mut ylength: Option<f64> = None;
-    let mut xy_scale_m = 1e-9_f64; // BCR-STM default unit: nm
-    let mut z_scale_m = 1e-9_f64; // BCR-STM default unit: nm
-    let mut bit2nm = 1.0_f64;
-    let mut little_endian = true;
-    let mut metadata: BTreeMap<String, UntrustedText> = BTreeMap::new();
-
-    // First pass: extract `headersize` from ASCII prefix up to first NUL or `DEFAULT_HEADER_SIZE`.
-    let ascii_end = probe.iter().position(|&b| b == 0).unwrap_or(probe.len().min(DEFAULT_HEADER_SIZE));
-    let header_str = core::str::from_utf8(&probe[..ascii_end])
-        .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "bcr_invalid_header_utf8" })?;
-
-    for (idx, raw_line) in header_str.lines().enumerate() {
-        let line_no = (idx + 1) as u32;
-        let at = Position::line_col(0, line_no, 1);
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('%') || line.starts_with('#') {
-            continue;
+    // The header size is itself in the header, within the smallest header there is.
+    let mut chars = DEFAULT_HEADER_CHARS;
+    let probe = header_text(bytes, DEFAULT_HEADER_CHARS, budget)?;
+    if let Some((_, value)) = probe.lines().filter_map(field).find(|(key, _)| key == "headersize") {
+        chars = value.parse().map_err(|_| bad(0, "bcr_bad_headersize"))?;
+        if !(32..=MAX_HEADER_CHARS).contains(&chars) {
+            return Err(bad(0, "bcr_headersize_out_of_range"));
         }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let key = k.trim().to_ascii_lowercase();
-        let val = v.trim();
+    }
+    let header_bytes = byte_len(chars, width, 0)?;
+    let text = header_text(bytes, chars, budget)?;
+
+    let mut format = None;
+    let (mut nx, mut ny) = (None, None);
+    let (mut xlength, mut ylength) = (None, None);
+    let (mut xunit, mut yunit, mut zunit) = (None, None, None);
+    let (mut xoffset, mut yoffset) = (None, None);
+    let mut bit2nm = None;
+    let mut little_endian = None;
+    let mut meta = Meta::default();
+    for (i, line) in text.lines().enumerate() {
+        let at = Position::line_col(0, u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1), 1);
+        let err = |reason| IoError::Malformed { at, reason };
+        let Some((key, val)) = field(line) else { continue };
+        let unit = || per_metre(val).ok_or(err("bcr_unit_is_not_a_length"));
         match key.as_str() {
-            "fileformat" => {
-                format = match val.to_ascii_lowercase().as_str() {
-                    "bcrstm" => Some(SurfaceFormat::Bcr),
-                    "bcrf" => Some(SurfaceFormat::Bcrf),
-                    _ => return Err(IoError::Malformed { at, reason: "bcr_unknown_fileformat" }),
-                };
-            }
-            "headersize" => {
-                let hs = val.parse::<usize>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_headersize" })?;
-                if !(32..=MAX_HEADER_SIZE).contains(&hs) {
-                    return Err(IoError::Malformed { at, reason: "bcr_headersize_out_of_range" });
-                }
-                header_size = hs;
-            }
-            "xpixels" => {
-                nx = Some(val.parse::<u32>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_xpixels" })?);
-            }
-            "ypixels" => {
-                ny = Some(val.parse::<u32>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_ypixels" })?);
-            }
-            "xlength" => {
-                let x = val.parse::<f64>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_xlength" })?;
-                if !(x.is_finite() && x > 0.0) {
-                    return Err(IoError::Malformed { at, reason: "bcr_bad_xlength" });
-                }
-                xlength = Some(x);
-            }
-            "ylength" => {
-                let y = val.parse::<f64>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_ylength" })?;
-                if !(y.is_finite() && y > 0.0) {
-                    return Err(IoError::Malformed { at, reason: "bcr_bad_ylength" });
-                }
-                ylength = Some(y);
-            }
-            "xyunit" | "xunit" => {
-                xy_scale_m = unit_to_metres(val).ok_or(IoError::Malformed { at, reason: "bcr_bad_xyunit" })?;
-            }
-            "zunit" => {
-                z_scale_m = unit_to_metres(val).ok_or(IoError::Malformed { at, reason: "bcr_bad_zunit" })?;
-            }
+            "fileformat" => once(&mut format, file_format(val).ok_or(err("bcr_unknown_fileformat"))?, at)?,
+            "xpixels" => once(&mut nx, count(val, at, "bcr_bad_xpixels")?, at)?,
+            "ypixels" => once(&mut ny, count(val, at, "bcr_bad_ypixels")?, at)?,
+            "xlength" => once(&mut xlength, positive(val, at, "bcr_bad_xlength")?, at)?,
+            "ylength" => once(&mut ylength, positive(val, at, "bcr_bad_ylength")?, at)?,
+            "xunit" => once(&mut xunit, unit()?, at)?,
+            "yunit" => once(&mut yunit, unit()?, at)?,
+            "zunit" => once(&mut zunit, unit()?, at)?,
+            // Not in the document. Ignoring it would fall back to nm in silence.
+            "xyunit" => return Err(err("bcr_undocumented_xyunit")),
+            "xoffset" => once(&mut xoffset, finite(val, at, "bcr_bad_xoffset")?, at)?,
+            "yoffset" => once(&mut yoffset, finite(val, at, "bcr_bad_yoffset")?, at)?,
             "bit2nm" => {
-                let b = val.parse::<f64>().map_err(|_| IoError::Malformed { at, reason: "bcr_bad_bit2nm" })?;
-                if !(b.is_finite() && b != 0.0) {
-                    return Err(IoError::Malformed { at, reason: "bcr_bad_bit2nm" });
+                let scale = finite(val, at, "bcr_bad_bit2nm")?;
+                if scale == 0.0 {
+                    return Err(err("bcr_bad_bit2nm"));
                 }
-                bit2nm = b;
+                once(&mut bit2nm, scale, at)?;
             }
             "intelmode" => {
-                little_endian = match val {
+                let mode = match val {
                     "1" => true,
                     "0" => false,
-                    _ => return Err(IoError::Malformed { at, reason: "bcr_bad_intelmode" }),
+                    _ => return Err(err("bcr_bad_intelmode")),
                 };
+                once(&mut little_endian, mode, at)?;
             }
-            "comment" | "manufacid" | "createdate" => {
-                metadata.insert(key, UntrustedText::new(val));
+            "forcecurve" if val != "0" => return Err(err("bcr_force_curves_are_not_a_map")),
+            "data" => return Err(err("bcr_scatter_data_are_not_a_map")),
+            "voidpixels" | "starttime" | "xlabel" | "ylabel" | "zlabel" => {
+                meta.put(budget, at, &key, val.as_bytes())?;
             }
+            // The document says unknown parameters are ignored.
             _ => {}
         }
     }
 
-    let format = format.ok_or(IoError::Malformed { at: Position::byte(0), reason: "bcr_missing_fileformat" })?;
-    let nx = nx.ok_or(IoError::Malformed { at: Position::byte(0), reason: "bcr_missing_xpixels" })?;
-    let ny = ny.ok_or(IoError::Malformed { at: Position::byte(0), reason: "bcr_missing_ypixels" })?;
-    let xlength = xlength.ok_or(IoError::Malformed { at: Position::byte(0), reason: "bcr_missing_xlength" })?;
-    let ylength = ylength.ok_or(IoError::Malformed { at: Position::byte(0), reason: "bcr_missing_ylength" })?;
-
-    if bytes.len() < header_size {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
+    let (format, declared_width) = format.ok_or(bad(0, "bcr_missing_fileformat"))?;
+    if declared_width != width {
+        return Err(bad(0, "bcr_character_width_mismatch"));
     }
-    let n_cells = checked_grid_cells(nx, ny, Position::byte(header_size as u64))?;
-    let elem_bytes = match format {
-        SurfaceFormat::Bcr => 2usize,
-        SurfaceFormat::Bcrf => 4usize,
-        _ => return Err(IoError::Malformed { at: Position::byte(0), reason: "bcr_unknown_fileformat" }),
+    let nx = nx.ok_or(bad(0, "bcr_missing_xpixels"))?;
+    let ny = ny.ok_or(bad(0, "bcr_missing_ypixels"))?;
+    let xlength = xlength.ok_or(bad(0, "bcr_missing_xlength"))?;
+    let ylength = ylength.ok_or(bad(0, "bcr_missing_ylength"))?;
+    let little_endian = little_endian.ok_or(bad(0, "bcr_missing_intelmode"))?;
+    let integers = format == SurfaceFormat::Bcr;
+    let (scale, z_per_m) = if integers {
+        (bit2nm.ok_or(bad(0, "bcr_missing_bit2nm"))?, NM_PER_M)
+    } else {
+        (1.0, zunit.unwrap_or(NM_PER_M))
     };
-    let payload_bytes = n_cells
-        .checked_mul(elem_bytes)
-        .ok_or(IoError::Malformed { at: Position::byte(header_size as u64), reason: "grid_overflow" })?;
-    let payload_end = header_size
-        .checked_add(payload_bytes)
-        .ok_or(IoError::Malformed { at: Position::byte(header_size as u64), reason: "grid_overflow" })?;
-    if bytes.len() < payload_end {
+
+    let n = checked_grid_cells(nx, ny, Position::byte(0))?;
+    let sample = if integers { 2 } else { 4 };
+    let end = header_bytes.checked_add(byte_len(n, sample, 0)?).ok_or(bad(0, "grid_overflow"))?;
+    if bytes.len() < end {
         return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
     }
-
-    let dx_m = (xlength * xy_scale_m) / f64::from(nx);
-    let dy_m = (ylength * xy_scale_m) / f64::from(ny);
+    if bytes.len() > end {
+        return Err(bad(end, "bcr_surplus_data"));
+    }
+    let dx_m = xlength / f64::from(nx) / xunit.unwrap_or(NM_PER_M);
+    let dy_m = ylength / f64::from(ny) / yunit.unwrap_or(NM_PER_M);
+    let x_offset_m = xoffset.unwrap_or(0.0) / NM_PER_M;
+    let y_offset_m = yoffset.unwrap_or(0.0) / NM_PER_M;
     if !(dx_m.is_finite() && dx_m > 0.0 && dy_m.is_finite() && dy_m > 0.0) {
-        return Err(IoError::Malformed { at: Position::byte(0), reason: "bcr_non_finite_spacing" });
+        return Err(bad(0, "bcr_bad_spacing"));
     }
 
-    budget.charge_elements(n_cells as u64, Position::byte(header_size as u64))?;
-    let mut heights_m: Vec<Option<f64>> = alloc_vec(n_cells, budget, Position::byte(header_size as u64))?;
-    let payload = &bytes[header_size..payload_end];
-
-    let total_z_scale = match format {
-        SurfaceFormat::Bcr => bit2nm * z_scale_m,
-        SurfaceFormat::Bcrf => z_scale_m,
-        _ => z_scale_m,
-    };
-
-    for (idx, chunk) in payload.chunks_exact(elem_bytes).enumerate() {
-        let at = Position::byte((header_size + idx * elem_bytes) as u64);
-        let sample = match format {
-            SurfaceFormat::Bcr => {
-                let raw = if little_endian {
-                    i16::from_le_bytes([chunk[0], chunk[1]])
-                } else {
-                    i16::from_be_bytes([chunk[0], chunk[1]])
-                };
-                if raw == i16::MAX {
-                    None
-                } else {
-                    Some(f64::from(raw) * total_z_scale)
-                }
+    let heights_m = build_heights(n, Position::byte(header_bytes as u64), budget, |i| {
+        let off = header_bytes + i * sample;
+        let raw = if integers {
+            let b = take::<2>(bytes, off)?;
+            let v = if little_endian { i16::from_le_bytes(b) } else { i16::from_be_bytes(b) };
+            if v == i16::MAX {
+                return Ok(None);
             }
-            SurfaceFormat::Bcrf => {
-                let raw = if little_endian {
-                    f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-                } else {
-                    f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-                };
-                // BCRF void sentinel is ~1.7014118219281863e38 or NaN.
-                if raw.is_nan() || raw.abs() > 1.7e38_f32 {
-                    None
-                } else if !raw.is_finite() {
-                    return Err(IoError::Malformed { at, reason: "bcr_non_finite_sample" });
-                } else {
-                    Some(f64::from(raw) * total_z_scale)
-                }
+            f64::from(v)
+        } else {
+            let b = take::<4>(bytes, off)?;
+            let v = if little_endian { f32::from_le_bytes(b) } else { f32::from_be_bytes(b) };
+            if v == f32::MAX {
+                return Ok(None);
             }
-            _ => None,
+            f64::from(v)
         };
-        if let Some(z) = sample {
-            if !z.is_finite() {
-                return Err(IoError::Malformed { at, reason: "bcr_sample_overflow" });
-            }
-        }
-        heights_m.push(sample);
-    }
-
-    Ok(SurfaceMap { format, nx, ny, dx_m, dy_m, x_offset_m: 0.0, y_offset_m: 0.0, heights_m, metadata })
-}
-
-fn unit_to_metres(unit: &str) -> Option<f64> {
-    match unit.trim().to_ascii_lowercase().as_str() {
-        "m" => Some(1.0),
-        "mm" => Some(1e-3),
-        "um" | "µm" | "μm" => Some(1e-6),
-        "nm" => Some(1e-9),
-        "pm" => Some(1e-12),
-        "a" | "å" | "angstrom" => Some(1e-10),
-        _ => None,
-    }
+        height(raw * scale / z_per_m, Position::byte(off as u64))
+    })?;
+    Ok(SurfaceMap {
+        format,
+        nx,
+        ny,
+        dx_m,
+        dy_m,
+        x_offset_m,
+        y_offset_m,
+        row_order: RowOrder::FileOrderUnverified,
+        heights_m,
+        metadata: meta.0,
+    })
 }

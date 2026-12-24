@@ -6,23 +6,27 @@
 //! crates; [`SurfaceMap::preview_stats`] computes an explicitly non-record ingest preview
 //! (`interpretation: provisional` per `D-045`).
 //!
-//! # Implemented Clean-Room Formats
-//! - **ISO 25178-71 `.sdf`** (Surfstand ASCII `aISO-1.0` and binary `bISO-1.0` int16/int32/f32/f64): [`sdf`]
-//! - **BCR-STM `.bcr` / `.bcrf`** (16-bit integer and 32-bit IEEE-754 height maps): [`bcr`]
-//! - **Format sniffer** covering 16 surface & optical metrology formats (including plugin-routed
-//!   closed/NDA vendor formats): [`detect`]
+//! # Formats
+//! | Format | Module | Read |
+//! |---|---|---|
+//! | ISO 25178-71 `.sdf`, ASCII and binary | [`sdf`] | maps and profiles |
+//! | BCR-STM `.bcr` / `.bcrf`, ASCII and Unicode header | [`bcr`] | maps |
+//! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
-//! # Remaining Formats Queued Under `D-068`
-//! - Open/ISO containers: ISO 25178-72 `.x3p` (ZIP + `main.xml` + binary height/profile via
-//!   existing workspace `flate2` + `crc32fast` + `fid-xml`), Gwyddion `.gwy`.
-//! - Documented vendor formats (verify clean-room public specification first): Digital Surf `.sur`,
-//!   Zygo `.dat`/`.datx`, Keyence `.vk3`/`.vk4`/`.vk6`/`.vk7`, Alicona `.al3d`, Sensofar
-//!   `.plu`/`.plux`, Bruker/Wyko `.opd`/`.asc`/`.spm`, Taylor Hobson `.prf`, Mahr/Mitutoyo
-//!   `.smd`/`.s3d`, Olympus `.ols`/`.lext`, Nanofocus `.nms`, Park PSIA `.tiff`.
+//! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
+//! its document and marks what the document leaves open with `[unverified]`.
+//!
+//! # Orientation
+//! [`SurfaceMap::heights_m`] is row-major, X fastest, X to the right. Row 0 is the **top row seen
+//! from above**. A reader whose format stores the bottom row first turns the rows around. When the
+//! format's document does not say which row comes first, the file order is kept and
+//! [`SurfaceMap::row_order`] is [`RowOrder::FileOrderUnverified`].
 
 pub mod bcr;
 pub mod detect;
+mod read;
 pub mod sdf;
+pub mod undocumented;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -46,8 +50,21 @@ const PROFILE_DIGEST_TAG: &[u8] = b"MM-SURFACE-PROFILE-V1\0";
 pub enum SurfaceError {
     /// Underlying bounded-read harness error (`limit_exceeded`, `malformed`, `truncated_file`, etc.).
     Io(IoError),
-    /// The detected format is recognized by magic bytes/extension but not yet implemented in core.
-    UnimplementedFormat(SurfaceFormat),
+    /// The format (or this variant of it) is recognized, but no public document confirms its
+    /// layout, so it is not read (`D-068` rule 3).
+    UndocumentedLayout {
+        /// The recognized format.
+        format: SurfaceFormat,
+        /// Static text saying what is missing.
+        reason: &'static str,
+    },
+    /// The file holds heights, but its public documentation does not say where or in which unit
+    /// the lateral pitch is stored. The caller must give it in [`DecodeOptions::lateral_pitch_m`].
+    LateralPitchRequired(SurfaceFormat),
+    /// The caller gave a lateral pitch for a format that declares its own.
+    LateralPitchConflict(SurfaceFormat),
+    /// The caller gave a lateral pitch that is not positive and finite.
+    LateralPitchInvalid,
     /// The detected format is closed/NDA-only and must be dispatched via `fid-io-plugin` (`D-068`).
     PluginRequired(SurfaceFormat),
 }
@@ -57,7 +74,10 @@ impl SurfaceError {
     pub fn code(&self) -> &'static str {
         match self {
             SurfaceError::Io(e) => e.code(),
-            SurfaceError::UnimplementedFormat(_) => "unimplemented_format",
+            SurfaceError::UndocumentedLayout { .. } => "undocumented_layout",
+            SurfaceError::LateralPitchRequired(_) => "lateral_pitch_required",
+            SurfaceError::LateralPitchConflict(_) => "lateral_pitch_conflict",
+            SurfaceError::LateralPitchInvalid => "lateral_pitch_invalid",
             SurfaceError::PluginRequired(_) => "plugin_required",
         }
     }
@@ -67,9 +87,16 @@ impl fmt::Display for SurfaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SurfaceError::Io(e) => write!(f, "{e}"),
-            SurfaceError::UnimplementedFormat(fmt_id) => {
-                write!(f, "surface format `{}` is recognized but not yet implemented", fmt_id.id())
+            SurfaceError::UndocumentedLayout { format, reason } => {
+                write!(f, "surface format `{}` is recognized but not read: {reason}", format.id())
             }
+            SurfaceError::LateralPitchRequired(fmt_id) => {
+                write!(f, "surface format `{}` needs a lateral pitch from the caller", fmt_id.id())
+            }
+            SurfaceError::LateralPitchConflict(fmt_id) => {
+                write!(f, "surface format `{}` declares its own lateral pitch", fmt_id.id())
+            }
+            SurfaceError::LateralPitchInvalid => write!(f, "lateral pitch must be positive and finite"),
             SurfaceError::PluginRequired(fmt_id) => {
                 write!(f, "surface format `{}` requires a sandboxed fid-io-plugin reader", fmt_id.id())
             }
@@ -95,6 +122,46 @@ pub(crate) fn norm_zero(x: f64) -> f64 {
     }
 }
 
+/// Which row of the surface [`SurfaceMap::heights_m`] starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RowOrder {
+    /// Row 0 is the top row seen from above. The format's document says so.
+    TopFirst,
+    /// Rows are in file order. The format's document does not say whether that is top or bottom
+    /// first `[unverified]`, so the map may be mirrored in Y.
+    FileOrderUnverified,
+}
+
+impl RowOrder {
+    const fn tag(self) -> u8 {
+        match self {
+            RowOrder::TopFirst => 0,
+            RowOrder::FileOrderUnverified => 1,
+        }
+    }
+}
+
+/// Caller-supplied facts that some files do not carry in a documented way.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DecodeOptions {
+    /// Lateral pitch `[dx, dy]` in metres. Needed for the formats that answer
+    /// [`SurfaceError::LateralPitchRequired`]; refused for formats that declare their own.
+    pub lateral_pitch_m: Option<[f64; 2]>,
+}
+
+impl DecodeOptions {
+    /// The pitch for a format that does not declare one.
+    #[allow(dead_code)]
+    pub(crate) fn required_pitch(&self, format: SurfaceFormat) -> Result<[f64; 2], SurfaceError> {
+        let pitch = self.lateral_pitch_m.ok_or(SurfaceError::LateralPitchRequired(format))?;
+        if pitch.iter().all(|p| p.is_finite() && *p > 0.0) {
+            Ok(pitch)
+        } else {
+            Err(SurfaceError::LateralPitchInvalid)
+        }
+    }
+}
+
 /// Decoded areal surface height map normalized to SI metres (`z(x, y)` in row-major `y * nx + x`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceMap {
@@ -108,10 +175,13 @@ pub struct SurfaceMap {
     pub dx_m: f64,
     /// Lateral sample spacing along Y in metres (`> 0`, finite).
     pub dy_m: f64,
-    /// Optional origin X offset in metres.
+    /// X offset the file states, in metres (`0` when it states none). Its reference point is the
+    /// format's; see the reader module.
     pub x_offset_m: f64,
-    /// Optional origin Y offset in metres.
+    /// Y offset the file states, in metres (`0` when it states none).
     pub y_offset_m: f64,
+    /// Which row [`Self::heights_m`] starts with.
+    pub row_order: RowOrder,
     /// Row-major height samples in metres (`len == nx * ny`). `None` denotes an invalid/void pixel.
     pub heights_m: Vec<Option<f64>>,
     /// Untrusted file-derived provenance metadata (sorted by key for determinism).
@@ -144,37 +214,21 @@ pub struct PreviewStats {
 
 impl SurfaceMap {
     /// Computes the deterministic `D0` canonical ingest digest (`fid-kci::kci::Sha256`, `D-062`).
+    ///
+    /// The source format is not part of the digest: the same map with the same metadata has the
+    /// same digest whichever file format it came from.
     pub fn canonical_digest(&self) -> Digest {
         let mut h = Sha256::new();
         h.update(MAP_DIGEST_TAG);
-        let id = self.format.id().as_bytes();
-        h.update(&(id.len() as u32).to_le_bytes());
-        h.update(id);
         h.update(&self.nx.to_le_bytes());
         h.update(&self.ny.to_le_bytes());
         h.update(&norm_zero(self.dx_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.dy_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.x_offset_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.y_offset_m).to_bits().to_le_bytes());
-        h.update(&(self.heights_m.len() as u64).to_le_bytes());
-        for &cell in &self.heights_m {
-            match cell {
-                Some(z) => {
-                    h.update(&[1u8]);
-                    h.update(&norm_zero(z).to_bits().to_le_bytes());
-                }
-                None => h.update(&[0u8]),
-            }
-        }
-        h.update(&(self.metadata.len() as u64).to_le_bytes());
-        for (k, v) in &self.metadata {
-            let kb = k.as_bytes();
-            let vb = v.as_display().to_string();
-            h.update(&(kb.len() as u32).to_le_bytes());
-            h.update(kb);
-            h.update(&(vb.len() as u32).to_le_bytes());
-            h.update(vb.as_bytes());
-        }
+        h.update(&[self.row_order.tag()]);
+        hash_heights(&mut h, &self.heights_m);
+        hash_metadata(&mut h, &self.metadata);
         Digest::from_bytes(h.finish())
     }
 
@@ -239,6 +293,8 @@ pub struct Profile1D {
     pub format: SurfaceFormat,
     /// Lateral sample spacing along the trace in metres (`> 0`, finite).
     pub dx_m: f64,
+    /// Position of the first sample along the trace in metres (`0` when the file states none).
+    pub x_offset_m: f64,
     /// Height samples along the trace in metres (`None` = invalid/drop-out).
     pub heights_m: Vec<Option<f64>>,
     /// Untrusted file-derived provenance metadata.
@@ -247,24 +303,41 @@ pub struct Profile1D {
 
 impl Profile1D {
     /// Computes the deterministic `D0` canonical ingest digest (`fid-kci::kci::Sha256`, `D-062`).
+    ///
+    /// The source format is not part of the digest; the metadata is.
     pub fn canonical_digest(&self) -> Digest {
         let mut h = Sha256::new();
         h.update(PROFILE_DIGEST_TAG);
-        let id = self.format.id().as_bytes();
-        h.update(&(id.len() as u32).to_le_bytes());
-        h.update(id);
         h.update(&norm_zero(self.dx_m).to_bits().to_le_bytes());
-        h.update(&(self.heights_m.len() as u64).to_le_bytes());
-        for &cell in &self.heights_m {
-            match cell {
-                Some(z) => {
-                    h.update(&[1u8]);
-                    h.update(&norm_zero(z).to_bits().to_le_bytes());
-                }
-                None => h.update(&[0u8]),
-            }
-        }
+        h.update(&norm_zero(self.x_offset_m).to_bits().to_le_bytes());
+        hash_heights(&mut h, &self.heights_m);
+        hash_metadata(&mut h, &self.metadata);
         Digest::from_bytes(h.finish())
+    }
+}
+
+fn hash_heights(h: &mut Sha256, heights: &[Option<f64>]) {
+    h.update(&(heights.len() as u64).to_le_bytes());
+    for &cell in heights {
+        match cell {
+            Some(z) => {
+                h.update(&[1u8]);
+                h.update(&norm_zero(z).to_bits().to_le_bytes());
+            }
+            None => h.update(&[0u8]),
+        }
+    }
+}
+
+fn hash_metadata(h: &mut Sha256, metadata: &BTreeMap<String, UntrustedText>) {
+    h.update(&(metadata.len() as u64).to_le_bytes());
+    for (k, v) in metadata {
+        let kb = k.as_bytes();
+        let vb = v.as_display().to_string();
+        h.update(&(kb.len() as u64).to_le_bytes());
+        h.update(kb);
+        h.update(&(vb.len() as u64).to_le_bytes());
+        h.update(vb.as_bytes());
     }
 }
 
@@ -277,14 +350,34 @@ pub enum SurfaceData {
     Profile(Profile1D),
 }
 
-/// Auto-detects format from `bytes` (and optional `filename`) and decodes under `budget`.
+/// Auto-detects format from `bytes` (and optional `filename`) and decodes under `budget` with
+/// default [`DecodeOptions`].
 pub fn decode_surface(bytes: &[u8], filename: Option<&str>, budget: &mut Budget) -> Result<SurfaceData, SurfaceError> {
-    let det = detect_surface_format(bytes, filename).ok_or(SurfaceError::Io(IoError::FormatUnknown))?;
-    match det.format {
-        SurfaceFormat::SdfAscii | SurfaceFormat::SdfBinary => Ok(SurfaceData::Map(sdf::parse_sdf(bytes, budget)?)),
+    decode_surface_with(bytes, filename, &DecodeOptions::default(), budget)
+}
+
+/// Auto-detects format from `bytes` (and optional `filename`) and decodes under `budget`.
+pub fn decode_surface_with(
+    bytes: &[u8],
+    filename: Option<&str>,
+    options: &DecodeOptions,
+    budget: &mut Budget,
+) -> Result<SurfaceData, SurfaceError> {
+    let format = detect_surface_format(bytes, filename).ok_or(SurfaceError::Io(IoError::FormatUnknown))?.format;
+    if format.requires_plugin() {
+        return Err(SurfaceError::PluginRequired(format));
+    }
+    if let Some(reason) = undocumented::reason(format) {
+        return Err(SurfaceError::UndocumentedLayout { format, reason });
+    }
+    if options.lateral_pitch_m.is_some() && !format.needs_lateral_pitch() {
+        return Err(SurfaceError::LateralPitchConflict(format));
+    }
+    match format {
+        SurfaceFormat::SdfAscii | SurfaceFormat::SdfBinary => Ok(sdf::parse_sdf(bytes, budget)?),
         SurfaceFormat::Bcr | SurfaceFormat::Bcrf => Ok(SurfaceData::Map(bcr::parse_bcr(bytes, budget)?)),
-        fmt if fmt.requires_plugin() => Err(SurfaceError::PluginRequired(fmt)),
-        fmt => Err(SurfaceError::UnimplementedFormat(fmt)),
+        // MORE-FORMATS
+        _ => Err(SurfaceError::Io(IoError::FormatUnknown)),
     }
 }
 

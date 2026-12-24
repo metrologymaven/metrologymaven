@@ -1,337 +1,335 @@
-//! Clean-room ISO 25178-71 Surfstand `.sdf` (ASCII `aISO-1.0` & binary `bISO-1.0`) reader and writer.
+//! ISO 25178-71 `.sdf` surface data files, ASCII and binary: reader, and a binary writer.
 //!
-//! Reference layout (public Surfstand / ISO 25178-71 conventions; clean-room prose):
-//! - **ASCII (`aISO-1.0`):** Key-value header lines (`Version`, `ManufacID`, `CreateDate`,
-//!   `ModDate`, `NumPoints`, `NumProfiles`, `Xscale`, `Yscale`, `Zscale`, `Zresolution`,
-//!   `Compression`, `DataType`, `CheckType`), followed by `*` marker and whitespace-separated
-//!   numeric samples (or `BAD` for void/invalid pixels).
-//! - **Binary (`bISO-1.0`):** Fixed 81-byte little-endian header (version `[u8; 8]`,
-//!   manufacturer `[u8; 10]`, creation `[u8; 12]`, mod `[u8; 12]`, `nx: u16`, `ny: u16`,
-//!   `dx: f64`, `dy: f64`, `z_scale: f64`, `z_res: f64`, `compression: u8`, `data_type: u8`,
-//!   `check_type: u8`), followed by `nx * ny` little-endian samples of `data_type`:
-//!   `1` = `u8`, `2` = `i16` (`i16::MIN` = void), `3` = `i32` (`i32::MIN` = void),
-//!   `4` = `f64`, `5` = `f32`, `6` = `u16`, `7` = `u32`.
+//! Documents:
+//! - ISO 25178-71:2012, clauses 5.1 to 5.4 and Table 1 (public preview,
+//!   <https://cdn.standards.iteh.ai/samples/56784/dda4355074a9424f851a21abac6ece14/ISO-25178-71-2012.pdf>).
+//!   A 2026 edition exists and was not read `[unverified]`.
+//! - NIST, *Surface Metrology Algorithm Testing System*, "SDF Format",
+//!   <https://physics.nist.gov/VSC/Help/DataFormat/SDF_Format.jsp>.
+//! - Zygo, *MetroPro Reference Guide* OMP-0347M, section 12, "SDF Data File Format", pages 12-22
+//!   to 12-25, <https://www.seas.upenn.edu/~nanosop/documents/MetroProReferenceGuide0347_M.pdf>.
+//!
+//! What they say and this reader does:
+//! - Header fields: version, manufacturer, creation and modification date, points per profile,
+//!   number of profiles, X, Y and Z scale in metres, Z resolution, compression, data type, check
+//!   type. Binary: 81 bytes, little endian. ASCII: one `name = value` record per line, in any
+//!   order, ended by a line with `*`; `;` starts a comment. ISO, NIST and Zygo spell the names
+//!   differently, so blanks, hyphens and case are ignored.
+//! - Data types: 2 is an unsigned 32-bit integer, 5 a signed 16-bit and 6 a signed 32-bit integer,
+//!   7 a 64-bit float. The ISO versions allow only 5, 6 and 7. The other codes of the NIST list
+//!   (0, 1, 3, 4) have no documented void value and are refused.
+//! - Void is `BAD` in ASCII, the smallest value of types 5 and 6, NaN of type 7, and 4294967295 of
+//!   type 2 (Zygo).
+//! - The data section ends with `*` in ASCII. A file without it is refused as truncated, because
+//!   the last number may be cut short. What follows is the free-form trailer and is not read.
+//! - The first point is the **top left** seen from above and profiles follow in Y: row 0 is the top.
+//! - One profile is a [`Profile1D`]; its Y scale may be zero, as in the files NIST publishes.
 
-use std::collections::BTreeMap;
+use fid_io_reg::{Budget, IoError, Position};
 
-use fid_io_reg::{Budget, IoError, Position, UntrustedText};
-
-use crate::{alloc_vec, checked_grid_cells, SurfaceFormat, SurfaceMap};
+use crate::read::{
+    ascii, bad, build_heights, byte_len, count, finite, height, once, positive, take, truncated, Line, Lines, Meta,
+};
+use crate::{checked_grid_cells, Profile1D, RowOrder, SurfaceData, SurfaceFormat, SurfaceMap};
 
 const BINARY_HEADER_LEN: usize = 81;
 
-/// Parses an ISO 25178-71 ASCII (`aISO-1.0`) or binary (`bISO-1.0`) Surfstand `.sdf` buffer.
-pub fn parse_sdf(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoError> {
+#[derive(Clone, Copy, PartialEq)]
+enum DataType {
+    U32,
+    I16,
+    I32,
+    F64,
+}
+
+impl DataType {
+    fn new(code: u32, iso: bool, at: Position) -> Result<Self, IoError> {
+        match (code, iso) {
+            (2, false) => Ok(DataType::U32),
+            (5, _) => Ok(DataType::I16),
+            (6, _) => Ok(DataType::I32),
+            (7, _) => Ok(DataType::F64),
+            (0..=4, _) => Err(IoError::Malformed { at, reason: "sdf_datatype_without_documented_void" }),
+            _ => Err(IoError::Malformed { at, reason: "sdf_bad_datatype" }),
+        }
+    }
+
+    fn width(self) -> usize {
+        match self {
+            DataType::I16 => 2,
+            DataType::U32 | DataType::I32 => 4,
+            DataType::F64 => 8,
+        }
+    }
+
+    /// Range and void value of an integer type.
+    fn integers(self) -> Option<(i64, i64, i64)> {
+        match self {
+            DataType::U32 => Some((0, i64::from(u32::MAX), i64::from(u32::MAX))),
+            DataType::I16 => Some((i64::from(i16::MIN), i64::from(i16::MAX), i64::from(i16::MIN))),
+            DataType::I32 => Some((i64::from(i32::MIN), i64::from(i32::MAX), i64::from(i32::MIN))),
+            DataType::F64 => None,
+        }
+    }
+}
+
+struct Header {
+    format: SurfaceFormat,
+    nx: u32,
+    ny: u32,
+    dx_m: f64,
+    dy_m: f64,
+    z_scale: f64,
+    data_type: DataType,
+    data_at: usize,
+}
+
+impl Header {
+    /// Checks what both encodings share and returns the number of cells.
+    fn cells(&self) -> Result<usize, IoError> {
+        let n = checked_grid_cells(self.nx, self.ny, Position::byte(0))?;
+        if !(self.dx_m.is_finite() && self.dx_m > 0.0) {
+            return Err(bad(0, "sdf_bad_xscale"));
+        }
+        if !self.dy_m.is_finite() || self.dy_m < 0.0 || (self.dy_m == 0.0 && self.ny > 1) {
+            return Err(bad(0, "sdf_bad_yscale"));
+        }
+        if !(self.z_scale.is_finite() && self.z_scale != 0.0) {
+            return Err(bad(0, "sdf_bad_zscale"));
+        }
+        Ok(n)
+    }
+
+    fn data(self, heights_m: Vec<Option<f64>>, meta: Meta) -> SurfaceData {
+        if self.ny == 1 {
+            return SurfaceData::Profile(Profile1D {
+                format: self.format,
+                dx_m: self.dx_m,
+                x_offset_m: 0.0,
+                heights_m,
+                metadata: meta.0,
+            });
+        }
+        SurfaceData::Map(SurfaceMap {
+            format: self.format,
+            nx: self.nx,
+            ny: self.ny,
+            dx_m: self.dx_m,
+            dy_m: self.dy_m,
+            x_offset_m: 0.0,
+            y_offset_m: 0.0,
+            row_order: RowOrder::TopFirst,
+            heights_m,
+            metadata: meta.0,
+        })
+    }
+}
+
+/// Parses an ISO 25178-71 ASCII or binary `.sdf` buffer.
+pub fn parse_sdf(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceData, IoError> {
     budget.charge_bytes(bytes.len() as u64)?;
-    if bytes.len() < 8 {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
-    }
-    if bytes.starts_with(b"aISO-1.0") || bytes.starts_with(b"aBCR-1.0") {
-        parse_sdf_ascii(bytes, budget)
-    } else if bytes.starts_with(b"bISO-1.0") || bytes.starts_with(b"bBCR-1.0") {
-        parse_sdf_binary(bytes, budget)
-    } else {
-        Err(IoError::Malformed { at: Position::byte(0), reason: "sdf_invalid_magic" })
+    match &take::<8>(bytes, 0)? {
+        b"aISO-1.0" => parse_ascii(bytes, true, budget),
+        // `aB46-1.0` is the version field of the profile files NIST publishes.
+        b"aBCR-1.0" | b"aB46-1.0" => parse_ascii(bytes, false, budget),
+        b"bISO-1.0" => parse_binary(bytes, true, budget),
+        b"bBCR-1.0" => parse_binary(bytes, false, budget),
+        _ => Err(bad(0, "sdf_invalid_magic")),
     }
 }
 
-fn parse_sdf_ascii(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoError> {
-    let text = core::str::from_utf8(bytes)
-        .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "sdf_invalid_utf8" })?;
+/// The header fields by their name without blanks, hyphens and case.
+const FIELDS: [&str; 12] = [
+    "manufacid",
+    "createdate",
+    "moddate",
+    "numpoints",
+    "numprofiles",
+    "xscale",
+    "yscale",
+    "zscale",
+    "zresolution",
+    "compression",
+    "datatype",
+    "checktype",
+];
 
-    let mut nx: Option<u32> = None;
-    let mut ny: Option<u32> = None;
-    let mut dx_m: Option<f64> = None;
-    let mut dy_m: Option<f64> = None;
-    let mut z_scale: f64 = 1.0;
-    let mut metadata: BTreeMap<String, UntrustedText> = BTreeMap::new();
+fn field_name(raw: &[u8]) -> Option<&'static str> {
+    let name = raw.iter().filter(|b| !matches!(b, b' ' | b'\t' | b'-' | b'_')).map(u8::to_ascii_lowercase);
+    FIELDS.into_iter().find(|f| f.bytes().eq(name.clone()))
+}
 
-    let mut data_start_byte: Option<usize> = None;
-    let mut offset = 0usize;
-    let mut line_no = 0u32;
+/// Splits a header record into field and value. The separator is `=`, or white space as in the
+/// files NIST publishes; the name may then be one or two words.
+fn record<'a>(line: &Line<'a>) -> Option<(&'static str, &'a [u8])> {
+    let text = line.trimmed();
+    if let Some(i) = text.iter().position(|&b| b == b'=') {
+        return Some((field_name(text.get(..i)?)?, text.get(i + 1..)?.trim_ascii()));
+    }
+    text.iter().enumerate().filter(|(_, b)| b.is_ascii_whitespace()).take(2).find_map(|(i, _)| {
+        let name = field_name(text.get(..i)?)?;
+        Some((name, text.get(i..)?.trim_ascii()))
+    })
+}
 
-    for raw_line in text.split('\n') {
-        line_no = line_no.saturating_add(1);
-        let line_len = raw_line.len();
-        let line = raw_line.trim();
-        let line_pos = Position::line_col(offset as u64, line_no, 1);
-        offset = offset.saturating_add(line_len).saturating_add(1);
-
-        if line.is_empty() || line.starts_with(';') {
+fn parse_ascii(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceData, IoError> {
+    let mut lines = Lines::new(bytes);
+    let mut meta = Meta::default();
+    let (mut nx, mut ny) = (None, None);
+    let (mut dx, mut dy, mut dz) = (None, None, None);
+    let (mut compression, mut data_type, mut check) = (None, None, None);
+    let version = lines.need()?.before(b';');
+    meta.put(budget, version.at(), "version", version.bytes)?;
+    loop {
+        let line = lines.need()?.before(b';');
+        if line.trimmed() == b"*" {
+            break;
+        }
+        let at = line.at();
+        // Records with other names carry nothing this reader needs.
+        let Some((name, value)) = record(&line) else { continue };
+        if matches!(name, "manufacid" | "createdate" | "moddate" | "zresolution") {
+            meta.put(budget, at, name, value)?;
             continue;
         }
-        if line == "*" {
-            data_start_byte = Some(offset.min(bytes.len()));
-            break;
-        }
-        if line_no == 1 && (line.starts_with("aISO-1.0") || line.starts_with("aBCR-1.0")) {
-            metadata.insert("version".to_string(), UntrustedText::new(line));
-            continue;
-        }
-        let (key, val) = match line.split_once('=') {
-            Some((k, v)) => (k.trim(), v.trim()),
-            None => {
-                // Space-separated `Key Value` header format used by Surfstand ASCII SDF.
-                let mut parts = line.splitn(2, char::is_whitespace);
-                let Some(k) = parts.next() else { continue };
-                let Some(v) = parts.next() else {
-                    return Err(IoError::Malformed { at: line_pos, reason: "sdf_header_missing_value" });
-                };
-                (k.trim(), v.trim())
+        let value = ascii(value, at)?;
+        match name {
+            "numpoints" => once(&mut nx, count(value, at, "sdf_bad_numpoints")?, at)?,
+            "numprofiles" => once(&mut ny, count(value, at, "sdf_bad_numprofiles")?, at)?,
+            "xscale" => once(&mut dx, positive(value, at, "sdf_bad_xscale")?, at)?,
+            "yscale" => once(&mut dy, finite(value, at, "sdf_bad_yscale")?, at)?,
+            "zscale" => once(&mut dz, finite(value, at, "sdf_bad_zscale")?, at)?,
+            "compression" => once(&mut compression, count(value, at, "sdf_bad_compression")?, at)?,
+            "datatype" => {
+                once(&mut data_type, DataType::new(count(value, at, "sdf_bad_datatype")?, iso, at)?, at)?;
             }
-        };
-        let key_lower = key.to_ascii_lowercase();
-        match key_lower.as_str() {
-            "numpoints" => {
-                nx = Some(
-                    val.parse::<u32>().map_err(|_| IoError::Malformed { at: line_pos, reason: "sdf_bad_numpoints" })?,
-                );
-            }
-            "numprofiles" => {
-                ny = Some(
-                    val.parse::<u32>()
-                        .map_err(|_| IoError::Malformed { at: line_pos, reason: "sdf_bad_numprofiles" })?,
-                );
-            }
-            "xscale" => {
-                dx_m = Some(parse_pos_f64(val, line_pos, "sdf_bad_xscale")?);
-            }
-            "yscale" => {
-                dy_m = Some(parse_pos_f64(val, line_pos, "sdf_bad_yscale")?);
-            }
-            "zscale" => {
-                z_scale = parse_finite_f64(val, line_pos, "sdf_bad_zscale")?;
-                if z_scale == 0.0 {
-                    return Err(IoError::Malformed { at: line_pos, reason: "sdf_zero_zscale" });
-                }
-            }
-            "compression" => {
-                let compression = val
-                    .parse::<u8>()
-                    .map_err(|_| IoError::Malformed { at: line_pos, reason: "sdf_bad_compression" })?;
-                if compression != 0 {
-                    return Err(IoError::Malformed { at: line_pos, reason: "sdf_unsupported_compression" });
-                }
-            }
-            "manufacid" | "createdate" | "moddate" | "zresolution" | "datatype" | "checktype" => {
-                metadata.insert(key_lower, UntrustedText::new(val));
-            }
-            _ => {}
+            _ => once(&mut check, count(value, at, "sdf_bad_checktype")?, at)?,
         }
     }
-
-    let data_offset = data_start_byte
-        .ok_or(IoError::Malformed { at: Position::byte(bytes.len() as u64), reason: "sdf_missing_data_marker" })?;
-    let nx = nx.ok_or(IoError::Malformed { at: Position::byte(0), reason: "sdf_missing_numpoints" })?;
-    let ny = ny.ok_or(IoError::Malformed { at: Position::byte(0), reason: "sdf_missing_numprofiles" })?;
-    let dx_m = dx_m.ok_or(IoError::Malformed { at: Position::byte(0), reason: "sdf_missing_xscale" })?;
-    let dy_m = dy_m.ok_or(IoError::Malformed { at: Position::byte(0), reason: "sdf_missing_yscale" })?;
-    let n_cells = checked_grid_cells(nx, ny, Position::byte(data_offset as u64))?;
-
-    budget.charge_elements(n_cells as u64, Position::byte(data_offset as u64))?;
-    let mut heights_m: Vec<Option<f64>> = alloc_vec(n_cells, budget, Position::byte(data_offset as u64))?;
-
-    let body = text.get(data_offset..).ok_or(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) })?;
-    for tok in body.split_whitespace() {
-        if tok == "*" {
-            break;
-        }
-        if heights_m.len() == n_cells {
-            break;
-        }
-        if tok.eq_ignore_ascii_case("BAD") {
-            heights_m.push(None);
-        } else {
-            let raw = tok.parse::<f64>().map_err(|_| IoError::Malformed {
-                at: Position::byte(data_offset as u64),
-                reason: "sdf_bad_sample_token",
-            })?;
-            if !raw.is_finite() {
-                return Err(IoError::Malformed {
-                    at: Position::byte(data_offset as u64),
-                    reason: "sdf_non_finite_sample",
-                });
-            }
-            let z = raw * z_scale;
-            if !z.is_finite() {
-                return Err(IoError::Malformed {
-                    at: Position::byte(data_offset as u64),
-                    reason: "sdf_sample_overflow",
-                });
-            }
-            heights_m.push(Some(z));
-        }
-    }
-
-    if heights_m.len() != n_cells {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
-    }
-
-    Ok(SurfaceMap {
+    let data_at = lines.pos;
+    let missing = |reason| bad(data_at, reason);
+    let header = Header {
         format: SurfaceFormat::SdfAscii,
-        nx,
-        ny,
-        dx_m,
-        dy_m,
-        x_offset_m: 0.0,
-        y_offset_m: 0.0,
-        heights_m,
-        metadata,
-    })
+        nx: nx.ok_or(missing("sdf_missing_numpoints"))?,
+        ny: ny.ok_or(missing("sdf_missing_numprofiles"))?,
+        dx_m: dx.ok_or(missing("sdf_missing_xscale"))?,
+        dy_m: dy.ok_or(missing("sdf_missing_yscale"))?,
+        z_scale: dz.ok_or(missing("sdf_missing_zscale"))?,
+        data_type: data_type.ok_or(missing("sdf_missing_datatype"))?,
+        data_at,
+    };
+    if compression.unwrap_or(0) != 0 {
+        return Err(missing("sdf_unsupported_compression"));
+    }
+    if check.unwrap_or(0) != 0 {
+        return Err(missing("sdf_unsupported_checksum"));
+    }
+    let n = header.cells()?;
+    // A sample takes at least two bytes, so a short file cannot ask for a large allocation.
+    if n > bytes.len().saturating_sub(data_at) {
+        return Err(truncated(bytes.len()));
+    }
+
+    let mut words = lines.flat_map(|line| line.before(b';').words());
+    let heights = build_heights(n, Position::byte(data_at as u64), budget, |_| {
+        let (at, word) = words.next().ok_or_else(|| truncated(bytes.len()))?;
+        if word.eq_ignore_ascii_case(b"BAD") {
+            return Ok(None);
+        }
+        if word == b"*" {
+            return Err(IoError::Malformed { at, reason: "sdf_missing_samples" });
+        }
+        let token = ascii(word, at)?;
+        let raw = match header.data_type.integers() {
+            Some((min, max, void)) => {
+                let v = token.parse::<i64>().ok().filter(|v| (min..=max).contains(v));
+                match v.ok_or(IoError::Malformed { at, reason: "sdf_bad_sample" })? {
+                    v if v == void => return Ok(None),
+                    v => v as f64,
+                }
+            }
+            None => finite(token, at, "sdf_bad_sample")?,
+        };
+        height(raw * header.z_scale, at)
+    })?;
+    match words.next() {
+        Some((_, b"*")) => Ok(header.data(heights, meta)),
+        Some((at, _)) => Err(IoError::Malformed { at, reason: "sdf_surplus_samples" }),
+        None => Err(truncated(bytes.len())),
+    }
 }
 
-fn parse_sdf_binary(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoError> {
-    if bytes.len() < BINARY_HEADER_LEN {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
+fn parse_binary(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceData, IoError> {
+    let mut meta = Meta::default();
+    for (key, off, len) in
+        [("version", 0usize, 8usize), ("manufacid", 8, 10), ("createdate", 18, 12), ("moddate", 30, 12)]
+    {
+        meta.put(budget, Position::byte(off as u64), key, crate::read::slice(bytes, off, len)?)?;
     }
-    let read_u16 = |off: usize| -> Result<u16, IoError> {
-        let s = bytes.get(off..off + 2).ok_or(IoError::TruncatedFile { at: Position::byte(off as u64) })?;
-        Ok(u16::from_le_bytes([s[0], s[1]]))
-    };
-    let read_f64 = |off: usize| -> Result<f64, IoError> {
-        let s = bytes.get(off..off + 8).ok_or(IoError::TruncatedFile { at: Position::byte(off as u64) })?;
-        Ok(f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
-    };
-
-    let mut metadata = BTreeMap::new();
-    metadata.insert("version".to_string(), UntrustedText::from_utf8_lossy(&bytes[0..8]));
-    let manuf = trim_nul_ascii(&bytes[8..18]);
-    if !manuf.is_empty() {
-        metadata.insert("manufacid".to_string(), UntrustedText::from_utf8_lossy(manuf));
+    let u16_at = |off| take::<2>(bytes, off).map(u16::from_le_bytes);
+    let f64_at = |off| take::<8>(bytes, off).map(f64::from_le_bytes);
+    let u8_at = |off| take::<1>(bytes, off).map(|[b]| b);
+    if u8_at(78)? != 0 {
+        return Err(bad(78, "sdf_unsupported_compression"));
     }
-
-    let nx = u32::from(read_u16(42)?);
-    let ny = u32::from(read_u16(44)?);
-    let dx_m = read_f64(46)?;
-    let dy_m = read_f64(54)?;
-    let z_scale = read_f64(62)?;
-    let _z_res = read_f64(70)?;
-    let compression = bytes[78];
-    let data_type = bytes[79];
-    let _check_type = bytes[80];
-
-    if !(dx_m.is_finite() && dx_m > 0.0) {
-        return Err(IoError::Malformed { at: Position::byte(46), reason: "sdf_bad_xscale" });
+    if u8_at(80)? != 0 {
+        return Err(bad(80, "sdf_unsupported_checksum"));
     }
-    if !(dy_m.is_finite() && dy_m > 0.0) {
-        return Err(IoError::Malformed { at: Position::byte(54), reason: "sdf_bad_yscale" });
-    }
-    if !(z_scale.is_finite() && z_scale != 0.0) {
-        return Err(IoError::Malformed { at: Position::byte(62), reason: "sdf_bad_zscale" });
-    }
-    if compression != 0 {
-        return Err(IoError::Malformed { at: Position::byte(78), reason: "sdf_unsupported_compression" });
-    }
-
-    let elem_bytes: usize = match data_type {
-        1 => 1,
-        2 | 6 => 2,
-        3 | 5 | 7 => 4,
-        4 => 8,
-        _ => return Err(IoError::Malformed { at: Position::byte(79), reason: "sdf_bad_datatype" }),
-    };
-
-    let n_cells = checked_grid_cells(nx, ny, Position::byte(42))?;
-    let payload_bytes = n_cells
-        .checked_mul(elem_bytes)
-        .ok_or(IoError::Malformed { at: Position::byte(42), reason: "grid_overflow" })?;
-    let payload_end = BINARY_HEADER_LEN
-        .checked_add(payload_bytes)
-        .ok_or(IoError::Malformed { at: Position::byte(42), reason: "grid_overflow" })?;
-    if bytes.len() < payload_end {
-        return Err(IoError::TruncatedFile { at: Position::byte(bytes.len() as u64) });
-    }
-
-    budget.charge_elements(n_cells as u64, Position::byte(BINARY_HEADER_LEN as u64))?;
-    let mut heights_m: Vec<Option<f64>> = alloc_vec(n_cells, budget, Position::byte(BINARY_HEADER_LEN as u64))?;
-    let payload = &bytes[BINARY_HEADER_LEN..payload_end];
-
-    for (idx, chunk) in payload.chunks_exact(elem_bytes).enumerate() {
-        let at = Position::byte((BINARY_HEADER_LEN + idx * elem_bytes) as u64);
-        let sample = match data_type {
-            1 => Some(f64::from(chunk[0])),
-            2 => {
-                let v = i16::from_le_bytes([chunk[0], chunk[1]]);
-                if v == i16::MIN {
-                    None
-                } else {
-                    Some(f64::from(v))
-                }
-            }
-            3 => {
-                let v = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                if v == i32::MIN {
-                    None
-                } else {
-                    Some(f64::from(v))
-                }
-            }
-            4 => {
-                let v = f64::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-                ]);
-                if v.is_nan() {
-                    None
-                } else if !v.is_finite() {
-                    return Err(IoError::Malformed { at, reason: "sdf_non_finite_sample" });
-                } else {
-                    Some(v)
-                }
-            }
-            5 => {
-                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                if v.is_nan() {
-                    None
-                } else if !v.is_finite() {
-                    return Err(IoError::Malformed { at, reason: "sdf_non_finite_sample" });
-                } else {
-                    Some(f64::from(v))
-                }
-            }
-            6 => Some(f64::from(u16::from_le_bytes([chunk[0], chunk[1]]))),
-            7 => Some(f64::from(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))),
-            _ => return Err(IoError::Malformed { at, reason: "sdf_bad_datatype" }),
-        };
-        let scaled = match sample {
-            Some(v) => {
-                let z = v * z_scale;
-                if !z.is_finite() {
-                    return Err(IoError::Malformed { at, reason: "sdf_sample_overflow" });
-                }
-                Some(z)
-            }
-            None => None,
-        };
-        heights_m.push(scaled);
-    }
-
-    Ok(SurfaceMap {
+    let header = Header {
         format: SurfaceFormat::SdfBinary,
-        nx,
-        ny,
-        dx_m,
-        dy_m,
-        x_offset_m: 0.0,
-        y_offset_m: 0.0,
-        heights_m,
-        metadata,
-    })
+        nx: u32::from(u16_at(42)?),
+        ny: u32::from(u16_at(44)?),
+        dx_m: f64_at(46)?,
+        dy_m: f64_at(54)?,
+        z_scale: f64_at(62)?,
+        data_type: DataType::new(u32::from(u8_at(79)?), iso, Position::byte(79))?,
+        data_at: BINARY_HEADER_LEN,
+    };
+    let n = header.cells()?;
+    let width = header.data_type.width();
+    crate::read::slice(bytes, header.data_at, byte_len(n, width, 42)?)?;
+    let heights = build_heights(n, Position::byte(header.data_at as u64), budget, |i| {
+        let off = header.data_at + i * width;
+        let raw = match header.data_type {
+            DataType::U32 => match u32::from_le_bytes(take(bytes, off)?) {
+                u32::MAX => return Ok(None),
+                v => f64::from(v),
+            },
+            DataType::I16 => match i16::from_le_bytes(take(bytes, off)?) {
+                i16::MIN => return Ok(None),
+                v => f64::from(v),
+            },
+            DataType::I32 => match i32::from_le_bytes(take(bytes, off)?) {
+                i32::MIN => return Ok(None),
+                v => f64::from(v),
+            },
+            DataType::F64 => match f64::from_le_bytes(take(bytes, off)?) {
+                v if v.is_nan() => return Ok(None),
+                v => v,
+            },
+        };
+        height(raw * header.z_scale, Position::byte(off as u64))
+    })?;
+    Ok(header.data(heights, meta))
 }
 
-/// Encodes a [`SurfaceMap`] as an ISO 25178-71 binary `bISO-1.0` f64 `.sdf` buffer.
+/// Encodes a [`SurfaceMap`] as an ISO 25178-71 binary `bISO-1.0` file with data type 7 (64-bit
+/// float) and a Z scale of one metre. A map whose row order is unverified is refused, because the
+/// format fixes the first row.
 pub fn write_sdf_binary_f64(map: &SurfaceMap) -> Result<Vec<u8>, IoError> {
-    let nx = u16::try_from(map.nx)
-        .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "sdf_binary_dim_exceeds_u16" })?;
-    let ny = u16::try_from(map.ny)
-        .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "sdf_binary_dim_exceeds_u16" })?;
+    let (Ok(nx), Ok(ny)) = (u16::try_from(map.nx), u16::try_from(map.ny)) else {
+        return Err(bad(0, "sdf_binary_dim_exceeds_u16"));
+    };
+    if map.row_order != RowOrder::TopFirst {
+        return Err(bad(0, "sdf_needs_a_known_row_order"));
+    }
     let expected = usize::from(nx).saturating_mul(usize::from(ny));
     if map.heights_m.len() != expected {
-        return Err(IoError::Malformed { at: Position::byte(0), reason: "sdf_height_count_mismatch" });
+        return Err(bad(0, "sdf_height_count_mismatch"));
     }
-    let total_bytes = BINARY_HEADER_LEN.saturating_add(expected.saturating_mul(8));
     let mut out = Vec::new();
-    out.try_reserve_exact(total_bytes)
-        .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "allocation_failed" })?;
+    out.try_reserve_exact(BINARY_HEADER_LEN.saturating_add(expected.saturating_mul(8)))
+        .map_err(|_| bad(0, "allocation_failed"))?;
     out.extend_from_slice(b"bISO-1.0");
     out.extend_from_slice(b"MM-CLEANRM");
     out.extend_from_slice(b"010120260000");
@@ -340,38 +338,12 @@ pub fn write_sdf_binary_f64(map: &SurfaceMap) -> Result<Vec<u8>, IoError> {
     out.extend_from_slice(&ny.to_le_bytes());
     out.extend_from_slice(&map.dx_m.to_le_bytes());
     out.extend_from_slice(&map.dy_m.to_le_bytes());
-    out.extend_from_slice(&1.0_f64.to_le_bytes()); // z_scale = 1.0 (SI metres)
-    out.extend_from_slice(&0.0_f64.to_le_bytes()); // z_res
-    out.push(0u8); // compression = none
-    out.push(4u8); // data_type = f64
-    out.push(0u8); // check_type = none
+    out.extend_from_slice(&1.0_f64.to_le_bytes());
+    // A negative Z resolution means "unknown".
+    out.extend_from_slice(&(-1.0_f64).to_le_bytes());
+    out.extend_from_slice(&[0, 7, 0]);
     for &cell in &map.heights_m {
-        let v = cell.unwrap_or(f64::NAN);
-        out.extend_from_slice(&v.to_le_bytes());
+        out.extend_from_slice(&cell.unwrap_or(f64::NAN).to_le_bytes());
     }
     Ok(out)
-}
-
-fn trim_nul_ascii(slice: &[u8]) -> &[u8] {
-    let mut end = slice.len();
-    while end > 0 && (slice[end - 1] == 0 || slice[end - 1] == b' ') {
-        end -= 1;
-    }
-    &slice[..end]
-}
-
-fn parse_finite_f64(val: &str, at: Position, reason: &'static str) -> Result<f64, IoError> {
-    let x = val.parse::<f64>().map_err(|_| IoError::Malformed { at, reason })?;
-    if !x.is_finite() {
-        return Err(IoError::Malformed { at, reason });
-    }
-    Ok(x)
-}
-
-fn parse_pos_f64(val: &str, at: Position, reason: &'static str) -> Result<f64, IoError> {
-    let x = parse_finite_f64(val, at, reason)?;
-    if x <= 0.0 {
-        return Err(IoError::Malformed { at, reason });
-    }
-    Ok(x)
 }
