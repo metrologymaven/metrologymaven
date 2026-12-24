@@ -208,21 +208,31 @@ const IMPORTS: &[&str] = &[
     "import.mesh_ply@1",
     "import.mesh_stl@1",
 ];
-/// Commands of these domains that make neither a cloud nor a mesh but a group or a selection, or only one that a person types in,
-/// for which nobody states a role.
+/// Commands of these domains that make neither a cloud nor a mesh but a frame, a group or a selection, or only a point set, which has no
+/// role: one that a person types in, or one that `geo.apply_transform@1` moves.
 const OTHERS: &[&str] = &[
     "cloud.group_clouds@1",
+    "geo.apply_transform@1",
     "geo.assign_group@1",
     "geo.assign_layer@1",
+    "geo.combine_selection@1",
+    "geo.create_frame@1",
     "geo.create_group@1",
     "geo.create_layer@1",
     "geo.create_point_set@1",
+    "geo.create_selection@1",
+    "geo.delete_frame@1",
     "geo.delete_group@1",
     "geo.delete_layer@1",
     "geo.extract_nominal@1",
+    "geo.grow_selection@1",
     "geo.hide_layer@1",
+    "geo.query_selection@1",
+    "geo.reevaluate_selection@1",
     "geo.rename_group@1",
     "geo.rename_layer@1",
+    "geo.resolve_selection@1",
+    "geo.set_transform@1",
     "geo.show_layer@1",
     "import.qif_json@1",
     "import.results_aqdef@1",

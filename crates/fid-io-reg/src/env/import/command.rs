@@ -279,7 +279,10 @@ pub fn result_schema() -> CValue {
                     "extent",
                     obj([
                         ("type", text("array")),
-                        ("items", obj([("type", text("number")), ("x-quantity", text("length"))])),
+                        (
+                            "items",
+                            obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))]),
+                        ),
                         ("minItems", num(3)),
                         ("maxItems", num(3)),
                         (

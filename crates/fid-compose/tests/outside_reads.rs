@@ -83,7 +83,6 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-catalog/src/", CATALOG),
     ("fid-cli/src/", SURFACE),
     ("fid-compose/src/bin/", SURFACE),
-    ("fid-compose/src/capture/export.rs", WRITES),
     ("fid-compose/src/capture/session.rs", SEGMENTS),
     ("fid-compose/src/compose.rs", OBSERVED),
     ("fid-compose/src/compose/replay.rs", REPLAYS),

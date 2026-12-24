@@ -11,12 +11,24 @@ const SILENT: [&str; 2] = ["geo_resolve_selection.lasso", "geo_resolve_selection
 
 /// Objects whose members the registry leaves open, because another schema checks them. Whoever finds a length in
 /// one moves it to [`SILENT`].
-const OPEN: [&str; 18] = [
+const OPEN: [&str; 30] = [
+    "check_eval_distance.elements",
+    "check_eval_distance.measurand",
     "doctor_show_report.report",
+    "export_cloud_e57.options",
     "export_mesh_3mf.options",
     "export_qif_json.options",
+    "gdt_edit_characteristic.set",
     "geo_query_selection.query",
+    "import_cad_step.options",
+    "import_cloud_ascii.options",
+    "import_cloud_e57.options",
+    "import_cloud_ptx.options",
+    "import_file.options",
     "import_mesh_3mf.options",
+    "import_mesh_obj.options",
+    "import_mesh_ply.options",
+    "import_mesh_stl.options",
     "import_qif_json.options",
     "import_score_fidelity.limits",
     "program_edit_insert_steps.steps",

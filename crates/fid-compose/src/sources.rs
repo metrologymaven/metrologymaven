@@ -302,6 +302,8 @@ pub const HANDLER_SOURCES: [HandlerSource; 50] = [
 /// The manifest majors with no handler yet, as `(name@major, reason)`, sorted by command
 /// (REQ-003). Removing an entry is part of the change that wires its handler.
 pub const UNWIRED: &[(&str, &str)] = &[
+    ("check.eval_minmax@1", "no value set adapter yet"),
+    ("gdt.export_rule_status@1", "no rule review journal adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("report.add_balloon@1", "no handler in fid-report"),
@@ -333,8 +335,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    // The bus writes this entry itself, and nobody calls it.
-    ("request.file_request@1", "no handler in fid-bus"),
     ("stats.build_chart@1", "no project data-set reader adapter yet"),
     ("stats.build_control_chart@1", "no project data-set reader adapter yet"),
     ("stats.compare_parts@1", "no project data-set reader adapter yet"),

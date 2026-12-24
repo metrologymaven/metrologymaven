@@ -3,39 +3,17 @@
 # `offered.rs` checks it: what is offered has to leave this list.
 
 accept.show_report | fid, fid mcp | not wired | Other commands of the acceptance write the report; none that shows it again is registered.
-check.eval_angle | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
-check.eval_caliper | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
-check.eval_deviation | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
-check.eval_distance | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
+check.eval_minmax | fid | not wired | The calculation is there, and a project keeps no sets of values yet.
 egress.send | fid, fid mcp | not wired | The rules for sending something out are there; the command that sends by them is not written.
 export.file | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
-export.list_formats | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
-export.mesh_obj | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
-export.mesh_ply | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
-export.mesh_stl | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
 export.results_csv | fid, fid mcp | not wired | The writer is written and tested, and the export of results does not call it.
 export.results_report | fid, fid mcp | not wired | The writer is written and tested, and the export of results does not call it.
-gdt.create_characteristic | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
-gdt.define_datum | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
-gdt.edit_characteristic | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
-gdt.export_rule_status | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
-gdt.get_dmt_row | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
-gdt.get_result | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
-gdt.publish_defaults_profile | fid, fid mcp | not wired | A project cannot keep a profile of default rules yet.
-gdt.repoint_defaults_profile | fid, fid mcp | not wired | A project cannot keep a profile of default rules yet.
-gdt.resolve_chain | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
-gdt.set_governing_spec | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+gdt.export_rule_status | fid | not wired | The rules can be read by other code only; nothing shows them to a user.
 import.dmis_list_dialects | fid, fid mcp | not wired | The dialects of DMIS are known to the reader, and no command imports a DMIS program.
-import.file | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
-import.list_formats | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
-import.mesh_obj | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
-import.mesh_ply | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
-import.mesh_stl | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
 journal.supersede_record | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing replaces a released record in a project yet.
 migrate.generate_coverage | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: no code computes the coverage for it.
 project.find_elements_by_tag | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
 project.replace_input | fid, fid mcp | not wired | The rules for a replaced input are written, and no command changes the project by them.
-project.set_metadata | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
 project.set_tags | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
 report.add_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
 report.add_char_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
@@ -109,12 +87,9 @@ verify.inspect_package | fid, fid mcp | other program | The separate program fid
 verify.list_files | fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
 verify.package | fid, fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
 verify.replay | fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
-view.add_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
 view.apply_layout | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
-view.edit_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
 view.fly_to | fid, fid mcp | not wired | The camera can be moved by other code only; no command is registered.
 view.get_render_info | fid, fid mcp | not wired | The renderer knows what it draws with, and no command that tells it is registered.
 view.list_layouts | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
-view.remove_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
 view.save_layout | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
 view.set_camera | fid, fid mcp | not wired | The camera can be moved by other code only; no command is registered.

@@ -169,7 +169,25 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
         assert!(why.contains(".5") && why.contains("such as"), "{id} {name}: {why}");
     }
     // Names that mean a length, an area or an angle, and what these are here instead.
-    const OTHER: [(&str, &str, &str); 15] = [
+    const OTHER: [(&str, &str, &str); 33] = [
+        ("check.decide_result@1", "point_error_basis", "where it comes from, in words"),
+        ("check.record_decision@1", "point_error_basis", "where it comes from, in words"),
+        ("check.eval_angularity@1", "points", "an element"),
+        ("check.eval_caliper@1", "points", "an element"),
+        ("check.eval_cylindricity@1", "points", "an element"),
+        ("check.eval_deviation@1", "points", "an element"),
+        ("check.eval_flatness@1", "points", "an element"),
+        ("check.eval_parallelism@1", "points", "an element"),
+        ("check.eval_perpendicularity@1", "points", "an element"),
+        ("check.eval_position@1", "points", "an element"),
+        ("check.eval_roundness@1", "points", "an element"),
+        ("check.eval_straightness@1", "points", "an element"),
+        ("check.eval_deviation@1", "nominal", "an element"),
+        ("check.eval_deviation@1", "nominals", "an element"),
+        ("check.eval_minmax@1", "values", "the name of a set of values"),
+        ("construct.extract_edge@1", "nominal", "an element"),
+        ("construct.sample_surface_points@1", "nominal", "an element"),
+        ("fit.mz_curve2d@1", "nominal", "an element"),
         ("capture.render_animation@1", "angle", "how far the camera of a film turns, in degrees; it measures nothing"),
         (
             "report.enter_reading@1",

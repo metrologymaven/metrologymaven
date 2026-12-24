@@ -31,7 +31,6 @@ fn name(d: &CommandDef) -> String {
 const PROFILE: &str =
     "decided on 2026-12-23 and not built: it opens to everybody when the entry and every later release say \
                        that a weaker profile came after a stronger one (TRUST.PROFILE.SELECT, Open questions)";
-const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
 const RECORDING: &str = "it records the session of the person at the computer; its handler refuses everybody else";
 const RELEASE: &str = "its definition still says so, and it keeps nobody out (REQ-UNC.RDL.FREEZE-004)";
 
@@ -40,9 +39,6 @@ const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
     ("capture.start_recording@1", RECORDING),
     ("capture.stop_recording@1", RECORDING),
     ("rdl.freeze_release@1", RELEASE),
-    ("report.enter_reading@1", NOT_WIRED),
-    ("report.enter_series_reading@1", NOT_WIRED),
-    ("report.void_reading@1", NOT_WIRED),
     ("sign.set_profile@1", PROFILE),
 ];
 

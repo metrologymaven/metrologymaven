@@ -4470,13 +4470,23 @@ fn every_export_says_that_the_disk_is_full() {
     std::fs::copy(qif, base.join("in/qif.json")).unwrap();
     go(&mut t, "import.qif_json@1", &[("source", s("root:in/qif.json"))]);
     let document = of_type(&mut t, "qif.document").remove(0);
+    // A cloud is exported, and a point set that was typed in is not.
+    let typed = of_type(&mut t, "geo.point_set");
+    std::fs::write(base.join("in/points.csv"), "x,y,z\n0,0,0\n10,0,0\n10,5,0\n0,5,1\n").unwrap();
+    let args = ARGUMENTS.iter().find(|(c, _)| *c == "import.cloud_ascii").unwrap().1;
+    done(send(&mut t, "import.cloud_ascii@1", given(args, &things)));
+    let cloud = of_type(&mut t, "geo.point_set").into_iter().find(|id| !typed.contains(id)).unwrap();
     let files = || all_files(&small.0).len();
     let exports = ARGUMENTS.iter().filter(|(c, _)| c.starts_with("export.") || c.starts_with("report.export_"));
     let mut tried = 0;
     for (name, args) in exports {
         // The full disk is a root of its own, whose names have no placeholder outside of a run.
         let args = args.replace("root:work", "root:small").replace("{run}", "x");
-        let args = if *name == "export.qif_json" { args.replace("$E", &document) } else { args };
+        let args = match *name {
+            "export.qif_json" => args.replace("$E", &document),
+            name if name.starts_with("export.cloud_") => args.replace("$E", &cloud),
+            _ => args,
+        };
         let ask = given(&args, &things);
         // This one writes into a folder that has to be there.
         if *name == "export.results_piweb" {
@@ -6257,23 +6267,14 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         runs.push(text(&ran, "run_id"));
     }
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-    // Nobody can tell whether such a height was measured on this part. The first page says that it is not among the
-    // values, and above all that it is outside its limits.
-    let rows = [("Height.", "Not compared."), ("Height (outside its limits).", "Outside its limits.")];
-    for (run, (height, judged)) in runs[2..].iter().zip(rows) {
-        let shown = words_of(&read(&format!("block-{run}.html")));
-        let line = format!(
-            "1 distance or angle is not among the values, because this report cannot say that it was measured on this \
-             part: {height} See the remarks in"
-        );
-        let at = shown.find(&line);
-        assert!(at.is_some() && at < shown.find("Features, distances and angles|"), "{line}: {shown}");
-        assert!(shown.contains(&format!("to 0.05 mm. {judged}")), "{judged}: {shown}");
-    }
-    for (run, (serial, own, off, other)) in runs
-        .iter()
-        .zip([("SN-1", "20.012", "0.012", ["SN-2", "20.074"]), ("SN-2", "20.074", "0.074", ["SN-1", "20.012"])])
-    {
+    // The run says which of its values came from its own input, so a part with the coordinates of another one has its
+    // values too (D-125, 14).
+    for (run, (serial, own, off, other)) in runs.iter().zip([
+        ("SN-1", "20.012", "0.012", ["SN-2", "20.074"]),
+        ("SN-2", "20.074", "0.074", ["SN-1", "20.012"]),
+        ("SN-3", "20.031", "0.031", ["SN-4", "20.084"]),
+        ("SN-4", "20.084", "0.084", ["SN-3", "20.031"]),
+    ]) {
         let shown = words_of(&read(&format!("block-{run}.html")));
         let not_here = shown.split_once("Not in this report").unwrap_or_else(|| panic!("{shown}")).1;
         assert!(not_here.contains("2 point sets are not in this report: Top dots, Floor dots."), "{not_here}");
@@ -6291,7 +6292,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         ] {
             assert!(shown.contains(expected), "{expected}: {shown}");
         }
-        assert_eq!(shown.contains("is outside its limits"), serial == "SN-2", "{shown}");
+        assert_eq!(shown.contains("is outside its limits"), ["SN-2", "SN-4"].contains(&serial), "{shown}");
         // The height is among the values, with its limits, so it is not listed a second time as not compared.
         assert!(!shown.contains("Not compared.") && !shown.contains("in this project"), "{shown}");
         assert!(!shown.contains("not among the values"), "{shown}");
@@ -6307,7 +6308,8 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
             .collect();
         let tables: String = tables.iter().map(|n| String::from_utf8(read(n)).unwrap()).collect();
         assert!(tables.contains(own), "{tables}");
-        for strange in ["Hand", "20.031", "20.084", other[0], other[1]] {
+        let others = ["20.012", "20.031", "20.074", "20.084"].into_iter().filter(|z| *z != own);
+        for strange in ["Hand", other[0], other[1]].into_iter().chain(others) {
             assert!(!shown.contains(strange) && !tables.contains(strange), "{strange}: {shown}\n{tables}");
         }
     }

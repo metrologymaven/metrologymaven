@@ -338,6 +338,14 @@ pub fn several_sources(def: &mut CommandDef) {
         ("description", text("The point clouds to export, in the order of the file.")),
     ];
     set_source(def, obj(several));
+    let CValue::Obj(schema) = &mut def.params_schema else { return };
+    let Some(CValue::Arr(examples)) = schema.get_mut("examples") else { return };
+    for example in examples {
+        let CValue::Obj(example) = example else { continue };
+        if let Some(one @ CValue::Str(_)) = example.get("source").cloned() {
+            example.insert("source".into(), CValue::Arr(vec![one]));
+        }
+    }
 }
 
 fn set_source(def: &mut CommandDef, source: CValue) {

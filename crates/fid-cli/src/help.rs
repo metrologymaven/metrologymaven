@@ -50,7 +50,9 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
     for p in required.iter().chain(&optional) {
         out.push_str(&heading(p));
         let schema = of(p).map(|s| resolve(s, root));
-        wrap(&mut out, 8, schema.and_then(|s| meaning(s, root)).unwrap_or(NO_TEXT));
+        // What the parameter says of itself comes before what the shared schema says.
+        let own = of(p).and_then(|s| text(s, "description"));
+        wrap(&mut out, 8, own.or_else(|| schema.and_then(|s| meaning(s, root))).unwrap_or(NO_TEXT));
         if let Some(s) = schema {
             details(&mut out, 8, s, root, 0);
         }

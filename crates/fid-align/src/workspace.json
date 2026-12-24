@@ -58,7 +58,7 @@
             "minItems": 3,
             "maxItems": 3
           },
-          "description": "Mode nested: the rotation matrix as three rows of three numbers. Its columns are the X, Y and Z axes of the new frame, in the frame it is placed in (default: not turned). Refused in mode from_alignment."
+          "description": "Mode nested: the rotation matrix as three rows of three numbers. Its columns are the unit vectors along the X, Y and Z axes of the new frame, in the frame it is placed in (default: not turned). Refused in mode from_alignment."
         }
       }
     },

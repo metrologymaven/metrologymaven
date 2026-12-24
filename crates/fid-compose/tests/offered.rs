@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// How many commands are in the list.
-const LEFT: usize = 116;
+const LEFT: usize = 91;
 const LIST: &str = include_str!("not_offered.txt");
 /// Why a command is not offered: nobody connected it, it is meant for other code only, it needs a device, another of
 /// our programs has it, it belongs to the commercial product, or an assistant is not to have it.

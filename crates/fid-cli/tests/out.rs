@@ -668,7 +668,7 @@ fn a_decision_has_lines_of_its_own() {
     };
     let yes = r#"{"advice":null,"holds_if":"there is no\ndent","judged_on":["No dent.","Up to 2 waves,\nstated by a script."],"not_proven":[],"notice":["Changed."],"outcome":"CONFORMS","reason":null}"#;
     env.result = Some(parse(yes.as_bytes()).unwrap());
-    let want = "outcome: CONFORMS, if there is no\u{fffd}dent\njudged on: No dent.\njudged on: Up to 2 waves,\u{fffd}stated by a script.\nnote: Changed.\n";
+    let want = "outcome: CONFORMS, if there is no\\u{a}dent\njudged on: No dent.\njudged on: Up to 2 waves,\\u{a}stated by a script.\nnote: Changed.\n";
     assert_eq!(last(&env), want);
     let no = r#"{"judged_on":[],"not_proven":[{"code":"x","next":"Measure more.","text":"Too few points."}],"outcome":"NOT_DECIDABLE","reason":"x"}"#;
     env.result = Some(parse(no.as_bytes()).unwrap());
@@ -696,7 +696,7 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
     env.result = Some(parse(br#"{"advice":["a"],"doubts":["not\u001b parallel"],"warnings":["w"]}"#).unwrap());
-    assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\u{fffd} parallel\nadvice: a\n"));
+    assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\\u{1b} parallel\nadvice: a\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
     let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;

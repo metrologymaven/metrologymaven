@@ -302,8 +302,6 @@ def render_help(tree: dict, domain: str, verb: str, major: int | None = None) ->
                 meta.append(f"quantity={p['quantity_kind']}")
             if p["unit"] is not None:
                 meta.append(f"unit={p['unit']}")
-            if p.get("choices"):
-                meta.append("choices=" + "|".join(p["choices"]))
             if p["required"]:
                 meta.append("required")
             if p["default"] is not None:

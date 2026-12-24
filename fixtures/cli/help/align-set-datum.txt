@@ -13,7 +13,7 @@ Majors: 1 (default: 1)
 Parameters:
     --angle (number, quantity=angle, unit=deg, default=0.25)
     --frame (#/$defs/frame_ref)
-    --mode (string, choices=fast|exact, default="exact")
+    --mode (string, default="exact")
     --note (null|string)
     --offset (number, quantity=length, unit=mm, required, default=0)
     --source (string, required)
