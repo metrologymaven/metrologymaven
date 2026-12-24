@@ -82,7 +82,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("maximum", CValue::Num(1.0)),
             ]),
         ),
-        ("description", text("Manual placement: the left and the top edge of the label as parts of the width and the height of the picture, 0 to 1. The layout never moves it.")),
+        ("description", text("Manual placement: the left and the top edge of the label as parts of the width and the height of the picture, between 0 and 1. The layout never moves it.")),
     ]);
     let result_schema = object_schema(
         &["label", "label_set_digest", "set"],
@@ -244,7 +244,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("network", text("none")),
                 ("web", text("available")),
                 ("cli_bare", CValue::Bool(false)),
-            ]))
+            ]))?
+            .with_example(match id {
+                ADD_LABEL => r#"{"source":"LABEL_ID","template":["name","deviation"]}"#,
+                EDIT_LABEL => r#"{"at":[0.7,0.1],"label":"LABEL_ID","view":"fit:isometric"}"#,
+                LAYOUT_LABELS => r#"{"field":"COMPARISON_ID","height":1080,"view":"fit:isometric","width":1920}"#,
+                _ => r#"{"label":"LABEL_ID"}"#,
+            })
         })
         .collect()
 }
