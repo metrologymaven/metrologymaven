@@ -117,22 +117,33 @@ pub(super) fn prepare(
         } else {
             &[]
         };
-        let mut verts = Vec::new();
+        let mut verts = Vec::with_capacity(mesh.triangles.len().saturating_mul(3).min(196_608));
         let mut current = centre;
+        let mut groups = Vec::with_capacity(16);
         for t in &mesh.triangles {
             let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
-            let mut mask = 0u32;
-            for k in 0..3 {
-                let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
-                pair.sort();
-                if features.binary_search(&pair).is_ok() || mode == MeshDisplayMode::Wireframe {
-                    mask |= 1 << k;
+            let tri_rgb = colour(t.colour, alpha)?;
+            let mask = if mode == MeshDisplayMode::Wireframe {
+                0b111
+            } else if features.is_empty() {
+                0
+            } else {
+                let mut m = 0u32;
+                for k in 0..3 {
+                    let a = t.corners[(k + 1) % 3];
+                    let b = t.corners[(k + 2) % 3];
+                    let pair = if a <= b { [a, b] } else { [b, a] };
+                    if features.binary_search(&pair).is_ok() {
+                        m |= 1 << k;
+                    }
                 }
-            }
+                m
+            };
             // Subdivision changes only the chunk-local coordinates. Carry the
             // original triangle's barycentrics through every split so its
             // three edge bits never describe internal subdivision seams.
-            let mut groups = vec![(tri, [[1.0_f32, 0., 0.], [0., 1., 0.], [0., 0., 1.]])];
+            groups.clear();
+            groups.push((tri, [[1.0_f32, 0., 0.], [0., 1., 0.], [0., 0., 1.]]));
             let mut subdivisions = 0usize;
             while let Some((triangle, bary)) = groups.pop() {
                 let mut p = triangle.map(|v| v.position);
@@ -193,7 +204,7 @@ pub(super) fn prepare(
                     verts.push(GpuVertex {
                         pos: vector(p[k], v.deviation_m as f32),
                         normal: vector(v.normal, mesh.exaggeration as f32),
-                        rgb: colour(t.colour, alpha)?,
+                        rgb: tri_rgb,
                         meta: [t.id[0], t.id[1], mode as u32, mask],
                         coord,
                     });
@@ -274,21 +285,24 @@ fn order_translucent(batches: &mut Vec<Batch>) -> Result<(), HeadlessError> {
 }
 
 fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw) -> Result<(), HeadlessError> {
+    let mut fan = Vec::with_capacity(16);
     for (index, plane) in view.clips.iter().enumerate() {
         let mut segments = Vec::new();
         for tri in &mesh.triangles {
             let p = mesh.triangle(tri).ok_or(HeadlessError::InvalidGeometry)?.map(|v| v.position);
             let d = p.map(|v| dot(v, plane.normal) - plane.offset_m);
-            let mut crossing = Vec::new();
+            let mut crossing = [[0.0_f64; 3]; 3];
+            let mut cross_n = 0usize;
             for i in 0..3 {
                 let j = (i + 1) % 3;
                 if (d[i] >= 0.) != (d[j] >= 0.) {
                     let t = d[i] / (d[i] - d[j]);
-                    crossing.push(std::array::from_fn::<_, 3, _>(|k| p[i][k] + t * (p[j][k] - p[i][k])));
+                    crossing[cross_n] = std::array::from_fn(|k| p[i][k] + t * (p[j][k] - p[i][k]));
+                    cross_n += 1;
                 }
             }
-            if let [a, b] = crossing.as_slice() {
-                segments.push([*a, *b]);
+            if cross_n == 2 {
+                segments.push([crossing[0], crossing[1]]);
             }
         }
         if segments.is_empty() {
@@ -301,7 +315,7 @@ fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw)
         // even when it spans chunks with separate f64 origins.
         let mut batches = Vec::new();
         let mut current = centre;
-        let mut vertices = Vec::new();
+        let mut vertices = Vec::with_capacity(segments.len().saturating_mul(3).min(196_608));
         let mut flush = |at, vertices: &mut Vec<GpuVertex>| {
             if !vertices.is_empty() {
                 let mut c = camera(view, size, at, false);
@@ -310,7 +324,8 @@ fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw)
             }
         };
         for [a, b] in segments {
-            let mut fan = vec![[anchor, a, b]];
+            fan.clear();
+            fan.push([anchor, a, b]);
             let mut subdivisions = 0;
             while let Some(triangle) = fan.pop() {
                 let fits = |origin| triangle.iter().all(|&p| sub(p, origin).iter().all(|x| x.abs() <= 1.));
@@ -348,4 +363,79 @@ fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw)
         draw.caps.push(batches);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use fid_uuid::Uuid;
+    use fid_view_state::state::{default_view_state, ClipPlane, TransparencyEntry};
+
+    fn wedge(mode: MeshDisplayMode, angle_deg: f64, scale: f64) -> Mesh {
+        let rad = angle_deg.to_radians();
+        Mesh {
+            entity: Uuid::from_u128(42),
+            vertices: vec![
+                Vertex::at([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                Vertex::at([scale, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                Vertex::at([0.5 * scale, scale, 0.0], [0.0, 0.0, 1.0]),
+                Vertex::at([0.5 * scale, -scale * rad.cos(), scale * rad.sin()], [0.0, rad.sin(), rad.cos()]),
+            ],
+            triangles: vec![
+                Triangle { id: [10, 1], corners: [0, 1, 2], colour: [0.4, 0.5, 0.6] },
+                Triangle { id: [10, 0], corners: [1, 0, 3], colour: [0.4, 0.5, 0.6] },
+            ],
+            mode,
+            cap_id: Some(99),
+            exaggeration: 1,
+        }
+    }
+
+    #[test]
+    fn prepare_edge_masks_subdivision_caps_and_translucent_order() {
+        let mut cache = EdgeCache::default();
+        let mut view = default_view_state(128, 128);
+        view.clips.push(ClipPlane { id: 1, normal: [1.0, 0.0, 0.0], offset_m: 0.4 });
+        let opts = Options::default();
+
+        // Shaded skips feature lookup (mask == 0), Wireframe sets all 3 edge bits (0b111),
+        // ShadedEdges sets only sharp/boundary edges (smooth 20 deg shared edge [0,1] excluded).
+        for (mode, expected_mask) in [
+            (MeshDisplayMode::Shaded, 0u32),
+            (MeshDisplayMode::Wireframe, 0b111),
+            (MeshDisplayMode::ShadedEdges, 0b011),
+        ] {
+            let scene = Scene { meshes: vec![wedge(mode, 20.0, 0.8)], points: vec![] };
+            let draw = prepare(&scene, &view, [128, 128], opts, &mut cache).unwrap();
+            assert_eq!(draw.stats.tri_displayed, 2);
+            assert_eq!(draw.batches.len(), 1);
+            assert_eq!(draw.batches[0].vertices.len(), 6);
+            assert_eq!(draw.batches[0].vertices[0].meta[3], expected_mask);
+            assert_eq!(draw.caps.len(), 1);
+            assert!(!draw.caps[0].is_empty());
+        }
+
+        // Oversized triangle (> 2m extent) triggers subdivision while preserving barycentric sum == 1.
+        let big = Scene { meshes: vec![wedge(MeshDisplayMode::Wireframe, 45.0, 4.0)], points: vec![] };
+        let draw_big = prepare(&big, &view, [128, 128], opts, &mut cache).unwrap();
+        let total_verts: usize = draw_big.batches.iter().map(|b| b.vertices.len()).sum();
+        assert!(total_verts > 6, "expected subdivision for 4m mesh, got {total_verts} verts");
+        for b in &draw_big.batches {
+            for v in &b.vertices {
+                let s = v.coord[0] + v.coord[1] + v.coord[2];
+                assert!((s - 1.0).abs() <= 1e-5, "subdivided barycentric drift: {s}");
+                assert_eq!(v.meta[3], 0b111);
+            }
+        }
+
+        // Translucent ordering sorts triangles ascending by (render_id, sub_id).
+        view.transparency.push(TransparencyEntry { entity: Uuid::from_u128(42), alpha: 0.5 });
+        let transp = Scene { meshes: vec![wedge(MeshDisplayMode::Shaded, 45.0, 0.8)], points: vec![] };
+        let draw_t = prepare(&transp, &view, [128, 128], opts, &mut cache).unwrap();
+        assert!(draw_t.transparent);
+        let subs: Vec<u32> =
+            draw_t.batches.iter().flat_map(|b| b.vertices.chunks_exact(3).map(|c| c[0].meta[1])).collect();
+        assert_eq!(subs, vec![0, 1]);
+    }
 }

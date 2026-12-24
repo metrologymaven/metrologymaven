@@ -93,6 +93,7 @@ pub struct Renderer {
     pub(crate) graph: FrameGraph,
     edge_cache: EdgeCache,
     targets: Option<FrameTargets>,
+    pass_cache: std::rc::Rc<std::cell::RefCell<pass::PassCache>>,
     pub(crate) tier: CapabilityTier,
 }
 impl Renderer {
@@ -104,7 +105,13 @@ impl Renderer {
         };
         let graph = FrameGraph::create(&WgpuSource::new(), order, None)?;
         let tier = graph.capability_tier();
-        Ok(Self { graph, edge_cache: EdgeCache::default(), targets: None, tier })
+        Ok(Self {
+            graph,
+            edge_cache: EdgeCache::default(),
+            targets: None,
+            pass_cache: std::rc::Rc::new(std::cell::RefCell::new(pass::PassCache::default())),
+            tier,
+        })
     }
     pub fn render(
         &mut self,
@@ -143,7 +150,13 @@ impl Renderer {
             order: 10,
             inputs: vec![],
             outputs: FRAME_TARGETS.to_vec(),
-            run: Box::new(pass::Surface { draw, quality, tier: self.tier, visibility: visibility.clone() }),
+            run: Box::new(pass::Surface {
+                draw,
+                quality,
+                tier: self.tier,
+                visibility: visibility.clone(),
+                cache: std::rc::Rc::clone(&self.pass_cache),
+            }),
         })?;
         let submitted = self.graph.render(targets, wgpu::Color::BLACK);
         // The packed vertex arrays belong to this frame only. Keep no CPU

@@ -30,20 +30,38 @@ impl EdgeCache {
         if let std::collections::btree_map::Entry::Occupied(e) = slot {
             return Ok(e.into_mut());
         }
-        let mut edges = BTreeMap::new();
-        for t in &mesh.triangles {
+        let cos_thresh = 30f64.to_radians().cos();
+        let tri_n = mesh.triangles.len();
+        let mut normals = Vec::with_capacity(tri_n);
+        let mut half_edges = Vec::with_capacity(tri_n.saturating_mul(3));
+        for (ti, t) in mesh.triangles.iter().enumerate() {
             let [a, b, c] = mesh.triangle(t).ok_or(Error::MeshTooLarge)?.map(|v| v.position);
-            let normal = unit(cross(sub(b, a), sub(c, a)));
+            normals.push(unit(cross(sub(b, a), sub(c, a))));
+            let ti = u32::try_from(ti).map_err(|_| Error::MeshTooLarge)?;
             for i in 0..3 {
-                let mut pair = [t.corners[i], t.corners[(i + 1) % 3]];
-                pair.sort();
-                let e = edges.entry(pair).or_insert((normal, 0usize, false));
-                e.1 += 1;
-                e.2 |= dot(e.0, normal) <= 30f64.to_radians().cos();
+                let u = t.corners[i];
+                let v = t.corners[(i + 1) % 3];
+                let (lo, hi) = if u <= v { (u, v) } else { (v, u) };
+                half_edges.push(((u64::from(lo) << 32) | u64::from(hi), ti));
             }
         }
-        let features =
-            edges.into_iter().filter_map(|(pair, (_, count, sharp))| (count == 1 || sharp).then_some(pair)).collect();
+        half_edges.sort_unstable();
+        let mut features = Vec::new();
+        let mut i = 0;
+        while i < half_edges.len() {
+            let key = half_edges[i].0;
+            let first_n = normals[half_edges[i].1 as usize];
+            let mut j = i;
+            let mut sharp = false;
+            while j < half_edges.len() && half_edges[j].0 == key {
+                sharp |= dot(first_n, normals[half_edges[j].1 as usize]) <= cos_thresh;
+                j += 1;
+            }
+            if (j - i) == 1 || sharp {
+                features.push([(key >> 32) as u32, key as u32]);
+            }
+            i = j;
+        }
         Ok(slot.or_insert(features))
     }
 }
@@ -73,11 +91,13 @@ pub fn meshlets(mesh: &Mesh) -> Result<Vec<MeshletChunk>, Error> {
     }
     let groups = len.div_ceil(128);
     let mut out = Vec::with_capacity(groups);
+    let mut points = Vec::with_capacity(128 * 3);
+    let mut normals = Vec::with_capacity(128);
     for i in 0..groups {
         let first = i * len / groups;
         let end = (i + 1) * len / groups;
-        let mut points = Vec::new();
-        let mut normals = Vec::new();
+        points.clear();
+        normals.clear();
         for t in &mesh.triangles[first..end] {
             let p = mesh.triangle(t).ok_or(Error::MeshTooLarge)?.map(|v| v.position);
             points.extend(p);
