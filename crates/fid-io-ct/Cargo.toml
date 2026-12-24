@@ -1,0 +1,22 @@
+[package]
+name = "fid-io-ct"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean-room bounded industrial X-Ray CT volume readers (.vgi, .xtekct, .pcr/.vol, .nrrd, .mhd/.mha, DICONDE, 16/32-bit TIFF stacks) emitting directly into fid-ct-voxel"
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-ct-voxel = { path = "../fid-ct-voxel" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kci = { path = "../fid-kci" }
+fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+fid-fit = { path = "../fid-fit" }
+
+[lints]
+workspace = true
