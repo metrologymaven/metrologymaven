@@ -187,6 +187,23 @@ fn what_is_not_read_is_counted_and_named() {
 }
 
 #[test]
+fn an_elevation_in_group_38_is_not_lost() {
+    for entity in [
+        "0 POINT\n38 7\n10 1\n20 2",
+        "0 LINE\n38 7\n10 1\n20 2\n11 3\n21 4",
+        "0 CIRCLE\n38 7\n10 1\n20 2\n40 3",
+        "0 POLYLINE\n38 7\n0 VERTEX\n10 1\n20 2\n0 SEQEND",
+        "0 POLYLINE\n0 VERTEX\n38 7\n10 1\n20 2\n0 SEQEND",
+    ] {
+        let g = geometry(&drawing("6", entity), "a.dxf", None);
+        assert_eq!((g.entities.len(), g.skipped.len()), (0, 1), "{entity:?}");
+        assert_eq!(g.notes.get("elevation_in_group_38"), Some(&1), "{entity:?}");
+    }
+    // Zero says nothing.
+    assert_eq!(one("0 POINT\n38 0\n10 1\n20 2\n30 3"), GeomShape::Point([1.0, 2.0, 3.0]));
+}
+
+#[test]
 fn application_groups_and_extended_data_are_not_geometry() {
     let shape = one("0 POINT\n102 {ACAD_REACTORS\n330 1F\n10 99\n102 }\n10 1\n20 2\n30 3\n1001 APP\n1010 9\n1020 9");
     assert_eq!(shape, GeomShape::Point([1.0, 2.0, 3.0]));

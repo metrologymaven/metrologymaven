@@ -38,7 +38,8 @@
 //! - **Counted, not read** ([`GeometrySet::skipped`]): every other entity by its name;
 //!   everything in `BLOCKS` as `BLOCKS/<name>` (an `INSERT` is counted and not expanded);
 //!   entities in paper space and invisible ones; polygon meshes, polyface meshes and polylines
-//!   with fitted curves or splines. [`GeometrySet::notes`] says why.
+//!   with fitted curves or splines; any entity but an `LWPOLYLINE` with a non-zero elevation in
+//!   group 38, whose use the entity's topic does not describe. [`GeometrySet::notes`] says why.
 //! - **Noted** ([`GeometrySet::notes`]): thickness and widths of carried entities, and a Z
 //!   that is not written and read as 0.
 //! - **Binary DXF** is documented but not read: [`DimError::UnsupportedVariant`].
@@ -54,6 +55,9 @@ use crate::{DecodeOptions, DimError, DimFormat, FileUnit, GeomEntity, GeomShape,
 
 /// The sentinel of a binary DXF file.
 const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+
+/// Why an entity with an elevation of its own in group 38 is not read.
+const ELEVATED: &str = "elevation_in_group_38";
 
 /// One group: a code line and its value line.
 #[derive(Clone, Copy)]
@@ -470,10 +474,13 @@ fn read_entities<'a>(groups: &mut Groups<'a>, set: &mut GeometrySet, budget: &mu
             continue;
         }
         let raw = read_raw(groups, name == b"LWPOLYLINE", budget)?;
+        let elevated = name != b"LWPOLYLINE" && raw.elevation.is_some_and(|z| z != 0.0);
         let hidden = if raw.paper_space {
             Some("paper_space_entity")
         } else if raw.invisible {
             Some("invisible_entity")
+        } else if elevated {
+            Some(ELEVATED)
         } else {
             None
         };
@@ -600,6 +607,10 @@ fn polyline_vertex(
     at: Position,
 ) -> Result<(), IoError> {
     if poly.skip.is_some() {
+        return Ok(());
+    }
+    if raw.elevation.is_some_and(|z| z != 0.0) {
+        poly.skip = Some(ELEVATED);
         return Ok(());
     }
     let [p, ..] = raw.points;
