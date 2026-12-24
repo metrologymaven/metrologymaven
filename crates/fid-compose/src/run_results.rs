@@ -179,7 +179,9 @@ fn inputs_of(value: &CValue) -> Vec<String> {
         Some(CValue::Arr(list)) => list.iter().filter_map(one).collect(),
         _ => Vec::new(),
     };
-    member(value, "input").and_then(one).into_iter().chain(many).collect()
+    // A point set that was selected from another one names it beside its points.
+    let of = member(value, fid_geo_cmd::given::SELECTION).unwrap_or(value);
+    member(of, "input").and_then(one).into_iter().chain(many).collect()
 }
 
 /// A feature without the residual of each point, of which there can be millions; its statistics stay.

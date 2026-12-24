@@ -343,6 +343,7 @@ mod tests {
         ("construct.", "edges"),
         ("decide.", "named: bindings; the rest is about characteristics"),
         ("export.", "a written file stands for itself"),
+        ("fit.select_points", "edges"),
         ("geo.apply_transform", "edges"),
         ("geo.create_frame", "a frame is made from no element"),
         ("geo.delete_frame", "takes out"),

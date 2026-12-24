@@ -287,6 +287,19 @@ fn a_selection_blocks_and_can_be_deleted() {
     p.done("project.list_elements@1", "{}");
 }
 
+/// Points that were selected from others say what they come from, and so does a fit to them.
+#[test]
+fn points_selected_from_others_block_them() {
+    let mut p = Project::new("delete-selected");
+    p.make("S", "fit.select_points@1", r#"{"element":"$E","name":"Some","ranges":[[0,5]]}"#);
+    p.make("PL", "fit.ls_plane@1", r#"{"element":"$S","name":"Plane"}"#);
+    let why = p.refused(r#"{"ids":["$E"]}"#);
+    assert!(why.contains(p.id("S")), "{why}");
+    assert_eq!(text_at(&list(&p.uses(r#""$E""#), "uses")[0], &["id"]).unwrap(), p.id("S"));
+    p.delete(r#""$PL","$S","$E""#);
+    assert!(p.elements().is_empty());
+}
+
 /// `USES` AC-2 and `STATE` AC-3: results of scan commands, and one that is made again.
 #[test]
 fn scan_results_go_with_their_cloud_and_can_be_made_again() {

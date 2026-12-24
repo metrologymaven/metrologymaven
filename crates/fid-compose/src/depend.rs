@@ -17,9 +17,10 @@ use fid_bus::handler::{
 use fid_canon::CValue;
 use fid_dep::edge::{self, show_dependencies, EdgeIndex, EdgesSet, ShowDependencies};
 use fid_dep::prop::{self, RecomputeMode, RECOMPUTE_MODE_SET_EVENT};
-use fid_fit_cmd::FEATURE_FITTED;
+use fid_fit_cmd::{select::SELECT, FEATURE_FITTED};
 use fid_geo_cmd::document::deleted::Gone;
 use fid_geo_cmd::geometry::bus::{GeometryHost, GeometryState};
+use fid_geo_cmd::given::SELECTION;
 use fid_project::{Uuid, ELEMENTS_DELETED};
 
 use crate::compose::invariant;
@@ -42,11 +43,12 @@ fn id(v: Option<&CValue>) -> Option<Uuid> {
 /// The element that a fit or a construction made, and its inputs. The element tree checks the
 /// event itself; one that cannot be read has no edges here and is refused there.
 pub(crate) fn made_from(kind: &str, body: &CValue) -> Option<(Uuid, Vec<Uuid>)> {
-    if kind != FEATURE_FITTED && !fid_construct_cmd::EVENTS.contains(&kind) {
+    if ![FEATURE_FITTED, SELECT].contains(&kind) && !fid_construct_cmd::EVENTS.contains(&kind) {
         return None;
     }
     let value = member(body, "value")?;
-    let one = member(value, "input").into_iter();
+    // A point set that was selected from another one names it beside its points.
+    let one = member(member(value, SELECTION).unwrap_or(value), "input").into_iter();
     let many = match member(value, "inputs") {
         Some(CValue::Arr(inputs)) => inputs.as_slice(),
         _ => &[],
