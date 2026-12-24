@@ -282,5 +282,6 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("network", text("none")),
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
-    ]))
+    ]))?
+    .with_example(r#"{"element":"ELEMENT_ID","form_limit":{"unit":"mm","value":"0.05"}}"#)
 }

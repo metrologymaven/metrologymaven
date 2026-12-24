@@ -186,14 +186,14 @@ fn result_schema(what: What) -> CValue {
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = fid_construct::nominal::command_rows().map_err(|e| DefError::BadAlgorithm(e.to_string()))?;
     let words = [
-        ("Nominal surface points", "Makes points of a nominal surface with their outward normals, from surface parameters or as the feet of perpendiculars from given locations. A query without such a point says why."),
-        ("Nominal edges", "Takes an edge, the boundary loops of a face, or the rim and the sharp edges of a mesh from nominal geometry, as polylines within a proven distance of the exact curves."),
+        (r#"{"locations":[[0.01,0.02,0.005]],"max_distance":{"unit":"mm","value":"1"},"name":"Nominal points","nominal":"CAD_ID","variant":"project"}"#, "Nominal surface points", "Makes points of a nominal surface with their outward normals, from surface parameters or as the feet of perpendiculars from given locations. A query without such a point says why."),
+        (r#"{"chord_tol":{"unit":"mm","value":"0.001"},"edge":"EDGE_ID","name":"Rim","nominal":"CAD_ID","variant":"brep_edge"}"#, "Nominal edges", "Takes an edge, the boundary loops of a face, or the rim and the sharp edges of a mesh from nominal geometry, as polylines within a proven distance of the exact curves."),
     ];
     What::ALL
         .into_iter()
         .zip(&rows)
         .zip(words)
-        .map(|((what, row), (title, description))| {
+        .map(|((what, row), (example, title, description))| {
             let algorithms: Vec<String> = row.algorithms().iter().map(ToString::to_string).collect();
             let algorithms: Vec<&str> = algorithms.iter().map(String::as_str).collect();
             CommandDef::from_value(obj([
@@ -218,7 +218,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("network", text("none")),
                 ("web", text("available")),
                 ("cli_bare", CValue::Bool(false)),
-            ]))
+            ]))?
+            .with_example(example)
         })
         .collect()
 }
