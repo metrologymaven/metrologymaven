@@ -14,6 +14,7 @@
 //! | ISO 25178-72 `.x3p` | [`x3p`] | maps and profiles, one layer, no validity bit field |
 //! | Gwyddion `.gwy` (`GWYP`) | [`gwy`] | the first height channel |
 //! | Zygo MetroPro `.dat`, ASCII and XYZ data files | [`zygo`] | maps; `.dat` needs a pitch from the caller |
+//! | ISO 5436-2 softgauge `.smd` | [`smd`] | cartesian profiles |
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
@@ -31,6 +32,7 @@ pub mod gwy;
 mod md5;
 mod read;
 pub mod sdf;
+pub mod smd;
 pub mod undocumented;
 pub mod x3p;
 mod zip;
@@ -388,6 +390,7 @@ pub fn decode_surface_with(
         SurfaceFormat::ZygoDat => zygo::parse_dat(bytes, options, budget).map(SurfaceData::Map),
         SurfaceFormat::ZygoAscii => zygo::parse_ascii(bytes, options, budget).map(SurfaceData::Map),
         SurfaceFormat::ZygoXyz => zygo::parse_xyz(bytes, options, budget).map(SurfaceData::Map),
+        SurfaceFormat::Smd => Ok(SurfaceData::Profile(smd::parse_smd(bytes, budget)?)),
         // MORE-FORMATS
         _ => Err(SurfaceError::Io(IoError::FormatUnknown)),
     }

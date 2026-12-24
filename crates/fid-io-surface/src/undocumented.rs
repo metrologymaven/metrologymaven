@@ -29,7 +29,7 @@ pub const fn reason(format: SurfaceFormat) -> Option<&'static str> {
         SurfaceFormat::TaylorHobsonPrf => Some("no document that could be read gives the layout"),
         SurfaceFormat::S3d => Some("no public document gives the layout"),
         SurfaceFormat::OlympusOls => Some("no public document gives the layout"),
-        SurfaceFormat::WykoAscii | SurfaceFormat::NanoScope | SurfaceFormat::Smd => Some("no reader yet"),
+        SurfaceFormat::WykoAscii | SurfaceFormat::NanoScope => Some("no reader yet"),
         _ => None,
     }
 }
