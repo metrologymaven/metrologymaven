@@ -262,7 +262,7 @@ fn the_program_finds_the_offset_of_a_scan_from_a_step_file() {
         )),
     );
     let field = text_at(&list(&compared, "outputs")[0], &["element"]).unwrap();
-    let bands = "-0.0000001,0.0000001,0.0000499,0.0000501";
+    let bands = "-0.0000001m,0.0000001m,0.0000499m,0.0000501m";
     let (code, bins) = m.run(&["compare", "surface-bin", "--field", &field, "--bands", bands], None);
     assert_eq!((code, &bins.outcome), (0, &Outcome::Computed), "{bins:?}");
     let count = |b: &V| {

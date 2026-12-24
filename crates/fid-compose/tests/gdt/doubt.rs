@@ -48,9 +48,10 @@ fn a_datum_with_several_planes_says_what_the_others_give() {
     assert_ne!(outcome(&mut t, &char, &c.run), "CONFORMS");
 }
 
-/// No smallest cylinder is found around a short oval shaft. The refusal says what helps, and it does.
+/// A short oval shaft is a datum along the stated direction, though a cylinder that leans by 17 degrees is smaller. The
+/// end face is square to it, and nothing is decided by it.
 #[test]
-fn a_short_oval_shaft_as_the_datum_is_refused_with_what_helps() {
+fn a_short_oval_shaft_is_a_datum_along_the_stated_direction() {
     let c = case("gdt-oval-shaft");
     let mut t = open(&c.base, true);
     let oval = |z: f64| {
@@ -66,10 +67,11 @@ fn a_short_oval_shaft_as_the_datum_is_refused_with_what_helps() {
     let char = characteristic(&mut t, &c.plan, "end", &located("Perpendicularity", "0.050", "planar", "A", None));
     let end = given(&mut t, "end", &grid(|u, v| [10.0 * u - 10.0, 10.0 * v - 10.0, 3.0]));
     let of = [("char", s(&char)), ("run", s(&c.run)), ("points", s(&end)), one_setup()];
-    let e = send(&mut t, "check.eval_perpendicularity@1", obj(&of)).error.expect("there is a cylinder now");
-    for part in ["simulation_failed{A:solver}", "a short shaft that is oval", "take a face as the first datum"] {
-        assert!(e.message.contains(part), "{part}: {}", e.message);
-    }
+    let value = ok(&mut t, "check.eval_perpendicularity@1", &of);
+    let CValue::Arr(z) = member(&value, &["datum_mobility", "transform_used", "z"]) else { panic!("{value:?}") };
+    assert!((bits(&z[2]) + 1.0).abs() < 1e-12 && bits(&z[0]).abs().max(bits(&z[1]).abs()) < 1e-9, "{z:?}");
+    assert!(number(&value, &["measured", "mm"]) < 1e-6, "{value:?}");
+    assert_eq!(outcome(&mut t, &char, &c.run), "NOT_DECIDABLE");
 }
 
 /// The rules have no row for straightness, and the refusal says that and not only a code.

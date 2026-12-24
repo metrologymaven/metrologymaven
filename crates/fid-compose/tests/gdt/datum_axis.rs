@@ -12,11 +12,14 @@ type Rings = (f64, f64, [f64; 8]);
 const DATUMS: [Rings; 2] =
     [(50.0, 2.5, [2.0, 1.0, 4.0, 2.0, 3.0, 2.0, 5.0, 6.0]), (50.0, 10.0, [5.0, 2.0, 3.0, 1.0, 4.0, 1.0, 1.0, 0.0])];
 
-/// The least-squares cylinder lies across the hole, and its axis was judged.
-const HOLES: [Rings; 2] =
-    [(10.0, 10.0, [2.0, 3.0, 5.0, 0.0, 6.0, 0.0, 0.0, 3.0]), (10.0, 20.0, [2.0, 4.0, 5.0, 4.0, 1.0, 5.0, 2.0, 3.0])];
+/// The least-squares cylinder lies across the hole, and its axis was judged. With each, how far the least-squares
+/// axis along the hole leans over the height of the hole, in mm, by another program (scipy `least_squares`).
+const HOLES: [(Rings, f64); 2] = [
+    ((10.0, 10.0, [2.0, 3.0, 5.0, 0.0, 6.0, 0.0, 0.0, 3.0]), 0.005_409_238),
+    ((10.0, 20.0, [2.0, 4.0, 5.0, 4.0, 1.0, 5.0, 2.0, 3.0]), 0.001_414_284),
+];
 
-/// These were reported first. The fit has no answer for them.
+/// These were reported first.
 const NO_FIT: Rings = (50.0, 2.5, [0.0, 4.0, 1.0, 5.0, 2.0, 3.0, 6.0, 0.0]);
 
 fn rings((radius, height, off): Rings) -> Vec<[f64; 3]> {
@@ -35,12 +38,12 @@ fn there(t: &mut Track, name: &str, points: &[[f64; 3]]) -> String {
     id(&ok(t, "geo.create_point_set@1", &[("name", s(name)), ("points", CValue::Arr(rows))]), "element")
 }
 
-/// The error says what is wrong and what the user has to do.
+/// The error says that nothing was shown about the cylinder, and what the user has to do.
 #[track_caller]
-fn across(e: &Envelope, code: &str) {
+fn no_datum(e: &Envelope, label: &str) {
     let Some(error) = &e.error else { panic!("the axis lies across the feature, and it was used: {e:?}") };
-    for part in [code, "measure more points", "three or more heights", "aligned to the part"] {
-        assert!(error.message.to_lowercase().contains(part), "{part}: {}", error.message);
+    for part in [format!("flagged_fit{{{label}}}").as_str(), "this one is no datum", "measure more points"] {
+        assert!(error.message.contains(part), "{part}: {}", error.message);
     }
 }
 
@@ -81,12 +84,8 @@ fn an_axis_across_the_shaft_is_no_datum() {
         let frame = send(&mut t, "gdt.build_drf@1", obj(&[("char", s(&square)), ("datums", datums)]));
         let of = [("char", s(&square)), ("run", s(&run)), ("points", s(&top))];
         let value = send(&mut t, "check.eval_perpendicularity@1", obj(&of));
-        if label == "C" {
-            assert!(frame.error.is_some() && value.error.is_some(), "{frame:?} {value:?}");
-        } else {
-            across(&frame, &format!("axis_across{{{}}}", label.to_lowercase()));
-            across(&value, &format!("axis_across{{{}}}", label.to_lowercase()));
-        }
+        no_datum(&frame, label);
+        no_datum(&value, label);
     }
 
     // An oval shaft with enough points is a datum, and the face is square to it.
@@ -108,12 +107,13 @@ fn an_axis_across_the_shaft_is_no_datum() {
     assert!(number(&value, &["measured", "mm"]) < 1e-4, "{value:?}");
 }
 
+/// The axis along the hole is judged instead. It is not proven to be the best one, so nothing is decided by it.
 #[test]
 fn an_axis_across_the_hole_is_not_judged() {
     let (mut t, plan, run, top) = face();
     datum(&mut t, "D", &top, "plane");
     let ends = |h: f64| ("ends", obj(&[("mm", CValue::Arr(vec![CValue::Num(0.0), CValue::Num(h)]))]));
-    for (n, points) in HOLES.into_iter().enumerate() {
+    for (n, (points, lean)) in HOLES.into_iter().enumerate() {
         let hole = there(&mut t, "hole", &rings(points));
         let square = located("Perpendicularity", "0.05", "diametrical", "D", None);
         let square = characteristic(&mut t, &plan, &format!("hole {n}"), &square);
@@ -125,7 +125,14 @@ fn an_axis_across_the_hole_is_not_judged() {
             ends(points.1),
         ];
         // With and without the ends of the hole.
-        across(&send(&mut t, "check.eval_perpendicularity@1", obj(&of[..4])), "derivation_failed");
-        across(&send(&mut t, "check.eval_perpendicularity@1", obj(&of)), "derivation_failed");
+        for of in [&of[..4], &of[..]] {
+            let value = ok(&mut t, "check.eval_perpendicularity@1", of);
+            // The axis is judged between the outermost points along itself, which is a little more than the height.
+            let mm = number(&value, &["measured", "mm"]);
+            assert!((mm - lean).abs() < 2e-3 * lean, "{mm} {lean}");
+            let CValue::Arr(flags) = member(&value, &["flags"]) else { panic!("{value:?}") };
+            assert!(flags.contains(&s("local_optimum_only")), "{flags:?}");
+            assert_eq!(outcome(&mut t, &square, &run), "NOT_DECIDABLE");
+        }
     }
 }

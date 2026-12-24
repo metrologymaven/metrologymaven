@@ -856,10 +856,10 @@ fn what_is_doubtful_about_an_alignment_is_said() {
     let parent = alignment_of(&base, &typed);
     done(&base, "align.set_parent@1", obj(&[("alignment", text(&below)), ("parent", text(&parent))]));
     assert_eq!(said(&fine), ["alignment outdated"]);
-    assert_eq!(said(&in_frame), ["alignment no longer usable"]);
+    assert_eq!(said(&in_frame), ["alignment outdated"]);
     // The alignment is gone. The frame is still there, and still not to be trusted.
     done(&base, "align.delete_alignment@1", obj(&[("alignment", text(&below)), ("mode", text("re_parent"))]));
-    assert_eq!(said(&in_frame), ["alignment no longer usable"]);
+    assert_eq!(said(&in_frame), ["alignment outdated"]);
     std::fs::remove_dir_all(base).unwrap();
 }
 /// A step of 0.4 mm on a sheet, looked for within 0.2 mm: the worst points have no value, and the picture, the

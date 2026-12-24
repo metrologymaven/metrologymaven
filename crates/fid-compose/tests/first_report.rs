@@ -1079,11 +1079,9 @@ fn scans_are_named_by_their_files() {
     assert!(missing(&pc).contains("1 mesh is not in this report: second wedge.3mf."), "{}", missing(&pc));
     let third = import("tuesday/second wedge.3mf");
     let said = missing(&pc);
-    // By the time of the import, or by the ID if both came in the same second.
+    // An import gives the second one a name of its own.
     let told: Vec<&str> = said.split("second wedge.3mf (").skip(1).filter_map(|s| s.split(')').next()).collect();
-    assert_eq!(told.len(), 2, "{said}");
-    assert_ne!(told[0], told[1], "{said}");
-    assert!(told.iter().all(|t| t.starts_with("imported 20") || t.starts_with("ID ending ")), "{said}");
+    assert_eq!(told, ["second wedge", "second wedge 2"], "{said}");
     pc.done(&[
         "compare",
         "surface-actual",
@@ -1426,7 +1424,7 @@ fn a_result_that_was_left_out_is_named_and_can_come_back() {
         let CValue::Arr(outputs) = &made["outputs"] else { panic!() };
         text(&outputs[0], &["element"])
     };
-    let [first, second] = [&["--max-distance", "0.7"][..], &["--max-distance", "0.3"]].map(compare);
+    let [first, second] = [&["--max-distance", "0.7 m"][..], &["--max-distance", "0.3 m"]].map(compare);
     let foot = low_place(&pc, "Foot", [&mesh, &mesh]);
     let planes = block(&pc);
     let limits = ["--nominal", "19 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "0.05 mm"];
