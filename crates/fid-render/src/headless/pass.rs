@@ -5,13 +5,311 @@ use super::{
     upload::{Draw, GpuVertex},
     *,
 };
+use std::{cell::RefCell, rc::Rc};
 use wgpu::{self as g, util::DeviceExt};
+
+#[derive(Default)]
+pub(super) struct PassCache {
+    colour_format: Option<g::TextureFormat>,
+    scratch_size: Option<[u32; 2]>,
+    surface_module: Option<g::ShaderModule>,
+    composite_module: Option<g::ShaderModule>,
+    meshlets_module: Option<g::ShaderModule>,
+    opaque: Option<[g::RenderPipeline; 2]>,
+    pick: Option<[g::RenderPipeline; 2]>,
+    cap_parity: Option<[g::RenderPipeline; 2]>,
+    cap_coverage: Option<[g::RenderPipeline; 2]>,
+    cap_surface: Option<[g::RenderPipeline; 2]>,
+    trans_peel: Option<[g::RenderPipeline; 2]>,
+    trans_gather: Option<[g::RenderPipeline; 2]>,
+    trans_stochastic: Option<[g::RenderPipeline; 2]>,
+    trans_weighted: Option<[g::RenderPipeline; 2]>,
+    fullscreen_merge: Option<g::RenderPipeline>,
+    fullscreen_k_resolve: Option<g::RenderPipeline>,
+    fullscreen_weighted_resolve: Option<g::RenderPipeline>,
+    fullscreen_resolve: Option<g::RenderPipeline>,
+    cull_reduce: Option<g::ComputePipeline>,
+    cull_dispatch: Option<g::ComputePipeline>,
+    accum: Option<g::TextureView>,
+    trans: Option<g::TextureView>,
+    peeled: Option<g::TextureView>,
+    depths: Option<[g::TextureView; 2]>,
+    keys: Option<[g::TextureView; 2]>,
+    stencil: Option<g::TextureView>,
+    coverage: Option<g::TextureView>,
+    hiz: Option<g::Buffer>,
+    kbuf: Option<(u8, g::Buffer, g::Buffer)>,
+    indirect_index: Option<(u32, g::Buffer)>,
+}
+
+impl PassCache {
+    fn sync_target(&mut self, fmt: g::TextureFormat, size: [u32; 2]) {
+        if self.colour_format != Some(fmt) {
+            self.colour_format = Some(fmt);
+            self.opaque = None;
+            self.cap_surface = None;
+            self.fullscreen_k_resolve = None;
+            self.fullscreen_weighted_resolve = None;
+            self.fullscreen_resolve = None;
+        }
+        if self.scratch_size != Some(size) {
+            self.scratch_size = Some(size);
+            self.accum = None;
+            self.trans = None;
+            self.peeled = None;
+            self.depths = None;
+            self.keys = None;
+            self.stencil = None;
+            self.coverage = None;
+            self.hiz = None;
+            self.kbuf = None;
+        }
+    }
+
+    pub(super) fn surface_module(&mut self, d: &g::Device) -> g::ShaderModule {
+        self.surface_module
+            .get_or_insert_with(|| {
+                d.create_shader_module(g::ShaderModuleDescriptor {
+                    label: Some("surface"),
+                    source: g::ShaderSource::Wgsl(include_str!("../../shaders/surface.wgsl").into()),
+                })
+            })
+            .clone()
+    }
+
+    pub(super) fn composite_module(&mut self, d: &g::Device) -> g::ShaderModule {
+        self.composite_module
+            .get_or_insert_with(|| {
+                d.create_shader_module(g::ShaderModuleDescriptor {
+                    label: Some("linear resolve"),
+                    source: g::ShaderSource::Wgsl(include_str!("../../shaders/composite.wgsl").into()),
+                })
+            })
+            .clone()
+    }
+
+    pub(super) fn meshlets_module(&mut self, d: &g::Device) -> g::ShaderModule {
+        self.meshlets_module
+            .get_or_insert_with(|| {
+                d.create_shader_module(g::ShaderModuleDescriptor {
+                    label: Some("meshlets"),
+                    source: g::ShaderSource::Wgsl(include_str!("../../shaders/meshlets.wgsl").into()),
+                })
+            })
+            .clone()
+    }
+
+    fn opaque_pipelines(&mut self, d: &g::Device, fmt: g::TextureFormat) -> [g::RenderPipeline; 2] {
+        let module = self.surface_module(d);
+        self.opaque
+            .get_or_insert_with(|| {
+                let targets = [output(fmt, None), output(ID_FORMAT, None)];
+                [false, true].map(|points| pipeline(d, &module, points, "fs", &targets))
+            })
+            .clone()
+    }
+
+    fn pick_pipelines(&mut self, d: &g::Device) -> [g::RenderPipeline; 2] {
+        let module = self.surface_module(d);
+        self.pick
+            .get_or_insert_with(|| {
+                let targets = [output(ID_FORMAT, None)];
+                [false, true].map(|points| pipeline(d, &module, points, "pick", &targets))
+            })
+            .clone()
+    }
+
+    pub(super) fn cap_pipelines(
+        &mut self,
+        d: &g::Device,
+        fmt: g::TextureFormat,
+    ) -> ([g::RenderPipeline; 2], [g::RenderPipeline; 2], [g::RenderPipeline; 2]) {
+        let module = self.surface_module(d);
+        let parity = self
+            .cap_parity
+            .get_or_insert_with(|| {
+                let colour = output(g::TextureFormat::R8Unorm, None);
+                [false, true].map(|pts| pipeline(d, &module, pts, "parity", std::slice::from_ref(&colour)))
+            })
+            .clone();
+        let fill = self
+            .cap_coverage
+            .get_or_insert_with(|| {
+                let colour = output(g::TextureFormat::R8Unorm, None);
+                [false, true].map(|pts| pipeline(d, &module, pts, "coverage", std::slice::from_ref(&colour)))
+            })
+            .clone();
+        let surface = self
+            .cap_surface
+            .get_or_insert_with(|| {
+                let targets = [output(fmt, None), output(ID_FORMAT, None)];
+                [false, true].map(|pts| pipeline(d, &module, pts, "cap", &targets))
+            })
+            .clone();
+        (parity, fill, surface)
+    }
+
+    pub(super) fn trans_pipelines(
+        &mut self,
+        d: &g::Device,
+        entry: &str,
+        targets: &[Option<g::ColorTargetState>],
+    ) -> [g::RenderPipeline; 2] {
+        let module = self.surface_module(d);
+        let slot = match entry {
+            "peel" => &mut self.trans_peel,
+            "gather" => &mut self.trans_gather,
+            "stochastic" => &mut self.trans_stochastic,
+            _ => &mut self.trans_weighted,
+        };
+        slot.get_or_insert_with(|| [false, true].map(|points| pipeline(d, &module, points, entry, targets))).clone()
+    }
+
+    pub(super) fn fullscreen_pipeline(
+        &mut self,
+        d: &g::Device,
+        entry: &str,
+        state: Option<g::ColorTargetState>,
+    ) -> g::RenderPipeline {
+        let module = self.composite_module(d);
+        let slot = match entry {
+            "merge" => &mut self.fullscreen_merge,
+            "k_resolve" => &mut self.fullscreen_k_resolve,
+            "weighted_resolve" => &mut self.fullscreen_weighted_resolve,
+            _ => &mut self.fullscreen_resolve,
+        };
+        slot.get_or_insert_with(|| {
+            d.create_render_pipeline(&g::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                vertex: g::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+                fragment: Some(g::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[state],
+                }),
+            })
+        })
+        .clone()
+    }
+
+    pub(super) fn cull_pipelines(&mut self, d: &g::Device) -> (g::ComputePipeline, g::ComputePipeline) {
+        let module = self.meshlets_module(d);
+        let make = |entry: &str| {
+            d.create_compute_pipeline(&g::ComputePipelineDescriptor {
+                label: Some(entry),
+                module: &module,
+                entry_point: Some(entry),
+                layout: None,
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let reduce = self.cull_reduce.get_or_insert_with(|| make("reduce")).clone();
+        let cull = self.cull_dispatch.get_or_insert_with(|| make("cull")).clone();
+        (reduce, cull)
+    }
+
+    pub(super) fn accum(&mut self, ctx: &PassContext<'_>) -> g::TextureView {
+        self.accum.get_or_insert_with(|| transparency::texture(ctx, g::TextureFormat::Rgba16Float)).clone()
+    }
+
+    pub(super) fn trans(&mut self, ctx: &PassContext<'_>) -> g::TextureView {
+        self.trans.get_or_insert_with(|| transparency::texture(ctx, g::TextureFormat::R16Float)).clone()
+    }
+
+    pub(super) fn peeled(&mut self, ctx: &PassContext<'_>) -> g::TextureView {
+        self.peeled.get_or_insert_with(|| transparency::texture(ctx, g::TextureFormat::Rgba16Float)).clone()
+    }
+
+    pub(super) fn depths(&mut self, ctx: &PassContext<'_>) -> [g::TextureView; 2] {
+        self.depths
+            .get_or_insert_with(|| [transparency::texture(ctx, DEPTH_FORMAT), transparency::texture(ctx, DEPTH_FORMAT)])
+            .clone()
+    }
+
+    pub(super) fn keys(&mut self, ctx: &PassContext<'_>) -> [g::TextureView; 2] {
+        self.keys
+            .get_or_insert_with(|| [transparency::texture(ctx, ID_FORMAT), transparency::texture(ctx, ID_FORMAT)])
+            .clone()
+    }
+
+    pub(super) fn stencil(&mut self, ctx: &PassContext<'_>) -> g::TextureView {
+        self.stencil.get_or_insert_with(|| transparency::texture(ctx, g::TextureFormat::Depth24PlusStencil8)).clone()
+    }
+
+    pub(super) fn coverage(&mut self, ctx: &PassContext<'_>) -> g::TextureView {
+        self.coverage.get_or_insert_with(|| transparency::texture(ctx, g::TextureFormat::R8Unorm)).clone()
+    }
+
+    pub(super) fn hiz(&mut self, d: &g::Device, size_bytes: u64) -> g::Buffer {
+        self.hiz
+            .get_or_insert_with(|| {
+                d.create_buffer(&g::BufferDescriptor {
+                    label: Some("coarse depth"),
+                    size: size_bytes,
+                    usage: g::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            })
+            .clone()
+    }
+
+    pub(super) fn k_buffer(&mut self, d: &g::Device, w: u32, h: u32, k: u8) -> (g::Buffer, g::Buffer) {
+        if let Some((cached_k, data, params)) = &self.kbuf {
+            if *cached_k == k {
+                return (data.clone(), params.clone());
+            }
+        }
+        let data = d.create_buffer(&g::BufferDescriptor {
+            label: Some("K-buffer"),
+            size: u64::from(w) * u64::from(h) * (4 + 20 * u64::from(k)),
+            usage: g::BufferUsages::STORAGE | g::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let params = d.create_buffer_init(&g::util::BufferInitDescriptor {
+            label: Some("K-buffer dimensions"),
+            contents: bytemuck::cast_slice(&[w, u32::from(k), 0, 0]),
+            usage: g::BufferUsages::UNIFORM,
+        });
+        self.kbuf = Some((k, data.clone(), params.clone()));
+        (data, params)
+    }
+
+    pub(super) fn indirect_index(&mut self, d: &g::Device, min_len: u32) -> g::Buffer {
+        if let Some((cap, buf)) = &self.indirect_index {
+            if *cap >= min_len {
+                return buf.clone();
+            }
+        }
+        let indices: Vec<u32> = (0..min_len).collect();
+        let buf = d.create_buffer_init(&g::util::BufferInitDescriptor {
+            label: Some("meshlet indirect indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: g::BufferUsages::INDEX,
+        });
+        self.indirect_index = Some((min_len, buf.clone()));
+        buf
+    }
+}
 
 pub(super) struct Surface {
     pub draw: Draw,
     pub quality: Quality,
     pub tier: CapabilityTier,
     pub visibility: culling::Visibility,
+    pub cache: Rc<RefCell<PassCache>>,
 }
 
 fn attachment(view: &g::TextureView) -> Option<g::RenderPassColorAttachment<'_>> {
@@ -80,9 +378,9 @@ fn pipeline(
 
 struct Upload {
     translucent: bool,
+    points: bool,
     camera: g::Buffer,
     vertex: g::Buffer,
-    index: Option<g::Buffer>,
     n: u32,
 }
 impl Upload {
@@ -102,19 +400,12 @@ impl Upload {
             usage: g::BufferUsages::VERTEX,
         });
         let n = u32::try_from(b.vertices.len()).map_err(|_| "MeshTooLarge")?;
-        let index = (!b.points).then(|| {
-            device.create_buffer_init(&g::util::BufferInitDescriptor {
-                label: Some("chunk indices"),
-                contents: bytemuck::cast_slice(&(0..n).collect::<Vec<_>>()),
-                usage: g::BufferUsages::INDEX,
-            })
-        });
         // Each batch belongs to one entity and has one opacity.
         let translucent = b.vertices.first().is_some_and(|v| v.rgb[3] < 1.);
-        Ok(Self { translucent, camera, vertex, index, n })
+        Ok(Self { translucent, points: b.points, camera, vertex, n })
     }
     fn bind(&self, rp: &mut g::RenderPass<'_>, device: &g::Device, pipelines: &[g::RenderPipeline; 2]) {
-        let pipe = &pipelines[usize::from(self.index.is_none())];
+        let pipe = &pipelines[usize::from(self.points)];
         let group = device.create_bind_group(&g::BindGroupDescriptor {
             label: Some("chunk"),
             layout: &pipe.get_bind_group_layout(0),
@@ -123,16 +414,13 @@ impl Upload {
         rp.set_pipeline(pipe);
         rp.set_bind_group(0, &group, &[]);
         rp.set_vertex_buffer(0, self.vertex.slice(..));
-        if let Some(index) = &self.index {
-            rp.set_index_buffer(index.slice(..), g::IndexFormat::Uint32);
-        }
     }
     fn draw(&self, rp: &mut g::RenderPass<'_>, device: &g::Device, pipelines: &[g::RenderPipeline; 2]) {
         self.bind(rp, device, pipelines);
-        if self.index.is_some() {
-            rp.draw_indexed(0..self.n, 0, 0..1);
-        } else {
+        if self.points {
             rp.draw(0..6, 0..self.n);
+        } else {
+            rp.draw(0..self.n, 0..1);
         }
     }
 }
@@ -141,7 +429,7 @@ impl Surface {
     fn indirect(&self, b: &Upload) -> bool {
         matches!(self.tier, CapabilityTier::T0 | CapabilityTier::T1)
             && !self.draw.transparent
-            && b.index.is_some()
+            && !b.points
             && b.n >= 128 * 3
     }
 }
@@ -149,12 +437,9 @@ impl Pass for Surface {
     fn record(&mut self, ctx: &mut PassContext<'_>) -> Result<(), String> {
         let d = ctx.device;
         let t = ctx.targets;
-        let module = d.create_shader_module(g::ShaderModuleDescriptor {
-            label: Some("surface"),
-            source: g::ShaderSource::Wgsl(include_str!("../../shaders/surface.wgsl").into()),
-        });
-        let targets = [output(t.colour_format(), None), output(ID_FORMAT, None)];
-        let pipelines = [false, true].map(|points| pipeline(d, &module, points, "fs", &targets));
+        let mut cache = self.cache.borrow_mut();
+        cache.sync_target(t.colour_format(), [t.width(), t.height()]);
+        let pipelines = cache.opaque_pipelines(d, t.colour_format());
         let batches = self.draw.batches.iter().map(|b| Upload::new(d, b)).collect::<Result<Vec<_>, _>>()?;
         let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
             label: Some("opaque visibility and IDs"),
@@ -168,14 +453,13 @@ impl Pass for Surface {
         }
         drop(rp);
         if batches.iter().any(|b| self.indirect(b)) {
-            culling::record(ctx, self, &batches, &pipelines);
+            culling::record(ctx, self, &mut cache, &batches, &pipelines);
         }
         if self.draw.transparent {
-            transparency::render(ctx, &module, &batches, self.quality);
+            transparency::render(ctx, &mut cache, &batches, self.quality);
             // Pick only the nearest qualifying translucent surface. Writing
             // this depth earlier would incorrectly occlude subsequent layers.
-            let id_pipelines =
-                [false, true].map(|points| pipeline(d, &module, points, "pick", &[output(ID_FORMAT, None)]));
+            let id_pipelines = cache.pick_pipelines(d);
             let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
                 label: Some("transparent visibility and IDs"),
                 color_attachments: &[attachment(t.id_view())],
@@ -188,7 +472,7 @@ impl Pass for Surface {
             }
         }
         for batch in &self.draw.caps {
-            cap::render(ctx, &module, batch)?;
+            cap::render(ctx, &mut cache, batch)?;
         }
         ctx.stats.add_triangles(self.draw.stats.tri_displayed, self.draw.stats.tri_total);
         ctx.stats.add_points(self.draw.points, self.draw.points);

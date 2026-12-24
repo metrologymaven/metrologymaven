@@ -16,48 +16,25 @@ pub(super) fn texture(ctx: &PassContext<'_>, format: g::TextureFormat) -> g::Tex
         .create_view(&Default::default())
 }
 
-fn composite(ctx: &mut PassContext<'_>, entry: &str, bindings: &[g::BindGroupEntry<'_>]) {
+fn composite(ctx: &mut PassContext<'_>, cache: &mut PassCache, entry: &str, bindings: &[g::BindGroupEntry<'_>]) {
     let target = ctx.targets.colour_view().clone();
-    fullscreen(ctx, entry, bindings, &target, false);
+    fullscreen(ctx, cache, entry, bindings, &target, false);
 }
 fn fullscreen(
     ctx: &mut PassContext<'_>,
+    cache: &mut PassCache,
     entry: &str,
     bindings: &[g::BindGroupEntry<'_>],
     dest: &g::TextureView,
     first: bool,
 ) {
     let d = ctx.device;
-    let module = d.create_shader_module(g::ShaderModuleDescriptor {
-        label: Some("linear resolve"),
-        source: g::ShaderSource::Wgsl(include_str!("../../../shaders/composite.wgsl").into()),
-    });
     let state = if entry == "merge" {
         output(g::TextureFormat::Rgba16Float, Some(blend(g::BlendFactor::OneMinusDstAlpha, g::BlendFactor::One)))
     } else {
         output(ctx.targets.colour_format(), Some(g::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
     };
-    let pipe = d.create_render_pipeline(&g::RenderPipelineDescriptor {
-        label: Some(entry),
-        layout: None,
-        vertex: g::VertexState {
-            module: &module,
-            entry_point: Some("vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview: None,
-        cache: None,
-        fragment: Some(g::FragmentState {
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            targets: &[state],
-        }),
-    });
+    let pipe = cache.fullscreen_pipeline(d, entry, state);
     let group = d.create_bind_group(&g::BindGroupDescriptor {
         label: Some("resolve"),
         layout: &pipe.get_bind_group_layout(0),
@@ -98,7 +75,7 @@ pub(super) fn opaque_depth(view: &g::TextureView) -> Option<g::RenderPassDepthSt
     })
 }
 
-pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batches: &[Upload], quality: Quality) {
+pub(super) fn render(ctx: &mut PassContext<'_>, cache: &mut PassCache, batches: &[Upload], quality: Quality) {
     use g::{
         BlendFactor::*,
         TextureFormat::{R16Float, Rgba16Float},
@@ -117,32 +94,22 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
     if entry == "peel" {
         targets.push(output(ID_FORMAT, None));
     }
-    let pipelines = [false, true].map(|points| pipeline(d, module, points, entry, &targets));
-    let accum = texture(ctx, Rgba16Float);
-    let trans = texture(ctx, R16Float);
-    let peeled = texture(ctx, Rgba16Float);
+    let pipelines = cache.trans_pipelines(d, entry, &targets);
+    let accum = cache.accum(ctx);
+    let trans = matches!(entry, "weighted" | "gather").then(|| cache.trans(ctx));
+    let peeled = (entry == "peel").then(|| cache.peeled(ctx));
     let layers = if let Quality::KBuffer(k) = quality {
         let w = ctx.targets.width();
         let h = ctx.targets.height();
-        let data = d.create_buffer(&g::BufferDescriptor {
-            label: Some("K-buffer"),
-            size: u64::from(w) * u64::from(h) * (4 + 20 * u64::from(k)),
-            usage: g::BufferUsages::STORAGE | g::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let (data, params) = cache.k_buffer(d, w, h, k);
         ctx.encoder.clear_buffer(&data, 0, None);
-        let params = d.create_buffer_init(&g::util::BufferInitDescriptor {
-            label: Some("K-buffer dimensions"),
-            contents: bytemuck::cast_slice(&[w, u32::from(k), 0, 0]),
-            usage: g::BufferUsages::UNIFORM,
-        });
         Some((data, params))
     } else {
         None
     };
-    let depths = [texture(ctx, DEPTH_FORMAT), texture(ctx, DEPTH_FORMAT)];
-    let keys = (entry == "peel").then(|| [texture(ctx, ID_FORMAT), texture(ctx, ID_FORMAT)]);
-    if let Some(keys) = &keys {
+    let depths = (entry != "weighted").then(|| cache.depths(ctx));
+    let keys = (entry == "peel").then(|| cache.keys(ctx));
+    if let (Some(keys), Some(depths)) = (&keys, &depths) {
         let mut init = depth(&depths[0]);
         if let Some(ops) = init.as_mut().and_then(|v| v.depth_ops.as_mut()) {
             ops.load = g::LoadOp::Clear(1.);
@@ -156,22 +123,22 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
         }));
     }
     for i in 0..usize::from(n) {
-        let mut colours = vec![if entry == "peel" {
-            clear(&peeled, g::Color::TRANSPARENT)
+        let mut colours = vec![if let Some(peeled) = &peeled {
+            clear(peeled, g::Color::TRANSPARENT)
         } else if i == 0 {
             clear(&accum, g::Color::TRANSPARENT)
         } else {
             attachment(&accum)
         }];
-        if matches!(entry, "weighted" | "gather") {
-            colours.push(clear(&trans, g::Color::WHITE));
+        if let Some(trans) = &trans {
+            colours.push(clear(trans, g::Color::WHITE));
         }
         if let Some(keys) = &keys {
             colours.push(clear(&keys[(i + 1) % 2], g::Color::TRANSPARENT));
         }
-        let mut bindings = match &layers {
-            Some((data, params)) => vec![storage(1, data), storage(2, params)],
-            None if entry == "peel" => vec![sampled(0, &depths[i % 2])],
+        let mut bindings = match (&layers, &depths) {
+            (Some((data, params)), _) => vec![storage(1, data), storage(2, params)],
+            (None, Some(depths)) if entry == "peel" => vec![sampled(0, &depths[i % 2])],
             _ => Vec::new(),
         };
         if let Some(keys) = &keys {
@@ -183,40 +150,47 @@ pub(super) fn render(ctx: &mut PassContext<'_>, module: &g::ShaderModule, batche
         if entry != "weighted" {
             bindings.push(sampled(4, ctx.targets.depth_view()));
         }
+        let mut group1: [Option<g::BindGroup>; 2] = [None, None];
         let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
             label: Some(entry),
             color_attachments: &colours,
-            depth_stencil_attachment: if entry == "weighted" {
-                opaque_depth(ctx.targets.depth_view())
-            } else {
-                depth(&depths[(i + 1) % 2])
+            depth_stencil_attachment: match &depths {
+                None => opaque_depth(ctx.targets.depth_view()),
+                Some(depths) => depth(&depths[(i + 1) % 2]),
             },
             timestamp_writes: None,
             occlusion_query_set: None,
         });
         for b in batches.iter().filter(|b| b.translucent) {
             if !bindings.is_empty() {
-                let pipe = &pipelines[usize::from(b.index.is_none())];
-                let group = d.create_bind_group(&g::BindGroupDescriptor {
-                    label: Some(entry),
-                    layout: &pipe.get_bind_group_layout(1),
-                    entries: &bindings,
+                let kind = usize::from(b.points);
+                let group = group1[kind].get_or_insert_with(|| {
+                    d.create_bind_group(&g::BindGroupDescriptor {
+                        label: Some(entry),
+                        layout: &pipelines[kind].get_bind_group_layout(1),
+                        entries: &bindings,
+                    })
                 });
-                rp.set_bind_group(1, &group, &[]);
+                rp.set_bind_group(1, &*group, &[]);
             }
             b.draw(&mut rp, d, &pipelines);
         }
         drop(rp);
         // Blend only the final nearest survivor, after all depth tests in this layer.
-        if entry == "peel" {
-            fullscreen(ctx, "merge", &[sampled(0, &peeled)], &accum, i == 0);
+        if let Some(peeled) = &peeled {
+            fullscreen(ctx, cache, "merge", &[sampled(0, peeled)], &accum, i == 0);
         }
     }
-    if let Some((data, params)) = &layers {
-        composite(ctx, "k_resolve", &[sampled(0, &accum), sampled(1, &trans), storage(2, data), storage(3, params)]);
-    } else if entry == "weighted" {
-        composite(ctx, "weighted_resolve", &[sampled(0, &accum), sampled(1, &trans)]);
+    if let (Some((data, params)), Some(trans)) = (&layers, &trans) {
+        composite(
+            ctx,
+            cache,
+            "k_resolve",
+            &[sampled(0, &accum), sampled(1, trans), storage(2, data), storage(3, params)],
+        );
+    } else if let Some(trans) = &trans {
+        composite(ctx, cache, "weighted_resolve", &[sampled(0, &accum), sampled(1, trans)]);
     } else {
-        composite(ctx, "resolve", &[sampled(0, &accum)]);
+        composite(ctx, cache, "resolve", &[sampled(0, &accum)]);
     }
 }

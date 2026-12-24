@@ -15,25 +15,56 @@ struct Cluster {
 }
 fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
     let position = |v: &GpuVertex| [v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64];
-    let centre: Point =
-        std::array::from_fn(|k| vertices.iter().map(|v| position(v)[k]).sum::<f64>() / vertices.len() as f64);
-    let radius = vertices
-        .iter()
-        .map(|v| {
-            let d = sub(position(v), centre);
-            dot(d, d).sqrt() + f64::from((v.pos[3] * (v.normal[3] - 1.)).abs())
-        })
-        .fold(0., f64::max);
-    let normals: Vec<_> = vertices
-        .chunks_exact(3)
-        .map(|tri| {
-            let p = position(&tri[0]);
-            unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)))
-        })
-        .collect();
-    let axis = unit(std::array::from_fn(|k| normals.iter().map(|n| n[k]).sum()));
-    let cos = normals.iter().map(|&n| dot(n, axis)).fold(1., f64::min).clamp(0., 1.);
-    let sine = if vertices.iter().any(|v| v.normal[3] > 1.) { 1. } else { (1. - cos * cos).sqrt() };
+    let len = vertices.len() as f64;
+    let mut sum = [0.0_f64; 3];
+    let mut exaggerated = false;
+    for v in vertices {
+        let p = position(v);
+        sum[0] += p[0];
+        sum[1] += p[1];
+        sum[2] += p[2];
+        exaggerated |= v.normal[3] > 1.;
+    }
+    let centre: Point = [sum[0] / len, sum[1] / len, sum[2] / len];
+    let mut radius = 0.0_f64;
+    for v in vertices {
+        let d = sub(position(v), centre);
+        let r = dot(d, d).sqrt() + f64::from((v.pos[3] * (v.normal[3] - 1.)).abs());
+        radius = radius.max(r);
+    }
+    let mut axis_sum = [0.0_f64; 3];
+    let mut stack_normals = [[0.0_f64; 3]; 128];
+    let tri_count = vertices.len() / 3;
+    let use_stack = !exaggerated && tri_count <= stack_normals.len();
+    for (idx, tri) in vertices.chunks_exact(3).enumerate() {
+        let p = position(&tri[0]);
+        let n = unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)));
+        axis_sum[0] += n[0];
+        axis_sum[1] += n[1];
+        axis_sum[2] += n[2];
+        if use_stack {
+            stack_normals[idx] = n;
+        }
+    }
+    let axis = unit(axis_sum);
+    let sine = if exaggerated {
+        1.
+    } else {
+        let cos = if use_stack {
+            stack_normals[..tri_count].iter().map(|&n| dot(n, axis)).fold(1., f64::min).clamp(0., 1.)
+        } else {
+            vertices
+                .chunks_exact(3)
+                .map(|tri| {
+                    let p = position(&tri[0]);
+                    let n = unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)));
+                    dot(n, axis)
+                })
+                .fold(1., f64::min)
+                .clamp(0., 1.)
+        };
+        (1. - cos * cos).sqrt()
+    };
     Cluster {
         sphere: [centre[0] as f32, centre[1] as f32, centre[2] as f32, radius as f32 + 1e-6],
         cone: [axis[0] as f32, axis[1] as f32, axis[2] as f32, sine as f32 + 1e-6],
@@ -44,27 +75,13 @@ fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
 pub(super) fn record(
     ctx: &mut PassContext<'_>,
     surface: &Surface,
+    cache: &mut PassCache,
     uploads: &[Upload],
     pipelines: &[g::RenderPipeline; 2],
 ) {
     let d = ctx.device;
     let t = ctx.targets;
-    let shader = d.create_shader_module(g::ShaderModuleDescriptor {
-        label: Some("meshlets"),
-        source: g::ShaderSource::Wgsl(include_str!("../../../shaders/meshlets.wgsl").into()),
-    });
-    let pipeline = |entry: &str| {
-        d.create_compute_pipeline(&g::ComputePipelineDescriptor {
-            label: Some(entry),
-            module: &shader,
-            entry_point: Some(entry),
-            layout: None,
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    };
-    let reduce = pipeline("reduce");
-    let cull = pipeline("cull");
+    let (reduce, cull) = cache.cull_pipelines(d);
     let buffer = |name: &str, size: u64, usage| {
         d.create_buffer(&g::BufferDescriptor {
             label: Some(name),
@@ -75,7 +92,9 @@ pub(super) fn record(
     };
     let w = t.width().div_ceil(8);
     let h = t.height().div_ceil(8);
-    let hiz = buffer("coarse depth", u64::from(w * h) * 4, g::BufferUsages::empty());
+    let hiz = cache.hiz(d, u64::from(w * h) * 4);
+    let max_n = uploads.iter().filter(|u| surface.indirect(u)).map(|u| u.n).max().unwrap_or(0);
+    let index_buf = cache.indirect_index(d, max_n);
     let bind = |pipe: &g::ComputePipeline, entries: &[g::BindGroupEntry<'_>]| {
         d.create_bind_group(&g::BindGroupDescriptor {
             label: Some("visibility"),
@@ -137,10 +156,66 @@ pub(super) fn record(
             occlusion_query_set: None,
         });
         upload.bind(&mut rp, d, pipelines);
+        rp.set_index_buffer(index_buf.slice(..), g::IndexFormat::Uint32);
         for k in 0..groups {
             rp.draw_indexed_indirect(&draws, k as u64 * 20);
         }
         drop(rp);
         surface.visibility.borrow_mut().push((hits, clusters.iter().map(|c| c.draw[1] / 3).collect()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tri_verts(tris: usize, exaggeration: f32) -> Vec<GpuVertex> {
+        let mut out = Vec::with_capacity(tris * 3);
+        for i in 0..tris {
+            let x = i as f32 * 0.01;
+            let tilt = ((i % 7) as f32 - 3.0) * 0.001;
+            let pts = [[x, 0.0, 0.0], [x + 0.008, 0.0, tilt], [x + 0.004, 0.007, 0.0]];
+            for p in pts {
+                out.push(GpuVertex {
+                    pos: [p[0], p[1], p[2], 0.002],
+                    normal: [0.0, 0.0, 1.0, exaggeration],
+                    rgb: [0.5, 0.5, 0.5, 1.0],
+                    meta: [77, i as u32, 0, 0],
+                    coord: [0.0; 4],
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn bound_encloses_vertices_and_normal_cone_stack_and_fallback() {
+        for (tris, exag) in [(1, 1.0), (128, 1.0), (130, 1.0), (64, 5.0)] {
+            let verts = tri_verts(tris, exag);
+            let c = bound(&verts, 12);
+            assert_eq!(c.draw, [12, (tris * 3) as u32, 77, 0]);
+            let centre = [c.sphere[0] as f64, c.sphere[1] as f64, c.sphere[2] as f64];
+            let radius = c.sphere[3] as f64;
+            for v in &verts {
+                let p = [v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64];
+                let d = sub(p, centre);
+                let req = dot(d, d).sqrt() + f64::from((v.pos[3] * (v.normal[3] - 1.0)).abs());
+                assert!(req <= radius + 1e-5, "vertex outside sphere for tris={tris}, exag={exag}");
+            }
+            if exag > 1.0 {
+                assert!(c.cone[3] >= 1.0);
+            } else {
+                let axis = [c.cone[0] as f64, c.cone[1] as f64, c.cone[2] as f64];
+                let sin_v = (c.cone[3] as f64 - 1e-6).clamp(0.0, 1.0);
+                let min_cos = (1.0 - sin_v * sin_v).max(0.0).sqrt();
+                for tri in verts.chunks_exact(3) {
+                    let p0 = [tri[0].pos[0] as f64, tri[0].pos[1] as f64, tri[0].pos[2] as f64];
+                    let p1 = [tri[1].pos[0] as f64, tri[1].pos[1] as f64, tri[1].pos[2] as f64];
+                    let p2 = [tri[2].pos[0] as f64, tri[2].pos[1] as f64, tri[2].pos[2] as f64];
+                    let n = unit(cross(sub(p1, p0), sub(p2, p0)));
+                    assert!(dot(n, axis) + 1e-4 >= min_cos, "normal outside cone for tris={tris}");
+                }
+            }
+        }
     }
 }

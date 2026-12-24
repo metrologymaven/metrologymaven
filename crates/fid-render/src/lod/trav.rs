@@ -3,7 +3,7 @@
 use fid_view_state::state::{Projection, ViewState};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, BinaryHeap},
+    collections::{BTreeSet, BinaryHeap},
 };
 
 pub const POINT_BUDGET: &str = "viz.render.point_budget";
@@ -34,8 +34,10 @@ pub enum Error {
 
 #[derive(Debug)]
 pub struct InMemoryHierarchy {
-    nodes: BTreeMap<Id, Node>,
-    indices: BTreeMap<Id, Vec<u32>>,
+    ids: Vec<Id>,
+    nodes: Vec<Node>,
+    index_ranges: Vec<(usize, usize)>,
+    index_pool: Vec<u32>,
     total: u64,
 }
 impl ChunkHierarchy for InMemoryHierarchy {
@@ -43,7 +45,8 @@ impl ChunkHierarchy for InMemoryHierarchy {
         1
     }
     fn node(&self, id: Id) -> Option<&Node> {
-        self.nodes.get(&id)
+        let idx = self.ids.binary_search(&id).ok()?;
+        self.nodes.get(idx)
     }
     fn total(&self) -> u64 {
         self.total
@@ -51,7 +54,10 @@ impl ChunkHierarchy for InMemoryHierarchy {
 }
 
 pub(crate) fn diagonal([a, b]: Bounds) -> f64 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 pub(crate) fn child_bounds(mut bounds: Bounds, code: usize) -> Bounds {
     for k in 0..3 {
@@ -79,79 +85,187 @@ impl InMemoryHierarchy {
         if !diagonal(bounds).is_finite() {
             return Err(Error::InvalidInput);
         }
-        let mut tree = Self { nodes: BTreeMap::new(), indices: BTreeMap::new(), total: points.len() as u64 };
-        tree.partition(1, points, (0..points.len() as u32).collect(), bounds, depth, sample);
-        Ok(tree)
-    }
-    fn partition(&mut self, id: Id, p: &[[f64; 3]], ids: Vec<u32>, bounds: Bounds, depth: u8, sample: usize) {
-        let mut node = Node { bounds, error_m: 0., children: vec![], points: ids.len() as u64, resident: true };
-        if depth == 0 || ids.len() <= sample {
-            self.indices.insert(id, ids);
-        } else {
-            node.error_m = diagonal(bounds);
-            node.points = sample as u64;
-            // Equal strides in original input order, without replacement.
-            let selected = (0..sample).map(|i| ids[((i as u64 * ids.len() as u64) / sample as u64) as usize]).collect();
-            self.indices.insert(id, selected);
-            let mid = child_bounds(bounds, 0)[1];
-            let mut groups: [Vec<u32>; 8] = Default::default();
-            for index in ids {
-                let xyz = p[index as usize];
-                let code = (0..3).fold(0, |code, k| code | (usize::from(xyz[k] >= mid[k]) << k));
-                groups[code].push(index);
-            }
-            for (code, group) in groups.into_iter().enumerate().filter(|(_, g)| !g.is_empty()) {
-                let next = (id << 3) | code as u64;
-                node.children.push(next);
-                self.partition(next, p, group, child_bounds(bounds, code), depth - 1, sample);
-            }
+        let mut raw = Vec::new();
+        let mut index_pool = Vec::with_capacity(points.len().saturating_add(points.len() / 4));
+        Self::partition(
+            &mut raw,
+            &mut index_pool,
+            1,
+            points,
+            (0..points.len() as u32).collect(),
+            bounds,
+            depth,
+            sample,
+        );
+        raw.sort_unstable_by_key(|e| e.0);
+        let n = raw.len();
+        let mut ids = Vec::with_capacity(n);
+        let mut nodes = Vec::with_capacity(n);
+        let mut index_ranges = Vec::with_capacity(n);
+        for (id, node, range) in raw {
+            ids.push(id);
+            nodes.push(node);
+            index_ranges.push(range);
         }
-        self.nodes.insert(id, node);
+        Ok(Self { ids, nodes, index_ranges, index_pool, total: points.len() as u64 })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn partition(
+        raw: &mut Vec<(Id, Node, (usize, usize))>,
+        index_pool: &mut Vec<u32>,
+        id: Id,
+        p: &[[f64; 3]],
+        ids: Vec<u32>,
+        bounds: Bounds,
+        depth: u8,
+        sample: usize,
+    ) {
+        let mut node = Node { bounds, error_m: 0., children: vec![], points: ids.len() as u64, resident: true };
+        let start = index_pool.len();
+        if depth == 0 || ids.len() <= sample {
+            index_pool.extend_from_slice(&ids);
+            let end = index_pool.len();
+            raw.push((id, node, (start, end)));
+            return;
+        }
+        node.error_m = diagonal(bounds);
+        node.points = sample as u64;
+        // Equal strides in original input order, without replacement.
+        index_pool.reserve(sample);
+        let len_u64 = ids.len() as u64;
+        let sample_u64 = sample as u64;
+        for i in 0..sample {
+            index_pool.push(ids[((i as u64 * len_u64) / sample_u64) as usize]);
+        }
+        let end = index_pool.len();
+        let mid = [
+            bounds[0][0] * 0.5 + bounds[1][0] * 0.5,
+            bounds[0][1] * 0.5 + bounds[1][1] * 0.5,
+            bounds[0][2] * 0.5 + bounds[1][2] * 0.5,
+        ];
+        let cap = if ids.len() >= 128 { ids.len() / 8 + 16 } else { 0 };
+        let mut groups: [Vec<u32>; 8] = std::array::from_fn(|_| Vec::with_capacity(cap));
+        for index in ids {
+            let xyz = p[index as usize];
+            let code = usize::from(xyz[0] >= mid[0])
+                | (usize::from(xyz[1] >= mid[1]) << 1)
+                | (usize::from(xyz[2] >= mid[2]) << 2);
+            groups[code].push(index);
+        }
+        for (code, group) in groups.into_iter().enumerate() {
+            if group.is_empty() {
+                continue;
+            }
+            let next = (id << 3) | code as u64;
+            node.children.push(next);
+            Self::partition(raw, index_pool, next, p, group, child_bounds(bounds, code), depth - 1, sample);
+        }
+        raw.push((id, node, (start, end)));
     }
     pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
-        self.nodes.keys().copied()
+        self.ids.iter().copied()
     }
     pub fn set_resident(&mut self, id: Id, resident: bool) -> Result<(), Error> {
-        self.nodes.get_mut(&id).ok_or(Error::InvalidHierarchy)?.resident = resident;
+        let idx = self.ids.binary_search(&id).map_err(|_| Error::InvalidHierarchy)?;
+        self.nodes[idx].resident = resident;
         Ok(())
     }
     pub fn indices(&self, id: Id) -> Option<&[u32]> {
-        self.indices.get(&id).map(Vec::as_slice)
+        let idx = self.ids.binary_search(&id).ok()?;
+        let (start, end) = self.index_ranges[idx];
+        self.index_pool.get(start..end)
     }
 }
-#[derive(Debug, Clone, Copy)]
-struct Candidate {
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
     pixels: f64,
     id: Id,
+    node: &'a Node,
 }
-impl PartialEq for Candidate {
+impl PartialEq for Candidate<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
-impl Eq for Candidate {}
-impl PartialOrd for Candidate {
+impl Eq for Candidate<'_> {}
+impl PartialOrd for Candidate<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl Ord for Candidate {
+impl Ord for Candidate<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.pixels.total_cmp(&other.pixels).then_with(|| other.id.cmp(&self.id))
     }
 }
-fn score(node: &Node, view: &ViewState) -> f64 {
-    let scale = match view.camera.projection {
-        Projection::Ortho { height_m } => height_m,
-        Projection::Perspective { fov_y_rad } => {
-            let [lo, hi] = node.bounds;
-            let eye = view.camera.eye_m;
-            let distance = (0..3).map(|k| (lo[k] - eye[k]).max(eye[k] - hi[k]).max(0.).powi(2)).sum::<f64>().sqrt();
-            2. * (0.5 * fov_y_rad).tan() * distance.max(view.camera.near_m)
-        }
-    };
-    node.error_m * f64::from(view.viewport.height_px) / scale
+
+enum Scorer {
+    Ortho { height_px: f64, height_m: f64 },
+    Perspective { height_px: f64, two_tan_half_fov: f64, eye: [f64; 3], near_m: f64 },
 }
+impl Scorer {
+    fn new(view: &ViewState) -> Self {
+        let height_px = f64::from(view.viewport.height_px);
+        match view.camera.projection {
+            Projection::Ortho { height_m } => Self::Ortho { height_px, height_m },
+            Projection::Perspective { fov_y_rad } => Self::Perspective {
+                height_px,
+                two_tan_half_fov: 2. * (0.5 * fov_y_rad).tan(),
+                eye: view.camera.eye_m,
+                near_m: view.camera.near_m,
+            },
+        }
+    }
+    #[inline]
+    fn score(&self, node: &Node) -> f64 {
+        match *self {
+            Self::Ortho { height_px, height_m } => node.error_m * height_px / height_m,
+            Self::Perspective { height_px, two_tan_half_fov, eye, near_m } => {
+                let [lo, hi] = node.bounds;
+                let dx = (lo[0] - eye[0]).max(eye[0] - hi[0]).max(0.);
+                let dy = (lo[1] - eye[1]).max(eye[1] - hi[1]).max(0.);
+                let dz = (lo[2] - eye[2]).max(eye[2] - hi[2]).max(0.);
+                let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                let scale = two_tan_half_fov * distance.max(near_m);
+                node.error_m * height_px / scale
+            }
+        }
+    }
+}
+
+/// Fast O(1) bitset for compact IDs (`< 262_144`, at most 32 KiB) with an
+/// exact `BTreeSet` overflow for deep octree codes.
+struct SeenSet {
+    bits: Vec<u64>,
+    overflow: BTreeSet<Id>,
+}
+impl SeenSet {
+    const BIT_LIMIT: u64 = 262_144;
+    fn new(root: Id) -> Self {
+        let mut s = Self { bits: Vec::new(), overflow: BTreeSet::new() };
+        let _ = s.insert(root);
+        s
+    }
+    #[inline]
+    fn insert(&mut self, id: Id) -> bool {
+        if id < Self::BIT_LIMIT {
+            let word = (id >> 6) as usize;
+            let mask = 1u64 << (id & 63);
+            if word >= self.bits.len() {
+                self.bits.resize(word + 1, 0);
+            }
+            let slot = &mut self.bits[word];
+            if (*slot & mask) != 0 {
+                return false;
+            }
+            *slot |= mask;
+            true
+        } else {
+            self.overflow.insert(id)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LodStats {
     pub displayed: u64,
@@ -174,25 +288,29 @@ pub fn traverse(tree: &impl ChunkHierarchy, view: &ViewState, budget: u64) -> Re
     if node.points > budget {
         return Err(Error::BudgetTooSmall);
     }
+    let scorer = Scorer::new(view);
     let mut displayed = node.points;
-    let mut draw = BTreeSet::from([root]);
-    let mut request = vec![];
-    let mut seen = BTreeSet::from([root]);
-    let mut heap = BinaryHeap::from([Candidate { pixels: score(node, view), id: root }]);
-    while let Some(Candidate { id, pixels }) = heap.pop() {
+    let mut draw = Vec::new();
+    let mut request = Vec::new();
+    let mut seen = SeenSet::new(root);
+    let mut heap = BinaryHeap::from([Candidate { pixels: scorer.score(node), id: root, node }]);
+    let mut children = Vec::with_capacity(8);
+    while let Some(Candidate { id, pixels, node: current }) = heap.pop() {
         if !pixels.is_finite() || pixels < 0. {
             return Err(Error::InvalidHierarchy);
         }
         if pixels <= 1. {
+            draw.push(id);
+            draw.extend(heap.into_iter().map(|c| c.id));
             break;
         }
-        let current = tree.node(id).ok_or(Error::InvalidHierarchy)?;
         if current.children.is_empty() {
+            draw.push(id);
             continue;
         }
         let mut count = displayed.checked_sub(current.points).ok_or(Error::InvalidHierarchy)?;
         let mut ready = true;
-        let mut children = vec![];
+        children.clear();
         for &child in &current.children {
             if !seen.insert(child) {
                 return Err(Error::InvalidHierarchy);
@@ -203,22 +321,73 @@ pub fn traverse(tree: &impl ChunkHierarchy, view: &ViewState, budget: u64) -> Re
             children.push((child, n));
         }
         if count > budget {
+            draw.push(id);
             continue;
         }
         if !ready {
-            request.extend(children.iter().filter(|(_, n)| !n.resident).map(|(id, _)| *id));
+            request.extend(children.iter().filter(|(_, n)| !n.resident).map(|(cid, _)| *cid));
+            draw.push(id);
             continue;
         }
-        if !draw.remove(&id) {
-            return Err(Error::InvalidHierarchy);
-        }
         displayed = count;
-        for (child, n) in children {
-            draw.insert(child);
-            if !n.children.is_empty() {
-                heap.push(Candidate { pixels: score(n, view), id: child });
+        for &(child, n) in &children {
+            if n.children.is_empty() {
+                draw.push(child);
+            } else {
+                heap.push(Candidate { pixels: scorer.score(n), id: child, node: n });
             }
         }
     }
-    Ok(Cut { draw: draw.into_iter().collect(), request, stats: LodStats { displayed, total: tree.total(), budget } })
+    draw.sort_unstable();
+    Ok(Cut { draw, request, stats: LodStats { displayed, total: tree.total(), budget } })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use fid_view_state::state::default_view_state;
+    use std::collections::BTreeMap;
+
+    struct MapTree {
+        root: Id,
+        nodes: BTreeMap<Id, Node>,
+    }
+    impl ChunkHierarchy for MapTree {
+        fn root(&self) -> Id {
+            self.root
+        }
+        fn node(&self, id: Id) -> Option<&Node> {
+            self.nodes.get(&id)
+        }
+        fn total(&self) -> u64 {
+            100
+        }
+    }
+
+    #[test]
+    fn traverse_rejects_cycles_across_bitset_and_overflow_id_ranges() {
+        let view = default_view_state(800, 600);
+        for (root, child) in
+            [(1u64, 2u64), (1u64, SeenSet::BIT_LIMIT + 7), (SeenSet::BIT_LIMIT + 1, SeenSet::BIT_LIMIT + 9)]
+        {
+            let mut nodes = BTreeMap::new();
+            nodes.insert(
+                root,
+                Node {
+                    bounds: [[0.0; 3], [1.0; 3]],
+                    error_m: 1.0,
+                    points: 1,
+                    children: vec![child, child],
+                    resident: true,
+                },
+            );
+            nodes.insert(
+                child,
+                Node { bounds: [[0.0; 3], [0.5; 3]], error_m: 0.5, points: 1, children: vec![], resident: true },
+            );
+            let tree = MapTree { root, nodes };
+            assert_eq!(traverse(&tree, &view, 100), Err(Error::InvalidHierarchy));
+        }
+    }
 }
