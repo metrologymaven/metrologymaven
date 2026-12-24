@@ -1,6 +1,8 @@
 use crate::{decode, failure, MM};
 use fid_io_vendor_dim::{detect_dim_format, DimError, DimFormat};
 
+const CIRCLE: &str = "BORE, 1, 2, 3, 0, 0, 1, 9\nBORE HITS, 1, 2, 3, 1, 0, 0\n";
+
 fn found(bytes: &[u8], name: Option<&str>) -> Option<(DimFormat, bool)> {
     detect_dim_format(bytes, name).map(|d| (d.format, d.by_magic))
 }
@@ -13,9 +15,8 @@ fn documented_signatures_win_over_the_name() {
         ("AutoCAD Binary DXF\r\n\u{1a}\0", DimFormat::AutoCadDxf),
         ("$$ comment\n\nfilnam/'part',04.0\n", DimFormat::DmisOutput),
         ("PART = HEADER / 20\n", DimFormat::VdaFs),
-        ("planid\tpartnb\tid\n", DimFormat::ZeissCalypsoTable),
-        ("LOC1 AX:X, 1.0, 0.1, 0.1, 1.0, 0.0, 0.0\n", DimFormat::PcDmisGeneric),
-        ("C1, 1, 2, 3, 0, 0, 1, 9\nC1 HITS, 1, 2, 3, 1, 0, 0\n", DimFormat::PcDmisGeneric),
+        ("POS7 AX:X, 1.0, 0.1, 0.1, 1.0, 0.0, 0.0\n", DimFormat::PcDmisGeneric),
+        (CIRCLE, DimFormat::PcDmisGeneric),
     ] {
         assert_eq!(found(text.as_bytes(), None), Some((format, true)), "{text:?}");
         assert_eq!(found(text.as_bytes(), Some("wrong.pts")), Some((format, true)), "{text:?}");
@@ -34,7 +35,9 @@ fn a_long_file_with_a_character_across_the_window_is_still_recognised() {
 
 #[test]
 fn invented_signatures_are_gone() {
-    for text in ["#PIF 2.0\n", "LSF\0binary", "id\tactual\n", "chr\tactual\n", "C1, 1, 2, 3\n", ""] {
+    for text in
+        ["#PIF 2.0\n", "LSF\0binary", "id\tactual\n", "chr\tactual\n", "planid\tpartnb\tid\n", "C1, 1, 2, 3\n", ""]
+    {
         assert_eq!(found(text.as_bytes(), None), None, "{text:?}");
     }
 }

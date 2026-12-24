@@ -10,7 +10,7 @@
 //! | VDA-FS | first line `name = HEADER / n` | see [`crate::vda_fs`] |
 //! | DMIS output | first statement `FILNAM/` | see [`crate::dmo`] |
 //! | PC-DMIS generic export | ` AX:` or ` HITS` rows | see [`crate::pcdmis`] |
-//! | CALYPSO | file names `*_chr.txt`, `*_hdr.txt`, `*_fet.txt`; first column `planid` | see [`crate::calypso`] |
+//! | CALYPSO | file names `*_chr.txt`, `*_hdr.txt`, `*_fet.txt` | see [`crate::calypso`] |
 //! | FARO `.fls` | OLE2 compound file, together with the extension | PRONOM `fmt/1397`, <https://www.nationalarchives.gov.uk/PRONOM/fmt/1397> |
 //!
 //! Everything else is recognised by its extension alone. `.asc` belongs to several of the
@@ -174,9 +174,6 @@ fn text_signature(head: &[u8]) -> Option<DimFormat> {
     let first = Lines::new(head).find(|l| !l.bytes.trim_ascii().is_empty())?;
     if crate::vda_fs::header_line_count(first.bytes).is_some() {
         return Some(DimFormat::VdaFs);
-    }
-    if first.bytes.starts_with(b"planid\t") {
-        return Some(DimFormat::ZeissCalypsoTable);
     }
     crate::pcdmis::looks_like_generic_export(head).then_some(DimFormat::PcDmisGeneric)
 }

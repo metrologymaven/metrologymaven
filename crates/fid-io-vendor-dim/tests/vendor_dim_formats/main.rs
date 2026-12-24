@@ -1,5 +1,6 @@
-//! One module per format. Every input is written by hand from the layout the reader's module
-//! documentation cites; no writer shares code with a reader.
+//! One module per format. Every input is written by hand in the layout the reader's module
+//! documentation cites, with names and numbers of our own: none is copied from a standard or a
+//! vendor's example. No writer shares code with a reader.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod calypso;
@@ -21,7 +22,7 @@ pub const M: Option<LengthUnit> = Some(LengthUnit::M);
 
 pub fn decode(bytes: &[u8], name: &str, length_unit: Option<LengthUnit>) -> Result<DimDocument, DimError> {
     let mut budget = Budget::new(Principal::Human, &LimitRequest::default()).unwrap();
-    decode_dimensional_with(bytes, Some(name), &DecodeOptions { length_unit }, &mut budget)
+    decode_dimensional_with(bytes, Some(name), &DecodeOptions { length_unit, calypso_layout: None }, &mut budget)
 }
 
 pub fn cloud(text: &str, name: &str, unit: Option<LengthUnit>) -> RegisteredCloud {
@@ -84,7 +85,7 @@ pub fn changed(bytes: &[u8], name: &str, unit: Option<LengthUnit>) {
 pub fn over_budget(text: &str, name: &str, unit: Option<LengthUnit>, elements: u64) {
     let request = LimitRequest::default().elements(elements);
     let mut budget = Budget::new(Principal::Agent, &request).unwrap();
-    let options = DecodeOptions { length_unit: unit };
+    let options = DecodeOptions { length_unit: unit, calypso_layout: None };
     let error = decode_dimensional_with(text.as_bytes(), Some(name), &options, &mut budget).unwrap_err();
     assert_eq!(error.code(), "limit_exceeded");
 }

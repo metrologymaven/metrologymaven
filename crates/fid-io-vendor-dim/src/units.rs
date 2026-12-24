@@ -59,26 +59,29 @@ impl FileUnit {
     }
 }
 
-/// A unit written as a word in a table cell.
+/// The unit of one row of a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnitWord {
+pub enum TableUnit {
+    /// A length in this unit.
     Length(LengthUnit),
+    /// An angle in degrees.
     Degree,
+    /// An angle in radians.
     Radian,
 }
 
 /// Reads the unit symbols that mean the same thing everywhere. Anything else is not a unit
 /// this reader knows, and the number beside it stays as written.
-pub(crate) fn unit_word(cell: &[u8]) -> Option<UnitWord> {
+pub(crate) fn unit_word(cell: &[u8]) -> Option<TableUnit> {
     let text = std::str::from_utf8(cell).ok()?.trim();
     Some(match text.to_ascii_lowercase().as_str() {
-        "mm" => UnitWord::Length(LengthUnit::Mm),
-        "cm" => UnitWord::Length(LengthUnit::Cm),
-        "m" => UnitWord::Length(LengthUnit::M),
-        "um" | "\u{b5}m" | "\u{3bc}m" => UnitWord::Length(LengthUnit::Um),
-        "in" | "inch" => UnitWord::Length(LengthUnit::In),
-        "deg" | "\u{b0}" => UnitWord::Degree,
-        "rad" => UnitWord::Radian,
+        "mm" => TableUnit::Length(LengthUnit::Mm),
+        "cm" => TableUnit::Length(LengthUnit::Cm),
+        "m" => TableUnit::Length(LengthUnit::M),
+        "um" | "\u{b5}m" | "\u{3bc}m" => TableUnit::Length(LengthUnit::Um),
+        "in" | "inch" => TableUnit::Length(LengthUnit::In),
+        "deg" | "\u{b0}" => TableUnit::Degree,
+        "rad" => TableUnit::Radian,
         _ => return None,
     })
 }

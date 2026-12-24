@@ -17,10 +17,10 @@
 //! |---|---|---|
 //! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
 //! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
-//! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CIRCLE`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
+//! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
 //! | DMIS output `.dmo` | feature nominals and actuals, tolerance results | [`dmo`] |
 //! | PC-DMIS generic text export | dimensions, circles and hits; the caller gives the unit | [`pcdmis`] |
-//! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
+//! | ZEISS CALYPSO `*_chr.txt` | characteristics table; the caller states its layout | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
 //! names the format and [`DimFormat::stub_reason`] says what is missing.
@@ -45,23 +45,27 @@ use detect::CalypsoTable;
 use fid_io_reg::{Budget, IoError, UntrustedText};
 use fid_types::Digest;
 
+pub use calypso::{CalypsoLayout, CalypsoLimits, CalypsoUnits};
 pub use detect::{detect_dim_format, is_ambiguous_extension, DimFormat, FormatDetection};
 pub use fid_geo_frame::LengthUnit;
 pub use geometry::{GeomEntity, GeomShape, GeometrySet};
-pub use units::{FileUnit, Quantity};
+pub use units::{FileUnit, Quantity, TableUnit};
 
 /// What the caller knows about a file that the file itself may not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DecodeOptions {
     /// The unit of the file's lengths. Needed for formats that declare none; a value that
-    /// contradicts a declared unit is refused with `unit_conflict`.
+    /// contradicts a declared unit is refused with `unit_conflict`. Not used for CALYPSO tables, whose layout says the units.
     pub length_unit: Option<LengthUnit>,
+    /// The layout of a CALYPSO characteristics table, which no public document gives. Without
+    /// it such a table is refused.
+    pub calypso_layout: Option<CalypsoLayout>,
 }
 
 impl DecodeOptions {
     /// Options with a length unit.
     pub fn with_unit(unit: LengthUnit) -> Self {
-        DecodeOptions { length_unit: Some(unit) }
+        DecodeOptions { length_unit: Some(unit), calypso_layout: None }
     }
 }
 
@@ -438,9 +442,12 @@ pub fn decode_dimensional_with(
             let variant = match filename.and_then(detect::calypso_table) {
                 Some(CalypsoTable::Header) => "calypso_header_table",
                 Some(CalypsoTable::Features) => "calypso_feature_table",
-                Some(CalypsoTable::Characteristics) | None => {
-                    return Ok(DimDocument::Transcribed(calypso::parse_calypso_chr(bytes, budget)?))
-                }
+                Some(CalypsoTable::Characteristics) | None => match &options.calypso_layout {
+                    Some(layout) => {
+                        return Ok(DimDocument::Transcribed(calypso::parse_calypso_chr(bytes, layout, budget)?))
+                    }
+                    None => "calypso_layout_not_stated",
+                },
             };
             Err(DimError::UnsupportedVariant { format: DimFormat::ZeissCalypsoTable, variant })
         }
