@@ -230,9 +230,9 @@ fn damaged_and_hostile_archives_are_refused() {
 
 #[test]
 fn a_bomb_stops_at_the_real_output() {
-    // 16 MiB of zeros in a few kilobytes, where 48 bytes are expected.
-    let bomb = container(&xml(AMD1, "D", LINK), Some(&vec![0; 1 << 24]), true);
-    assert!(bomb.len() < 40_000);
+    // 1 MiB of zeros in a few kilobytes, where 48 bytes are expected.
+    let bomb = container(&xml(AMD1, "D", LINK), Some(&vec![0; 1_048_583]), true);
+    assert!(bomb.len() < 4_000);
     let mut b = budget();
     let err = parse_x3p(&bomb, &mut b).unwrap_err();
     assert_eq!(reason(Err(err.into())), "zip_entry_too_large");
@@ -240,7 +240,7 @@ fn a_bomb_stops_at_the_real_output() {
 
     // The same with a header that claims the 48 bytes.
     let mut liar = bomb;
-    let claimed = (1u32 << 24).to_le_bytes();
+    let claimed = 1_048_583u32.to_le_bytes();
     while let Some(i) = liar.windows(4).position(|w| w == claimed) {
         liar[i..i + 4].copy_from_slice(&48u32.to_le_bytes());
     }
@@ -248,8 +248,8 @@ fn a_bomb_stops_at_the_real_output() {
 
     // Where a large entry is allowed, the budget stops it.
     let mut text = xml(AMD1, "D", LINK);
-    text.push_str(&" ".repeat(1 << 22));
-    let mut b = small(LimitRequest::default().alloc(1 << 20));
+    text.push_str(&" ".repeat(1 << 20));
+    let mut b = small(LimitRequest::default().alloc(1 << 18));
     let err = parse_x3p(&container(&text, Some(&doubles([BOTTOM, TOP])), true), &mut b).unwrap_err();
     assert_eq!(err.code(), "limit_exceeded");
     let mut few = small(LimitRequest::default().elements(20));
