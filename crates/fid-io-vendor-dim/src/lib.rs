@@ -16,6 +16,7 @@
 //! | Format | State | Module |
 //! |---|---|---|
 //! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
+//! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
 //! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
@@ -24,6 +25,8 @@
 pub mod calypso;
 pub mod detect;
 mod digest;
+pub mod dxf;
+pub mod geometry;
 pub mod leica;
 mod text;
 mod units;
@@ -37,6 +40,7 @@ use fid_types::Digest;
 
 pub use detect::{detect_dim_format, is_ambiguous_extension, DimFormat, FormatDetection};
 pub use fid_geo_frame::LengthUnit;
+pub use geometry::{GeomEntity, GeomShape, GeometrySet};
 pub use units::{FileUnit, Quantity};
 
 /// What the caller knows about a file that the file itself may not say.
@@ -399,6 +403,8 @@ pub enum DimDocument {
     Cloud(RegisteredCloud),
     /// Transcribed CMM inspection table (`record_status: transcribed`, `UEC-0`).
     Transcribed(TranscribedTable),
+    /// Points, curves and surfaces of a CAD interchange file.
+    Geometry(GeometrySet),
 }
 
 /// Auto-detects the format of `bytes` (and optional `filename`) and decodes under `budget`
@@ -431,6 +437,7 @@ pub fn decode_dimensional_with(
             };
             Err(DimError::UnsupportedVariant { format: DimFormat::ZeissCalypsoTable, variant })
         }
+        DimFormat::AutoCadDxf => Ok(DimDocument::Geometry(dxf::parse_dxf(bytes, options, budget)?)),
         fmt if fmt.requires_plugin() => Err(DimError::PluginRequired(fmt)),
         fmt => Err(DimError::UnimplementedFormat(fmt)),
     }

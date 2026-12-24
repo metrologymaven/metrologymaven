@@ -7,10 +7,25 @@ fn found(bytes: &[u8], name: Option<&str>) -> Option<(DimFormat, bool)> {
 
 #[test]
 fn documented_signatures_win_over_the_name() {
-    for (text, format) in [("planid\tpartnb\tid\n", DimFormat::ZeissCalypsoTable)] {
+    for (text, format) in [
+        ("0\nSECTION\n2\nHEADER\n", DimFormat::AutoCadDxf),
+        ("999\r\nwritten by hand\r\n  0\r\nSECTION\r\n", DimFormat::AutoCadDxf),
+        ("AutoCAD Binary DXF\r\n\u{1a}\0", DimFormat::AutoCadDxf),
+        ("planid\tpartnb\tid\n", DimFormat::ZeissCalypsoTable),
+    ] {
         assert_eq!(found(text.as_bytes(), None), Some((format, true)), "{text:?}");
         assert_eq!(found(text.as_bytes(), Some("wrong.pts")), Some((format, true)), "{text:?}");
     }
+}
+
+#[test]
+fn a_long_file_with_a_character_across_the_window_is_still_recognised() {
+    let mut text = b"0\nSECTION\n2\nHEADER\n999\n".to_vec();
+    while text.len() < 4095 {
+        text.push(b'x');
+    }
+    text.extend_from_slice("\u{e4}\n".as_bytes());
+    assert_eq!(found(&text, None), Some((DimFormat::AutoCadDxf, true)));
 }
 
 #[test]

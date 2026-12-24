@@ -4,11 +4,13 @@
 
 mod calypso;
 mod detect;
+mod dxf;
 mod leica;
 
 use fid_io_reg::{Budget, IoError, LimitRequest, Principal, UntrustedText};
 use fid_io_vendor_dim::{
-    decode_dimensional_with, DecodeOptions, DimDocument, DimError, LengthUnit, RegisteredCloud, TranscribedTable,
+    decode_dimensional_with, DecodeOptions, DimDocument, DimError, GeometrySet, LengthUnit, RegisteredCloud,
+    TranscribedTable,
 };
 
 pub const MM: Option<LengthUnit> = Some(LengthUnit::Mm);
@@ -30,6 +32,13 @@ pub fn table(text: &str, name: &str, unit: Option<LengthUnit>) -> TranscribedTab
     match decode(text.as_bytes(), name, unit) {
         Ok(DimDocument::Transcribed(t)) => t,
         other => panic!("expected a table, got {other:?}"),
+    }
+}
+
+pub fn geometry(text: &str, name: &str, unit: Option<LengthUnit>) -> GeometrySet {
+    match decode(text.as_bytes(), name, unit) {
+        Ok(DimDocument::Geometry(g)) => g,
+        other => panic!("expected geometry, got {other:?}"),
     }
 }
 
