@@ -39,6 +39,7 @@ pub mod vda_fs;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use detect::CalypsoTable;
 use fid_io_reg::{Budget, IoError, UntrustedText};
@@ -263,8 +264,8 @@ pub struct TranscribedCharacteristic {
     pub id: UntrustedText,
     /// Characteristic type label (untrusted file text, e.g. `Diameter`, `Flatness`).
     pub kind: UntrustedText,
-    /// The feature the row belongs to, if the file says.
-    pub feature: Option<UntrustedText>,
+    /// The feature the row belongs to, if the file says; rows of one feature share it.
+    pub feature: Option<Arc<UntrustedText>>,
     /// What the numbers of this row measure, and so their unit.
     pub quantity: Quantity,
     /// The measured value of a table column named as such.
@@ -360,7 +361,7 @@ impl TranscribedTable {
         for ch in &self.characteristics {
             h.text(&ch.id);
             h.text(&ch.kind);
-            h.opt_text(ch.feature.as_ref());
+            h.opt_text(ch.feature.as_deref());
             h.byte(ch.quantity.tag());
             for v in [ch.actual, ch.reported, ch.nominal, ch.upper_tol, ch.lower_tol, ch.deviation, ch.out_of_tol] {
                 h.opt_number(v);

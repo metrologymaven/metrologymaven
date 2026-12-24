@@ -28,12 +28,13 @@
 //!   the size itself) is not in these documents `[unverified]`, so it is never presented as a
 //!   measured value. All further parameters are carried as text.
 //! - **Coordinate tolerances.** `CORTOL` names what it limits. `XAXIS`, `YAXIS`, `ZAXIS`,
-//!   `RADIAL` and its older form `RADIUS` are lengths; with `ANGLE` or any other word the numbers stay as written with
-//!   [`Quantity::Unknown`], and its limits are counted.
+//!   `RADIAL` and its older form `RADIUS` are lengths; with `ANGLE` or any other word the
+//!   numbers stay as written with [`Quantity::Unknown`], and its limits are counted.
+//! - **Zone kind.** `2D` or `3D` in a `POS` result is carried as text, not read as its number.
 //! - **Quantity.** Sizes, coordinates and the zones of form, orientation, location and run-out
 //!   tolerances are lengths; `ANGL` and `ANGLB` are angles; any other tolerance type keeps its
 //!   number as written with [`Quantity::Unknown`].
-//! - **Limits.** `T()` limits are attached to the result of the same label for `DIAM`, `RAD`,
+//! - **Limits.** `T()` limits are attached to every later result of the same label for `DIAM`, `RAD`,
 //!   `WIDTH` and `CORTOL`, lower limit first. Other tolerance definitions are counted.
 //! - **Counted** ([`TranscribedTable::skipped`]): every other statement by its major word.
 //!   Among them are coordinate-system changes (`DATSET`, `TRANS`, `ROTATE`, `RECALL`), so
@@ -41,6 +42,7 @@
 //! - Several files appended to each other are refused.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use fid_geo_frame::LengthUnit;
 use fid_io_reg::{Budget, IoError, Position, UntrustedText};
@@ -113,6 +115,8 @@ struct Limits {
     kind: Vec<u8>,
     lower: f64,
     upper: f64,
+    /// Whether a result has used them.
+    used: bool,
 }
 
 struct Reader<'b> {
@@ -123,7 +127,7 @@ struct Reader<'b> {
     angle: Option<AngleUnit>,
     limits: BTreeMap<Vec<u8>, Limits>,
     /// The one feature of the last `OUTPUT/` statement and the results it announced.
-    output: Option<(Vec<u8>, BTreeSet<Vec<u8>>)>,
+    output: Option<(Arc<UntrustedText>, BTreeSet<Vec<u8>>)>,
 }
 
 /// Parses a DMIS output file into a [`TranscribedTable`].
@@ -181,7 +185,7 @@ pub fn parse_dmo(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
         return Err(truncated);
     }
     let end = end_of(bytes);
-    for limits in reader.limits.values() {
+    for limits in reader.limits.values().filter(|l| !l.used) {
         // Defined but never reported on.
         tally(&mut reader.table.skipped, &joined_name(b"T()=TOL/", &limits.kind), reader.budget, end)?;
     }
@@ -264,14 +268,14 @@ impl Reader<'_> {
 
     fn output(&mut self, fields: &[&[u8]], at: Position) -> Result<(), IoError> {
         let mut features = 0u32;
-        let mut feature = Vec::new();
+        let mut feature = None;
         let mut results = BTreeSet::new();
         for (word, label) in fields.iter().filter_map(|f| labelled(f)) {
             self.budget.charge_alloc((label.len() as u64).saturating_add(64), at)?;
             match word.as_slice() {
                 b"FA" => {
                     features = features.saturating_add(1);
-                    feature = label.to_vec();
+                    feature = Some(Arc::new(self.text(label, at)?));
                 }
                 b"TA" => {
                     results.insert(label.to_vec());
@@ -279,7 +283,7 @@ impl Reader<'_> {
                 _ => {}
             }
         }
-        self.output = (features == 1).then_some((feature, results));
+        self.output = feature.filter(|_| features == 1).map(|f| (f, results));
         self.skip(b"OUTPUT", at)
     }
 
@@ -336,14 +340,23 @@ impl Reader<'_> {
         };
         let Some((lower, upper)) = pair else {
             // A label defined again no longer has its earlier limits.
-            self.limits.remove(label);
+            let earlier = self.limits.remove(label);
+            self.replaced(earlier, at)?;
             return self.skip(&joined_name(b"T()=TOL/", &kind), at);
         };
         let unit = self.unit()?;
-        let limits = Limits { kind, lower: unit.metres(lower, at)?, upper: unit.metres(upper, at)? };
+        let limits = Limits { kind, lower: unit.metres(lower, at)?, upper: unit.metres(upper, at)?, used: false };
         self.budget.charge_alloc((label.len() as u64).saturating_add(128), at)?;
-        self.limits.insert(label.to_vec(), limits);
-        Ok(())
+        let earlier = self.limits.insert(label.to_vec(), limits);
+        self.replaced(earlier, at)
+    }
+
+    /// Counts limits that were defined again before any result used them.
+    fn replaced(&mut self, earlier: Option<Limits>, at: Position) -> Result<(), IoError> {
+        match earlier {
+            Some(l) if !l.used => self.skip(&joined_name(b"T()=TOL/", &l.kind), at),
+            _ => Ok(()),
+        }
     }
 
     fn result(&mut self, label: &[u8], fields: &[&[u8]], at: Position) -> Result<(), IoError> {
@@ -366,6 +379,11 @@ impl Reader<'_> {
                 verdict = Some(self.text(field, at)?);
                 continue;
             }
+            if kind == b"POS" && reported.is_none() && matches!(upper.as_slice(), b"2D" | b"3D") {
+                let text = self.text(field, at)?;
+                push(&mut extra, text, self.budget, at)?;
+                continue;
+            }
             // A field that begins like a number must be one.
             let numeric = field.first().is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'));
             if reported.is_none() && numeric && !(quantity == Quantity::Unknown && number(field).is_none()) {
@@ -386,27 +404,27 @@ impl Reader<'_> {
         if reported.is_none() {
             quantity = Quantity::Unknown;
         }
-        let limits = match self.limits.get(label) {
-            Some(l) if l.kind == kind => self.limits.remove(label),
-            _ => None,
-        };
+        let limits = self.limits.get_mut(label).filter(|l| l.kind == kind).map(|l| {
+            l.used = true;
+            (l.lower, l.upper)
+        });
         if limits.is_some() {
             quantity = Quantity::Length;
         }
         let feature = match &self.output {
-            Some((feature, results)) if results.contains(label) => Some(feature.clone()),
+            Some((feature, results)) if results.contains(label) => Some(Arc::clone(feature)),
             _ => None,
         };
         let row = TranscribedCharacteristic {
             id: self.text(label, at)?,
             kind: self.text(&kind, at)?,
-            feature: feature.map(|f| self.text(&f, at)).transpose()?,
+            feature,
             quantity,
             actual: None,
             reported,
             nominal: None,
-            upper_tol: limits.as_ref().map(|l| l.upper),
-            lower_tol: limits.as_ref().map(|l| l.lower),
+            upper_tol: limits.map(|(_, upper)| upper),
+            lower_tol: limits.map(|(lower, _)| lower),
             deviation: None,
             out_of_tol: None,
             verdict,
