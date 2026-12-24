@@ -1,7 +1,7 @@
 use crate::{changed, cloud, decode, failure, over_budget, M, MM};
 use fid_io_vendor_dim::LengthUnit;
 
-const PTS: &str = "3\n-0.41025 -2.0806 8.00981 55 52 44 65\n0.1 0.2 0.3 -1204\n-0.5 0.0 1.25\n";
+const PTS: &str = "3\n-3.25 -6.5 4.75 81 12 34 56\n0.1 0.2 0.3 -1204\n-0.5 0.0 1.25\n";
 
 /// Rotation by 90 degrees about Z, then a translation: rows of the file are the turned axes.
 const PTX: &str = concat!(
@@ -9,8 +9,8 @@ const PTX: &str = concat!(
     "10 20 30\n0 1 0\n-1 0 0\n0 0 1\n",
     "0 1 0 0\n-1 0 0 0\n0 0 1 0\n10 20 30 1\n",
     "0 0 0 0.500000 0 0 0\n",
-    "1.5 0 0 0.159304 168 183 142\n",
-    "0 2 0 0.183719\n",
+    "1.5 0 0 0.625 21 43 65\n",
+    "0 2 0 0.375\n",
     "0 0 0 0.5\n",
     "1\n1\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n",
     "1 2 3 0.25\n",
@@ -21,8 +21,8 @@ fn pts_rows_of_three_four_and_seven_values() {
     let c = cloud(PTS, "scan.pts", M);
     let p = &c.stations[0].points;
     assert_eq!(p.len(), 3);
-    assert_eq!(p[0].xyz_m, [-0.41025, -2.0806, 8.00981]);
-    assert_eq!((p[0].intensity, p[0].rgb), (Some(55.0), Some([52, 44, 65])));
+    assert_eq!(p[0].xyz_m, [-3.25, -6.5, 4.75]);
+    assert_eq!((p[0].intensity, p[0].rgb), (Some(81.0), Some([12, 34, 56])));
     assert_eq!((p[1].intensity, p[1].rgb), (Some(-1204.0), None));
     assert_eq!(p[2].intensity, None);
     assert_eq!(c.stations[0].grid, None);
@@ -64,17 +64,16 @@ fn ptx_missing_returns_are_counted_and_the_grid_place_is_kept() {
 }
 
 #[test]
-fn ptx_header_of_the_published_example_is_a_rotation() {
-    // Six printed decimals miss orthonormality by about 1e-7.
+fn a_rotation_printed_with_six_decimals_is_a_rotation() {
+    // 23 degrees about Z; six decimals miss orthonormality by about 1e-6.
     let text = concat!(
-        "1\n1\n558312.218127 5240857.469093 76.298415\n",
-        "0.644200 -0.764857 0.000038\n0.764857 0.644200 -0.000027\n-0.000004 0.000047 1\n",
-        "0.644200 -0.764857 0.000038 0\n0.764857 0.644200 -0.000027 0\n-0.000004 0.000047 1.000000 0\n",
-        "558312.218127 5240857.469093 76.298415 1\n",
-        "12.032272 -2.613480 -2.036392 0.159304 168 183 142\n",
+        "1\n1\n71250.125 64500.75 12.5\n",
+        "0.920505 0.390731 0\n-0.390731 0.920505 0\n0 0 1\n",
+        "0.920505 0.390731 0 0\n-0.390731 0.920505 0 0\n0 0 1 0\n71250.125 64500.75 12.5 1\n",
+        "3.5 4.5 5.5 0.25 21 43 65\n",
     );
     let c = cloud(text, "scan.ptx", M);
-    assert_eq!(c.stations[0].transform_4x4[0], [0.6442, 0.764857, -0.000004, 558312.218127]);
+    assert_eq!(c.stations[0].transform_4x4[0], [0.920505, -0.390731, 0.0, 71250.125]);
 }
 
 #[test]
@@ -116,7 +115,7 @@ fn bad_rows_fail() {
     ] {
         assert_eq!(failure(text, "scan.pts", M), reason, "{text:?}");
     }
-    assert_eq!(failure(&PTX.replacen("1.5 0 0 0.159304 168 183 142", "1.5 0 0", 1), "s.ptx", M), "ptx_bad_point_row");
+    assert_eq!(failure(&PTX.replacen("1.5 0 0 0.625 21 43 65", "1.5 0 0", 1), "s.ptx", M), "ptx_bad_point_row");
     assert_eq!(failure("0\n2\n", "s.ptx", M), "ptx_bad_cols");
     assert_eq!(failure("4294967295\n4294967295\n", "s.ptx", M), "truncated_file");
 }
@@ -150,11 +149,11 @@ fn hostile_input_returns() {
 #[test]
 fn digest_is_stable_and_covers_the_content() {
     let d = |text: &str, unit| cloud(text, "s.ptx", unit).canonical_digest();
-    assert_eq!(d(PTX, M).to_string(), "sha256:605493cf0c558ba3e8016ca7bdaf77bc679d31ae3c26427331e4de14e6c8f725");
+    assert_eq!(d(PTX, M).to_string(), "sha256:c563680031266667fa6645aa3a18570158d62659a5202f86f95ed890ed5d63b9");
     assert_ne!(d(PTX, M), d(PTX, MM));
     assert_ne!(d(PTX, M), d(&PTX.replacen("0 0 0 0.5\n", "0 0 1 0.5\n", 1), M));
     assert_eq!(
         cloud(PTS, "s.pts", M).canonical_digest().to_string(),
-        "sha256:0428283613b7228c3036ddaf75277fc5471ba2865a22d54c879e4748ca884366"
+        "sha256:e5bbc9a4f90e95bf970200edc019ccebd40ee7706d1c151d1f08595f077e2beb"
     );
 }
