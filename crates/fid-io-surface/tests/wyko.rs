@@ -69,3 +69,20 @@ fn hostile_files_are_refused() {
     let mut tight = small(LimitRequest::default().alloc(100));
     assert_eq!(parse_ascii(FILE.as_bytes(), &options, &mut tight).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn a_mult_block_is_refused_wherever_it_stands() {
+    let with = |before: &str, line: &str| {
+        assert!(FILE.contains(before));
+        reason(read(FILE.replacen(before, &format!("{line}\n{before}"), 1).as_bytes()))
+    };
+    for line in ["Mult,6,2,1000", "MULT,6,2,1000", "Mult 6 2 1000", " Mult\t6\t2\t1000"] {
+        for before in ["X Size", "RAW_DATA", "0,0,2", "1,0,4"] {
+            assert_eq!(with(before, line), "wyko_integer_data_undocumented", "{line} before {before}");
+        }
+    }
+    let behind = format!("{FILE}Intensity,3,24\nMult,6,2,1000\n0,0,1\n");
+    assert_eq!(reason(read(behind.as_bytes())), "wyko_integer_data_undocumented");
+    let other = FILE.replace("Title,", "Multiplier,5,20,Sample\nTitle,");
+    assert!(read(other.as_bytes()).is_ok());
+}

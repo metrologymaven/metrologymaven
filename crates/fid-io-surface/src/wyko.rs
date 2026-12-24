@@ -16,8 +16,10 @@
 //! - The unit of `Pixel_size`: the caller must give the pitch
 //!   ([`crate::DecodeOptions::lateral_pitch_m`]). `Pixel_size` and `Aspect` are in the metadata.
 //! - Whether Y runs up or down: the map says [`RowOrder::FileOrderUnverified`], row 0 is `Y = 0`.
-//! - What the other version numbers mean (values already in a length unit, perhaps), and how `Mult`
-//!   scales integer data: refused. Triplets with real coordinates are refused too.
+//! - What the other version numbers mean (values already in a length unit, perhaps): refused.
+//! - How a `Mult` block scales integer data: a file with that title anywhere is refused.
+//!
+//! Triplets with real coordinates are refused too.
 
 use fid_io_reg::{Budget, IoError, Position};
 
@@ -26,6 +28,20 @@ use crate::{alloc_vec, checked_grid_cells, DecodeOptions, RowOrder, SurfaceError
 
 fn cells<'a>(line: &Line<'a>) -> impl Iterator<Item = (Position, &'a [u8])> + 'a {
     line.fields(|b| b == b',' || b == b'\t').map(|(at, f)| (at, f.trim_ascii()))
+}
+
+/// Whether the title of a line is `Mult`, which marks integer data. The title is the first word of
+/// the first cell, in any case, so that no other separator hides it.
+fn is_mult(line: &Line<'_>) -> bool {
+    let title = line.fields(|b| b == b',' || b.is_ascii_whitespace()).next();
+    title.is_some_and(|(_, t)| t.eq_ignore_ascii_case(b"Mult"))
+}
+
+fn refuse_mult(line: &Line<'_>) -> Result<(), IoError> {
+    if is_mult(line) {
+        return Err(IoError::Malformed { at: line.at(), reason: "wyko_integer_data_undocumented" });
+    }
+    Ok(())
 }
 
 /// Parses a Wyko Vision ASCII height map.
@@ -46,6 +62,7 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
     let mut meta = Meta::default();
     loop {
         let line = lines.need()?;
+        refuse_mult(&line)?;
         let Some((at, key)) = cells(&line).next() else { continue };
         let (value_at, value) = cells(&line).last().unwrap_or((at, key));
         match key {
@@ -85,10 +102,10 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
             if !line.terminated {
                 return Err(truncated(bytes.len()).into());
             }
+            refuse_mult(&line)?;
             let mut f = cells(&line);
             let (Some((_, a)), Some((_, b)), Some((at, v)), None) = (f.next(), f.next(), f.next(), f.next()) else {
-                let mult = line.trimmed().starts_with(b"Mult");
-                return Err(err(if mult { "wyko_integer_data_undocumented" } else { "wyko_bad_triplet" }).into());
+                return Err(err("wyko_bad_triplet").into());
             };
             let index = |t: &[u8]| std::str::from_utf8(t).ok().and_then(|t| t.parse::<u32>().ok());
             if (index(a), index(b)) != (Some(x), Some(y)) {
@@ -102,10 +119,12 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
         }
     }
     // Other blocks may follow; more points may not.
-    if let Some(line) = lines.find(|l| !l.trimmed().is_empty()) {
-        if line.trimmed().first().is_some_and(u8::is_ascii_digit) {
-            return Err(IoError::Malformed { at: line.at(), reason: "wyko_surplus_points" }.into());
-        }
+    let mut behind = lines.filter(|l| !l.trimmed().is_empty()).peekable();
+    if let Some(line) = behind.peek().filter(|l| l.trimmed().first().is_some_and(u8::is_ascii_digit)) {
+        return Err(IoError::Malformed { at: line.at(), reason: "wyko_surplus_points" }.into());
+    }
+    for line in behind {
+        refuse_mult(&line)?;
     }
     let (columns, rows) = (nx as usize, ny as usize);
     let heights_m =
