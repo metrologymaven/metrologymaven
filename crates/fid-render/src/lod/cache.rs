@@ -97,6 +97,7 @@ pub struct Cache {
     loaded: Receiver<(Id, Option<Incoming>)>,
     pending: Option<(Id, Incoming)>,
     frame: u64,
+    pass_cache: std::rc::Rc<std::cell::RefCell<raster::gpu::PointPassCache>>,
 }
 fn bounds(mut region: Bounds, code: Id) -> Result<Bounds, Error> {
     let bit = 63 - code.leading_zeros();
@@ -178,6 +179,7 @@ impl Cache {
             loaded,
             pending: None,
             frame: 0,
+            pass_cache: std::rc::Rc::new(std::cell::RefCell::new(raster::gpu::PointPassCache::default())),
         };
         this.upload(device, 0, initial);
         Ok(this)
@@ -299,7 +301,12 @@ impl Cache {
             };
             extra = 0;
             pass.validate(graph, path).map_err(|_| Error::InvalidInput)?;
-            passes.push(raster::gpu::Draw(pass, path, Some(data.buffer.clone())));
+            passes.push(raster::gpu::Draw(
+                pass,
+                path,
+                Some(data.buffer.clone()),
+                Some(std::rc::Rc::clone(&self.pass_cache)),
+            ));
         }
         graph.set_point_raster(path);
         graph

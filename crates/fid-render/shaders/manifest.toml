@@ -177,6 +177,18 @@ binding = 4
 name = "palette"
 class = "input"
 
+[[module.binding]]
+group = 0
+binding = 5
+name = "rgb_values"
+class = "input"
+
+[[module.binding]]
+group = 0
+binding = 6
+name = "scalar_values"
+class = "input"
+
 [[module]]
 path = "shaders/compute64.wgsl"
 

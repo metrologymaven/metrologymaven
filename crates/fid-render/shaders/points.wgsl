@@ -104,14 +104,30 @@ fn lookup(k:u32)->vec4f{
 @vertex fn stepped_visible(@location(0) packed_bins:vec3u,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
     return cull_covered(sprite(packed_bins,i,j,lookup(packed_bins.z&65535u)),packed_bins,i);
 }
-fn ramp(p:vec3u,i:u32,j:u32,value:f32)->Out{
-    let bin=p.z&65535u;
+@group(0) @binding(5) var<storage,read> rgb_values:array<vec4f>;
+@group(0) @binding(6) var<storage,read> scalar_values:array<f32>;
+
+fn apply_flags(base:vec4f,flags:u32,pos:vec2f)->vec4f{
+    var c=base;
+    let bin=flags&65535u;
+    let excluded=(flags&65536u)!=0u;
+    if excluded{c=u.colour;}
+    else{
+        if u.mode.z!=0xffffffffu && u.mode.z!=bin{c=vec4f(c.rgb*0.18,c.a);}
+        if ((flags&262144u)!=0u || (u.mode.y!=0u && (flags&131072u)!=0u))
+            && ((u32(pos.x)+u32(pos.y))%6u)<2u {c=vec4f(c.rgb*0.32,c.a);}
+    }
+    return c;
+}
+fn ramp_colour(bin:u32,value:f32)->vec4f{
     // The final three entries are below, above and no-data, classified by GEO.
     // A rounded f32 copy can never override that classification.
-    if bin>=u.mode.w{return sprite(p,i,j,lookup(bin));}
+    if bin>=u.mode.w{return lookup(bin);}
     let x=clamp((value-u.range.x)/(u.range.y-u.range.x),0.,1.)*f32(u.mode.w-1u);
-    let c=mix(lookup(u32(x)),lookup(min(u32(x)+1u,u.mode.w-1u)),fract(x));
-    return sprite(p,i,j,c);
+    return mix(lookup(u32(x)),lookup(min(u32(x)+1u,u.mode.w-1u)),fract(x));
+}
+fn ramp(p:vec3u,i:u32,j:u32,value:f32)->Out{
+    return sprite(p,i,j,ramp_colour(p.z&65535u,value));
 }
 @vertex fn continuous(@location(0)packed_bins:vec3u,@location(1)display_values:f32,@builtin(instance_index)i:u32,@builtin(vertex_index)j:u32)->Out{
     return ramp(packed_bins,i,j,display_values);
@@ -122,14 +138,53 @@ fn ramp(p:vec3u,i:u32,j:u32,value:f32)->Out{
 struct Pixel { @location(0) rgba:vec4f, @location(1) id:vec2u }
 @fragment fn shade(v:Out)->Pixel{
     if u.mode.x!=0u && dot(v.corner,v.corner)>1.{discard;}
-    var c=v.rgba;
-    let bin=v.flags&65535u;
-    let excluded=(v.flags&65536u)!=0u;
-    if excluded{c=u.colour;}
-    else{
-        if u.mode.z!=0xffffffffu && u.mode.z!=bin{c=vec4f(c.rgb*0.18,c.a);}
-        if ((v.flags&262144u)!=0u || (u.mode.y!=0u && (v.flags&131072u)!=0u))
-            && ((u32(v.position.x)+u32(v.position.y))%6u)<2u {c=vec4f(c.rgb*0.32,c.a);}
-    }
-    return Pixel(c,v.id);
+    return Pixel(apply_flags(v.rgba,v.flags,v.position.xy),v.id);
+}
+
+// Single-pass 3-vertex fullscreen compute-resolve for 1 px non-oriented points (D-069).
+// Reads the winning (depth_bits, ~index) written by Compute64/Subgroup64/TwoPass32 directly,
+// eliminating 6*N instanced vertex invocations. `resolve_stepped` never binds scalar/RGB streams.
+@vertex fn resolve_vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+    return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],0.,1.);
+}
+struct ResolvedPixel {
+    @location(0) rgba:vec4f,
+    @location(1) id:vec2u,
+    @builtin(frag_depth) depth:f32,
+}
+fn pixel_winner(pos:vec2f)->vec2u{
+    let xy=vec2u(pos);
+    let px=xy.y*u32(u.screen.x)+xy.x;
+    return vec2u(~winners[2u*px],winners[2u*px+1u]);
+}
+@fragment fn resolve_rgb(@builtin(position) pos:vec4f)->ResolvedPixel{
+    let w=pixel_winner(pos.xy);
+    if w.y==0u || w.x>=u.ids.y {discard;}
+    let flags=packed[w.x*3u+2u];
+    return ResolvedPixel(
+        apply_flags(rgb_values[w.x],flags,pos.xy),
+        vec2u(u.ids.x,w.x+u.ids.z),
+        bitcast<f32>(w.y),
+    );
+}
+@fragment fn resolve_stepped(@builtin(position) pos:vec4f)->ResolvedPixel{
+    let w=pixel_winner(pos.xy);
+    if w.y==0u || w.x>=u.ids.y {discard;}
+    let flags=packed[w.x*3u+2u];
+    return ResolvedPixel(
+        apply_flags(lookup(flags&65535u),flags,pos.xy),
+        vec2u(u.ids.x,w.x+u.ids.z),
+        bitcast<f32>(w.y),
+    );
+}
+@fragment fn resolve_continuous(@builtin(position) pos:vec4f)->ResolvedPixel{
+    let w=pixel_winner(pos.xy);
+    if w.y==0u || w.x>=u.ids.y {discard;}
+    let flags=packed[w.x*3u+2u];
+    let base=ramp_colour(flags&65535u,scalar_values[w.x]);
+    return ResolvedPixel(
+        apply_flags(base,flags,pos.xy),
+        vec2u(u.ids.x,w.x+u.ids.z),
+        bitcast<f32>(w.y),
+    );
 }
