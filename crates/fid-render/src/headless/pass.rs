@@ -15,6 +15,7 @@ pub(super) struct PassCache {
     surface_module: Option<g::ShaderModule>,
     composite_module: Option<g::ShaderModule>,
     meshlets_module: Option<g::ShaderModule>,
+    edl_module: Option<g::ShaderModule>,
     opaque: Option<[g::RenderPipeline; 2]>,
     pick: Option<[g::RenderPipeline; 2]>,
     cap_parity: Option<[g::RenderPipeline; 2]>,
@@ -28,6 +29,7 @@ pub(super) struct PassCache {
     fullscreen_k_resolve: Option<g::RenderPipeline>,
     fullscreen_weighted_resolve: Option<g::RenderPipeline>,
     fullscreen_resolve: Option<g::RenderPipeline>,
+    ssao_pipeline: Option<g::RenderPipeline>,
     cull_reduce: Option<g::ComputePipeline>,
     cull_dispatch: Option<g::ComputePipeline>,
     accum: Option<g::TextureView>,
@@ -37,6 +39,7 @@ pub(super) struct PassCache {
     keys: Option<[g::TextureView; 2]>,
     stencil: Option<g::TextureView>,
     coverage: Option<g::TextureView>,
+    ssao_src: Option<(g::Texture, g::TextureView)>,
     hiz: Option<g::Buffer>,
     kbuf: Option<(u8, g::Buffer, g::Buffer)>,
     indirect_index: Option<(u32, g::Buffer)>,
@@ -52,6 +55,8 @@ impl PassCache {
             self.fullscreen_k_resolve = None;
             self.fullscreen_weighted_resolve = None;
             self.fullscreen_resolve = None;
+            self.ssao_pipeline = None;
+            self.ssao_src = None;
         }
         if self.scratch_size != Some(size) {
             self.scratch_size = Some(size);
@@ -62,6 +67,7 @@ impl PassCache {
             self.keys = None;
             self.stencil = None;
             self.coverage = None;
+            self.ssao_src = None;
             self.hiz = None;
             self.kbuf = None;
         }
@@ -95,6 +101,17 @@ impl PassCache {
                 d.create_shader_module(g::ShaderModuleDescriptor {
                     label: Some("meshlets"),
                     source: g::ShaderSource::Wgsl(include_str!("../../shaders/meshlets.wgsl").into()),
+                })
+            })
+            .clone()
+    }
+
+    fn edl_module(&mut self, d: &g::Device) -> g::ShaderModule {
+        self.edl_module
+            .get_or_insert_with(|| {
+                d.create_shader_module(g::ShaderModuleDescriptor {
+                    label: Some("oklab ssao"),
+                    source: g::ShaderSource::Wgsl(include_str!("../../shaders/edl.wgsl").into()),
                 })
             })
             .clone()
@@ -322,6 +339,86 @@ impl PassCache {
         self.meshlet_clusters.insert(k, std::sync::Arc::clone(&built));
         built
     }
+
+    fn ssao_pipeline(&mut self, d: &g::Device, fmt: g::TextureFormat) -> g::RenderPipeline {
+        let module = self.edl_module(d);
+        self.ssao_pipeline
+            .get_or_insert_with(|| {
+                d.create_render_pipeline(&g::RenderPipelineDescriptor {
+                    label: Some("oklab ssao"),
+                    layout: None,
+                    vertex: g::VertexState {
+                        module: &module,
+                        entry_point: Some("vs"),
+                        buffers: &[],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview: None,
+                    cache: None,
+                    fragment: Some(g::FragmentState {
+                        module: &module,
+                        entry_point: Some("ssao"),
+                        compilation_options: Default::default(),
+                        targets: &[output(fmt, None)],
+                    }),
+                })
+            })
+            .clone()
+    }
+
+    fn ssao_src(&mut self, d: &g::Device, fmt: g::TextureFormat, extent: g::Extent3d) -> (g::Texture, g::TextureView) {
+        self.ssao_src
+            .get_or_insert_with(|| {
+                let tex = d.create_texture(&g::TextureDescriptor {
+                    label: Some("oklab ssao source"),
+                    size: extent,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: g::TextureDimension::D2,
+                    format: fmt,
+                    usage: g::TextureUsages::TEXTURE_BINDING | g::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&Default::default());
+                (tex, view)
+            })
+            .clone()
+    }
+}
+
+fn record_ssao(ctx: &mut PassContext<'_>, cache: &mut PassCache, ssao: crate::shade::pbr::SsaoOptions) {
+    let d = ctx.device;
+    let t = ctx.targets;
+    let (src_tex, src_view) = cache.ssao_src(d, t.colour_format(), t.colour().size());
+    ctx.encoder.copy_texture_to_texture(t.colour().as_image_copy(), src_tex.as_image_copy(), t.colour().size());
+    let pipe = cache.ssao_pipeline(d, t.colour_format());
+    let cfg = d.create_buffer_init(&g::util::BufferInitDescriptor {
+        label: Some("oklab ssao config"),
+        contents: bytemuck::bytes_of(&ssao.uniform()),
+        usage: g::BufferUsages::UNIFORM,
+    });
+    let group = d.create_bind_group(&g::BindGroupDescriptor {
+        label: Some("oklab ssao"),
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[
+            g::BindGroupEntry { binding: 0, resource: g::BindingResource::TextureView(&src_view) },
+            g::BindGroupEntry { binding: 1, resource: g::BindingResource::TextureView(t.depth_view()) },
+            g::BindGroupEntry { binding: 2, resource: cfg.as_entire_binding() },
+        ],
+    });
+    let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
+        label: Some("oklab ssao"),
+        color_attachments: &[attachment(t.colour_view())],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    rp.set_pipeline(&pipe);
+    rp.set_bind_group(0, &group, &[]);
+    rp.draw(0..3, 0..1);
 }
 
 pub(super) struct Surface {
@@ -330,6 +427,7 @@ pub(super) struct Surface {
     pub tier: CapabilityTier,
     pub visibility: culling::Visibility,
     pub cache: Rc<RefCell<PassCache>>,
+    pub ssao: crate::shade::pbr::SsaoOptions,
 }
 
 fn attachment(view: &g::TextureView) -> Option<g::RenderPassColorAttachment<'_>> {
@@ -493,6 +591,9 @@ impl Pass for Surface {
         }
         for batch in &self.draw.caps {
             cap::render(ctx, &mut cache, batch)?;
+        }
+        if self.ssao.enabled {
+            record_ssao(ctx, &mut cache, self.ssao);
         }
         ctx.stats.add_triangles(self.draw.stats.tri_displayed, self.draw.stats.tri_total);
         ctx.stats.add_points(self.draw.points, self.draw.points);
