@@ -2478,6 +2478,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-pmi-plan"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-io-pmi",
+ "fid-io-reg",
+ "fid-io-step",
+ "fid-program",
+ "fid-project",
+ "fid-qif",
+ "fid-qif-model",
+ "fid-types",
+ "fid-xml",
+]
+
+[[package]]
 name = "fid-profile"
 version = "0.0.1"
 dependencies = [
