@@ -417,7 +417,7 @@ fn cross([a, b, c]: [f64; 3], [u, v, w]: [f64; 3]) -> [f64; 3] {
 
 fn unit([a, b, c]: [f64; 3]) -> Option<[f64; 3]> {
     let len = (a * a + b * b + c * c).sqrt();
-    (len.is_finite() && len > 0.0).then(|| [a / len, b / len, c / len])
+    (len.is_finite() && len > 0.0).then_some([a / len, b / len, c / len])
 }
 
 /// An open `POLYLINE` that waits for its vertices.

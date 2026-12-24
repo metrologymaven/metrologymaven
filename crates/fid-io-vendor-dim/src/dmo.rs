@@ -35,7 +35,9 @@
 //!   tolerances are lengths; `ANGL` and `ANGLB` are angles; any other tolerance type keeps its
 //!   number as written with [`Quantity::Unknown`].
 //! - **Limits.** `T()` limits are attached to every later result of the same label for `DIAM`, `RAD`,
-//!   `WIDTH` and `CORTOL`, lower limit first. Other tolerance definitions are counted.
+//!   `WIDTH` and `CORTOL`, lower limit first, if type and coordinate are the same; else that is
+//!   counted. Other tolerance definitions are counted.
+//! - **Labels** of more than 256 bytes are refused. That is a limit of this reader.
 //! - **Counted** ([`TranscribedTable::skipped`]): every other statement by its major word.
 //!   Among them are coordinate-system changes (`DATSET`, `TRANS`, `ROTATE`, `RECALL`), so
 //!   features of one file need not share a coordinate system.
@@ -55,6 +57,23 @@ use crate::{
 
 fn is_comment(line: &[u8]) -> bool {
     line.trim_ascii_start().starts_with(b"$$")
+}
+
+/// What a `CORTOL` limits, in one spelling; empty for the other types.
+fn coordinate_axis(kind: &[u8], fields: &[&[u8]]) -> Vec<u8> {
+    let axis = fields.get(1).filter(|_| kind == b"CORTOL").map(|f| f.to_ascii_uppercase()).unwrap_or_default();
+    if axis == b"RADIUS" {
+        b"RADIAL".to_vec()
+    } else {
+        axis
+    }
+}
+
+fn checked_label(label: &[u8], at: Position) -> Result<(), IoError> {
+    if label.len() > MAX_LABEL {
+        return Err(malformed(at, "dmo_label_too_long"));
+    }
+    Ok(())
 }
 
 /// Whether a `CORTOL` limits a length: the word after it can also be `ANGLE`.
@@ -111,8 +130,14 @@ enum AngleUnit {
     Sexagesimal,
 }
 
+/// Longest label in bytes. A limit of this reader, not of the standard: a row repeats the label of its
+/// feature, so a long one would make a small file a large result.
+const MAX_LABEL: usize = 256;
+
 struct Limits {
     kind: Vec<u8>,
+    /// The coordinate a `CORTOL` limits, empty for the other types.
+    axis: Vec<u8>,
     lower: f64,
     upper: f64,
     /// Whether a result has used them.
@@ -230,6 +255,9 @@ impl Reader<'_> {
                 push(&mut fields, field, self.budget, at)?;
             }
         }
+        if let Some((_, label)) = &left {
+            checked_label(label, at)?;
+        }
         match (left, major.as_slice()) {
             (Some((word, label)), b"FEAT") if word == b"F" => self.feature(FeatureRole::Nominal, label, &fields, at),
             (Some((word, label)), b"FEAT") if word == b"FA" => self.feature(FeatureRole::Actual, label, &fields, at),
@@ -271,6 +299,7 @@ impl Reader<'_> {
         let mut feature = None;
         let mut results = BTreeSet::new();
         for (word, label) in fields.iter().filter_map(|f| labelled(f)) {
+            checked_label(label, at)?;
             self.budget.charge_alloc((label.len() as u64).saturating_add(64), at)?;
             match word.as_slice() {
                 b"FA" => {
@@ -345,7 +374,8 @@ impl Reader<'_> {
             return self.skip(&joined_name(b"T()=TOL/", &kind), at);
         };
         let unit = self.unit()?;
-        let limits = Limits { kind, lower: unit.metres(lower, at)?, upper: unit.metres(upper, at)?, used: false };
+        let axis = coordinate_axis(&kind, fields);
+        let limits = Limits { kind, axis, lower: unit.metres(lower, at)?, upper: unit.metres(upper, at)?, used: false };
         self.budget.charge_alloc((label.len() as u64).saturating_add(128), at)?;
         let earlier = self.limits.insert(label.to_vec(), limits);
         self.replaced(earlier, at)
@@ -401,15 +431,20 @@ impl Reader<'_> {
             (Some(v), Quantity::Angle) if self.angle == Some(AngleUnit::Degree) => Some(v.to_radians()),
             (v, _) => v,
         };
-        if reported.is_none() {
-            quantity = Quantity::Unknown;
-        }
-        let limits = self.limits.get_mut(label).filter(|l| l.kind == kind).map(|l| {
+        // Limits are lengths: they belong to a result that is one, of the same type and coordinate.
+        let axis = coordinate_axis(&kind, fields);
+        let fits = |l: &&mut Limits| quantity == Quantity::Length && l.kind == kind && l.axis == axis;
+        let limits = self.limits.get_mut(label).filter(fits).map(|l| {
             l.used = true;
             (l.lower, l.upper)
         });
-        if limits.is_some() {
-            quantity = Quantity::Length;
+        if limits.is_none() {
+            if self.limits.contains_key(label) {
+                self.skip(b"T()=TOL/ of another type or coordinate", at)?;
+            }
+            if reported.is_none() {
+                quantity = Quantity::Unknown;
+            }
         }
         let feature = match &self.output {
             Some((feature, results)) if results.contains(label) => Some(Arc::clone(feature)),

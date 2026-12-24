@@ -190,17 +190,44 @@ fn limits_hold_for_every_result_with_their_label() {
 }
 
 #[test]
-fn a_long_label_is_not_copied_into_every_result() {
-    let label = "L".repeat(200_000);
-    let text = with(&format!("OUTPUT/FA({label}),TA(R)\n{}", "TA(R)=TOL/FLAT,0.1,INTOL\n".repeat(2_000)));
-    let request = LimitRequest::default();
-    let mut budget = Budget::new(Principal::Human, &request).unwrap();
+fn limits_belong_to_a_length_of_the_same_coordinate() {
+    let t = table(
+        &with("T(W)=TOL/CORTOL,XAXIS,-1,1\nTA(W)=TOL/CORTOL,ANGLE,5,INTOL\nTA(W)=TOL/CORTOL,YAXIS,0.5,INTOL\nTA(W)=TOL/CORTOL,XAXIS,0.5,INTOL"),
+        "a.dmo",
+        None,
+    );
+    let got: Vec<_> = t.characteristics.iter().map(|c| (c.quantity, c.reported, c.upper_tol)).collect();
+    assert_eq!(
+        got,
+        [
+            (Quantity::Unknown, Some(5.0), None),
+            (Quantity::Length, Some(0.0005), None),
+            (Quantity::Length, Some(0.0005), Some(0.001)),
+        ]
+    );
+    assert_eq!(t.skipped.get(&key("T()=TOL/ of another type or coordinate")), Some(&2));
+    // Both spellings of the radial coordinate are one.
+    let t = table(&with("T(W)=TOL/CORTOL,RADIUS,-1,1\nTA(W)=TOL/CORTOL,RADIAL,0.5,INTOL"), "a.dmo", None);
+    assert_eq!(t.characteristics[0].upper_tol, Some(0.001));
+}
+
+#[test]
+fn an_overlong_label_is_refused_and_a_long_one_is_shared() {
+    let file =
+        |label: &str| with(&format!("OUTPUT/FA({label}),TA(R)\n{}", "TA(R)=TOL/FLAT,0.1,INTOL\n".repeat(20_000)));
+    for body in ["OUTPUT/FA(#),TA(R)", "OUTPUT/FA(P),TA(#)", "T(#)=TOL/DIAM,-1,1", "TA(#)=TOL/DIAM,1,INTOL"] {
+        let text = with(&body.replace('#', &"L".repeat(257)));
+        assert_eq!(failure(&text, "a.dmo", None), "dmo_label_too_long", "{body}");
+    }
+    let label = "L".repeat(256);
+    let mut budget = Budget::new(Principal::Human, &LimitRequest::default()).unwrap();
     let options = DecodeOptions::default();
-    let doc = decode_dimensional_with(text.as_bytes(), Some("a.dmo"), &options, &mut budget).unwrap();
+    let doc = decode_dimensional_with(file(&label).as_bytes(), Some("a.dmo"), &options, &mut budget).unwrap();
     let DimDocument::Transcribed(t) = doc else { panic!() };
-    assert_eq!(t.characteristics.len(), 2_000);
-    assert_eq!(t.characteristics[1_999].feature.as_deref(), Some(&key(&label)));
-    assert!(budget.alloc_used() < 10_000_000, "{}", budget.alloc_used());
+    assert_eq!(t.characteristics.len(), 20_000);
+    let shared = t.characteristics[0].feature.as_ref().unwrap();
+    assert_eq!(shared.as_ref(), &key(&label));
+    assert!(t.characteristics.iter().all(|c| std::sync::Arc::ptr_eq(c.feature.as_ref().unwrap(), shared)));
 }
 
 #[test]

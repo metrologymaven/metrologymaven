@@ -46,7 +46,8 @@ const MASKED: f64 = 99999.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalypsoLayout {
     /// The byte between two columns. A letter, a digit, a sign, a point or a line end is
-    /// refused.
+    /// refused. With a blank or a comma, a name that holds one shifts the cells behind it: state a tab
+    /// where the file has tabs.
     pub separator: u8,
     /// Column of the characteristic's name.
     pub id: String,
