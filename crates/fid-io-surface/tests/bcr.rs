@@ -97,3 +97,11 @@ fn hostile_files_are_refused() {
     let mut tight = small(LimitRequest::default().alloc(100));
     assert_eq!(parse_bcr(&good, &mut tight).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn the_doubt_about_the_pitch_is_in_the_map() {
+    for file in [floats(FLOATS), integers(INTEGERS)] {
+        let m = map(read(&file).unwrap());
+        assert!(m.metadata["unverified.pitch"].as_display().to_string().contains("xpixels - 1"));
+    }
+}

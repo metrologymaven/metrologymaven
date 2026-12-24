@@ -110,3 +110,28 @@ fn hostile_files_are_refused() {
     let mut tight = small(LimitRequest::default().alloc(1000));
     assert_eq!(parse_nanoscope(&good, &options, &mut tight).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn the_doubts_are_in_the_map() {
+    let m = map(read(&file(HEADER, false)).unwrap());
+    let meta = |k: &str| m.metadata[k].as_display().to_string();
+    assert!(meta("unverified.x_direction").contains("retrace"));
+    assert!(meta("unverified.header_fields").contains("Number of lines"));
+    assert!(meta("unverified.scale").contains("public posts"));
+    assert!(meta("unverified.z_offset").contains("not applied"));
+    assert_eq!(meta("nanoscope.z_offset"), "V [Sens. ZsensSens] (0.125 V/LSB) 0 V");
+    let without = change(r"\@2:Z offset", r"\@2:Z other");
+    assert!(!map(read(&file(&without, false)).unwrap()).metadata.contains_key("unverified.z_offset"));
+}
+
+/// The message of 13 September 2022 says: "Bytes/pixel ... or use 2 if not present".
+#[test]
+fn absent_bytes_per_pixel_is_two_and_cannot_hide_another_size() {
+    check(&file(&change("\\Bytes/pixel: 2\n", ""), false));
+    // A file of four-byte samples without the field is caught twice.
+    let wide = change("\\Bytes/pixel: 2\n", "").replace("Data length: 12", "Data length: 24");
+    assert_eq!(reason(read(&file(&wide, true))), "nanoscope_data_length_mismatch");
+    let at = wide.rfind("8192 V").unwrap();
+    let scaled = format!("{}536870912 V{}", &wide[..at], &wide[at + 6..]);
+    assert_eq!(reason(read(&file(&scaled, true))), "nanoscope_scales_disagree");
+}

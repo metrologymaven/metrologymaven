@@ -16,7 +16,8 @@
 //!
 //! Left open by the document `[unverified]`:
 //! - which row comes first: the map says [`RowOrder::FileOrderUnverified`];
-//! - whether `xlength` spans `xpixels` or `xpixels - 1` steps: read as `xpixels`;
+//! - whether `xlength` spans `xpixels` or `xpixels - 1` steps: read as `xpixels`, and
+//!   `unverified.pitch` in the metadata says so;
 //! - the byte order of the Unicode header: only little endian (with or without a byte order mark
 //!   that `headersize` counts) is read.
 
@@ -196,6 +197,8 @@ pub fn parse_bcr(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoErro
         return Err(bad(0, "bcr_bad_spacing"));
     }
 
+    let doubt = b"length / pixels; the document does not say whether the length spans xpixels or xpixels - 1 steps";
+    meta.put(budget, Position::byte(0), "unverified.pitch", doubt)?;
     let heights_m = build_heights(n, Position::byte(header_bytes as u64), budget, |i| {
         let off = header_bytes + i * sample;
         let raw = if integers {

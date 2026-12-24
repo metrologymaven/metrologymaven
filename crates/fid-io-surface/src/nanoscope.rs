@@ -13,18 +13,26 @@
 //!   reads `\@Key: V [SoftScale] (HardScale) HardValue`, and there are two ways to the height of one
 //!   count: hard value of `Z scale` * sensitivity / 256^bytes, or hard scale * sensitivity.
 //!
-//! The second message says that sometimes only one of the two ways is right. This reader takes a
-//! file only when both agree within 1e-4 and then uses the hard scale. The rows are turned around
+//! The two messages are public posts of a developer of another reader, not a vendor document: a weak
+//! source. The second one says that sometimes only one of the two ways is right. This reader takes
+//! a file only when both agree within 1e-4 and then uses the hard scale. The rows are turned around
 //! so that row 0 is the top.
 //!
-//! Left open by the documents:
-//! - unit and order of the `Scan Size` numbers (files write `~m`), and whether it spans the pixels
-//!   or the steps between them: the caller must give the pitch
-//!   ([`crate::DecodeOptions::lateral_pitch_m`]); `Scan Size` is in the metadata;
-//! - the direction of X for retrace images, and `Z offset`, which neither way uses `[unverified]`.
+//! Left open by the documents `[unverified]`, and said in the metadata of the map:
+//! - the scale rests on those posts (`unverified.scale`);
+//! - the field names `Number of lines` and `@2:Image Data`, and that a name which starts with
+//!   `Height` marks heights, are in none of the pages above (`unverified.header_fields`);
+//! - the direction of X for retrace images (`unverified.x_direction`);
+//! - `Z offset`, which neither way uses (`unverified.z_offset`, only when the image has one).
 //!
-//! Force curves, images without `Bytes/pixel` 2 or 4, and files without the bracketed scales are
-//! refused. No sample file was available to check this reader `[unverified]`.
+//! The unit and order of the `Scan Size` numbers (files write `~m`), and whether it spans the pixels
+//! or the steps between them, are open too: the caller must give the pitch
+//! ([`crate::DecodeOptions::lateral_pitch_m`]); `Scan Size` is in the metadata.
+//!
+//! A sample takes `Bytes/pixel` bytes, or 2 when the image has no such field (second message). A
+//! wrong size cannot pass: `Data length` and both ways to the scale depend on it. Refused: other
+//! sizes than 2 and 4, force curves, and files without the bracketed scales. No sample file was
+//! available to check this reader `[unverified]`.
 
 use std::collections::BTreeMap;
 
@@ -84,6 +92,7 @@ struct Image<'a> {
     name: Option<&'a [u8]>,
     z_scale: Option<Value<'a>>,
     scan_size: Option<&'a [u8]>,
+    z_offset: Option<&'a [u8]>,
 }
 
 /// The text between the double quotes of an `Image Data` line.
@@ -164,6 +173,7 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
             b"Number of lines" => once(&mut image.lines, int()?, at)?,
             b"Scan Size" => once(&mut image.scan_size, raw, at)?,
             b"@2:Image Data" => once(&mut image.name, quoted(raw).unwrap_or_default(), at)?,
+            b"@2:Z offset" => once(&mut image.z_offset, raw, at)?,
             b"@2:Z scale" => once(&mut image.z_scale, value(raw, at)?, at)?,
             _ => {}
         }
@@ -198,6 +208,18 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
     meta.put(budget, at, "nanoscope.scan_size", image.scan_size.unwrap_or_default())?;
     if let Some((at, text)) = version {
         meta.put(budget, at, "nanoscope.version", text)?;
+    }
+    let doubts: [(&str, &[u8]); 3] = [
+        ("unverified.scale", b"both ways to the scale agree, but only public posts describe them, no vendor document"),
+        ("unverified.header_fields", b"no cited document names `Number of lines`, `@2:Image Data` or images called `Height`"),
+        ("unverified.x_direction", b"as stored; no document says how a retrace image runs"),
+    ];
+    for (key, text) in doubts {
+        meta.put(budget, at, key, text)?;
+    }
+    if let Some(raw) = image.z_offset {
+        meta.put(budget, at, "nanoscope.z_offset", raw)?;
+        meta.put(budget, at, "unverified.z_offset", b"stated, not applied: no document says how it enters")?;
     }
     let (columns, rows, width) = (nx as usize, ny as usize, width as usize);
     let heights_m = build_heights(n, at, budget, |i| {
