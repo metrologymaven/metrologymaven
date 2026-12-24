@@ -430,6 +430,24 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
+/// A call of a command whose other parameters do not show how it is meant.
+fn example(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "fit.ls_torus" | "fit.ls_paraboloid" | "fit.mz_cone" => r#"{"element":"ELEMENT_ID","name":"Fit"}"#,
+        "fit.ls_polyline" => r#"{"element":"ELEMENT_ID","name":"Outline","vertices":5}"#,
+        "fit.ls_spline" => {
+            r#"{"degree":3,"element":"ELEMENT_ID","knot_count":6,"knot_rule":"averaging","lambda":0,"name":"Curve","passes":10}"#
+        }
+        "fit.mz_ellipse" | "fit.mz_slot" => r#"{"element":"ELEMENT_ID","name":"Zone","plane_normal":[0,0,1]}"#,
+        "fit.mz_rectangle" => r#"{"corner":"sharp","element":"ELEMENT_ID","name":"Zone","plane_normal":[0,0,1]}"#,
+        "fit.mz_curve2d" => {
+            r#"{"closed":true,"element":"ELEMENT_ID","gate":{"unit":"mm","value":"1"},"name":"Profile","nominal":"NOMINAL_ID","plane_normal":[0,0,1]}"#
+        }
+        "fit.select_points" => r#"{"element":"ELEMENT_ID","name":"Part of it","ranges":[[0,100]]}"#,
+        _ => return None,
+    })
+}
+
 /// The definitions of the fit commands, in the order of [`commands`], of `fit.reject_outliers@1`, and of
 /// `fit.select_points@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
@@ -452,5 +470,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     algorithms.extend(reject::policy_algorithms());
     defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
     defs.push(crate::select::command_def()?);
-    Ok(defs.into_iter().map(fid_registry::say_units).collect())
+    let told = |def: CommandDef| match example(&def.id) {
+        Some(call) => def.with_example(call),
+        None => Ok(def),
+    };
+    defs.into_iter().map(|def| told(fid_registry::say_units(def))).collect()
 }
