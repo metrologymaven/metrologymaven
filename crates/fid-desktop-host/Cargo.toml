@@ -1,0 +1,34 @@
+[package]
+name = "fid-desktop-host"
+description = "Metrology Maven native desktop studio host library (D-070): wires fid-shell, fid-render (Studio GGX + OKLab SSAO), fid-render-oracle CPU fallback, multi-format STL/OBJ/PLY/LAS/E57 geometry ingest, deterministic D0 inspection, fid-pkg packaging/verification, and interactive desktop session CLI/REPL."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Viewer layer (layers.toml): zero app/tool/GPUI/ttf-parser/zbus dependencies (D-070).
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-fit = { path = "../fid-fit" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-gps = { path = "../fid-gps" }
+fid-io-e57 = { path = "../fid-io-e57" }
+fid-io-las = { path = "../fid-io-las" }
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kdec = { path = "../fid-kdec" }
+fid-num = { path = "../fid-num" }
+fid-pkg = { path = "../fid-pkg" }
+fid-render = { path = "../fid-render" }
+fid-render-oracle = { path = "../fid-render-oracle" }
+fid-shell = { path = "../fid-shell" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+fid-view-state = { path = "../fid-view-state" }
+png = "0.18"
+
+[lints]
+workspace = true

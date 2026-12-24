@@ -1,0 +1,30 @@
+//! Metrology Maven native desktop studio host library (`D-070`).
+//!
+//! Composes `fid-shell` (`DockHost`, 4 WCAG/APCA themes × 6 UI scales, built-in layouts,
+//! command palette actions, headless panel renderer, `audit-ui` matrix exporter),
+//! `fid-render` (`wgpu 27` Studio GGX + hue-preserving OKLab SSAO) with `fid-render-oracle`
+//! deterministic CPU fallback, multi-format STL/OBJ/PLY/LAS/E57 geometry ingest, deterministic
+//! `D0` metrology evaluation (`fid-fit`, `fid-gps`, `fid-num`, `fid-kdec`), and `fid-pkg`
+//! Result Package generation & offline verification.
+//!
+//! Strictly `#![forbid(unsafe_code)]`, Rust `1.89` MSRV, zero advisory ignores, zero `unwrap`/`expect`/`panic`.
+
+#![forbid(unsafe_code)]
+
+pub mod cli;
+pub mod error;
+pub mod ingest;
+pub mod session;
+pub mod viewport;
+
+pub use cli::{dispatch_cli, run_cli, run_repl};
+pub use error::DesktopError;
+pub use ingest::{
+    demo_aerospace_bracket, import_geometry_bytes, import_geometry_file, GeometryFormat, ImportedGeometry,
+    MAX_IMPORT_BYTES, MAX_IMPORT_POINTS,
+};
+pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
+pub use viewport::{
+    build_scene, build_view_state, encode_rgba_png, render_viewport, ViewPreset, ViewportRenderConfig,
+    ViewportRenderOutput,
+};

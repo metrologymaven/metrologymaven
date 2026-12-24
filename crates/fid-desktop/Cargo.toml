@@ -1,0 +1,16 @@
+[package]
+name = "fid-desktop"
+description = "Metrology Maven native desktop studio binary (D-070): thin app-layer entry point (ECO.APPS.POLICY) delegating to fid-desktop-host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# App layer (layers.toml): thin <= 60-line src/main.rs obeying ECO.APPS.POLICY.
+[dependencies]
+fid-desktop-host = { path = "../fid-desktop-host" }
+
+[lints]
+workspace = true
