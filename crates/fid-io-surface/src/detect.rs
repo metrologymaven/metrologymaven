@@ -90,9 +90,17 @@ impl SurfaceFormat {
         matches!(self, SurfaceFormat::OpticalVendorOther)
     }
 
-    /// True if the reader needs [`crate::DecodeOptions::lateral_pitch_m`].
-    pub const fn needs_lateral_pitch(self) -> bool {
-        matches!(self, SurfaceFormat::ZygoDat | SurfaceFormat::WykoAscii | SurfaceFormat::NanoScope)
+    /// True if the reader takes [`crate::DecodeOptions::lateral_pitch_m`]: always needed, except
+    /// for the two Zygo text formats, which need it only when they say that it is unknown.
+    pub const fn accepts_lateral_pitch(self) -> bool {
+        matches!(
+            self,
+            SurfaceFormat::ZygoDat
+                | SurfaceFormat::ZygoAscii
+                | SurfaceFormat::ZygoXyz
+                | SurfaceFormat::WykoAscii
+                | SurfaceFormat::NanoScope
+        )
     }
 }
 

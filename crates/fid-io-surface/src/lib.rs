@@ -13,6 +13,7 @@
 //! | BCR-STM `.bcr` / `.bcrf`, ASCII and Unicode header | [`bcr`] | maps |
 //! | ISO 25178-72 `.x3p` | [`x3p`] | maps and profiles, one layer, no validity bit field |
 //! | Gwyddion `.gwy` (`GWYP`) | [`gwy`] | the first height channel |
+//! | Zygo MetroPro `.dat`, ASCII and XYZ data files | [`zygo`] | maps; `.dat` needs a pitch from the caller |
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
@@ -33,6 +34,7 @@ pub mod sdf;
 pub mod undocumented;
 pub mod x3p;
 mod zip;
+pub mod zygo;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -157,7 +159,6 @@ pub struct DecodeOptions {
 
 impl DecodeOptions {
     /// The pitch for a format that does not declare one.
-    #[allow(dead_code)]
     pub(crate) fn required_pitch(&self, format: SurfaceFormat) -> Result<[f64; 2], SurfaceError> {
         let pitch = self.lateral_pitch_m.ok_or(SurfaceError::LateralPitchRequired(format))?;
         if pitch.iter().all(|p| p.is_finite() && *p > 0.0) {
@@ -376,7 +377,7 @@ pub fn decode_surface_with(
     if let Some(reason) = undocumented::reason(format) {
         return Err(SurfaceError::UndocumentedLayout { format, reason });
     }
-    if options.lateral_pitch_m.is_some() && !format.needs_lateral_pitch() {
+    if options.lateral_pitch_m.is_some() && !format.accepts_lateral_pitch() {
         return Err(SurfaceError::LateralPitchConflict(format));
     }
     match format {
@@ -384,6 +385,9 @@ pub fn decode_surface_with(
         SurfaceFormat::Bcr | SurfaceFormat::Bcrf => Ok(SurfaceData::Map(bcr::parse_bcr(bytes, budget)?)),
         SurfaceFormat::X3p => Ok(x3p::parse_x3p(bytes, budget)?),
         SurfaceFormat::GwyddionGwy => Ok(SurfaceData::Map(gwy::parse_gwy(bytes, budget)?)),
+        SurfaceFormat::ZygoDat => zygo::parse_dat(bytes, options, budget).map(SurfaceData::Map),
+        SurfaceFormat::ZygoAscii => zygo::parse_ascii(bytes, options, budget).map(SurfaceData::Map),
+        SurfaceFormat::ZygoXyz => zygo::parse_xyz(bytes, options, budget).map(SurfaceData::Map),
         // MORE-FORMATS
         _ => Err(SurfaceError::Io(IoError::FormatUnknown)),
     }
