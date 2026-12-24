@@ -70,6 +70,7 @@ pub mod loc;
 pub mod requirement;
 pub mod resolve;
 pub mod rules;
+mod words;
 
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
@@ -184,7 +185,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         own_unit(&mut def.params_schema);
     }
     // Through the checks of a definition again.
-    defs.into_iter().map(|d| CommandDef::from_value(d.to_value())).collect()
+    defs.into_iter().map(|d| CommandDef::from_value(words::told(d)?.to_value())).collect()
 }
 
 /// The stage of a result and its name. Each stage is a piece with results of its own.

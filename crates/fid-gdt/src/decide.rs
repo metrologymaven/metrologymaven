@@ -429,9 +429,17 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
         [one] => text(one),
         _ => CValue::Arr(types.iter().map(|t| text(t)).collect()),
     };
+    let says = match keys {
+        ["mm"] => "One value under the key mm, in millimetres.",
+        ["deg"] => "One value under the key deg, in degrees and not in radians.",
+        [_, _] => "One value under the key of its unit: mm for millimetres, deg for degrees.",
+        _ => "One value under the key of its unit: mm for millimetres, deg for degrees, number for a plain number.",
+    };
     obj([
         ("additionalProperties", CValue::Bool(false)),
-        ("description", text("One value; the key is its unit.")),
+        ("description", text(says)),
+        ("maxProperties", CValue::Num(1.0)),
+        ("minProperties", CValue::Num(1.0)),
         ("properties", CValue::Obj(keys.iter().map(|k| ((*k).to_owned(), of(k))).collect())),
         ("type", types),
     ])
@@ -500,7 +508,7 @@ fn shaped(
         ("point_error", {
             let mut schema = measured_schema(&["object"], &["mm"]);
             if let CValue::Obj(o) = &mut schema {
-                o.insert("description".to_owned(), text("How far a single measured point can be from the surface of the part. Add up the probing error on the test certificate of the machine, for the stylus used, its error of length over the size of the feature and its datum, what the temperature changed during the measurement, and how far the part can have moved in its setup. It is not the uncertainty U. Without it there is no decision."));
+                o.insert("description".to_owned(), text("How far a single measured point can be from the surface of the part. Add up the probing error on the test certificate of the machine, for the stylus used, its error of length over the size of the feature and its datum, what the temperature changed during the measurement, and how far the part can have moved in its setup. It is not the uncertainty U. Without it there is no decision. In millimetres, under the key mm."));
             }
             schema
         }),

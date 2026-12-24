@@ -427,6 +427,15 @@ impl CommandDef {
         self.does.union(&implied(self.fs_effect, self.network)).copied().collect()
     }
 
+    /// The definition with `call`, a JSON object, as the example that `--help` shows.
+    pub fn with_example(mut self, call: &str) -> Result<Self, DefError> {
+        let call = parse(call.as_bytes()).map_err(|e| DefError::Json(e.code()))?;
+        if let CValue::Obj(schema) = &mut self.params_schema {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![call]));
+        }
+        Self::from_value(self.to_value())
+    }
+
     /// The JSON value of this definition; defaults are written out explicitly.
     pub fn to_value(&self) -> CValue {
         let strs = |v: &[String]| CValue::Arr(v.iter().map(|s| CValue::Str(s.clone())).collect());

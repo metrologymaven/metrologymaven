@@ -188,11 +188,16 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
     let mut required = vec!["char", "points", "run"];
     match check {
         Check::Position => {
-            params.push(("true_position", place("A point of the true axis in the axes of the datum reference frame, which are the basic dimensions. An axis of the frame can point the other way than that of the project: the answer says where they point (frame_axes) and where the measured axis is (axis_at).")));
+            params.push(("true_position", place("A point of the true axis in the axes of the datum reference frame, which are the basic dimensions, in millimetres under the key mm. An axis of the frame can point the other way than that of the project: the answer says where they point (frame_axes) and where the measured axis is (axis_at).")));
             required.push("true_position");
         }
         Check::Angularity => {
-            params.push(("basic_angle", measured_schema(&["object"], &["deg"])));
+            let mut angle = measured_schema(&["object"], &["deg"]);
+            if let CValue::Obj(o) = &mut angle {
+                let says = "The basic angle between the feature and the primary datum, as the drawing has it, from 0 to 90 degrees: in degrees and not in radians, under the key deg.";
+                o.insert("description".to_owned(), text(says));
+            }
+            params.push(("basic_angle", angle));
             required.push("basic_angle");
         }
         Check::Parallelism | Check::Perpendicularity => {}

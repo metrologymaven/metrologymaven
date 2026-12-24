@@ -323,7 +323,7 @@ fn params_schema() -> CValue {
                             ]),
                         )]),
                     ),
-                    ("description", text("Gauge position of a cone (required for a cone, refused otherwise).")),
+                    ("description", text("Gauge position of a cone (required for a cone, refused otherwise). A plain number is in metres.")),
                 ]),
             ),
             ("near", near_schema()),

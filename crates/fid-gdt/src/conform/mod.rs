@@ -775,7 +775,7 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
         ));
     }
     let surfaces = obj(vec![
-        ("description", text("How large each surface is on the part: length and width of a face or its diameter, the length of a cylinder. Without it there is no decision, because nobody knows how much of the surface was measured.")),
+        ("description", text("How large each surface is on the part: length and width of a face or its diameter, the length of a cylinder. Without it a check never says CONFORMS, because nobody knows how much of the surface was measured. Each size is in millimetres, under the key mm.")),
         ("items", obj(vec![
             ("additionalProperties", CValue::Bool(false)),
             ("properties", obj(size)),
