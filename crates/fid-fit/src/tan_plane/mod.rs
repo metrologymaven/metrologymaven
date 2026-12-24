@@ -779,7 +779,8 @@ fn free_normal(
     let np = starts.first().map_or(0, Vec::len);
     let tolerances = vec![AGREE_TOL; np];
     let mut certified: Vec<Option<Certified>> = contract_alloc(starts.len())?;
-    let run = mstart::run_listed(&starts, &tolerances, |start| match seq::solve(&prob, start, &cfg) {
+    let mut session = seq::SeqSession::new(&prob, &cfg);
+    let run = mstart::run_listed(&starts, &tolerances, |start| match session.solve(start) {
         Ok(out) => {
             let value = out.certified.value();
             let params = out.certified.params().to_vec();

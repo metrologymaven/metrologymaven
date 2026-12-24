@@ -80,10 +80,12 @@
 
 mod wire;
 
+use std::collections::BTreeMap;
+
 use fid_num::f::{total_max, total_min};
 use fid_types::Digest;
 
-use super::active::{fallback_combinations, propose_for_certify, LabelIndex, Thresholds};
+use super::active::{propose_for_certify, BasisCache, LabelIndex, Thresholds};
 use super::kkt::{check_with_labels, dual_threshold, KktReport, KktScales, KktStatus, KktTolerances, Verdict};
 use super::recomp::interval::{next_down, next_up};
 use super::recomp::{recompute_set_checked, ActiveSetProblem, RecompConfig, Recomputed};
@@ -302,7 +304,7 @@ pub fn certify<P: ActiveSetProblem + ?Sized>(
         return Err(CertError::InvalidInput { field: "data_scale" });
     }
     let labels = problem.row_labels();
-    certify_checked(problem, conic, solution, kind, cfg, &labels, data_scale)
+    certify_checked(problem, conic, solution, kind, cfg, &labels, data_scale, None)
 }
 
 /// Certifies `problem` at the point where the constraints `set` are active: steps 1 and 3 of the
@@ -337,8 +339,20 @@ pub fn certify_set<P: ActiveSetProblem + ?Sized>(
     Ok(Certified { certificate, tie_broken: false })
 }
 
+/// Per-`(problem, kind, cfg)` deterministic cache of candidate active-set certification outcomes
+/// across multiple starts of the same problem. Because [`recompute_set_checked`],
+/// [`check_with_labels`], and [`Certificate::build`] depend strictly on `(problem, set, kind,
+/// cfg, labels, data_scale)` and never on solver iterates (`REQ-KRN.SOLV.CERT.CT-003`), caching
+/// per candidate set is bit-identical to uncached evaluation.
+#[derive(Default)]
+pub(crate) struct CertCache {
+    entries: BTreeMap<Vec<RowLabel>, Option<Certificate>>,
+    basis_cache: BasisCache,
+}
+
 /// Crate-internal [`certify`] reusing `labels` and `data_scale` already fetched and validated by
-/// [`crate::seq::solve`].
+/// [`crate::seq::solve`], with optional per-problem candidate cache across multi-start runs.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn certify_with_labels<P: ActiveSetProblem + ?Sized>(
     problem: &P,
     conic: &ConicProblem,
@@ -347,15 +361,17 @@ pub(crate) fn certify_with_labels<P: ActiveSetProblem + ?Sized>(
     cfg: &CertConfig,
     labels: &[RowLabel],
     data_scale: f64,
+    cache: Option<&mut CertCache>,
 ) -> Result<Certified, CertError> {
     cfg.recomp.check()?;
     cfg.kkt.check()?;
     if !(data_scale.is_finite() && data_scale > 0.0) {
         return Err(CertError::InvalidInput { field: "data_scale" });
     }
-    certify_checked(problem, conic, solution, kind, cfg, labels, data_scale)
+    certify_checked(problem, conic, solution, kind, cfg, labels, data_scale, cache)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn certify_checked<P: ActiveSetProblem + ?Sized>(
     problem: &P,
     conic: &ConicProblem,
@@ -364,47 +380,79 @@ fn certify_checked<P: ActiveSetProblem + ?Sized>(
     cfg: &CertConfig,
     labels: &[RowLabel],
     data_scale: f64,
+    mut cache: Option<&mut CertCache>,
 ) -> Result<Certified, CertError> {
-    let (plan, label_index) =
-        propose_for_certify(conic, solution, labels, problem.expected_active(), &cfg.thresholds, problem.is_linear())?;
+    let (plan, label_index) = propose_for_certify(
+        conic,
+        solution,
+        labels,
+        problem.expected_active(),
+        &cfg.thresholds,
+        problem.is_linear(),
+        cache.as_deref_mut().map(|c| &mut c.basis_cache),
+    )?;
     let (mut first_report, mut first_error) = (None, None);
+    let mut first_cached_fail: Option<Vec<RowLabel>> = None;
     let mut tried = 0_usize;
     let is_linear = problem.is_linear();
-    for set in &plan.first {
+    let mut set_buf = Vec::with_capacity(plan.expected);
+    let mut iter = plan.iter();
+
+    while iter.next_into(&mut set_buf) {
         let idx = tried;
         tried += 1;
-        let outcome = recompute_set_checked(problem, set, &cfg.recomp, &label_index)
+        if let Some(c) = cache.as_deref() {
+            if let Some(hit) = c.entries.get(set_buf.as_slice()) {
+                match hit {
+                    Some(cert) => {
+                        return Ok(Certified { certificate: cert.clone(), tie_broken: plan.tie_broken });
+                    }
+                    None => {
+                        if idx == 0 {
+                            first_cached_fail = Some(set_buf.clone());
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        let outcome = recompute_set_checked(problem, &set_buf, &cfg.recomp, &label_index)
             .and_then(|rec| check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep)));
         match outcome {
             Ok((rec, rep)) if passes(&rep) => {
                 let certificate = Certificate::build(kind, rec, rep, cfg, is_linear)?;
+                if let Some(c) = cache.as_deref_mut() {
+                    c.entries.insert(set_buf.clone(), Some(certificate.clone()));
+                }
                 return Ok(Certified { certificate, tie_broken: plan.tie_broken });
             }
             Ok((_, rep)) => {
+                if let Some(c) = cache.as_deref_mut() {
+                    c.entries.insert(set_buf.clone(), None);
+                }
                 if idx == 0 {
                     first_report = Some(Box::new(rep));
                 }
             }
             Err(e) => {
+                if let Some(c) = cache.as_deref_mut() {
+                    c.entries.insert(set_buf.clone(), None);
+                }
                 if idx == 0 {
                     first_error = Some(Box::new(e));
                 }
             }
         }
     }
-    if let Some((small_pool, expected)) = plan.lazy_fallback {
-        let basis_set = plan.first.first().map(Vec::as_slice).unwrap_or(&[]);
-        let fallback = fallback_combinations(&small_pool, expected, basis_set);
-        for set in &fallback {
-            tried += 1;
-            let outcome = recompute_set_checked(problem, set, &cfg.recomp, &label_index).and_then(|rec| {
+
+    if first_report.is_none() && first_error.is_none() {
+        if let Some(first_set) = first_cached_fail {
+            let outcome = recompute_set_checked(problem, &first_set, &cfg.recomp, &label_index).and_then(|rec| {
                 check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep))
             });
-            if let Ok((rec, rep)) = outcome {
-                if passes(&rep) {
-                    let certificate = Certificate::build(kind, rec, rep, cfg, is_linear)?;
-                    return Ok(Certified { certificate, tie_broken: plan.tie_broken });
-                }
+            match outcome {
+                Ok((_, rep)) => first_report = Some(Box::new(rep)),
+                Err(e) => first_error = Some(Box::new(e)),
             }
         }
     }

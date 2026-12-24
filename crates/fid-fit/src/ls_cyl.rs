@@ -528,7 +528,10 @@ fn eval_cost_only(soa: Soa<'_>, geom: CylGeom, sc: &mut EvalScratch) -> Result<O
     let (e2x, e2y, e2z) = (geom.e2[0], geom.e2[1], geom.e2[2]);
     let rad = geom.rad;
 
-    sc.tree1.clear();
+    let mut cost = 0.0_f64;
+    if n > BLOCK {
+        sc.tree1.clear();
+    }
     let mut idx = 0usize;
     while idx < n {
         let len = if n - idx < BLOCK { n - idx } else { BLOCK };
@@ -576,10 +579,17 @@ fn eval_cost_only(soa: Soa<'_>, geom: CylGeom, sc: &mut EvalScratch) -> Result<O
             let ri0 = rho0 - rad;
             s[0] += ri0 * ri0;
         }
-        sc.tree1.push([s[0] + s[1]]);
+        let blk = s[0] + s[1];
+        if n <= BLOCK {
+            cost = blk;
+            break;
+        }
+        sc.tree1.push([blk]);
         idx = end;
     }
-    let cost = sc.tree1.finish()[0];
+    if n > BLOCK {
+        cost = sc.tree1.finish()[0];
+    }
     if cost.is_finite() {
         Ok(Some(cost))
     } else {
@@ -608,7 +618,10 @@ fn eval_normal_eq(
     let (dx, dy, dz) = (geom.d[0], geom.d[1], geom.d[2]);
     let rad = geom.rad;
 
-    sc.tree19.clear();
+    let mut single_s = [0.0_f64; 19];
+    if n > BLOCK {
+        sc.tree19.clear();
+    }
     let mut idx = 0usize;
     while idx < n {
         let len = if n - idx < BLOCK { n - idx } else { BLOCK };
@@ -784,7 +797,7 @@ fn eval_normal_eq(
             gr4[0] += ri;
         }
 
-        sc.tree19.push([
+        let blk = [
             cost[0] + cost[1],
             h00[0] + h00[1],
             h01[0] + h01[1],
@@ -804,10 +817,15 @@ fn eval_normal_eq(
             gr2[0] + gr2[1],
             gr3[0] + gr3[1],
             gr4[0] + gr4[1],
-        ]);
+        ];
+        if n <= BLOCK {
+            single_s = blk;
+            break;
+        }
+        sc.tree19.push(blk);
         idx = end;
     }
-    let s = sc.tree19.finish();
+    let s = if n > BLOCK { sc.tree19.finish() } else { single_s };
     if !s.iter().all(|v| v.is_finite()) {
         return Ok(None);
     }
@@ -844,7 +862,10 @@ fn eval_normal_eq_fixed_dir(
     let (e2x, e2y, e2z) = (geom.e2[0], geom.e2[1], geom.e2[2]);
     let rad = geom.rad;
 
-    sc.tree9.clear();
+    let mut single_s = [0.0_f64; 9];
+    if n > BLOCK {
+        sc.tree9.clear();
+    }
     let mut idx = 0usize;
     while idx < n {
         let end = if n - idx < BLOCK { n } else { idx + BLOCK };
@@ -929,10 +950,14 @@ fn eval_normal_eq_fixed_dir(
         for k in 0..9 {
             blk[k] = acc[k][0] + acc[k][1];
         }
+        if n <= BLOCK {
+            single_s = blk;
+            break;
+        }
         sc.tree9.push(blk);
         idx = end;
     }
-    let s = sc.tree9.finish();
+    let s = if n > BLOCK { sc.tree9.finish() } else { single_s };
     if !s.iter().all(|v| v.is_finite()) {
         return Ok(None);
     }
@@ -1192,6 +1217,7 @@ struct SolveGrid<'a> {
 /// and `<= cfg.cond_limit`); returns `Ok(None)` on any Cholesky failure, ill-conditioning,
 /// non-finite intermediate, non-LM method, or iteration/trial limit so the caller fails closed to
 /// the exact QR-based `solve_rounds`.
+#[cfg(test)]
 fn solve_fast_lm(
     soa: Soa<'_>,
     fr0: Frame,
@@ -1201,6 +1227,61 @@ fn solve_fast_lm(
     sc: &mut EvalScratch,
 ) -> Result<Option<Outcome>, FitError> {
     solve_fast_lm_multigrid(SolveGrid { full: soa, coarse: None }, fr0, layout, scaled_full, cfg, sc)
+}
+
+/// Rule 9 search wrapper around [`solve_fast_lm_core`]. Passes `search_cutoff` and `known_basin`
+/// so Rule 9 starts re-converging into the already-found `first` basin or stalling in a strictly
+/// worse low-damping local basin stop early instead of polishing to `1e-12`.
+#[allow(clippy::too_many_arguments)]
+fn solve_fast_lm_search(
+    soa: Soa<'_>,
+    fr0: Frame,
+    layout: Layout,
+    scaled_full: [f64; 5],
+    cfg: &NllsConfig,
+    search_cutoff: Option<f64>,
+    known_basin: Option<(V3, V3, f64, f64)>,
+    sc: &mut EvalScratch,
+) -> Result<Option<Outcome>, FitError> {
+    if cfg.method != nlls::Method::LevenbergMarquardt {
+        return Ok(None);
+    }
+    let geom0 = if layout.dir
+        && scaled_full[0] == 0.0
+        && scaled_full[1] == 0.0
+        && fr0.p0 == [0.0; 3]
+        && scaled_full[2].is_finite()
+        && scaled_full[3].is_finite()
+        && scaled_full[4].is_finite()
+        && scaled_full[4] > 0.0
+    {
+        let pp0 = [
+            scaled_full[2] * fr0.e1[0] + scaled_full[3] * fr0.e2[0],
+            scaled_full[2] * fr0.e1[1] + scaled_full[3] * fr0.e2[1],
+            scaled_full[2] * fr0.e1[2] + scaled_full[3] * fr0.e2[2],
+        ];
+        let d0 = fr0.a;
+        let s = pp0[0] * d0[0] + pp0[1] * d0[1] + pp0[2] * d0[2];
+        let foot = [pp0[0] - s * d0[0], pp0[1] - s * d0[1], pp0[2] - s * d0[2]];
+        if !foot.iter().all(|v| v.is_finite()) {
+            return Ok(None);
+        }
+        CylGeom { p: foot, d: d0, e1: fr0.e1, e2: fr0.e2, rad: scaled_full[4] }
+    } else {
+        let (pp0, d0, _, rad0) = match axis_of(&fr0, &scaled_full) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        };
+        if layout.dir {
+            let s = pp0[0] * d0[0] + pp0[1] * d0[1] + pp0[2] * d0[2];
+            let foot = [pp0[0] - s * d0[0], pp0[1] - s * d0[1], pp0[2] - s * d0[2]];
+            let (e1, e2) = crate::init::basis_fast(d0)?;
+            CylGeom { p: foot, d: d0, e1, e2, rad: rad0 }
+        } else {
+            CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
+        }
+    };
+    solve_fast_lm_core(soa, geom0, layout, cfg, None, search_cutoff, known_basin, sc)
 }
 
 /// 2-level coarse-to-fine multigrid wrapper around [`solve_fast_lm_core`]. When `grid.coarse` is
@@ -1238,13 +1319,20 @@ fn solve_fast_lm_multigrid(
             if coarse_cfg.max_iter > 20 {
                 coarse_cfg.max_iter = 20;
             }
-            if let Ok(Some(c_out)) = solve_fast_lm_core(soa_c, geom0, layout, &coarse_cfg, None, sc) {
+            if let Ok(Some(c_out)) = solve_fast_lm_core(soa_c, geom0, layout, &coarse_cfg, None, None, None, sc) {
                 if c_out.cond <= COARSE_COND_LIMIT && c_out.r > 0.0 && c_out.r.is_finite() {
                     if let Ok((e1, e2)) = crate::init::basis_fast(c_out.d) {
                         let geom_warm = CylGeom { p: c_out.p, d: c_out.d, e1, e2, rad: c_out.r };
-                        if let Ok(Some(mut full_out)) =
-                            solve_fast_lm_core(grid.full, geom_warm, layout, cfg, Some(COARSE_WARM_LAMBDA), sc)
-                        {
+                        if let Ok(Some(mut full_out)) = solve_fast_lm_core(
+                            grid.full,
+                            geom_warm,
+                            layout,
+                            cfg,
+                            Some(COARSE_WARM_LAMBDA),
+                            None,
+                            None,
+                            sc,
+                        ) {
                             // Monotone descent guard: never accept a warm-started stationary point
                             // whose full-cloud cost exceeds `geom0`'s initial full-cloud cost.
                             let init_cost = eval_cost_only(grid.full, geom0, sc).ok().flatten();
@@ -1259,15 +1347,18 @@ fn solve_fast_lm_multigrid(
         }
     }
 
-    solve_fast_lm_core(grid.full, geom0, layout, cfg, None, sc)
+    solve_fast_lm_core(grid.full, geom0, layout, cfg, None, None, None, sc)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_fast_lm_core(
     soa: Soa<'_>,
     mut geom: CylGeom,
     layout: Layout,
     cfg: &NllsConfig,
     init_lambda: Option<f64>,
+    search_cutoff: Option<f64>,
+    known_basin: Option<(V3, V3, f64, f64)>,
     sc: &mut EvalScratch,
 ) -> Result<Option<Outcome>, FitError> {
     let np = layout.n();
@@ -1280,6 +1371,10 @@ fn solve_fast_lm_core(
     let mut lambda: Option<f64> = init_lambda;
     let mut pending: Option<StopReason> = None;
     let mut last_accepted = false;
+    let mut last_act = f64::INFINITY;
+    let mut last_rho = 0.0_f64;
+    let mut prev_gmax = f64::INFINITY;
+    let mut slow_undamped = 0usize;
     // Set when the cost has stopped to change: from then on the first rejected step ends the solve. It
     // is set only once, and the solve needs that to end: a rejected step counts as no iteration, so
     // `max_iter` would not stop a solve that tried the same undamped step again and again.
@@ -1330,6 +1425,62 @@ fn solve_fast_lm_core(
             return Ok(None);
         }
         let rnorm = f::sqrt(cur.cost)?;
+        // Stationary quadratic-basin merge for Rule 9 search: only prune a direction once it is
+        // Jacobian-well-conditioned, lightly damped, nearly stationary, and within ~0.08 deg /
+        // 1e-4 relative radius & foot of the unconstrained `first` optimum (never active for
+        // `FixedRadius` or large sampled clouds).
+        if let Some((kp, kd, kr, kcost)) = known_basin {
+            if cur.cost >= 0.99 * kcost
+                && cond_ub <= 50.0
+                && lambda.is_some_and(|l| l <= 1.0e-3)
+                && gmax <= 1.0e-2 * rnorm
+            {
+                let adot = (geom.d[0] * kd[0] + geom.d[1] * kd[1] + geom.d[2] * kd[2]).abs();
+                let r_tol = 1.0e-4 * kr;
+                let p_tol = 1.0e-4 * (1.0 + kr);
+                if adot >= 0.999_999
+                    && (geom.rad - kr).abs() <= r_tol
+                    && (geom.p[0] - kp[0]).abs() <= p_tol
+                    && (geom.p[1] - kp[1]).abs() <= p_tol
+                    && (geom.p[2] - kp[2]).abs() <= p_tol
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        // Two-tier undamped stalled-basin heuristic for Rule 9 search: only counts distinct
+        // accepted steps (`last_accepted`) with gain ratio `last_rho <= 1.95` (for an undamped
+        // Gauss-Newton step, `rho = 2 - delta^T(J^T J + S)delta / (delta^T J^T J delta) + O(|delta|)`,
+        // so `rho <= 1.95` requires strictly positive full-Hessian curvature along `delta`,
+        // excluding unstable saddle escapes where `rho >= 2.0`), strictly contracting scaled
+        // gradient (`gmax < prev_gmax`, excluding saddle turnaround), low damping
+        // (`lambda <= 1e-6`), small scaled gradient (`gmax <= 1e-2 * rnorm`), and minimal cost
+        // drop stuck strictly above `cut` for three consecutive accepted iterations.
+        if let Some(cut) = search_cutoff {
+            if last_accepted {
+                let contracting_non_saddle = last_rho <= 1.95 && gmax < prev_gmax;
+                let stalled_gross = iterations >= 2
+                    && contracting_non_saddle
+                    && cur.cost > 100.0 * cut
+                    && lambda.is_some_and(|l| l <= 1.0e-6)
+                    && gmax <= 1.0e-2 * rnorm
+                    && last_act <= 1.0e-2 * cur.cost;
+                let stalled_mod = iterations >= 2
+                    && contracting_non_saddle
+                    && cur.cost > 4.0 * cut
+                    && lambda.is_some_and(|l| l <= 1.0e-6)
+                    && gmax <= 1.0e-2 * rnorm
+                    && last_act <= 2.5e-3 * cur.cost;
+                if stalled_gross || stalled_mod {
+                    slow_undamped += 1;
+                    if slow_undamped >= 3 {
+                        return Ok(None);
+                    }
+                } else {
+                    slow_undamped = 0;
+                }
+            }
+        }
 
         // Check deferred stop from the previous step. Because `cur` is always freshly evaluated
         // at `geom`, `r_fac`, `cond_ub`, `cfg.cond_limit`, `rank_tol`, and `gmax` are exact at
@@ -1504,8 +1655,10 @@ fn solve_fast_lm_core(
 
             let act = cur.cost - cost_t;
             let tc = cfg.tol_cost * cur.cost;
+            let mut step_rho = f64::INFINITY;
             if pred > 0.0 {
                 let rho = act / pred;
+                step_rho = rho;
                 accepted = rho > ETA;
                 let mut l = lam_t;
                 if rho > 0.99 {
@@ -1581,6 +1734,9 @@ fn solve_fast_lm_core(
             }
 
             if accepted {
+                last_act = act;
+                last_rho = step_rho;
+                prev_gmax = gmax;
                 geom = geom_t;
                 cur = if let Some(ne) = trial_ne {
                     ne
@@ -1888,8 +2044,32 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     } else {
         None
     };
+    let known_first: Option<(V3, V3, f64)> = match &first {
+        Ok(fit)
+            if radius.is_none()
+                && !fit.suspect_axis
+                && !fit.local_optimum_only
+                && fit.result.diagnostics.cond <= 50.0 =>
+        {
+            match fit.result.feature {
+                FittedFeature::Cylinder { p, d, r } => {
+                    let ps = prep.c.map().forward(p)?;
+                    let s = ps[0] * d[0] + ps[1] * d[1] + ps[2] * d[2];
+                    let foot = [ps[0] - s * d[0], ps[1] - s * d[1], ps[2] - s * d[2]];
+                    let rs = prep.c.map().forward_length(r)?;
+                    if foot.iter().all(|v| v.is_finite()) && rs.is_finite() && rs > 0.0 {
+                        Some((foot, d, rs))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     // Whatever goes wrong from here on, the first run stands.
-    let Ok(Some((found, of_found))) = search(&prep, radius) else { return first };
+    let Ok(Some((found, of_found))) = search(&prep, radius, scaled_threshold, known_first) else { return first };
     if let Some(threshold) = scaled_threshold {
         if f::total_cmp(of_found + SEARCH_EXACT, threshold)? != Ordering::Less {
             return first;
@@ -1953,15 +2133,55 @@ fn far_apart(prep: &PreparedCylinder) -> Result<Vec<usize>, FitError> {
 
 /// Rule 9: the best cylinder found from the principal axes and the search directions, and its RMS on all
 /// points (scaled). `None` if no solve converged.
-fn search(prep: &PreparedCylinder, radius: Option<f64>) -> Result<Option<(Outcome, f64)>, FitError> {
+fn search(
+    prep: &PreparedCylinder,
+    radius: Option<f64>,
+    scaled_threshold: Option<f64>,
+    known_first: Option<(V3, V3, f64)>,
+) -> Result<Option<(Outcome, f64)>, FitError> {
     let n = prep.c.len();
-    let mut places: Vec<usize> = sample(n).collect();
-    if n > SEARCH_POINTS {
+    let sampled: Option<(Vec<f64>, Vec<f64>, Vec<f64>)> = if n > SEARCH_POINTS {
+        let mut places: Vec<usize> = sample(n).collect();
         places.extend(far_apart(prep)?);
-    }
-    let pick = |all: &[f64]| places.iter().filter_map(|i| all.get(*i).copied()).collect::<Vec<f64>>();
-    let (x, y, z) = (pick(&prep.qx), pick(&prep.qy), pick(&prep.qz));
-    let soa = Soa { x: &x, y: &y, z: &z };
+        let pick = |all: &[f64]| places.iter().filter_map(|i| all.get(*i).copied()).collect::<Vec<f64>>();
+        Some((pick(&prep.qx), pick(&prep.qy), pick(&prep.qz)))
+    } else {
+        None
+    };
+    let soa = match &sampled {
+        Some((x, y, z)) => Soa { x, y, z },
+        None => Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz },
+    };
+    let n_soa = soa.x.len() as f64;
+    let cut_floor = n_soa * (SEARCH_EXACT * SEARCH_EXACT);
+    let mut cutoff: Option<f64> = if n <= SEARCH_POINTS {
+        scaled_threshold.and_then(|t| {
+            let c = t * t * n_soa;
+            if c.is_finite() {
+                Some(if c > cut_floor { c } else { cut_floor })
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let known_basin: Option<(V3, V3, f64, f64)> = if n <= SEARCH_POINTS {
+        match (known_first, scaled_threshold) {
+            (Some((kp, kd, kr)), Some(t)) => {
+                let first_rms = t / (1.0 - SEARCH_MARGIN);
+                let first_cost = first_rms * first_rms * n_soa;
+                if first_cost.is_finite() && first_cost > 0.0 {
+                    Some((kp, kd, kr, first_cost))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let fixed = match radius {
         Some(r) => Some(prep.c.map().forward_length(r)?),
         None => None,
@@ -1976,12 +2196,25 @@ fn search(prep: &PreparedCylinder, radius: Option<f64>) -> Result<Option<(Outcom
         let Some((e1, e2, centre, r)) = crate::init::kasa_prepared(prep, a)? else { continue };
         let frame = Frame { p0: [0.0; 3], a, e1, e2 };
         let start = [0.0, 0.0, centre[0], centre[1], fixed.unwrap_or(r)];
-        let Ok(Some(found)) = solve_fast_lm(soa, frame, layout, start, &cfg, &mut sc) else { continue };
+        let Ok(Some(found)) = solve_fast_lm_search(soa, frame, layout, start, &cfg, cutoff, known_basin, &mut sc)
+        else {
+            continue;
+        };
         let better = match &best {
             None => found.cost.is_finite(),
             Some(lowest) => found.cost.is_finite() && f::total_cmp(found.cost, lowest.cost)? == Ordering::Less,
         };
         if better {
+            // `best` selects the minimum cost on `soa` (identical to the full cloud when
+            // `n <= SEARCH_POINTS`, and self-consistent on the sampled `soa` subset when
+            // `n > SEARCH_POINTS`, where `cutoff` starts as `None` and is only populated from
+            // converged `soa` outcomes). Tightening `cutoff` to `max(found.cost, cut_floor)` only
+            // prunes subsequent directions that stall strictly worse than an already-found `soa`
+            // optimum.
+            let c = if found.cost > cut_floor { found.cost } else { cut_floor };
+            if cutoff.is_none_or(|old| c < old) {
+                cutoff = Some(c);
+            }
             best = Some(found);
         }
     }
@@ -2828,6 +3061,334 @@ mod tests {
             let o = fast.unwrap();
             let r_si = m.inverse_length(o.r).unwrap();
             assert!((r_si - radius).abs() < 1e-5, "seed_09 start[{idx}] bad radius {r_si}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn search_cutoff_preserves_demo_bore_and_two_ring_accuracy() {
+        // 1. 36-point noisy demo bore: Rule 9 early exit must prune redundant directions while
+        //    recovering the exact cylinder (r = 10.002 mm, tilt_x = 5e-5 rad, rms = 1 um).
+        let mut pts = Vec::with_capacity(36 * 3);
+        let ring_z = [-0.005_f64, -0.015, -0.025];
+        for (rz_idx, &z) in ring_z.iter().enumerate() {
+            for k in 0..12 {
+                let theta = (k as f64) * (core::f64::consts::TAU / 12.0);
+                let ripple = if (k + rz_idx) % 2 == 0 { 0.000_001 } else { -0.000_001 };
+                let r = 0.010_002 + ripple;
+                let cx = 0.050_006 + 0.000_05 * (z + 0.015);
+                let cy = 0.040_003;
+                let x = cx + r * fid_num::f::cos(theta).unwrap();
+                let y = cy + r * fid_num::f::sin(theta).unwrap();
+                pts.extend_from_slice(&[x, y, z]);
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let layout = super::Layout { dir: true, radius: None };
+        let cfg = fid_solv::nlls::NllsConfig::default();
+        let mut sc = super::EvalScratch::new();
+        let fit = super::fit_cylinder(
+            &view,
+            &crate::contract::FitParams::new(crate::contract::Method::LeastSquares),
+            Some(0),
+        )
+        .unwrap();
+        let crate::contract::FittedFeature::Cylinder { p: fp, d: fd, r: fr } = fit.result.feature else {
+            assert!(matches!(fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        assert!((fr - 0.010_002).abs() < 1e-8, "unexpected bore radius {fr}");
+        let rms_s = prep.c.map().forward_length(fit.result.stats.rms).unwrap();
+        let first_cost = rms_s * rms_s * 36.0;
+        let ps = prep.c.map().forward(fp).unwrap();
+        let s_proj = ps[0] * fd[0] + ps[1] * fd[1] + ps[2] * fd[2];
+        let foot = [ps[0] - s_proj * fd[0], ps[1] - s_proj * fd[1], ps[2] - s_proj * fd[2]];
+        let rs = prep.c.map().forward_length(fr).unwrap();
+        let known = Some((foot, fd, rs, first_cost));
+        let mut pruned = 0usize;
+        for d in prep
+            .deg
+            .shape
+            .axes
+            .iter()
+            .copied()
+            .map(Ok)
+            .chain(super::search_directions().map(crate::contract::unit_direction))
+        {
+            let a = d.unwrap();
+            let Some((e1, e2, c, r)) = crate::init::kasa_prepared(&prep, a).unwrap() else { continue };
+            let frame = super::Frame { p0: [0.0; 3], a, e1, e2 };
+            let start = [0.0, 0.0, c[0], c[1], r];
+            if super::solve_fast_lm_search(soa, frame, layout, start, &cfg, Some(first_cost), known, &mut sc)
+                .unwrap()
+                .is_none()
+            {
+                pruned += 1;
+            }
+        }
+        assert!(pruned >= 30, "expected basin-merge + cutoff to prune redundant directions, pruned={pruned}");
+
+        // 2. Two-ring cylinder with distinct local basins: Rule 9 must NEVER prune the true global
+        //    cylinder even when started from a worse initial basin.
+        let mut two_ring = Vec::with_capacity(16 * 3);
+        for &z in &[-0.04_f64, 0.04] {
+            for k in 0..8 {
+                let th = (k as f64) * (core::f64::consts::TAU / 8.0);
+                let r = 0.010 + if k % 2 == 0 { 2.0e-6 } else { -2.0e-6 };
+                two_ring.extend_from_slice(&[r * fid_num::f::cos(th).unwrap(), r * fid_num::f::sin(th).unwrap(), z]);
+            }
+        }
+        let v2 = crate::contract::PointsView::new(&two_ring, None).unwrap();
+        let fit2 =
+            super::fit_cylinder(&v2, &crate::contract::FitParams::new(crate::contract::Method::LeastSquares), Some(0))
+                .unwrap();
+        let crate::contract::FittedFeature::Cylinder { d: d2, r: r2, .. } = fit2.result.feature else {
+            assert!(matches!(fit2.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        assert!((r2 - 0.010).abs() < 1e-6, "two-ring radius {r2}");
+        assert!(d2[2].abs() > 0.999999, "two-ring axis lost z alignment: {d2:?}");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn search_cutoff_matches_unpruned_on_partial_arc_two_ring_clouds() {
+        // Adversarial partial-arc two-ring clouds where INIT (`first`) frequently lands on a
+        // clean, well-conditioned (`cond <= 50`) WRONG local minimum (including nearby 6.4 deg
+        // local minima and 90 deg transverse local minima). Pruned Rule 9 search must match
+        // unpruned `search(..., None, None)` RMS on every case, both unconstrained and with
+        // `FixedRadius`.
+        let cases: &[(usize, f64, f64, f64)] = &[
+            (3, core::f64::consts::FRAC_PI_2, 1.28, 0.0), // n=6, 90 deg, h/R=1.28
+            (4, core::f64::consts::FRAC_PI_2, 1.11, 0.0), // n=8, 90 deg, h/R=1.11
+            (3, core::f64::consts::FRAC_PI_3, 0.88, 0.0), // n=6, 60 deg, h/R=0.88
+            (3, core::f64::consts::FRAC_PI_2, 1.28, 0.37),
+            (4, core::f64::consts::FRAC_PI_3, 0.88, 0.51),
+            (5, 2.0 * core::f64::consts::FRAC_PI_3, 1.11, 0.23),
+            (3, core::f64::consts::FRAC_PI_4, 0.70, 0.11),
+            (4, core::f64::consts::FRAC_PI_4, 1.20, 0.42),
+            (3, core::f64::consts::FRAC_PI_3, 0.60, 0.19),
+            (3, core::f64::consts::FRAC_PI_3, 1.40, 0.63),
+            (4, core::f64::consts::FRAC_PI_3, 1.80, 0.29),
+            (3, core::f64::consts::FRAC_PI_2, 0.75, 0.81),
+            (4, core::f64::consts::FRAC_PI_2, 1.60, 0.15),
+            (5, core::f64::consts::FRAC_PI_2, 2.50, 0.44),
+            (3, 2.0 * core::f64::consts::FRAC_PI_3, 0.85, 0.07),
+            (4, 2.0 * core::f64::consts::FRAC_PI_3, 1.35, 0.58),
+            (4, 5.0 * core::f64::consts::FRAC_PI_6, 0.95, 0.33),
+            (5, 5.0 * core::f64::consts::FRAC_PI_6, 1.75, 0.72),
+        ];
+        let mut rng_state = 0x517C_C1B7_2722_0A95_u64;
+        let mut next_noise = || -> f64 {
+            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let bits = (rng_state >> 11) as f64 / ((1u64 << 53) as f64);
+            (bits * 2.0 - 1.0) * 1.0e-4
+        };
+        let params = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+        for &(per_ring, arc, h_over_r, phase) in cases {
+            let mut pts = Vec::with_capacity(per_ring * 2 * 3);
+            let half_h = 0.5 * h_over_r;
+            for ring in 0..2 {
+                let z = if ring == 0 { -half_h } else { half_h };
+                for k in 0..per_ring {
+                    let frac = (k as f64) / ((per_ring - 1) as f64);
+                    let th = phase + frac * arc;
+                    let r = 1.0 + next_noise();
+                    let x = r * fid_num::f::cos(th).unwrap();
+                    let y = r * fid_num::f::sin(th).unwrap();
+                    pts.extend_from_slice(&[x, y, z]);
+                }
+            }
+            let view = crate::contract::PointsView::new(&pts, None).unwrap();
+            let prep = crate::init::prepare_cylinder_cloud(&view, &params.thresholds).unwrap();
+            let start = crate::init::cylinder_start_prepared(&view, &prep, super::DEFAULT_SEED).unwrap();
+            for fixed_r in [None, Some(1.0_f64)] {
+                let first = super::run_prepared(&prep, fixed_r, None, &params.nlls, Some(&start));
+                let (scaled_threshold, known_first) = match &first {
+                    Ok(fit) => {
+                        let s = prep.c.map().forward_length(fit.result.stats.rms).unwrap();
+                        let t = s * (1.0 - super::SEARCH_MARGIN);
+                        let kf = if fixed_r.is_none()
+                            && !fit.suspect_axis
+                            && !fit.local_optimum_only
+                            && fit.result.diagnostics.cond <= 50.0
+                        {
+                            if let crate::contract::FittedFeature::Cylinder { p, d, r } = fit.result.feature {
+                                let ps = prep.c.map().forward(p).unwrap();
+                                let sp = ps[0] * d[0] + ps[1] * d[1] + ps[2] * d[2];
+                                let foot = [ps[0] - sp * d[0], ps[1] - sp * d[1], ps[2] - sp * d[2]];
+                                let rs = prep.c.map().forward_length(r).unwrap();
+                                Some((foot, d, rs))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (Some(t), kf)
+                    }
+                    Err(_) => (None, None),
+                };
+                let unpruned = super::search(&prep, fixed_r, None, None).unwrap();
+                let pruned = super::search(&prep, fixed_r, scaled_threshold, known_first).unwrap();
+                if let Some((_, u_rms)) = unpruned {
+                    let threshold = scaled_threshold.unwrap_or(f64::INFINITY);
+                    if u_rms + super::SEARCH_EXACT < threshold {
+                        let (_, p_rms) = pruned.expect("pruned search must not drop a winning basin");
+                        assert!(
+                            p_rms <= u_rms + 1.0e-11,
+                            "pruned search missed better optimum (per_ring={per_ring}, arc={arc}, h/R={h_over_r}, fixed_r={fixed_r:?}): pruned={p_rms} vs unpruned={u_rms}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn search_cutoff_preserves_saddle_crossing_winning_trajectories() {
+        // Adversarial saddle-crossing clouds where Gauss-Newton steps cross a large-residual
+        // saddle with rho >= 2.0 or rebound in gmax before descending to the global optimum:
+        // (1) partial-arc 2-ring (4 pts/ring, 90 deg, h/R=0.3, noise 1e-4, unconstrained),
+        // (2) partial-arc 2-ring (4 pts/ring, 120 deg, h/R=0.5, noise 1e-4, unconstrained),
+        // (3) rotated 180-deg 2-ring (3 pts/ring, h/R=0.7, FixedRadius(1.0)),
+        // (4) concentric 2-cylinder (r1=1.0, r2=1.2, h/R=0.5, unconstrained).
+        let mut rng_state = 0xA5A5_1234_5678_9ABC_u64;
+        let mut next_noise = || -> f64 {
+            rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let bits = (rng_state >> 11) as f64 / ((1u64 << 53) as f64);
+            (bits * 2.0 - 1.0) * 1.0e-4
+        };
+        let make_arc = |per_ring: usize,
+                        arc: f64,
+                        h_over_r: f64,
+                        noise: bool,
+                        rot: bool,
+                        next_n: &mut dyn FnMut() -> f64|
+         -> Vec<f64> {
+            let mut pts = Vec::with_capacity(per_ring * 2 * 3);
+            let half_h = 0.5 * h_over_r;
+            let (ct, st) = (fid_num::f::cos(0.61_f64).unwrap(), fid_num::f::sin(0.61_f64).unwrap());
+            let (cp, sp) = (fid_num::f::cos(0.43_f64).unwrap(), fid_num::f::sin(0.43_f64).unwrap());
+            for ring in 0..2 {
+                let z0 = if ring == 0 { -half_h } else { half_h };
+                for k in 0..per_ring {
+                    let frac = (k as f64) / ((per_ring - 1) as f64);
+                    let th = frac * arc;
+                    let r = 1.0 + if noise { next_n() } else { 0.0 };
+                    let x0 = r * fid_num::f::cos(th).unwrap();
+                    let y0 = r * fid_num::f::sin(th).unwrap();
+                    if rot {
+                        let y1 = ct * y0 - st * z0;
+                        let z1 = st * y0 + ct * z0;
+                        let x2 = cp * x0 + sp * z1;
+                        let z2 = -sp * x0 + cp * z1;
+                        pts.extend_from_slice(&[x2, y1, z2]);
+                    } else {
+                        pts.extend_from_slice(&[x0, y0, z0]);
+                    }
+                }
+            }
+            pts
+        };
+        let mut concentric = Vec::with_capacity(24 * 3);
+        for &r in &[1.0_f64, 1.2] {
+            for &z in &[-0.25_f64, 0.25] {
+                for k in 0..6 {
+                    let th = (k as f64) * (core::f64::consts::TAU / 6.0);
+                    concentric.extend_from_slice(&[
+                        r * fid_num::f::cos(th).unwrap(),
+                        r * fid_num::f::sin(th).unwrap(),
+                        z,
+                    ]);
+                }
+            }
+        }
+        let cases: [(&str, Vec<f64>, Option<f64>); 4] = [
+            ("2ring_p4_a90_h0.3", make_arc(4, core::f64::consts::FRAC_PI_2, 0.3, true, false, &mut next_noise), None),
+            (
+                "2ring_p4_a120_h0.5",
+                make_arc(4, 2.0 * core::f64::consts::FRAC_PI_3, 0.5, true, false, &mut next_noise),
+                None,
+            ),
+            (
+                "rot_180_2ring_p3_h0.7_fixed",
+                make_arc(3, core::f64::consts::PI, 0.7, false, true, &mut next_noise),
+                Some(1.0),
+            ),
+            ("concentric_2cyl_r1_1.2_h0.5", concentric, None),
+        ];
+
+        let params = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+        let cfg = fid_solv::nlls::NllsConfig::default();
+        for (name, pts, fixed_r) in cases {
+            let view = crate::contract::PointsView::new(&pts, None).unwrap();
+            let prep = crate::init::prepare_cylinder_cloud(&view, &params.thresholds).unwrap();
+            let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+            let fixed_scaled = fixed_r.map(|r| prep.c.map().forward_length(r).unwrap());
+            let layout = super::Layout { dir: true, radius: fixed_scaled };
+            let mut sc = super::EvalScratch::new();
+
+            // Check full search parity against unpruned search.
+            let start = crate::init::cylinder_start_prepared(&view, &prep, super::DEFAULT_SEED).unwrap();
+            let first = super::run_prepared(&prep, fixed_r, None, &params.nlls, Some(&start));
+            let scaled_threshold = first.as_ref().ok().map(|fit| {
+                let s = prep.c.map().forward_length(fit.result.stats.rms).unwrap();
+                s * (1.0 - super::SEARCH_MARGIN)
+            });
+            let unpruned = super::search(&prep, fixed_r, None, None).unwrap();
+            let pruned = super::search(&prep, fixed_r, scaled_threshold, None).unwrap();
+            if let Some((_, u_rms)) = unpruned {
+                let threshold = scaled_threshold.unwrap_or(f64::INFINITY);
+                if u_rms + super::SEARCH_EXACT < threshold {
+                    let (_, p_rms) = pruned.expect("pruned search must recover global optimum");
+                    assert!(p_rms <= u_rms + 1.0e-11, "{name}: pruned={p_rms} > unpruned={u_rms}");
+                }
+            }
+
+            // Per-direction trajectory audit against a tight synthetic cutoff (5x best cost):
+            // verify that zero winning directions (`cost_u < cut`) are falsely pruned by
+            // `search_cutoff`.
+            let mut best_u = f64::INFINITY;
+            let mut outcomes = Vec::new();
+            for d in prep
+                .deg
+                .shape
+                .axes
+                .iter()
+                .copied()
+                .map(Ok)
+                .chain(super::search_directions().map(crate::contract::unit_direction))
+            {
+                let a = d.unwrap();
+                let Some((e1, e2, c, r)) = crate::init::kasa_prepared(&prep, a).unwrap() else { continue };
+                let frame = super::Frame { p0: [0.0; 3], a, e1, e2 };
+                let st = [0.0, 0.0, c[0], c[1], fixed_scaled.unwrap_or(r)];
+                let u = super::solve_fast_lm_search(soa, frame, layout, st, &cfg, None, None, &mut sc).unwrap();
+                if let Some(ref o) = u {
+                    if o.cost < best_u {
+                        best_u = o.cost;
+                    }
+                }
+                outcomes.push((frame, st, u));
+            }
+            let cut = if best_u * 5.0 > 1.0e-12 { best_u * 5.0 } else { 1.0e-12 };
+            let mut false_prunes = 0usize;
+            for (frame, st, u) in outcomes {
+                if let Some(uo) = u {
+                    if uo.cost < cut {
+                        let p = super::solve_fast_lm_search(soa, frame, layout, st, &cfg, Some(cut), None, &mut sc)
+                            .unwrap();
+                        if p.is_none() || p.as_ref().is_some_and(|po| po.cost > uo.cost + 1.0e-9 * (1.0 + uo.cost)) {
+                            false_prunes += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(false_prunes, 0, "{name}: false_prunes={false_prunes} on winning saddle-crossing trajectories");
         }
     }
 }

@@ -1102,7 +1102,7 @@ impl BusPort for WorkflowBusPort {
 
 /// Verified, CWD-independent `fid-shell` stack harness executing real FAI acceptance journeys.
 pub struct ShellWorkflowHarness {
-    projection: Projection,
+    projection: Arc<Projection>,
     index: PaletteIndex,
     gui_actions: GuiActionRegistry,
     keymaps: BTreeMap<Platform, Keymap>,
@@ -1124,9 +1124,28 @@ impl ShellWorkflowHarness {
         let expected_digest = read_bounded_utf8(&digest_path, PALETTE_MANIFEST_DIGEST_REL)?;
         let catalog_en_bytes = read_bounded_bytes(&catalog_path, PALETTE_CATALOG_EN_REL)?;
 
-        let projection = project(&manifest_bytes).map_err(|e| {
+        let quantity_catalog = QuantityCatalog::geo_frame();
+        {
+            let form_audit = check_manifest_forms(&manifest_bytes, &quantity_catalog).map_err(|e| {
+                NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!("check_manifest_forms failed on {PALETTE_MANIFEST_REL}: {e}"),
+                )
+            })?;
+            if !form_audit.passed || !form_audit.findings.is_empty() {
+                return Err(NorthStarError::new(
+                    "NS-ANTI-GAME",
+                    format!(
+                        "check_manifest_forms reported {} unsupported form finding(s) on {PALETTE_MANIFEST_REL}",
+                        form_audit.findings.len()
+                    ),
+                ));
+            }
+        }
+
+        let projection = Arc::new(project(&manifest_bytes).map_err(|e| {
             NorthStarError::new("NS-ANTI-GAME", format!("fid_surface::project failed on {PALETTE_MANIFEST_REL}: {e}"))
-        })?;
+        })?);
         if projection.commands.len() != 200 {
             return Err(NorthStarError::new(
                 "NS-ANTI-GAME",
@@ -1134,9 +1153,11 @@ impl ShellWorkflowHarness {
             ));
         }
 
-        let index = PaletteIndex::from_manifest_bytes_all_namespaces(&manifest_bytes).map_err(|e| {
-            NorthStarError::new("NS-ANTI-GAME", format!("PaletteIndex failed on {PALETTE_MANIFEST_REL}: {e}"))
-        })?;
+        let index =
+            PaletteIndex::from_manifest_with_projection_all_namespaces(&manifest_bytes, &projection).map_err(|e| {
+                NorthStarError::new("NS-ANTI-GAME", format!("PaletteIndex failed on {PALETTE_MANIFEST_REL}: {e}"))
+            })?;
+        drop(manifest_bytes);
         if index.manifest_digest().as_str() != expected_digest.trim() {
             return Err(NorthStarError::new(
                 "NS-ANTI-GAME",
@@ -1151,20 +1172,6 @@ impl ShellWorkflowHarness {
             return Err(NorthStarError::new(
                 "NS-ANTI-GAME",
                 format!("{PALETTE_MANIFEST_REL} loaded {} GUI commands, expected 161", index.len()),
-            ));
-        }
-
-        let quantity_catalog = QuantityCatalog::geo_frame();
-        let form_audit = check_manifest_forms(&manifest_bytes, &quantity_catalog).map_err(|e| {
-            NorthStarError::new("NS-ANTI-GAME", format!("check_manifest_forms failed on {PALETTE_MANIFEST_REL}: {e}"))
-        })?;
-        if !form_audit.passed || !form_audit.findings.is_empty() {
-            return Err(NorthStarError::new(
-                "NS-ANTI-GAME",
-                format!(
-                    "check_manifest_forms reported {} unsupported form finding(s) on {PALETTE_MANIFEST_REL}",
-                    form_audit.findings.len()
-                ),
             ));
         }
 
@@ -1294,7 +1301,7 @@ impl ShellWorkflowHarness {
         deny_human_confirm: bool,
     ) -> Result<(ShellBus, WorkflowBusHandle), NorthStarError> {
         let (port, handle) = WorkflowBusPort::new(&self.index, job, require_sign_before_release, deny_human_confirm)?;
-        let bus = ShellBus::new(Box::new(port)).with_projection(self.projection.clone());
+        let bus = ShellBus::new(Box::new(port)).with_shared_projection(Arc::clone(&self.projection));
         Ok((bus, handle))
     }
 

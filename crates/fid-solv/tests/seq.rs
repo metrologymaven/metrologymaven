@@ -16,7 +16,9 @@ use fid_solv::cert::recomp::{ActiveSetProblem, Interval};
 use fid_solv::cert::{CertError, CertKind, Certificate, RowLabel};
 use fid_solv::conic::{Cone, ConicProblem, ConicProblemBuilder, Csc};
 use fid_solv::mstart::{generate_starts, StartError, StartSpec, StartSummary};
-use fid_solv::seq::{solve, solve_multi, LinearisableProblem, SeqCause, SeqConfig, SeqOutcome, SolverError};
+use fid_solv::seq::{
+    solve, solve_multi, LinearisableProblem, SeqCause, SeqConfig, SeqOutcome, SeqSession, SolverError,
+};
 use fid_testkit::Sha256Hasher;
 
 const FIXTURE: &str = include_str!("../../../fixtures/solv/seq/ref-v1/cases.txt");
@@ -1062,4 +1064,256 @@ fn ac6_output_bits_pinned() {
     h.update(encode_err(&escape).as_bytes());
     h.update(&out.certified.certificate().to_canonical_json().unwrap());
     assert_eq!(h.finish(), OUTPUT_PIN, "output bits changed on {}", std::env::consts::ARCH);
+}
+
+#[test]
+fn seq_session_matches_solve_bit_for_bit_and_preserves_error_precedence() {
+    // 1. Multiple starts hitting the same cached active set produce bit-identical outcomes
+    //    (certificates, digests, iterations, history) to standalone `solve`.
+    for family in ["mzc", "mzcyl", "mic"] {
+        let c = first_case(family);
+        let p = problem_of(&c);
+        let cfg = config(&p);
+        let mut session = SeqSession::new(&p, &cfg);
+        let mut starts = vec![c.start.clone()];
+        starts.extend(seeded_starts(&c, &p));
+        // Repeat the first start at the end to explicitly exercise a cert-cache hit.
+        starts.push(c.start.clone());
+        for s in &starts {
+            let direct = solve(&p, s, &cfg).unwrap();
+            let cached = session.solve(s).unwrap();
+            assert_eq!(cached.certified.value().to_bits(), direct.certified.value().to_bits());
+            assert_eq!(cached.certified.certificate().digest(), direct.certified.certificate().digest());
+            assert_eq!(
+                cached.certified.certificate().to_canonical_json().unwrap(),
+                direct.certified.certificate().to_canonical_json().unwrap()
+            );
+            assert_eq!(cached.iterations, direct.iterations);
+            assert_eq!(cached.on_trust_boundary, direct.on_trust_boundary);
+            assert_eq!(cached.history, direct.history);
+        }
+    }
+
+    // 2. Exact error precedence when start lies outside `outer_region` AND `data_scale` fails:
+    //    `start` outside `outer_region` must be reported before `data_scale` is queried.
+    struct RegionVsScaleProb;
+    impl ActiveSetProblem for RegionVsScaleProb {
+        fn n_params(&self) -> usize {
+            1
+        }
+        fn expected_active(&self) -> usize {
+            1
+        }
+        fn row_labels(&self) -> Vec<RowLabel> {
+            vec![RowLabel { point: 0, side: 0 }]
+        }
+        fn is_linear(&self) -> bool {
+            true
+        }
+        fn data_scale(&self) -> Result<f64, CertError> {
+            Err(CertError::Callback { reason: "data_scale_should_not_run_yet" })
+        }
+        fn start_from_set(&self, _: &[RowLabel]) -> Result<Vec<f64>, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn residuals_and_jacobian(&self, _: &[RowLabel], _: &[f64]) -> Result<(Vec<f64>, Mat), CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn value(&self, _: &[f64]) -> Result<f64, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn constraint_values(&self, _: &[f64]) -> Result<Vec<f64>, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn objective_gradient(&self, _: &[f64]) -> Result<Vec<f64>, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn constraint_gradients(&self, _: &[RowLabel], _: &[f64]) -> Result<Mat, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+    }
+    impl LinearisableProblem for RegionVsScaleProb {
+        fn scales(&self) -> Vec<f64> {
+            vec![1.0]
+        }
+        fn local_problem(&self, _: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn objective(&self, _: &[f64]) -> Result<f64, CertError> {
+            Err(CertError::Callback { reason: "unused" })
+        }
+        fn outer_region(&self) -> Option<Vec<(f64, f64)>> {
+            Some(vec![(0.0, 1.0)])
+        }
+    }
+    let cfg = SeqConfig::new(CertKind::Zone);
+    let mut sess = SeqSession::new(&RegionVsScaleProb, &cfg);
+    // Out-of-region start fails with InvalidInput("start"), matching `solve`.
+    let e_out_direct = solve(&RegionVsScaleProb, &[2.0], &cfg).unwrap_err();
+    let e_out_sess = sess.solve(&[2.0]).unwrap_err();
+    assert_eq!(e_out_sess, e_out_direct);
+    assert_eq!(e_out_sess.cause, SeqCause::InvalidInput { field: "start" });
+    // In-region start then reaches `data_scale`, matching `solve`.
+    let e_in_direct = solve(&RegionVsScaleProb, &[0.5], &cfg).unwrap_err();
+    let e_in_sess = sess.solve(&[0.5]).unwrap_err();
+    assert_eq!(e_in_sess, e_in_direct);
+    assert!(matches!(e_in_sess.cause, SeqCause::Callback(_)));
+
+    // 3. Linear-constraint (`is_linear() == true`) non-convex problem `min y - 0.5 * x^2` s.t.
+    //    `-y <= 0`, `-x - 1 <= 0`, `x - 1 <= 0` with two distinct strict KKT vertices
+    //    `V1 = (-1, 0)` (basis `{0, 1}`) and `V2 = (+1, 0)` (basis `{0, 2}`), plus a
+    //    dual-degenerate saddle start `s = (0.0, 0.2)` where `grad f = [0, 1]`.
+    //    `SeqSession::solve` must match standalone `solve` bit-for-bit from every start (including
+    //    the dual-degenerate saddle start after visiting `V1` and `V2`, which would diverge if any
+    //    cross-start simplex warm-basis state leaked across starts).
+    struct TwoVertexLinearConstraintProb;
+    impl ActiveSetProblem for TwoVertexLinearConstraintProb {
+        fn n_params(&self) -> usize {
+            2
+        }
+        fn expected_active(&self) -> usize {
+            2
+        }
+        fn row_labels(&self) -> Vec<RowLabel> {
+            vec![RowLabel { point: 0, side: 0 }, RowLabel { point: 1, side: 0 }, RowLabel { point: 2, side: 0 }]
+        }
+        fn is_linear(&self) -> bool {
+            true
+        }
+        fn data_scale(&self) -> Result<f64, CertError> {
+            Ok(1.0)
+        }
+        fn start_from_set(&self, set: &[RowLabel]) -> Result<Vec<f64>, CertError> {
+            let has_left = set.iter().any(|l| l.point == 1);
+            let has_right = set.iter().any(|l| l.point == 2);
+            if has_left && !has_right {
+                Ok(vec![-1.0, 0.0])
+            } else if has_right && !has_left {
+                Ok(vec![1.0, 0.0])
+            } else {
+                Ok(vec![0.0, 0.0])
+            }
+        }
+        fn residuals_and_jacobian(&self, set: &[RowLabel], p: &[f64]) -> Result<(Vec<f64>, Mat), CertError> {
+            let all = self.constraint_values(p)?;
+            let mut r = Vec::with_capacity(set.len());
+            let mut rows = Vec::with_capacity(set.len());
+            for l in set {
+                r.push(all[l.point as usize]);
+                rows.push(match l.point {
+                    0 => [0.0, -1.0],
+                    1 => [-1.0, 0.0],
+                    _ => [1.0, 0.0],
+                });
+            }
+            let jac = Mat::from_rows(&rows).map_err(|_| CertError::Callback { reason: "jac" })?;
+            Ok((r, jac))
+        }
+        fn value(&self, p: &[f64]) -> Result<f64, CertError> {
+            Ok(p[1] - 0.5 * p[0] * p[0])
+        }
+        fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
+            Ok(vec![-p[1], -p[0] - 1.0, p[0] - 1.0])
+        }
+        fn objective_gradient(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
+            Ok(vec![-p[0], 1.0])
+        }
+        fn constraint_gradients(&self, set: &[RowLabel], _: &[f64]) -> Result<Mat, CertError> {
+            let mut rows = Vec::with_capacity(set.len());
+            for l in set {
+                rows.push(match l.point {
+                    0 => [0.0, -1.0],
+                    1 => [-1.0, 0.0],
+                    _ => [1.0, 0.0],
+                });
+            }
+            Mat::from_rows(&rows).map_err(|_| CertError::Callback { reason: "cg" })
+        }
+        fn residual_enclosure(&self, set: &[RowLabel], p: &[f64]) -> Result<Option<Vec<Interval>>, CertError> {
+            let all = self.constraint_values(p)?;
+            Ok(Some(set.iter().map(|l| ip(all[l.point as usize])).collect()))
+        }
+        fn jacobian_enclosure(&self, set: &[RowLabel], _: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+            let mut out = Vec::with_capacity(set.len() * 2);
+            for l in set {
+                let row = match l.point {
+                    0 => [ip(0.0), ip(-1.0)],
+                    1 => [ip(-1.0), ip(0.0)],
+                    _ => [ip(1.0), ip(0.0)],
+                };
+                out.extend_from_slice(&row);
+            }
+            Ok(Some(out))
+        }
+        fn value_enclosure(&self, b: &[Interval]) -> Result<Option<Interval>, CertError> {
+            let sq = b[0].mul(b[0])?;
+            let half = ip(0.5).mul(sq)?;
+            Ok(Some(b[1].sub(half)?))
+        }
+        fn constraint_enclosure(&self, b: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+            Ok(Some(vec![b[1].neg(), b[0].neg().sub(ip(1.0))?, b[0].sub(ip(1.0))?]))
+        }
+        fn objective_gradient_enclosure(&self, b: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+            Ok(Some(vec![b[0].neg(), ip(1.0)]))
+        }
+        fn constraint_gradient_enclosure(
+            &self,
+            set: &[RowLabel],
+            b: &[Interval],
+        ) -> Result<Option<Vec<Interval>>, CertError> {
+            self.jacobian_enclosure(set, b)
+        }
+    }
+    impl LinearisableProblem for TwoVertexLinearConstraintProb {
+        fn scales(&self) -> Vec<f64> {
+            vec![1.0, 1.0]
+        }
+        fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+            let rows = vec![vec![0.0, -1.0], vec![-1.0, 0.0], vec![1.0, 0.0]];
+            let g = self.constraint_values(p)?;
+            let b: Vec<f64> = g.iter().map(|v| -v).collect();
+            let prob = ConicProblemBuilder::new(self.objective_gradient(p)?, csc(&rows, 2), b, vec![Cone::Nonneg(3)])
+                .build()
+                .map_err(|_| CertError::Callback { reason: "local" })?;
+            Ok((prob, self.value(p)?))
+        }
+        fn objective(&self, p: &[f64]) -> Result<f64, CertError> {
+            let mut viol = 0.0_f64;
+            for g in self.constraint_values(p)? {
+                viol = f::total_max(viol, g)?;
+            }
+            Ok(self.value(p)? + PENALTY * viol)
+        }
+    }
+    let mut lin_cfg = SeqConfig::new(CertKind::Envelope);
+    lin_cfg.radius_0 = 0.25;
+    let mut lin_sess = SeqSession::new(&TwoVertexLinearConstraintProb, &lin_cfg);
+    // Visit V1, then V2, then dual-degenerate saddle (0.0, 0.2), then V1 again (cert-cache hit).
+    let starts = [[-0.5, 0.2], [0.5, 0.2], [0.0, 0.2], [-0.5, 0.2]];
+    let mut directs = Vec::new();
+    let mut cacheds = Vec::new();
+    for s in &starts {
+        directs.push(solve(&TwoVertexLinearConstraintProb, s, &lin_cfg).unwrap());
+        cacheds.push(lin_sess.solve(s).unwrap());
+    }
+    assert_ne!(
+        directs[0].certified.params()[0].to_bits(),
+        directs[1].certified.params()[0].to_bits(),
+        "two-vertex linear-constraint starts must reach distinct optimal vertices"
+    );
+    for (cached, direct) in cacheds.iter().zip(&directs) {
+        assert_eq!(cached.certified.value().to_bits(), direct.certified.value().to_bits());
+        assert_eq!(
+            cached.certified.params().iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            direct.certified.params().iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(cached.certified.certificate().digest(), direct.certified.certificate().digest());
+        assert_eq!(
+            cached.certified.certificate().to_canonical_json().unwrap(),
+            direct.certified.certificate().to_canonical_json().unwrap()
+        );
+        assert_eq!(cached.iterations, direct.iterations);
+        assert_eq!(cached.on_trust_boundary, direct.on_trust_boundary);
+        assert_eq!(cached.history, direct.history);
+    }
 }

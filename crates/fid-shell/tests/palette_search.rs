@@ -1025,3 +1025,24 @@ fn invalidate_context_clears_stale_verdicts_and_matches_execute_command() {
     assert_eq!(eval_calls.load(Ordering::SeqCst), calls_before + index.len());
     assert!(pal.results().iter().find(|e| e.command == bestfit).unwrap().enabled.is_ok());
 }
+
+#[test]
+fn from_manifest_with_projection_all_namespaces_matches_and_fails_closed() {
+    let manifest_bytes = load_palette_manifest_bytes();
+    let projection = project(&manifest_bytes).expect("project manifest-200");
+
+    let expected = PaletteIndex::from_manifest_bytes_all_namespaces(&manifest_bytes).expect("full loader");
+    let shared = PaletteIndex::from_manifest_with_projection_all_namespaces(&manifest_bytes, &projection)
+        .expect("shared projection loader");
+
+    assert_eq!(shared.manifest_digest(), expected.manifest_digest());
+    assert_eq!(shared.len(), expected.len());
+    assert_eq!(shared.commands(), expected.commands());
+
+    // Fail closed if caller supplies a mismatched projection digest.
+    let mut bad_proj = projection;
+    bad_proj.manifest_digest = Digest::from_bytes([0x5A; 32]);
+    let err = PaletteIndex::from_manifest_with_projection_all_namespaces(&manifest_bytes, &bad_proj)
+        .expect_err("digest mismatch must fail closed");
+    assert!(matches!(err, PaletteError::ManifestInvalid(_)));
+}
