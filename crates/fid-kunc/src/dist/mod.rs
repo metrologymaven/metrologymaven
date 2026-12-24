@@ -375,9 +375,7 @@ impl Distribution {
         let len = usize::try_from(range.end - range.start).map_err(|_| DistError::Allocation)?;
         let mut out = Vec::new();
         out.try_reserve_exact(len).map_err(|_| DistError::Allocation)?;
-        for i in range {
-            out.push(sample::draw(&self.params, seed, stream, i)?);
-        }
+        sample::draw_range(&self.params, seed, stream, range, &mut out)?;
         Ok(out)
     }
 }
