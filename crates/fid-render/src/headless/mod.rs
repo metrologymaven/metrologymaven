@@ -122,6 +122,17 @@ impl Renderer {
         size: [u32; 2],
         opts: Options,
     ) -> Result<OffscreenImage, HeadlessError> {
+        self.render_with_effects(scene, view, size, opts, crate::shade::pbr::RenderEffects::default())
+    }
+
+    pub fn render_with_effects(
+        &mut self,
+        scene: &Scene,
+        view: &ViewState,
+        size: [u32; 2],
+        opts: Options,
+        effects: crate::shade::pbr::RenderEffects,
+    ) -> Result<OffscreenImage, HeadlessError> {
         let [width, height] = size;
         validate_size(size, self.graph.device().limits().max_texture_dimension_2d)?;
         if opts.force_software && self.graph.backend() != Backend::Software {
@@ -130,8 +141,11 @@ impl Renderer {
         if view.clips.len() > 8 {
             return Err(HeadlessError::TooManyPlanes);
         }
+        if !effects.ssao.is_valid() {
+            return Err(HeadlessError::InvalidView);
+        }
         let view_digest = view.digest().map_err(|_| HeadlessError::InvalidView)?;
-        let draw = upload::prepare(scene, view, size, opts, &mut self.edge_cache)?;
+        let draw = upload::prepare(scene, view, size, opts, effects.studio_ggx, &mut self.edge_cache)?;
         let mut stats = draw.stats;
         let visibility = pass::culling::Visibility::default();
         if self.targets.as_ref().is_none_or(|t| [t.width(), t.height()] != size) {
@@ -158,6 +172,7 @@ impl Renderer {
                 tier: self.tier,
                 visibility: visibility.clone(),
                 cache: std::rc::Rc::clone(&self.pass_cache),
+                ssao: effects.ssao,
             }),
         })?;
         let submitted = self.graph.render(targets, wgpu::Color::BLACK);
@@ -210,6 +225,17 @@ pub fn render_offscreen(
 ) -> Result<OffscreenImage, HeadlessError> {
     validate_size(size, 8192)?;
     Renderer::new(opts.force_software)?.render(scene, view, size, opts)
+}
+
+pub fn render_offscreen_with_effects(
+    scene: &Scene,
+    view: &ViewState,
+    size: [u32; 2],
+    opts: Options,
+    effects: crate::shade::pbr::RenderEffects,
+) -> Result<OffscreenImage, HeadlessError> {
+    validate_size(size, 8192)?;
+    Renderer::new(opts.force_software)?.render_with_effects(scene, view, size, opts, effects)
 }
 
 /// Resolve projection IDs against the CPU-side geometry supplied for each
