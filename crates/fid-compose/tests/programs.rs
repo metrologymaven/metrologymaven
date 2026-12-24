@@ -3687,7 +3687,9 @@ fn a_run_on_the_recorded_values_says_what_it_was_given() {
     let found = ["run typed", "run typed face", "run fixed", "run fixed face"].map(outside);
     assert_eq!(found, [false, false, true, true].map(|b| Some(CValue::Bool(b))));
     let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
-    let said = "Follows from values written into the program";
+    let said =
+        "Follows from values that are also outside this run: written into the program, or given to the run as an \
+                input.";
     let (typed, fixed) = (shown.find("run typed face").unwrap(), shown.find("run fixed face").unwrap());
     assert_eq!(shown.matches(said).count(), 1, "{shown}");
     assert!((shown.find(said).unwrap() > fixed) && (fixed > typed || shown.find(said).unwrap() < typed), "{shown}");
@@ -4733,24 +4735,34 @@ fn a_command_that_calculates_nothing_names_nothing() {
     let nameless: BTreeSet<&str> = nameless.map(|d| d.id.as_str()).filter(|id| !harmless(id)).collect();
     // This list only becomes shorter: a new command that calculates names its calculations in the registry.
     let known = "accept.check_fixes accept.import_timing align.create_frame align.set_parent \
-        cloud.estimate_normals cloud.merge_clouds cloud.orient_normals cloud.register_global \
-        cloud.register_pair cloud.remove_outliers cloud.split_cloud cloud.subsample_count \
-        cloud.subsample_curvature cloud.subsample_grid cloud.subsample_random compare.edge_trim \
-        compare.extreme_search compare.point_add_label compare.point_add_labels_extremes \
-        compare.section_compare compare.section_create compare.section_fit_slice \
+        check.decide_result check.eval_diameter check.eval_radius check.record_decision cloud.estimate_normals \
+        cloud.merge_clouds cloud.orient_normals cloud.register_global cloud.register_pair \
+        cloud.remove_outliers cloud.split_cloud cloud.subsample_count cloud.subsample_curvature \
+        cloud.subsample_grid cloud.subsample_random compare.edge_create_points compare.edge_trim \
+        compare.extreme_search compare.point_add_label compare.point_add_labels_extremes compare.point_create \
+        compare.point_evaluate compare.section_compare compare.section_create compare.section_fit_slice \
         compare.section_slice_cloud compare.surface_actual compare.surface_bin compare.surface_cad \
-        compare.surface_preview compare.thickness_material compare.thickness_stats \
-        compare.thickness_wall export.cad_step export.mesh_3mf export.qif_json export.results_aqdef \
-        export.results_piweb geo.build_lod geo.convert_chunks geo.create_point_set geo.describe_body \
-        geo.evaluate_curve geo.evaluate_surface geo.extract_nominal geo.invert_point geo.project_points \
-        geo.validate_body import.mesh_3mf import.qif_json import.results_aqdef import.results_csv \
-        import.score_fidelity mesh.check_defects mesh.clip_box mesh.clip_halfspace mesh.close \
-        mesh.cut_curve mesh.cut_plane mesh.cut_selection mesh.delete_selection mesh.fill_hole \
-        mesh.fill_holes mesh.invert_normals mesh.isolate_selection mesh.merge_meshes \
-        mesh.polygonize_cloud mesh.polygonize_scans mesh.refine mesh.remove_noise mesh.remove_spikes \
-        mesh.repair mesh.select_curvature mesh.select_on_surface mesh.select_patch mesh.select_visible \
-        mesh.smooth mesh.thin migrate.fill_form migrate.import_form rdl.check_suite rdl.run_selftest \
-        unc.bind_instrument_model unc.bind_model unc.declare_uncertainty unc.derive_circle_model";
+        compare.surface_preview compare.thickness_create_points compare.thickness_material \
+        compare.thickness_stats compare.thickness_wall export.cad_step export.cloud_ascii export.cloud_e57 \
+        export.cloud_las export.list_formats export.mesh_3mf export.mesh_obj export.mesh_ply export.mesh_stl \
+        export.qif_json export.results_aqdef export.results_piweb gdt.build_drf gdt.create_characteristic \
+        gdt.define_datum gdt.get_dmt_row gdt.get_drf gdt.get_result gdt.resolve_chain gdt.show_rules \
+        geo.apply_transform geo.build_index geo.build_lod geo.combine_selection geo.convert_chunks \
+        geo.convert_units geo.create_frame geo.create_point_set geo.delete_frame geo.describe_body \
+        geo.describe_element geo.describe_selection geo.evaluate_curve geo.evaluate_surface \
+        geo.extract_nominal geo.grow_selection geo.invert_point geo.project_points geo.query_box geo.query_knn \
+        geo.query_radius geo.query_selection geo.resolve_transform geo.validate_body import.cad_step \
+        import.cloud_ascii import.cloud_e57 import.cloud_las import.cloud_ptx import.file import.list_formats \
+        import.mesh_3mf import.mesh_obj import.mesh_ply import.mesh_stl import.qif_json import.results_aqdef \
+        import.results_csv import.score_fidelity mesh.check_defects mesh.clip_box mesh.clip_halfspace \
+        mesh.close mesh.cut_curve mesh.cut_plane mesh.cut_selection mesh.delete_selection mesh.fill_hole \
+        mesh.fill_holes mesh.invert_normals mesh.isolate_selection mesh.merge_meshes mesh.polygonize_cloud \
+        mesh.polygonize_scans mesh.refine mesh.remove_noise mesh.remove_spikes mesh.repair \
+        mesh.select_curvature mesh.select_on_surface mesh.select_patch mesh.select_visible mesh.smooth \
+        mesh.thin migrate.fill_form migrate.import_form rdl.check_suite rdl.run_selftest \
+        unc.bind_instrument_model unc.bind_model unc.compute_stack unc.declare_uncertainty \
+        unc.derive_angle_model unc.derive_circle_model unc.derive_cmm_model unc.derive_distance_model \
+        unc.derive_place_model";
     assert_eq!(nameless, known.split_whitespace().collect::<BTreeSet<_>>());
 }
 
@@ -5167,7 +5179,7 @@ fn a_run_says_that_a_step_may_calculate_otherwise_than_before() {
     // The pages of the trial and of the first part after the change have it at their top.
     let pages = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path());
     let pages = pages.filter(|p| p.extension().is_some_and(|x| x == "html"));
-    let told = pages.filter(|p| std::fs::read_to_string(p).unwrap().contains(changed)).count();
+    let told = pages.filter(|p| words_of(&std::fs::read(p).unwrap()).contains(changed)).count();
     assert_eq!(told, 2);
 }
 

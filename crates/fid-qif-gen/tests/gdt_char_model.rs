@@ -601,12 +601,14 @@ fn dimensions_hold_what_the_schema_allows() {
     }
 }
 
-/// The nominal of a kind has the target value that the model allows.
+/// The nominal of a kind has the target value that the model allows. Of an angularity the model holds the basic angle as
+/// its target, which QIF has under a name of its own.
 #[test]
 fn targets_are_what_the_schema_allows() {
     for kind in QifKind::ALL.iter().copied() {
         let all = elements(&aspect_of(kind, "Nominal").particles);
-        let target = match all.get("TargetValue").map(|e| e.0.as_str()) {
+        let own = (kind == QifKind::Angularity).then(|| all.get("Angle")).flatten();
+        let target = match all.get("TargetValue").or(own).map(|e| e.0.as_str()) {
             Some("LinearValueType") => Family::Linear,
             Some("AngularValueType") => Family::Angular,
             _ => Family::Other,

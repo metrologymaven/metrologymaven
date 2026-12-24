@@ -222,7 +222,7 @@ fn a_step_on_the_second_page_is_found() {
 fn with_parameters(pc: &Computer) {
     let step = |n: u8, fields: &str| format!(r#"{{"step_id":"01890a5d-ac96-7b3a-8c5d-1f2e3d4c5b{n:02x}",{fields}}}"#);
     let noise = r#""args":{"mesh":{"expr":"area"},"min_area":{"expr":"v"}},"command":"mesh.remove_noise","kind":"invoke","major":1"#;
-    let point = r#""args":{"name":{"literal":"C"},"x":{"expr":"off"},"y":{"literal":{"unit":"mm","value":"0"}},"z":{"literal":{"unit":"mm","value":"0"}}},"command":"construct.build_point","kind":"invoke","major":1"#;
+    let point = r#""args":{"name":{"literal":"C"},"variant":{"literal":"coords"},"x":{"expr":"off"},"y":{"literal":{"unit":"mm","value":"0"}},"z":{"literal":{"unit":"mm","value":"0"}}},"command":"construct.build_point","kind":"invoke","major":1"#;
     let main = [
         step(1, r#""expr":"area","kind":"assign","var":"v""#),
         step(
@@ -233,7 +233,7 @@ fn with_parameters(pc: &Computer) {
     ];
     let text = format!(
         r#"{{"format":"fid-program","format_version":1,"main":[{}],"meta":{{"title":"P"}},"params":[
-            {{"name":"area","type":"string"}},{{"name":"off","quantity_kind":"length","type":"quantity"}}],
+            {{"name":"area","required":true,"type":"string"}},{{"name":"off","quantity_kind":"length","required":true,"type":"quantity"}}],
             "program_id":"{E}","subroutines":[],"variables":[{{"name":"v","type":"string"}}]}}"#,
         main.join(",")
     );
@@ -256,9 +256,9 @@ fn a_binding_means_what_the_steps_do_with_it() {
         assert_eq!(code, ErrorCode::UsageError, "{why}");
         assert!(says.iter().all(|s| why.contains(s)) && why.contains("nothing was run"), "{binding}: {why}");
     }
-    // The right one gets to the bus, where only a person may run a draft.
-    let (code, why) = pc.no(&run(r#"{"area":"2mm2","off":"5mm"}"#));
-    assert!(code == ErrorCode::PolicyRefused && why.contains("not_released"), "{why}");
+    // The right one gets to the bus, and anybody may try a draft (D-072).
+    let ran = pc.fid(Some("root:work/p"), &run(r#"{"area":"2mm2","off":"5mm"}"#)).1.result.unwrap();
+    assert_eq!(text_at(&ran, &["outcome"]).as_deref(), Some("succeeded"), "{ran:?}");
 }
 
 /// REQ-015, AC-14: a number without a unit in a document is in SI, and that is said.

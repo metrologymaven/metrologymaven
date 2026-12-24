@@ -350,7 +350,7 @@ fn a_part_is_compared_and_measured_part_by_part() {
             (
                 "section",
                 "compare.section_create",
-                r#"{"actual":"$part","definition":"single:y=0.01","nominal":"$nominal"}"#,
+                r#"{"actual":"$part","alignment":"none","definition":"single:y=0.01","nominal":"$nominal"}"#,
             ),
             ("whiskers", "compare.section_compare", r#"{"max_distance":0.0002,"section":"$section","spacing":0.001}"#),
             ("wall", "compare.thickness_wall", r#"{"max_thickness":0.01,"method":"ray","source":"$part"}"#),
@@ -375,7 +375,7 @@ fn the_edge_of_a_sheet_is_measured_part_by_part() {
         &[(
             "edge",
             "compare.edge_trim",
-            r#"{"actual":"$sheet","edges":"e2","face":"top","method":"mesh_free_boundary","nominal":"$plate","search":0.003,"spacing":0.01}"#,
+            r#"{"actual":"$sheet","alignment":"none","edges":"e2","face":"top","method":"mesh_free_boundary","nominal":"$plate","search":0.003,"spacing":0.01}"#,
         )],
         &[("sheet", SHEET)],
         &[("plate", PLATE)],
@@ -541,15 +541,16 @@ fn the_report_of_a_scanned_part_has_its_own_values() {
     drop(t);
 
     let largest = |file: &str| {
+        // A span keeps a number and its unit together.
         let shown = std::fs::read_to_string(base.join(file)).unwrap();
-        let row = shown.split_once("Largest deviation").unwrap_or_else(|| panic!("{shown}")).1;
-        let cell = row.split_once("<td").unwrap().1.split_once('>').unwrap().1;
-        (cell.split_once('<').unwrap().0.to_owned(), shown)
+        let shown = shown.replace("<span class=\"w\">", "").replace("</span>", "");
+        let highest = shown.split_once("Highest deviation ").unwrap_or_else(|| panic!("{file}")).1;
+        (highest.split_once(" at x ").unwrap().0.to_owned(), shown)
     };
     let (own, shown) = largest(&format!("first-{}.html", text(&ran, "run_id")));
     assert!(own.ends_with(" mm"), "{own}");
     // By hand the project has the comparisons of both parts, in the order of their IDs.
-    assert!(largest("second.html").1.contains(&format!(">{own}<")));
+    assert!(largest("second.html").1.contains(&format!("Highest deviation {own} at x ")));
     assert_ne!(own, largest("first.html").0);
     assert!(!shown.contains("Remark on the scan"), "the scan is of this part: {shown}");
 

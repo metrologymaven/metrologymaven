@@ -160,10 +160,10 @@ fn a_file_to_import_leads_to_the_list_of_files() {
     let base = Project::new("start-import");
     let empty = || Box::new(|_: &str| Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))])));
     let parts = [("in", "import", env!("CARGO_MANIFEST_DIR"))];
-    // The button is there when the version lists files and there is a folder to list.
+    // The button is there when there is a folder to list. This version lists the files itself.
     let mut session = start_with(&base.0, &parts);
-    let ax = seen(&mut session, "start-no-list");
-    assert!(name(&ax, "create_import").is_none() && name(&ax, "no_import").is_none());
+    let ax = seen(&mut session, "start-list");
+    assert!(name(&ax, "create_import").is_some() && name(&ax, "no_import").is_none());
     let mut session = start(&base.0);
     session.set_file_lister(empty());
     let ax = seen(&mut session, "start-no-import");
@@ -727,7 +727,7 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     let mut session = base.with_part(parts);
     let row = |name: &str, kind: &str, size: &str| listed_file("root:part", name, kind, size);
     let mut rows =
-        vec![row("notes.txt", "", "12"), row("old.stl", "mesh-stl", "1500"), row("wedge.3mf", "mesh-3mf", "2000000")];
+        vec![row("notes.txt", "", "12"), row("old.igs", "cad-iges", "1500"), row("wedge.3mf", "mesh-3mf", "2000000")];
     rows.extend((0..10).map(|i| row(&format!("more{i}.3mf"), "mesh-3mf", "1")));
     session.set_file_lister(Box::new(move |folder| {
         assert_eq!(folder, "root:part");
@@ -744,7 +744,7 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let line = |id: &str| ax.get_str(&format!("viz.files/{id}")).map(|n| n.name.clone()).unwrap_or_default();
     assert_eq!(line("file_0"), "notes.txt: Nothing here reads text files.");
-    assert_eq!(line("file_1"), "old.stl (2 kB): this version cannot import files of the kind mesh-stl");
+    assert_eq!(line("file_1"), "old.igs (2 kB): this version cannot import files of the kind cad-iges");
     assert_eq!(line("file_2"), "wedge.3mf (2 MB, changed 2026-12-22)");
     assert!(!line("next").is_empty() && line("file_8").is_empty());
     // What cannot be read does nothing; what can is imported at once.
@@ -1072,12 +1072,12 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
         block(&folder.join(format!("{file}.3mf")), bump);
     }
     block(&away.0.join("private.3mf"), None);
-    std::fs::write(folder.join("notes.txt"), "no part").unwrap();
+    std::fs::write(folder.join("notes.docx"), "no part").unwrap();
     let mut session = base.with_part(&folder.to_string_lossy());
     let at = |names: &[&str]| names.iter().map(|n| folder.join(n)).collect::<Vec<_>>();
     let answers = vec![
-        at(&["notes.txt", "more.3mf"]),
-        at(&["notes.txt"]),
+        at(&["notes.docx", "more.3mf"]),
+        at(&["notes.docx"]),
         vec![away.0.join("private.3mf")],
         at(&["nominal.3mf", "scan.3mf"]),
     ];
@@ -1088,9 +1088,10 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
         noted.lock().unwrap().push(what);
         answer(next.lock().unwrap().pop().unwrap());
     }));
-    // The first step of the work leads to it.
+    // The first step of the work leads to the list of the files, which has a button for it.
     let import = |session: &mut Session, shot: &str| {
         session.open_files();
+        session.activate("viz.files/dialog");
         assert!(session.poll());
         session.finish();
         let shown = still(session, &mut View3d::cpu(), [1000, 700]);
@@ -1104,7 +1105,7 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
         let tree = session.tree();
         tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect()
     };
-    assert_eq!(labels(&session), ["nominal.3mf", "scan.3mf"]);
+    assert_eq!(labels(&session), ["nominal", "scan"]);
     let Choose::Files(wanted) = asked.lock().unwrap()[0].clone() else { panic!("a folder was asked for") };
     let kinds = &wanted.kinds;
     assert!(kinds[0].1.contains(&"3mf".to_string()) && kinds.len() > 1, "{kinds:?}");
@@ -1112,13 +1113,13 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
     let said = import(&mut session, "start-files-away");
     assert!(said.starts_with("private.3mf: not in a folder") && said.ends_with(": part"), "{said}");
     let said = import(&mut session, "start-files-unread");
-    assert!(said.starts_with("notes.txt: this version cannot import files with this ending. It reads "), "{said}");
+    assert!(said.starts_with("notes.docx: this version cannot import files with this ending. It reads "), "{said}");
     assert!(said.contains(".3mf"), "{said}");
     assert_eq!(labels(&session).len(), 2);
     // One that cannot be read does not keep back the others.
     block(&folder.join("more.3mf"), Some(0.1));
     import(&mut session, "start-files-one-of-two");
-    assert_eq!(labels(&session), ["nominal.3mf", "scan.3mf", "more.3mf"]);
+    assert_eq!(labels(&session), ["nominal", "scan", "more"]);
 }
 
 /// What was chosen after a file whose import was given up does not come in with a later one.
@@ -1135,6 +1136,7 @@ fn files_after_one_that_was_given_up_are_named_and_left() {
     let chosen = [folder.join("table.csv"), folder.join("scan.3mf")].to_vec();
     session.set_chooser(Arc::new(move |_, answer| answer(chosen.clone())));
     session.open_files();
+    session.activate("viz.files/dialog");
     assert!(session.poll());
     assert_eq!(session.dialog(), Some("viz.palette.form"));
     session.key(Key::Escape, Mods::default());
@@ -1145,5 +1147,5 @@ fn files_after_one_that_was_given_up_are_named_and_left() {
     assert!(left(&mut session) > 0);
     commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/later.3mf"))]);
     let tree = session.tree();
-    assert_eq!(tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect::<Vec<_>>(), ["later.3mf"]);
+    assert_eq!(tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect::<Vec<_>>(), ["later"]);
 }

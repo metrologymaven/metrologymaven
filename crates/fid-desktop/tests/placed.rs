@@ -44,8 +44,7 @@ fn parts_from(name: &str, make: impl Fn(&std::path::Path)) -> (Project, Session,
     let ids = ["block", "scan", "scan2"].map(|file| {
         commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
         let tree = session.tree();
-        let id =
-            tree.rows().find(|r| tree.label(&r.entity_id) == Some(format!("{file}.3mf"))).unwrap().entity_id.clone();
+        let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(file)).unwrap().entity_id.clone();
         id
     });
     (project, session, ids)
@@ -147,7 +146,7 @@ fn a_form_takes_no_other_scan_than_the_selected_one() {
         ["actual", "nominal", "alignment"].map(|name| value(&ax, COMPARE, name))
     };
     let some = |t: &str| Some(t.to_string());
-    let fitted = [some("scan.3mf"), some("block.3mf"), some("scan.3mf / Fitted to block.3mf")];
+    let fitted = [some("scan"), some("block"), some("scan / Fitted to block")];
     assert_eq!(choose(&mut session, &scan), fitted);
     assert_eq!(choose(&mut session, &block), fitted);
     let [actual, nominal, alignment] = choose(&mut session, &scan2);
@@ -227,7 +226,7 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
     // A relative without colours goes with the newest fit.
     fit(&mut session, &second, &block);
     let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
-    assert!(has(&see(&mut session, "placed-held-moved"), "was moved onto block.3mf"));
+    assert!(has(&see(&mut session, "placed-held-moved"), "was moved onto block"));
     is_at(&session, &second, other - 0.3);
     session.activate(&format!("viz.tree/{first}/visibility"));
     let ax = see(&mut session, "placed-held-relative");
@@ -351,7 +350,7 @@ fn a_turned_scan_is_moved_roughly_and_then_fitted_from_there() {
         let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(label)).unwrap().entity_id.clone();
         id
     };
-    let (nominal, turned) = (named(&session, "nominal.3mf"), named(&session, "turned.3mf"));
+    let (nominal, turned) = (named(&session, "nominal"), named(&session, "turned"));
     // In the file it lies far off, so that the fit alone ends elsewhere or nowhere.
     let far = |session: &Session| {
         let scene = session.scene().0;
@@ -375,13 +374,13 @@ fn a_turned_scan_is_moved_roughly_and_then_fitted_from_there() {
     // The step that the message names, without a further entry than the two parts.
     form(&mut session, FIT);
     let ax = see(&mut session, "placed-turned-form");
-    assert_eq!(value(&ax, FIT, "measured").as_deref(), Some("turned.3mf"));
-    assert_eq!(value(&ax, FIT, "reference").as_deref(), Some("nominal.3mf"));
+    assert_eq!(value(&ax, FIT, "measured").as_deref(), Some("turned"));
+    assert_eq!(value(&ax, FIT, "reference").as_deref(), Some("nominal"));
     assert_eq!(hint(&ax, FIT, "parent"), "The fit begins where the scan is shown now");
     session.key(fid_desktop::input::Key::Enter, Default::default());
     assert_eq!(session.dialog(), None);
     let ax = see(&mut session, "placed-turned-fitted");
-    assert!(ax.iter().any(|n| n.name.starts_with("turned.3mf was moved onto nominal.3mf")));
+    assert!(ax.iter().any(|n| n.name.starts_with("turned was moved onto nominal")));
     assert!(far(&session) < 0.02, "{}", far(&session));
     form(&mut session, COMPARE);
     session.key(fid_desktop::input::Key::Enter, Default::default());
@@ -411,14 +410,14 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     assert!(all.iter().any(|(_, r)| r.x < at.right() && r.right() > at.x), "it stands below them");
     let ax = see(&mut session, "placed-second-fitted");
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
-    assert!(said.starts_with("scan2.3mf was moved onto block.3mf"), "{said}");
-    assert!(said.contains("scan.3mf: not shown now, because another scan lies in the same place."), "{said}");
+    assert!(said.starts_with("scan2 was moved onto block"), "{said}");
+    assert!(said.contains("scan: not shown now, because another scan lies in the same place."), "{said}");
     assert!(drawn(&session, &scan2) && !drawn(&session, &scan));
     // The step that comes next means the scan that was fitted, although the other one is selected.
     form(&mut session, COMPARE);
     let ax = see(&mut session, "placed-second-form");
     let entries = |ax: &AxTree| ["actual", "nominal", "alignment"].map(|name| value(ax, COMPARE, name).unwrap());
-    assert_eq!(entries(&ax), ["scan2.3mf", "block.3mf", "scan2.3mf / Fitted to block.3mf"]);
+    assert_eq!(entries(&ax), ["scan2", "block", "scan2 / Fitted to block"]);
     // Another scan brings its own fit with it.
     let choose = |session: &mut Session, field: &str, label: &str| {
         let form = session.form().unwrap();
@@ -426,18 +425,18 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
         session.activate(&format!("viz.palette.form/{COMPARE}/{field}"));
         session.activate(&format!("viz.palette.form/ctrl/choose/{COMPARE}/{field}/{at}"));
     };
-    choose(&mut session, "actual", "scan.3mf");
+    choose(&mut session, "actual", "scan");
     let ax = see(&mut session, "placed-second-followed");
-    assert_eq!(entries(&ax), ["scan.3mf", "block.3mf", "scan.3mf / Fitted to block.3mf"]);
+    assert_eq!(entries(&ax), ["scan", "block", "scan / Fitted to block"]);
     // The fit of the other one by hand is refused before anything runs.
-    choose(&mut session, "alignment", "scan2.3mf / Fitted to block.3mf");
+    choose(&mut session, "alignment", "scan2 / Fitted to block");
     let before = project.entries();
     session.key(Key::Enter, Default::default());
     assert_eq!((project.entries(), session.dialog().is_some()), (before, true));
     let ax = see(&mut session, "placed-second-refused");
     assert!(!ax.iter().any(|n| n.name == "Ready to run"));
     assert!(hint(&ax, COMPARE, "alignment").starts_with("This fit was made for other parts, so it cannot be used"));
-    choose(&mut session, "actual", "scan2.3mf");
+    choose(&mut session, "actual", "scan2");
     session.key(Key::Enter, Default::default());
     assert_eq!((project.entries(), session.dialog()), (before + 1, None));
 
@@ -453,14 +452,14 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
         ["key", "key_2"].into_iter().filter_map(one).collect()
     };
     let one = keys(&see(&mut session, "placed-second-compared"));
-    assert!(one.len() == 1 && one[0].0.starts_with("scan2.3mf"), "{one:?}");
+    assert!(one.len() == 1 && one[0].0.starts_with("scan2"), "{one:?}");
     session.activate(&format!("viz.tree/{scan}/visibility"));
     let other = keys(&see(&mut session, "placed-second-other"));
-    assert!(other.len() == 1 && other[0].0.starts_with("scan.3mf") && other[0].1 == one[0].1, "{other:?}");
+    assert!(other.len() == 1 && other[0].0.starts_with("scan") && other[0].1 == one[0].1, "{other:?}");
 }
 
-/// A scan of one side of a part, which its target hardly holds sideways, ends close without settling. A rough move
-/// is not what helps it; and one that made it worse is to be taken back.
+/// A scan of one side of a part, which its target hardly holds sideways, ends close. A rough move is not what helps it;
+/// and one that made it worse is to be taken back.
 #[test]
 fn no_rough_move_is_advised_where_the_scan_lies_close() {
     let make = |folder: &std::path::Path| {
@@ -489,7 +488,7 @@ fn no_rough_move_is_advised_where_the_scan_lies_close() {
     };
     fit(session, &scan, &block);
     let close = said(session, "placed-one-side");
-    assert!(close.contains("did not settle") && close.contains("would not help"), "{close}");
+    assert!(close.starts_with("scan was moved onto block") && close.contains("4. Compare"), "{close}");
     assert!(!close.contains("roughly onto its target first"), "{close}");
     // Whoever moves it all the same learns whether that was worse.
     commit(session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
@@ -524,10 +523,10 @@ fn a_click_reads_the_deviation_and_the_place() {
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
     let highest = line(&ax, "viz.viewport/key_highest").unwrap();
     let value = format!("+{}", highest.split([' ', ':']).nth(1).unwrap());
-    assert!(said.starts_with(&format!("scan.3mf: {value} mm ")) && said.ends_with("no decision"), "{said}");
+    assert!(said.starts_with(&format!("scan: {value} mm ")) && said.ends_with("no decision"), "{said}");
     assert_eq!(line(&ax, "viz.details/place_deviation").unwrap(), format!("Deviation there: {value} mm"));
     let place = line(&ax, "viz.details/place").unwrap();
-    assert!(place.ends_with(" mm, in the coordinates of block.3mf"), "{place}");
+    assert!(place.ends_with(" mm, in the coordinates of block"), "{place}");
     let numbers: Vec<f64> = place.split([' ', ',']).filter_map(|w| w.parse().ok()).collect();
     let off = numbers.iter().zip([42., 26., 20.2]).map(|(a, b): (&f64, f64)| (a - b).abs()).fold(0., f64::max);
     assert!(numbers.len() == 3 && off < 0.15, "{place}");

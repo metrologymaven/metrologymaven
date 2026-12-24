@@ -300,13 +300,13 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
         let tree = session.tree();
         tree.rows().map(|r| tree.label(&r.entity_id).unwrap()).collect()
     };
-    assert_eq!(labels(&session), ["block.3mf", "scan.3mf"]);
+    assert_eq!(labels(&session), ["block", "scan"]);
     let id = |session: &Session, label: &str| {
         let tree = session.tree();
         let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(label)).unwrap().entity_id.clone();
         id
     };
-    let (block, scan) = (id(&session, "block.3mf"), id(&session, "scan.3mf"));
+    let (block, scan) = (id(&session, "block"), id(&session, "scan"));
     let field = |command: &str, name: &str| format!("viz.palette.form/{command}/{name}");
     let value = |ax: &AxTree, command: &str, name: &str| ax.get_str(&field(command, name)).unwrap().value.clone();
 
@@ -335,8 +335,8 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
     assert_eq!(session.dialog(), None);
     let ax = see(&mut session, "colours-fitted");
     let said: Vec<_> = ax.iter().filter(|n| n.name.contains("was moved onto")).map(|n| n.name.clone()).collect();
-    assert!(said.iter().any(|t| t.starts_with("scan.3mf was moved onto block.3mf")), "{said:?}");
-    assert_eq!(labels(&session)[2..], ["Fitted to block.3mf"]);
+    assert!(said.iter().any(|t| t.starts_with("scan was moved onto block")), "{said:?}");
+    assert_eq!(labels(&session)[2..], ["Fitted to block"]);
     // In the picture the scan stands on its target now.
     let after = lowest(&session);
     assert!(after.iter().all(|z| z.abs() < 0.05), "{after:?}");
@@ -345,15 +345,15 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
     let compare = "compare.surface_cad@1";
     session.open_form(&CommandId::parse(compare).unwrap(), &BTreeMap::new());
     let ax = see(&mut session, "colours-compare");
-    assert_eq!(value(&ax, compare, "actual").as_deref(), Some("scan.3mf"));
-    assert_eq!(value(&ax, compare, "nominal").as_deref(), Some("block.3mf"));
-    assert_eq!(value(&ax, compare, "alignment").as_deref(), Some("scan.3mf / Fitted to block.3mf"));
+    assert_eq!(value(&ax, compare, "actual").as_deref(), Some("scan"));
+    assert_eq!(value(&ax, compare, "nominal").as_deref(), Some("block"));
+    assert_eq!(value(&ax, compare, "alignment").as_deref(), Some("scan / Fitted to block"));
     assert_eq!(value(&ax, compare, "max_distance").as_deref(), Some("2"));
     let entries = project.entries();
     session.key(Key::Enter, Mods::default());
     assert_eq!((session.dialog(), project.entries()), (None, entries + 1));
     let ax = see(&mut session, "colours-compared");
-    assert_eq!(name(&ax, "viz.viewport/key"), "scan.3mf: Deviation from block.3mf (mm)");
+    assert_eq!(name(&ax, "viz.viewport/key"), "scan: Deviation from block (mm)");
     assert_eq!(name(&ax, "viz.viewport/key_sign"), "Plus: more material than the target. Minus: less");
     assert!(ax.get_str("viz.viewport/key_bin_8").is_some() && ax.get_str("viz.viewport/key_bin_9").is_none());
 
@@ -386,7 +386,7 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
     }
     let ax = see(&mut session, "colours-undone");
     assert!(ax.get_str("viz.viewport/key").is_none());
-    assert_eq!(labels(&session)[2..], ["Fitted to block.3mf"]);
+    assert_eq!(labels(&session)[2..], ["Fitted to block"]);
 }
 
 /// A file that is not taken in is said in words, at its field, which has the keys again.
@@ -403,7 +403,7 @@ fn a_file_that_is_refused_is_said_in_words() {
     let whole = files.join("block.3mf").to_string_lossy().into_owned();
     for (file, words) in [
         ("root:part/block.3mf", ""),
-        ("root:part/block.3mf", "This file is in the project already, as block.3mf"),
+        ("root:part/block.3mf", "This file is in the project already, as block"),
         ("root:part/none.3mf", "There is no such file"),
         ("root:other/block.3mf", "No folder with this name is approved"),
         ("root:part/broken.3mf", "This file cannot be read"),
@@ -495,7 +495,7 @@ fn points_that_are_not_judged_are_said() {
     }
     let ids: Vec<String> = session.tree().shown().map(str::to_string).collect();
     let named = |label: &str| ids.iter().find(|id| session.tree().label(id).as_deref() == Some(label)).unwrap().clone();
-    let (block, scan) = (named("block.3mf"), named("scan.3mf"));
+    let (block, scan) = (named("block"), named("scan"));
     let fit = [("measured", s(&scan)), ("reference", s(&block)), ("metric", s("point_to_plane"))];
     let fit = commit(&mut session, "align.run_bestfit@1", &fit);
     let compare = |session: &mut Session, distance: f64| {

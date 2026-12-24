@@ -289,31 +289,34 @@ fn what_is_attached_is_what_was_shown() {
     assert_eq!(text(&next, "supersedes"), attached.digest().as_str());
 }
 
-/// D-072: what an agent attaches is in force at once, on its branch, and the record names it. Nobody has to adopt it.
+/// D-072: what an agent attaches is in force at once, on its branch and on main, and the record names it. Nobody has to
+/// adopt it. Whether an agent may write on a branch is for the bus to say.
 #[test]
 fn what_an_agent_attaches_counts_and_names_it() {
-    const BRANCH: &str = "agent/assistant/1";
+    for branch in ["main", "agent/assistant/1"] {
+        attached_by_an_agent(branch);
+    }
+}
+
+fn attached_by_an_agent(branch: &'static str) {
     let w = World::new(kinked(&[("a", "length", normal(0.0, 3e-7, M))], "length"), &["a"]);
     let digest = text(&auto(&w), "statement_digest");
     let who: &'static _ = Box::leak(Box::new(agent()));
-    let attach = |branch: &'static str| {
-        w.with(|ctx| {
-            (ctx.principal, ctx.branch) = (who, branch);
-            let (seed, s) = (CValue::Num(7.0), |t: &str| CValue::Str(t.to_owned()));
-            let params = [("result", s("R-1")), ("seed", seed), ("kind", s("auto")), ("statement", s(&digest))];
-            let params = params.map(|(k, v)| (k.to_owned(), v)).into_iter().collect();
-            fid_unc::propagate::dispatch(ctx, PROPAGATE_COMMIT, &CValue::Obj(params))
-        })
-    };
-    assert_eq!(attach("main").unwrap_err().code(), "policy_refused");
-    let done = attach(BRANCH).unwrap();
+    let done = w.with(|ctx| {
+        (ctx.principal, ctx.branch) = (who, branch);
+        let (seed, s) = (CValue::Num(7.0), |t: &str| CValue::Str(t.to_owned()));
+        let params = [("result", s("R-1")), ("seed", seed), ("kind", s("auto")), ("statement", s(&digest))];
+        let params = params.map(|(k, v)| (k.to_owned(), v)).into_iter().collect();
+        fid_unc::propagate::dispatch(ctx, PROPAGATE_COMMIT, &CValue::Obj(params))
+    });
+    let done = done.unwrap();
     assert_eq!(get(&done, "in_force"), &CValue::Bool(true));
     let by_script = commit(&w, 7, "auto", &digest).unwrap();
     assert_eq!(texts(&done, "held_back_by"), texts(&by_script, "held_back_by"));
     let event = w.committed.borrow().0[0].clone();
     let from = event.statement.provenance();
     assert_eq!((from.principal.as_deref(), from.principal_kind), (Some("assistant"), Some(PrincipalKind::Agent)));
-    assert_eq!((event.branch.as_str(), &from.adopted_by), (BRANCH, &None));
+    assert_eq!((event.branch.as_str(), &from.adopted_by), (branch, &None));
 }
 
 /// An event that does not hold together is refused, whoever wrote it.

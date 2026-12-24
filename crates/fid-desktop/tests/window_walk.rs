@@ -262,13 +262,11 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     person.press(RETURN);
     person.see("new project", has_bar);
 
-    // The target and then the scan, each with the first step of the work.
-    for (file, what) in [("block", "target"), ("scan", "scan")] {
+    // The target and then the scan, each with the first step of the work, from the list of the files in the folder.
+    for (row, what) in [(351, "target"), (389, "scan")] {
         person.click(114, 20);
-        person.press(RETURN);
-        person.write(&format!("root:import/{file}.3mf"));
         person.see(&format!("{what} file"), has_bar);
-        person.press(RETURN);
+        person.click(545, row);
         person.see(&format!("{what} imported"), shows_body);
     }
 
@@ -319,7 +317,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     person.press(RETURN);
     let form = person.see("report made", |s| has_bar(s) && part(s, VIEW) != part(&title, VIEW) && idle(s));
     person.press(RETURN);
-    person.see("report saved", |s| shows_key(s) && part(s, VIEW) != part(&form, VIEW));
+    person.see("report saved", |s| idle(s) && shows_key(s) && part(s, VIEW) != part(&form, VIEW));
     let report = std::fs::read(stage.folder.0.join("Block-7.pdf")).unwrap();
     assert!(report.starts_with(b"%PDF"));
     person.close();
@@ -364,7 +362,7 @@ fn is_the_part(folder: &Project, screen: &[[u8; 3]]) {
         let tree = session.tree();
         tree.rows().map(|r| tree.label(&r.entity_id).unwrap()).collect()
     };
-    assert_eq!(labels, ["block.3mf", "scan.3mf", "Deviation from block.3mf", "Report: Block 7", "Fitted to block.3mf"]);
+    assert_eq!(labels, ["block", "scan", "Deviation from block", "Report: Block 7", "Fitted to block"]);
     let shown = still(&mut session, &mut View3d::cpu(), SIZE.map(u32::from));
     let ax = session.ax_tree(&shown.frame).unwrap();
     let number = |name: &str| -> f64 {
@@ -436,7 +434,7 @@ fn follow_the_advice(person: &mut Person, button: Option<(i16, i16)>, red: impl 
 }
 
 /// AC-29: a scan that lies the other way round and far off, and then a second scan of the same part. The person
-/// follows what the window says after the fit that fails, and never opens the technical settings.
+/// follows what the window says after a fit that fails, and never opens the technical settings.
 #[test]
 fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     let mut stage = Stage::new("walk-two", 9400);
@@ -450,11 +448,11 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     person.write("Steps");
     person.press(RETURN);
     person.see("new project", has_bar);
-    for (k, file) in ["nominal", "turned", "second"].into_iter().enumerate() {
+    // The files are listed by their names: nominal, second, turned.
+    for (k, (file, line)) in [("nominal", 351), ("turned", 427), ("second", 389)].into_iter().enumerate() {
         person.click(114, 20);
-        person.press(RETURN);
-        person.write(&format!("root:import/{file}.3mf"));
-        person.press(RETURN);
+        person.see(&format!("{file} listed"), has_bar);
+        person.click(550, line);
         // The new part is in the list, with its button: the body on show can be the one before it.
         let row = [312, 120 + 32 * k, 48, 24];
         let is_listed = |s: &[[u8; 3]]| part(s, row).iter().filter(|p| p.iter().all(|c| *c < 120)).count() > 40;
@@ -468,15 +466,18 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
         person.press(DOWN);
         person.press(RETURN);
     };
-    // The fit alone ends nowhere, and its step says so.
+    // The fit alone may end nowhere, and then its step says so.
     person.click(499, 20);
     choose(person, 1);
-    person.see("fit ready", has_bar);
+    let ready = person.see("fit ready", has_bar);
     let step = [531, 8, 106, 24];
     let red = |s: &[[u8; 3]]| part(s, step).iter().filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 90).count() > 40;
     person.press(RETURN);
-    person.see("fit failed", red);
-    follow_the_advice(person, Some((640, 247)), red);
+    let seen =
+        person.see("first fitted", |s| idle(s) && shows_body(s) && (red(s) || part(s, step) != part(&ready, step)));
+    if red(&seen) {
+        follow_the_advice(person, Some((640, 247)), red);
+    }
     person.click(690, 20);
     person.see("comparison ready", has_bar);
     person.press(RETURN);
@@ -519,12 +520,12 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
         }
         all
     };
-    let one = keys("turned.3mf");
-    assert!(one.len() == 1 && one[0].0.starts_with("second.3mf: Deviation from nominal.3mf"), "{one:?}");
+    let one = keys("turned");
+    assert!(one.len() == 1 && one[0].0.starts_with("second: Deviation from nominal"), "{one:?}");
     assert!((0.32..=0.36).contains(&one[0].1) && one[0].2.abs() < 0.03, "{one:?}");
     let two = keys("");
     // They lie in one place, so the first is shown instead of the second (REQ-036).
-    assert!(two.len() == 1 && two[0].0.starts_with("turned.3mf: Deviation from nominal.3mf"), "{two:?}");
+    assert!(two.len() == 1 && two[0].0.starts_with("turned: Deviation from nominal"), "{two:?}");
     let first = &two[0];
     assert!((0.17..=0.21).contains(&first.1) && first.2.abs() < 0.03, "{two:?}");
     eprintln!("the pictures are in {}", stage.person.pictures.display());

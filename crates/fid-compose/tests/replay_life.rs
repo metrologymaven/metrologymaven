@@ -841,29 +841,36 @@ fn new_projects_and_copies_name_the_profile() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+const RECORDS: &str = "the record of a check, whose version `fid-compose/src/gdt/mod.rs` takes from the replay";
+
 /// The files that use the version of their crate, which rises with a release, and why that is in no entry and in
 /// no digest that is compared later. An audited command takes it from `observe::program_version`, which a replay
 /// answers with the recorded one; the version of a calculation is a constant of its own.
 const USES_THE_VERSION: &[(&str, &str)] = &[
     ("fid-app-manifest/src/export.rs", "a tool of the build"),
     ("fid-compose/src/bin/fid.rs", "what `fid --version` says"),
+    ("fid-compose/src/capture/report.rs", "`observe::program_version`"),
     ("fid-compose/src/compose.rs", "what `observe::program_version` starts from"),
     ("fid-compose/src/doctor.rs", "the check of an installation"),
+    ("fid-compose/src/gdt/mod.rs", "`observe::program_version`, and the same for what the records of `fid-gdt` name"),
+    ("fid-compose/src/ledger.rs", "a status that is asked for and not committed"),
     ("fid-compose/src/quality.rs", "`accept.evaluate_gate` commits nothing"),
     ("fid-compose/src/unreleased.rs", "a check that leaves the version of the program open"),
     ("fid-desktop/src/a11y.rs", "the window"),
+    ("fid-desktop/src/main.rs", "what `fid-desktop --version` says"),
     ("fid-project-cmd/src/lifecycle.rs", "the session header, which says who wrote"),
     ("fid-eval-board/src/main.rs", "a tool"),
     ("fid-eval-harness/src/main.rs", "a tool"),
     ("fid-eval-harness/src/run/mod.rs", "a tool"),
     ("fid-eval-redteam/src/main.rs", "a tool"),
     ("fid-eval-suite/src/main.rs", "a tool"),
-    ("fid-gdt/src/dim/angle/mod.rs", "no command of `fid` commits it"),
-    ("fid-gdt/src/dim/linear/mod.rs", "no command of `fid` commits it"),
-    ("fid-gdt/src/dim/ptdev/mod.rs", "no command of `fid` commits it"),
-    ("fid-gdt/src/dim/radial/mod.rs", "no command of `fid` commits it"),
-    ("fid-gdt/src/dim/scalar/mod.rs", "no command of `fid` commits it"),
-    ("fid-gdt/src/form/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/dim/angle/mod.rs", RECORDS),
+    ("fid-gdt/src/dim/linear/mod.rs", RECORDS),
+    ("fid-gdt/src/dim/ptdev/mod.rs", RECORDS),
+    ("fid-gdt/src/dim/radial/mod.rs", RECORDS),
+    ("fid-gdt/src/dim/scalar/mod.rs", RECORDS),
+    ("fid-gdt/src/form/mod.rs", RECORDS),
+    ("fid-gdt/src/loc/mod.rs", RECORDS),
     ("fid-knp1-lint/src/cli.rs", "a tool"),
     ("fid-mcp/src/session/mod.rs", "what a server says of itself"),
     ("fid-net/src/https.rs", "what a request says of itself"),

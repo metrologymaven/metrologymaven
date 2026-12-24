@@ -138,7 +138,7 @@ fn eight_qif_identities_and_governing_specs() -> Test {
 }
 
 #[test]
-fn five_dmis_rows_remain_undecidable_until_human_sets_spec() -> Test {
+fn five_dmis_rows_remain_undecidable_until_a_spec_is_set() -> Test {
     let p = builtin("dmis-output-generic")?;
     let (mut dp, reference) = profiles()?;
     let mut count = 0;
@@ -168,11 +168,10 @@ fn five_dmis_rows_remain_undecidable_until_human_sets_spec() -> Test {
         assert_eq!(l.min.as_ref().ok_or("lower")?.quantity().text(), "1.100");
         assert_eq!(c.evaluate(&dp, |_| Outcome::Conforms), Outcome::NotDecidable);
         let standard = StdRef::parse(ASME)?;
-        let proposal = c.set_spec(&mut dp, Principal::Agent, &standard, &reference)?;
-        assert_eq!(proposal.branch(), Branch::Agent);
-        assert!(c.spec(Branch::Working).is_none() && c.spec(Branch::Agent).is_some());
-        assert_eq!(c.evaluate(&dp, |_| Outcome::Conforms), Outcome::NotDecidable);
-        c.set_spec(&mut dp, Principal::Human, &standard, &reference)?;
+        // D-072: whoever sets it, it counts at once.
+        let by = if count % 2 == 0 { Principal::Agent } else { Principal::Human };
+        assert_eq!(c.set_spec(&mut dp, by, &standard, &reference)?.branch(), Branch::Working);
+        assert!(c.spec(Branch::Working).is_some());
         assert_eq!(c.evaluate(&dp, |_| Outcome::Conforms), Outcome::Conforms);
         count += 1;
     }

@@ -139,7 +139,10 @@ fn ac8_a_value_of_a_real_project_is_calculated_again() {
     assert_eq!((j.values.len(), j.unread), (1, 0));
     let v = &j.values[0];
     assert_eq!((v.row.element.as_str(), v.name.as_deref(), v.later), (bore.as_str(), Some("Bore A"), None));
-    assert_eq!(v.answer, Answer::Same { unchecked: vec!["local_optimum_only".into(), "optimum".into()] });
+    assert_eq!(
+        v.answer,
+        Answer::Same { unchecked: vec!["local_optimum_only".into(), "optimum".into(), "rules".into()] }
+    );
 
     // The entry names no kernel, so that the verifier alone cannot say it.
     let path = file.to_str().unwrap();

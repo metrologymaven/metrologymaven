@@ -533,10 +533,8 @@ fn a_scan_is_removed_with_what_was_made_from_it() {
         let shown = see(session, name);
         session.ax_tree(&shown.frame).unwrap().get_str(id).is_some()
     };
-    // Without the command nothing offers it.
-    assert!(!there(&mut session, "remove-none", "viz.details/remove"));
-    session.key(Key::Delete, Mods::default());
-    assert_eq!(session.dialog(), None);
+    // This version has the command.
+    assert!(there(&mut session, "remove-own", "viz.details/remove"));
 
     let asked = Arc::new(Mutex::new(Vec::new()));
     let (seen, all) = (Arc::clone(&asked), session.tree().rows().map(|r| r.entity_id.clone()).collect::<Vec<_>>());

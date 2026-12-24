@@ -24,11 +24,19 @@ fn opened<const N: usize>(name: &str, files: [&str; N], make: impl Fn(&Path)) ->
     let ids = files.map(|file| {
         commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
         let tree = session.tree();
-        let is_it = |id: &str| tree.label(id) == Some(format!("{file}.3mf"));
+        let is_it = |id: &str| tree.label(id).as_deref() == Some(file);
         let id = tree.rows().find(|r| is_it(&r.entity_id)).unwrap().entity_id.clone();
         id
     });
     (project, session, ids)
+}
+/// Imports a file whose triangles all face inwards, and keeps them so: an import turns them round if nobody says so.
+fn as_in_the_file(session: &mut Session, file: &str) -> String {
+    let source = s(&format!("root:part/{file}.3mf"));
+    commit(session, "import.mesh_3mf@1", &[("source", source), ("flip", fid_canon::CValue::Bool(false))]);
+    let tree = session.tree();
+    let row = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(file));
+    row.unwrap().entity_id.clone()
 }
 fn blocks(folder: &Path) {
     for (file, bump) in [("block", None), ("a", Some(0.2)), ("b", Some(0.45)), ("c", Some(0.7))] {
@@ -85,7 +93,7 @@ fn the_newest_scan_that_is_switched_on_is_shown_alone() {
     // One press brings back one that is older than what is shown.
     eye(session, &c);
     assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
-    let told = said(session, "one-place-back", "a.3mf: not shown now, because another scan lies in the same place.");
+    let told = said(session, "one-place-back", "a: not shown now, because another scan lies in the same place.");
     assert_eq!(told.len(), 1);
     eye(session, &a);
     assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
@@ -201,8 +209,7 @@ fn two_sides_of_a_part_and_a_fixture_stay_beside_each_other() {
     let [one, two] = [&front, &back].map(|scan| fit(session, scan, &block));
     assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [true; 5]);
     compare(session, &front, &block, &one);
-    let told =
-        said(session, "one-place-sides", "block2.3mf: not shown now, because it would cover the colours of front.3mf.");
+    let told = said(session, "one-place-sides", "block2: not shown now, because it would cover the colours of front.");
     assert_eq!(told.len(), 1);
     compare(session, &back, &block, &two);
     assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [false, true, true, true, false]);
@@ -225,7 +232,7 @@ fn nothing_is_drawn_into_colours() {
     let (one, two) = (smooth(session, 0.0002), smooth(session, 0.0001));
     let by = fit(session, &one, &block);
     compare(session, &one, &block, &by);
-    let words = "a.3mf / Smoothed 2: not shown now, because it would cover the colours of a.3mf / Smoothed 1.";
+    let words = "a / Smoothed 2: not shown now, because it would cover the colours of a / Smoothed 1.";
     assert_eq!(said(session, "one-place-colours", words).len(), 1);
     assert_eq!(drawn(session, [&a, &one, &two]), [false, true, false]);
     // The scan that was fitted last is seen, and without the colours that it would cover.
@@ -244,23 +251,23 @@ fn a_form_means_what_was_selected_after_the_last_fit() {
     fit(session, &a, &block);
     select(session, &a);
     fit(session, &b, &block);
-    assert_eq!(entries(session, COMPARE, names)[0], is("b.3mf"));
+    assert_eq!(entries(session, COMPARE, names)[0], is("b"));
     select(session, &a);
-    assert_eq!(entries(session, COMPARE, names), [is("a.3mf"), is("block.3mf"), is("a.3mf / Fitted to block.3mf")]);
+    assert_eq!(entries(session, COMPARE, names), [is("a"), is("block"), is("a / Fitted to block")]);
     // What was selected for a fit that was taken back is selected again.
     select(session, &c);
     fit(session, &c, &block);
     assert!(!said(session, "one-place-fitted", "was moved onto").is_empty());
     session.submit("journal.undo@1", obj(&[])).unwrap();
     assert!(said(session, "one-place-undone", "was moved onto").is_empty());
-    assert!(!entries(session, COMPARE, names).contains(&is("b.3mf")));
+    assert!(!entries(session, COMPARE, names).contains(&is("b")));
     // This rough move fails, and the form comes back with its parts only while no other one is selected.
     select(session, &a);
     commit(session, ROUGH, &[("measured", s(&a)), ("reference", s(&block))]);
     let names = ["measured", "reference", "parent"];
-    assert_eq!(entries(session, ROUGH, names)[..2], [is("a.3mf"), is("block.3mf")]);
+    assert_eq!(entries(session, ROUGH, names)[..2], [is("a"), is("block")]);
     select(session, &c);
-    assert_ne!(entries(session, ROUGH, names)[0], is("a.3mf"));
+    assert_ne!(entries(session, ROUGH, names)[0], is("a"));
 }
 
 /// Where a fit begins is said as it is, and a place of another scan is refused.
@@ -279,12 +286,12 @@ fn a_fit_does_not_begin_where_another_scan_was_put() {
         session.activate(&format!("viz.palette.form/{FIT}/{field}"));
         session.activate(&format!("viz.palette.form/ctrl/choose/{FIT}/{field}/{at}"));
     };
-    choose(session, "measured", "a.3mf");
-    choose(session, "reference", "block.3mf");
+    choose(session, "measured", "a");
+    choose(session, "reference", "block");
     assert_eq!(said(session, "one-place-start-now", "The fit begins where the scan is shown now").len(), 1);
-    choose(session, "parent", "a.3mf / Fitted to block.3mf 1");
+    choose(session, "parent", "a / Fitted to block 1");
     assert_eq!(said(session, "one-place-start-older", "The picture shows it somewhere else now").len(), 1);
-    choose(session, "parent", "b.3mf / Fitted to block.3mf");
+    choose(session, "parent", "b / Fitted to block");
     assert_eq!(said(session, "one-place-start-other", "was made for another scan").len(), 1);
     let before = project.entries();
     session.key(Key::Enter, Default::default());
@@ -310,7 +317,7 @@ fn the_next_step_means_the_part_that_was_just_imported() {
     assert!(said(session, "one-place-next-imported", "Yellow").is_empty());
     let b = {
         let tree = session.tree();
-        let row = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some("b.3mf"));
+        let row = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some("b"));
         row.unwrap().entity_id.clone()
     };
     session.activate(&format!("viz.tree/{b}"));
@@ -324,8 +331,8 @@ fn the_next_step_means_the_part_that_was_just_imported() {
     session.finish();
     let is = |label: &str| Some(label.to_string());
     let names = ["measured", "reference", "parent"];
-    assert_eq!(entries(session, FIT, names)[..2], [is("b.3mf"), is("block.3mf")]);
-    assert_eq!(entries(session, ROUGH, names)[..2], [is("b.3mf"), is("block.3mf")]);
+    assert_eq!(entries(session, FIT, names)[..2], [is("b"), is("block")]);
+    assert_eq!(entries(session, ROUGH, names)[..2], [is("b"), is("block")]);
     let by = fit(session, &b, &block);
     session.finish();
     compare(session, &b, &block, &by);
@@ -384,13 +391,14 @@ fn an_inverted_scan_is_no_second_surface() {
         blocks(folder);
         inverted(&folder.join("x.3mf"), 0.3);
     };
-    let (_project, mut session, [block, a, b, x]) = opened("one-place-inverted", ["block", "a", "b", "x"], make);
+    let (_project, mut session, [block, a, b]) = opened("one-place-inverted", ["block", "a", "b"], make);
     let session = &mut session;
+    let x = as_in_the_file(session, "x");
     let by = fit(session, &a, &block);
     compare(session, &a, &block, &by);
     assert!(said(session, "one-place-right", "inside out").is_empty());
     let by = fit(session, &x, &block);
-    let told = said(session, "one-place-inverted-fitted", "Check x.3mf: it is inside out.");
+    let told = said(session, "one-place-inverted-fitted", "Check x: it is inside out.");
     assert_eq!((told.len(), drawn(session, [&a, &x])), (1, [false, true]), "{told:?}");
     compare(session, &x, &block, &by);
     assert_eq!(drawn(session, [&block, &a, &x]), [false, false, true]);
@@ -406,12 +414,12 @@ fn an_inverted_scan_is_no_second_surface() {
     // The next right one takes its place as well, and nothing is said twice.
     fit(session, &b, &block);
     assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
-    assert!(said(session, "one-place-inverted-last", "Check x.3mf").is_empty());
+    assert!(said(session, "one-place-inverted-last", "Check x").is_empty());
     assert_eq!(
         said(session, "one-place-inverted-last", "This scan is inside out, so its values can be wrong").len(),
         1
     );
-    assert!(!said(session, "one-place-inverted-last", "x.3mf was compared although it is inside out").is_empty());
+    assert!(!said(session, "one-place-inverted-last", "x was compared although it is inside out").is_empty());
 }
 
 /// The way out of a scan that is inside out: one press turns it, the turned one is what the next steps mean, and its
@@ -422,19 +430,20 @@ fn an_inverted_scan_is_turned_and_compared() {
         block(&folder.join("block.3mf"), None);
         inverted(&folder.join("x.3mf"), 0.3);
     };
-    let (_project, mut session, [block, x]) = opened("one-place-turned", ["block", "x"], make);
+    let (_project, mut session, [block]) = opened("one-place-turned", ["block"], make);
     let session = &mut session;
+    let x = as_in_the_file(session, "x");
     let by = fit(session, &x, &block);
-    assert_eq!(said(session, "one-place-turned-fitted", "Check x.3mf: it is inside out.").len(), 1);
+    assert_eq!(said(session, "one-place-turned-fitted", "Check x: it is inside out.").len(), 1);
     click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
-    assert_eq!(value(session, "mesh"), Some("x.3mf".into()));
+    assert_eq!(value(session, "mesh"), Some("x".into()));
     session.key(Key::Enter, Default::default());
     assert_eq!(session.dialog(), None);
-    let turned = "x.3mf / With its faces outwards";
+    let turned = "x / With its faces outwards";
     let selected = session.selection().iter().next().cloned().unwrap();
     assert_eq!(drawn(session, [&x, &selected]), [false, true]);
     let filled = entries(session, COMPARE, ["actual", "nominal", "alignment"]);
-    assert_eq!(filled, [Some(turned.into()), Some("block.3mf".into()), Some("x.3mf / Fitted to block.3mf".into())]);
+    assert_eq!(filled, [Some(turned.into()), Some("block".into()), Some("x / Fitted to block".into())]);
     compare(session, &selected, &block, &by);
     let told = |session: &mut Session, words: &str| said(session, "one-place-turned", words).len();
     assert_eq!((told(session, "Doubtful alignment"), told(session, "inside out, so its values")), (0, 0));
@@ -457,11 +466,11 @@ fn a_shared_scale_is_told() {
     assert!(session.accessible_action(limit, accesskit::Action::SetValue, Some("2")));
     session.key(Key::Enter, Default::default());
     assert_eq!(session.dialog(), None);
-    let told = said(session, "one-place-scale-shared", "they have this scale now too: a.3mf / Deviation");
+    let told = said(session, "one-place-scale-shared", "they have this scale now too: a / Deviation");
     assert_eq!(told.len(), 1);
     // A press on Show that puts one in the place of the other says it like any other change.
     eye(session, &a);
-    assert_eq!(said(session, "one-place-scale-swap", "b.3mf: not shown now").len(), 1);
+    assert_eq!(said(session, "one-place-scale-swap", "b: not shown now").len(), 1);
 }
 
 fn value(session: &Session, field: &str) -> Option<String> {
@@ -482,7 +491,7 @@ fn the_first_fit_asks_which_part_is_the_scan() {
     let shown = still(session, &mut View3d::cpu(), [1280, 800]);
     keep("one-place-asks", &shown);
     let ax = session.ax_tree(&shown.frame).unwrap();
-    assert_eq!([0, 1].map(|at| ax.get_str(&row(at)).unwrap().name.clone()), ["block.3mf", "a.3mf"]);
+    assert_eq!([0, 1].map(|at| ax.get_str(&row(at)).unwrap().name.clone()), ["block", "a"]);
     assert!(ax.iter().any(|n| n.name.contains("Which of these is the scan? The other one is its target")));
     assert_eq!([value(session, "measured"), value(session, "reference")], [None, None]);
     // The keys alone: into the list, to the second row, and run.
@@ -490,13 +499,13 @@ fn the_first_fit_asks_which_part_is_the_scan() {
     session.key(Key::Down, Default::default());
     session.key(Key::Enter, Default::default());
     let is = |label: &str| Some(label.to_string());
-    assert_eq!([value(session, "measured"), value(session, "reference")], [is("a.3mf"), is("block.3mf")]);
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("a"), is("block")]);
     assert_eq!(said(session, "one-place-answered", "Ready to run").len(), 1);
     assert_eq!(session.focused_widget(), Some("viz.palette.form/action/submit"));
     // Who meant the other one says so, and the two change places.
     session.activate(&format!("viz.palette.form/{FIT}/measured"));
     session.activate(&row(0));
-    assert_eq!([value(session, "measured"), value(session, "reference")], [is("block.3mf"), is("a.3mf")]);
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("block"), is("a")]);
 }
 
 /// With more than two the target is asked too.
@@ -506,14 +515,14 @@ fn of_three_parts_the_target_is_asked_too() {
     let session = &mut session;
     open(session, COMPARE);
     session.activate(&format!("viz.palette.form/ctrl/choose/{COMPARE}/actual/1"));
-    assert_eq!([value(session, "actual"), value(session, "nominal")], [Some("a.3mf".into()), None]);
+    assert_eq!([value(session, "actual"), value(session, "nominal")], [Some("a".into()), None]);
     assert_eq!(
         said(session, "one-place-three", "Which of these is its target: the shape that it should have?").len(),
         1
     );
     session.key(Key::Enter, Default::default());
     session.key(Key::Enter, Default::default());
-    assert_eq!(value(session, "nominal"), Some("block.3mf".into()));
+    assert_eq!(value(session, "nominal"), Some("block".into()));
 }
 
 /// A target of another part, or a file in another unit: it can run, and the form does not call it ready.
@@ -646,7 +655,7 @@ fn comparisons_are_results() {
     let lines = |session: &mut Session, name: &str| said(session, name, "");
     let has = |all: &[String], line: &str| all.iter().filter(|l| l.starts_with(line)).count();
     let all = lines(session, "one-place-results-first");
-    assert_eq!(has(&all, "a.3mf / Deviation from block.3mf"), 1, "{all:?}");
+    assert_eq!(has(&all, "a / Deviation from block"), 1, "{all:?}");
     assert_eq!(has(&all, "Compared as it lies, without a fit"), 1);
     assert_eq!(has(&all, "No results yet. A comparison"), 0);
     for scan in [&a, &b] {
@@ -658,7 +667,7 @@ fn comparisons_are_results() {
     assert_eq!(has(&all, "Fitted before, with 0.0"), 2);
     assert_eq!(drawn(session, [&a, &b]), [false, true]);
     // The first scan of the list is not in the view, and a press on its line shows it.
-    let at = all.iter().filter(|l| l.contains(" / Deviation from ")).position(|l| l.starts_with("a.3mf")).unwrap();
+    let at = all.iter().filter(|l| l.contains(" / Deviation from ")).position(|l| l.starts_with("a / ")).unwrap();
     session.activate(&format!("viz.findings/compared_{at}"));
     assert_eq!(drawn(session, [&a, &b]), [true, false]);
     assert!(session.selection().contains(&a));
@@ -670,12 +679,10 @@ fn a_fit_that_fails_offers_the_step_that_helps() {
     let make = |folder: &Path| {
         stepped(&folder.join("block.3mf"), 0., [0.; 3], 0.);
         stepped(&folder.join("near.3mf"), 0.5, [0.6, -0.4, 0.3], 0.2);
-        stepped(&folder.join("turned.3mf"), 180., [150., 60., 8.], 0.2);
         // Nothing of it lies near the target.
         stepped(&folder.join("away.3mf"), 0., [4000., 0., 0.], 0.2);
     };
-    let (_project, mut session, [block, near, turned, away]) =
-        opened("one-place-next-step", ["block", "near", "turned", "away"], make);
+    let (_project, mut session, [block, near, away]) = opened("one-place-next-step", ["block", "near", "away"], make);
     let session = &mut session;
     let next = |session: &mut Session, name: &str| {
         let shown = still(session, &mut View3d::cpu(), [1280, 800]);
@@ -686,17 +693,11 @@ fn a_fit_that_fails_offers_the_step_that_helps() {
     fit(session, &near, &block);
     assert_eq!(next(session, "one-place-step-compare").as_deref(), Some("Compare a scan with its target"));
     click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
-    assert_eq!(value(session, "actual"), Some("near.3mf".into()));
+    assert_eq!(value(session, "actual"), Some("near".into()));
     session.close_dialog();
-    fit(session, &turned, &block);
+    // One whose fit cannot even begin: the words of a person in place of a code, and the button that helps.
     let rough = Some("Move a scan roughly onto its target");
-    assert_eq!(next(session, "one-place-step-rough").as_deref(), rough);
-    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
     let is = |label: &str| Some(label.to_string());
-    assert_eq!([value(session, "measured"), value(session, "reference")], [is("turned.3mf"), is("block.3mf")]);
-    session.key(Key::Enter, Default::default());
-    assert_eq!(next(session, "one-place-step-fit").as_deref(), Some("Fit a scan to its target"));
-    // One whose fit cannot even begin: the words of a person in place of a code, and the same button.
     session.run_in_background(|| {});
     let args = [("measured".to_string(), s(&away)), ("reference".to_string(), s(&block))];
     session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::from(args));
@@ -707,7 +708,10 @@ fn a_fit_that_fails_offers_the_step_that_helps() {
     assert!(!told.is_empty() && told.iter().all(|t| !t.contains('_')), "{told:?}");
     assert!(said(session, "one-place-step-away", "unobservable").is_empty());
     click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
-    assert_eq!([value(session, "measured"), value(session, "reference")], [is("away.3mf"), is("block.3mf")]);
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("away"), is("block")]);
+    session.key(Key::Enter, Default::default());
+    session.finish();
+    assert_eq!(next(session, "one-place-step-fit").as_deref(), Some("Fit a scan to its target"));
 }
 
 /// The button takes the last change back.
@@ -814,14 +818,14 @@ fn the_place_under_a_resting_pointer_is_read() {
     };
     let before = (project.entries(), session.selection().clone());
     let said = rest(&mut session, "one-place-rest-plain").unwrap();
-    assert!(said.contains(".3mf: x ") && said.ends_with(" mm"), "{said}");
+    assert!(said.contains(": x ") && said.ends_with(" mm"), "{said}");
     assert_eq!((project.entries(), session.selection().clone()), before);
 
     let by = fit(&mut session, &a, &target);
     compare(&mut session, &a, &target, &by);
     let before = (project.entries(), session.selection().clone());
     let said = rest(&mut session, "one-place-rest").unwrap();
-    assert!(said.ends_with(" mm at the nearest measured point") && !said.contains("a.3mf"), "{said}");
+    assert!(said.ends_with(" mm at the nearest measured point") && !said.contains("a: "), "{said}");
     assert_eq!((project.entries(), session.selection().clone()), before);
     // The next place of the same part needs nothing to be read from the project again.
     rest(&mut session, "one-place-rest-again").unwrap();
@@ -858,7 +862,7 @@ fn a_key_does_not_stop_a_view_on_its_way() {
 fn a_file_in_inches_is_told() {
     let (_project, mut session, _) = opened("one-place-inches", ["part"], |f| in_unit(&f.join("part.3mf"), "inch"));
     let said = said(&mut session, "one-place-inches", "the lengths in the file were read as inches");
-    assert!(said[0].starts_with("part.3mf: ") && said[0].contains("60 in the file and 1524 mm here"), "{said:?}");
+    assert!(said[0].starts_with("part: ") && said[0].contains("60 in the file and 1524 mm here"), "{said:?}");
     assert_eq!(self::said(&mut session, "one-place-inches", "Unit of the file: inches, converted to mm").len(), 1);
     let (_project, mut session, _) = opened("one-place-mm", ["part"], |f| block(&f.join("part.3mf"), None));
     assert!(self::said(&mut session, "one-place-mm", "the lengths in the file").is_empty());

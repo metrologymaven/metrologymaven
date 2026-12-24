@@ -10,7 +10,8 @@ use fid_kernel::fits::FITS;
 use fid_rdl_gen::ls::Family;
 
 /// AC-1 and AC-2: one case of every family and grid point. All answers are within the limits, and
-/// the fits refuse only arcs and caps below their coverage limit.
+/// the fits refuse only arcs and caps below their coverage limit, and
+/// the shortest arc of a cylinder, whose points also lie on another one.
 #[test]
 fn every_family_is_within_the_limits() {
     let (table, limits) = (fid_kernel::table().unwrap(), Limits::load().unwrap());
@@ -35,6 +36,7 @@ fn every_family_is_within_the_limits() {
             "ls.circle.partial/10 insufficient_coverage",
             "ls.sphere.cap/5 insufficient_coverage",
             "ls.sphere.cap/10 insufficient_coverage",
+            "ls.cylinder.partial/5 axis_ambiguous",
         ]
     );
 }

@@ -269,17 +269,17 @@ fn what_is_wrong_changes_nothing() {
     assert_eq!(w.run(&format!("{evaluate} {point} {scan}")).unwrap_err().code(), "chain_not_resolved");
 }
 
-/// An agent's points and results stay on its own branch.
+/// D-072: what an agent makes counts like that of anybody. Where a host has branches, the bus keeps them apart.
 #[test]
-fn an_agent_changes_neither_the_working_branch_nor_the_labels() {
+fn what_an_agent_makes_counts_and_is_no_element_of_the_scans() {
     let mut w = box_offset(same);
     let line = format!("{} {TOLERANCE}", place(on(FACES[0], 0., 0., 0.), FACES[0][0]));
     let out = w.run_as(Principal::Agent, &line).unwrap();
     let point = string(&list(field(&out, "outputs"))[0]).to_owned();
     let line = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
-    assert_eq!(w.run(&line).unwrap_err().code(), "not_found");
     let report = w.run_as(Principal::Agent, &line).unwrap();
     assert!((num(field(row(&report, &point), "value")) - 0.0002).abs() < 1e-6);
+    assert_eq!(w.run(&line).unwrap_err().code(), "duplicate_result", "the person has the result of the agent");
     assert!(!w.state.project.elements.contains_key(&Uuid::parse(&point).unwrap()));
     w.replays();
 }

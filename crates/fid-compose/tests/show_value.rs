@@ -164,7 +164,10 @@ fn a_shown_value_has_the_units_of_the_command_that_made_it() {
     let CValue::Obj(show) = &show["properties"] else { panic!() };
     let mut known = Default::default();
     units(&show["value"], "", &mut known);
+    // A command that only answers makes no element, so nothing of it is shown here.
+    let has_element = |schema: &CValue| matches!(schema, CValue::Obj(o) if matches!(&o["properties"], CValue::Obj(p) if p.contains_key("element")));
     let made = results.iter().filter(|(id, _)| id.starts_with("fit.") || id.starts_with("construct."));
+    let made = made.filter(|(_, schema)| has_element(schema));
     let mut wanted = std::collections::BTreeSet::new();
     made.for_each(|(_, schema)| units(schema, "", &mut wanted));
     assert!(wanted.len() > 20, "{wanted:?}");
