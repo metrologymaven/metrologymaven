@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
 satisfies: [REQ-ALN.PRE.GLOBAL-001, REQ-ALN.PRE.GLOBAL-003, REQ-ALN.PRE.GLOBAL-004, REQ-ALN.PRE.GLOBAL-005]
 covers: []
 depends_on: [ALN.PRE.GLOBAL.SAMPLE, ALN.XFM.PAIRS, GEO.INDEX.KDTREE, KRN.NUM]

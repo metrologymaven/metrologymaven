@@ -1,7 +1,7 @@
 //! Alignment kernel of Metrology Maven. Pure Rust, `f64` metres, single-threaded (except the
-//! thread-count-independent correspondence search, `ALN.BFIT.ICP.CORR`, and surface provider,
-//! `ALN.RPS.VECTOR.SURF`), no I/O, no `unsafe`;
-//! floating-point primitives only through `fid-num` (KNP-1, CONSTITUTION §4).
+//! thread-count-independent correspondence search, `ALN.BFIT.ICP.CORR`, surface provider,
+//! `ALN.RPS.VECTOR.SURF`, and global hypothesis generator, `ALN.PRE.GLOBAL.HYPO`), no I/O, no
+//! `unsafe`; floating-point primitives only through `fid-num` (KNP-1, CONSTITUTION §4).
 //!
 //! Modules land one spec leaf at a time; see `spec/aln/`. Implemented leaves:
 //!
@@ -34,9 +34,9 @@
 //!   measured point on a mesh ([`fid_geo_dist::SignTarget`]) or CAD faces ([`CadReference`]):
 //!   foot, outward unit normal (face normal, GEO.DIST.SIGN pseudo-normal at edges and
 //!   vertices, CAD surface normal), entity and distance, or the reason there is none, filling
-//!   [`Correspondences`]; byte-identical for any thread count. This is the one module that
-//!   uses threads (scoped, through a block queue), with [`rps_surface`]; everything else is
-//!   single-threaded.
+//!   [`Correspondences`]; byte-identical for any thread count. This is one of the three modules
+//!   that use threads (scoped, through a block queue), with [`rps_surface`] and [`pre_hypo`];
+//!   everything else is single-threaded.
 //! - `ALN.BFIT.ICP.LOOP`: [`bestfit()`] in [`icp::bestfit`](mod@icp::bestfit), the surface best-fit loop and
 //!   its R1 entry point: correspondences, the `KRN.OUT.POL` outlier policy (`fid-filter`) on
 //!   the correspondence distances, the rows, the reduced step by fixed-block Householder QR,
@@ -68,6 +68,15 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.PRE.GLOBAL.HYPO`: [`generate`](pre_hypo::generate) in [`pre_hypo`], coarse SE(3)
+//!   pose hypothesis generation over the full pose space by mutual-nearest descriptor consensus
+//!   (256-iteration deterministic blocks, 10 % triangle side pre-check, `ALN.XFM.PAIRS`, 2-voxel
+//!   inlier scoring) plus the 24 proper octahedral principal-axes rotations.
+//! - `ALN.PRE.GLOBAL.SCORE`: [`score`](pre_score::score) in [`pre_score`], short point-to-plane
+//!   refinement (`ALN.BFIT.ICP.LOOP`, max 10 iterations, global scope, no locks), 2-voxel
+//!   inlier fraction + 80 %-trimmed RMS scoring via `GEO.DIST`, 1-voxel / 1-degree duplicate
+//!   suppression at the reference bounding-box centre, and top-K (`1..=64`) selection feeding
+//!   `ALN.PRE.AMBIG`.
 //! - `ALN.BFIT.BENCH`: not in this library: the seeded best-fit accuracy and timing corpus, its
 //!   harness and the generated results file are test utilities (`tests/bench/`, test
 //!   `bfit_bench`), checked against the digests of the independent Python generator.
@@ -82,7 +91,9 @@ pub mod matrix;
 pub mod pairs;
 mod pairs_locked;
 pub mod pre_ambig;
+pub mod pre_hypo;
 pub mod pre_sample;
+pub mod pre_score;
 pub mod report;
 pub mod rps321;
 pub mod rps_surface;
@@ -132,6 +143,13 @@ pub use pairs::{
 };
 pub use pre_ambig::{
     filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,
+};
+pub use pre_hypo::{
+    generate as generate_hypotheses, HypoCounts, HypoError, HypoMethod, HypoMethods, HypoOutput, HypoParams,
+    HypoWarning, Hypothesis, CONSENSUS_ALGORITHM_ID, PRINCIPAL_AXES_ALGORITHM_ID,
+};
+pub use pre_score::{
+    score as score_hypotheses, DroppedHypothesis, ScoreError, ScoreMerge, ScoreOutput, ScoreParams, ScoredCandidate,
 };
 pub use report::{
     Disposition, Entry, EntryKind, EntryRef, EntryView, Length, LengthVec, RejectReason, ReportBuilder, ReportError,

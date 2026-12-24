@@ -802,6 +802,82 @@ impl PointTree {
         Ok(out)
     }
 
+    /// Returns `true` iff at least one point in `points` satisfies `dist2(p, q) <= r*r`, with
+    /// zero heap allocations and early exit on the first hit. Exact boolean equivalence with
+    /// `!self.radius(points, q, r)?.is_empty()`.
+    pub fn any_within(&self, points: &PointBuffer, q: [f64; 3], r: f64) -> Result<bool, PointIndexError> {
+        self.check_points(points)?;
+        check_query(&q)?;
+        if !r.is_finite() || r < 0.0 || r > COORD_LIMIT {
+            return Err(PointIndexError::BadRadius);
+        }
+        if self.perm.is_empty() {
+            return Ok(false);
+        }
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
+        let r2 = r * r;
+        let mut stack = [EMPTY_FRAME; STACK];
+        let mut sp = 0usize;
+        let mut cur = Frame { node: 0, depth: 0, start: 0, count: self.perm.len(), gap: [0.0; 3], lb: 0.0 };
+        loop {
+            if cur.depth == self.depth {
+                let pts = self.perm.get(cur.start..cur.start + cur.count).ok_or(PointIndexError::Inconsistent)?;
+                for &p in pts {
+                    let idx = p as usize;
+                    let px = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                    let py = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                    let pz = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                    if dist2([px, py, pz], q) <= r2 {
+                        return Ok(true);
+                    }
+                }
+                loop {
+                    if sp == 0 {
+                        return Ok(false);
+                    }
+                    sp -= 1;
+                    let next = *stack.get(sp).ok_or(PointIndexError::Inconsistent)?;
+                    if next.lb <= r2 {
+                        cur = next;
+                        break;
+                    }
+                }
+                continue;
+            }
+            let (s, a) = self.node(cur.node)?;
+            let h = cur.count / 2;
+            let left = Frame {
+                node: 2 * cur.node + 1,
+                depth: cur.depth + 1,
+                start: cur.start,
+                count: h,
+                gap: cur.gap,
+                lb: cur.lb,
+            };
+            let right = Frame {
+                node: 2 * cur.node + 2,
+                depth: cur.depth + 1,
+                start: cur.start + h,
+                count: cur.count - h,
+                gap: cur.gap,
+                lb: cur.lb,
+            };
+            let (near, mut far, far_gap) = if q[a] < s { (left, right, s - q[a]) } else { (right, left, q[a] - s) };
+            if far_gap > far.gap[a] {
+                far.gap[a] = far_gap;
+                far.lb = bound(&far.gap);
+            }
+            if far.lb <= r2 {
+                let slot = stack.get_mut(sp).ok_or(PointIndexError::Inconsistent)?;
+                *slot = far;
+                sp += 1;
+            }
+            cur = near;
+        }
+    }
+
     /// Every point in `points` inside `b` (boundaries included, numeric comparisons), ascending by
     /// index.
     pub fn in_box(&self, points: &PointBuffer, b: &Aabb) -> Result<Vec<u64>, PointIndexError> {
@@ -928,8 +1004,52 @@ impl<'a> PointIndex<'a> {
         self.tree.radius(self.points, q, r)
     }
 
+    /// Returns `true` iff at least one point satisfies `dist2(p, q) <= r*r`, with zero heap
+    /// allocations and early exit. Equivalent to `!self.radius(q, r)?.is_empty()`.
+    pub fn any_within(&self, q: [f64; 3], r: f64) -> Result<bool, PointIndexError> {
+        self.tree.any_within(self.points, q, r)
+    }
+
     /// Every point inside `b` (boundaries included, numeric comparisons), ascending by index.
     pub fn in_box(&self, b: &Aabb) -> Result<Vec<u64>, PointIndexError> {
         self.tree.in_box(self.points, b)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod any_within_tests {
+    use super::*;
+
+    #[test]
+    fn any_within_matches_radius_across_queries() {
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        let mut z = Vec::new();
+        for ix in 0..8 {
+            for iy in 0..8 {
+                for iz in 0..4 {
+                    x.push(f64::from(ix) * 0.01);
+                    y.push(f64::from(iy) * 0.01);
+                    z.push(f64::from(iz) * 0.01);
+                }
+            }
+        }
+        let buf = PointBuffer { x, y, z };
+        let idx = PointIndex::build(&buf, 1).expect("build");
+        let queries = [[0.0, 0.0, 0.0], [0.035, 0.045, 0.015], [0.07, 0.07, 0.03], [0.2, 0.2, 0.2], [-0.005, 0.0, 0.0]];
+        let radii = [0.0, 0.0049, 0.005, 0.0051, 0.01, 0.05];
+        for q in queries {
+            for r in radii {
+                let got = idx.any_within(q, r).expect("any_within");
+                let want = !idx.radius(q, r).expect("radius").is_empty();
+                assert_eq!(got, want, "mismatch for q={q:?}, r={r}");
+            }
+        }
+        let empty = PointBuffer { x: Vec::new(), y: Vec::new(), z: Vec::new() };
+        let empty_idx = PointIndex::build(&empty, 1).expect("empty build");
+        assert!(!empty_idx.any_within([0.0; 3], 1.0).expect("empty query"));
+        assert!(matches!(idx.any_within([f64::NAN, 0.0, 0.0], 0.1), Err(PointIndexError::NonFiniteQuery { .. })));
+        assert!(matches!(idx.any_within([0.0; 3], -0.1), Err(PointIndexError::BadRadius)));
     }
 }
