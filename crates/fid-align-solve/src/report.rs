@@ -89,9 +89,6 @@ pub const LAYOUT_TAG: [u8; 6] = *b"FIDRES";
 /// The layout version this module writes.
 pub const LAYOUT_VERSION: u8 = 1;
 
-/// Bytes buffered before the columns layout is passed to the hasher.
-const SINK_BYTES: usize = 64 * 1024;
-
 // ------------------------------------------------------------------ errors
 
 /// Every way the builder refuses. Nothing is recorded when [`ReportBuilder::push`] fails.
@@ -397,6 +394,22 @@ impl ReportBuilder {
         ReportBuilder::default()
     }
 
+    /// Pre-reserves room for `n` entries across all columns (and optionally `weighted`).
+    pub(crate) fn with_capacity(n: usize, weighted: bool) -> Result<ReportBuilder, ReportError> {
+        let mut cols = Columns::default();
+        cols.inputs.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.items.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.kinds.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.scalars.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.vectors.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.used.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        cols.reasons.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        if weighted {
+            cols.weights.try_reserve_exact(n).map_err(|_| ReportError::AllocationFailed)?;
+        }
+        Ok(ReportBuilder { cols, weighted: None })
+    }
+
     /// Entries pushed so far.
     pub fn len(&self) -> usize {
         self.cols.len()
@@ -479,6 +492,76 @@ impl ReportBuilder {
         self.weighted = Some(has_weight);
         c.weighted = has_weight;
         Ok(index)
+    }
+
+    /// Fast-path append for a known-used point entry when capacity is already reserved via
+    /// [`ReportBuilder::with_capacity`]. Preserves every validation rule of [`ReportBuilder::push`].
+    #[inline]
+    pub(crate) fn push_used_point(
+        &mut self,
+        item: u64,
+        residual_m: f64,
+        vector_m: [f64; 3],
+        weight: Option<f64>,
+    ) -> Result<(), ReportError> {
+        let n = self.cols.len();
+        if n >= MAX_ENTRIES {
+            return Err(ReportError::InputLimit("entries"));
+        }
+        let index = n as u64;
+        if item > MAX_ITEM {
+            return Err(ReportError::BadEntry("item exceeds 2^53 - 1"));
+        }
+        if !residual_m.is_finite() || !(vector_m[0].is_finite() && vector_m[1].is_finite() && vector_m[2].is_finite()) {
+            return Err(ReportError::NanResidual { index });
+        }
+        let has_weight = weight.is_some();
+        if self.weighted.is_some_and(|w| w != has_weight) {
+            return Err(ReportError::MixedWeights { index });
+        }
+        if let Some(w) = weight {
+            if !(w.is_finite() && w > 0.0) {
+                return Err(ReportError::BadWeight { index });
+            }
+        }
+        let c = &mut self.cols;
+        if c.inputs.len() == c.inputs.capacity() {
+            grow(&mut c.inputs)?;
+        }
+        if c.items.len() == c.items.capacity() {
+            grow(&mut c.items)?;
+        }
+        if c.kinds.len() == c.kinds.capacity() {
+            grow(&mut c.kinds)?;
+        }
+        if c.scalars.len() == c.scalars.capacity() {
+            grow(&mut c.scalars)?;
+        }
+        if c.vectors.len() == c.vectors.capacity() {
+            grow(&mut c.vectors)?;
+        }
+        if c.used.len() == c.used.capacity() {
+            grow(&mut c.used)?;
+        }
+        if c.reasons.len() == c.reasons.capacity() {
+            grow(&mut c.reasons)?;
+        }
+        if has_weight && c.weights.len() == c.weights.capacity() {
+            grow(&mut c.weights)?;
+        }
+        c.inputs.push(0);
+        c.items.push(item);
+        c.kinds.push(EntryKind::Point);
+        c.scalars.push(plus_zero(residual_m));
+        c.vectors.push(Some([plus_zero(vector_m[0]), plus_zero(vector_m[1]), plus_zero(vector_m[2])]));
+        if let Some(w) = weight {
+            c.weights.push(w);
+        }
+        c.used.push(true);
+        c.reasons.push(0);
+        self.weighted = Some(has_weight);
+        c.weighted = has_weight;
+        Ok(())
     }
 
     /// The finished report. `empty_report` without entries; `stat_overflow` if a statistic
@@ -565,27 +648,50 @@ fn statistics(c: &Columns) -> Result<ResidualStats, ReportError> {
     if n_used == 0 {
         return Ok(st);
     }
+    let all_used = n_used == n;
     let used = |i: &usize| c.used.get(*i).copied().unwrap_or(false);
-    let r = collect(n_used, (0..n).filter(used).filter_map(|i| c.scalars.get(i).copied()))?;
+    let r_owned;
+    let r_slice: &[f64] = if all_used {
+        &c.scalars
+    } else {
+        r_owned = collect(n_used, (0..n).filter(used).filter_map(|i| c.scalars.get(i).copied()))?;
+        &r_owned
+    };
     // Slice lengths never exceed 2^53, so the count converts exactly.
-    let mean_sq = fid_num::red::sum_sq(&r).map_err(stat_err)? / n_used as f64;
+    let sum_sq = fid_num::red::sum_sq(r_slice).map_err(stat_err)?;
+    let mean_sq = sum_sq / n_used as f64;
     st.rms = Some(Length::metres(fid_num::f::sqrt(mean_sq).map_err(stat_err)?));
     if c.weighted {
-        let w = collect(n_used, (0..n).filter(used).filter_map(|i| c.weights.get(i).copied()))?;
-        // Every square is finite: `sum_sq` above refused an overflowing one.
-        let q = collect(n_used, r.iter().map(|x| x * x))?;
-        let num = fid_num::red::dot(&w, &q).map_err(stat_err)?;
-        let den = fid_num::red::sum(&w).map_err(stat_err)?;
-        let ratio = num / den;
-        if !ratio.is_finite() {
-            return Err(ReportError::StatOverflow);
+        let w_owned;
+        let w_slice: &[f64] = if all_used {
+            &c.weights
+        } else {
+            w_owned = collect(n_used, (0..n).filter(used).filter_map(|i| c.weights.get(i).copied()))?;
+            &w_owned
+        };
+        // When every weight is exactly `1.0`, `dot(1, r*r) == sum_sq(r)` and `sum(1) == n_used`
+        // bit-for-bit (`1.0 * x == x` and adding `1.0` `n_used <= 2^26` times is exact in IEEE-754).
+        if w_slice.iter().all(|&w| w == 1.0) {
+            st.weighted_rms = st.rms;
+        } else {
+            // Every square is finite: `sum_sq` above refused an overflowing one.
+            let q = collect(n_used, r_slice.iter().map(|x| x * x))?;
+            let num = fid_num::red::dot(w_slice, &q).map_err(stat_err)?;
+            let den = fid_num::red::sum(w_slice).map_err(stat_err)?;
+            let ratio = num / den;
+            if !ratio.is_finite() {
+                return Err(ReportError::StatOverflow);
+            }
+            st.weighted_rms = Some(Length::metres(fid_num::f::sqrt(ratio).map_err(stat_err)?));
         }
-        st.weighted_rms = Some(Length::metres(fid_num::f::sqrt(ratio).map_err(stat_err)?));
     }
     // Maximum by explicit total-order comparison; the strict `Greater` keeps the lowest
     // index on ties. `total_cmp` refuses NaN, which the push check already excluded.
     let mut best: Option<(f64, usize)> = None;
-    for i in (0..n).filter(used) {
+    for i in 0..n {
+        if !all_used && !used(&i) {
+            continue;
+        }
         let a = c.scalars.get(i).copied().unwrap_or(0.0).abs();
         best = match best {
             None => Some((a, i)),
@@ -633,67 +739,144 @@ fn stats_json(s: &ResidualStats) -> Result<Vec<u8>, ReportError> {
     to_canonical(&Json::Obj(m)).map_err(|_| ReportError::Internal("stats json"))
 }
 
-/// Buffers the layout and passes it to the hasher in large blocks.
+/// Stack buffer size for L1-resident streaming into SHA-256 (multiple of 64 B block size).
+const STACK_SINK_BYTES: usize = 4096;
+
+/// Buffers the layout on the stack and feeds SHA-256 in 4 KiB L1-hot blocks.
 struct Sink {
     h: Sha256,
-    buf: Vec<u8>,
+    buf: [u8; STACK_SINK_BYTES],
+    len: usize,
 }
 
 impl Sink {
-    fn put(&mut self, b: &[u8]) {
-        if self.buf.len() + b.len() > SINK_BYTES {
-            self.h.update(&self.buf);
-            self.buf.clear();
+    #[inline]
+    fn new() -> Self {
+        Sink { h: Sha256::new(), buf: [0u8; STACK_SINK_BYTES], len: 0 }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.len > 0 {
+            self.h.update(&self.buf[..self.len]);
+            self.len = 0;
         }
-        self.buf.extend_from_slice(b);
+    }
+
+    #[inline]
+    fn ensure(&mut self, need: usize) {
+        if self.len + need > STACK_SINK_BYTES {
+            self.flush();
+        }
+    }
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        self.buf[self.len] = b;
+        self.len += 1;
+    }
+
+    #[inline]
+    fn push_slice(&mut self, b: &[u8]) {
+        let end = self.len + b.len();
+        self.buf[self.len..end].copy_from_slice(b);
+        self.len = end;
+    }
+
+    #[inline]
+    fn put(&mut self, b: &[u8]) {
+        if b.len() > STACK_SINK_BYTES {
+            self.flush();
+            self.h.update(b);
+            return;
+        }
+        self.ensure(b.len());
+        self.push_slice(b);
+    }
+
+    fn put_zeros(&mut self, mut count: usize) {
+        const ZEROS: [u8; 256] = [0u8; 256];
+        while count > 0 {
+            let chunk = if count < ZEROS.len() { count } else { ZEROS.len() };
+            self.put(&ZEROS[..chunk]);
+            count -= chunk;
+        }
     }
 
     fn finish(mut self) -> [u8; 32] {
-        self.h.update(&self.buf);
+        self.flush();
         self.h.finish()
     }
 }
 
 /// SHA-256 of the columns layout (layout version 1).
 fn columns_digest(c: &Columns) -> [u8; 32] {
-    let mut s = Sink { h: Sha256::new(), buf: Vec::with_capacity(SINK_BYTES) };
+    let mut s = Sink::new();
     s.put(&(c.len() as u64).to_le_bytes());
     s.put(&[u8::from(c.weighted)]);
-    for x in &c.inputs {
-        s.put(&x.to_le_bytes());
+    for chunk in c.inputs.chunks(64) {
+        s.ensure(chunk.len() * 4);
+        for &x in chunk {
+            s.push_slice(&x.to_le_bytes());
+        }
     }
-    for x in &c.items {
-        s.put(&x.to_le_bytes());
+    for chunk in c.items.chunks(64) {
+        s.ensure(chunk.len() * 8);
+        for &x in chunk {
+            s.push_slice(&x.to_le_bytes());
+        }
     }
-    for k in &c.kinds {
-        s.put(&[k.byte()]);
+    for chunk in c.kinds.chunks(256) {
+        s.ensure(chunk.len());
+        for &k in chunk {
+            s.push_byte(k.byte());
+        }
     }
-    for x in &c.scalars {
-        s.put(&x.to_bits().to_le_bytes());
+    for chunk in c.scalars.chunks(64) {
+        s.ensure(chunk.len() * 8);
+        for &x in chunk {
+            s.push_slice(&x.to_bits().to_le_bytes());
+        }
     }
-    for v in &c.vectors {
-        s.put(&[u8::from(v.is_some())]);
+    for chunk in c.vectors.chunks(256) {
+        s.ensure(chunk.len());
+        for v in chunk {
+            s.push_byte(u8::from(v.is_some()));
+        }
     }
-    for v in c.vectors.iter().flatten() {
-        for x in v {
-            s.put(&x.to_bits().to_le_bytes());
+    for chunk in c.vectors.chunks(32) {
+        s.ensure(chunk.len() * 24);
+        for v in chunk.iter().flatten() {
+            s.push_slice(&v[0].to_bits().to_le_bytes());
+            s.push_slice(&v[1].to_bits().to_le_bytes());
+            s.push_slice(&v[2].to_bits().to_le_bytes());
         }
     }
     if c.weighted {
-        for x in &c.weights {
-            s.put(&x.to_bits().to_le_bytes());
+        for chunk in c.weights.chunks(64) {
+            s.ensure(chunk.len() * 8);
+            for &x in chunk {
+                s.push_slice(&x.to_bits().to_le_bytes());
+            }
         }
     }
-    for u in &c.used {
-        s.put(&[u8::from(*u)]);
+    for chunk in c.used.chunks(256) {
+        s.ensure(chunk.len());
+        for &u in chunk {
+            s.push_byte(u8::from(u));
+        }
     }
-    for k in &c.reasons {
-        let name = match *k {
-            0 => "",
-            k => c.reason_names.get(usize::from(k) - 1).map_or("", |r| r.as_str()),
-        };
-        s.put(&[name.len() as u8]);
-        s.put(name.as_bytes());
+    if c.reason_names.is_empty() {
+        s.put_zeros(c.reasons.len());
+    } else {
+        for k in &c.reasons {
+            let name = match *k {
+                0 => "",
+                k => c.reason_names.get(usize::from(k) - 1).map_or("", |r| r.as_str()),
+            };
+            s.put(&[name.len() as u8]);
+            s.put(name.as_bytes());
+        }
     }
     s.finish()
 }

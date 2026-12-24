@@ -59,9 +59,7 @@ impl Sha256 {
         }
         let mut chunks = data.chunks_exact(64);
         for c in &mut chunks {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(c);
-            compress(&mut self.state, &block);
+            compress(&mut self.state, c);
         }
         let rest = chunks.remainder();
         self.block[..rest.len()].copy_from_slice(rest);
@@ -88,37 +86,61 @@ impl Sha256 {
     }
 }
 
-/// FIPS 180-4 §6.2.2: one block of the compression function.
-fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
+/// One SHA-256 round updating `(d, h)` in place with minimum critical-path latency.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn sha_round(a: u32, b: u32, c: u32, d: &mut u32, e: u32, f: u32, g: u32, h: &mut u32, kw: u32) {
+    let t1 = h
+        .wrapping_add(kw)
+        .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
+        .wrapping_add(g ^ (e & (f ^ g)));
+    let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)).wrapping_add((b & c) | (a & (b | c)));
+    *d = d.wrapping_add(t1);
+    *h = t1.wrapping_add(t2);
+}
+
+/// FIPS 180-4 §6.2.2: one block of the compression function (compact 8-round loop that fits
+/// inside the CPU decoded-uOp cache with zero register spills).
+#[inline(never)]
+fn compress(state: &mut [u32; 8], block: &[u8]) {
+    let Some(b64) = block.get(..64) else {
+        return;
+    };
     let mut w = [0u32; 64];
-    for (t, c) in block.chunks_exact(4).enumerate() {
-        w[t] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+    let mut kw = [0u32; 64];
+    for (i, c) in b64.chunks_exact(4).enumerate() {
+        let v = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        w[i] = v;
+        kw[i] = v.wrapping_add(K[i]);
     }
-    for t in 16..64 {
-        let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
-        let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
-        w[t] = w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1);
+    for i in 16..64 {
+        let w15 = w[i - 15];
+        let w2 = w[i - 2];
+        let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+        let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+        let v = w[i - 16].wrapping_add(w[i - 7]).wrapping_add(s0).wrapping_add(s1);
+        w[i] = v;
+        kw[i] = v.wrapping_add(K[i]);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for (&kt, &wt) in K.iter().zip(w.iter()) {
-        let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ (!e & g);
-        let t1 = h.wrapping_add(big_s1).wrapping_add(ch).wrapping_add(kt).wrapping_add(wt);
-        let big_s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let t2 = big_s0.wrapping_add(maj);
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
+    for chunk in kw.chunks_exact(8) {
+        sha_round(a, b, c, &mut d, e, f, g, &mut h, chunk[0]);
+        sha_round(h, a, b, &mut c, d, e, f, &mut g, chunk[1]);
+        sha_round(g, h, a, &mut b, c, d, e, &mut f, chunk[2]);
+        sha_round(f, g, h, &mut a, b, c, d, &mut e, chunk[3]);
+        sha_round(e, f, g, &mut h, a, b, c, &mut d, chunk[4]);
+        sha_round(d, e, f, &mut g, h, a, b, &mut c, chunk[5]);
+        sha_round(c, d, e, &mut f, g, h, a, &mut b, chunk[6]);
+        sha_round(b, c, d, &mut e, f, g, h, &mut a, chunk[7]);
     }
-    for (s, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-        *s = s.wrapping_add(v);
-    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+    state[4] = state[4].wrapping_add(e);
+    state[5] = state[5].wrapping_add(f);
+    state[6] = state[6].wrapping_add(g);
+    state[7] = state[7].wrapping_add(h);
 }
 
 /// SHA-256 of a byte string.

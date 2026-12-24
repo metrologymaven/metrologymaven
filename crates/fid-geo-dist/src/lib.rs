@@ -49,8 +49,8 @@ pub use face::one::{
     project_face, FaceError, FaceFeature, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Unsupported,
 };
 pub use mesh::{
-    closest_on_mesh, closest_on_triangle, DistError, Feature, MeshHit, MeshProjection, MeshQuery, MeshTarget,
-    TriangleFoot, TriangleSubset,
+    closest_on_mesh, closest_on_triangle, DistError, Feature, MeshAccel, MeshHit, MeshProjection, MeshQuery,
+    MeshTarget, TriangleFoot, TriangleSubset,
 };
 pub use sign::{
     cad_sign, EdgeNormal, FeatureNormal, PseudoNormals, SignError, SignStatus, SignTarget, SignUndefined, Signed,

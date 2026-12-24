@@ -307,3 +307,74 @@ fn kdtree_k1_and_general_knn_radius_box_match_brute_force_on_adversarial_clouds(
         assert_eq!(got_b, expected_b, "in_box mismatch for query {q:?}");
     }
 }
+
+#[test]
+fn bvh_nearest_visit_matches_nearest_box_and_ordered_visit_across_tree_sizes() {
+    // Cover single-leaf (<= 8 tris), small multi-node (<= 31 nodes -> 16-slot stack), and
+    // large (> 31 nodes -> 64-slot stack) trees.
+    for (nx, ny) in [(2usize, 2usize), (4, 4), (24, 24)] {
+        let mesh = build_wave_grid_mesh(nx, ny);
+        let n_tri = mesh.triangle_count() as usize;
+        let payload: Vec<u64> = (0..n_tri as u64).collect();
+        let bvh = PrimitiveBvh::build(&mesh, &payload, 1).unwrap();
+        let boxes = bvh.triangle_boxes();
+        assert_eq!(boxes.len(), n_tri);
+
+        let mut rng = Rng(0x5EED_0000 ^ ((nx as u64) << 8) ^ (ny as u64));
+        for _ in 0..30 {
+            let q =
+                [rng.unit() * (nx as f64 * 0.015) - 0.02, rng.unit() * (ny as f64 * 0.015) - 0.02, rng.signed() * 0.04];
+            let nb = bvh.nearest_box(q).unwrap();
+
+            // 1. Unbounded nearest_visit tightening `*bound` must recover bit-exact nearest_box
+            //    (distance_sq AND lowest-triangle-index tie break).
+            let mut best: Option<(u64, f64)> = None;
+            bvh.nearest_visit(q, f64::INFINITY, |tris, bound| {
+                for &t_raw in tris {
+                    let t = u64::from(t_raw);
+                    let d2 = PrimitiveBvh::box_dist2_sq(&q, &boxes[t_raw as usize]);
+                    let better = match best {
+                        None => true,
+                        Some((bt, bd)) => d2 < bd || (d2 == bd && t < bt),
+                    };
+                    if better {
+                        best = Some((t, d2));
+                        if d2 < *bound {
+                            *bound = d2;
+                        }
+                    }
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+            let (got_t, got_d2) = best.expect("non-empty BVH must find nearest box");
+            assert_eq!(got_t, nb.triangle, "nearest_visit tie-break diverged on ({nx},{ny})");
+            assert_eq!(got_d2.to_bits(), nb.distance_sq.to_bits(), "nearest_visit d2 diverged");
+
+            // 2. Tight finite bound equal to `nb.distance_sq` must still visit the winning triangle.
+            let mut saw_winner = false;
+            bvh.nearest_visit(q, nb.distance_sq, |tris, _bound| {
+                if tris.iter().any(|&t| u64::from(t) == nb.triangle) {
+                    saw_winner = true;
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+            assert!(saw_winner, "nearest_visit dropped tie at exact initial_bound_sq");
+
+            // 3. Early ControlFlow::Break stops after the very first leaf.
+            let mut leaves = 0usize;
+            bvh.nearest_visit(q, f64::INFINITY, |_tris, _bound| {
+                leaves += 1;
+                ControlFlow::Break(())
+            })
+            .unwrap();
+            assert_eq!(leaves, 1, "nearest_visit must stop immediately on Break");
+        }
+
+        // 4. Error handling: NaN / negative initial_bound_sq refused fail-closed.
+        assert!(bvh.nearest_visit([0.0, 0.0, 0.0], f64::NAN, |_, _| ControlFlow::Continue(())).is_err());
+        assert!(bvh.nearest_visit([0.0, 0.0, 0.0], -1.0, |_, _| ControlFlow::Continue(())).is_err());
+        assert!(bvh.nearest_visit([f64::NAN, 0.0, 0.0], f64::INFINITY, |_, _| ControlFlow::Continue(())).is_err());
+    }
+}
