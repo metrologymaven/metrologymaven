@@ -1,0 +1,20 @@
+[package]
+name = "fid-io-surface"
+description = "Metrology Maven clean-room surface texture and optical height-map decoders (D-068): ISO 25178-71 SDF, BCR-STM, format sniffing, bounded reads, and D0 canonical ingest digests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Safe-read harness (IO.REG.LIMITS): Budget, IoError, Position, UntrustedText.
+fid-io-reg = { path = "../fid-io-reg" }
+# Single-source in-house SHA-256 for D0 canonical ingest digests (D-062, D-068).
+fid-kci = { path = "../fid-kci" }
+# Shared `sha256:` digest type (AGENTS.md rule 14).
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true
