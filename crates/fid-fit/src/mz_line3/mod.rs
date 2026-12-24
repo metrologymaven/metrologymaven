@@ -290,7 +290,7 @@ fn steepest(low: &[f64], high: &[f64], d: &V3, r: f64) -> Result<Option<f64>, Fi
     // The angle of the two points to the axis, and of the line to the two points.
     let (s, t) = (2.0 * r / chord, across / along);
     let u = s / f::sqrt((1.0 - s) * (1.0 + s))?;
-    Ok((t * u < 1.0).then(|| (t + u) / (1.0 - t * u)))
+    Ok((t * u < 1.0).then_some((t + u) / (1.0 - t * u)))
 }
 
 /// Step 6 of the module documentation.

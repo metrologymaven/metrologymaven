@@ -128,11 +128,11 @@ impl Problem {
         let d = f * self.k2;
         let (a, b, c) = (self.scatter[0] - d, self.scatter[1], self.scatter[2] - d);
         if self.m == 1 {
-            return (a > 0.0).then(|| [1.0 / a, 0.0, 0.0]);
+            return (a > 0.0).then_some([1.0 / a, 0.0, 0.0]);
         }
         let det = a * c - b * b;
         // Above the rounding of the determinant itself.
-        (a > 0.0 && c > 0.0 && det > 1e-14 * (a * c)).then(|| [c / det, -b / det, a / det])
+        (a > 0.0 && c > 0.0 && det > 1e-14 * (a * c)).then_some([c / det, -b / det, a / det])
     }
 
     /// Rule 2 for the contacts `ids`; `None` when they are one place or a multiplier is negative.

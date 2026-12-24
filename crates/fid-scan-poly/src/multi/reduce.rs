@@ -183,7 +183,7 @@ fn score(scan: &SensedScan<'_>, run: &[(u128, usize, u64)], rule: Rule) -> Resul
             n += 1;
         }
     }
-    Ok((n > 0 && sum.is_finite()).then(|| sum / n as f64))
+    Ok((n > 0 && sum.is_finite()).then_some(sum / n as f64))
 }
 
 fn noise(scan: &SensedScan<'_>, run: &[(u128, usize, u64)]) -> Result<Option<f64>, PolyError> {

@@ -164,7 +164,7 @@ fn partition(rows: &[&StudyRecord], assisted: bool) -> Summary {
         median_task_s: median(&mut medians),
         max_partner_median_s: medians.last().copied(),
         success_rate: (count > 0).then(|| f64::from(first_success) / count as f64),
-        mean_sus: (n > 0).then(|| score / n as f64),
+        mean_sus: (n > 0).then_some(score / n as f64),
     }
 }
 impl Summary {

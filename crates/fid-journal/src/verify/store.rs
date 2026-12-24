@@ -511,7 +511,7 @@ fn others(store: &Store, stream: &str, damage: &mut Damage, leave_out: bool) -> 
     for (seq, names, f) in found {
         let accepted_by = match names {
             Names::Entry(hash) => named(&hash.0).copied(),
-            Names::Rows if all_rows_accepted => left.first().and_then(&named).copied(),
+            Names::Rows if all_rows_accepted => left.first().and_then(named).copied(),
             Names::Rows | Names::Cache | Names::Nothing => None,
         };
         by.extend(accepted_by);

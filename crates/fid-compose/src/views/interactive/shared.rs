@@ -117,7 +117,7 @@ impl<'a> Shapes<'a> {
             covered.iter_mut().zip(on).for_each(|(all, on)| *all |= on);
         }
         let count = covered.iter().filter(|on| **on).count();
-        (count > 0).then(|| (count as f64 / places.len() as f64, most.1))
+        (count > 0).then_some((count as f64 / places.len() as f64, most.1))
     }
 
     /// Which places lie on a shape.

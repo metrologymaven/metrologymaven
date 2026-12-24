@@ -682,7 +682,7 @@ impl Track {
     fn after(&self, now: f64, before: Option<f64>) -> Option<f64> {
         let shrunk = before.filter(|_| !self.rounds(now)).map_or(0.0, |b| now / b);
         let room = 1.0 - shrunk;
-        (room.total_cmp(&0.0) == Ordering::Greater).then(|| REST_SAFETY * now / room)
+        (room.total_cmp(&0.0) == Ordering::Greater).then_some(REST_SAFETY * now / room)
     }
 
     fn rounds(&self, step: f64) -> bool {
