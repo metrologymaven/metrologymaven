@@ -328,7 +328,7 @@ fn members_that_are_not_calculated_again_are_named() {
     let c = commands().find(|c| c.primitive.slug() == "circle2" && c.method == Method::LeastSquares).unwrap();
     let j = Journal::of(&points, &fitted(c, &state, &[("plane_normal", list(&[0.0, 0.0, 1.0]))]));
     let Answer::Same { unchecked } = one(j.judged(&mut Native::default())).answer else { panic!() };
-    assert_eq!(unchecked, ["frame", "off_plane", "optimum"]);
+    assert_eq!(unchecked, ["frame", "off_plane", "optimum", "rules"]);
 }
 
 /// AC-2: the inputs are those that the kernel's own writers give, byte for byte.

@@ -58,7 +58,7 @@ const POINTS_HEAD: [u8; 8] = *b"FIDPTS\x01\x00";
 /// Members of a value that come from more than one call, or from settings that the kernel does not take in one.
 const MORE_THAN_A_CALL: [&str; 6] = ["axis_bound", "outline", "rejection", "segment_of", "tangent", "trust_region"];
 /// Members that the application adds and the output of the kernel does not have.
-const NOT_OF_THE_KERNEL: [&str; 5] = ["frame", "local_optimum_only", "off_plane", "optimum", "zone_width"];
+const NOT_OF_THE_KERNEL: [&str; 6] = ["frame", "local_optimum_only", "off_plane", "optimum", "rules", "zone_width"];
 /// Members that are compared or that the call is made from.
 const READ: [&str; 11] = [
     "algorithm",
@@ -560,6 +560,7 @@ fn params_bytes(params: &Obj) -> Result<Vec<u8>, Stop> {
         let given = part(params, "constraints")?;
         let (name, value) = match key.as_str() {
             "direction" => ("fixed_axis_direction", vector(given, key)?),
+            "near" => ("near_axis_direction", vector(given, key)?),
             "radius" => ("fixed_radius", bits(number(given, key)?)),
             "plane" => {
                 let CValue::Obj(plane) = value else { return Err(newer("params.constraints.plane")) };
@@ -595,6 +596,25 @@ fn params_bytes(params: &Obj) -> Result<Vec<u8>, Stop> {
     .map(|(k, v)| (k.to_string(), v))
     .into();
     canonical(SEGMENT_PATH, &CValue::Obj(all)).map_err(|_| newer("params"))
+}
+
+/// What the application did beside the kernel (`KRN.LSQ.CMD`): in version 2 it put the plane of a fit without a plane point
+/// at the height of the points. The parameters of the value have that plane, so the call is the same. A value without
+/// `rules` is older.
+fn rules(value: &Obj) -> Result<(), Stop> {
+    let Some(rules) = value.get("rules") else { return Ok(()) };
+    let CValue::Obj(rules) = rules else { return Err(newer("rules")) };
+    if let Some(key) = rules.keys().find(|k| !["plane_point", "version"].contains(&k.as_str())) {
+        return Err(newer(&format!("rules.{key}")));
+    }
+    if number(rules, "version")? != 2.0 {
+        return Err(newer("rules.version"));
+    }
+    match rules.get("plane_point") {
+        None => Ok(()),
+        Some(CValue::Str(s)) if s == "given" || s == "points" => Ok(()),
+        Some(_) => Err(newer("rules.plane_point")),
+    }
 }
 
 /// `points@1` from the value of a point set.
@@ -748,6 +768,7 @@ fn call_from(
             return Ok(Err(newer(key)));
         }
     }
+    say!(rules(value));
     let algorithm = say!(text(value, "algorithm").ok_or_else(|| newer("algorithm")));
     if !is_algorithm_id(algorithm) {
         return Ok(Err(newer("algorithm")));
