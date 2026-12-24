@@ -280,3 +280,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # PLAT.HW.SUITE.NSTAR (D-056): holistic zero-human North Star benchmark, perceptual readability oracle
 # and Floor-vs-Moonshot ratchet harness; links only non-tool crates, never imported by other crates.
 "fid-northstar" = "tool"
+# D-070: native desktop host composition library (viewer layer, Rust 1.89, zero advisory ignores)
+# and thin app-layer binary entry point (ECO.APPS.POLICY <= 60-line src/main.rs).
+"fid-desktop-host" = "viewer"
+"fid-desktop" = "app"
