@@ -56,9 +56,23 @@ const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const POINTS_HEAD: [u8; 8] = *b"FIDPTS\x01\x00";
 
 /// Members of a value that come from more than one call, or from settings that the kernel does not take in one.
-const MORE_THAN_A_CALL: [&str; 6] = ["axis_bound", "outline", "rejection", "segment_of", "tangent", "trust_region"];
+const MORE_THAN_A_CALL: [&str; 10] = [
+    "axis_bound",
+    "chain",
+    "curve",
+    "outline",
+    "place",
+    "rejection",
+    "segment_of",
+    "spline",
+    "tangent",
+    "trust_region",
+];
+/// The limit of a paraboloid's focal length (`params.dish.focal_cond_limit`) that the kernel's own call has.
+const FOCAL_COND_LIMIT: f64 = 0.05;
 /// Members that the application adds and the output of the kernel does not have.
-const NOT_OF_THE_KERNEL: [&str; 6] = ["frame", "local_optimum_only", "off_plane", "optimum", "rules", "zone_width"];
+const NOT_OF_THE_KERNEL: [&str; 7] =
+    ["frame", "local_optimum_only", "off_plane", "optimum", "rules", "search", "zone_width"];
 /// Members that are compared or that the call is made from.
 const READ: [&str; 11] = [
     "algorithm",
@@ -544,12 +558,42 @@ fn part<'a>(o: &'a Obj, key: &str) -> Result<&'a Obj, Stop> {
     object(o, key).ok_or_else(|| newer(&format!("{key} is not an object")))
 }
 
+/// The settings of a torus (`params.radii`), of a paraboloid (`params.dish`) and of a cone in its smallest zone
+/// (`params.half_angle`). The kernel's call has no place for them
+/// and works with none given, so only a value without any comes from that one call.
+fn settings(params: &Obj) -> Result<(), Stop> {
+    if params.get("half_angle").is_some_and(|v| *v != CValue::Null) {
+        return Err(Stop::Cannot(Reason::MoreThanACall("params.half_angle".into())));
+    }
+    for (key, keys) in [("radii", &["major_r", "minor_r"][..]), ("dish", &["axis", "focal", "focal_cond_limit"][..])] {
+        if !params.contains_key(key) {
+            continue;
+        }
+        let at = format!("params.{key}");
+        let o = part(params, key)?;
+        exactly(o, keys, &format!("{at}."))?;
+        for (name, value) in o {
+            let as_in_the_call = match name.as_str() {
+                "focal_cond_limit" => number(o, name)? == FOCAL_COND_LIMIT,
+                _ => *value == CValue::Null,
+            };
+            if !as_in_the_call {
+                return Err(Stop::Cannot(Reason::MoreThanACall(format!("{at}.{name}"))));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `fit-params@1` from the `params` of a value.
 ///
 /// # Errors
 /// What is not known, or not part of one call.
 fn params_bytes(params: &Obj) -> Result<Vec<u8>, Stop> {
-    exactly(params, &["constraints", "method", "nlls", "thresholds", "weights"], "params.")?;
+    settings(params)?;
+    let mut keys = vec!["constraints", "method", "nlls", "thresholds", "weights"];
+    keys.extend(["dish", "half_angle", "radii"].into_iter().filter(|k| params.contains_key(*k)));
+    exactly(params, &keys, "params.")?;
     match params.get("weights") {
         Some(CValue::Str(w)) if w == "uniform" => {}
         Some(CValue::Arr(_)) => return Err(Stop::Cannot(Reason::MoreThanACall("params.weights".into()))),

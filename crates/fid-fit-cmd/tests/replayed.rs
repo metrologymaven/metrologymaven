@@ -258,6 +258,16 @@ fn shape(kind: &str) -> Vec<[f64; 3]> {
                 }
                 "cylinder" => [0.02 * c + 0.1, 0.02 * d, t],
                 "cone" => [(0.02 + 0.3 * t) * c, (0.02 + 0.3 * t) * d, t],
+                "torus" => {
+                    let e = f64::from(i / 12) * 1.25;
+                    let r = 0.03 + 0.005 * e.cos();
+                    [r * c, r * d, 0.005 * e.sin()]
+                }
+                // Focal length 25 mm.
+                "paraboloid" => {
+                    let r = 0.01 + 0.4 * t;
+                    [r * c, r * d, r * r / 0.1]
+                }
                 other => panic!("{other}"),
             };
             let flat = matches!(kind, "circle2" | "line2" | "ellipse");
@@ -276,6 +286,28 @@ fn cannot(j: &Judged) -> &Reason {
     match &j.answer {
         Answer::Cannot(r) => r,
         other => panic!("{other:?}"),
+    }
+}
+
+/// A torus with a given radius, a paraboloid with a given focal length, axis or limit and a cone with a given angle are no call of the kernel.
+#[test]
+fn a_given_radius_focal_length_or_angle_is_more_than_a_call() {
+    let of = |kind: &str, method| commands().find(|c| c.primitive.slug() == kind && c.method == method).unwrap();
+    for (kind, name, value, at) in [
+        ("torus", "major_r", n(0.03), "params.radii.major_r"),
+        ("torus", "minor_r", n(0.005), "params.radii.minor_r"),
+        ("paraboloid", "focal", n(0.025), "params.dish.focal"),
+        ("paraboloid", "axis", list(&[0.0, 0.0, 1.0]), "params.dish.axis"),
+        ("paraboloid", "focal_cond_limit", n(0.1), "params.dish.focal_cond_limit"),
+        ("cone", "half_angle", n(0.3_f64.atan()), "params.half_angle"),
+    ] {
+        let method = if kind == "cone" { Method::MinimumZone } else { Method::LeastSquares };
+        let (points, state) = given(&shape(kind));
+        let j = Journal::of(&points, &fitted(of(kind, method), &state, &[(name, value)]));
+        let mut kernel = Native::default();
+        let got = one(j.judged(&mut kernel));
+        assert!(matches!(cannot(&got), Reason::MoreThanACall(what) if what == at), "{name}: {:?}", got.answer);
+        assert!(kernel.calls.is_empty(), "{name}");
     }
 }
 
