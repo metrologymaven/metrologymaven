@@ -284,3 +284,5 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # and thin app-layer binary entry point (ECO.APPS.POLICY <= 60-line src/main.rs).
 "fid-desktop-host" = "viewer"
 "fid-desktop" = "app"
+# Wave 5: billion-point out-of-core LAS/E57 -> fid-geo-ooc -> fid-render::lod streaming bridge.
+"fid-ooc-stream" = "viewer"

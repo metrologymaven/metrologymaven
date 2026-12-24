@@ -2346,6 +2346,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-ooc-stream"
+version = "0.0.1"
+dependencies = [
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-ooc",
+ "fid-geo-types",
+ "fid-io-e57",
+ "fid-io-las",
+ "fid-io-reg",
+ "fid-render",
+ "fid-store",
+ "fid-view-state",
+]
+
+[[package]]
 name = "fid-ors"
 version = "0.0.1"
 dependencies = [
