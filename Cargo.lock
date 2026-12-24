@@ -2114,9 +2114,12 @@ dependencies = [
 name = "fid-io-surface"
 version = "0.0.1"
 dependencies = [
+ "crc32fast",
  "fid-io-reg",
  "fid-kci",
  "fid-types",
+ "fid-xml",
+ "flate2",
 ]
 
 [[package]]

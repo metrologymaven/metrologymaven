@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | ISO 25178-71 `.sdf`, ASCII and binary | [`sdf`] | maps and profiles |
 //! | BCR-STM `.bcr` / `.bcrf`, ASCII and Unicode header | [`bcr`] | maps |
+//! | ISO 25178-72 `.x3p` | [`x3p`] | maps and profiles, one layer, no validity bit field |
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
@@ -24,9 +25,12 @@
 
 pub mod bcr;
 pub mod detect;
+mod md5;
 mod read;
 pub mod sdf;
 pub mod undocumented;
+pub mod x3p;
+mod zip;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -376,6 +380,7 @@ pub fn decode_surface_with(
     match format {
         SurfaceFormat::SdfAscii | SurfaceFormat::SdfBinary => Ok(sdf::parse_sdf(bytes, budget)?),
         SurfaceFormat::Bcr | SurfaceFormat::Bcrf => Ok(SurfaceData::Map(bcr::parse_bcr(bytes, budget)?)),
+        SurfaceFormat::X3p => Ok(x3p::parse_x3p(bytes, budget)?),
         // MORE-FORMATS
         _ => Err(SurfaceError::Io(IoError::FormatUnknown)),
     }

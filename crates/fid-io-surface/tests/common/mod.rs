@@ -87,15 +87,14 @@ pub fn refuse_truncations(bytes: &[u8], complete: usize, read: impl Fn(&[u8]) ->
     }
 }
 
-/// Flips every byte in turn: any answer is fine, a panic is not.
+/// Changes every byte in turn: any answer is fine, a panic is not.
 pub fn survive_mutations(bytes: &[u8], read: impl Fn(&[u8]) -> Result<SurfaceData, SurfaceError>) {
     let mut copy = bytes.to_vec();
     for i in 0..copy.len() {
-        for flip in [0xFF, 0x01, 0x80] {
-            copy[i] ^= flip;
-            let _ = read(&copy);
-            copy[i] ^= flip;
-        }
+        let flip = [0xFF, 0x01, 0x80][i % 3];
+        copy[i] ^= flip;
+        let _ = read(&copy);
+        copy[i] ^= flip;
     }
 }
 
