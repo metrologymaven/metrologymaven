@@ -27,6 +27,9 @@
 //!   [`TranscribedCharacteristic::reported`]. What that number is (a deviation from nominal or
 //!   the size itself) is not in these documents `[unverified]`, so it is never presented as a
 //!   measured value. All further parameters are carried as text.
+//! - **Coordinate tolerances.** `CORTOL` names what it limits. `XAXIS`, `YAXIS`, `ZAXIS`,
+//!   `RADIAL` and its older form `RADIUS` are lengths; with `ANGLE` or any other word the numbers stay as written with
+//!   [`Quantity::Unknown`], and its limits are counted.
 //! - **Quantity.** Sizes, coordinates and the zones of form, orientation, location and run-out
 //!   tolerances are lengths; `ANGL` and `ANGLB` are angles; any other tolerance type keeps its
 //!   number as written with [`Quantity::Unknown`].
@@ -50,6 +53,12 @@ use crate::{
 
 fn is_comment(line: &[u8]) -> bool {
     line.trim_ascii_start().starts_with(b"$$")
+}
+
+/// Whether a `CORTOL` limits a length: the word after it can also be `ANGLE`.
+fn coordinate_is_length(fields: &[&[u8]]) -> bool {
+    let axis = fields.get(1).map(|f| f.to_ascii_uppercase()).unwrap_or_default();
+    matches!(axis.as_slice(), b"XAXIS" | b"YAXIS" | b"ZAXIS" | b"RADIAL" | b"RADIUS")
 }
 
 fn starts_with_word(text: &[u8], word: &[u8]) -> bool {
@@ -318,7 +327,7 @@ impl Reader<'_> {
         let kind = fields.first().map(|f| f.to_ascii_uppercase()).unwrap_or_default();
         let limits = match kind.as_slice() {
             b"DIAM" | b"RAD" | b"WIDTH" => fields.get(1..).unwrap_or(&[]),
-            b"CORTOL" => fields.get(2..).unwrap_or(&[]),
+            b"CORTOL" if coordinate_is_length(fields) => fields.get(2..).unwrap_or(&[]),
             _ => &[],
         };
         let pair = match limits {
@@ -340,6 +349,7 @@ impl Reader<'_> {
     fn result(&mut self, label: &[u8], fields: &[&[u8]], at: Position) -> Result<(), IoError> {
         let kind = fields.first().map(|f| f.to_ascii_uppercase()).unwrap_or_default();
         let mut quantity = match kind.as_slice() {
+            b"CORTOL" if !coordinate_is_length(fields) => Quantity::Unknown,
             b"DIAM" | b"RAD" | b"WIDTH" | b"CORTOL" | b"DISTB" | b"FLAT" | b"STRGHT" | b"CIRLTY" | b"CYLCTY"
             | b"CONCEN" | b"POS" | b"PARLEL" | b"PERP" | b"PROFL" | b"PROFP" | b"PROFS" | b"CRNOUT" | b"TRNOUT" => {
                 Quantity::Length

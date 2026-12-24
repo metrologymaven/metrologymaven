@@ -68,6 +68,21 @@ fn angles_are_radians_and_other_results_stay_as_written() {
 }
 
 #[test]
+fn a_coordinate_tolerance_on_an_angle_is_no_length() {
+    let t = table(
+        &with("T(W)=TOL/CORTOL,ANGLE,-0.5,0.5\nTA(W)=TOL/CORTOL,ANGLE,0.2,INTOL\nTA(R)=TOL/CORTOL,RADIAL,0.2,INTOL"),
+        "a.dmo",
+        None,
+    );
+    let angle = &t.characteristics[0];
+    assert_eq!((angle.quantity, angle.reported), (Quantity::Unknown, Some(0.2)));
+    assert_eq!((angle.lower_tol, angle.upper_tol, angle.extra.clone()), (None, None, vec![key("ANGLE")]));
+    assert_eq!(t.skipped.get(&key("T()=TOL/CORTOL")), Some(&1));
+    let radial = &t.characteristics[1];
+    assert_eq!((radial.quantity, radial.reported), (Quantity::Length, Some(0.0002)));
+}
+
+#[test]
 fn the_unit_is_the_files_or_the_callers() {
     let bare = "FILNAM/'P'\nFA(P)=FEAT/POINT,CART,1,2,3,0,0,1\nENDFIL\n";
     assert_eq!(failure(bare, "a.dmo", None), "unit_required");
