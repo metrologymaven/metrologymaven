@@ -116,8 +116,9 @@ use std::sync::Mutex;
 use fid_geo_dist::batch::MAX_THREADS;
 use fid_geo_dist::mesh::COORD_LIMIT;
 use fid_geo_dist::{
-    BodyError, DistError, FaceFeature, FaceHit, FaceSetTarget, Feature, Incid, IncidError, MeshHit, MeshProjection,
-    MeshQuery, ProjectionOptions, ProjectionTarget, SignTarget, SignUndefined, TriangleSubset, Undefined, FOOT_ERROR_M,
+    BodyError, DistError, FaceFeature, FaceHit, FaceSetTarget, Feature, Incid, IncidError, MeshAccel, MeshHit,
+    MeshProjection, MeshQuery, ProjectionOptions, ProjectionTarget, SignTarget, SignUndefined, TriangleSubset,
+    Undefined, FOOT_ERROR_M,
 };
 use fid_geo_frame::{require_same_frame_ref, GeoError};
 use fid_geo_types::PointSet;
@@ -468,6 +469,7 @@ impl Item {
 }
 
 /// `n` scaled by exact powers of two until `1 <= max |n_k| < 2` (zero stays zero).
+#[inline]
 fn normalise_pow2(v: V3) -> V3 {
     let mut m = 0.0;
     for x in v {
@@ -475,6 +477,31 @@ fn normalise_pow2(v: V3) -> V3 {
             m = x.abs();
         }
     }
+    if m == 0.0 || (1.0..2.0).contains(&m) {
+        return v;
+    }
+    if m.is_finite() {
+        let e = (m.to_bits() >> 52) as i32;
+        if (1..=2045).contains(&e) {
+            // Exact power of two `2^(1023 - e)` (normal since `2046 - e` is in `1..=2045`).
+            // Whenever every non-zero component stays normal after scaling, multiplication by
+            // an exact power of two changes only the exponent bits with zero rounding, so it is
+            // bit-for-bit identical to repeated `* 2.0` / `* 0.5`.
+            let scale = f64::from_bits(((2046 - e) as u64) << 52);
+            let w = [v[0] * scale, v[1] * scale, v[2] * scale];
+            let exact = (v[0] == 0.0 || w[0].abs() >= f64::MIN_POSITIVE)
+                && (v[1] == 0.0 || w[1].abs() >= f64::MIN_POSITIVE)
+                && (v[2] == 0.0 || w[2].abs() >= f64::MIN_POSITIVE);
+            if exact {
+                return w;
+            }
+        }
+    }
+    normalise_pow2_slow(v, m)
+}
+
+#[cold]
+fn normalise_pow2_slow(v: V3, mut m: f64) -> V3 {
     let mut w = v;
     // Each loop is bounded by the exponent range (at most about 1100 steps in total).
     let mut steps = 0;
@@ -554,23 +581,111 @@ fn mesh_normal(st: &SignTarget<'_>, hit: &MeshHit) -> Result<Result<V3, SignUnde
     Ok(unit(normal).ok_or(SignUndefined::Degenerate))
 }
 
+/// Maximum triangle count for which [`PreparedRef`] eagerly precomputes [`MeshAccel`] and
+/// per-triangle interior unit normals (~18 MiB upper bound).
+const MAX_ACCEL_TRIS: u64 = 65_536;
+
+/// Pre-validated reference + optional triangle-packet and interior-normal caches built once
+/// across all iterations of [`super::bestfit`].
+pub(crate) struct PreparedRef<'r, 's, 'b, 'p> {
+    reference: Reference<'r, 's, 'b>,
+    subset: Option<TriangleSubset<'p>>,
+    accel: Option<MeshAccel<'b>>,
+    tri_normals: Option<Vec<Result<V3, SignUndefined>>>,
+}
+
+impl<'r, 's, 'b, 'p> PreparedRef<'r, 's, 'b, 'p> {
+    pub(crate) fn new(
+        points_frame: fid_geo_types::FrameRef,
+        reference: Reference<'r, 's, 'b>,
+        patches: Option<&'p [u64]>,
+    ) -> Result<PreparedRef<'r, 's, 'b, 'p>, CorrError> {
+        require_same_frame_ref(points_frame, reference.frame()).map_err(CorrError::FrameMismatch)?;
+        let subset = match patches {
+            None => None,
+            Some([]) => return Err(CorrError::EmptyPatches),
+            Some(ids) => Some(TriangleSubset::new(ids, reference.entity_count()).map_err(|e| match e {
+                DistError::InvalidSubset { position } => CorrError::InvalidPatches { position },
+                _ => CorrError::InvalidPatches { position: 0 },
+            })?),
+        };
+        let (searchable, with_normal) = reference.searchable(subset.as_ref().map(|s| s.ids()));
+        if searchable == 0 {
+            return Err(CorrError::EmptyReference);
+        }
+        if with_normal == 0 {
+            return Err(CorrError::DegenerateReference);
+        }
+        let (accel, tri_normals) = match reference {
+            Reference::Mesh(st) if st.target().mesh().triangle_count() <= MAX_ACCEL_TRIS => {
+                let mesh = st.target().mesh();
+                let normals = st.normals();
+                let nt = mesh.triangle_count() as usize;
+                let accel = MeshAccel::new(*st.target()).ok();
+                let mut tn = Vec::new();
+                if tn.try_reserve_exact(nt).is_ok() {
+                    let mut ok_all = true;
+                    for t in 0..mesh.triangle_count() {
+                        let Some(status) = normals.triangle(t) else {
+                            ok_all = false;
+                            break;
+                        };
+                        if let Some(reason) = status {
+                            tn.push(Err(reason));
+                        } else if let Some([ia, ib, ic]) = mesh.triangle(t) {
+                            let (Some(a), Some(b), Some(c)) = (mesh.vertex(ia), mesh.vertex(ib), mesh.vertex(ic))
+                            else {
+                                ok_all = false;
+                                break;
+                            };
+                            tn.push(unit(cross(sub(b, a), sub(c, a))).ok_or(SignUndefined::Degenerate));
+                        } else {
+                            ok_all = false;
+                            break;
+                        }
+                    }
+                    (accel, ok_all.then_some(tn))
+                } else {
+                    (accel, None)
+                }
+            }
+            _ => (None, None),
+        };
+        Ok(PreparedRef { reference, subset, accel, tri_normals })
+    }
+}
+
 /// The parameters of one search, shared by every point.
 struct Query<'r, 's, 'b, 'p> {
     reference: Reference<'r, 's, 'b>,
     max_distance: Option<f64>,
     subset: Option<&'p TriangleSubset<'p>>,
+    accel: Option<&'p MeshAccel<'b>>,
+    tri_normals: Option<&'p [Result<V3, SignUndefined>]>,
 }
 
 impl Query<'_, '_, '_, '_> {
+    #[inline]
     fn beyond(&self, dist: f64) -> bool {
         self.max_distance.is_some_and(|d| dist > d)
     }
 
+    #[inline]
     fn one(&self, p: V3) -> Result<Item, PointError> {
+        self.one_with_hint(p, None)
+    }
+
+    #[inline]
+    fn one_with_hint(&self, p: V3, hint: Option<u64>) -> Result<Item, PointError> {
         match self.reference {
             Reference::Mesh(st) => {
                 let q = MeshQuery { max_distance: self.max_distance, subset: self.subset };
-                let hit = match st.target().closest(p, &q).map_err(PointError::Dist)? {
+                let proj = match self.accel {
+                    Some(a) => a.closest_hint(p, &q, hint),
+                    None => st.target().closest(p, &q),
+                }
+                .map_err(PointError::Dist)?;
+                let hit = match proj {
                     MeshProjection::NoHit => return Ok(Item::missing(self.max_distance)),
                     MeshProjection::Hit(h) => h,
                 };
@@ -578,7 +693,16 @@ impl Query<'_, '_, '_, '_> {
                     return Ok(Item::missing(self.max_distance));
                 }
                 let base = Item { foot: hit.foot, entity: hit.tri, dist: hit.dist, ..Item::EMPTY };
-                Ok(match mesh_normal(st, &hit)? {
+                let normal_res = if hit.feature == Feature::Interior {
+                    if let Some(tn) = self.tri_normals {
+                        *tn.get(hit.tri as usize).ok_or(PointError::Inconsistent)?
+                    } else {
+                        mesh_normal(st, &hit)?
+                    }
+                } else {
+                    mesh_normal(st, &hit)?
+                };
+                Ok(match normal_res {
                     Ok(normal) => Item { normal, reason: CorrReason::Hit, ..base },
                     Err(r) => Item { reason: CorrReason::NormalUndefined(r), ..base },
                 })
@@ -692,13 +816,234 @@ pub fn correspond(
             return Err(CorrError::QueryOutOfRange { index: i as u64 });
         }
     }
-    let query = Query { reference, max_distance: opts.max_distance, subset: subset.as_ref() };
-    let items = search(&query, xs, ys, zs, opts.threads, cancel)?;
-    assemble(&items)
+    let query =
+        Query { reference, max_distance: opts.max_distance, subset: subset.as_ref(), accel: None, tri_normals: None };
+    if opts.threads == 1 {
+        search_single_soa(&query, xs, ys, zs, cancel)
+    } else {
+        let items = search_parallel_soa(&query, xs, ys, zs, opts.threads, cancel)?;
+        assemble(&items)
+    }
+}
+
+/// Fast-path correspondence search for [`super::bestfit`] over an already-validated
+/// [`PreparedRef`] and slice of moved points (avoids rebuilding `PointSet` and re-scanning
+/// reference normals every iteration). Optional `hints` supplies previous-iteration winning
+/// entity indices for temporal-coherence pruning (bit-identical with or without hints).
+pub(crate) fn correspond_prepared(
+    points: &[V3],
+    prepared: &PreparedRef<'_, '_, '_, '_>,
+    max_distance: Option<f64>,
+    threads: usize,
+    hints: Option<(&[u64], &[bool])>,
+    cancel: &AtomicBool,
+) -> Result<CorrOutput, CorrError> {
+    if threads == 0 || threads > MAX_THREADS {
+        return Err(CorrError::InvalidThreads { threads });
+    }
+    if let Some(d) = max_distance {
+        if !(d.is_finite() && d >= MAX_DISTANCE_FLOOR_M) {
+            return Err(CorrError::InvalidMaxDistance);
+        }
+    }
+    let n = points.len();
+    if n == 0 {
+        return Err(CorrError::NoPoints);
+    }
+    let use_batch = threads == 1 && matches!(prepared.reference, Reference::Mesh(_)) && prepared.accel.is_some();
+    if !use_batch {
+        for (i, p) in points.iter().enumerate() {
+            if !p.iter().all(|c| c.is_finite()) {
+                return Err(CorrError::NonFiniteQuery { index: i as u64 });
+            }
+            if !p.iter().all(|c| (-COORD_LIMIT..=COORD_LIMIT).contains(c)) {
+                return Err(CorrError::QueryOutOfRange { index: i as u64 });
+            }
+        }
+    }
+    let query = Query {
+        reference: prepared.reference,
+        max_distance,
+        subset: prepared.subset.as_ref(),
+        accel: prepared.accel.as_ref(),
+        tri_normals: prepared.tri_normals.as_deref(),
+    };
+    let valid_hints = hints.filter(|(e, v)| e.len() == n && v.len() == n);
+    if threads == 1 {
+        search_single_points(&query, points, valid_hints, cancel)
+    } else {
+        let items = search_parallel_points(&query, points, valid_hints, threads, cancel)?;
+        assemble(&items)
+    }
+}
+
+#[inline]
+fn record_item(
+    corr: &mut Correspondences,
+    summary: &mut CorrSummary,
+    notes: &mut Vec<CorrNote>,
+    i: usize,
+    it: Item,
+) -> Result<(), CorrError> {
+    corr.foot.push(it.foot);
+    corr.normal.push(it.normal);
+    corr.entity.push(it.entity);
+    corr.dist.push(it.dist);
+    corr.valid.push(it.reason == CorrReason::Hit);
+    corr.reason.push(it.reason);
+    match it.reason {
+        CorrReason::Hit => summary.hits += 1,
+        CorrReason::NormalUndefined(_) => summary.normal_undefined += 1,
+        CorrReason::BeyondMaxDistance => summary.beyond_max_distance += 1,
+        CorrReason::NoHit => summary.no_hit += 1,
+    }
+    if let Some(kind) = it.note {
+        notes.try_reserve(1).map_err(|_| CorrError::AllocationFailed { bytes: 16 })?;
+        notes.push(CorrNote { index: i as u64, kind });
+    }
+    Ok(())
+}
+
+fn alloc_correspondences(n: usize) -> Result<Correspondences, CorrError> {
+    let mut corr = Correspondences::default();
+    reserve(&mut corr.foot, n)?;
+    reserve(&mut corr.normal, n)?;
+    reserve(&mut corr.entity, n)?;
+    reserve(&mut corr.dist, n)?;
+    reserve(&mut corr.valid, n)?;
+    reserve(&mut corr.reason, n)?;
+    Ok(corr)
+}
+
+/// Direct single-thread SoA search (zero `Mutex`, zero `thread::scope`, zero `Vec<Item>` copy).
+/// Bit-identical to [`search_parallel_soa`] + [`assemble`].
+fn search_single_soa(
+    query: &Query<'_, '_, '_, '_>,
+    xs: &[f64],
+    ys: &[f64],
+    zs: &[f64],
+    cancel: &AtomicBool,
+) -> Result<CorrOutput, CorrError> {
+    let n = xs.len();
+    let mut corr = alloc_correspondences(n)?;
+    let mut summary = CorrSummary { points: n as u64, ..CorrSummary::default() };
+    let mut notes = Vec::new();
+    for i in 0..n {
+        if i % BLOCK == 0 && cancel.load(Ordering::Acquire) {
+            return Err(CorrError::Cancelled);
+        }
+        let it = query.one([xs[i], ys[i], zs[i]]).map_err(|error| CorrError::Point { index: i as u64, error })?;
+        record_item(&mut corr, &mut summary, &mut notes, i, it)?;
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(CorrError::Cancelled);
+    }
+    Ok(CorrOutput { corr, summary, notes })
+}
+
+fn search_single_points(
+    query: &Query<'_, '_, '_, '_>,
+    points: &[V3],
+    hints: Option<(&[u64], &[bool])>,
+    cancel: &AtomicBool,
+) -> Result<CorrOutput, CorrError> {
+    let n = points.len();
+    let mut corr = alloc_correspondences(n)?;
+    let mut summary = CorrSummary { points: n as u64, ..CorrSummary::default() };
+    let mut notes = Vec::new();
+    if let (Reference::Mesh(st), Some(accel)) = (query.reference, query.accel) {
+        let q = MeshQuery { max_distance: query.max_distance, subset: query.subset };
+        let max_d = query.max_distance;
+        let tri_normals = query.tri_normals;
+        let res = accel.visit_closest_batch(points, &q, hints, |i, proj| -> Result<(), CorrError> {
+            if i % BLOCK == 0 && cancel.load(Ordering::Acquire) {
+                return Err(CorrError::Cancelled);
+            }
+            match proj {
+                MeshProjection::NoHit => {
+                    let why = if max_d.is_some() { CorrReason::BeyondMaxDistance } else { CorrReason::NoHit };
+                    corr.foot.push([0.0; 3]);
+                    corr.normal.push([0.0; 3]);
+                    corr.entity.push(0);
+                    corr.dist.push(0.0);
+                    corr.valid.push(false);
+                    corr.reason.push(why);
+                    if max_d.is_some() {
+                        summary.beyond_max_distance += 1;
+                    } else {
+                        summary.no_hit += 1;
+                    }
+                }
+                MeshProjection::Hit(hit) => {
+                    if max_d.is_some_and(|d| hit.dist > d) {
+                        corr.foot.push([0.0; 3]);
+                        corr.normal.push([0.0; 3]);
+                        corr.entity.push(0);
+                        corr.dist.push(0.0);
+                        corr.valid.push(false);
+                        corr.reason.push(CorrReason::BeyondMaxDistance);
+                        summary.beyond_max_distance += 1;
+                    } else {
+                        let normal_res = if hit.feature == Feature::Interior {
+                            if let Some(tn) = tri_normals {
+                                *tn.get(hit.tri as usize)
+                                    .ok_or(CorrError::Point { index: i as u64, error: PointError::Inconsistent })?
+                            } else {
+                                mesh_normal(st, &hit).map_err(|error| CorrError::Point { index: i as u64, error })?
+                            }
+                        } else {
+                            mesh_normal(st, &hit).map_err(|error| CorrError::Point { index: i as u64, error })?
+                        };
+                        corr.foot.push(hit.foot);
+                        corr.entity.push(hit.tri);
+                        corr.dist.push(hit.dist);
+                        match normal_res {
+                            Ok(normal) => {
+                                corr.normal.push(normal);
+                                corr.valid.push(true);
+                                corr.reason.push(CorrReason::Hit);
+                                summary.hits += 1;
+                            }
+                            Err(r) => {
+                                corr.normal.push([0.0; 3]);
+                                corr.valid.push(false);
+                                corr.reason.push(CorrReason::NormalUndefined(r));
+                                summary.normal_undefined += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err((idx, DistError::NonFiniteQuery)) => return Err(CorrError::NonFiniteQuery { index: idx as u64 }),
+            Err((idx, DistError::QueryOutOfRange)) => return Err(CorrError::QueryOutOfRange { index: idx as u64 }),
+            Err((idx, d)) => return Err(CorrError::Point { index: idx as u64, error: PointError::Dist(d) }),
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(CorrError::Cancelled);
+        }
+        return Ok(CorrOutput { corr, summary, notes });
+    }
+    for (i, &p) in points.iter().enumerate() {
+        if i % BLOCK == 0 && cancel.load(Ordering::Acquire) {
+            return Err(CorrError::Cancelled);
+        }
+        let hint = hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
+        let it = query.one_with_hint(p, hint).map_err(|error| CorrError::Point { index: i as u64, error })?;
+        record_item(&mut corr, &mut summary, &mut notes, i, it)?;
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(CorrError::Cancelled);
+    }
+    Ok(CorrOutput { corr, summary, notes })
 }
 
 /// The per-point outcomes in index order, computed on `threads` workers.
-fn search(
+fn search_parallel_soa(
     query: &Query<'_, '_, '_, '_>,
     xs: &[f64],
     ys: &[f64],
@@ -706,7 +1051,34 @@ fn search(
     threads: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Item>, CorrError> {
-    let n = xs.len();
+    search_parallel_by(xs.len(), threads, cancel, |i| {
+        let (Some(&x), Some(&y), Some(&z)) = (xs.get(i), ys.get(i), zs.get(i)) else {
+            return Err(None);
+        };
+        query.one([x, y, z]).map_err(Some)
+    })
+}
+
+fn search_parallel_points(
+    query: &Query<'_, '_, '_, '_>,
+    points: &[V3],
+    hints: Option<(&[u64], &[bool])>,
+    threads: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<Item>, CorrError> {
+    search_parallel_by(points.len(), threads, cancel, |i| {
+        let Some(&p) = points.get(i) else {
+            return Err(None);
+        };
+        let hint = hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
+        query.one_with_hint(p, hint).map_err(Some)
+    })
+}
+
+fn search_parallel_by<F>(n: usize, threads: usize, cancel: &AtomicBool, eval: F) -> Result<Vec<Item>, CorrError>
+where
+    F: Fn(usize) -> Result<Item, Option<PointError>> + Sync,
+{
     let mut out: Vec<Item> = Vec::new();
     reserve(&mut out, n)?;
     out.resize(n, Item::EMPTY);
@@ -739,13 +1111,9 @@ fn search(
             }
             for (k, slot) in chunk.iter_mut().enumerate() {
                 let i = start + k;
-                let (Some(&x), Some(&y), Some(&z)) = (xs.get(i), ys.get(i), zs.get(i)) else {
-                    failed.store(true, Ordering::Release);
-                    return;
-                };
-                match query.one([x, y, z]) {
+                match eval(i) {
                     Ok(it) => *slot = it,
-                    Err(e) => {
+                    Err(Some(e)) => {
                         let idx = i as u64;
                         first_error.fetch_min(idx, Ordering::AcqRel);
                         match error.lock() {
@@ -757,6 +1125,10 @@ fn search(
                             Err(_) => failed.store(true, Ordering::Release),
                         }
                         break;
+                    }
+                    Err(None) => {
+                        failed.store(true, Ordering::Release);
+                        return;
                     }
                 }
             }
@@ -797,32 +1169,54 @@ fn search(
 /// Spreads the outcomes into the structure of arrays, with counts and notes.
 fn assemble(items: &[Item]) -> Result<CorrOutput, CorrError> {
     let n = items.len();
-    let mut corr = Correspondences::default();
-    reserve(&mut corr.foot, n)?;
-    reserve(&mut corr.normal, n)?;
-    reserve(&mut corr.entity, n)?;
-    reserve(&mut corr.dist, n)?;
-    reserve(&mut corr.valid, n)?;
-    reserve(&mut corr.reason, n)?;
+    let mut corr = alloc_correspondences(n)?;
     let mut summary = CorrSummary { points: n as u64, ..CorrSummary::default() };
     let mut notes = Vec::new();
-    for (i, it) in items.iter().enumerate() {
-        corr.foot.push(it.foot);
-        corr.normal.push(it.normal);
-        corr.entity.push(it.entity);
-        corr.dist.push(it.dist);
-        corr.valid.push(it.reason == CorrReason::Hit);
-        corr.reason.push(it.reason);
-        match it.reason {
-            CorrReason::Hit => summary.hits += 1,
-            CorrReason::NormalUndefined(_) => summary.normal_undefined += 1,
-            CorrReason::BeyondMaxDistance => summary.beyond_max_distance += 1,
-            CorrReason::NoHit => summary.no_hit += 1,
-        }
-        if let Some(kind) = it.note {
-            notes.try_reserve(1).map_err(|_| CorrError::AllocationFailed { bytes: 16 })?;
-            notes.push(CorrNote { index: i as u64, kind });
-        }
+    for (i, &it) in items.iter().enumerate() {
+        record_item(&mut corr, &mut summary, &mut notes, i, it)?;
     }
     Ok(CorrOutput { corr, summary, notes })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::{normalise_pow2, normalise_pow2_slow};
+
+    fn max_abs3(v: [f64; 3]) -> f64 {
+        let mut m = 0.0;
+        for x in v {
+            if x.abs() > m {
+                m = x.abs();
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn normalise_pow2_matches_slow_bit_for_bit_across_scales() {
+        let cases: [[f64; 3]; 11] = [
+            [0.0, 0.0, 0.0],
+            [-0.0, 0.0, -0.0],
+            [1.25, -0.5, 0.75],
+            [3e-5, -4e-5, 1.2e-4],
+            [1e-200, -2.5e-201, 7e-202],
+            [1e200, -3.5e199, 8e198],
+            [1e307, -1e307, 5e306],
+            [f64::MIN_POSITIVE, -0.5 * f64::MIN_POSITIVE, 0.0],
+            [1e-315, -2e-316, 3e-317],
+            [1e200, 1e-150, 0.0], // component underflows to subnormal when scaling down -> triggers slow fallback
+            [1.0, 1e-320, -1e-322],
+        ];
+        for v in cases {
+            let fast = normalise_pow2(v);
+            let slow = normalise_pow2_slow(v, max_abs3(v));
+            for k in 0..3 {
+                assert_eq!(
+                    fast[k].to_bits(),
+                    slow[k].to_bits(),
+                    "normalise_pow2 mismatch for v={v:?} axis {k}: fast={fast:?} slow={slow:?}"
+                );
+            }
+        }
+    }
 }

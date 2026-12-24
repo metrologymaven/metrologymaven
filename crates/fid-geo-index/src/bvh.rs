@@ -417,6 +417,7 @@ fn check_point(p: &[f64; 3], field: QueryField) -> Result<(), BvhError> {
     p.iter().try_for_each(|&x| check_value(x, field))
 }
 
+#[inline]
 fn gap(c: f64, lo: f64, hi: f64) -> f64 {
     if c < lo {
         lo - c
@@ -428,6 +429,7 @@ fn gap(c: f64, lo: f64, hi: f64) -> f64 {
 }
 
 /// The pinned squared distance from `c` to a box: `(gx*gx + gy*gy) + gz*gz`.
+#[inline]
 fn dist2(c: &[f64; 3], b: &Aabb) -> f64 {
     let (lo, hi) = (b.min(), b.max());
     let gx = gap(c[0], lo[0], hi[0]);
@@ -436,6 +438,7 @@ fn dist2(c: &[f64; 3], b: &Aabb) -> f64 {
     (gx * gx + gy * gy) + gz * gz
 }
 
+#[inline]
 fn lower_bound(d2: f64) -> f64 {
     let lb = d2 * (1.0 - ROUNDOFF_MARGIN) - UNDERFLOW_MARGIN;
     if lb <= 0.0 {
@@ -817,12 +820,7 @@ impl PrimitiveBvh {
         check_point(&p, QueryField::Point)?;
         let mut best: Option<NearestBox> = None;
         let mut fail: Option<BvhError> = None;
-        self.visit(&p, &mut |_, lb, tris| {
-            if let Some(b) = best {
-                if lb > b.distance_sq {
-                    return ControlFlow::Break(());
-                }
-            }
+        self.nearest_visit_unchecked(&p, f64::INFINITY, |tris, bound| {
             for &t in tris {
                 let Some(bx) = self.boxes.get(t as usize) else {
                     fail = Some(BvhError::Inconsistent);
@@ -836,6 +834,9 @@ impl PrimitiveBvh {
                 };
                 if better {
                     best = Some(NearestBox { triangle: t, distance_sq: d2 });
+                    if d2 < *bound {
+                        *bound = d2;
+                    }
                 }
             }
             ControlFlow::Continue(())
@@ -844,6 +845,125 @@ impl PrimitiveBvh {
             return Err(e);
         }
         best.ok_or(BvhError::Inconsistent)
+    }
+
+    /// The axis-aligned bounding box of every triangle, indexed by triangle index.
+    #[inline]
+    pub fn triangle_boxes(&self) -> &[Aabb] {
+        &self.boxes
+    }
+
+    /// The pinned squared distance `d2` from `p` to `aabb` (`0.0` inside).
+    #[inline]
+    pub fn box_dist2_sq(p: &[f64; 3], aabb: &Aabb) -> f64 {
+        dist2(p, aabb)
+    }
+
+    /// Visits leaves whose box lower bound `lb <= *bound` using a zero-allocation stack
+    /// near-child-first DFS (`O(log N)` stack, zero heap allocations). The visitor may tighten
+    /// `*bound` (e.g. to the current best squared distance); any subtree with `lb > *bound`
+    /// (strict inequality, so all ties remain visited) is pruned immediately.
+    pub fn nearest_visit<F>(&self, p: [f64; 3], initial_bound_sq: f64, visitor: F) -> Result<(), BvhError>
+    where
+        F: FnMut(&[u32], &mut f64) -> ControlFlow<()>,
+    {
+        check_point(&p, QueryField::Point)?;
+        if initial_bound_sq.is_nan() {
+            return Err(BvhError::NonFiniteQuery { field: QueryField::Radius });
+        }
+        if initial_bound_sq < 0.0 {
+            return Err(BvhError::NegativeRadius);
+        }
+        self.nearest_visit_unchecked(&p, initial_bound_sq, visitor)
+    }
+
+    fn nearest_visit_unchecked<F>(&self, p: &[f64; 3], mut bound_sq: f64, mut visitor: F) -> Result<(), BvhError>
+    where
+        F: FnMut(&[u32], &mut f64) -> ControlFlow<()>,
+    {
+        let root = self.nodes.first().ok_or(BvhError::Inconsistent)?;
+        let root_lb = lower_bound(dist2(p, &root.aabb));
+        if root_lb > bound_sq {
+            return Ok(());
+        }
+        if root.is_leaf() {
+            let s = root.left_or_first as usize;
+            let tris = self.prim_order.get(s..s + usize::from(root.count)).ok_or(BvhError::Inconsistent)?;
+            let _ = visitor(tris, &mut bound_sq);
+            return Ok(());
+        }
+        // Any binary tree with `<= 31` nodes has at most 15 internal nodes (max depth <= 15,
+        // at most 16 live stack entries even if maximally skewed after deserialization).
+        if self.nodes.len() <= 31 {
+            self.nearest_visit_stack::<16, F>(p, root_lb, bound_sq, visitor)
+        } else {
+            self.nearest_visit_stack::<STACK, F>(p, root_lb, bound_sq, visitor)
+        }
+    }
+
+    fn nearest_visit_stack<const N: usize, F>(
+        &self,
+        p: &[f64; 3],
+        root_lb: f64,
+        mut bound_sq: f64,
+        mut visitor: F,
+    ) -> Result<(), BvhError>
+    where
+        F: FnMut(&[u32], &mut f64) -> ControlFlow<()>,
+    {
+        let mut stack: [(u32, f64); N] = [(0, 0.0); N];
+        stack[0] = (0, root_lb);
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let (i, lb) = *stack.get(sp).ok_or(BvhError::Inconsistent)?;
+            if lb > bound_sq {
+                continue;
+            }
+            let node = self.nodes.get(i as usize).ok_or(BvhError::Inconsistent)?;
+            if node.is_leaf() {
+                let s = node.left_or_first as usize;
+                let tris = self.prim_order.get(s..s + usize::from(node.count)).ok_or(BvhError::Inconsistent)?;
+                if visitor(tris, &mut bound_sq).is_break() {
+                    return Ok(());
+                }
+            } else {
+                let l_idx = node.left_or_first;
+                let r_idx = l_idx.wrapping_add(1);
+                let left = self.nodes.get(l_idx as usize).ok_or(BvhError::Inconsistent)?;
+                let right = self.nodes.get(r_idx as usize).ok_or(BvhError::Inconsistent)?;
+                let lb_l = lower_bound(dist2(p, &left.aabb));
+                let lb_r = lower_bound(dist2(p, &right.aabb));
+                let prune_l = lb_l > bound_sq;
+                let prune_r = lb_r > bound_sq;
+                match (!prune_l, !prune_r) {
+                    (true, true) => {
+                        let slots = stack.get_mut(sp..sp + 2).ok_or(BvhError::Inconsistent)?;
+                        // Push farther child first so nearer child is popped next.
+                        if lb_l <= lb_r {
+                            slots[0] = (r_idx, lb_r);
+                            slots[1] = (l_idx, lb_l);
+                        } else {
+                            slots[0] = (l_idx, lb_l);
+                            slots[1] = (r_idx, lb_r);
+                        }
+                        sp += 2;
+                    }
+                    (true, false) => {
+                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
+                        *slot = (l_idx, lb_l);
+                        sp += 1;
+                    }
+                    (false, true) => {
+                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
+                        *slot = (r_idx, lb_r);
+                        sp += 1;
+                    }
+                    (false, false) => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Visits the leaves in ascending order of (lower bound of the squared distance from `p`

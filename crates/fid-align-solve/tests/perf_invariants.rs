@@ -283,3 +283,61 @@ fn icp_dof_locks_and_outlier_rejection_hold_exact_invariants() {
     assert!(dt_out < 1e-12, "NominalGate outlier ICP translation err: dt={dt_out} m");
     assert!(dr_out < 1e-11, "NominalGate outlier ICP rotation err: dr={dr_out} rad");
 }
+
+#[test]
+fn icp_multi_chunk_qr_over_4096_rows_and_multi_thread_bit_exactness() {
+    let (mesh, bvh) = box_mesh();
+    let mt = MeshTarget::new(&mesh, &bvh).unwrap();
+    let st = SignTarget::new(mt).unwrap();
+    let frame = FrameRef::from_bytes([1; 16]);
+    let tree = FrameTree::new();
+    let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let cancel = AtomicBool::new(false);
+
+    // 784 points per face * 6 faces = 4,704 rows (> 4,096 QR_CHUNK_ROWS -> exercises multi-chunk QR).
+    let r_true = quat_to_rot([140.0, -1.5, 2.2, -1.1]);
+    let t_true = [-0.0011, 0.0009, -0.0007];
+    let nom = sample_box_surface(784);
+    assert!(nom.len() > 4096);
+    let meas: Vec<[f64; 3]> = nom.iter().map(|&p| invert_pose(r_true, t_true, p)).collect();
+    let ps = PointSet::from_points(frame, &meas).unwrap();
+    let cs = validate(DofLocks::NONE, LockFrameRef::Parent, &ctx, &Rigid::IDENTITY, &WeightSpec::default(), meas.len())
+        .unwrap();
+    let base = BestfitParams {
+        frame,
+        scope: Scope::GLOBAL,
+        metric: Metric::PointToPlane,
+        constraints: &cs,
+        outlier: None,
+        stop: StopCriteria {
+            max_iterations: 40,
+            translation_tol: 1e-14,
+            rotation_tol: 1e-14,
+            objective_rel_tol: 1e-14,
+            ..StopCriteria::default()
+        },
+        max_corr_distance: None,
+        threads: 1,
+        cond_threshold: Threshold::DEFAULT,
+    };
+
+    let ref_out = bestfit(&ps, Reference::Mesh(&st), &base, &cancel).unwrap();
+    assert_eq!(ref_out.status(), FitStatus::Ok);
+    let ref_pose = ref_out.final_pose().unwrap().pose();
+    let dt = ((ref_pose.t()[0] - t_true[0]).powi(2)
+        + (ref_pose.t()[1] - t_true[1]).powi(2)
+        + (ref_pose.t()[2] - t_true[2]).powi(2))
+    .sqrt();
+    let dr = rot_angle_err(ref_pose.r(), r_true);
+    assert!(dt <= 1e-14, "multi-chunk >4096 rows ICP translation error {dt} m > 0.01 pm");
+    assert!(dr <= 1e-13, "multi-chunk >4096 rows ICP rotation error {dr} rad");
+
+    for threads in [3usize, 4, 8] {
+        let out = bestfit(&ps, Reference::Mesh(&st), &BestfitParams { threads, ..base }, &cancel).unwrap();
+        assert_eq!(out.status(), FitStatus::Ok);
+        let pose = out.final_pose().unwrap().pose();
+        assert_eq!(pose.t(), ref_pose.t(), "threads={threads} translation diverged");
+        assert_eq!(pose.r(), ref_pose.r(), "threads={threads} rotation diverged");
+        assert_eq!(out.report().digest(), ref_out.report().digest(), "threads={threads} report digest diverged");
+    }
+}
