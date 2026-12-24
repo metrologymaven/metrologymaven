@@ -104,3 +104,13 @@ fn hostile_files_are_refused() {
     let mut tight = small(LimitRequest::default().alloc(90));
     assert_eq!(parse_gwy(&good(), &mut tight).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn array_items_are_charged() {
+    let mut items = 5_000u32.to_le_bytes().to_vec();
+    items.extend([0; 5_000]);
+    let f = file(&[part("/2/data", b'o', &data_field("m", &HEIGHTS)), part("notes", b'S', &items)]);
+    assert!(read(&f).is_ok());
+    let mut few = small(LimitRequest::default().elements(1_000));
+    assert_eq!(parse_gwy(&f, &mut few).unwrap_err().code(), "limit_exceeded");
+}

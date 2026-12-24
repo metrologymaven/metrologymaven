@@ -102,6 +102,7 @@ impl<'a> Object<'a> {
             None => {
                 let mut next = at;
                 for _ in 0..items {
+                    budget.charge_elements(1, Position::byte(next as u64))?;
                     next = if kind.eq_ignore_ascii_case(&b's') {
                         string(self.file, next, self.end)?.1
                     } else {

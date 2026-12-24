@@ -23,7 +23,13 @@
 //!
 //! Refused, with a reason: point clouds, absolute X or Y axes (no regular grid), rotated data, more
 //! than one layer, and files with a validity bit field, because no document that could be read
-//! names the XML element that links it. An absent or empty `Offset` is read as zero `[unverified]`.
+//! names the XML element that links it.
+//!
+//! Left open by the documents `[unverified]`, and said in the metadata of the map or profile:
+//! - an absent or empty `Offset` is read as zero (`unverified.offset`);
+//! - an entry of the archive that nothing in `main.xml` links may be a validity bit field under
+//!   another name or an extension of the vendor: it is counted, not read
+//!   (`unverified.other_entries`).
 
 use std::collections::BTreeMap;
 
@@ -155,6 +161,7 @@ struct Axis {
     absolute: bool,
     increment: f64,
     offset: f64,
+    offset_stated: bool,
 }
 
 fn axis(doc: &Document, name: &str) -> Result<Axis, IoError> {
@@ -167,11 +174,11 @@ fn axis(doc: &Document, name: &str) -> Result<Axis, IoError> {
     };
     let (text, at) = doc.need(&field("Increment"), "x3p_missing_increment")?;
     let increment = positive(text, at, "x3p_bad_increment")?;
-    let offset = match doc.get(&field("Offset")) {
-        None | Some(("", _)) => 0.0,
-        Some((text, at)) => finite(text, at, "x3p_bad_offset")?,
+    let (offset, offset_stated) = match doc.get(&field("Offset")) {
+        None | Some(("", _)) => (0.0, false),
+        Some((text, at)) => (finite(text, at, "x3p_bad_offset")?, true),
     };
-    Ok(Axis { absolute, increment, offset })
+    Ok(Axis { absolute, increment, offset, offset_stated })
 }
 
 /// The first stored row is the bottom one (Amendment 1), or not defined (older revisions).
@@ -310,6 +317,17 @@ pub fn parse_x3p(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceData, IoErr
         if let Some((text, at)) = doc.get(path) {
             meta.put(budget, at, key, text.as_bytes())?;
         }
+    }
+    let start = Position::byte(0);
+    if [&x, &y, &z].iter().any(|a| !a.offset_stated) {
+        meta.put(budget, start, "unverified.offset", b"an axis states no offset; read as zero")?;
+    }
+    let link = doc.get("Record3/DataLink/PointDataLink").map_or("", |(link, _)| link);
+    let known = ["main.xml", checksum_file, link];
+    let others = zip.files().filter(|name| !known.iter().any(|k| k.as_bytes() == *name)).count();
+    if others > 0 {
+        let doubt = format!("{others} entries of the archive are not linked and not read; one may mark points as void");
+        meta.put(budget, start, "unverified.other_entries", doubt.as_bytes())?;
     }
     let points = points(&mut doc, &zip, n, budget)?;
     let (width, rows) = (nx as usize, ny as usize);

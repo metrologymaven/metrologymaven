@@ -114,6 +114,11 @@ impl<'a> Archive<'a> {
         Ok(Archive(map))
     }
 
+    /// The names of the entries that are not directories.
+    pub fn files(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        self.0.keys().copied().filter(|name| !name.ends_with(b"/"))
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.0.contains_key(name.as_bytes())
     }

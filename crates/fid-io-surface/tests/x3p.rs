@@ -255,3 +255,34 @@ fn a_bomb_stops_at_the_real_output() {
     let mut few = small(LimitRequest::default().elements(20));
     assert_eq!(parse_x3p(&good(), &mut few).unwrap_err().code(), "limit_exceeded");
 }
+
+#[test]
+fn entries_that_nothing_links_are_named() {
+    let text = xml(AMD1, "D", LINK);
+    let data = doubles([BOTTOM, TOP]);
+    let plain = map(read(&container(&text, Some(&data), true)).unwrap());
+    assert!(!plain.metadata.contains_key("unverified.other_entries"));
+
+    let text = text.replace(">MD5<", &format!(">{}<", md5(&data)));
+    let parts = |name| {
+        [
+            Part { name: "main.xml", data: text.clone().into_bytes(), deflate: true },
+            Part { name: "md5checksum.hex", data: md5(text.as_bytes()).into_bytes(), deflate: false },
+            Part { name: "bindata/", data: vec![], deflate: false },
+            Part { name: "bindata/data.bin", data: data.clone(), deflate: true },
+            Part { name, data: vec![0b0011_1101], deflate: false },
+        ]
+    };
+    let m = map(read(&zip(&parts("bindata/mask.bin"))).unwrap());
+    assert!(m.metadata["unverified.other_entries"].as_display().to_string().starts_with("1 "));
+    assert_eq!(reason(read(&zip(&parts("bindata/valid.bin")))), "x3p_undocumented_validity_link");
+}
+
+#[test]
+fn an_offset_the_file_leaves_out_is_named() {
+    let text = xml(AMD1, "D", LINK);
+    let m = |text: &str| map(read(&container(text, Some(&doubles([BOTTOM, TOP])), true)).unwrap());
+    // `CY` has an empty `Offset`.
+    assert!(m(&text).metadata.contains_key("unverified.offset"));
+    assert!(!m(&text.replace("<Offset/>", "<Offset>0</Offset>")).metadata.contains_key("unverified.offset"));
+}
