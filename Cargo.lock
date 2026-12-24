@@ -2114,6 +2114,7 @@ dependencies = [
 name = "fid-io-vendor-dim"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-frame",
  "fid-io-reg",
  "fid-kci",
  "fid-types",

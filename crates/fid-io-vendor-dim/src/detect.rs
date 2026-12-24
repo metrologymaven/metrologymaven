@@ -1,4 +1,17 @@
-//! Content-signature and extension detection for dimensional CMM, scanner & interchange formats (`D-068`).
+//! Content-signature and extension detection for dimensional CMM, scanner and interchange
+//! formats (`D-068`).
+//!
+//! A signature counts only if a public document describes it:
+//!
+//! | Format | Signature | Document |
+//! |---|---|---|
+//! | CALYPSO | file names `*_chr.txt`, `*_hdr.txt`, `*_fet.txt`; first column `planid` | see [`crate::calypso`] |
+//! | FARO `.fls` | OLE2 compound file, together with the extension | PRONOM `fmt/1397`, <https://www.nationalarchives.gov.uk/PRONOM/fmt/1397> |
+//!
+//! Everything else is recognised by its extension alone. `.asc` belongs to several of the
+//! formats, so it names none of them ([`is_ambiguous_extension`]).
+
+use crate::text::Lines;
 
 /// Recognized dimensional vendor & industry-standard file formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -7,17 +20,19 @@ pub enum DimFormat {
     LeicaPts,
     /// Leica Cyclone gridded 4×4 registered `.ptx` point cloud.
     LeicaPtx,
-    /// ZEISS CALYPSO tabular export (`chr.txt` / `fet.txt` / `hdr.txt`).
+    /// ZEISS CALYPSO table files (`*_chr.txt`, `*_fet.txt`, `*_hdr.txt`).
     ZeissCalypsoTable,
     /// ZEISS GOM / ATOS ASCII or `.g3d` interchange.
     ZeissGomAtos,
     /// Hexagon PC-DMIS XML or Stats inspection export.
     PcDmisStats,
-    /// Hexagon SpatialAnalyzer `.sa` ASCII exchange.
+    /// Hexagon PC-DMIS "Generic" text export (comma-separated).
+    PcDmisGeneric,
+    /// Hexagon SpatialAnalyzer ASCII exchange.
     SpatialAnalyzer,
-    /// InnovMetric PolyWorks `.pif` Portable Image Format.
+    /// InnovMetric PolyWorks `.pif`.
     PolyWorksPif,
-    /// Renishaw MODUS / Universal DMIS Output `.dmo`.
+    /// DMIS output `.dmo`.
     DmisOutput,
     /// Mitutoyo MCOSMOS / Geopak `.geo` / `.asc` / `.mea`.
     MitutoyoGeo,
@@ -44,6 +59,7 @@ impl DimFormat {
             DimFormat::ZeissCalypsoTable => "dim.zeiss.calypso_table",
             DimFormat::ZeissGomAtos => "dim.zeiss.gom_atos",
             DimFormat::PcDmisStats => "dim.hexagon.pcdmis",
+            DimFormat::PcDmisGeneric => "dim.hexagon.pcdmis_generic",
             DimFormat::SpatialAnalyzer => "dim.hexagon.spatial_analyzer",
             DimFormat::PolyWorksPif => "dim.polyworks.pif",
             DimFormat::DmisOutput => "dim.dmis.dmo",
@@ -61,6 +77,37 @@ impl DimFormat {
     pub const fn requires_plugin(self) -> bool {
         matches!(self, DimFormat::FaroFlsBinary)
     }
+
+    /// Why this format has no reader (`D-068` rule 3), or `None` if it has one or goes to a
+    /// plugin.
+    pub const fn stub_reason(self) -> Option<&'static str> {
+        match self {
+            DimFormat::ZeissGomAtos => {
+                Some("no public description of the columns, the header or the unit of GOM/ATOS exports was found")
+            }
+            DimFormat::PcDmisStats => {
+                Some("Hexagon names the XML and statistics exports but publishes no layout for them")
+            }
+            DimFormat::SpatialAnalyzer => {
+                Some("no public description of SpatialAnalyzer's predefined ASCII layouts was reachable")
+            }
+            DimFormat::PolyWorksPif => Some("no public description of the PIF byte layout was found"),
+            DimFormat::MitutoyoGeo => {
+                Some("Geopak output follows a template the user edits, so there is no fixed layout to read")
+            }
+            DimFormat::CamioNfl => Some("no public description of CAMIO .nfl or .npts files was found"),
+            DimFormat::MetrologX4 => Some("no public description of Metrolog X4 files was found"),
+            DimFormat::OgpRtn => Some("no public description of OGP .rtn files was found"),
+            DimFormat::LeicaPts
+            | DimFormat::LeicaPtx
+            | DimFormat::ZeissCalypsoTable
+            | DimFormat::PcDmisGeneric
+            | DimFormat::DmisOutput
+            | DimFormat::VdaFs
+            | DimFormat::AutoCadDxf
+            | DimFormat::FaroFlsBinary => None,
+        }
+    }
 }
 
 /// Detection outcome pairing the identified format with whether magic bytes matched.
@@ -72,6 +119,12 @@ pub struct FormatDetection {
     pub by_magic: bool,
 }
 
+/// How many leading bytes the text signatures look at.
+const HEAD: usize = 4096;
+
+/// The first bytes of an OLE2 compound file.
+const OLE2: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
 fn extension_lower(filename: &str) -> Option<String> {
     let (_, ext) = filename.rsplit_once('.')?;
     if ext.is_empty() || ext.len() > 16 {
@@ -80,35 +133,58 @@ fn extension_lower(filename: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+/// True for an extension that several of the formats use and that settles nothing by itself.
+pub fn is_ambiguous_extension(filename: &str) -> bool {
+    extension_lower(filename).as_deref() == Some("asc")
+}
+
+/// Which CALYPSO table a file name announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CalypsoTable {
+    Characteristics,
+    Header,
+    Features,
+}
+
+pub(crate) fn calypso_table(filename: &str) -> Option<CalypsoTable> {
+    let name = filename.to_ascii_lowercase();
+    if name.ends_with("_chr.txt") {
+        Some(CalypsoTable::Characteristics)
+    } else if name.ends_with("_hdr.txt") {
+        Some(CalypsoTable::Header)
+    } else if name.ends_with("_fet.txt") {
+        Some(CalypsoTable::Features)
+    } else {
+        None
+    }
+}
+
+fn text_signature(head: &[u8]) -> Option<DimFormat> {
+    let first = Lines::new(head).find(|l| !l.bytes.trim_ascii().is_empty())?;
+    if first.bytes.starts_with(b"planid\t") {
+        return Some(DimFormat::ZeissCalypsoTable);
+    }
+    None
+}
+
 /// Detects a dimensional vendor/standard format from leading bytes and optional filename.
 pub fn detect_dim_format(bytes: &[u8], filename: Option<&str>) -> Option<FormatDetection> {
+    let by_name = |format| Some(FormatDetection { format, by_magic: false });
     let ext = filename.and_then(extension_lower);
-    let head = if bytes.len() > 4096 { &bytes[..4096] } else { bytes };
+    let head = bytes.get(..HEAD).unwrap_or(bytes);
 
-    // Closed binary FARO .fls magic ("LSF" / IQScan signatures) — routed to fid-io-plugin.
-    if head.starts_with(b"LSF\0") || ext.as_deref() == Some("fls") {
-        return Some(FormatDetection { format: DimFormat::FaroFlsBinary, by_magic: head.starts_with(b"LSF\0") });
+    if ext.as_deref() == Some("fls") {
+        return Some(FormatDetection { format: DimFormat::FaroFlsBinary, by_magic: head.starts_with(OLE2) });
     }
-    if head.starts_with(b"#PIF") {
-        return Some(FormatDetection { format: DimFormat::PolyWorksPif, by_magic: true });
+    if let Some(format) = text_signature(head) {
+        return Some(FormatDetection { format, by_magic: true });
     }
-    if let Ok(s) = core::str::from_utf8(head) {
-        let trimmed = s.trim_start();
-        if trimmed.starts_with("FILNAM/") || trimmed.starts_with("DMISMD/") {
-            return Some(FormatDetection { format: DimFormat::DmisOutput, by_magic: true });
-        }
-        if trimmed.starts_with("0\nSECTION\n") || trimmed.starts_with("0\r\nSECTION\r\n") {
-            return Some(FormatDetection { format: DimFormat::AutoCadDxf, by_magic: true });
-        }
-        if trimmed.starts_with("planid\t") || trimmed.starts_with("chr\t") || trimmed.starts_with("id\t") {
-            return Some(FormatDetection { format: DimFormat::ZeissCalypsoTable, by_magic: true });
-        }
+    if filename.and_then(calypso_table).is_some() {
+        return by_name(DimFormat::ZeissCalypsoTable);
     }
-
-    let fmt = match ext.as_deref()? {
+    by_name(match ext.as_deref()? {
         "pts" => DimFormat::LeicaPts,
         "ptx" => DimFormat::LeicaPtx,
-        "chr" | "fet" | "hdr" => DimFormat::ZeissCalypsoTable,
         "g3d" => DimFormat::ZeissGomAtos,
         "stats" => DimFormat::PcDmisStats,
         "sa" => DimFormat::SpatialAnalyzer,
@@ -121,6 +197,5 @@ pub fn detect_dim_format(bytes: &[u8], filename: Option<&str>) -> Option<FormatD
         "vda" => DimFormat::VdaFs,
         "dxf" => DimFormat::AutoCadDxf,
         _ => return None,
-    };
-    Some(FormatDetection { format: fmt, by_magic: false })
+    })
 }

@@ -179,7 +179,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-pmi" = "services"
 "fid-cad-proto" = "services"
 "fid-io-res" = "services"
-# Universal clean-room dimensional CMM, scanner and CAD-interchange decoders (D-068): needs fid-io-reg, fid-kci, fid-types.
+# Universal clean-room dimensional CMM, scanner and CAD-interchange decoders (D-068): needs fid-io-reg, fid-geo-frame, fid-kci, fid-types.
 "fid-io-vendor-dim" = "services"
 "fid-xml" = "services"
 "fid-qif" = "services"

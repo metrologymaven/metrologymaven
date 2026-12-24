@@ -4,51 +4,75 @@
 //! and `REQ-IO.RES-001..005`:
 //! - Every third-party CMM/inspection result table imported here is strictly labelled
 //!   [`RecordStatus::Transcribed`] with uncertainty claim `UEC-0` (never presented as a
-//!   kernel-evaluated value of record).
-//! - Closed/NDA binary formats (such as FARO `.fls`) are detected by magic bytes only and
-//!   routed to [`DimError::PluginRequired`] for sandboxed `fid-io-plugin` handling.
+//!   kernel-evaluated value of record). A pass/fail word is carried as the file's own word.
+//! - Lengths become metres and angles radians. A unit is read from the file or taken from
+//!   [`DecodeOptions::length_unit`]; it is never assumed.
+//! - What a reader does not carry is counted and named in the result.
 //!
-//! # Implemented Clean-Room Formats
-//! - **Leica Cyclone `.pts` & `.ptx`** (ungridded & gridded 4×4 registered point clouds with
-//!   optional intensity/RGB): [`leica`]
-//! - **ZEISS CALYPSO `chr`/`fet`/`hdr`** tab-separated inspection tables (strict `Transcribed` /
-//!   `UEC-0` provenance): [`calypso`]
-//! - **Format sniffer** covering 15 dimensional vendor & standard formats: [`detect`]
+//! # Formats
 //!
-//! # Remaining Formats Queued Under `D-068`
-//! - Open/documented interchange: Renishaw/Universal DMIS Output `.dmo`, VDA-FS `.vda`,
-//!   AutoCAD DXF `.dxf` (2D/3D engineering entities), PolyWorks `.pif`, SpatialAnalyzer `.sa`
-//!   ASCII, OFF / glTF 2.0 geometry helpers.
-//! - Vendor inspection exports (strictly `Transcribed` / `UEC-0`, verify public format docs first):
-//!   Hexagon PC-DMIS (XML/Stats via existing `fid-xml` in `Cargo.lock`), Quindos ASCII,
-//!   ZEISS GOM/ATOS `.asc`, Mitutoyo MCOSMOS/Geopak `.geo`/`.asc`, Nikon/Metris CAMIO
-//!   `.nfl`/`.npts`, Metrolog X4 `.x4`, OGP `.rtn`, Creaform `.xyz`.
+//! Each module names the public document its layout rests on.
+//!
+//! | Format | State | Module |
+//! |---|---|---|
+//! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
+//! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
+//!
+//! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
+//! names the format and [`DimFormat::stub_reason`] says what is missing.
 
 pub mod calypso;
 pub mod detect;
+mod digest;
 pub mod leica;
+mod text;
+mod units;
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use fid_io_reg::{Budget, IoError, Position, UntrustedText};
-use fid_kci::kci::Sha256;
+use detect::CalypsoTable;
+use fid_io_reg::{Budget, IoError, UntrustedText};
 use fid_types::Digest;
 
-pub use detect::{detect_dim_format, DimFormat, FormatDetection};
+pub use detect::{detect_dim_format, is_ambiguous_extension, DimFormat, FormatDetection};
+pub use fid_geo_frame::LengthUnit;
+pub use units::{FileUnit, Quantity};
 
-/// Domain-separation tag for canonical registered cloud digests (version 1).
-const CLOUD_DIGEST_TAG: &[u8] = b"MM-DIM-CLOUD-V1\0";
-/// Domain-separation tag for canonical transcribed inspection table digests (version 1).
-const TABLE_DIGEST_TAG: &[u8] = b"MM-DIM-TRANSCRIBED-V1\0";
+/// What the caller knows about a file that the file itself may not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DecodeOptions {
+    /// The unit of the file's lengths. Needed for formats that declare none; a value that
+    /// contradicts a declared unit is refused with `unit_conflict`.
+    pub length_unit: Option<LengthUnit>,
+}
+
+impl DecodeOptions {
+    /// Options with a length unit.
+    pub fn with_unit(unit: LengthUnit) -> Self {
+        DecodeOptions { length_unit: Some(unit) }
+    }
+}
+
+/// Domain-separation tag for canonical registered cloud digests (version 2).
+const CLOUD_DIGEST_TAG: &[u8] = b"MM-DIM-CLOUD-V2\0";
+/// Domain-separation tag for canonical transcribed inspection table digests (version 2).
+const TABLE_DIGEST_TAG: &[u8] = b"MM-DIM-TRANSCRIBED-V2\0";
 
 /// Error returned by dimensional vendor decoders. Never contains raw untrusted file bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DimError {
     /// Underlying bounded-read harness error (`limit_exceeded`, `malformed`, `truncated_file`, etc.).
     Io(IoError),
-    /// Recognized format queued for clean-room implementation under `D-068`.
+    /// Recognized format without a reader ([`DimFormat::stub_reason`] says why).
     UnimplementedFormat(DimFormat),
+    /// The format has a reader, but not for the variant this file uses.
+    UnsupportedVariant {
+        /// The format.
+        format: DimFormat,
+        /// Stable snake_case name of the variant.
+        variant: &'static str,
+    },
     /// Closed/NDA binary vendor format routed to `fid-io-plugin` (`D-068`).
     PluginRequired(DimFormat),
 }
@@ -59,6 +83,7 @@ impl DimError {
         match self {
             DimError::Io(e) => e.code(),
             DimError::UnimplementedFormat(_) => "unimplemented_format",
+            DimError::UnsupportedVariant { .. } => "unsupported_variant",
             DimError::PluginRequired(_) => "plugin_required",
         }
     }
@@ -69,7 +94,15 @@ impl fmt::Display for DimError {
         match self {
             DimError::Io(e) => write!(f, "{e}"),
             DimError::UnimplementedFormat(fmt_id) => {
-                write!(f, "dimensional format `{}` is recognized but not yet implemented", fmt_id.id())
+                write!(
+                    f,
+                    "dimensional format `{}` is recognized but not read: {}",
+                    fmt_id.id(),
+                    fmt_id.stub_reason().unwrap_or("no reader yet")
+                )
+            }
+            DimError::UnsupportedVariant { format, variant } => {
+                write!(f, "dimensional format `{}`: variant `{variant}` is not supported", format.id())
             }
             DimError::PluginRequired(fmt_id) => {
                 write!(f, "dimensional format `{}` requires a sandboxed fid-io-plugin reader", fmt_id.id())
@@ -83,16 +116,6 @@ impl std::error::Error for DimError {}
 impl From<IoError> for DimError {
     fn from(e: IoError) -> Self {
         DimError::Io(e)
-    }
-}
-
-/// Normalizes `-0.0` to `+0.0` for canonical `D0` digests.
-#[inline]
-pub(crate) fn norm_zero(x: f64) -> f64 {
-    if x == 0.0 {
-        0.0
-    } else {
-        x
     }
 }
 
@@ -113,12 +136,28 @@ pub enum UncertaintyClaim {
 /// One point in a decoded scan cloud, normalized to SI metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CloudPoint {
-    /// Coordinates `[x, y, z]` in metres (in the scan's local or registered frame).
+    /// Coordinates `[x, y, z]` in metres in the scan's own frame. Apply
+    /// [`ScanStation::transform_4x4`] to get registered coordinates.
     pub xyz_m: [f64; 3],
-    /// Optional scalar reflectance / intensity.
+    /// Optional scalar reflectance / intensity, exactly as written: the formats do not
+    /// declare its scale.
     pub intensity: Option<f64>,
-    /// Optional 8-bit sRGB color.
+    /// Optional 8-bit red, green, blue.
     pub rgb: Option<[u8; 3]>,
+    /// For a gridded scan, the 0-based place of this point in the file's order of grid
+    /// points, missing returns included.
+    pub grid_index: Option<u64>,
+}
+
+/// Where the scanner stood, from the header of a gridded scan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScannerPose {
+    /// Registered scanner position in metres.
+    pub position_m: [f64; 3],
+    /// Registered directions of the scanner's X, Y and Z axes.
+    pub axes: [[f64; 3]; 3],
+    /// True when position and axes agree with the registration transform within 1e-9.
+    pub agrees_with_transform: bool,
 }
 
 /// One scan station (or ungridded cloud) decoded from a scanner format such as Leica `.pts`/`.ptx`.
@@ -126,10 +165,15 @@ pub struct CloudPoint {
 pub struct ScanStation {
     /// Optional grid dimensions `(cols, rows)` for structured scans (e.g. `.ptx`).
     pub grid: Option<(u32, u32)>,
-    /// 4×4 row-major homogeneous registration transform mapping local scan coordinates to world metres.
+    /// Registration transform `T`, indexed `[row][column]`, for column vectors:
+    /// `world = T * (x, y, z, 1)`, so the translation in metres is the last **column**.
     pub transform_4x4: [[f64; 4]; 4],
-    /// Decoded points in SI metres (invalid/void grid entries omitted or flagged).
+    /// Scanner position and axes, if the format gives them.
+    pub scanner: Option<ScannerPose>,
+    /// Decoded points in SI metres, without the missing returns.
     pub points: Vec<CloudPoint>,
+    /// Grid places the scanner got no return for; they are not in [`ScanStation::points`].
+    pub missing_returns: u64,
 }
 
 /// Decoded point-cloud collection with deterministic `D0` canonical digest.
@@ -137,6 +181,8 @@ pub struct ScanStation {
 pub struct RegisteredCloud {
     /// Source format.
     pub format: DimFormat,
+    /// The unit the file's coordinates were in.
+    pub unit: FileUnit,
     /// Ordered scan stations.
     pub stations: Vec<ScanStation>,
     /// Untrusted provenance metadata.
@@ -146,68 +192,122 @@ pub struct RegisteredCloud {
 impl RegisteredCloud {
     /// Computes the deterministic `D0` canonical ingest digest (`fid-kci::kci::Sha256`, `D-062`).
     pub fn canonical_digest(&self) -> Digest {
-        let mut h = Sha256::new();
-        h.update(CLOUD_DIGEST_TAG);
-        let id = self.format.id().as_bytes();
-        h.update(&(id.len() as u32).to_le_bytes());
-        h.update(id);
-        h.update(&(self.stations.len() as u64).to_le_bytes());
+        let mut h = digest::Fields::new(CLOUD_DIGEST_TAG);
+        h.str(self.format.id());
+        h.len(self.stations.len());
         for st in &self.stations {
             match st.grid {
                 Some((c, r)) => {
-                    h.update(&[1u8]);
-                    h.update(&c.to_le_bytes());
-                    h.update(&r.to_le_bytes());
+                    h.byte(1);
+                    h.count(u64::from(c));
+                    h.count(u64::from(r));
                 }
-                None => h.update(&[0u8]),
+                None => h.byte(0),
             }
             for row in &st.transform_4x4 {
-                for &v in row {
-                    h.update(&norm_zero(v).to_bits().to_le_bytes());
-                }
+                h.numbers(row);
             }
-            h.update(&(st.points.len() as u64).to_le_bytes());
+            match &st.scanner {
+                Some(pose) => {
+                    h.byte(1);
+                    h.numbers(&pose.position_m);
+                    for axis in &pose.axes {
+                        h.numbers(axis);
+                    }
+                }
+                None => h.byte(0),
+            }
+            h.count(st.missing_returns);
+            h.len(st.points.len());
             for pt in &st.points {
-                for &c in &pt.xyz_m {
-                    h.update(&norm_zero(c).to_bits().to_le_bytes());
-                }
-                match pt.intensity {
-                    Some(i) => {
-                        h.update(&[1u8]);
-                        h.update(&norm_zero(i).to_bits().to_le_bytes());
-                    }
-                    None => h.update(&[0u8]),
-                }
+                h.numbers(&pt.xyz_m);
+                h.opt_number(pt.intensity);
                 match pt.rgb {
-                    Some(rgb) => {
-                        h.update(&[1u8]);
-                        h.update(&rgb);
+                    Some([r, g, b]) => {
+                        for v in [1, r, g, b] {
+                            h.byte(v);
+                        }
                     }
-                    None => h.update(&[0u8]),
+                    None => h.byte(0),
+                }
+                match pt.grid_index {
+                    Some(i) => {
+                        h.byte(1);
+                        h.count(i);
+                    }
+                    None => h.byte(0),
                 }
             }
         }
-        Digest::from_bytes(h.finish())
+        h.finish()
     }
 }
 
 /// One transcribed characteristic row from a third-party CMM inspection report (`IO.RES`).
+///
+/// Nothing here is computed by the reader except the unit conversion [`Quantity`] names:
+/// the deviation, the out-of-tolerance amount and the verdict are the file's own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscribedCharacteristic {
     /// Characteristic identifier / name (untrusted file text).
     pub id: UntrustedText,
     /// Characteristic type label (untrusted file text, e.g. `Diameter`, `Flatness`).
     pub kind: UntrustedText,
-    /// Transcribed actual value in SI metres (or dimensionless/radians if `unit_hint` differs).
-    pub actual: f64,
+    /// The feature the row belongs to, if the file says.
+    pub feature: Option<UntrustedText>,
+    /// What the numbers of this row measure, and so their unit.
+    pub quantity: Quantity,
+    /// The measured value of a table column named as such.
+    pub actual: Option<f64>,
+    /// A result number whose meaning the format's public documentation leaves open (a DMIS
+    /// tolerance result reports a deviation, a zone or a size depending on the tolerance).
+    pub reported: Option<f64>,
     /// Optional transcribed nominal value.
     pub nominal: Option<f64>,
-    /// Optional upper tolerance limit (deviation from nominal).
+    /// Optional upper tolerance limit (signed deviation from nominal).
     pub upper_tol: Option<f64>,
-    /// Optional lower tolerance limit (deviation from nominal).
+    /// Optional lower tolerance limit (signed deviation from nominal).
     pub lower_tol: Option<f64>,
+    /// The deviation the file states.
+    pub deviation: Option<f64>,
+    /// The out-of-tolerance amount the file states.
+    pub out_of_tol: Option<f64>,
+    /// The file's own pass/fail word.
+    pub verdict: Option<UntrustedText>,
+    /// Further fields of the row this reader does not interpret, as written.
+    pub extra: Vec<UntrustedText>,
     /// Optional raw unit label from the source file.
     pub unit_hint: Option<UntrustedText>,
+}
+
+/// Whether a transcribed feature is the file's nominal or its measured feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FeatureRole {
+    /// The nominal feature.
+    Nominal,
+    /// The feature as the third-party software reported it.
+    Actual,
+}
+
+/// One feature transcribed from a third-party inspection file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscribedFeature {
+    /// Feature label.
+    pub label: UntrustedText,
+    /// Kind word of the file, with its material side where it has one.
+    pub kind: UntrustedText,
+    /// Nominal or actual.
+    pub role: FeatureRole,
+    /// Location in metres, in the coordinate system the file had active.
+    pub position_m: [f64; 3],
+    /// Axis, normal or line direction as written (not normalized).
+    pub direction: Option<[f64; 3]>,
+    /// Second direction of a line (normal of its plane) as written.
+    pub normal: Option<[f64; 3]>,
+    /// Diameter in metres.
+    pub diameter_m: Option<f64>,
+    /// Measured points of the feature: location in metres and direction as written.
+    pub hits: Vec<([f64; 3], [f64; 3])>,
 }
 
 /// Decoded third-party CMM inspection table carrying mandatory `Transcribed` / `UEC-0` provenance.
@@ -221,38 +321,74 @@ pub struct TranscribedTable {
     pub uncertainty_claim: UncertaintyClaim,
     /// Transcribed characteristic rows in file order.
     pub characteristics: Vec<TranscribedCharacteristic>,
+    /// Transcribed features in file order.
+    pub features: Vec<TranscribedFeature>,
+    /// Statements, rows or columns the reader met and did not carry, by name.
+    pub skipped: BTreeMap<UntrustedText, u64>,
     /// Untrusted header/run metadata (`BTreeMap` for determinism).
     pub metadata: BTreeMap<String, UntrustedText>,
 }
 
 impl TranscribedTable {
+    pub(crate) fn new(format: DimFormat) -> Self {
+        TranscribedTable {
+            format,
+            status: RecordStatus::Transcribed,
+            uncertainty_claim: UncertaintyClaim::Uec0,
+            characteristics: Vec::new(),
+            features: Vec::new(),
+            skipped: BTreeMap::new(),
+            metadata: BTreeMap::new(),
+        }
+    }
+
     /// Computes the deterministic `D0` canonical ingest digest (`fid-kci::kci::Sha256`, `D-062`).
     pub fn canonical_digest(&self) -> Digest {
-        let mut h = Sha256::new();
-        h.update(TABLE_DIGEST_TAG);
-        let id = self.format.id().as_bytes();
-        h.update(&(id.len() as u32).to_le_bytes());
-        h.update(id);
-        h.update(&(self.characteristics.len() as u64).to_le_bytes());
+        let mut h = digest::Fields::new(TABLE_DIGEST_TAG);
+        h.str(self.format.id());
+        h.len(self.characteristics.len());
         for ch in &self.characteristics {
-            let cid = ch.id.as_display().to_string();
-            let ckind = ch.kind.as_display().to_string();
-            h.update(&(cid.len() as u32).to_le_bytes());
-            h.update(cid.as_bytes());
-            h.update(&(ckind.len() as u32).to_le_bytes());
-            h.update(ckind.as_bytes());
-            h.update(&norm_zero(ch.actual).to_bits().to_le_bytes());
-            for opt in [ch.nominal, ch.upper_tol, ch.lower_tol] {
-                match opt {
+            h.text(&ch.id);
+            h.text(&ch.kind);
+            h.opt_text(ch.feature.as_ref());
+            h.byte(ch.quantity.tag());
+            for v in [ch.actual, ch.reported, ch.nominal, ch.upper_tol, ch.lower_tol, ch.deviation, ch.out_of_tol] {
+                h.opt_number(v);
+            }
+            h.opt_text(ch.verdict.as_ref());
+            h.len(ch.extra.len());
+            for e in &ch.extra {
+                h.text(e);
+            }
+            h.opt_text(ch.unit_hint.as_ref());
+        }
+        h.len(self.features.len());
+        for f in &self.features {
+            h.text(&f.label);
+            h.text(&f.kind);
+            h.byte(match f.role {
+                FeatureRole::Nominal => 0,
+                FeatureRole::Actual => 1,
+            });
+            h.numbers(&f.position_m);
+            for v in [f.direction, f.normal] {
+                match v {
                     Some(v) => {
-                        h.update(&[1u8]);
-                        h.update(&norm_zero(v).to_bits().to_le_bytes());
+                        h.byte(1);
+                        h.numbers(&v);
                     }
-                    None => h.update(&[0u8]),
+                    None => h.byte(0),
                 }
             }
+            h.opt_number(f.diameter_m);
+            h.len(f.hits.len());
+            for (p, d) in &f.hits {
+                h.numbers(p);
+                h.numbers(d);
+            }
         }
-        Digest::from_bytes(h.finish())
+        h.tally(&self.skipped);
+        h.finish()
     }
 }
 
@@ -265,23 +401,37 @@ pub enum DimDocument {
     Transcribed(TranscribedTable),
 }
 
-/// Auto-detects format from `bytes` (and optional `filename`) and decodes under `budget`.
+/// Auto-detects the format of `bytes` (and optional `filename`) and decodes under `budget`
+/// without a caller's length unit: a format that declares none fails with `unit_required`.
 pub fn decode_dimensional(bytes: &[u8], filename: Option<&str>, budget: &mut Budget) -> Result<DimDocument, DimError> {
-    let det = detect_dim_format(bytes, filename).ok_or(DimError::Io(IoError::FormatUnknown))?;
+    decode_dimensional_with(bytes, filename, &DecodeOptions::default(), budget)
+}
+
+/// As [`decode_dimensional`], with what the caller knows about the file.
+pub fn decode_dimensional_with(
+    bytes: &[u8],
+    filename: Option<&str>,
+    options: &DecodeOptions,
+    budget: &mut Budget,
+) -> Result<DimDocument, DimError> {
+    let Some(det) = detect_dim_format(bytes, filename) else {
+        let ambiguous = filename.is_some_and(is_ambiguous_extension);
+        return Err(if ambiguous { IoError::FormatAmbiguous } else { IoError::FormatUnknown }.into());
+    };
     match det.format {
-        DimFormat::LeicaPts => Ok(DimDocument::Cloud(leica::parse_pts(bytes, budget)?)),
-        DimFormat::LeicaPtx => Ok(DimDocument::Cloud(leica::parse_ptx(bytes, budget)?)),
-        DimFormat::ZeissCalypsoTable => Ok(DimDocument::Transcribed(calypso::parse_calypso_chr(bytes, budget)?)),
+        DimFormat::LeicaPts => Ok(DimDocument::Cloud(leica::parse_pts(bytes, options, budget)?)),
+        DimFormat::LeicaPtx => Ok(DimDocument::Cloud(leica::parse_ptx(bytes, options, budget)?)),
+        DimFormat::ZeissCalypsoTable => {
+            let variant = match filename.and_then(detect::calypso_table) {
+                Some(CalypsoTable::Header) => "calypso_header_table",
+                Some(CalypsoTable::Features) => "calypso_feature_table",
+                Some(CalypsoTable::Characteristics) | None => {
+                    return Ok(DimDocument::Transcribed(calypso::parse_calypso_chr(bytes, budget)?))
+                }
+            };
+            Err(DimError::UnsupportedVariant { format: DimFormat::ZeissCalypsoTable, variant })
+        }
         fmt if fmt.requires_plugin() => Err(DimError::PluginRequired(fmt)),
         fmt => Err(DimError::UnimplementedFormat(fmt)),
     }
-}
-
-/// Allocates a `Vec<T>` fallibly after charging `budget`.
-pub(crate) fn alloc_vec<T>(len: usize, budget: &mut Budget, at: Position) -> Result<Vec<T>, IoError> {
-    let bytes = (len as u64).saturating_mul(core::mem::size_of::<T>() as u64);
-    budget.charge_alloc(bytes, at)?;
-    let mut v = Vec::new();
-    v.try_reserve_exact(len).map_err(|_| IoError::Malformed { at, reason: "allocation_failed" })?;
-    Ok(v)
 }
