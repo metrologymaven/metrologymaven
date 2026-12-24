@@ -251,6 +251,21 @@ fn index_u32(i: usize) -> Result<u32, RegError> {
     u32::try_from(i).map_err(|_| RegError::Inconsistent)
 }
 
+fn target_box_of(target: &OrientedCloudTarget) -> Result<Box3, RegError> {
+    let pts = target.points();
+    let xs = pts.x.as_slice();
+    let ys = pts.y.as_slice();
+    let zs = pts.z.as_slice();
+    let (&x0, rx) = xs.split_first().ok_or(RegError::Inconsistent)?;
+    let (&y0, ry) = ys.split_first().ok_or(RegError::Inconsistent)?;
+    let (&z0, rz) = zs.split_first().ok_or(RegError::Inconsistent)?;
+    let mut b = Box3::new(&[x0, y0, z0]);
+    for ((&x, &y), &z) in rx.iter().zip(ry).zip(rz) {
+        b.add(&[x, y, z]);
+    }
+    Ok(b)
+}
+
 fn prepare(
     scan: &ScanInput<'_>,
     pose: &Rigid,
@@ -287,18 +302,41 @@ fn prepare(
     };
     let target = OrientedCloudTarget::new(&world, scan.valid)?;
     bigger(&mut scale, target.coord_scale());
-    let mut target_box: Option<Box3> = None;
-    for i in 0..world.len() {
-        if !scan.valid.get(i) {
-            continue;
+    let target_box = target_box_of(&target)?;
+    Ok(Prepared { target, sample_box, target_box, scale })
+}
+
+fn prepare_identity(
+    scan: &ScanInput<'_>,
+    frame: fid_geo_types::FrameRef,
+    max_samples: u64,
+) -> Result<Prepared, RegError> {
+    let cloud = scan.cloud;
+    require_same_frame_ref(cloud.frame(), frame).map_err(RegError::FrameMismatch)?;
+    if cloud.is_empty() {
+        return Err(RegError::invalid("cloud", "the scan has no points".to_string()));
+    }
+    let xf = Transform::Rigid(Rigid::IDENTITY);
+    let mut scale = 0.0f64;
+    let mut sample_box: Option<Box3> = None;
+    for i in stride_sample(cloud.len(), max_samples)? {
+        let x = cloud.point(i).ok_or(RegError::Inconsistent)?;
+        let bad = || RegError::invalid("pose", format!("point {i} maps beyond 2^250 m"));
+        let y = xf.apply_point(&x).map_err(|_| bad())?;
+        if !within_limit(&y) {
+            return Err(bad());
         }
-        let q = world.point(i).ok_or(RegError::Inconsistent)?;
-        match target_box.as_mut() {
-            Some(b) => b.add(&q),
-            None => target_box = Some(Box3::new(&q)),
+        bigger(&mut scale, max_abs(&x));
+        bigger(&mut scale, max_abs(&y));
+        match sample_box.as_mut() {
+            Some(b) => b.add(&y),
+            None => sample_box = Some(Box3::new(&y)),
         }
     }
-    let target_box = target_box.ok_or(RegError::Inconsistent)?;
+    let sample_box = sample_box.ok_or(RegError::Inconsistent)?;
+    let target = OrientedCloudTarget::new(cloud, scan.valid)?;
+    bigger(&mut scale, target.coord_scale());
+    let target_box = target_box_of(&target)?;
     Ok(Prepared { target, sample_box, target_box, scale })
 }
 
@@ -364,47 +402,45 @@ pub fn pair_graph(
     pair_graph_with(scans, poses, d, min_overlap, max_samples, 1)
 }
 
-/// The overlap matrix and pair graph of `scans` at `poses` (pinned rule in the
-/// [module documentation](self)); the overlap fractions are counted on `threads` threads
-/// (`1..=MAX_THREADS`) and the result does not depend on `threads`.
-pub fn pair_graph_with(
-    scans: &[ScanInput<'_>],
-    poses: &[Rigid],
+#[derive(Clone, Copy)]
+struct GraphCfg {
     d: f64,
     min_overlap: f64,
     max_samples: u64,
     threads: usize,
-) -> Result<PairGraph, RegError> {
-    let n = scans.len();
+}
+
+fn validate_graph_params(n: usize, poses_len: usize, cfg: GraphCfg) -> Result<u32, RegError> {
     if !(2..=MAX_SCANS).contains(&n) {
         return Err(RegError::invalid("scans", format!("{n} scans is not in 2..={MAX_SCANS}")));
     }
-    if poses.len() != n {
-        return Err(RegError::invalid("poses", format!("{} poses for {n} scans", poses.len())));
+    if poses_len != n {
+        return Err(RegError::invalid("poses", format!("{poses_len} poses for {n} scans")));
     }
-    if !(d.is_finite() && d > 0.0) {
-        return Err(RegError::invalid("d", format!("the overlap distance must be finite and > 0, not {d}")));
+    if !(cfg.d.is_finite() && cfg.d > 0.0) {
+        return Err(RegError::invalid("d", format!("the overlap distance must be finite and > 0, not {}", cfg.d)));
     }
-    if !(min_overlap > 0.0 && min_overlap <= 1.0) {
-        return Err(RegError::invalid("min_overlap", format!("{min_overlap} is not in (0, 1]")));
+    if !(cfg.min_overlap > 0.0 && cfg.min_overlap <= 1.0) {
+        return Err(RegError::invalid("min_overlap", format!("{} is not in (0, 1]", cfg.min_overlap)));
     }
-    if max_samples == 0 {
+    if cfg.max_samples == 0 {
         return Err(RegError::invalid("max_samples", "the sample size must be at least 1".to_string()));
     }
-    if threads == 0 || threads > MAX_THREADS {
-        return Err(RegError::invalid("threads", format!("{threads} is not in 1..={MAX_THREADS}")));
+    if cfg.threads == 0 || cfg.threads > MAX_THREADS {
+        return Err(RegError::invalid("threads", format!("{} is not in 1..={MAX_THREADS}", cfg.threads)));
     }
-    let n32 = index_u32(n)?;
-    let frame = scans.first().ok_or(RegError::Inconsistent)?.cloud.frame();
+    index_u32(n)
+}
 
-    let mut prepared: Vec<Prepared> = Vec::new();
-    prepared.try_reserve_exact(n).map_err(|_| alloc_err::<Prepared>(n))?;
-    for (j, (scan, pose)) in scans.iter().zip(poses).enumerate() {
-        let p = prepare(scan, pose, frame, max_samples)
-            .map_err(|e| RegError::Scan { index: index_u32(j).unwrap_or(u32::MAX), error: Box::new(e) })?;
-        prepared.push(p);
-    }
-
+fn finish_graph(
+    scans: &[ScanInput<'_>],
+    poses: &[Rigid],
+    prepared: Vec<Prepared>,
+    n32: u32,
+    cfg: GraphCfg,
+) -> Result<(PairGraph, Vec<OrientedCloudTarget>), RegError> {
+    let GraphCfg { d, min_overlap, max_samples, threads } = cfg;
+    let n = scans.len();
     let mut scale = 0.0f64;
     for p in &prepared {
         bigger(&mut scale, p.scale);
@@ -465,5 +501,57 @@ pub fn pair_graph_with(
     if graph.components.len() > 1 {
         return Err(RegError::Disconnected { components: graph.components.clone(), graph: Box::new(graph) });
     }
+    let targets = prepared.into_iter().map(|p| p.target).collect();
+    Ok((graph, targets))
+}
+
+/// Identity-pose pair graph that returns the constructed [`OrientedCloudTarget`] per scan so
+/// global registration builds each scan's k-d tree once instead of twice.
+pub(crate) fn pair_graph_identity(
+    scans: &[ScanInput<'_>],
+    d: f64,
+    min_overlap: f64,
+    max_samples: u64,
+    threads: usize,
+) -> Result<(PairGraph, Vec<OrientedCloudTarget>), RegError> {
+    let n = scans.len();
+    let cfg = GraphCfg { d, min_overlap, max_samples, threads };
+    let n32 = validate_graph_params(n, n, cfg)?;
+    let frame = scans.first().ok_or(RegError::Inconsistent)?.cloud.frame();
+    let mut prepared: Vec<Prepared> = Vec::new();
+    prepared.try_reserve_exact(n).map_err(|_| alloc_err::<Prepared>(n))?;
+    for (j, scan) in scans.iter().enumerate() {
+        let p = prepare_identity(scan, frame, max_samples)
+            .map_err(|e| RegError::Scan { index: index_u32(j).unwrap_or(u32::MAX), error: Box::new(e) })?;
+        prepared.push(p);
+    }
+    let poses = vec![Rigid::IDENTITY; n];
+    finish_graph(scans, &poses, prepared, n32, cfg)
+}
+
+/// The overlap matrix and pair graph of `scans` at `poses` (pinned rule in the
+/// [module documentation](self)); the overlap fractions are counted on `threads` threads
+/// (`1..=MAX_THREADS`) and the result does not depend on `threads`.
+pub fn pair_graph_with(
+    scans: &[ScanInput<'_>],
+    poses: &[Rigid],
+    d: f64,
+    min_overlap: f64,
+    max_samples: u64,
+    threads: usize,
+) -> Result<PairGraph, RegError> {
+    let n = scans.len();
+    let cfg = GraphCfg { d, min_overlap, max_samples, threads };
+    let n32 = validate_graph_params(n, poses.len(), cfg)?;
+    let frame = scans.first().ok_or(RegError::Inconsistent)?.cloud.frame();
+
+    let mut prepared: Vec<Prepared> = Vec::new();
+    prepared.try_reserve_exact(n).map_err(|_| alloc_err::<Prepared>(n))?;
+    for (j, (scan, pose)) in scans.iter().zip(poses).enumerate() {
+        let p = prepare(scan, pose, frame, max_samples)
+            .map_err(|e| RegError::Scan { index: index_u32(j).unwrap_or(u32::MAX), error: Box::new(e) })?;
+        prepared.push(p);
+    }
+    let (graph, _) = finish_graph(scans, poses, prepared, n32, cfg)?;
     Ok(graph)
 }

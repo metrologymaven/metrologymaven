@@ -378,3 +378,97 @@ fn bvh_nearest_visit_matches_nearest_box_and_ordered_visit_across_tree_sizes() {
         assert!(bvh.nearest_visit([f64::NAN, 0.0, 0.0], f64::INFINITY, |_, _| ControlFlow::Continue(())).is_err());
     }
 }
+
+#[test]
+fn bvh4_matches_primitive_bvh_bit_for_bit_across_all_queries_and_ray_packets() {
+    use fid_geo_index::{Bvh4, Bvh4Node};
+
+    // 64-byte cache-line alignment invariant.
+    assert_eq!(core::mem::align_of::<Bvh4Node>(), 64);
+
+    // Single-leaf (<= 8 tris), small multi-node, and large 4,140-triangle mesh.
+    for (nx, ny) in [(2usize, 2usize), (6, 6), (46, 45)] {
+        let mesh = build_wave_grid_mesh(nx, ny);
+        let n_tri = mesh.triangle_count() as usize;
+        let payload: Vec<u64> = (0..n_tri as u64).map(|i| i * 5 + 7).collect();
+        let bvh = PrimitiveBvh::build(&mesh, &payload, 1).unwrap();
+        let bvh4 = Bvh4::from_bvh(&bvh).unwrap();
+        assert_eq!(bvh4.triangle_count(), bvh.triangle_count());
+        assert_eq!(bvh4.bounds(), bvh.bounds().unwrap());
+        assert_eq!(bvh4.payload(0), bvh.payload(0));
+        assert_eq!(bvh4.payload(n_tri as u64 - 1), bvh.payload(n_tri as u64 - 1));
+
+        // Full AABB query.
+        assert_eq!(bvh4.aabb(&bvh4.bounds()).unwrap(), bvh.aabb(&bvh.bounds().unwrap()).unwrap());
+
+        let mut rng = Rng(0x4444_0000 ^ ((nx as u64) << 8) ^ (ny as u64));
+        let scale_x = nx as f64 * 0.01;
+        let scale_y = ny as f64 * 0.01;
+        for _ in 0..32 {
+            let cx = rng.unit() * scale_x;
+            let cy = rng.unit() * scale_y;
+            let cz = rng.signed() * 0.02;
+            let half = 0.01 + rng.unit() * 0.12;
+            let lo = [cx - half, cy - half, cz - half];
+            let hi = [cx + half, cy + half, cz + half];
+            assert_eq!(bvh4.box_query(lo, hi).unwrap(), bvh.box_query(lo, hi).unwrap(), "Bvh4 box_query mismatch");
+
+            let r = 0.01 + rng.unit() * 0.14;
+            assert_eq!(bvh4.sphere([cx, cy, cz], r).unwrap(), bvh.sphere([cx, cy, cz], r).unwrap(), "Bvh4 sphere");
+
+            let nb2 = bvh.nearest_box([cx, cy, cz]).unwrap();
+            let nb4 = bvh4.nearest_box([cx, cy, cz]).unwrap();
+            assert_eq!(nb4.triangle, nb2.triangle, "Bvh4 nearest_box triangle tie-break mismatch");
+            assert_eq!(nb4.distance_sq.to_bits(), nb2.distance_sq.to_bits(), "Bvh4 nearest_box d2 mismatch");
+        }
+
+        // Coherent & mixed 4-ray packets (including axis-aligned and complete miss rays).
+        type RayQuad = [[f64; 3]; 4];
+        let packets: [(RayQuad, RayQuad); 3] = [
+            ([[0.01, 0.01, 0.5], [0.012, 0.01, 0.5], [0.01, 0.012, 0.5], [0.012, 0.012, 0.5]], [[0.0, 0.0, -1.0]; 4]),
+            (
+                [[-0.05, -0.05, 0.1], [0.02, 0.02, -0.5], [5.0, 5.0, 5.0], [-0.05, 0.01, 0.0]],
+                [[1.0, 1.0, -0.4], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]],
+            ),
+            ([[9.0, 9.0, 9.0]; 4], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]]),
+        ];
+        for (origins, dirs) in packets {
+            let t_min = [0.0; 4];
+            let t_max = [10.0; 4];
+            let pkt = bvh4.ray_packet_4(origins, dirs, t_min, t_max).unwrap();
+            for r in 0..4 {
+                let ref_hits = bvh.ray(origins[r], dirs[r], t_min[r], t_max[r]).unwrap();
+                let single_hits = bvh4.ray(origins[r], dirs[r], t_min[r], t_max[r]).unwrap();
+                assert_eq!(single_hits, ref_hits, "Bvh4 single ray mismatch on lane {r}");
+                assert_eq!(pkt[r], ref_hits, "Bvh4 ray_packet_4 mismatch on lane {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn kdtree_nearest_zero_alloc_matches_knn_1_bit_for_bit() {
+    let mut rng = Rng(0x1111_2222);
+    let mut pts = Vec::with_capacity(1024);
+    for _ in 0..1000 {
+        pts.push([rng.signed(), rng.signed(), rng.signed()]);
+    }
+    // Exact duplicate ties.
+    for _ in 0..24 {
+        pts.push([0.25, -0.25, 0.5]);
+    }
+    let buf = PointBuffer::from_points(&pts);
+    let idx = PointIndex::build(&buf, 1).unwrap();
+    for _ in 0..100 {
+        let q = [rng.signed() * 1.2, rng.signed() * 1.2, rng.signed() * 1.2];
+        let a = idx.nearest(q).unwrap();
+        let b = idx.knn(q, 1).unwrap();
+        assert_eq!(a, b.first().copied());
+    }
+    assert_eq!(idx.nearest([0.25, -0.25, 0.5]).unwrap(), idx.knn([0.25, -0.25, 0.5], 1).unwrap().first().copied());
+
+    // Empty tree.
+    let empty_buf = PointBuffer::from_points(&[]);
+    let empty_idx = PointIndex::build(&empty_buf, 1).unwrap();
+    assert_eq!(empty_idx.nearest([0.0, 0.0, 0.0]).unwrap(), None);
+}
