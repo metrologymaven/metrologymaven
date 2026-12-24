@@ -430,10 +430,13 @@ fn media_and_journal_are_exported_once_into_a_named_root() {
     let journal = names.iter().find(|n| n.ends_with(".jsonl")).unwrap();
     let journal = std::fs::read_to_string(base.join("out").join(journal)).unwrap();
     let segment = names.iter().find_map(|n| n.strip_suffix(".webm")).unwrap();
-    assert_eq!(journal.lines().count(), 2, "the entries before the export");
-    let line = fid_canon::parse(journal.lines().nth(1).unwrap().as_bytes()).unwrap();
-    assert_eq!(text_at(&line, &["header", "command", "id"]).as_deref(), Some("capture.attach_segment"));
-    assert_eq!(text_at(&line, &["payload", "args", "segment"]), Some(format!("sha256:{segment}")));
+    let lines = journal.lines().map(|l| fid_canon::parse(l.as_bytes()).unwrap());
+    let is_header = |l: &V| text_at(l, &["header", "kind"]).as_deref() == Some("session_header");
+    let (headers, lines): (Vec<_>, Vec<_>) = lines.partition(is_header);
+    assert_eq!((headers.len(), lines.len()), (1, 2), "the entries before the export, and the header of their session");
+    let line = &lines[1];
+    assert_eq!(text_at(line, &["header", "command", "id"]).as_deref(), Some("capture.attach_segment"));
+    assert_eq!(text_at(line, &["payload", "args", "segment"]), Some(format!("sha256:{segment}")));
     // The export is one entry and lists the same files.
     let headers = journal_headers(&dir);
     assert_eq!(headers.len(), 3);
