@@ -33,7 +33,7 @@ use fid_io_reg::{Budget, IoError, Position};
 use crate::read::{
     ascii, bad, build_heights, count, finite, height, once, per_metre, positive, truncated, Line, Lines, Meta,
 };
-use crate::{alloc_vec, checked_grid_cells, Profile1D, SurfaceFormat};
+use crate::{alloc_vec, checked_grid_cells, HeightSign, Profile1D, SurfaceFormat};
 
 const END_OF_RECORD: &[u8] = b"\x03";
 
@@ -226,5 +226,12 @@ pub fn parse_smd(bytes: &[u8], budget: &mut Budget) -> Result<Profile1D, IoError
         let v = at(if interleaved { 2 * i + 1 } else { first_z + i }).ok_or(truncated(bytes.len()))?;
         height(v * z.scale / z.per_metre, data_at)
     })?;
-    Ok(Profile1D { format: SurfaceFormat::Smd, dx_m, x_offset_m, heights_m, metadata: meta.0 })
+    Ok(Profile1D {
+        format: SurfaceFormat::Smd,
+        dx_m,
+        x_offset_m,
+        sign: HeightSign::Stated,
+        heights_m,
+        metadata: meta.0,
+    })
 }

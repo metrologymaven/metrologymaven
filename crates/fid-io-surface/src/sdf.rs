@@ -21,8 +21,14 @@
 //! - Void is `BAD` in ASCII, the smallest value of types 5 and 6, NaN of type 7, and 4294967295 of
 //!   type 2 (Zygo).
 //! - The data section ends with `*` in ASCII. A file without it is refused as truncated, because
-//!   the last number may be cut short. What follows is the free-form trailer and is not read.
-//! - The first point is the **top left** seen from above and profiles follow in Y: row 0 is the top.
+//!   the last number may be cut short.
+//! - What follows is the free-form trailer. It is not read, but ISO 25178-71:2012, 5.4 lets it say
+//!   that the data are inverted, and MetroPro writes every field of its own header there (page
+//!   12-24). A file that has one gives [`HeightSign::NotRead`] and `sdf.trailer` in the metadata.
+//!   Blank text, further `*` and a comment behind `*` are no trailer.
+//! - ISO 25178-71:2012, 5.1 makes the first point the **top left** seen from above, with the
+//!   profiles following in Y: row 0 is the top in `aISO-1.0` and `bISO-1.0`. Neither NIST nor Zygo
+//!   says so for `aBCR-1.0`, `bBCR-1.0` and `aB46-1.0`: [`RowOrder::FileOrderUnverified`].
 //! - One profile is a [`Profile1D`]; its Y scale may be zero, as in the files NIST publishes.
 
 use fid_io_reg::{Budget, IoError, Position};
@@ -30,7 +36,7 @@ use fid_io_reg::{Budget, IoError, Position};
 use crate::read::{
     ascii, bad, build_heights, byte_len, count, finite, height, once, positive, take, truncated, Line, Lines, Meta,
 };
-use crate::{checked_grid_cells, Profile1D, RowOrder, SurfaceData, SurfaceFormat, SurfaceMap};
+use crate::{checked_grid_cells, HeightSign, Profile1D, RowOrder, SurfaceData, SurfaceFormat, SurfaceMap};
 
 const BINARY_HEADER_LEN: usize = 81;
 
@@ -82,6 +88,7 @@ struct Header {
     z_scale: f64,
     data_type: DataType,
     data_at: usize,
+    iso: bool,
 }
 
 impl Header {
@@ -100,17 +107,32 @@ impl Header {
         Ok(n)
     }
 
-    fn data(self, heights_m: Vec<Option<f64>>, meta: Meta) -> SurfaceData {
+    /// The result; `trailer` is what follows the samples.
+    fn data(
+        self,
+        heights_m: Vec<Option<f64>>,
+        trailer: &[u8],
+        at: usize,
+        mut meta: Meta,
+        budget: &mut Budget,
+    ) -> Result<SurfaceData, IoError> {
+        let sign = if has_text(trailer) {
+            meta.put(budget, Position::byte(at as u64), "sdf.trailer", b"present, not read")?;
+            HeightSign::NotRead
+        } else {
+            HeightSign::Stated
+        };
         if self.ny == 1 {
-            return SurfaceData::Profile(Profile1D {
+            return Ok(SurfaceData::Profile(Profile1D {
                 format: self.format,
                 dx_m: self.dx_m,
                 x_offset_m: 0.0,
+                sign,
                 heights_m,
                 metadata: meta.0,
-            });
+            }));
         }
-        SurfaceData::Map(SurfaceMap {
+        Ok(SurfaceData::Map(SurfaceMap {
             format: self.format,
             nx: self.nx,
             ny: self.ny,
@@ -118,11 +140,21 @@ impl Header {
             dy_m: self.dy_m,
             x_offset_m: 0.0,
             y_offset_m: 0.0,
-            row_order: RowOrder::TopFirst,
+            row_order: if self.iso { RowOrder::TopFirst } else { RowOrder::FileOrderUnverified },
+            sign,
             heights_m,
             metadata: meta.0,
-        })
+        }))
     }
+}
+
+/// Whether a trailer holds anything but blanks (with NUL) and end marks. A comment on a line of its
+/// own counts: it may say what this reader must not miss.
+fn has_text(trailer: &[u8]) -> bool {
+    Lines::new(trailer).any(|line| {
+        let blank = line.bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace());
+        !blank && line.before(b';').trimmed() != b"*"
+    })
 }
 
 /// Parses an ISO 25178-71 ASCII or binary `.sdf` buffer.
@@ -217,6 +249,7 @@ fn parse_ascii(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceDa
         z_scale: dz.ok_or(missing("sdf_missing_zscale"))?,
         data_type: data_type.ok_or(missing("sdf_missing_datatype"))?,
         data_at,
+        iso,
     };
     if compression.unwrap_or(0) != 0 {
         return Err(missing("sdf_unsupported_compression"));
@@ -253,7 +286,11 @@ fn parse_ascii(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceDa
         height(raw * header.z_scale, at)
     })?;
     match words.next() {
-        Some((_, b"*")) => Ok(header.data(heights, meta)),
+        Some((at, b"*")) => {
+            // The rest of the line of the end mark belongs to what follows.
+            let at = usize::try_from(at.byte).unwrap_or(usize::MAX);
+            header.data(heights, bytes.get(at..).unwrap_or_default(), at, meta, budget)
+        }
         Some((at, _)) => Err(IoError::Malformed { at, reason: "sdf_surplus_samples" }),
         None => Err(truncated(bytes.len())),
     }
@@ -284,10 +321,14 @@ fn parse_binary(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceD
         z_scale: f64_at(62)?,
         data_type: DataType::new(u32::from(u8_at(79)?), iso, Position::byte(79))?,
         data_at: BINARY_HEADER_LEN,
+        iso,
     };
     let n = header.cells()?;
     let width = header.data_type.width();
-    crate::read::slice(bytes, header.data_at, byte_len(n, width, 42)?)?;
+    let size = byte_len(n, width, 42)?;
+    crate::read::slice(bytes, header.data_at, size)?;
+    // In bounds, as the slice is.
+    let end = header.data_at + size;
     let heights = build_heights(n, Position::byte(header.data_at as u64), budget, |i| {
         let off = header.data_at + i * width;
         let raw = match header.data_type {
@@ -310,7 +351,7 @@ fn parse_binary(bytes: &[u8], iso: bool, budget: &mut Budget) -> Result<SurfaceD
         };
         height(raw * header.z_scale, Position::byte(off as u64))
     })?;
-    Ok(header.data(heights, meta))
+    header.data(heights, bytes.get(end..).unwrap_or_default(), end, meta, budget)
 }
 
 /// Encodes a [`SurfaceMap`] as an ISO 25178-71 binary `bISO-1.0` file with data type 7 (64-bit

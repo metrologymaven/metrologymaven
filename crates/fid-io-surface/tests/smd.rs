@@ -57,7 +57,7 @@ fn all_three_orders_give_the_same_profile() {
     c.x_offset_m = 0.0;
     assert_eq!(
         c.canonical_digest().to_string(),
-        "sha256:5db350bff527de855d52d08c160e5cd28a4e4ed0bb55b5cb11f0f09a1ce55318"
+        "sha256:c42ece5aef3ffe388e9b0272ab245cefab9262fd1f96c840060d4c18b7a37f62"
     );
 }
 

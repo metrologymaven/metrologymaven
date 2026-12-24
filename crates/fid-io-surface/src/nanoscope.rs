@@ -21,7 +21,9 @@
 //! Left open by the documents `[unverified]`, and said in the metadata of the map:
 //! - the scale rests on those posts (`unverified.scale`);
 //! - the field names `Number of lines` and `@2:Image Data`, and that a name which starts with
-//!   `Height` marks heights, are in none of the pages above (`unverified.header_fields`);
+//!   `Height` marks heights, are in none of the pages above (`unverified.header_fields`). Only a
+//!   header that a user posted shows them,
+//!   <https://sourceforge.net/p/gwyddion/mailman/gwyddion-users/thread/584b7594-d777-e4e4-8291-67d48cf7d7df@utc.fr/>;
 //! - the direction of X for retrace images (`unverified.x_direction`);
 //! - `Z offset`, which neither way uses (`unverified.z_offset`, only when the image has one).
 //!
@@ -41,7 +43,7 @@ use fid_io_reg::{Budget, IoError, Position};
 use crate::read::{
     ascii, bad, build_heights, byte_len, count, height, once, per_metre, positive, take, truncated, Lines, Meta,
 };
-use crate::{checked_grid_cells, DecodeOptions, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap};
+use crate::{checked_grid_cells, DecodeOptions, HeightSign, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap};
 
 const AGREEMENT: f64 = 1e-4;
 
@@ -211,7 +213,10 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
     }
     let doubts: [(&str, &[u8]); 3] = [
         ("unverified.scale", b"both ways to the scale agree, but only public posts describe them, no vendor document"),
-        ("unverified.header_fields", b"no cited document names `Number of lines`, `@2:Image Data` or images called `Height`"),
+        (
+            "unverified.header_fields",
+            b"no cited document names `Number of lines`, `@2:Image Data` or images called `Height`",
+        ),
         ("unverified.x_direction", b"as stored; no document says how a retrace image runs"),
     ];
     for (key, text) in doubts {
@@ -240,6 +245,7 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
         x_offset_m: 0.0,
         y_offset_m: 0.0,
         row_order: RowOrder::TopFirst,
+        sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,
     })

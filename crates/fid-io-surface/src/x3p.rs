@@ -38,7 +38,7 @@ use fid_xml::{EventKind, XmlError, XmlReader};
 
 use crate::read::{bad, build_heights, byte_len, count, finite, height, positive, take, Meta};
 use crate::zip::Archive;
-use crate::{checked_grid_cells, md5, Profile1D, RowOrder, SurfaceData, SurfaceFormat, SurfaceMap};
+use crate::{checked_grid_cells, md5, HeightSign, Profile1D, RowOrder, SurfaceData, SurfaceFormat, SurfaceMap};
 
 const NAMESPACE: &str = "http://www.opengps.eu/2008/ISO5436_2";
 const MAX_XML: usize = 1 << 28;
@@ -343,6 +343,7 @@ pub fn parse_x3p(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceData, IoErr
             format: SurfaceFormat::X3p,
             dx_m: x.increment,
             x_offset_m: x.offset,
+            sign: HeightSign::Stated,
             heights_m,
             metadata: meta.0,
         }));
@@ -356,6 +357,7 @@ pub fn parse_x3p(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceData, IoErr
         x_offset_m: x.offset,
         y_offset_m: y.offset,
         row_order: if bottom_first { RowOrder::TopFirst } else { RowOrder::FileOrderUnverified },
+        sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,
     }))

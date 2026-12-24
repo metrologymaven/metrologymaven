@@ -57,10 +57,10 @@ fn binary_files_of_all_three_header_formats() {
     // Where the header keeps the sign of the data is not documented, and the map says so.
     let sign = map(read(&format_2()).unwrap()).metadata["zygo.data_sign"].as_display().to_string();
     assert!(sign.starts_with("not read"), "{sign}");
-    check(map(read(&format_2()).unwrap()), SurfaceFormat::ZygoDat);
+    check_map_without_sign(map(read(&format_2()).unwrap()), SurfaceFormat::ZygoDat);
     let scaled = |by: i32| PHASE.map(|v| if v == VOID { i32::MAX } else { v * by });
-    check(map(read(&dat(0x881B_036F, 1, 834, 1, &scaled(8))).unwrap()), SurfaceFormat::ZygoDat);
-    check(map(read(&dat(0x881B_0371, 3, 4096, 2, &scaled(32))).unwrap()), SurfaceFormat::ZygoDat);
+    check_map_without_sign(map(read(&dat(0x881B_036F, 1, 834, 1, &scaled(8))).unwrap()), SurfaceFormat::ZygoDat);
+    check_map_without_sign(map(read(&dat(0x881B_0371, 3, 4096, 2, &scaled(32))).unwrap()), SurfaceFormat::ZygoDat);
 }
 
 #[test]

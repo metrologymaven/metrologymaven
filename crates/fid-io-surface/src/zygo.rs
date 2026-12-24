@@ -22,8 +22,8 @@
 //!   give the pitch ([`crate::DecodeOptions::lateral_pitch_m`]).
 //! - `DataSign` 1 means "inverted", but the guide does not say whether the stored numbers have been
 //!   turned already, so a peak could be a valley. ASCII and XYZ files with the flag are refused. The
-//!   guide does not say where the binary header keeps the flag: the metadata of every `.dat` map
-//!   says that it was not read.
+//!   guide does not say where the binary header keeps the flag: every `.dat` map has
+//!   [`HeightSign::NotRead`], and its metadata says why.
 //! - The XYZ example counts 412 columns and 413 rows where its header line says `413 412`. The
 //!   coordinates of the points decide; the header may name the two sizes in either order.
 
@@ -32,7 +32,7 @@ use fid_io_reg::{Budget, IoError, Position};
 use crate::read::{
     ascii, bad, build_heights, byte_len, count, finite, height, positive, take, truncated, Line, Lines, Meta,
 };
-use crate::{checked_grid_cells, DecodeOptions, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap};
+use crate::{checked_grid_cells, DecodeOptions, HeightSign, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap};
 
 /// Phase values from here on mark an invalid point.
 const VOID_FROM: i64 = 2_147_483_640;
@@ -52,6 +52,7 @@ struct Grid {
     ny: u32,
     pitch: [f64; 2],
     origin: [u32; 2],
+    sign: HeightSign,
 }
 
 impl Grid {
@@ -71,6 +72,7 @@ impl Grid {
             x_offset_m,
             y_offset_m,
             row_order: RowOrder::TopFirst,
+            sign: self.sign,
             heights_m,
             metadata: meta.0,
         })
@@ -146,7 +148,11 @@ pub fn parse_dat(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
         }
         height(f64::from(v) * (w * s * o / r), Position::byte(off as u64))
     })?;
-    Grid { nx, ny, pitch, origin: [u16_at(64)?, u16_at(66)?] }.map(SurfaceFormat::ZygoDat, heights, meta)
+    Grid { nx, ny, pitch, origin: [u16_at(64)?, u16_at(66)?], sign: HeightSign::NotRead }.map(
+        SurfaceFormat::ZygoDat,
+        heights,
+        meta,
+    )
 }
 
 /// What the ASCII and XYZ headers say.
@@ -269,7 +275,7 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
         Some((at, _)) => return Err(IoError::Malformed { at, reason: "zygo_surplus_data" }.into()),
         None => return Err(truncated(bytes.len()).into()),
     }
-    Grid { nx, ny, pitch: h.pitch, origin: h.origin }.map(format, heights, h.meta)
+    Grid { nx, ny, pitch: h.pitch, origin: h.origin, sign: HeightSign::Stated }.map(format, heights, h.meta)
 }
 
 /// Column, row and the rest of an XYZ line.
@@ -334,5 +340,5 @@ pub fn parse_xyz(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     if end.trimmed() != b"#" {
         return Err(IoError::Malformed { at: end.at(), reason: "zygo_surplus_data" }.into());
     }
-    Grid { nx, ny, pitch: h.pitch, origin: h.origin }.map(format, heights, h.meta)
+    Grid { nx, ny, pitch: h.pitch, origin: h.origin, sign: HeightSign::Stated }.map(format, heights, h.meta)
 }

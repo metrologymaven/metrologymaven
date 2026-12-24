@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use fid_io_reg::LimitRequest;
 use fid_io_surface::sdf::{parse_sdf, write_sdf_binary_f64};
-use fid_io_surface::{RowOrder, SurfaceData, SurfaceError, SurfaceFormat};
+use fid_io_surface::{HeightSign, RowOrder, SurfaceData, SurfaceError, SurfaceFormat};
 
 fn read(bytes: &[u8]) -> Result<SurfaceData, SurfaceError> {
     decode(bytes, "a.sdf")
@@ -31,8 +31,7 @@ fn iso_ascii() -> String {
         "2 4 6 ; first profile\r\n",
         "8 BAD -12\r\n",
         "*\r\n",
-        "operator = somebody\r\n",
-        "*\r\n"
+        "* ; End Of File\r\n"
     )
     .to_string()
 }
@@ -169,4 +168,46 @@ fn preview_stats_skip_voids() {
     let stats = map(read(&int16()).unwrap()).preview_stats().unwrap();
     assert_eq!((stats.valid_count, stats.void_count), (5, 1));
     assert_eq!(stats.sz_preview_m, 10.0);
+}
+
+fn meta(data: SurfaceData, key: &str) -> Option<String> {
+    map(data).metadata.get(key).map(|v| v.as_display().to_string())
+}
+
+#[test]
+fn a_trailer_is_named() {
+    assert_eq!(meta(read(iso_ascii().as_bytes()).unwrap(), "sdf.trailer"), None);
+    assert_eq!(meta(read(&int16()).unwrap(), "sdf.trailer"), None);
+    let long = "* ; End Of File";
+    for trailer in ["data_sign = 1\r\n*", "; inverted\r\n*", "\r\n  x"] {
+        let text = iso_ascii().replace(long, trailer);
+        assert_eq!(meta(read(text.as_bytes()).unwrap(), "sdf.trailer").as_deref(), Some("present, not read"));
+        let bytes = [int16(), trailer.into()].concat();
+        assert_eq!(meta(read(&bytes).unwrap(), "sdf.trailer").as_deref(), Some("present, not read"));
+        check_map_without_sign(map(read(text.as_bytes()).unwrap()), SurfaceFormat::SdfAscii);
+        check_map_without_sign(map(read(&bytes).unwrap()), SurfaceFormat::SdfBinary);
+    }
+    // Blanks, NUL and end marks are no trailer.
+    let padded = [int16(), b"\0\0 \r\n*\r\n".to_vec()].concat();
+    check_map(map(read(&padded).unwrap()), SurfaceFormat::SdfBinary, RowOrder::TopFirst);
+    let one = iso_ascii().replace("Profiles = 2", "Profiles = 1").replace("8 BAD -12\r\n", "");
+    assert_eq!(profile(read(one.as_bytes()).unwrap()).sign, HeightSign::Stated);
+    let one = profile(read(one.replace(long, "x = 1").as_bytes()).unwrap());
+    assert_eq!((one.sign, one.metadata.contains_key("sdf.trailer")), (HeightSign::NotRead, true));
+    // Text on the line of the end mark is no comment.
+    let text = iso_ascii().replace("-12\r\n*\r\n", "-12\r\n* data_sign = 1\r\n");
+    assert_eq!(meta(read(text.as_bytes()).unwrap(), "sdf.trailer").as_deref(), Some("present, not read"));
+}
+
+#[test]
+fn only_the_iso_versions_fix_the_first_row() {
+    let order = |bytes: &[u8]| map(read(bytes).unwrap()).row_order;
+    assert_eq!(order(iso_ascii().as_bytes()), RowOrder::TopFirst);
+    assert_eq!(order(&int16()), RowOrder::TopFirst);
+    for version in ["aBCR-1.0", "aB46-1.0"] {
+        assert_eq!(order(iso_ascii().replace("aISO-1.0", version).as_bytes()), RowOrder::FileOrderUnverified);
+    }
+    let mut old = int16();
+    old[..8].copy_from_slice(b"bBCR-1.0");
+    assert_eq!(order(&old), RowOrder::FileOrderUnverified);
 }

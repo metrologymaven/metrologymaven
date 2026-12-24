@@ -24,7 +24,7 @@
 use fid_io_reg::{Budget, IoError, Position};
 
 use crate::read::{bad, build_heights, byte_len, count, finite, height, once, per_metre, positive, take, Meta};
-use crate::{alloc_vec, checked_grid_cells, RowOrder, SurfaceFormat, SurfaceMap};
+use crate::{alloc_vec, checked_grid_cells, HeightSign, RowOrder, SurfaceFormat, SurfaceMap};
 
 const NM_PER_M: f64 = 1e9;
 const DEFAULT_HEADER_CHARS: usize = 2048;
@@ -227,6 +227,7 @@ pub fn parse_bcr(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoErro
         x_offset_m,
         y_offset_m,
         row_order: RowOrder::FileOrderUnverified,
+        sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,
     })

@@ -24,7 +24,9 @@
 use fid_io_reg::{Budget, IoError, Position};
 
 use crate::read::{ascii, bad, build_heights, count, finite, height, once, positive, truncated, Line, Lines, Meta};
-use crate::{alloc_vec, checked_grid_cells, DecodeOptions, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap};
+use crate::{
+    alloc_vec, checked_grid_cells, DecodeOptions, HeightSign, RowOrder, SurfaceError, SurfaceFormat, SurfaceMap,
+};
 
 fn cells<'a>(line: &Line<'a>) -> impl Iterator<Item = (Position, &'a [u8])> + 'a {
     line.fields(|b| b == b',' || b == b'\t').map(|(at, f)| (at, f.trim_ascii()))
@@ -138,6 +140,7 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
         x_offset_m: 0.0,
         y_offset_m: 0.0,
         row_order: RowOrder::FileOrderUnverified,
+        sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,
     })

@@ -27,7 +27,7 @@
 use fid_io_reg::{Budget, IoError, Position};
 
 use crate::read::{bad, build_heights, byte_len, height, once, slice, take, truncated, Meta};
-use crate::{checked_grid_cells, RowOrder, SurfaceFormat, SurfaceMap};
+use crate::{checked_grid_cells, HeightSign, RowOrder, SurfaceFormat, SurfaceMap};
 
 /// The bytes `start..end` of the file as a sequence of components.
 #[derive(Clone, Copy)]
@@ -267,6 +267,7 @@ pub fn parse_gwy(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoErro
         x_offset_m: f.x_offset_m,
         y_offset_m: f.y_offset_m,
         row_order: RowOrder::TopFirst,
+        sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,
     })

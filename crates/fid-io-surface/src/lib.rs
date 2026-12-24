@@ -21,8 +21,8 @@
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Each module names
 //! its document and marks what the document leaves open with `[unverified]`. A doubt that touches
-//! the numbers of a map or profile goes with it: as a typed field ([`SurfaceMap::row_order`]) or
-//! as a metadata entry whose key starts with `unverified.`.
+//! the numbers of a map or profile goes with it: as a typed field ([`SurfaceMap::row_order`],
+//! [`SurfaceMap::sign`]) or as a metadata entry whose key starts with `unverified.`.
 //!
 //! # Orientation
 //! [`SurfaceMap::heights_m`] is row-major, X fastest, X to the right. Row 0 is the **top row seen
@@ -157,6 +157,27 @@ impl RowOrder {
     }
 }
 
+/// Whether the sign of the heights is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HeightSign {
+    /// The heights have the sign the file gives them, and no place where this format may say
+    /// "inverted" was left unread.
+    Stated,
+    /// The format has a place where the file may say that the data are inverted, and this reader
+    /// does not read it: peaks and valleys may be exchanged. Do not use such heights where the
+    /// sign matters without asking for it.
+    NotRead,
+}
+
+impl HeightSign {
+    const fn tag(self) -> u8 {
+        match self {
+            HeightSign::Stated => 0,
+            HeightSign::NotRead => 1,
+        }
+    }
+}
+
 /// Caller-supplied facts that some files do not carry in a documented way.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct DecodeOptions {
@@ -197,6 +218,8 @@ pub struct SurfaceMap {
     pub y_offset_m: f64,
     /// Which row [`Self::heights_m`] starts with.
     pub row_order: RowOrder,
+    /// Whether the sign of the heights is known.
+    pub sign: HeightSign,
     /// Row-major height samples in metres (`len == nx * ny`). `None` denotes an invalid/void pixel.
     pub heights_m: Vec<Option<f64>>,
     /// Untrusted file-derived provenance metadata (sorted by key for determinism).
@@ -231,7 +254,8 @@ impl SurfaceMap {
     /// Computes the deterministic `D0` canonical ingest digest (`fid-kci::kci::Sha256`, `D-062`).
     ///
     /// The source format is not part of the digest: the same map with the same metadata has the
-    /// same digest whichever file format it came from.
+    /// same digest whichever file format it came from. The row order and the state of the sign are
+    /// part of it, because the same numbers mean another surface when either is unknown.
     pub fn canonical_digest(&self) -> Digest {
         let mut h = Sha256::new();
         h.update(MAP_DIGEST_TAG);
@@ -241,7 +265,7 @@ impl SurfaceMap {
         h.update(&norm_zero(self.dy_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.x_offset_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.y_offset_m).to_bits().to_le_bytes());
-        h.update(&[self.row_order.tag()]);
+        h.update(&[self.row_order.tag(), self.sign.tag()]);
         hash_heights(&mut h, &self.heights_m);
         hash_metadata(&mut h, &self.metadata);
         Digest::from_bytes(h.finish())
@@ -312,6 +336,8 @@ pub struct Profile1D {
     /// also when it states one in a way no document settles: the metadata then has the key
     /// `unverified.x_offset`.
     pub x_offset_m: f64,
+    /// Whether the sign of the heights is known.
+    pub sign: HeightSign,
     /// Height samples along the trace in metres (`None` = invalid/drop-out).
     pub heights_m: Vec<Option<f64>>,
     /// Untrusted file-derived provenance metadata.
@@ -327,6 +353,7 @@ impl Profile1D {
         h.update(PROFILE_DIGEST_TAG);
         h.update(&norm_zero(self.dx_m).to_bits().to_le_bytes());
         h.update(&norm_zero(self.x_offset_m).to_bits().to_le_bytes());
+        h.update(&[self.sign.tag()]);
         hash_heights(&mut h, &self.heights_m);
         hash_metadata(&mut h, &self.metadata);
         Digest::from_bytes(h.finish())
