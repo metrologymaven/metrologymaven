@@ -17,7 +17,11 @@ const OWN_UNITS: [(&str, &str); 3] = [
 ];
 
 /// The commands with a unit that is not for the numbers beside it, which are in SI units, each with what it is for.
-const FOR_ANOTHER: [(&str, &str); 2] = [
+const FOR_ANOTHER: [(&str, &str); 3] = [
+    (
+        "check.eval_distance@1",
+        "`authored_unit` is that of a second value in the answer; the sizes name theirs by the key",
+    ),
     ("export.cad_step@1", "`unit` is that of the file; margin and extents state their own"),
     ("geo.create_point_set@1", "`unit` is that of the text in `coordinates`; it is refused beside `points`"),
 ];
@@ -83,6 +87,46 @@ fn is_number(o: &BTreeMap<String, CValue>) -> bool {
     }
 }
 
+/// The one form in which a value may stand in another unit than the SI one: a closed object with exactly one member,
+/// `mm`, `deg` or `number`, that is a number or a list of numbers of fixed length. Its key says the unit, so nobody can
+/// take it for another. An `x-unit` has to agree with the key; an input has none, because a handler gets a number with
+/// its own unit in SI, whatever the key says, and has to look at how it was entered.
+fn key_is_the_unit(o: &BTreeMap<String, CValue>) -> bool {
+    let is = |o: &BTreeMap<String, CValue>, key: &str, n: f64| matches!(o.get(key), Some(CValue::Num(x)) if *x == n);
+    let object = match o.get("type") {
+        Some(CValue::Str(t)) => t == "object",
+        Some(CValue::Arr(all)) => all.iter().all(|t| matches!(t, CValue::Str(t) if t == "object" || t == "null")),
+        _ => false,
+    };
+    let closed = matches!(o.get("additionalProperties"), Some(CValue::Bool(false)));
+    let Some(CValue::Obj(members)) = o.get("properties") else { return false };
+    let needed = matches!(o.get("required"), Some(CValue::Arr(names)) if names.len() == 1);
+    let one = is(o, "minProperties", 1.0) && is(o, "maxProperties", 1.0) || members.len() == 1 && needed;
+    let says = |(key, v): (&String, &CValue)| {
+        let (kind, unit) = match key.as_str() {
+            "mm" => ("length", "mm"),
+            "deg" => ("angle", "deg"),
+            "number" => ("dimensionless", "1"),
+            _ => return false,
+        };
+        let CValue::Obj(v) = v else { return false };
+        let number = match (text(v, "type"), v.get("items")) {
+            (Some("array"), Some(CValue::Obj(items))) => {
+                let fixed = matches!((v.get("minItems"), v.get("maxItems")), (Some(a), Some(b)) if a == b);
+                if !fixed {
+                    return false;
+                }
+                items
+            }
+            _ => v,
+        };
+        text(number, "type") == Some("number")
+            && text(number, "x-quantity") == Some(kind)
+            && text(number, "x-unit").is_none_or(|u| u == unit)
+    };
+    object && closed && one && !members.is_empty() && members.iter().all(says)
+}
+
 /// What is wrong with a schema, at any depth. `unit` is the one that the key above names.
 fn faults(v: &CValue, at: &str, unit: Option<(&str, &'static str)>, out: &mut Vec<String>) {
     let o = match v {
@@ -93,6 +137,9 @@ fn faults(v: &CValue, at: &str, unit: Option<(&str, &'static str)>, out: &mut Ve
         }
         _ => return,
     };
+    if key_is_the_unit(o) {
+        return;
+    }
     let kind = text(o, "x-quantity");
     if let Some(kind) = kind {
         match (si(kind), text(o, "x-unit")) {
@@ -215,4 +262,51 @@ fn a_trap_is_found() {
     let beside =
         parse(format!(r#"{{"properties":{{"length_unit":{{"type":"string"}},"x":{m}}}}}"#).as_bytes()).unwrap();
     assert_eq!(units_beside(&beside), ["length_unit"]);
+}
+
+/// `{"mm": 0.05}` is allowed in exactly this form, and each thing that makes it unclear is still refused.
+#[test]
+fn a_key_that_is_the_unit_is_allowed_in_one_closed_form() {
+    let of = |schema: &str| {
+        let text = format!(r#"{{"properties":{{"a":{{"items":{schema}}}}}}}"#);
+        let mut out = Vec::new();
+        faults(&parse(text.as_bytes()).unwrap(), "", None, &mut out);
+        out
+    };
+    let number = |kind: &str, more: &str| format!(r#"{{"type":"number","x-quantity":"{kind}"{more}}}"#);
+    let object = |members: &str, more: &str| format!(r#"{{"type":"object","properties":{{{members}}}{more}}}"#);
+    let one = r#","additionalProperties":false,"minProperties":1,"maxProperties":1"#;
+    let named = r#","additionalProperties":false,"required":["mm"]"#;
+    let (mm, deg) = (number("length", ""), number("angle", ""));
+    let said = number("length", r#","x-unit":"mm""#);
+    let list = |item: &str, more: &str| format!(r#"{{"type":"array","items":{item}{more}}}"#);
+    let three = r#","minItems":3,"maxItems":3"#;
+    let plain = number("dimensionless", "");
+    for good in [
+        object(&format!(r#""mm":{mm}"#), one),
+        object(&format!(r#""mm":{said}"#), named),
+        object(&format!(r#""mm":{mm},"deg":{deg},"number":{plain}"#), one),
+        object(&format!(r#""mm":{}"#, list(&said, three)), named),
+    ] {
+        assert_eq!(of(&good), Vec::<String>::new(), "{good}");
+    }
+    let metres = number("length", r#","x-unit":"m""#);
+    for bad in [
+        // The unit is another one than the key says.
+        object(&format!(r#""mm":{metres}"#), one),
+        object(&format!(r#""mm":{}"#, list(&metres, three)), named),
+        object(&format!(r#""mm":{deg}"#), one),
+        // A number of millimetres that stands alone.
+        said.clone(),
+        // Two keys at once, or none.
+        object(&format!(r#""mm":{mm},"deg":{deg}"#), r#","additionalProperties":false"#),
+        object(&format!(r#""mm":{mm}"#), r#","additionalProperties":false"#),
+        // Something else may stand beside it.
+        object(&format!(r#""mm":{mm}"#), r#","minProperties":1,"maxProperties":1"#),
+        object(&format!(r#""mm":{mm},"gap":{{"type":"string"}}"#), one),
+        // Nobody knows how many there are.
+        object(&format!(r#""mm":{}"#, list(&said, "")), named),
+    ] {
+        assert!(!of(&bad).is_empty(), "{bad}");
+    }
 }

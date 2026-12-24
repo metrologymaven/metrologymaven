@@ -52,7 +52,7 @@ With the real program:
 - **AC-1** Given a user of inches and radians, when a point is built with `--x 1.000in --z "0.300 mm"`, then the journal keeps `1.000` with `in` and `0.300` with `mm`.
 - **AC-2** Given a user of millimetres and degrees who types the same, then the journal keeps the same parameters.
 - **AC-3** (error path) Given a user of inches who types `--x 1`, then the command is refused with `Say the unit: 1mm or 1in`, and the journal has no new entry.
-- **AC-4** Given the parameter and result schemas of every command of the program, then each length, area and angle has its SI unit, and a number under a key that names a unit is in that unit; a command whose plain numbers are in another unit is on a list with the reason.
+- **AC-4** Given the parameter and result schemas of every command of the program, then each length, area and angle has its SI unit, and a number under a key that names a unit is in that unit; a command whose plain numbers are in another unit is on a list with the reason. The one form that needs no place on the list is a closed object with exactly one key, `mm`, `deg` or `number`, and under it a number or a list of numbers of fixed length, where an `x-unit`, if there is one, agrees with the key.
 - **AC-5** Given each command on that list, when the same length is entered as a plain number and with its unit, in two units, then the results are the same.
 
 ## Design
@@ -76,6 +76,7 @@ None; the values are written in the test (`crates/fid-compose/tests/units_invari
 ## Open questions
 
 - The forms of the app are not built from this leaf. A field that shows its unit may take a number without one; `VIZ.SHELL.PALETTE.FORMS` says so for its fields and stores the unit that was shown.
+- **Settled 2026-12-23:** `{"mm": 0.05}` is no trap, because the key says the unit, and the values of `check.*` are in this form. Everything beside it stays refused: two keys, an open object, an `x-unit` that says another unit than the key, a number of millimetres that stands alone, a list of open length. An input in this form has no `x-unit`: a number that was entered with a unit of its own reaches the handler in SI, and the handler has to look at how it was entered (REQ-I18N.UNITS.INPUT-004).
 - **Settled 2026-12-22:** on the command line a length, an area or an angle without a unit is refused, except zero (REQ-AUTO.CLI.ARGS-008 and REQ-AUTO.CLI.ARGS-009). Neither SI nor the setting is taken for it, since a script would then mean another length for another user. JSON stays in the units of its schema.
 
 ## Children
