@@ -56,7 +56,8 @@ RULES = {
                               'angle_param = "half_angle"')},
 }
 LIMITS = {"centre": "2e-5", "direction": "1e-3", "half_angle": "1e-3", "point": "2e-5", "radius": "2e-5", "rms": "1e-5"}
-CALLS = {name: (algorithm, of, constraints, seed) for name, algorithm, of, constraints, seed in asm.CASES}
+# None of these fits has settings, the sixth member of some cases.
+CALLS = {case[0]: case[1:5] for case in asm.CASES}
 
 
 def value(x):
