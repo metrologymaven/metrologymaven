@@ -120,19 +120,19 @@ pub fn parse_dat(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     let (s, w, o) = (factor(164)?, factor(168)?, factor(176)?);
     let r = counts_per_fringe(header_format, u16_at(218)?).ok_or(bad(218, "zygo_bad_phase_res"))?;
     let pitch = options.required_pitch(SurfaceFormat::ZygoDat)?;
+    // The intensity matrix lies inside the file, so neither sum can overflow after its check.
+    crate::read::slice(bytes, header, intensity)?;
     let start = header + intensity;
+    crate::read::slice(bytes, start, phase)?;
     let end = start + phase;
 
     let mut meta = Meta::default();
-    match bytes.get(end..) {
-        None => return Err(truncated(bytes.len()).into()),
-        Some([]) => {}
-        Some(rest) => {
-            if signature(rest)?.is_none() {
-                return Err(bad(end, "zygo_surplus_data").into());
-            }
-            meta.put(budget, Position::byte(end as u64), "zygo.further_data_sets", b"present, not read")?;
+    let rest = bytes.get(end..).unwrap_or_default();
+    if !rest.is_empty() {
+        if signature(rest)?.is_none() {
+            return Err(bad(end, "zygo_surplus_data").into());
         }
+        meta.put(budget, Position::byte(end as u64), "zygo.further_data_sets", b"present, not read")?;
     }
     let heights = build_heights(n, Position::byte(start as u64), budget, |i| {
         let off = start + i * 4;
