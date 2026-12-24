@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | DXF, ASCII | group `0` with `SECTION` after optional `999` comments | see [`crate::dxf`] |
 //! | DXF, binary | the 22-byte sentinel | see [`crate::dxf`] |
+//! | VDA-FS | first line `name = HEADER / n` | see [`crate::vda_fs`] |
 //! | CALYPSO | file names `*_chr.txt`, `*_hdr.txt`, `*_fet.txt`; first column `planid` | see [`crate::calypso`] |
 //! | FARO `.fls` | OLE2 compound file, together with the extension | PRONOM `fmt/1397`, <https://www.nationalarchives.gov.uk/PRONOM/fmt/1397> |
 //!
@@ -166,6 +167,9 @@ fn text_signature(head: &[u8]) -> Option<DimFormat> {
         return Some(DimFormat::AutoCadDxf);
     }
     let first = Lines::new(head).find(|l| !l.bytes.trim_ascii().is_empty())?;
+    if crate::vda_fs::header_line_count(first.bytes).is_some() {
+        return Some(DimFormat::VdaFs);
+    }
     if first.bytes.starts_with(b"planid\t") {
         return Some(DimFormat::ZeissCalypsoTable);
     }

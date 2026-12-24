@@ -17,6 +17,7 @@
 //! |---|---|---|
 //! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
 //! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
+//! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CIRCLE`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
 //! | ZEISS CALYPSO `*_chr.txt` | characteristics table; column names `[unverified]` | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
@@ -30,6 +31,7 @@ pub mod geometry;
 pub mod leica;
 mod text;
 mod units;
+pub mod vda_fs;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -438,6 +440,7 @@ pub fn decode_dimensional_with(
             Err(DimError::UnsupportedVariant { format: DimFormat::ZeissCalypsoTable, variant })
         }
         DimFormat::AutoCadDxf => Ok(DimDocument::Geometry(dxf::parse_dxf(bytes, options, budget)?)),
+        DimFormat::VdaFs => Ok(DimDocument::Geometry(vda_fs::parse_vda_fs(bytes, options, budget)?)),
         fmt if fmt.requires_plugin() => Err(DimError::PluginRequired(fmt)),
         fmt => Err(DimError::UnimplementedFormat(fmt)),
     }

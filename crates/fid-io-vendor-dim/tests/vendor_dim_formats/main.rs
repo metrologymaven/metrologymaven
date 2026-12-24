@@ -6,6 +6,7 @@ mod calypso;
 mod detect;
 mod dxf;
 mod leica;
+mod vda_fs;
 
 use fid_io_reg::{Budget, IoError, LimitRequest, Principal, UntrustedText};
 use fid_io_vendor_dim::{

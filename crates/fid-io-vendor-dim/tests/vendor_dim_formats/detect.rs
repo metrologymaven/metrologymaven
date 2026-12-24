@@ -11,6 +11,7 @@ fn documented_signatures_win_over_the_name() {
         ("0\nSECTION\n2\nHEADER\n", DimFormat::AutoCadDxf),
         ("999\r\nwritten by hand\r\n  0\r\nSECTION\r\n", DimFormat::AutoCadDxf),
         ("AutoCAD Binary DXF\r\n\u{1a}\0", DimFormat::AutoCadDxf),
+        ("PART = HEADER / 20\n", DimFormat::VdaFs),
         ("planid\tpartnb\tid\n", DimFormat::ZeissCalypsoTable),
     ] {
         assert_eq!(found(text.as_bytes(), None), Some((format, true)), "{text:?}");
