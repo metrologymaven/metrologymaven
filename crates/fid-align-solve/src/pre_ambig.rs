@@ -1057,7 +1057,7 @@ fn hex(x: f64) -> String {
 }
 
 /// The canonical pose bytes (module rule 6).
-fn pose_bytes(p: &Rigid) -> [u8; 96] {
+pub(crate) fn pose_bytes(p: &Rigid) -> [u8; 96] {
     let mut out = [0u8; 96];
     let r = p.r();
     let t = p.t();

@@ -800,9 +800,10 @@ impl Policy {
 
 // ------------------------------------------------------------------ one state
 
-struct Ctx<'a, 'r, 's, 'b> {
+struct Ctx<'a, 'r, 's, 'b, 'e> {
     params: &'a BestfitParams<'a>,
     reference: Reference<'r, 's, 'b>,
+    external_prepared: Option<&'e PreparedRef<'r, 's, 'b, 'a>>,
     prepared: Option<PreparedRef<'r, 's, 'b, 'a>>,
     n_measured: usize,
     /// In-scope measured indices, ascending.
@@ -919,7 +920,7 @@ fn signed_distance(y: &V3, q: &V3, n: &V3, dist: f64) -> f64 {
 }
 
 fn evaluate(
-    ctx: &mut Ctx<'_, '_, '_, '_>,
+    ctx: &mut Ctx<'_, '_, '_, '_, '_>,
     lin: Linearisation,
     iteration: u64,
     hints: Option<(&[u64], &[bool])>,
@@ -961,12 +962,17 @@ fn evaluate(
         pol.check_floor(floor, Some(iteration))?;
     }
     // 3. Correspondences (lazily prepare reference on iteration 0 to preserve refusal order).
-    if ctx.prepared.is_none() {
-        let prep = PreparedRef::new(p.frame, ctx.reference, p.scope.patches)
-            .map_err(|error| BestfitError::Corr { iteration, error })?;
-        ctx.prepared = Some(prep);
-    }
-    let prepared = ctx.prepared.as_ref().ok_or(BestfitError::Internal("prepared ref"))?;
+    let prepared = match ctx.external_prepared {
+        Some(ext) => ext,
+        None => {
+            if ctx.prepared.is_none() {
+                let prep = PreparedRef::new(p.frame, ctx.reference, p.scope.patches)
+                    .map_err(|error| BestfitError::Corr { iteration, error })?;
+                ctx.prepared = Some(prep);
+            }
+            ctx.prepared.as_ref().ok_or(BestfitError::Internal("prepared ref"))?
+        }
+    };
     let corr =
         correspond_prepared(&moved, prepared, p.max_corr_distance, p.threads, hints, cancel).map_err(|e| match e {
             CorrError::Cancelled => BestfitError::Cancelled { iteration },
@@ -1103,7 +1109,7 @@ type ParameterSystem = (Vec<f64>, f64, Option<Vec<V3>>);
 
 #[allow(clippy::too_many_arguments)]
 fn build_parameter_system(
-    ctx: &mut Ctx<'_, '_, '_, '_>,
+    ctx: &mut Ctx<'_, '_, '_, '_, '_>,
     lin: &Linearisation,
     moved: &[V3],
     c: &super::Correspondences,
@@ -1658,7 +1664,7 @@ fn solve_step(st: &mut State, iteration: u64) -> Result<[f64; 6], BestfitError> 
 /// Refuses an unobservable step; returns the diagnostics' other warning (`ill_conditioned`).
 fn check_observable(
     st: &mut State,
-    ctx: &mut Ctx<'_, '_, '_, '_>,
+    ctx: &mut Ctx<'_, '_, '_, '_, '_>,
     cs: &ConstraintSet,
     threshold: Threshold,
     iteration: u64,
@@ -1725,7 +1731,7 @@ fn reason(code: &str) -> Result<Disposition, BestfitError> {
     Ok(Disposition::Rejected(RejectReason::new(code).map_err(BestfitError::Report)?))
 }
 
-fn build_report(ctx: &Ctx<'_, '_, '_, '_>, st: &State) -> Result<ResidualReport, BestfitError> {
+fn build_report(ctx: &Ctx<'_, '_, '_, '_, '_>, st: &State) -> Result<ResidualReport, BestfitError> {
     let all = ctx.params.constraints.combined_weights();
     let weighted = all.iter().all(|w| *w > 0.0);
     let c = st.corr.correspondences();
@@ -1804,6 +1810,18 @@ pub fn bestfit(
     params: &BestfitParams<'_>,
     cancel: &AtomicBool,
 ) -> Result<BestfitOutput, BestfitError> {
+    bestfit_with_prepared(measured, reference, None, params, cancel)
+}
+
+/// Same as [`bestfit`], reusing a pre-validated [`PreparedRef`] built for `params.frame` and
+/// `params.scope.patches`. Bit-identical to [`bestfit`].
+pub(crate) fn bestfit_with_prepared<'a, 'r, 's, 'b>(
+    measured: &PointSet,
+    reference: Reference<'r, 's, 'b>,
+    external_prepared: Option<&PreparedRef<'r, 's, 'b, 'a>>,
+    params: &'a BestfitParams<'a>,
+    cancel: &AtomicBool,
+) -> Result<BestfitOutput, BestfitError> {
     let cs = params.constraints;
     // 1. Counts.
     let n_measured = usize::try_from(measured.len())
@@ -1858,6 +1876,7 @@ pub fn bestfit(
     let mut ctx = Ctx {
         params,
         reference,
+        external_prepared,
         prepared: None,
         n_measured,
         scope,
