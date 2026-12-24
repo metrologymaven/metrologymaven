@@ -559,6 +559,13 @@ fn ac7_more_than_a_call_and_a_newer_form() {
     let trust = commands().find(|c| c.primitive.slug() == "cylinder" && c.method == Method::MaximumInscribed).unwrap();
     let got = one(Journal::of(&points, &fitted(trust, &state, &[("tr_fraction", n(0.5))])).judged(&mut kernel));
     assert_eq!(*cannot(&got), Reason::MoreThanACall("params.trust_region".into()));
+    // The kernel takes it in one call by now; only this module does not.
+    let not_yet = "This version of the program cannot calculate this kind of fit again.";
+    assert_eq!(cannot(&got).sentence(), not_yet);
+    for what in ["tangent", "params.tangent"] {
+        assert_eq!(Reason::MoreThanACall(what.into()).sentence(), not_yet);
+    }
+    assert_ne!(Reason::MoreThanACall("rejection".into()).sentence(), not_yet);
     for (at_, key) in [("value", "zeta"), ("value.params", "zeta"), ("value.params.nlls", "zeta")] {
         let mut j = cylinder();
         let CValue::Obj(o) = at(j.event(1), at_) else { panic!() };

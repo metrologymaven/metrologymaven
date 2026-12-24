@@ -68,6 +68,9 @@ const MORE_THAN_A_CALL: [&str; 10] = [
     "tangent",
     "trust_region",
 ];
+/// Those of [`MORE_THAN_A_CALL`] that the kernel takes in one call by now (`fit-settings@1`), which this module does not
+/// translate: the settings of the inscribed and the tangential fits.
+const NOT_YET: [&str; 3] = ["params.tangent", "params.trust_region", "tangent"];
 /// The limit of a paraboloid's focal length (`params.dish.focal_cond_limit`) that the kernel's own call has.
 const FOCAL_COND_LIMIT: f64 = 0.05;
 /// Members that the application adds and the output of the kernel does not have.
@@ -173,6 +176,9 @@ impl Reason {
             Reason::EntryMissing => "The step that made this value is not in the package.".into(),
             Reason::EventsUnread => "The record of the step that made this value is missing or was changed.".into(),
             Reason::PointsMissing => "The points of this value are not in the package.".into(),
+            Reason::MoreThanACall(what) if NOT_YET.contains(&what.as_str()) => {
+                "This version of the program cannot calculate this kind of fit again.".into()
+            }
             Reason::MoreThanACall(_) => {
                 "This value comes from several calculations or settings that the kernel does not offer as one call."
                     .into()

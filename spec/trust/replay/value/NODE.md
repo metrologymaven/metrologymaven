@@ -89,6 +89,7 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 
 ## Open questions
 
+- **AC-1 and AC-7 contradict each other for the inscribed fits.** Since KRN.MAN.ASM has `fit-settings@1`, the 12 inscribed and tangential fits are calls of the kernel. AC-1 asks for each fit of the kernel's table that a command offers, AC-7 says that a value with a trust region comes from more than one call. The module does not translate `fit-settings@1`, so it says of these values that this version cannot calculate them again (the code stays `MORE_THAN_A_CALL`), and the test `ac1_every_value_is_calculated_again` fails. Proposed: the module translates `fit-settings@1` too, compared with the bytes of `fid_kernel` as in AC-2, and AC-7 loses the trust region. Someone who did not write it reads it.
 - **Undo and branches.** A value that was undone stands in the segment without a later `ElementSlotSet`. The application keeps heads per branch as moves of the head. Until the module follows these, it looks at the entries of the stream in their order, and the report has to say so.
 - **Points from meshes and scans** are blobs in `points/`, not events. They come second.
 - **Frame of the points.** The value's coordinates are in the frame that the point set names, which is always the world frame today. The module does not judge it.
