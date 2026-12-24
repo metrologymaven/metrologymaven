@@ -458,10 +458,11 @@ impl RunRecord {
         self.failure.as_ref()
     }
 
-    /// Whether the run failed because it could not write a file: the disk was full, the folder closed or the name
-    /// taken. That says nothing of the part, so a batch that is resumed measures it again (decision D-125, 15).
+    /// Whether the run failed because it could not write a file or its journal: the disk was full, the folder closed or
+    /// the name taken. That says nothing of the part, so a batch that is resumed measures it again (decision D-125, 15).
     pub fn could_not_write(&self) -> bool {
-        const CODES: [&str; 3] = ["internal/storage", "policy/would_overwrite", "scratch_copy_failed"];
+        const CODES: [&str; 4] =
+            ["internal/journal_unavailable", "internal/storage", "policy/would_overwrite", "scratch_copy_failed"];
         let code = self.failure.as_ref().map(|f| f.code.split(": ").next().unwrap_or_default());
         self.outcome == Outcome::Failed && code.is_some_and(|c| CODES.contains(&c))
     }
@@ -864,7 +865,8 @@ mod tests {
             run.failure = Some(Failure { code: code.to_owned(), text: String::new(), step: None });
             run.could_not_write()
         };
-        for code in ["internal/storage", "policy/would_overwrite", "scratch_copy_failed", "internal/storage: io"] {
+        let written = ["internal/storage", "policy/would_overwrite", "scratch_copy_failed", "internal/storage: io"];
+        for code in written.into_iter().chain(["internal/journal_unavailable"]) {
             assert!(failed(code, Outcome::Failed), "{code}");
             assert!(!failed(code, Outcome::Succeeded), "{code}");
         }

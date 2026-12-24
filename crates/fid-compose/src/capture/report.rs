@@ -497,7 +497,7 @@ impl Drawer<'_> {
         // Not the view: its camera is computed with functions that computers round differently.
         let about = obj([
             ("format", text(FORMAT)),
-            ("program", text(env!("CARGO_PKG_VERSION"))),
+            ("program", text(&crate::observe::program_version(env!("CARGO_PKG_VERSION")))),
             ("side", text(&side.from)),
             ("size", text(&format!("{} x {}", SIZE[0], SIZE[1]))),
             ("supersample", text(&supersample.to_string())),

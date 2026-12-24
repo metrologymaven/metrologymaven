@@ -833,7 +833,12 @@ impl Call<'_> {
             // The hash of the entry is not known yet; whoever reads the entry has it.
             let record = (done.record)(Digest::TOMBSTONE)?;
             let record = if place.of_run() { of_stage(record, &own)? } else { record };
-            let record = list::uncommitted(&record).map_err(|e| failed("record", &e))?;
+            let mut record = list::uncommitted(&record).map_err(|e| failed("record", &e))?;
+            if let CValue::Obj(record) = &mut record {
+                if let Some(CValue::Str(version)) = record.get_mut("kernel_version") {
+                    *version = crate::observe::program_version(version);
+                }
+            }
             let id = {
                 let mut ids = self.ids.lock().map_err(|_| failed("ids", "the source of IDs is lost"))?;
                 let (ms, bits) = ids.draw_v7().map_err(|e| failed("ids", &e))?;
@@ -887,7 +892,7 @@ impl Call<'_> {
             ("data", measured_data(event).ok_or_else(|| failed("event", "not an object"))?),
             ("ground", CValue::Arr(ground.to_vec())),
             ("params", CValue::Obj(self.params.clone())),
-            ("program", text(env!("CARGO_PKG_VERSION"))),
+            ("program", text(&crate::observe::program_version(env!("CARGO_PKG_VERSION")))),
             ("stage", text(&stage.to_string())),
         ]);
         let bytes = to_canonical_bytes(&all).map_err(|e| failed("inputs", &e))?;

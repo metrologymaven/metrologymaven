@@ -531,7 +531,7 @@ fn contours(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image)
         opacity(view, m.entity) == 1.
             && (m.cap_id.is_none() || view.clips.is_empty())
             && matches!(m.mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges)
-            && m.triangles.iter().any(|t| t.paint != Paint::Lit)
+            && m.triangles.iter().any(|t| !t.paint.is_lit())
     };
     let bodies: std::collections::BTreeSet<u32> =
         scene.meshes.iter().filter(legend).flat_map(|m| m.triangles.iter().map(|t| t.id[0])).collect();

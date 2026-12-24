@@ -211,8 +211,9 @@ fn value_schema() -> CValue {
         CValue::Obj(o)
     };
     let feature = [
-        some(&["a", "b", "length", "r", "width"], &length),
+        some(&["a", "b", "focal", "length", "major_r", "minor_r", "r", "width"], &length),
         some(&["apex", "c", "p"], &|| list(length())),
+        some(&["control", "vertices"], &|| list(list(length()))),
         some(&["half_angle"], &angle),
     ];
     let distances = [
@@ -230,17 +231,23 @@ fn value_schema() -> CValue {
         [some(&distances, &length), some(&["angle", "angle_to_normal"], &angle), some(&["at"], &|| list(length()))];
     let measured = || with(measured.concat());
     // What a call was given stands in the value under other names than in the call.
-    let given =
-        [some(&["distance", "length", "radius", "width", "x", "y", "z"], &length), some(&["half_angle"], &angle)];
+    let lengths =
+        ["chord_tol", "distance", "form_limit", "length", "max_distance", "radius", "topo_tol", "width", "x", "y", "z"];
+    let given = [some(&lengths, &length), some(&["dihedral_min", "half_angle", "normal_angle_gate"], &angle)];
     let plane = || with(some(&["point"], &|| list(length())));
     let constraints = [some(&["radius"], &length), some(&["plane"], &plane)];
     let zone = || with(some(&["projected_zone"], &|| list(list(length()))));
+    let ends = || with([some(&["first", "last"], &|| list(length())), some(&["order_tol"], &length)].concat());
     let corner = || with(some(&["corner_radius", "width"], &length));
     let thresholds = || {
         with(
             [
                 some(&["angular_threshold"], &angle),
                 some(&["axis_bound"], &zone),
+                some(&["chain"], &ends),
+                some(&["curve"], &|| with(some(&["gate"], &length))),
+                some(&["dish"], &|| with(some(&["focal"], &length))),
+                some(&["radii"], &|| with(some(&["major_r", "minor_r"], &length))),
                 some(&["distance_threshold"], &length),
                 some(&["constraints"], &|| with(constraints.concat())),
                 some(&["outline"], &corner),
@@ -271,10 +278,33 @@ fn value_schema() -> CValue {
     let lengths = tangent(&["external_minimax", "constrained_l1"], &length);
     let tangent = obj([("anyOf", CValue::Arr(vec![lengths, tangent(&["constrained_l2"], &area)]))]);
     let policy = || with(some(&["threshold_m"], &length));
+    let chain = [
+        some(&["backward", "sigma"], &length),
+        some(&["segments"], &of_segments),
+        some(&["uncertainty"], &|| list(length())),
+    ];
+    let place = [some(&["shift"], &|| list(length())), some(&["turn"], &angle)];
+    let start = || with(some(&["start"], &|| with(some(&["focal", "major_r", "minor_r", "u", "v", "w"], &length))));
+    let uncertainty = [
+        some(&["axis"], &angle),
+        some(&["centre", "vertex"], &|| list(length())),
+        some(&["major_r", "minor_r", "sigma"], &length),
+    ];
+    let search = [
+        some(&["coverage"], &|| with(some(&["sweep", "tube"], &angle))),
+        some(&["frame"], &|| with(some(&["point"], &|| list(length())))),
+        some(&["plane_rms"], &length),
+        some(&["starts"], &|| list(start())),
+        some(&["uncertainty"], &|| with(uncertainty.concat())),
+    ];
     let made = vec![
         ("axis_bound".to_string(), with(axis_bound.concat())),
         ("certificate".to_string(), with(some(&["gap"], &length))),
+        ("chain".to_string(), with(chain.concat())),
+        ("curve".to_string(), with(some(&["bending"], &length))),
         ("outline".to_string(), with(outline.concat())),
+        ("place".to_string(), with(place.concat())),
+        ("search".to_string(), with(search.concat())),
         ("rejection".to_string(), with([some(&["impact"], &impact), some(&["policy"], &policy)].concat())),
         ("tangent".to_string(), tangent),
         ("zone_width".to_string(), length()),
@@ -296,6 +326,12 @@ fn value_schema() -> CValue {
         ("diagnostics".to_string(), measured()),
         ("length".to_string(), length()),
     ];
+    let sampled = vec![
+        ("params".to_string(), thresholds()),
+        ("points".to_string(), list(with(some(&["c"], &|| list(length()))))),
+    ];
+    let curve = || with([some(&["chord_error"], &length), some(&["points"], &|| list(list(length())))].concat());
+    let curves = vec![("curves".to_string(), list(curve())), ("params".to_string(), thresholds())];
     obj([
         ("type", text("object")),
         (
@@ -311,6 +347,8 @@ fn value_schema() -> CValue {
                 branch(&["kind", "points"], points),
                 branch(&["algorithm", "feature"], made),
                 branch(&["algorithm", "target"], related),
+                branch(&["algorithm", "points", "undefined"], sampled),
+                branch(&["algorithm", "curves"], curves),
                 obj([("type", text("object"))]),
             ]),
         ),

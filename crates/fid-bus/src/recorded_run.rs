@@ -32,7 +32,8 @@
 use crate::error::{BusError, Detail, InternalReason};
 use crate::handler::{CancelToken, HandlerSet, StateView};
 use crate::pipeline::{
-    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal, CHANNEL_CONTEXT,
+    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal,
+    CHANNEL_CONTEXT, RUN_RECORDS,
 };
 use crate::policy::class::authorise_class;
 use crate::policy::projection::{params_commitment, RequestId, REQUEST_APPROVED};
@@ -403,7 +404,12 @@ impl RecordedRun {
         }
         let channel = self.channel(caller, cancel);
         let principal = self.sessions.derive_principal(&channel).map_err(NotRun::Failed)?;
-        let resolved = self.table.resolve_id(&call_for.command, &principal).map_err(NotRun::Failed)?;
+        let resolved = if RUN_RECORDS.contains(&call_for.command.as_str()) {
+            self.table.resolve_for_host(&call_for.command, &principal)
+        } else {
+            self.table.resolve_id(&call_for.command, &principal)
+        };
+        let resolved = resolved.map_err(NotRun::Failed)?;
         let def = resolved.def();
         // Before anything of the command runs.
         if !matches!(def.side_effect, SideEffect::W1 | SideEffect::W2) {
@@ -449,8 +455,11 @@ fn recorded_call(entry: &VerifiedEntry) -> Result<(CommandId, &CValue), NotRun> 
 }
 
 /// Whether only the host can have made this call, for a program run that it carried out ([`Invocation::for_run`]).
-/// No other call makes a branch with such a name, so the name says it.
+/// No other call makes a branch with such a name, so the name says it. The records of a run are its own commands.
 fn of_run(inv: &Invocation) -> bool {
+    if RUN_RECORDS.contains(&inv.command.as_str()) {
+        return true;
+    }
     let CValue::Obj(params) = &inv.params else { return false };
     inv.command.as_str() == "journal.create_branch@1"
         && matches!(params.get("name"), Some(CValue::Str(name)) if name.starts_with("run/"))

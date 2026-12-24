@@ -115,7 +115,7 @@ fn list(roots: &Roots, folder: Option<&str>, part: Option<&str>, recursive: bool
             refused(PolicyReason::OutsideRoot, "folder: a link that leads out of the approved folder")
         }
         IoError::Io { .. } if asked.is_empty() => missing(&format!(
-            "import_folder_missing: the approved import folder {id} does not exist or cannot be read. Who set up this \
+            "import_folder_missing: the approved import folder {id} does not exist or cannot be opened. Who set up this \
              computer finds its place in the setting bus.fs_roots."
         )),
         IoError::Io { .. } => missing(&format!("folder_missing: there is no such folder that can be read in {id}")),

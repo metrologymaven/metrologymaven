@@ -535,6 +535,8 @@ impl Session {
         // A table of results needs more than its file, which its own form asks for.
         let own = by_end.clone().filter(|c| c.name().starts_with("import.results"));
         let any = CommandId::parse(ANY_FILE_CMD).ok().filter(knows);
+        // A file whose ending no format has would only end in the refusal of its form, and keep back the others.
+        let any = any.filter(|_| self.readable().iter().any(|(_, ends)| ends.contains(&end)));
         let Some(command) = own.or(any).or(by_end) else {
             let name = handle.rsplit('/').next().unwrap_or_default();
             let args = Args::new().with_text("name", name).with_text("ends", self.reads());

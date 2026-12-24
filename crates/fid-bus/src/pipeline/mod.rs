@@ -805,7 +805,8 @@ const START_RUN: &str = "program.run@1";
 const RUN_STARTED: &str = "RunStarted";
 /// What the host writes down of a program run or a batch while it carries it out. No agent sees these commands,
 /// and one that starts a run needs them written all the same.
-const RUN_RECORDS: [&str; 3] = ["project.finalise_run@1", "project.record_batch_run@1", "project.record_run_inputs@1"];
+pub(crate) const RUN_RECORDS: [&str; 3] =
+    ["project.finalise_run@1", "project.record_batch_run@1", "project.record_run_inputs@1"];
 
 /// D-072: the branch of a program run is the agent's own if that agent started the run. The first entry of the
 /// branch says who did, and no parameter does. While there is none, only the start of the run can be written.

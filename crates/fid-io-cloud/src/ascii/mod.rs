@@ -52,7 +52,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
         ("delimiter", delimiters("Between the fields; found from the first row when not given.")),
         ("decimal", one_of(&[".", ","], "The decimal point; a comma cannot also be the delimiter.")),
         ("header", typed("boolean", "Whether the first row holds headings; found from the row when not given.")),
-        ("skip_bad_rows", typed("boolean", "Leave out rows that cannot be read, and list them in the report.")),
+        ("skip_bad_rows", typed("boolean", "Leave out unreadable rows, and list them in the report.")),
     ]);
     let export = options([
         ("columns", typed("string", "The columns in order, as x,y,z,intensity; by default all that the cloud has.")),

@@ -807,7 +807,8 @@ impl Projection<'_> {
         // The ID is that of the field or of its map.
         self.map_ids.retain(|field, map| !gone.contains(field) && !gone.contains(map));
         self.maps.retain(|field, _| self.map_ids.contains_key(field));
-        self.map_order.retain(|field| self.map_ids.contains_key(field));
+        // A comparison without a map of its own is there too, and one whose map was deleted still is.
+        self.map_order.retain(|field| !gone.contains(field));
     }
 
     /// The report of a comparison says how many points it did not judge, and why; the field does not.

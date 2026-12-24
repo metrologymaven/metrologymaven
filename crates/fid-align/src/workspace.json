@@ -549,7 +549,7 @@
         },
         "dry_run": {
           "type": "boolean",
-          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
+          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run."
         },
         "name": {
           "type": "string",
@@ -807,7 +807,7 @@
         },
         "dry_run": {
           "type": "boolean",
-          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
+          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run."
         },
         "name": {
           "type": "string",

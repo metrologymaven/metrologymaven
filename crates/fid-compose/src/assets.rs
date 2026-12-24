@@ -138,12 +138,13 @@ pub(crate) fn reference(
     let Some(CValue::Obj(slots)) = member(entity.body, &["slots"]) else { return Err(corrupt("element slots")) };
     let digest = match stage {
         Some(s) => slots.get(&s.to_string()).and_then(|slot| word(slot, &["digest"])),
-        // Every live stage has a slot, and an import fills the one of its own stage only.
+        // Every live stage has a slot. An import fills the one of its own stage, and a program run that shares the
+        // element the one of its stage, with the same value.
         None => {
             let mut filled = slots.values().filter_map(|slot| word(slot, &["digest"]));
             let one = filled.next();
-            if filled.next().is_some() {
-                return Err(corrupt("an imported element with a value in more than one stage"));
+            if filled.any(|other| Some(other) != one) {
+                return Err(corrupt("an imported element with several values"));
             }
             one
         }

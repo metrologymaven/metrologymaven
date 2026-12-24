@@ -162,7 +162,8 @@ pub(crate) fn open(
     let Some(CValue::Str(active)) = member(list, "active_stage") else { return Err(broken("no active stage")) };
     let own = record.run_id().to_string();
     let run = match view.entity(&EntityId::new(active)?).and_then(|e| member(e.body, "run")) {
-        Some(CValue::Str(run)) => run.clone(),
+        // The stage of a run that was taken into this branch names that run, which is no container.
+        Some(CValue::Str(run)) if view.entity(&EntityId::new(run)?).is_some() => run.clone(),
         _ => own.clone(),
     };
     let mut kept = Vec::new();
