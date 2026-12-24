@@ -182,6 +182,10 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-pmi" = "services"
 # AP242 semantic PMI to datum hierarchy, inspection plan, fid-program and QIF 3.0 compiler (Wave 5.2).
 "fid-pmi-plan" = "services"
+# Industrial X-Ray CT volume readers (.vgi, .xtekct, .pcr/.vol, .nrrd, .mhd/.mha, DICONDE, 16/32-bit TIFF stacks; Wave 6.3).
+"fid-io-ct" = "services"
+# Clean-room extended B-Rep/CAD readers (.x_t, .sat, .brep, .3dm, JT) & fid-io-plugin vendor container dispatch (Wave 6.3).
+"fid-io-cad-ext" = "services"
 "fid-cad-proto" = "services"
 "fid-io-res" = "services"
 "fid-xml" = "services"

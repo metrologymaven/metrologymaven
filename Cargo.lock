@@ -1986,6 +1986,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-io-cad-ext"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-types",
+ "fid-io-plugin",
+ "fid-io-reg",
+ "fid-kci",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-io-corp"
 version = "0.0.1"
 dependencies = [
@@ -1999,6 +2011,19 @@ dependencies = [
  "fid-xml",
  "sha2 0.10.9",
  "toml",
+]
+
+[[package]]
+name = "fid-io-ct"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-ct-voxel",
+ "fid-fit",
+ "fid-geo-types",
+ "fid-io-reg",
+ "fid-kci",
+ "fid-types",
 ]
 
 [[package]]
