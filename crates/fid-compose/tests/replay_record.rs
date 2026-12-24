@@ -187,8 +187,8 @@ fn produced(e: &VerifiedEntry) -> (Vec<u8>, CValue) {
     let bytes = |f: Field| e.payload().values.get(&f).map(|v| to_canonical_bytes(v).unwrap()).unwrap_or_default();
     let body = match &e.header().body {
         HeaderBody::Command(c) => {
-            // The seed of a D2 command is one of its arguments.
-            assert!(matches!(c.determinism.as_str(), "D0" | "D2"), "{} is {:?}", c.id, c.determinism);
+            // The seed of a D2 command is one of its arguments. A D1 command gives the same on one computer.
+            assert!(matches!(c.determinism.as_str(), "D0" | "D1" | "D2"), "{} is {:?}", c.id, c.determinism);
             let of = |d: &fid_journal::OutputDigest| s(&format!("{:?} {}", d.entity, d.digest));
             Arr(c.outputs.iter().map(of).collect())
         }
@@ -267,8 +267,8 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     gaps
 }
 
-/// The commands that `journal.replay_exact@1` never runs: they are W3 (D-107).
-const NEVER_RUN: [&str; 2] = ["align.adopt_alignment@1", "journal.protect_branch@1"];
+/// The commands of these tests that `journal.replay_exact@1` never runs: they are W3 (D-107).
+const NEVER_RUN: [&str; 1] = ["journal.protect_branch@1"];
 
 /// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
 /// identical, and the project is as it was.
@@ -1684,7 +1684,7 @@ fn a_script_that_was_named_an_agent_replays() {
                 let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
                 let mut text = String::from_utf8(to_canonical_bytes(&Arr(c.events.clone())).unwrap()).unwrap();
                 // The actor of the event with a session, and the alignment of the element itself.
-                let now = r#""kind":"script","params""#;
+                let now = r#""kind":"script","name""#;
                 assert!(text.contains(now) && text.contains(r#""result""#), "{text}");
                 text = text.replace(r#""kind":"script""#, r#""kind":"agent""#);
                 let at = text.rfind(r#""result":"#).unwrap() + 9;
@@ -1981,7 +1981,7 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
         args.insert("max_edge".into(), Num(-5.0));
     });
     assert_eq!(refused.0, "NOT_REPLAYABLE", "{refused:?}");
-    assert!(refused.1.ends_with("Its parameters could not be checked"), "{refused:?}");
+    assert!(refused.1.contains("this one refuses it"), "{refused:?}");
     // With its own form it is a finding, and so it is if the entry names the registry of this program or a text that
     // is no form, which is not repeated.
     for (name, change) in [
@@ -2277,9 +2277,10 @@ fn an_export_with_an_earlier_layout_is_not_accused() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
-/// REPORT-025: the name of a file that was in the export folder comes from outside the project.
+/// REPORT-025: the name of a file that was in the export folder comes from outside the project. So the file gets the name
+/// that was asked for, the entry has nothing of the folder, and it replays.
 #[test]
-fn an_export_onto_a_name_that_is_composed_in_another_way_is_a_gap() {
+fn an_export_onto_a_name_that_is_composed_in_another_way_replays() {
     let mut lab = Lab::new("replay-spelling");
     let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
     let made = lab.run("report.create_report@1", &[("title", s("A")), ("project", s(&project))]);
@@ -2307,11 +2308,12 @@ fn an_export_onto_a_name_that_is_composed_in_another_way_is_a_gap() {
         });
         fs::write(lab.base.join(other), "x").unwrap();
         lab.run(command, &params(key, name));
-        assert!(lab.base.join(other).metadata().unwrap().len() > 1, "{command} took another name");
+        let asked = other.replace("u\u{308}", "\u{fc}");
+        assert!(!lab.base.join(other).exists(), "{command}: there are two files that nobody can tell apart");
+        assert!(lab.base.join(asked).metadata().unwrap().len() > 1, "{command} took another name");
     }
     for (outcome, reason) in &outcomes(&lab.base)[there..] {
-        assert_eq!(outcome, "NOT_REPLAYABLE", "{reason}");
-        assert!(reason.contains(fid_compose::observe::EXPORT_SPELLING), "{reason}");
+        assert_eq!(outcome, "IDENTICAL", "{reason}");
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }

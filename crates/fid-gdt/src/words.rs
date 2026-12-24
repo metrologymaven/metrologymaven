@@ -1,6 +1,6 @@
 //! What `--help` and an assistant are told about the parameters of `gdt.*` and `check.*` that their definitions do not
 //! describe themselves, and one example for each command. The texts change no calculation. A word in capitals that ends
-//! in `_ID` or `_DIGEST` stands for one of the project.
+//! in `_ID` or `_DIGEST` stands for one of the project, and so does one of a list, which has a number.
 
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
@@ -145,7 +145,7 @@ fn example(id: &str) -> Option<&'static str> {
             r#"{"char":"CHAR_ID","points":"POINTS_ID","run":"RUN_ID","true_position":{"mm":[20,15,0]}}"#
         }
         "check.eval_roundness" => {
-            r#"{"char":"CHAR_ID","run":"RUN_ID","sections":["SECTION_ID","OTHER_SECTION_ID","THIRD_SECTION_ID"]}"#
+            r#"{"char":"CHAR_ID","run":"RUN_ID","sections":["SECTION_1","SECTION_2","SECTION_3"]}"#
         }
         "check.eval_scalar" => {
             r#"{"authored_unit":"mm","char":"CHAR_ID","element":"SLOT_ID","property":"width","run":"RUN_ID"}"#

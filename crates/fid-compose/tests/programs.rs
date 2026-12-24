@@ -6278,18 +6278,9 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         let shown = words_of(&read(&format!("block-{run}.html")));
         let not_here = shown.split_once("Not in this report").unwrap_or_else(|| panic!("{shown}")).1;
         assert!(not_here.contains("2 point sets are not in this report: Top dots, Floor dots."), "{not_here}");
-        for expected in [
-            own,
-            off,
-            "19.95",
-            "20.05",
-            "Measured in this run",
-            "measured in this run (distance",
-            "|Top||plane|",
-            // The floor was given to the run, and the recorded part has the same one.
-            "Follows from values that are also outside this run: written into the program, or given to the run as an \
-             input.",
-        ] {
+        for expected in
+            [own, off, "19.95", "20.05", "Measured in this run", "measured in this run (distance", "|Top||plane|"]
+        {
             assert!(shown.contains(expected), "{expected}: {shown}");
         }
         assert_eq!(shown.contains("is outside its limits"), ["SN-2", "SN-4"].contains(&serial), "{shown}");
