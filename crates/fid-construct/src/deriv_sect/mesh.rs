@@ -17,10 +17,12 @@
 //! opposite ones are the two sides of a wall that touching bodies share, and both stay.
 //!
 //! Chains start at the nodes where an odd number of segments end, in the order of their coordinates, then
-//! come the closed ones. Where more than two segments meet, the one leading to the first node in that
-//! order is taken, and a chain that comes back to one of its nodes leaves the loop as a branch of its own.
-//! So no branch passes a node twice. A loop with only two different points is the
-//! line between them.
+//! come the closed ones. A chain follows the winding where it can; if no segment leaves a node that way,
+//! it takes one against it, so a triangle that is turned over does not break an outline. Where more than
+//! two segments meet, the sharpest turn toward the material is taken and the way straight back last.
+//! That keeps bodies that touch apart, whatever their position; it needs outward windings. A chain that
+//! comes back to one of its nodes leaves the loop as a branch of its own, so no branch passes a node
+//! twice. A loop with only two different points is the line between them.
 //!
 //! Open chains are then joined where they end at edges with the same coordinates, which gives connected
 //! curves for a mesh whose triangles do not share vertices, as read from an STL file.
@@ -29,11 +31,11 @@
 //! its coordinates is dropped.
 
 use core::cmp::Ordering;
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 use fid_fit::contract::V3;
 use fid_geo_types::Mesh;
-use fid_num::pred::{plane_side, Sign};
+use fid_num::pred::{orient2d, plane_side, Sign};
 use fid_num::{red, NumError};
 
 use super::model::{
@@ -135,20 +137,28 @@ fn cut(
     order.sort_by(|a, b| compare(&a.0, &b.0).then(a.1.cmp(&b.1)));
     let number: BTreeMap<Node, usize> = order.iter().enumerate().map(|(i, (_, n))| (*n, i)).collect();
     let place = |n: &Node| number.get(n).copied().unwrap_or_default();
-    let segments: Vec<[usize; 2]> = found.keys().map(|(a, b)| [place(a), place(b)]).collect();
+    let flat = order.iter().map(|(p, _)| plane.project_to_2d(*p)).collect::<Result<Vec<_>, _>>()?;
+    let segments: Vec<Segment> = found
+        .keys()
+        .map(|(a, b)| {
+            let ends = [place(a), place(b)];
+            let in_plane = a.0 == a.1 && b.0 == b.1;
+            Segment { ends, toward: [flat[ends[1]], flat[ends[0]]], directed: !in_plane }
+        })
+        .collect();
     let sources: Vec<u64> = found.values().copied().collect();
-    let mut lines: Vec<Line> = chains(order.len(), &segments)
+    let mut lines: Vec<Line> = chains(&flat, &segments)?
         .into_iter()
         .map(|chain| {
             let parts = chain.links.iter().map(|(i, forward)| {
-                let [a, b] = segments[*i];
+                let [a, b] = segments[*i].ends;
                 (vec![order[a], order[b]], vec![sources[*i]], *forward)
             });
             Line::of(chain.closed, parts)
         })
         .collect();
     let open: Vec<Line> = lines.extract_if(.., |l| !l.closed).collect();
-    lines.extend(join(open, vertex)?);
+    lines.extend(join(open, plane, vertex)?);
     let mut branches = Vec::new();
     for line in lines {
         let Some((closed, points, sources)) = line.finish() else { continue };
@@ -210,19 +220,55 @@ struct Chain {
     links: Vec<(usize, bool)>,
 }
 
-/// Splits segments between `count` nodes into paths and loops that pass no node twice (module
-/// documentation).
-fn chains(count: usize, segments: &[[usize; 2]]) -> Vec<Chain> {
-    // Per node the other end, the segment and whether it leaves forward.
-    let mut at: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); count];
-    for (i, [a, b]) in segments.iter().enumerate() {
-        at[*a].push((*b, i, true));
-        at[*b].push((*a, i, false));
+/// A connection of two nodes.
+struct Segment {
+    ends: [usize; 2],
+    /// The point to which it goes first from either end.
+    toward: [[f64; 2]; 2],
+    /// Whether it runs from the first end to the second by the winding, the material on its right.
+    directed: bool,
+}
+
+/// How a segment leaves a node: the direction, the node to which it leads, the segment.
+type Way = (usize, usize, usize);
+
+/// Splits segments between nodes at the points `flat` into paths and loops that pass no node twice
+/// (module documentation).
+fn chains(flat: &[[f64; 2]], segments: &[Segment]) -> Result<Vec<Chain>, ConstructError> {
+    let count = flat.len();
+    // Per node the segment and the end of it that lies there.
+    let mut at: Vec<Vec<(usize, usize)>> = vec![Vec::new(); count];
+    for (i, s) in segments.iter().enumerate() {
+        for end in [0, 1] {
+            at[s.ends[end]].push((i, end));
+        }
     }
-    at.iter_mut().for_each(|links| links.sort_unstable());
+    // Per node the unused ways along the winding and those against it, by direction.
+    let mut free: Vec<[BTreeSet<Way>; 2]> = vec![[BTreeSet::new(), BTreeSet::new()]; count];
+    let mut direction = vec![[0; 2]; segments.len()];
+    for ((here, links), free) in flat.iter().zip(&mut at).zip(&mut free) {
+        let toward = |l: &(usize, usize)| segments[l.0].toward[l.1];
+        let mut failed = None;
+        links.sort_by(|a, b| {
+            turn(*here, toward(a), toward(b)).unwrap_or_else(|e| {
+                failed = Some(e);
+                Ordering::Equal
+            })
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let mut number = 0;
+        for (k, l) in links.iter().enumerate() {
+            if k > 0 && turn(*here, toward(&links[k - 1]), toward(l))? != Ordering::Equal {
+                number += 1;
+            }
+            direction[l.0][l.1] = number;
+            let s = &segments[l.0];
+            free[usize::from(s.directed && l.1 == 1)].insert((number, s.ends[1 - l.1], l.0));
+        }
+    }
     let odd: Vec<usize> = (0..count).filter(|n| at[*n].len() % 2 == 1).collect();
-    let mut used = vec![false; segments.len()];
-    let mut next = vec![0; count];
     // Where the current chain passes a node.
     let mut position: Vec<Option<usize>> = vec![None; count];
     let mut out = Vec::new();
@@ -231,13 +277,19 @@ fn chains(count: usize, segments: &[[usize; 2]]) -> Vec<Chain> {
         let mut links: Vec<(usize, bool)> = Vec::new();
         position[start] = Some(0);
         let mut here = start;
-        while let Some(&(to, i, forward)) = at[here].get(next[here]) {
-            next[here] += 1;
-            if used[i] {
-                continue;
+        loop {
+            // The ways are in counter-clockwise order. Behind the one back come those on the right.
+            let behind = links.last().map_or(0, |(i, forward)| direction[*i][usize::from(*forward)] + 1);
+            let next = free[here]
+                .iter()
+                .find_map(|ways| ways.range((behind, 0, 0)..).chain(ways.range(..(behind, 0, 0))).next().copied());
+            let Some((_, to, i)) = next else { break };
+            let end = usize::from(segments[i].ends[0] != here);
+            for (node, end, to) in [(here, end, to), (to, 1 - end, here)] {
+                let against = usize::from(segments[i].directed && end == 1);
+                free[node][against].remove(&(direction[i][end], to, i));
             }
-            used[i] = true;
-            links.push((i, forward));
+            links.push((i, end == 0));
             if let Some(k) = position[to] {
                 out.push(Chain { closed: true, links: links.split_off(k) });
                 nodes.drain(k + 1..).for_each(|n| position[n] = None);
@@ -248,11 +300,39 @@ fn chains(count: usize, segments: &[[usize; 2]]) -> Vec<Chain> {
             here = to;
         }
         nodes.into_iter().for_each(|n| position[n] = None);
+        // An open chain keeps the direction of its winding, which joining it to others needs.
+        if links.iter().find(|(i, _)| segments[*i].directed).is_some_and(|(_, forward)| !forward) {
+            links.reverse();
+            links.iter_mut().for_each(|(_, forward)| *forward = !*forward);
+        }
         if !links.is_empty() {
             out.push(Chain { closed: false, links });
         }
     }
-    out
+    Ok(out)
+}
+
+/// Orders two points by the direction in which they lie from `here`, counter-clockwise from the first
+/// axis. The comparison is exact.
+fn turn(here: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Result<Ordering, ConstructError> {
+    let half = |p: [f64; 2]| {
+        if p == here {
+            0
+        } else if p[1] > here[1] || (p[1] == here[1] && p[0] > here[0]) {
+            1
+        } else {
+            2
+        }
+    };
+    let by_half = half(a).cmp(&half(b));
+    if by_half != Ordering::Equal || a == b || a == here {
+        return Ok(by_half);
+    }
+    Ok(match orient2d(here, a, b)? {
+        Sign::Pos => Ordering::Less,
+        Sign::Zero => Ordering::Equal,
+        Sign::Neg => Ordering::Greater,
+    })
 }
 
 impl Line {
@@ -298,7 +378,11 @@ impl Line {
 }
 
 /// Joins open lines that end at edges with the same coordinates.
-fn join(open: Vec<Line>, vertex: &dyn Fn(usize) -> Result<V3, ConstructError>) -> Result<Vec<Line>, ConstructError> {
+fn join(
+    open: Vec<Line>,
+    plane: &SectionPlane,
+    vertex: &dyn Fn(usize) -> Result<V3, ConstructError>,
+) -> Result<Vec<Line>, ConstructError> {
     // An end by its point and by the coordinates of its edge in ascending order.
     let mut ends: Vec<[V3; 3]> = Vec::with_capacity(2 * open.len());
     for (point, (i, j)) in open.iter().flat_map(|l| [l.nodes.first(), l.nodes.last()]).flatten() {
@@ -312,7 +396,14 @@ fn join(open: Vec<Line>, vertex: &dyn Fn(usize) -> Result<V3, ConstructError>) -
     places.sort_by(by);
     places.dedup();
     let place = |e: &[V3; 3]| places.partition_point(|q| by(q, e) == Ordering::Less);
-    let segments: Vec<[usize; 2]> = ends.chunks_exact(2).map(|e| [place(&e[0]), place(&e[1])]).collect();
+    let flat = places.iter().map(|e| plane.project_to_2d(e[0])).collect::<Result<Vec<_>, _>>()?;
+    let mut segments = Vec::with_capacity(open.len());
+    for (line, e) in open.iter().zip(ends.chunks_exact(2)) {
+        // The second point from either end; a line has at least two.
+        let second = |n: Option<&(V3, Node)>| plane.project_to_2d(n.map_or([0.0; 3], |n| n.0));
+        let toward = [second(line.nodes.get(1))?, second(line.nodes.iter().rev().nth(1))?];
+        segments.push(Segment { ends: [place(&e[0]), place(&e[1])], toward, directed: true });
+    }
     let part = |(i, forward): &(usize, bool)| (open[*i].nodes.clone(), open[*i].sources.clone(), *forward);
-    Ok(chains(places.len(), &segments).iter().map(|c| Line::of(c.closed, c.links.iter().map(part))).collect())
+    Ok(chains(&flat, &segments)?.iter().map(|c| Line::of(c.closed, c.links.iter().map(part))).collect())
 }

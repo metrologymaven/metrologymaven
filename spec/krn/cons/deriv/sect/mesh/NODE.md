@@ -98,6 +98,7 @@ Computes the exact piecewise-linear intersection between a cutting `SectionPlane
 
 ## Open questions
 
+- Corrected 2026-12-25: at a junction the chain took the first node by coordinates, and touching boxes then got their own outlines only in some orientations; the test looked at one, and at the total area. It now takes the sharpest turn toward the material and follows the winding as a preference (`touching_bodies_keep_their_own_outlines`: 5 arrangements in 100 orientations each, with shared vertices and without). This needs outward windings: for touching bodies that are both turned inside out the outlines may still run together.
 - AC-3 asked for equal bytes after permuting the triangles as well. The bytes hold the triangle numbers, which such a permutation changes, so the order of the triangles may change the bytes, and the criterion compares the branches.
 - AC-5: the digest is pinned in `crates/fid-construct/tests/deriv_sect_mesh.rs` and holds on x86-64, on ARM64 (emulated with qemu) and on `wasm32-wasip1` (Node). `fid-knp1-lint`, both passes, has no finding in the module; the other modules of the crate have some, among them false ones (`use super::Name;`, `fid_num::f::sqrt`).
 

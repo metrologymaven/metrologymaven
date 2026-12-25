@@ -115,7 +115,7 @@ fn the_cube_has_its_exact_outline() {
 }
 
 /// Pinned: equal on every target.
-const DIGEST: &str = "sha256:75ea79976d2bc68a5ca502a8f890c4132c4db3655ee2814b94d29ee7a40d6627";
+const DIGEST: &str = "sha256:c406285b0e8138e0b15bd304540d7cd418618127952d5923244cc56e3dd40d1c";
 
 #[test]
 fn the_bits_are_pinned() {
@@ -316,13 +316,12 @@ fn triangles_that_share_no_vertices_give_the_same_curves() {
     }
 }
 
-/// Two boxes side by side whose common wall is there twice, once per box, on the same vertices.
-#[test]
-fn touching_bodies_keep_their_own_outlines() {
-    let corner = |i: u64| [(i % 3) as f64, (i / 3 % 2) as f64, (i / 6) as f64];
-    let vertices: Vec<V3> = (0..12).map(corner).collect();
-    let quads = |x: u64| {
-        let c = |a: u64, b: u64, z: u64| x + a + 3 * b + 6 * z;
+/// Unit boxes at the places of `at` on the corners of one grid. Boxes that touch share the vertices, and
+/// each has the wall between them.
+fn boxes(at: &[[u64; 2]]) -> (Vec<V3>, Vec<[u64; 3]>) {
+    let corner = |i: u64| [(i % 4) as f64, (i / 4 % 4) as f64, (i / 16) as f64];
+    let quads = |[x, y]: [u64; 2]| {
+        let c = |a: u64, b: u64, z: u64| x + a + 4 * (y + b) + 16 * z;
         let (l, r) =
             ([c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)], [c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)]);
         let (f, b) =
@@ -331,14 +330,62 @@ fn touching_bodies_keep_their_own_outlines() {
             ([c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)], [c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)]);
         [l, r, f, b, d, u].into_iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
     };
-    let mut triangles: Vec<[u64; 3]> = quads(0).chain(quads(1)).collect();
-    let plane = SectionPlane::new([0., 0., 0.5], [0., 0., 1.], None).unwrap();
-    let total = |r: &SectionResult| r.branches.iter().map(|b| area(&b.uv)).sum::<f64>();
-    let r = cut(&vertices, &triangles, &plane).unwrap();
-    assert!(r.branches.iter().all(|b| b.closed) && (total(&r) - 2.).abs() < 1e-15, "{r:?}");
-    // The same triangles a second time change nothing.
-    triangles.extend(triangles.clone());
-    assert_eq!(cut(&vertices, &triangles, &plane).unwrap(), r);
+    ((0..32).map(corner).collect(), at.iter().flat_map(|p| quads(*p)).collect())
+}
+
+/// Each body keeps its outline in every orientation, with shared vertices or without.
+#[test]
+fn touching_bodies_keep_their_own_outlines() {
+    let mut rng = Cursor::new(Address { seed: 8, stream: 0 }, 0);
+    let mut turned = || {
+        let mut v = || [0; 3].map(|_| rng.uniform_f64() - 0.5);
+        let unit = |p: V3| p.map(|x| x / (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt());
+        let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let x = unit(v());
+        let z = unit(cross(x, v()));
+        (x, cross(z, x), z)
+    };
+    let groups: [&[[u64; 2]]; 5] = [
+        &[[0, 0], [1, 0]],
+        &[[0, 0], [1, 0], [0, 1]],
+        &[[0, 0], [1, 0], [0, 1], [1, 1]],
+        &[[0, 0], [1, 0], [2, 0]],
+        &[[0, 0], [1, 1]],
+    ];
+    for group in groups {
+        let (vertices, triangles) = boxes(group);
+        for case in 0..100 {
+            let (x, y, z) = if case == 0 { ([1., 0., 0.], [0., 1., 0.], [0., 0., 1.]) } else { turned() };
+            let moved = |p: &V3| [0, 1, 2].map(|k| p[0] * x[k] + p[1] * y[k] + p[2] * z[k]);
+            let level = [0.5, 0.4, 0.6][case % 3];
+            let plane = SectionPlane::new(moved(&[0.3, 0.7, level]), z, None).unwrap();
+            let turned: Vec<V3> = vertices.iter().map(moved).collect();
+            let apart: Vec<V3> = triangles.iter().flatten().map(|i| turned[*i as usize]).collect();
+            let single: Vec<[u64; 3]> = (0..triangles.len() as u64).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+            for r in [cut(&turned, &triangles, &plane).unwrap(), cut(&apart, &single, &plane).unwrap()] {
+                assert_eq!(r.branches.len(), group.len(), "{group:?} {case}");
+                assert!(r.branches.iter().all(|b| b.closed && (area(&b.uv) - 1.).abs() < 1e-14), "{group:?} {case}");
+            }
+            if case == 0 {
+                // The same triangles a second time change nothing.
+                let twice = [&triangles[..], &triangles[..]].concat();
+                assert_eq!(cut(&turned, &twice, &plane).unwrap(), cut(&turned, &triangles, &plane).unwrap());
+            }
+        }
+    }
+}
+
+/// One triangle that is turned over does not open the outline.
+#[test]
+fn a_flipped_triangle_does_not_break_an_outline() {
+    let (vertices, triangles) = boxes(&[[0, 0]]);
+    let plane = SectionPlane::new([0.3, 0.7, 0.5], [0.2, 0.1, 1.], None).unwrap();
+    for t in 0..triangles.len() {
+        let mut triangles = triangles.clone();
+        triangles[t].swap(0, 1);
+        let r = cut(&vertices, &triangles, &plane).unwrap();
+        assert!(r.branches.len() == 1 && r.branches[0].closed, "{t}");
+    }
 }
 
 /// The ridge of a roof in the plane: two triangles below the plane end on each of its edges.
