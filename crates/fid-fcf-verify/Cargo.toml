@@ -1,0 +1,19 @@
+[package]
+name = "fid-fcf-verify"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Structured 2D drawing/balloon Feature Control Frame (FCF) verifier against ISO 1101 / ASME Y14.5 rules and fid-gps DMT resolution (Wave 7.3)."
+
+[lints]
+workspace = true
+
+[dependencies]
+fid-agent = { path = "../fid-agent" }
+fid-canon = { path = "../fid-canon" }
+fid-gps = { path = "../fid-gps" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kci = { path = "../fid-kci" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
