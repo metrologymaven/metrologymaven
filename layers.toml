@@ -238,6 +238,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-surface-gen" = "tool"
 # Agent experience CI checks and L3 proposal brief command (AGENT.SKILLS.*, AGENT.PROPOSE.BRIEF).
 "fid-agent" = "services"
+# Wave 7.3: structured 2D drawing/balloon FCF verifier over fid-agent, fid-gps, fid-io-reg, fid-canon.
+"fid-fcf-verify" = "services"
 "fid-timeline" = "tool"
 "fid-outreach" = "tool"
 "fid-platform" = "tool"

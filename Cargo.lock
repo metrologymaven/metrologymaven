@@ -1679,6 +1679,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-fcf-verify"
+version = "0.0.1"
+dependencies = [
+ "fid-agent",
+ "fid-canon",
+ "fid-gps",
+ "fid-io-reg",
+ "fid-kci",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
 name = "fid-filter"
 version = "0.0.1"
 dependencies = [
