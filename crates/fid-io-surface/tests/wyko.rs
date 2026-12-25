@@ -33,6 +33,7 @@ RAW_DATA,3,24
 fn both_separators_give_the_map() {
     let m = map(read(FILE.as_bytes()).unwrap());
     assert_eq!(m.metadata["wyko.pixel_size"].as_display().to_string(), "0.000494");
+    assert!(m.metadata["unverified.axes"].as_display().to_string().contains("transposed"));
     check_map(m, SurfaceFormat::WykoAscii, RowOrder::FileOrderUnverified);
     let tabs = FILE.replace(',', "\t").replace("RAW_DATA", "OPD").replace('\n', "\r\n");
     let more = format!("{tabs}Intensity\t3\t24\r\n0\t0\t14.3\r\n");

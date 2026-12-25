@@ -69,6 +69,7 @@ fn the_first_height_channel_is_read_from_the_top() {
     assert_eq!((m.x_offset_m, m.y_offset_m), (8.0, 0.0));
     let meta = |k: &str| m.metadata[k].as_display().to_string();
     assert_eq!((meta("gwy.channel"), meta("gwy.channels")), ("2".into(), "3".into()));
+    assert!(meta("unverified.unit_field").contains("unitstr"));
     assert_eq!((meta("gwy.title"), meta("gwy.mask")), ("Height".into(), "present, not applied".into()));
     // The format has no void: put the reference void back in and compare everything else.
     let mut bare = m;

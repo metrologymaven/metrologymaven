@@ -12,6 +12,10 @@
 //!
 //! What they say and this reader does: height in metres = value * `Wavelength` / 1e9.
 //!
+//! The blog is a secondary source (`D-068` rule 3). That the first number of a triplet is X and the
+//! second Y rests on it alone, and `unverified.axes` says so. Numbers in another order are noticed
+//! only when the two sizes of the map differ.
+//!
 //! Left open by the documents:
 //! - The unit of `Pixel_size`: the caller must give the pitch
 //!   ([`crate::DecodeOptions::lateral_pitch_m`]). `Pixel_size` and `Aspect` are in the metadata.
@@ -78,6 +82,8 @@ pub fn parse_ascii(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -
             b"Title" => meta.put(budget, at, "title", value)?,
             b"RAW_DATA" | b"OPD" => {
                 meta.put(budget, at, "wyko.data_block", key)?;
+                let doubt = b"X first, then Y, both from 0: only a blog says so; a square map could be transposed";
+                meta.put(budget, Position::byte(0), "unverified.axes", doubt)?;
                 break;
             }
             _ => {}

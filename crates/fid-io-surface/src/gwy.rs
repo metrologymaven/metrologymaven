@@ -241,6 +241,8 @@ pub fn parse_gwy(bytes: &[u8], budget: &mut Budget) -> Result<SurfaceMap, IoErro
     let start = Position::byte(0);
     meta.put(budget, start, "gwy.channel", number.to_string().as_bytes())?;
     meta.put(budget, start, "gwy.channels", channels.to_string().as_bytes())?;
+    let doubt = b"the name `unitstr` of the unit's text is in the sample files, not in the document";
+    meta.put(budget, start, "unverified.unit_field", doubt)?;
     let mut walk = top;
     while let Some(c) = walk.next(budget)? {
         match (channel(c.name), c.kind) {
