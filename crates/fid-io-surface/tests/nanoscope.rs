@@ -40,8 +40,8 @@ const HEADER: &str = r#"\*File list
 \*File list end
 "#;
 
-/// The bottom row is stored first. The format has no void: 5 stands where the reference has one.
-const COUNTS: [i32; 6] = [8, 10, -12, 2, 4, 6];
+/// The rows as stored; the map keeps this order. The format has no void: 5 stands where the reference has one.
+const COUNTS: [i32; 6] = [2, 4, 6, 8, 10, -12];
 
 fn file(header: &str, wide: bool) -> Vec<u8> {
     let mut b = header.replace('\n', "\r\n").into_bytes();
@@ -62,7 +62,7 @@ fn check(bytes: &[u8]) {
     assert_eq!(m.heights_m[4].take(), Some(5.0));
     assert_eq!(m.metadata["nanoscope.scan_size"].as_display().to_string(), "10 10 ~m");
     assert_eq!(m.metadata["nanoscope.image"].as_display().to_string(), "Height Sensor");
-    check_map(m, SurfaceFormat::NanoScope, RowOrder::TopFirst);
+    check_map(m, SurfaceFormat::NanoScope, RowOrder::FileOrderUnverified);
 }
 
 /// Changes the height image only, which is the last one.
@@ -116,6 +116,7 @@ fn the_doubts_are_in_the_map() {
     let m = map(read(&file(HEADER, false)).unwrap());
     let meta = |k: &str| m.metadata[k].as_display().to_string();
     assert!(meta("unverified.x_direction").contains("retrace"));
+    assert!(meta("unverified.row_order").contains("bottom row"));
     assert!(meta("unverified.header_fields").contains("Number of lines"));
     assert!(meta("unverified.scale").contains("public posts"));
     assert!(meta("unverified.z_offset").contains("not applied"));

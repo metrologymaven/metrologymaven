@@ -15,11 +15,14 @@
 //!
 //! The two messages are public posts of a developer of another reader, not a vendor document: a weak
 //! source. The second one says that sometimes only one of the two ways is right. This reader takes
-//! a file only when both agree within 1e-4 and then uses the hard scale. The rows are turned around
-//! so that row 0 is the top.
+//! a file only when both agree within 1e-4 and then uses the hard scale. Both ways use the same
+//! sensitivity, so a wrong one in the file is not noticed.
 //!
 //! Left open by the documents `[unverified]`, and said in the metadata of the map:
 //! - the scale rests on those posts (`unverified.scale`);
+//! - so does the order of the rows, and nothing in the file confirms it: the file order is kept
+//!   ([`RowOrder::FileOrderUnverified`], `unverified.row_order`), by the first message with the bottom
+//!   row first;
 //! - the field names `Number of lines` and `@2:Image Data`, and that a name which starts with
 //!   `Height` marks heights, are in none of the pages above (`unverified.header_fields`). Only a
 //!   header that a user posted shows them,
@@ -211,8 +214,9 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
     if let Some((at, text)) = version {
         meta.put(budget, at, "nanoscope.version", text)?;
     }
-    let doubts: [(&str, &[u8]); 3] = [
+    let doubts: [(&str, &[u8]); 4] = [
         ("unverified.scale", b"both ways to the scale agree, but only public posts describe them, no vendor document"),
+        ("unverified.row_order", b"as stored; only a public post says that the bottom row comes first"),
         (
             "unverified.header_fields",
             b"no cited document names `Number of lines`, `@2:Image Data` or images called `Height`",
@@ -226,9 +230,9 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
         meta.put(budget, at, "nanoscope.z_offset", raw)?;
         meta.put(budget, at, "unverified.z_offset", b"stated, not applied: no document says how it enters")?;
     }
-    let (columns, rows, width) = (nx as usize, ny as usize, width as usize);
+    let width = width as usize;
     let heights_m = build_heights(n, at, budget, |i| {
-        let off = start + ((rows - 1 - i / columns) * columns + i % columns) * width;
+        let off = start + i * width;
         let v = if width == 2 {
             f64::from(i16::from_le_bytes(take(bytes, off)?))
         } else {
@@ -244,7 +248,7 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
         dy_m,
         x_offset_m: 0.0,
         y_offset_m: 0.0,
-        row_order: RowOrder::TopFirst,
+        row_order: RowOrder::FileOrderUnverified,
         sign: HeightSign::Stated,
         heights_m,
         metadata: meta.0,

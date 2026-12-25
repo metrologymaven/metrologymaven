@@ -20,10 +20,11 @@
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). One reader rests in
-//! part on a weaker source: the scale of [`nanoscope`] comes from public posts, so a file is taken
-//! only when its two ways to the scale agree. Each module names its document and marks what the document leaves open with `[unverified]`. A doubt that touches
-//! the numbers of a map or profile goes with it: as a typed field ([`SurfaceMap::row_order`],
-//! [`SurfaceMap::sign`]) or as a metadata entry whose key starts with `unverified.`.
+//! part on a weaker source: public posts give the scale of [`nanoscope`], and a file is taken only
+//! when its two ways to that scale agree. Each module names its documents and marks what they leave
+//! open with `[unverified]`. A doubt that touches the numbers of a map or profile goes with it: as a
+//! typed field ([`SurfaceMap::row_order`], [`SurfaceMap::sign`]) or as a metadata entry whose key
+//! starts with `unverified.`.
 //!
 //! # Orientation
 //! [`SurfaceMap::heights_m`] is row-major, X fastest, X to the right. Row 0 is the **top row seen
