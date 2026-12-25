@@ -21,8 +21,8 @@
 //!   must give it, else `unit_required`.
 //! - **Features.** `F()` (nominal) and `FA()` (actual) of `POINT`, `PLANE`, `CIRCLE`, `CYLNDR`
 //!   and `LINE,UNBND` in `CART` form. That an actual feature has the parameters of its nominal
-//!   one is `[unverified]`; a different number of parameters is counted, not guessed. Every
-//!   other type and the `POL` form are counted.
+//!   one is `[unverified]`, and `unverified.actual_parameters` in the metadata says so; a different
+//!   number of parameters is counted, not guessed. Every other type and the `POL` form are counted.
 //! - **Tolerance results.** `TA()` gives the file's own verdict word and its first number as
 //!   [`TranscribedCharacteristic::reported`]. What that number is (a deviation from nominal or
 //!   the size itself) is not in these documents `[unverified]`, so it is never presented as a
@@ -129,6 +129,9 @@ enum AngleUnit {
     /// Degrees, minutes, seconds: not a plain number.
     Sexagesimal,
 }
+
+/// Metadata key: positions and diameters of actual features rest on an assumption.
+const ACTUAL_PARAMETERS: &str = "unverified.actual_parameters";
 
 /// Longest label in bytes. A limit of this reader, not of the standard: a row repeats the label of its
 /// feature, so a long one would make a small file a large result.
@@ -353,6 +356,10 @@ impl Reader<'_> {
             diameter_m: if numbers == 7 { Some(unit.metres(a, at)?) } else { None },
             hits: Vec::new(),
         };
+        if role == FeatureRole::Actual && !self.table.metadata.contains_key(ACTUAL_PARAMETERS) {
+            let doubt = self.text(b"read like those of the nominal feature; no document says so for FA()", at)?;
+            self.table.metadata.insert(ACTUAL_PARAMETERS.to_string(), doubt);
+        }
         push(&mut self.table.features, feature, self.budget, at)
     }
 

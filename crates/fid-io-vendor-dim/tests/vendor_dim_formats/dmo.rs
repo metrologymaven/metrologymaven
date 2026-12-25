@@ -32,6 +32,9 @@ fn features_are_transcribed_with_their_role() {
     let t = table(DMO, "a.dmo", None);
     assert_eq!((t.status, t.uncertainty_claim), (RecordStatus::Transcribed, UncertaintyClaim::Uec0));
     assert_eq!(t.metadata.get("filnam"), Some(&key("'Results, part = 7'")));
+    assert!(t.metadata["unverified.actual_parameters"].as_display().to_string().contains("FA()"));
+    let nominal_only = table(&with("F(P)=FEAT/POINT,CART,1,2,3,0,0,1"), "a.dmo", None);
+    assert!(!nominal_only.metadata.contains_key("unverified.actual_parameters"));
     assert_eq!(t.features.len(), 2);
     let (nominal, actual) = (&t.features[0], &t.features[1]);
     assert_eq!((nominal.role, actual.role), (FeatureRole::Nominal, FeatureRole::Actual));
