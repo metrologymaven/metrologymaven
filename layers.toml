@@ -60,6 +60,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Industrial X-Ray CT volumetric metrology kernel (Wave 5.3): KNP-1, zero third-party deps;
 # only fid-geo-types, fid-kci, fid-num and fid-types.
 "fid-ct-voxel" = "kernel"
+# Automatic multi-primitive scan feature segmentation proposer -> D0 fid-fit certifier (Wave 7.2):
+# KNP-1, zero third-party deps; only fid-fit, fid-geo-index, fid-geo-types, fid-kci, fid-num, fid-types.
+"fid-auto-segment" = "kernel"
 "fid-canon" = "model"
 # ChartSeries contract (RPT.STATS.TREND.CONTRACT): types, schema and validation only, no I/O; over
 # fid-canon (model), fid-geo-frame (kernel, the unit catalogue) and fid-types.

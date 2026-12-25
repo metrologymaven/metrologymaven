@@ -1,0 +1,20 @@
+[package]
+name = "fid-auto-segment"
+description = "Metrology Maven automatic multi-primitive scan feature segmentation proposer and D0 fid-fit certifier (Wave 7.2): KNP-1 kernel crate with zero third-party dependencies, deterministic Philox-seeded plane/sphere/cylinder/cone hypothesis generation, Occam parsimony, connected-component splitting, and mandatory fid-fit certification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Kernel crate (KNP-1): zero third-party dependencies. Only first-party kernel/num crates.
+[dependencies]
+fid-fit = { path = "../fid-fit" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-kci = { path = "../fid-kci" }
+fid-num = { path = "../fid-num" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true
