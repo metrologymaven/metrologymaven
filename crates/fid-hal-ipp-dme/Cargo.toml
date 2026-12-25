@@ -1,0 +1,21 @@
+[package]
+name = "fid-hal-ipp-dme"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Clean-room I++ DME v1.4+ CMM wire parser/encoder, state machine, H1 cryptographic human motion gate, analytical VirtualCmm, and replayable fid-pkg export (Wave 8.1)."
+
+[lints]
+workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-hal-idl = { path = "../fid-hal-idl" }
+fid-kci = { path = "../fid-kci" }
+fid-pkg = { path = "../fid-pkg" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+
+[dev-dependencies]
+fid-fit = { path = "../fid-fit" }
