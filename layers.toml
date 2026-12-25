@@ -242,6 +242,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-fcf-verify" = "services"
 # Wave 8.1: clean-room I++ DME v1.4+ CMM protocol bridge, H1 human motion gate, virtual CMM & fid-pkg export.
 "fid-hal-ipp-dme" = "services"
+# Wave 8.2: clean-room MTConnect v2.x XML & OPC UA Part 6 shop-floor telemetry adapter + D0 hash-chain replay log.
+"fid-hal-telemetry" = "services"
 "fid-timeline" = "tool"
 "fid-outreach" = "tool"
 "fid-platform" = "tool"

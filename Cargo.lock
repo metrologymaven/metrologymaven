@@ -1979,6 +1979,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-hal-telemetry"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-hal-idl",
+ "fid-io-reg",
+ "fid-kci",
+ "fid-pkg",
+ "fid-types",
+ "fid-uuid",
+ "fid-xml",
+]
+
+[[package]]
 name = "fid-inbox"
 version = "0.0.1"
 dependencies = [
