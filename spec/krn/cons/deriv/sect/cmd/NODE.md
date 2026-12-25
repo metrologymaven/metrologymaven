@@ -3,7 +3,7 @@ id: KRN.CONS.DERIV.SECT.CMD
 title: Cross-face CAD stitching, cut-section command, journal event and spec cards
 level: 5
 parent: KRN.CONS.DERIV.SECT
-kind: feature
+kind: task
 status: leaf
 phase: P1b
 size: M
@@ -11,13 +11,13 @@ owners: []
 claimed_by:
 satisfies: [REQ-KRN.CONS.DERIV.SECT-001, REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004, REQ-KRN.CONS.DERIV.SECT-005]
 covers: [GOM.CON.10]
-depends_on: [KRN.CONS.DECL, KRN.CONS.DERIV.SECT.MODEL, KRN.CONS.DERIV.SECT.MESH, KRN.CONS.DERIV.SECT.ANALYTIC, KRN.CONS.DERIV.SECT.NURBS, GEO.CAD.TOPO.ADJ, KRN.MAN.CARD, KRN.CONS.OPS.CMD]
+depends_on: [KRN.CONS.DECL, KRN.CONS.DERIV.SECT.MODEL, KRN.CONS.DERIV.SECT.MESH, KRN.CONS.DERIV.SECT.ANALYTIC, KRN.CONS.DERIV.SECT.NURBS, GEO.CAD.TOPO.ADJ, KRN.MAN.CARD]
 uses_artifacts: []
 side_effect: W2
 determinism: D0
-cli: [fid construct cut-section]
-mcp: [construct_cut_section]
-journal: [construct.cut_section@1]
+cli: []
+mcp: []
+journal: []
 updated: 2026-12-25
 ---
 
@@ -35,7 +35,6 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 - Repeat and replace-then-evaluate purity and recompute-equivalence verification matching `fid_construct::contract::harness` semantics
 - Registry command data row `fid_construct::deriv_sect::command_rows() -> Result<Vec<CommandRow>, RowError>` for `construct.cut_section@1` (`W2`, dry-run `R1`, `D0`, algorithms `["construct.cut_section.cad@1.0.0", "construct.cut_section.mesh@1.0.0"]` sorted ascending) validated against `schemas/construct/command-row-1.schema.json`
 - Two `KRN.MAN.CARD` TOML spec cards in `crates/fid-construct/cards/`: `construct.cut_section.cad@1.0.0.toml` and `construct.cut_section.mesh@1.0.0.toml` (including `input_arity = "2"` per D-046)
-- The engine handler of `construct.cut_section@1` in `fid-construct-cmd` (module `section`), as for `elem_prim` and `elem_shape`: it resolves the inputs, dry-runs, commits the section and hands the one event to the bus
 
 **Out:**
 - Shared plane frame, branch types and canonicalizer (`KRN.CONS.DERIV.SECT.MODEL`)
@@ -43,7 +42,7 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 - Single-face analytic cutting (`KRN.CONS.DERIV.SECT.ANALYTIC`)
 - Single-face NURBS cutting (`KRN.CONS.DERIV.SECT.NURBS`)
 - Actual-vs-nominal section comparison and whiskers (`SCAN.SECT.CUT`, `SCAN.SECT.WHISK`)
-- The project store and the bus themselves; `fid-construct` stays pure and declares only the `CommandRow` data row
+- The handler on the command bus, the journaling and the element in the project (`KRN.CONS.DERIV.SECT.BUS`); `fid-construct` declares the `CommandRow` data row and builds the event payload only
 
 ## Requirements
 
@@ -52,7 +51,6 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 - **REQ-KRN.CONS.DERIV.SECT.CMD-003** Both cut-section constructions shall declare their surface and plane `ElementRef` inputs and `ConstructParams::digest()` in a canonical `fid_construct::contract::DependencyDecl`, producing bit-identical `SectionResult::canonical_bytes()` and output digests on repeated evaluation and matching a fresh evaluation bit for bit after replacing either the surface or the plane input.
 - **REQ-KRN.CONS.DERIV.SECT.CMD-004** When a cut-section evaluation succeeds for `construct.cut_section@1`, it shall build one `ConstructEvent` carrying `event_type = "construct.cut_section@1"`, the exact `ConstructAlgorithmId` (`construct.cut_section.cad@1.0.0` or `construct.cut_section.mesh@1.0.0`), the declared input `ElementRef`s, `params_digest` and `SectionResult::digest()`.
 - **REQ-KRN.CONS.DERIV.SECT.CMD-005** `fid_construct::deriv_sect::command_rows()` shall publish the `construct.cut_section@1` `CommandRow` (`side_effect: W2`, `dry_run: R1`, `determinism: D0`, algorithms sorted strictly ascending as `["construct.cut_section.cad@1.0.0", "construct.cut_section.mesh@1.0.0"]`, live `COMMON_PARAMS` prepended without duplicating `inputs` or thresholds, branch-delimited result fields, every numeric field declaring a `QuantityKind`), accompanied by two valid `KRN.MAN.CARD` TOML spec cards (`crates/fid-construct/cards/construct.cut_section.{cad,mesh}@1.0.0.toml`, each declaring `input_arity = "2"` per D-046).
-- **REQ-KRN.CONS.DERIV.SECT.CMD-006** When `construct.cut_section@1` is committed on the command bus, the handler in `fid-construct-cmd` shall journal exactly one event with the payload of REQ-KRN.CONS.DERIV.SECT.CMD-004.
 
 ## Acceptance criteria
 
@@ -61,7 +59,6 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 - **AC-3** (recompute & replay) Given both `cad` and `mesh` constructions on `fixtures/cons/sect-cmd-v1`, when evaluated twice and when recomputed after replacing the cutting plane or the surface, then repeat and replace-then-evaluate outputs and `ConstructEvent` payload bytes are bit-identical to fresh evaluation, and output digests match bit for bit on x86-64, ARM64 and `wasm32-wasip1`.
 - **AC-4** (error path) Given a plane missing the multi-face B-rep or mesh (or `face_filter = Some(&[])`), when either variant runs, then it fails with `ConstructError::Undefined { reason: UndefinedReason::PlaneMissesSurface }` and emits no journal event; given an out-of-range `FaceIx` in `face_filter`, it fails with `ConstructError::InvalidParams { field: "face_filter" }`; given duplicate `FaceIx` entries in `face_filter`, it deduplicates them deterministically without duplicating branches; given a plane grazing a cylindrical face below `graze_angle_rad`, it fails with `ConstructError::IllConditioned(c)` (`c.measure() == Measure::Angle`) and emits no journal event.
 - **AC-5** Given `fid_construct::deriv_sect::command_rows()` and `crates/fid-construct/cards/construct.cut_section.{cad,mesh}@1.0.0.toml`, when validated against live `fid_construct::contract::validate_fields`, `schemas/construct/command-row-1.schema.json`, and loaded through `fid_kci::SpecCard` / `CardRegistry`, then the command row passes validation with live `COMMON_PARAMS` (`inputs`, `thresholds.angular`, `thresholds.distance`) + command-specific params (`variant`, `chord_tol_m`, `max_bisect_depth`), live `JOURNAL_FIELDS` + branch-delimited result fields (`section.plane_origin`, `section.plane_normal`, `section.branch_count`, `section.branch_sizes`, `section.branch_closed`, `section.vertices`, `section.digest`), algorithms sorted `["construct.cut_section.cad@1.0.0", "construct.cut_section.mesh@1.0.0"]`, both cards parse with `determinism = "D0"` and `input_arity = "2"`, and `fid-knp1-lint` reports zero findings.
-- **AC-6** Given a project with a mesh and a plane, when `construct.cut_section@1` runs through the bus, then a dry run leaves document and journal unchanged, a commit adds exactly one `construct.cut_section@1` event whose digests equal those of `run_cut_mesh`, and a plane that misses the mesh adds none.
 
 ## Design
 
@@ -82,7 +79,7 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 - **Errors:** `ConstructError::Undefined { reason: UndefinedReason::PlaneMissesSurface }`, `ConstructError::IllConditioned` (`Measure::Angle` / `Measure::Ratio`), `ConstructError::InvalidDecl`, `ConstructError::InvalidParams`, `ConstructError::MissingParam`, `ConstructError::InvalidFeature`, `ConstructError::Num`, `RowError`, applying `KRN.CONS.DERIV.SECT.MODEL`'s pinned L0-error mapping table for `AdjError` and `PcurveError`.
 - **Determinism:** D0; deterministic `TopologyId` face traversal, `BTreeMap`/`BTreeSet`-only edge stitching, canonical branch order and RFC 8785 JSON hashing.
 - **Performance budget:** 50-face B-rep solid cut and stitch at `chord_tol_m = 1e-6 m` in < 50 ms on reference hardware [unverified until measured].
-- **Crates:** `fid-construct` (module `deriv_sect::cmd` + `deriv_sect::stitch`, plus `crates/fid-construct/cards/construct.cut_section.{cad,mesh}@1.0.0.toml`) for the mathematics, `fid-construct-cmd` (module `section`) for the command.
+- **Crate:** `fid-construct` (module `deriv_sect::cmd` + `deriv_sect::stitch`, plus `crates/fid-construct/cards/construct.cut_section.{cad,mesh}@1.0.0.toml`).
 
 ## Test fixtures
 
@@ -95,13 +92,11 @@ Assembles complete body-level CAD and mesh section constructions in `fid-constru
 > 2. Implement pure recomputable `run_cut_cad` (`construct.cut_section.cad@1.0.0`) and `run_cut_mesh` (`construct.cut_section.mesh@1.0.0`) returning `CutSectionEval` with canonical `DependencyDecl`, `SectionResult`, `output_digest` and `event(&CommandId) -> Result<ConstructEvent, ConstructError>` for `construct.cut_section@1`, failing with `UndefinedReason::PlaneMissesSurface` on empty intersection and emitting no event on any error.
 > 3. Implement `pub fn command_rows() -> Result<Vec<CommandRow>, RowError>` emitting `construct.cut_section@1` (`W2`, dry-run `R1`, `D0`, algorithms `["construct.cut_section.cad@1.0.0", "construct.cut_section.mesh@1.0.0"]` sorted strictly ascending; live `COMMON_PARAMS` [`inputs`, `thresholds.angular`, `thresholds.distance`] + command-specific params [`variant`, `chord_tol_m`, `max_bisect_depth`] with NO duplicate `surface`/`plane`/`graze_angle_rad` or phantom `name`; live `JOURNAL_FIELDS` + result fields [`section.plane_origin`, `section.plane_normal`, `section.branch_count`, `section.branch_sizes`, `section.branch_closed`, `section.vertices` (`ValueType::Points`), `section.digest`], every numeric field declaring a `QuantityKind`, validated against `validate_fields` and `schemas/construct/command-row-1.schema.json`).
 > 4. Add both TOML spec cards `crates/fid-construct/cards/construct.cut_section.cad@1.0.0.toml` and `crates/fid-construct/cards/construct.cut_section.mesh@1.0.0.toml` (`determinism = "D0"`, `input_arity = "2"` per D-046, clean-room references only).
-> 5. Add tests in `crates/fid-construct/tests/deriv_sect_cmd.rs` and `fixtures/cons/sect-cmd-v1` covering AC-1..AC-6 (multi-face stitching including `distance_threshold == 0.0`, `face_filter` empty/duplicate/out-of-range cases, mesh variant, repeat and replace-then-evaluate bit-identity, miss & graze error paths, JSON schema validation of `CommandRow`, `fid_kci::SpecCard` parsing, and cross-target bit identity on x86-64/ARM64/wasm32-wasip1).
-> 6. In crate `fid-construct-cmd` (layer `"engine"`), add module `section` with the handler and definition of `construct.cut_section@1`, after the pattern of its other construction commands: read IDs and classes from `command_rows()`, resolve the inputs, call `run_cut_cad` or `run_cut_mesh`, and let the bus journal the one event. Test AC-6 there.
-> Constraints (KNP-1 & CONSTITUTION §8): zero FMA/`mul_add`, transcendentals via `fid_num::f`, zero `f64::min`/`max`, zero `HashMap`/`HashSet`, zero `unsafe`, zero I/O; deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`. Verify `cargo test -p fid-construct -p fid-construct-cmd`, `cargo clippy -p fid-construct -p fid-construct-cmd -- -D warnings`, `cargo fmt --check`, `fid-knp1-lint`, and `python3 tools/scope.py check`. Acceptance: AC-1..AC-6 of spec node `KRN.CONS.DERIV.SECT.CMD`.
+> 5. Add tests in `crates/fid-construct/tests/deriv_sect_cmd.rs` and `fixtures/cons/sect-cmd-v1` covering AC-1..AC-5 (multi-face stitching including `distance_threshold == 0.0`, `face_filter` empty/duplicate/out-of-range cases, mesh variant, repeat and replace-then-evaluate bit-identity, miss & graze error paths, JSON schema validation of `CommandRow`, `fid_kci::SpecCard` parsing, and cross-target bit identity on x86-64/ARM64/wasm32-wasip1).
+> Constraints (KNP-1 & CONSTITUTION §8): zero FMA/`mul_add`, transcendentals via `fid_num::f`, zero `f64::min`/`max`, zero `HashMap`/`HashSet`, zero `unsafe`, zero I/O; deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`. Verify `cargo test -p fid-construct`, `cargo clippy -p fid-construct -- -D warnings`, `cargo fmt --check`, `fid-knp1-lint`, and `python3 tools/scope.py check`. Acceptance: AC-1..AC-5 of spec node `KRN.CONS.DERIV.SECT.CMD`.
 
 ## Open questions
 
-- How the handler finds the mesh or the CAD body of an `ElementRef` in the project is settled when this leaf is built. If the project cannot hold a CAD body by then, the handler refuses the `cad` variant with a named error, and the leaf is not marked built.
 - Live `fid_construct::contract::ElementGeom` (`Feature | Points | Scalar`) and `ConstructedElement` (single feature or scalar) do not yet have mesh, CAD-body or multi-branch set variants; until `KRN.CONS.DECL` is extended, `CutSectionEval` carries `DependencyDecl`, `SectionResult` and `ConstructEvent` directly (matching `fid_construct::auto_pair` and `KRN.CONS.DERIV.{SPT,SYS}`).
 
 ## Children

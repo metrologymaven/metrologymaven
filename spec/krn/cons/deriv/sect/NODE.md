@@ -68,3 +68,4 @@ MESH (plane-mesh section and chaining; can be a leaf on its own), CAD (exact pla
 | `KRN.CONS.DERIV.SECT.ANALYTIC` | Exact plane sections of analytic CAD faces with trimming and refinement | REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-004 | GOM.CON.10 |
 | `KRN.CONS.DERIV.SECT.NURBS` | Exact plane sections of freeform NURBS CAD faces with marching and trimming | REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-004 | GOM.CON.10 |
 | `KRN.CONS.DERIV.SECT.CMD` | Cross-face CAD stitching, cut-section command, journal event and spec cards | REQ-KRN.CONS.DERIV.SECT-001, REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004, REQ-KRN.CONS.DERIV.SECT-005 | GOM.CON.10 |
+| `KRN.CONS.DERIV.SECT.BUS` | The section as a command of the project | REQ-KRN.CONS.DERIV.SECT-005 | — |
