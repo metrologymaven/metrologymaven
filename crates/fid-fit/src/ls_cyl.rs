@@ -2100,7 +2100,7 @@ mod tests {
 
     /// Exact cylinders need no search, and the result is that of the first run bit for bit.
     #[test]
-    fn an_exact_cylinder_is_not_searched() {
+    fn an_exact_cylinder_needs_no_search() {
         let axis_raw = [0.25_f64, 0.35, 0.902_773_504_263_389];
         let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
             .unwrap();
