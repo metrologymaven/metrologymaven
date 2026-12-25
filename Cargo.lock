@@ -1952,6 +1952,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-hal-ipp-dme"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-fit",
+ "fid-hal-idl",
+ "fid-kci",
+ "fid-pkg",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
 name = "fid-hal-runtime"
 version = "0.0.1"
 dependencies = [
