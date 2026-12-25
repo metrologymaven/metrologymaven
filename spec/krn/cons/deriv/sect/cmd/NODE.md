@@ -1,6 +1,6 @@
 ---
 id: KRN.CONS.DERIV.SECT.CMD
-title: Cross-face CAD stitching, cut-section command, journal event and spec cards
+title: Cross-face CAD stitching, cut-section command row, event payload and spec cards
 level: 5
 parent: KRN.CONS.DERIV.SECT
 kind: task
@@ -21,7 +21,7 @@ journal: []
 updated: 2026-12-25
 ---
 
-# KRN.CONS.DERIV.SECT.CMD: Cross-face CAD stitching, cut-section command, journal event and spec cards
+# KRN.CONS.DERIV.SECT.CMD: Cross-face CAD stitching, cut-section command row, event payload and spec cards
 
 ## Purpose
 
