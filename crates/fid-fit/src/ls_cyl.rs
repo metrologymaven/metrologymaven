@@ -1242,41 +1242,6 @@ fn step_and_reanchor(geom: CylGeom, delta: &[f64; 5], layout: Layout) -> Result<
     Ok(Some((CylGeom { p: p_t, d: d_t, e1: e1_t, e2: e2_t, rad: rad_t }, p_local)))
 }
 
-/// Minimum point count for deterministic coarse-to-fine pre-polishing inside `solve_fast_lm`.
-const COARSE_MIN_POINTS: usize = 512;
-
-/// Number of deterministic stratified points in the coarse pre-polish subset (`<= BLOCK`, so every
-/// coarse evaluation runs in a single L1-hot block with zero `BlockTree` overhead).
-const COARSE_POINTS: usize = 128;
-
-/// Maximum LM iterations performed on the coarse subset before full-cloud polishing.
-const COARSE_MAX_ITER: usize = 8;
-
-/// Builds a stack-allocated deterministic stratified coarse subset of `COARSE_POINTS` points from
-/// `soa` (`soa.x.len() >= COARSE_MIN_POINTS`), covering all `COARSE_POINTS` equal partitions of
-/// `[0, n)` with SplitMix64 intra-partition mixing (zero heap allocations, D0 bit-identical).
-fn build_coarse_soa(soa: Soa<'_>) -> ([f64; COARSE_POINTS], [f64; COARSE_POINTS], [f64; COARSE_POINTS]) {
-    let n = soa.x.len();
-    let mut cx = [0.0_f64; COARSE_POINTS];
-    let mut cy = [0.0_f64; COARSE_POINTS];
-    let mut cz = [0.0_f64; COARSE_POINTS];
-    for i in 0..COARSE_POINTS {
-        let start = i * n / COARSE_POINTS;
-        let end = (i + 1) * n / COARSE_POINTS;
-        let span = (end - start).max(1) as u64;
-        let mixed = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        let idx = start + ((mixed ^ (mixed >> 31)) % span) as usize;
-        if let (Some(&x), Some(&y), Some(&z)) = (soa.x.get(idx), soa.y.get(idx), soa.z.get(idx)) {
-            cx[i] = x;
-            cy[i] = y;
-            cz[i] = z;
-        }
-    }
-    (cx, cy, cz)
-}
-
 /// Fast per-step tangent-reanchored `5 x 5` Cholesky Levenberg-Marquardt solver over SoA points.
 /// Returns `Ok(Some(outcome))` on a well-conditioned converged solve (`cond_ub <= FAST_COND_LIMIT`
 /// and `<= cfg.cond_limit`); returns `Ok(None)` on any Cholesky failure, ill-conditioning,
@@ -1284,24 +1249,6 @@ fn build_coarse_soa(soa: Soa<'_>) -> ([f64; COARSE_POINTS], [f64; COARSE_POINTS]
 /// the exact QR-based `solve_rounds`.
 fn solve_fast_lm(
     soa: Soa<'_>,
-    fr0: Frame,
-    layout: Layout,
-    scaled_full: [f64; 5],
-    cfg: &NllsConfig,
-    sc: &mut EvalScratch,
-) -> Result<Option<Outcome>, FitError> {
-    solve_fast_lm_with_coarse(soa, None, fr0, layout, scaled_full, cfg, sc)
-}
-
-/// Same as [`solve_fast_lm`], optionally using a pre-built deterministic `COARSE_POINTS` stratified
-/// coarse subset (`n >= COARSE_MIN_POINTS`, `cfg.max_iter >= 12`) to accelerate macro-scale descent
-/// before exact full-cloud Levenberg-Marquardt polishing. Each start warm-starts strictly from its
-/// own `geom0`, is guarded by an axis/radius basin bound and a strict full-cloud cost decrease check
-/// (`full_cost(geom_c) < full_cost(geom0)`), and always certifies stationarity, `cond_limit`, and
-/// `r_fac` on the full `n`-point cloud.
-fn solve_fast_lm_with_coarse(
-    soa: Soa<'_>,
-    coarse: Option<Soa<'_>>,
     fr0: Frame,
     layout: Layout,
     scaled_full: [f64; 5],
@@ -1324,57 +1271,26 @@ fn solve_fast_lm_with_coarse(
         CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
     };
 
-    if let Some(c_soa) = coarse {
-        if soa.x.len() >= COARSE_MIN_POINTS && cfg.max_iter >= 12 {
-            let coarse_cfg =
-                NllsConfig { max_iter: COARSE_MAX_ITER, tol_grad: 1e-4, tol_step: 1e-4, tol_cost: 1e-8, ..*cfg };
-            if let Ok(Some(c_ne0)) = eval_normal_eq(c_soa, geom0, layout, sc) {
-                if let Ok(Some(co)) = solve_fast_lm_core(c_soa, geom0, c_ne0, layout, &coarse_cfg, 0, None, sc) {
-                    let dot = (co.d[0] * geom0.d[0] + co.d[1] * geom0.d[1] + co.d[2] * geom0.d[2]).abs();
-                    if co.iterations > 0
-                        && co.r.is_finite()
-                        && co.r > 0.0
-                        && dot >= 0.7
-                        && co.r >= 0.25 * geom0.rad
-                        && co.r <= 4.0 * geom0.rad
-                    {
-                        let (e1_c, e2_c) =
-                            if layout.dir { crate::init::basis_fast(co.d)? } else { (geom0.e1, geom0.e2) };
-                        let geom_c = CylGeom { p: co.p, d: co.d, e1: e1_c, e2: e2_c, rad: co.r };
-                        if let (Ok(Some(c0)), Ok(Some(ne_c))) =
-                            (eval_cost_only(soa, geom0, sc), eval_normal_eq(soa, geom_c, layout, sc))
-                        {
-                            if f::total_cmp(ne_c.cost, c0)? == Ordering::Less {
-                                let init_lam = Some(if cfg.lm_tau <= 1e-2 { 1e-6 } else { cfg.lm_tau });
-                                return solve_fast_lm_core(soa, geom_c, ne_c, layout, cfg, co.iterations, init_lam, sc);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     let cur = match eval_normal_eq(soa, geom0, layout, sc) {
         Ok(Some(ne)) => ne,
         _ => return Ok(None),
     };
-    solve_fast_lm_core(soa, geom0, cur, layout, cfg, 0, None, sc)
+    solve_fast_lm_core(soa, geom0, cur, layout, cfg, sc)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The descent of [`solve_fast_lm`] from `geom`, whose normal equations are `cur`.
 fn solve_fast_lm_core(
     soa: Soa<'_>,
     mut geom: CylGeom,
     mut cur: NormalEq,
     layout: Layout,
     cfg: &NllsConfig,
-    mut iterations: usize,
-    mut lambda: Option<f64>,
     sc: &mut EvalScratch,
 ) -> Result<Option<Outcome>, FitError> {
     let np = layout.n();
     let sqrt_n = f::sqrt(soa.x.len() as f64)?;
+    let mut iterations = 0_usize;
+    let mut lambda: Option<f64> = None;
     let mut pending: Option<StopReason> = None;
     let mut last_accepted = false;
 
@@ -2310,9 +2226,6 @@ fn run_prepared(
     sc: &mut EvalScratch,
 ) -> Result<CylinderFit, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-    let coarse_buf =
-        if soa.x.len() >= COARSE_MIN_POINTS && nlls_cfg.max_iter >= 12 { Some(build_coarse_soa(soa)) } else { None };
-    let coarse_soa = coarse_buf.as_ref().map(|(x, y, z)| Soa { x: x.as_slice(), y: y.as_slice(), z: z.as_slice() });
     let map = *prep.map();
     let mut centred_cache: Option<Centred> = None;
     let layout = Layout {
@@ -2346,7 +2259,7 @@ fn run_prepared(
             };
             let frame_si = AxisFrame { point: map.inverse([0.0; 3])?, axis: a, e1, e2 };
             let o = mstart::run_listed(&[s0], &tol, |s: &[f64]| {
-                solve_start(prep, &mut centred_cache, soa, coarse_soa, fr, layout, s, nlls_cfg, sc)
+                solve_start(prep, &mut centred_cache, soa, fr, layout, s, nlls_cfg, sc)
             })
             .map_err(ms_error)?;
             let bound = if layout.radius.is_none() {
@@ -2360,10 +2273,9 @@ fn run_prepared(
         (None, Some(st)) => {
             let fr = to_frame(&map, &st.frame)?;
             let spec = spec_for(&st.spec, layout)?;
-            let o = mstart::run(&spec, |s: &[f64]| {
-                solve_start(prep, &mut centred_cache, soa, coarse_soa, fr, layout, s, nlls_cfg, sc)
-            })
-            .map_err(ms_error)?;
+            let o =
+                mstart::run(&spec, |s: &[f64]| solve_start(prep, &mut centred_cache, soa, fr, layout, s, nlls_cfg, sc))
+                    .map_err(ms_error)?;
             let bound = if layout.radius.is_none() { Some(plane_c) } else { None };
             (st.frame, o, bound)
         }
@@ -2467,7 +2379,6 @@ fn solve_start(
     prep: &PreparedCylinder,
     centred_cache: &mut Option<Centred>,
     soa: Soa<'_>,
-    coarse: Option<Soa<'_>>,
     fr: Frame,
     layout: Layout,
     s: &[f64],
@@ -2481,7 +2392,7 @@ fn solve_start(
         None => m.forward_length(full[4])?,
     };
     let scaled = [full[0], full[1], m.forward_length(full[2])?, m.forward_length(full[3])?, rad_scaled];
-    let o = match solve_fast_lm_with_coarse(soa, coarse, fr, layout, scaled, cfg, sc)? {
+    let o = match solve_fast_lm(soa, fr, layout, scaled, cfg, sc)? {
         Some(o) => o,
         None => {
             let c = get_centred(prep, centred_cache)?;
@@ -3176,86 +3087,6 @@ mod tests {
             } else {
                 assert!(matches!(fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
             }
-        }
-    }
-
-    /// Verifies that coarse-to-fine pre-polishing for `n >= COARSE_MIN_POINTS` matches direct
-    /// full-cloud `solve_fast_lm` to machine precision across noisy full bores, heavy-noise bores,
-    /// and partial-arc clouds, while strictly respecting `cfg.cond_limit` and `cfg.max_iter`.
-    #[test]
-    fn coarse_to_fine_matches_direct_fast_lm_and_respects_guards() {
-        let next_unit = |state: &mut u64| -> f64 {
-            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = *state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^= z >> 31;
-            let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
-            2.0 * u - 1.0
-        };
-        let axis_raw = [-0.548_f64, 0.532, 0.646];
-        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
-            .unwrap();
-        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
-        let (e1, e2) = crate::init::basis_fast(d).unwrap();
-
-        for (case_idx, (n, arc_rad, noise_amp)) in [
-            (2_000_usize, core::f64::consts::TAU, 9.8e-6_f64),
-            (1_000_usize, core::f64::consts::TAU, 5e-4_f64),
-            (1_000_usize, 100.0 * core::f64::consts::PI / 180.0, 1e-4_f64),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let radius = 0.05_f64;
-            let hl = 0.15_f64;
-            let mut rng = 0xC0A2_0001_u64 + case_idx as u64;
-            let mut pts = Vec::with_capacity(n * 3);
-            for i in 0..n {
-                let t = -hl + (2.0 * hl) * ((i as f64) / ((n - 1) as f64));
-                let th = (i as f64) * (arc_rad * 19.0 / (n as f64)) % arc_rad;
-                let ct = fid_num::f::cos(th).unwrap();
-                let st = fid_num::f::sin(th).unwrap();
-                let r = radius + noise_amp * next_unit(&mut rng);
-                for c in 0..3 {
-                    pts.push(0.08 * e1[c] - 0.05 * e2[c] + t * d[c] + r * (ct * e1[c] + st * e2[c]));
-                }
-            }
-            let view = crate::contract::PointsView::new(&pts, None).unwrap();
-            let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
-            let start = crate::init::cylinder_start_prepared(&view, &prep, 42).unwrap();
-            let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-            let (cx, cy, cz) = super::build_coarse_soa(soa);
-            let coarse = super::Soa { x: &cx, y: &cy, z: &cz };
-            let fr = super::to_frame(prep.map(), &start.frame).unwrap();
-            let layout = super::Layout { dir: true, radius: None };
-            let cfg = fid_solv::nlls::NllsConfig::default();
-            let mut sc = super::EvalScratch::new();
-            let m = prep.map();
-            let rad_scaled = m.forward_length(start.spec.primary[4]).unwrap();
-            let perturbed = [0.22, -0.18, 0.04, -0.03, rad_scaled * 1.05];
-
-            let direct = super::solve_fast_lm(soa, fr, layout, perturbed, &cfg, &mut sc).unwrap().unwrap();
-            let c2f = super::solve_fast_lm_with_coarse(soa, Some(coarse), fr, layout, perturbed, &cfg, &mut sc)
-                .unwrap()
-                .unwrap();
-
-            let dr = (m.inverse_length(c2f.r).unwrap() - m.inverse_length(direct.r).unwrap()).abs();
-            assert!(dr < 1e-12, "case {case_idx}: |r_c2f - r_direct| = {dr:e}");
-            let ddot = (c2f.d[0] * direct.d[0] + c2f.d[1] * direct.d[1] + c2f.d[2] * direct.d[2]).abs();
-            assert!((1.0 - ddot).abs() < 1e-12, "case {case_idx}: axis dot = {ddot}");
-            assert!((c2f.cost - direct.cost).abs() <= 1e-11 * (1.0 + direct.cost), "case {case_idx}: cost mismatch");
-            assert!(c2f.iterations <= cfg.max_iter);
-
-            // Guard check: tight cond_limit below true cond still fails closed to None.
-            let mut tight_cfg = cfg;
-            tight_cfg.cond_limit = 0.5;
-            assert!(
-                super::solve_fast_lm_with_coarse(soa, Some(coarse), fr, layout, perturbed, &tight_cfg, &mut sc)
-                    .unwrap()
-                    .is_none(),
-                "case {case_idx}: coarse-to-fine bypassed tight cond_limit"
-            );
         }
     }
 }
