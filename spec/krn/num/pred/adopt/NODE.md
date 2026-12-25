@@ -6,7 +6,7 @@ parent: KRN.NUM.PRED
 kind: task
 status: leaf
 phase: P0
-size: S
+size: M
 owners: []
 claimed_by:
 satisfies: [REQ-KRN.NUM.PRED-002, REQ-KRN.NUM.PRED-003]
@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-25
 ---
 
 # KRN.NUM.PRED.ADOPT: Cross-target predicate self-test, caller migration and single-owner guard
