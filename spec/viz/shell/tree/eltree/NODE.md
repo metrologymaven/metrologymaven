@@ -17,7 +17,8 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-30
+built_in: [fid-shell]
+updated: 2026-12-25
 ---
 
 # VIZ.SHELL.TREE.ELTREE: Virtualised element tree with status chips and read-only provenance

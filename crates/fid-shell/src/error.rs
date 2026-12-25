@@ -766,7 +766,7 @@ impl From<DockError> for ResultsError {
     }
 }
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, problems panel, results table, bus queries, and artifact export.
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, element tree panel, problems panel, results table, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
@@ -789,6 +789,8 @@ pub enum ShellError {
     Problems(ProblemsError),
     /// Results table panel or results fixture failure.
     Results(ResultsError),
+    /// Element tree panel or tree fixture failure (`VIZ.SHELL.TREE.ELTREE`).
+    ElTree(ElTreeError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -817,6 +819,7 @@ impl ShellError {
             Self::Keymap(e) => e.code(),
             Self::Problems(e) => e.code(),
             Self::Results(e) => e.code(),
+            Self::ElTree(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -840,6 +843,7 @@ impl fmt::Display for ShellError {
             Self::Keymap(e) => write!(f, "{e}"),
             Self::Problems(e) => write!(f, "{e}"),
             Self::Results(e) => write!(f, "{e}"),
+            Self::ElTree(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -915,6 +919,90 @@ impl From<ResultsError> for ShellError {
         Self::Results(value)
     }
 }
+
+impl From<ElTreeError> for ShellError {
+    fn from(value: ElTreeError) -> Self {
+        Self::ElTree(value)
+    }
+}
+
+/// Typed errors returned by [`crate::tree::eltree`] (`VIZ.SHELL.TREE.ELTREE`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElTreeError {
+    /// Entity identifier violated widget-key grammar (`^[A-Za-z0-9._:-]{1,128}$`, not `.` or `..`).
+    InvalidEntityId(String),
+    /// Duplicate entity identifier in an element tree load.
+    DuplicateEntity(String),
+    /// Referenced entity identifier does not exist in the element tree.
+    UnknownEntity(String),
+    /// Element declared a parent entity identifier that does not exist in the tree.
+    UnknownParent { entity: String, parent: String },
+    /// Element hierarchy contained a cycle (an element was its own ancestor).
+    HierarchyCycle { entity: String },
+    /// Element tree exceeded its hard `MAX_TREE_ITEMS` bound.
+    TooManyItems { count: usize, limit: usize },
+    /// Filter query exceeded `MAX_FILTER_BYTES`.
+    FilterTooLong { bytes: usize, limit: usize },
+    /// Edit action was blocked because `ReadOnlyInfo` marks the entity read-only (`REQ-005`, `AC-4`).
+    ReadOnlyBlocked { entity: String, reason: String },
+    /// Invalid rename value (exceeded length bound or contained forbidden control/bidi characters).
+    InvalidRename(String),
+    /// Invalid entity batch or target for move, regroup, delete, or visibility operations.
+    InvalidMove(String),
+    /// Invalid viewport identifier for `view.set_visibility@1`.
+    InvalidViewport(String),
+    /// Fixture load or parsing failed (`fixtures/viz/tree-10k`).
+    FixtureLoad { source: String, detail: String },
+}
+
+impl ElTreeError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidEntityId(_) => "InvalidEntityId",
+            Self::DuplicateEntity(_) => "DuplicateEntity",
+            Self::UnknownEntity(_) => "UnknownEntity",
+            Self::UnknownParent { .. } => "UnknownParent",
+            Self::HierarchyCycle { .. } => "HierarchyCycle",
+            Self::TooManyItems { .. } => "TooManyItems",
+            Self::FilterTooLong { .. } => "FilterTooLong",
+            Self::ReadOnlyBlocked { .. } => "ReadOnlyBlocked",
+            Self::InvalidRename(_) => "InvalidRename",
+            Self::InvalidMove(_) => "InvalidMove",
+            Self::InvalidViewport(_) => "InvalidViewport",
+            Self::FixtureLoad { .. } => "FixtureLoad",
+        }
+    }
+}
+
+impl fmt::Display for ElTreeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidEntityId(msg) => write!(f, "InvalidEntityId: {msg}"),
+            Self::DuplicateEntity(id) => write!(f, "DuplicateEntity: {id}"),
+            Self::UnknownEntity(id) => write!(f, "UnknownEntity: {id}"),
+            Self::UnknownParent { entity, parent } => {
+                write!(f, "UnknownParent: entity {entity} references missing parent {parent}")
+            }
+            Self::HierarchyCycle { entity } => write!(f, "HierarchyCycle: entity {entity} participates in a cycle"),
+            Self::TooManyItems { count, limit } => {
+                write!(f, "TooManyItems: {count} items exceed limit {limit}")
+            }
+            Self::FilterTooLong { bytes, limit } => {
+                write!(f, "FilterTooLong: {bytes} bytes exceed limit {limit}")
+            }
+            Self::ReadOnlyBlocked { entity, reason } => {
+                write!(f, "ReadOnlyBlocked: entity {entity} is read-only ({reason})")
+            }
+            Self::InvalidRename(msg) => write!(f, "InvalidRename: {msg}"),
+            Self::InvalidMove(msg) => write!(f, "InvalidMove: {msg}"),
+            Self::InvalidViewport(msg) => write!(f, "InvalidViewport: {msg}"),
+            Self::FixtureLoad { source, detail } => write!(f, "FixtureLoad ({source}): {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for ElTreeError {}
 
 impl From<fid_canon::CanonError> for ShellError {
     fn from(value: fid_canon::CanonError) -> Self {
