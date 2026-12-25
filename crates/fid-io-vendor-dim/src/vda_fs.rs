@@ -3,9 +3,10 @@
 //! # Documents
 //!
 //! - TRANSCAT PLM, "VDAFS PROCESSOR V 1.7.1 for CATIA V5", user manual, appendices 3.1 "VDAFS
-//!   format" and 3.2 "Syntax of VDAFS format",
-//!   <https://silo.tips/download/for-catia-v5-text-version-29-apr-08-321-pm>: lines, names,
-//!   statements and the parameter list of every element.
+//!   format" and 3.2 "Syntax of VDAFS format": lines, names, statements and the parameter list
+//!   of every element. Read at
+//!   <https://silo.tips/download/for-catia-v5-text-version-29-apr-08-321-pm>, an upload site; the
+//!   manual states no licence there. None of its text or samples is in this repository.
 //! - Kernforschungszentrum Karlsruhe, report KfK 4916, "VDAFS-STEP-Konvertierung", section 2.1,
 //!   <https://publikationen.bibliothek.kit.edu/270031180/7707471>: segments and patches are
 //!   monomials over a local parameter from 0 to 1.
