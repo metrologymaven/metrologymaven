@@ -1,6 +1,6 @@
 //! [`ResultRecordBuilder`], the record it builds, and the decision binding.
 
-use super::fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId};
+use super::fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId, StageId};
 use super::RecordError;
 use crate::chars::dprof::{CharId, ProfileDoc};
 use crate::chars::interp::{
@@ -17,6 +17,29 @@ use std::collections::BTreeMap;
 
 /// `schema` value of a canonical record.
 pub const RECORD_SCHEMA: &str = "fid.gdt-result/2";
+/// `schema` value of a direct reading, whose three DMT fields are null (REQ-GDT.CHAR.RECORD-008).
+pub const READING_SCHEMA: &str = "fid.gdt-result/3";
+/// `schema` value of the result of one stage of a run (REQ-GDT.CHAR.RECORD-010): the fields of
+/// [`RECORD_SCHEMA`] or, for a direct reading, of [`READING_SCHEMA`], and `stage`.
+pub const STAGE_SCHEMA: &str = "fid.gdt-result/4";
+
+/// Whether a parsed record fits together as the builder makes it, so that a reader can refuse any
+/// other. A [`READING_SCHEMA`] record is a direct reading without an operator chain, with null for
+/// each of the three DMT fields. A [`STAGE_SCHEMA`] record names its stage, and is such a reading or
+/// has all three. A record of any other schema has no `stage`, so that the result of a stage never
+/// passes for that of the whole run.
+pub fn reading_is_whole(record: &BTreeMap<String, CValue>) -> bool {
+    let is = |key: &str, want: &str| matches!(record.get(key), Some(CValue::Str(s)) if s == want);
+    let chain = ["dmt_row", "operator_chain_digest", "dmt_digest"];
+    let no_chain = is("evaluation_basis", EvaluationBasis::DirectReading.wire())
+        && chain.iter().all(|key| record.get(*key) == Some(&CValue::Null));
+    if is("schema", STAGE_SCHEMA) {
+        let stage = matches!(record.get("stage"), Some(CValue::Str(s)) if StageId::parse(s).is_ok());
+        return stage && (no_chain || chain.iter().all(|key| matches!(record.get(*key), Some(CValue::Str(_)))));
+    }
+    !record.contains_key("stage") && (!is("schema", READING_SCHEMA) || no_chain)
+}
+
 /// `decision.source` of a decision UNC returned.
 pub const DECISION_SOURCE_UNC: &str = "unc";
 /// `decision.source` of a `NOT_DECIDABLE` GDT records itself (no rule, or no UNC decision).
@@ -281,6 +304,14 @@ impl RecordDecision {
 
 // ------------------------------------------------------------------ record
 
+/// What a chain of operators that a DMT row prescribes leaves in a record.
+#[derive(Debug, Clone, PartialEq)]
+struct Chain {
+    dmt_row: DmtKey,
+    operator_chain_digest: Digest,
+    dmt_digest: Digest,
+}
+
 /// A finished ResultRecord: every CONSTITUTION §5 field plus the three DMT identifiers, the
 /// interpretation block of `GDT.CHAR.INTERP` (`interpretation`, `interpretation_rules`,
 /// `interpretation_register`), its canonical JSON and the SHA-256 of that JSON. Built only by
@@ -289,6 +320,8 @@ impl RecordDecision {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultRecord {
     run: RunId,
+    /// `None` is the result of the whole run.
+    stage: Option<StageId>,
     characteristic: CharId,
     measurand: Measurand,
     evaluation_basis: EvaluationBasis,
@@ -300,9 +333,8 @@ pub struct ResultRecord {
     kernel_version: KernelVersion,
     input_digests: InputDigests,
     journal_entry: Digest,
-    dmt_row: DmtKey,
-    operator_chain_digest: Digest,
-    dmt_digest: Digest,
+    /// `None` is a reading that no operator chain gave.
+    chain: Option<Chain>,
     interpretation: Interpretation,
     interpretation_rules: Vec<RuleUse>,
     interpretation_register: Option<Digest>,
@@ -315,6 +347,10 @@ impl ResultRecord {
     /// The run.
     pub fn run(&self) -> &RunId {
         &self.run
+    }
+    /// The stage of the run, if it is the result of one of them.
+    pub fn stage(&self) -> Option<&StageId> {
+        self.stage.as_ref()
     }
     /// The characteristic.
     pub fn characteristic(&self) -> &CharId {
@@ -360,17 +396,18 @@ impl ResultRecord {
     pub fn journal_entry(&self) -> Digest {
         self.journal_entry
     }
-    /// The DMT row ID.
-    pub fn dmt_row(&self) -> &DmtKey {
-        &self.dmt_row
+    /// The DMT row ID. `None`, as for the next two, only for a reading taken directly from an
+    /// instrument (REQ-GDT.CHAR.RECORD-008).
+    pub fn dmt_row(&self) -> Option<&DmtKey> {
+        self.chain.as_ref().map(|c| &c.dmt_row)
     }
     /// The operator-chain digest.
-    pub fn operator_chain_digest(&self) -> Digest {
-        self.operator_chain_digest
+    pub fn operator_chain_digest(&self) -> Option<Digest> {
+        self.chain.as_ref().map(|c| c.operator_chain_digest)
     }
     /// The DMT digest.
-    pub fn dmt_digest(&self) -> Digest {
-        self.dmt_digest
+    pub fn dmt_digest(&self) -> Option<Digest> {
+        self.chain.as_ref().map(|c| c.dmt_digest)
     }
     /// `provisional` or `signed_off` (`GDT.CHAR.INTERP` REQ-004).
     pub fn interpretation(&self) -> Interpretation {
@@ -400,7 +437,15 @@ impl ResultRecord {
     fn to_cvalue(&self) -> CValue {
         let s = |x: &str| CValue::Str(x.to_owned());
         let mut m = BTreeMap::new();
-        m.insert("schema".to_owned(), s(RECORD_SCHEMA));
+        let schema = match (&self.stage, &self.chain) {
+            (Some(_), _) => STAGE_SCHEMA,
+            (None, Some(_)) => RECORD_SCHEMA,
+            (None, None) => READING_SCHEMA,
+        };
+        m.insert("schema".to_owned(), s(schema));
+        if let Some(stage) = &self.stage {
+            m.insert("stage".to_owned(), s(stage.as_str()));
+        }
         m.insert("run".to_owned(), s(self.run.as_str()));
         m.insert("characteristic".to_owned(), s(self.characteristic.as_str()));
         m.insert("measurand".to_owned(), s(self.measurand.as_str()));
@@ -416,9 +461,12 @@ impl ResultRecord {
             CValue::Arr(self.input_digests.as_slice().iter().map(|d| s(d.as_str())).collect()),
         );
         m.insert("journal_entry".to_owned(), s(self.journal_entry.as_str()));
-        m.insert("dmt_row".to_owned(), s(self.dmt_row.as_str()));
-        m.insert("operator_chain_digest".to_owned(), s(self.operator_chain_digest.as_str()));
-        m.insert("dmt_digest".to_owned(), s(self.dmt_digest.as_str()));
+        m.insert("dmt_row".to_owned(), opt_str(self.dmt_row().map(DmtKey::as_str)));
+        m.insert(
+            "operator_chain_digest".to_owned(),
+            opt_str(self.operator_chain_digest().as_ref().map(Digest::as_str)),
+        );
+        m.insert("dmt_digest".to_owned(), opt_str(self.dmt_digest().as_ref().map(Digest::as_str)));
         m.insert("interpretation".to_owned(), s(self.interpretation.as_str()));
         m.insert(
             "interpretation_rules".to_owned(),
@@ -445,6 +493,7 @@ impl ResultRecord {
 #[derive(Debug, Clone)]
 pub struct ResultRecordBuilder<I = Uninterpreted> {
     run: RunId,
+    stage: Option<StageId>,
     characteristic: CharId,
     measurand: Option<Measurand>,
     evaluation_basis: Option<EvaluationBasis>,
@@ -484,6 +533,7 @@ impl ResultRecordBuilder<Uninterpreted> {
     pub fn new(run: RunId, characteristic: CharId) -> ResultRecordBuilder {
         ResultRecordBuilder {
             run,
+            stage: None,
             characteristic,
             measurand: None,
             evaluation_basis: None,
@@ -533,6 +583,7 @@ impl ResultRecordBuilder<Uninterpreted> {
         let interp = Interpreted::compute(rows, profile, register, purpose);
         ResultRecordBuilder {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand: self.measurand,
             evaluation_basis: self.evaluation_basis,
@@ -560,6 +611,7 @@ impl ResultRecordBuilder<Uninterpreted> {
     pub(crate) fn with_interpreted(self, interp: Interpreted) -> ResultRecordBuilder<Interpreted> {
         ResultRecordBuilder {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand: self.measurand,
             evaluation_basis: self.evaluation_basis,
@@ -585,6 +637,12 @@ impl<I> ResultRecordBuilder<I> {
         if self.error.is_none() {
             self.error = Some(e);
         }
+    }
+
+    /// The stage of the run that was measured. Without it the record is the result of the whole run.
+    pub fn stage(mut self, stage: StageId) -> Self {
+        put(&mut self.stage, stage, RecordError::FieldChanged { field: "stage" }, &mut self.error);
+        self
     }
 
     /// The measurand.
@@ -711,6 +769,12 @@ impl ResultRecordBuilder<Interpreted> {
     /// `incomplete_result{interpretation_rules}` when no rows were passed, the primary row
     /// (`dmt_row`) is not among them, or the defaults profile is missing or is not the spec's;
     /// `rule_not_admitted{rule}` for a `draft` rule. Then the canonical JSON and its digest.
+    ///
+    /// A record with the basis `DIRECT_READING` for which none of the three DMT fields was set
+    /// is a reading that no operator chain gave: the three are null in it, its schema is
+    /// [`READING_SCHEMA`], and it must not name rows (`invalid_field{interpretation_rules}`).
+    /// Its only interpretation rule is the defaults profile. If one of the three is set, all
+    /// are needed, as for any other basis.
     pub fn finish(self) -> Result<ResultRecord, RecordError> {
         if let Some(e) = self.error {
             return Err(e);
@@ -725,9 +789,16 @@ impl ResultRecordBuilder<Interpreted> {
         let kernel_version = need(self.kernel_version, "kernel_version")?;
         let input_digests = need(self.input_digests, "input_digests")?;
         let journal_entry = need(self.journal_entry, "journal_entry")?;
-        let dmt_row = need(self.dmt_row, "dmt_row")?;
-        let operator_chain_digest = need(self.operator_chain_digest, "operator_chain_digest")?;
-        let dmt_digest = need(self.dmt_digest, "dmt_digest")?;
+        let no_chain = self.dmt_row.is_none() && self.operator_chain_digest.is_none() && self.dmt_digest.is_none();
+        let chain = if no_chain && evaluation_basis == EvaluationBasis::DirectReading {
+            None
+        } else {
+            Some(Chain {
+                dmt_row: need(self.dmt_row, "dmt_row")?,
+                operator_chain_digest: need(self.operator_chain_digest, "operator_chain_digest")?,
+                dmt_digest: need(self.dmt_digest, "dmt_digest")?,
+            })
+        };
         if uncertainty.unit.as_deref().is_some_and(|u| u != value.unit()) {
             return Err(RecordError::UnitMismatch);
         }
@@ -747,9 +818,11 @@ impl ResultRecordBuilder<Interpreted> {
                 None => {}
             }
         }
-        let block = self.interp.finish(dmt_row.as_str(), operator_chain_digest, spec.defaults_profile())?;
+        let primary = chain.as_ref().map(|c| (c.dmt_row.as_str(), c.operator_chain_digest));
+        let block = self.interp.finish(primary, spec.defaults_profile())?;
         let mut record = ResultRecord {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand,
             evaluation_basis,
@@ -761,9 +834,7 @@ impl ResultRecordBuilder<Interpreted> {
             kernel_version,
             input_digests,
             journal_entry,
-            dmt_row,
-            operator_chain_digest,
-            dmt_digest,
+            chain,
             interpretation: block.interpretation,
             interpretation_rules: block.rules,
             interpretation_register: block.register,

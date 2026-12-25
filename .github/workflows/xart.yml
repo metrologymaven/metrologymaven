@@ -37,7 +37,7 @@ jobs:
         run: python3 tools/ci_scope.py --event "${{ github.event_name }}" --base "$CI_BASE_SHA" --head "${{ github.sha }}" --github-output "$GITHUB_OUTPUT"
   module:
     # The stand-in test algorithms are compiled only with the test-algorithms feature; the
-    # reference build registers none until fid-kernel exists (KRN.MAN.WASM).
+    # reference build has the fits of fid-kernel instead (KRN.MAN.ASM).
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest

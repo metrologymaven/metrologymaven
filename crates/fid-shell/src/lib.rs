@@ -40,6 +40,7 @@ pub mod export;
 pub mod focus;
 pub mod palette;
 pub mod panel;
+pub mod reserved;
 pub mod theme;
 pub mod tree;
 pub mod viewport;

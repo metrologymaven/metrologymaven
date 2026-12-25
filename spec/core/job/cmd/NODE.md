@@ -19,7 +19,7 @@ determinism: N
 cli: [fid job list-jobs, fid job show-status, fid job wait-job, fid job cancel-job]
 mcp: [job_list_jobs, job_show_status, job_wait_job, job_cancel_job]
 journal: [job.list_jobs@1, job.show_status@1, job.wait_job@1, job.cancel_job@1]
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # CORE.JOB.CMD: Job commands and surface task contract
@@ -79,6 +79,7 @@ Test sleep handlers from `fixtures/core/job/sched/` and `job-status.schema.json`
 
 - Cancelling a terminal job commits nothing, so `job.cancel_job@1` can return without a Record Journal entry; confirm with `CORE.BUS.PIPE` that a W1 command may legitimately commit zero events.
 - Build (PR #196): the CLI `fid job *` and MCP `job_*` surfaces are not wired yet. They are to be generated from the four `CommandDef`s once the registry generator exists; until then the acceptance tests drive `JobService::invoke_json` directly.
+- **Dry run of `job.cancel_job@1`.** The command is W1, so every surface may ask for a dry run of it (REQ-AUTO.SURF.PROJ-009). `JobService::cancel_job` has no such mode: it cancels at once. The bus handler that is still to be written must not call it when `ExecCaps::dry_run()` is true (REQ-CORE.BUS.PIPE.STAGE-012), and needs a test for that.
 - Build (PR #196): the job's owning principal (kind and ID) is kept in an owner table in the `commands` module, outside `sched`, because `JobRecord` carries only the principal kind. Moving the ID into the scheduler's job model is a change to `CORE.JOB.SCHED`.
 - Build (PR #196): `job.show_status@1` and `job.wait_job@1` apply the same owner-or-human rule as cancel (`policy/not_job_owner` otherwise). This is stricter than the Requirements, which do not say who may read another principal's job; confirm or relax.
 - Build (PR #196): timestamps in results are wall-clock UTC in RFC 3339 form with milliseconds (`submitted_at`, `started_at`, `ended_at`), for display. Lists are ordered by the scheduler's monotonic submission time, then job ID, never by the wall-clock fields, so ordering stays deterministic when the system clock steps.

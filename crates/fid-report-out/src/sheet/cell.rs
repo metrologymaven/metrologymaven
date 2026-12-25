@@ -264,10 +264,16 @@ fn column_group(payload: &Object) -> Result<Grid, Refusal> {
 /// The members of a stage's cell that hold its result.
 const RESULT: [&str; 4] = ["measured", "deviation", "uncertainty", "decision"];
 
-/// A table with one characteristic in each row and the same columns for every stage.
+/// A table with one characteristic in each row and the same columns for every stage. The columns of the
+/// limits are left out if the report was made before reports had them.
 fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
     let stages = list(payload, "stages")?;
+    let has_limits = |row| object(row).is_ok_and(|o| o.contains_key("limits"));
+    let limits = list(payload, "rows")?.iter().any(has_limits);
     let mut titles: Vec<Column> = ["Characteristic ID", "Name", "Nominal"].map(column).into();
+    if limits {
+        titles.extend(["Lower Limit", "Upper Limit"].map(column));
+    }
     titles.push(column_of_notes("Nominal Notes"));
     for n in 1..=stages.len() {
         titles.extend(
@@ -288,6 +294,15 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
         let mut notes = Notes::default();
         let [id, name] = [text(row, "characteristic_id")?, text(row, "name")?].map(|s| Raw::Text(s.to_owned()));
         let mut out = vec![id, name, optional(row, "nominal", &mut notes, value)?];
+        if limits {
+            out.extend(match member(row, "limits")? {
+                CValue::Null => [Raw::Empty, Raw::Empty],
+                v => {
+                    let of_row = object(v)?;
+                    [optional(of_row, "lower", &mut notes, value)?, optional(of_row, "upper", &mut notes, value)?]
+                }
+            });
+        }
         out.push(notes.joined());
         for (of_stage, stage) in cells.iter().zip(stages) {
             let of_stage = object(of_stage)?;

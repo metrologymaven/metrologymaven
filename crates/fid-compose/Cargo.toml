@@ -13,6 +13,32 @@ name = "fid"
 path = "src/bin/fid.rs"
 
 [dependencies]
+fid-view = { path = "../fid-view" }
+fid-pick = { path = "../fid-pick" }
+# The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
+fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-jobs = { path = "../fid-jobs" }
+fid-overlay = { path = "../fid-overlay" }
+fid-render = { path = "../fid-render" }
+fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-scan-preview = { path = "../fid-scan-preview" }
+serde_json = "1"
+base64 = "0.23"
+fid-accept = { path = "../fid-accept" }
+fid-align = { path = "../fid-align" }
+fid-catalog = { path = "../fid-catalog" }
+fid-construct = { path = "../fid-construct" }
+fid-fit = { path = "../fid-fit" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-cad-export = { path = "../fid-io-cad-export" }
+fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-score = { path = "../fid-io-score" }
+fid-num = { path = "../fid-num" }
+fid-report = { path = "../fid-report" }
+fid-report-forms = { path = "../fid-report-forms" }
+fid-inbox = { path = "../fid-inbox", default-features = false }
 # CORE.BUS.PORT (SessionHost, LocalBus, LocalPort), the pipeline, the file policy and the
 # handler contract. Layer engine; this crate is the one place that links it with the surfaces.
 fid-bus = { path = "../fid-bus" }
@@ -20,8 +46,22 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # The CLI library (argv, help, rendering) the moved `fid` main calls, unchanged. Layer app.
 fid-cli = { path = "../fid-cli" }
+# The handlers of the least-squares fits and what their event means (KRN.LSQ.CMD). Layer engine.
+fid-fit-cmd = { path = "../fid-fit-cmd" }
+# The construction commands, their events and values (KRN.CONS.OPS.CMD). Layer engine.
+fid-construct-cmd = { path = "../fid-construct-cmd" }
+# The handler of geo.create_point_set@1 and what its event means (GEO.TYPES.GIVEN). Layer engine.
+fid-geo-cmd = { path = "../fid-geo-cmd" }
+# The reads of what is built into the program (module `reads`): the register of migration sources
+# and the shipped uncertainty contributors. Layers services and engine.
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-res = { path = "../fid-io-res" }
+fid-qif = { path = "../fid-qif" }
+fid-mig = { path = "../fid-mig" }
 # The Record Journal of a writable project (owns the write lock) and its entry types.
 fid-journal = { path = "../fid-journal", features = ["store"] }
+# The handlers of the branch commands. Layer engine.
+fid-journal-cmd = { path = "../fid-journal-cmd" }
 # The element tree, observation sources and UUIDs of the project state view.
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
@@ -34,6 +74,7 @@ fid-store = { path = "../fid-store" }
 # AUTO.SURF.INPROC: the InProcTransport handed to the surface.
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
+fid-unc = { path = "../fid-unc" }
 
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
@@ -46,8 +87,12 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+# Build approved-root snapshots in unit and integration tests without changing machine settings.
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
+# AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
+fid-mcp = { path = "../fid-mcp" }
 
 [lints]
 workspace = true

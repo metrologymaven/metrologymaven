@@ -1,0 +1,83 @@
+[
+ {
+  "kind": "vex",
+  "path": "vex/vex.json",
+  "sha256": "50ce34167d6f3870870eda779826fe059bd63aad0786f8d864d64f91828b15ec",
+  "size": "2210",
+  "published": true
+ },
+ {
+  "kind": "sbom",
+  "path": "sbom/metrology-maven.cdx.json",
+  "sha256": "716f06d73b2227f9d5083a73df908758778057e1454ac72130d1f190dd80c344",
+  "size": "884213",
+  "published": true
+ },
+ {
+  "kind": "kernel_manifest",
+  "path": "kernel_manifest/kernel-manifest.json",
+  "sha256": "56211a9099b3fa6cc39b3f130c69e1961d285a508ed43bc9f2a57230ac08dc46",
+  "size": "51200",
+  "published": true
+ },
+ {
+  "kind": "xart_report",
+  "path": "xart_report/x86_64/report.json",
+  "sha256": "37fbb773b0cbd1139e3a7ab62c09ec6519982442a067650080e647ec7f9ceefb",
+  "size": "9120",
+  "published": true
+ },
+ {
+  "kind": "validation_report",
+  "path": "validation_report/validation.json",
+  "sha256": "ab2f9df52c67765d996bb3c102308194bf278fe3c971498b6627174301bc0651",
+  "size": "120034",
+  "published": false,
+  "pass_status": "pass",
+  "omission_reason": "The terms of the \"external\" test do not allow passing on its reference values."
+ },
+ {
+  "kind": "anomalies",
+  "path": "anomalies/anomalies.json",
+  "sha256": "b1811658eae3e444ac940c73cbb33c8e721ea6ce9efd7b8d8920cbabcbfad42f",
+  "size": "731",
+  "published": true
+ },
+ {
+  "kind": "vuln_gate",
+  "path": "vuln_gate/gate.json",
+  "sha256": "acad73acfd915d8058c21f634aa05638b1fbc1ff1c1090778ee6155edf3ba22a",
+  "size": "402",
+  "published": true,
+  "pass_status": "pass"
+ },
+ {
+  "kind": "ors_stats",
+  "path": "ors_stats/ors.json",
+  "sha256": "78bf73c5a97cd63e197d3766b4eaca467564423b430af8af3eadb21e5ddb138b",
+  "size": "33012",
+  "published": true
+ },
+ {
+  "kind": "replay_corpus",
+  "path": "replay_corpus/corpus.json",
+  "sha256": "41c1e0fc98df6639317e794569d572255cf32b18cd5eb7bd00348669bfd19b9c",
+  "size": "18222",
+  "published": true,
+  "pass_status": "pass"
+ },
+ {
+  "kind": "rdl_release",
+  "path": "rdl_release/release.json",
+  "sha256": "8e916b5db7ff3a46b42c0f320ff477232688a5e0be10b84f04466f5ea91b3425",
+  "size": "4096",
+  "published": true
+ },
+ {
+  "kind": "change_impact",
+  "path": "change_impact/impact.json",
+  "sha256": "5ab7ff7731498438fed59569cfa2bd5660b5735c64043d710d587e9ed9236c84",
+  "size": "5051",
+  "published": true
+ }
+]

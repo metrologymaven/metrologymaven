@@ -63,11 +63,21 @@ impl From<ExportError> for SheetExportError {
     }
 }
 
-/// The journal event of the command `kind`: an export of the report `report` with these files.
-pub(crate) fn event(kind: &str, report: &Digest, overwrite: bool, files: &[ExportReceipt]) -> CValue {
+/// The journal event of the command `kind`: an export of the report `report` with these files, made by the
+/// renderer with this ID and version. Another version can give other bytes for the same report.
+pub(crate) fn event(
+    kind: &str,
+    renderer: (&str, &str),
+    report: &Digest,
+    overwrite: bool,
+    files: &[ExportReceipt],
+) -> CValue {
+    let renderer = [("id", renderer.0), ("version", renderer.1)];
+    let renderer = renderer.map(|(key, value)| (key.to_owned(), CValue::Str(value.to_owned())));
     let members = [
         ("files", CValue::Arr(files.iter().map(ExportReceipt::to_value).collect())),
         ("overwrite", CValue::Bool(overwrite)),
+        ("renderer", CValue::Obj(renderer.into())),
         ("report", CValue::Str(report.as_str().to_owned())),
         ("type", CValue::Str(kind.to_owned())),
     ];

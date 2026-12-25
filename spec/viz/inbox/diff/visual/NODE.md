@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-inbox]
+built_pr: 935
 satisfies: [REQ-VIZ.INBOX.DIFF-005]
 covers: []
 depends_on: [VIZ.VIEW.MULTI, VIZ.VIEW.CAMERA, VIZ.RENDER.SCENE, CORE.RPL.RECON.FOLD, CORE.JRN.BR.DIFF]

@@ -1,0 +1,16 @@
+{
+  "batch": {
+    "batch_id": "019a89f6-2000-70a5-9d2c-3b4a59687707",
+    "batch_digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+  },
+  "reports": [
+    {
+      "field": "diameter",
+      "value": {
+        "unit": "m",
+        "value": "0x3f9999999999999a"
+      },
+      "method": "on-board fit\tcircle\u202e"
+    }
+  ]
+}

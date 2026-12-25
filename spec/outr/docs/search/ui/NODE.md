@@ -9,6 +9,8 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-outreach]
+built_pr: 924
 satisfies: [REQ-OUTR.DOCS.SEARCH-001, REQ-OUTR.DOCS.SEARCH-002, REQ-OUTR.DOCS.SEARCH-003, REQ-OUTR.DOCS.SEARCH-004]
 covers: []
 depends_on: [OUTR.DOCS.SEARCH.INDEX, OUTR.DOCS.FRAME.NAV]

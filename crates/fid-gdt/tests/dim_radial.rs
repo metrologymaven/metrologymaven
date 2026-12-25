@@ -34,6 +34,8 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod staged;
+
 const H: Principal = Principal::Human;
 const A: Principal = Principal::Agent;
 const TOL: f64 = 1e-12;
@@ -275,6 +277,10 @@ fn the_record_carries_the_fit_the_basis_and_the_provisional_label() {
     assert_eq!(ev.label(), PROVISIONAL_LABEL_TEXT);
     // One record per (run, characteristic): a second evaluation and a second commit refuse.
     let e = w.eval(&store, H, Measure::Diameter, "dia-1", "f-sphere", None).unwrap_err();
+    assert_eq!(e.code(), "duplicate_result");
+    // A result of a stage is in the way too.
+    let staged = staged::with_a_stage(rec, &w.dprof, &w.register);
+    let e = w.eval(&staged, H, Measure::Diameter, "dia-1", "f-cylinder", None).unwrap_err();
     assert_eq!(e.code(), "duplicate_result");
     assert_eq!(commit(&mut store, H, &ev, entry(8)).unwrap_err().code(), "duplicate_result");
 }

@@ -1,4 +1,4 @@
-//! Acceptance and edge-case test suite for `VIZ.SHELL.PALETTE.FORMS` (`AC-1`..`AC-5`).
+//! Acceptance and edge-case test suite for `VIZ.SHELL.PALETTE.FORMS` (`AC-1`..`AC-6`).
 
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -212,6 +212,255 @@ fn ac1_negative_falsifiability_unsupported_constructs_are_detected() {
     }
     let err = FormSpec::from_schema(cmd, &deep, &cat).expect_err("depth > 64 must fail closed");
     assert_eq!(err.code(), "DepthExceeded");
+}
+
+/// A value inside of a value of its own type (a group in the list of a group) has no last level; the
+/// inner value is one JSON field. The outer fields stay typed.
+#[test]
+fn ac6_a_type_that_contains_itself_is_entered_as_json_from_the_second_level_on() {
+    let cat = QuantityCatalog::geo_frame();
+    let cmd = CommandId::parse("test.nested@1").unwrap();
+    let ui = load_palette_ui_text("en");
+    let shapes = [
+        ("a list", r##"{"type":"array","items":{"$ref":"#/$defs/group"}}"##, "groups"),
+        ("a member", r##"{"$ref":"#/$defs/group"}"##, "groups"),
+        ("one of two", r##"{"anyOf":[{"type":"string"},{"$ref":"#/$defs/group"}]}"##, "groups"),
+        ("a map", r##"{"type":"object","additionalProperties":{"$ref":"#/$defs/group"}}"##, "groups"),
+        ("all of", r##"{"allOf":[{"$ref":"#/$defs/group"}]}"##, "groups"),
+    ];
+    for (label, inner, member) in shapes {
+        let raw = format!(
+            r##"{{"$defs":{{"group":{{"type":"object","required":["name"],"properties":{{"name":{{"type":"string"}},"{member}":{inner}}}}}}},
+                "type":"object","required":["top"],"properties":{{"top":{{"$ref":"#/$defs/group"}}}}}}"##
+        );
+        let schema = parse(raw.as_bytes()).expect("parse nested schema");
+        let spec = FormSpec::from_schema(cmd.clone(), &schema, &cat).expect("compile nested schema");
+        assert!(spec.is_fully_supported(), "{label}: {:?}", spec.unsupported_constructs());
+        assert!(matches!(spec.field_at("top/name").unwrap().kind, FieldKind::Text { .. }), "{label}");
+        let inner = spec.field_at(&format!("top/{member}")).unwrap();
+        assert!(!inner.read_only, "{label}");
+        let json = |spec: &fid_shell::FormFieldSpec| matches!(spec.kind, FieldKind::JsonValue) && !spec.read_only;
+        assert!(
+            match &inner.kind {
+                FieldKind::Array { item_spec: Some(item), .. } => json(item),
+                FieldKind::Map { value_spec, .. } => json(value_spec),
+                FieldKind::Union { variants, .. } => variants.len() == 2 && json(&variants[1].field),
+                _ => json(inner),
+            },
+            "{label}: {:?}",
+            inner.kind
+        );
+    }
+
+    let raw = r##"{"$defs":{"group":{"type":"object","properties":{"inner":{"$ref":"#/$defs/group"},"name":{"type":"string"}}}},
+        "type":"object","properties":{"top":{"$ref":"#/$defs/group"}}}"##;
+    let schema = parse(raw.as_bytes()).unwrap();
+    let mut form = CommandForm::new(FormSpec::from_schema(cmd.clone(), &schema, &cat).unwrap(), cat.clone());
+    form.set_text("top/name", "outer").expect("set the name");
+    form.set_text("top/inner", r#"{"inner":{"name":"c"},"name":"b"}"#).expect("set the inner group");
+    let payload = form.validate(ui.as_ref(), None, None).expect("valid");
+    let expected = br#"{"top":{"inner":{"inner":{"name":"c"},"name":"b"},"name":"outer"}}"#;
+    assert_eq!(to_canonical_bytes(&payload).unwrap(), expected);
+    form.set_text("top/inner", "{").expect("set damaged JSON");
+    assert!(form.validate(ui.as_ref(), None, None).is_err());
+
+    // No value in between: these schemas say nothing.
+    for inner in [
+        r##"{"$ref":"#/$defs/group"}"##,
+        r##"{"anyOf":[{"type":"string"},{"$ref":"#/$defs/group"}]}"##,
+        r##"{"allOf":[{"$ref":"#/$defs/group"}]}"##,
+    ] {
+        let raw = format!(
+            r##"{{"$defs":{{"group":{inner}}},"type":"object","properties":{{"top":{{"$ref":"#/$defs/group"}}}}}}"##
+        );
+        let spec = FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat).expect("compile");
+        assert!(!spec.is_fully_supported(), "{inner}");
+    }
+}
+
+/// A schema whose innermost string is inside of `n` copies of `wrap`, which has `@` for the next one.
+/// JSON in a schema has a nesting limit of its own, so after some copies a reference goes on.
+fn nested(wrap: &str, n: usize) -> String {
+    const IN_ONE_TYPE: usize = 15;
+    let mut defs = Vec::new();
+    let mut body = r#"{"type":"string","default":"deep"}"#.to_string();
+    for i in 1..=n {
+        body = wrap.replace('@', &body);
+        if i % IN_ONE_TYPE == 0 {
+            defs.push(format!(r#""t{i}":{body}"#));
+            body = format!(r##"{{"$ref":"#/$defs/t{i}"}}"##);
+        }
+    }
+    format!(r#"{{"$defs":{{{}}},"type":"object","properties":{{"x":{body}}}}}"#, defs.join(","))
+}
+
+/// The main thread of a Windows program has a stack of 1 MiB. The test has less, because the form is not
+/// the only thing on it.
+#[test]
+fn ac6_the_deepest_schema_fits_a_small_stack() {
+    // What stands around the next level, and around its value.
+    let shapes = [
+        (r#"{"type":"object","properties":{"x":@}}"#, r#"{"x":@}"#),
+        (r#"{"type":"array","items":@}"#, "[@]"),
+        (r#"{"type":"array","prefixItems":[@]}"#, "[@]"),
+        (r#"{"type":"object","additionalProperties":@}"#, r#"{"k":@}"#),
+        (r#"{"type":"object","patternProperties":{"^k":@}}"#, r#"{"k":@}"#),
+        (r#"{"anyOf":[@,{"type":"null"}]}"#, "@"),
+        (r#"{"anyOf":[@,{"type":"integer"}]}"#, "@"),
+        (r#"{"type":"object","not":@}"#, ""),
+        (r#"{"type":"object","if":@}"#, ""),
+        (r#"{"type":"object","dependentSchemas":{"k":@}}"#, ""),
+        (r#"{"type":"array","contains":@}"#, ""),
+    ];
+    let deepest = move || {
+        let cat = QuantityCatalog::geo_frame();
+        let cmd = CommandId::parse("test.deep@1").unwrap();
+        let ui = load_palette_ui_text("en");
+        let compile = |raw: &str| FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat);
+        for (wrap, value) in shapes {
+            let most = (40..70).take_while(|&n| compile(&nested(wrap, n)).is_ok()).last().expect("a deep schema");
+            assert!((55..=62).contains(&most), "{wrap}: {most}");
+            assert_eq!(compile(&nested(wrap, most + 1)).expect_err("too deep").code(), "DepthExceeded");
+            let spec = compile(&nested(wrap, most)).unwrap();
+            assert!(spec.is_fully_supported(), "{wrap}: {:?}", spec.unsupported_constructs());
+            let mut form = CommandForm::new(spec, cat.clone());
+            // Lists and maps begin empty.
+            if wrap.contains(r#""items""#) {
+                let mut path = "x".to_string();
+                for _ in 0..most {
+                    form.add_array_item(&path).expect("add an item");
+                    path.push_str("/0");
+                }
+            } else if value == r#"{"k":@}"# {
+                let text = FieldValue::Text("deep".to_string());
+                let inner = (1..most).fold(text, |inner, _| FieldValue::Map(vec![("k".to_string(), inner)]));
+                form.set_map_entry("x", "k", inner).expect("add an entry");
+            }
+            let payload = form.validate(ui.as_ref(), None, None);
+            if !value.is_empty() {
+                let payload = to_canonical_bytes(&payload.expect("valid")).unwrap();
+                let value = (0..most).fold(r#""deep""#.to_string(), |inner, _| value.replace('@', &inner));
+                assert_eq!(String::from_utf8(payload).unwrap(), format!(r#"{{"x":{value}}}"#), "{wrap}");
+            }
+        }
+    };
+    std::thread::Builder::new().stack_size(SMALL_STACK).spawn(deepest).unwrap().join().unwrap();
+}
+
+const SMALL_STACK: usize = 896 << 10;
+
+/// Where a type comes back, the JSON field is still what its schema says about it.
+#[test]
+fn ac6_an_inner_value_keeps_its_annotations() {
+    let cat = QuantityCatalog::geo_frame();
+    let cmd = CommandId::parse("test.recursive@1").unwrap();
+    let compile = |group: &str, inner: &str| {
+        let raw = format!(
+            r##"{{"$defs":{{"g":{{"type":"object",{group}"properties":{{"a":{inner}}}}},"h":{{"$ref":"#/$defs/g"}}}},
+                "type":"object","properties":{{"top":{{"$ref":"#/$defs/g"}}}}}}"##
+        );
+        let spec = FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat).expect("compile");
+        assert!(spec.is_fully_supported(), "{inner}");
+        let field = spec.field_at("top/a").unwrap().clone();
+        assert!(matches!(field.kind, FieldKind::JsonValue), "{inner}: {:?}", field.kind);
+        field
+    };
+    let said = r#""title":"Kid","description":"D","readOnly":true,"writeOnly":true,"default":{},"x-standards-ref":"S",
+        "x-ui":{"label_message_id":"cmd.q.lbl"}"#;
+    for inner in [
+        format!(r##"{{"$ref":"#/$defs/g",{said}}}"##),
+        format!(r##"{{"$ref":"#/$defs/h",{said}}}"##),
+        format!(r##"{{{said},"allOf":[{{"$ref":"#/$defs/g"}}]}}"##),
+        format!(r##"{{"allOf":[{{"$ref":"#/$defs/g"}},{{{said}}}]}}"##),
+    ] {
+        let a = compile("", &inner);
+        assert_eq!((a.fallback_label.as_str(), a.description.as_deref()), ("Kid", Some("D")), "{inner}");
+        assert_eq!((a.label_id.as_str(), a.standards_ref.as_deref()), ("cmd.q.lbl", Some("S")), "{inner}");
+        assert_eq!((a.read_only, a.secret, a.value_of_record), (true, true, false), "{inner}");
+        assert_eq!(to_canonical_bytes(a.default_value.as_ref().unwrap()).unwrap(), b"{}", "{inner}");
+    }
+    // A chain of references and `allOf`: as for a type that is not recursive.
+    let chain = |end: &str| {
+        let raw = format!(
+            r##"{{"$defs":{{"g":{{"type":"object","title":"Type","value_of_record":true,"properties":{{{end}}}}},
+                "h0":{{"allOf":[{{"$ref":"#/$defs/g"}}]}},"h1":{{"$ref":"#/$defs/h0","value_of_record":false,"title":"Place"}},
+                "h2":{{"allOf":[{{"$ref":"#/$defs/h1"}}]}}}},"type":"object",
+                "properties":{{"a":{{"$ref":"#/$defs/h2"}},"top":{{"$ref":"#/$defs/g"}}}}}}"##
+        );
+        FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat).expect("compile")
+    };
+    let (finite, recursive) = (chain(""), chain(r##""b":{"$ref":"#/$defs/h2"}"##));
+    let (finite, inner) = (finite.field_at("a").unwrap(), recursive.field_at("top/b").unwrap());
+    assert!(matches!(inner.kind, FieldKind::JsonValue));
+    assert_eq!((&inner.fallback_label, inner.read_only), (&finite.fallback_label, finite.read_only));
+    // What the type says about itself, and what the place says against it.
+    let of_record = r#""value_of_record":true,"title":"Group","#;
+    let a = compile(of_record, r##"{"$ref":"#/$defs/h"}"##);
+    assert_eq!((a.read_only, a.value_of_record, a.fallback_label.as_str()), (true, true, "Group"));
+    let a = compile(of_record, r##"{"$ref":"#/$defs/h","value_of_record":false,"title":"Kid"}"##);
+    assert_eq!((a.read_only, a.value_of_record, a.fallback_label.as_str()), (false, false, "Kid"));
+}
+
+/// A type is recursive if it contains itself, and not if a place adds another value of it.
+#[test]
+fn ac6_only_types_that_contain_themselves_end_in_json() {
+    let cat = QuantityCatalog::geo_frame();
+    let cmd = CommandId::parse("test.recursive@1").unwrap();
+    let compile =
+        |raw: &str| FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat).expect("compile");
+    for by in [r##""$ref":"#/$defs/pt""##, r##""allOf":[{"$ref":"#/$defs/pt"}]"##] {
+        let spec = compile(&format!(
+            r##"{{"$defs":{{"pt":{{"type":"object","properties":{{"n":{{"type":"integer"}}}}}}}},"type":"object",
+                "properties":{{"a":{{{by},"properties":{{"next":{{"$ref":"#/$defs/pt"}}}}}}}}}}"##
+        ));
+        assert!(spec.is_fully_supported(), "{by}");
+        assert!(matches!(spec.field_at("a/next/n").unwrap().kind, FieldKind::Integer { .. }), "{by}");
+    }
+    // Through `allOf`, also more than once: one level of the type, then JSON.
+    for inner in [r##"{"allOf":[{"$ref":"#"}]}"##, r##"{"allOf":[{"$ref":"#"},{"$ref":"#"}]}"##, r##"{"$ref":"#"}"##] {
+        let spec = compile(&format!(r##"{{"type":"object","properties":{{"p":{inner},"q":{inner}}}}}"##));
+        assert!(spec.is_fully_supported(), "{inner}");
+        assert!(matches!(spec.field_at("p").unwrap().kind, FieldKind::JsonValue), "{inner}");
+        assert_eq!(spec.total_fields, 3, "{inner}");
+    }
+    for count in [1, 2] {
+        let both = vec![r##"{"$ref":"#/$defs/g"}"##; count].join(",");
+        let spec = compile(&format!(
+            r##"{{"$defs":{{"g":{{"type":"object","properties":{{"p":{{"allOf":[{both}]}}}}}}}},"type":"object",
+                "properties":{{"top":{{"allOf":[{both}]}}}}}}"##
+        ));
+        assert!(spec.is_fully_supported(), "{count}");
+        assert!(matches!(spec.field_at("top/p").unwrap().kind, FieldKind::JsonValue), "{count}");
+    }
+    // Each type names the next one twice, so that there are 2^40 ways to the last one.
+    let defs: Vec<String> = (0..40)
+        .map(|i| format!(r##""t{i}":{{"allOf":[{{"$ref":"#/$defs/t{n}"}},{{"$ref":"#/$defs/t{n}"}}]}}"##, n = i + 1))
+        .collect();
+    let spec = compile(&format!(
+        r##"{{"$defs":{{{},"t40":{{"type":"string"}}}},"type":"object","properties":{{"x":{{"$ref":"#/$defs/t0"}}}}}}"##,
+        defs.join(",")
+    ));
+    assert_eq!(spec.unsupported_constructs()[0].construct, "allOf");
+    // Many members that take over two types each are no such case.
+    let members: Vec<String> =
+        (0..4000).map(|i| format!(r##""m{i}":{{"allOf":[{{"$ref":"#/$defs/a"}},{{"$ref":"#/$defs/b"}}]}}"##)).collect();
+    let spec = compile(&format!(
+        r##"{{"$defs":{{"a":{{"type":"string"}},"b":{{"maxLength":9}}}},"type":"object","properties":{{{}}}}}"##,
+        members.join(",")
+    ));
+    assert!(spec.is_fully_supported());
+}
+
+/// One copy of the schema for each name in `type`, all at once, would need more than a gigabyte here.
+/// The test does not measure that; it keeps the case in the suite.
+#[test]
+fn a_long_list_of_types_compiles() {
+    let cat = QuantityCatalog::geo_frame();
+    let types = vec![r#""string""#; 1500].join(",");
+    let raw = format!(r#"{{"type":[{types}],"$comment":"{}"}}"#, "x".repeat(800_000));
+    let spec = FormSpec::from_schema(CommandId::parse("test.types@1").unwrap(), &parse(raw.as_bytes()).unwrap(), &cat)
+        .expect("compile");
+    assert_eq!(spec.total_fields, 1501);
 }
 
 // ------------------------------------------------------------------ AC-2: Exact Decimal Preservation (Zero Float)

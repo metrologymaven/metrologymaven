@@ -9,16 +9,35 @@
 //! - [`describe`]: `geo.describe_element@1` (R0, D0), which reports an element's cached
 //!   facts as canonical JSON and is recorded only in the Activity Log (REQ-004 to REQ-006).
 //!
-//! The CORE element tree (CORE.PRJ.TREE) has no API on main yet; the leaf's Open questions
-//! assume a transaction handle with `insert`, `replace` and `get`, which is the
-//! [`ElementTree`] trait here. Nothing in this crate panics or uses `unsafe`.
+//! - [`given`]: `geo.create_point_set@1` (W2), a point set whose coordinates stand in the call
+//!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree. [`valued`] is
+//!   the part of it that other elements with a value use too, such as a fitted feature.
+//!
+//! [`geometry`] dispatches document-bound CAD and projection commands on the
+//! caller's branch transaction. [`nurbs_cmds`] also registers the three inline
+//! geometry operations directly on the native bus.
 
+mod adapter;
+pub use adapter::CommandError;
+pub mod cad_groups;
+pub mod cad_nominal;
+pub mod cad_topo;
 pub mod describe;
+pub mod dist_cmds;
 mod error;
 pub mod frame_cmds;
+pub mod geometry;
+#[cfg(not(target_family = "wasm"))]
+pub mod given;
 pub mod index_cmds;
+pub mod nurbs_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod ooc_cmds;
 pub mod register;
+pub mod scan_def;
 pub mod sel_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod valued;
 
 use fid_registry::{CommandDef, DefError};
 
@@ -61,14 +80,21 @@ pub use sel_cmds::{
     RESOLVE_SELECTION,
 };
 
-/// All registry command definitions owned by `fid-geo-cmd`: `geo.describe_element@1` (R0),
-/// the four `GEO.INDEX.CMD` commands (R1, D0, MCP exposed), the six `GEO.FRAME.CMD`
-/// commands (four W2 + two R1, all D0, MCP exposed), and the five `GEO.SEL.CMD` commands
-/// (four W2 + one R0, all D0, MCP exposed).
+/// Registry definitions for element, index, frame, selection, CAD, projection
+/// and inline geometry commands.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = describe::command_defs()?;
     defs.extend(index_cmds::command_defs()?);
     defs.extend(frame_cmds::command_defs()?);
     defs.extend(sel_cmds::command_defs()?);
+    defs.extend(nurbs_cmds::command_defs()?);
+    defs.extend(cad_topo::command_defs()?);
+    defs.extend(cad_nominal::command_defs()?);
+    defs.extend(cad_groups::command_defs()?);
+    defs.extend(dist_cmds::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
+    defs.extend(given::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
+    defs.extend(ooc_cmds::command_defs()?);
     Ok(defs)
 }

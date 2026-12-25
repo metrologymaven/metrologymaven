@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.MID). Cite designators and clause numbers only; never paste standards text.
+id = "construct.symmetry.planes@1.0.0"
+title = "Mid-plane of two planes"
+method = "Averages the aligned normals and the two foot points from the point of the first plane."
+applicability = "Two planes parallel within thresholds.angular; with allow_intersecting the acute bisector of others."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.MID (midpoint, mid-plane, symmetry element and bisector).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Planes that are not parallel fail with IllConditioned(angle) unless allow_intersecting is set.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/mid-v1/symmetry_planes.tsv, checked on x86-64, ARM64 and wasm32."

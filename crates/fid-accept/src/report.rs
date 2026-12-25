@@ -1693,18 +1693,32 @@ pub fn run_cli(args: &[String]) -> (i32, String, String) {
     }
 }
 
+const CLI_USAGE: &str = "usage: fid-accept show-report (--digest <sha256:...> | --trend <job> [--last N]) [--json]\n";
+const CLI_HELP: &str = "
+Shows a stored acceptance report, or the newest records of a job.
+
+  --digest <sha256:...>  the report with this digest
+  --trend <job>          the records of this job, newest first
+  --last <N>             at most N records, 1 to 365 (30 if left out); only with --trend
+  --json                 canonical JSON
+  -h, --help             this text
+
+The reports are those of the project around the current folder.
+Exit codes: 0 shown, 1 no such report or project, 2 wrong use.
+";
+
 /// [`run_cli`] with the project search starting at `start`.
 fn run_cli_in(start: &Path, args: &[String]) -> (i32, String, String) {
     let mut iter = args.iter();
     let Some(sub) = iter.next() else {
-        return (
-            2,
-            String::new(),
-            "usage: fid-accept show-report (--digest <sha256:...> | --trend <job> [--last N]) [--json]\n".to_string(),
-        );
+        return (2, String::new(), CLI_USAGE.to_string());
     };
-    if sub != "show-report" {
+    let help = |a: &String| a == "--help" || a == "-h";
+    if sub != "show-report" && !help(sub) {
         return (2, String::new(), format!("unknown subcommand `{sub}`; expected `show-report`\n"));
+    }
+    if args.iter().any(help) {
+        return (0, format!("{CLI_USAGE}{CLI_HELP}"), String::new());
     }
 
     let mut digest_raw: Option<String> = None;
@@ -1812,4 +1826,31 @@ fn s(x: &str) -> CValue {
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+/// Proleptic Gregorian date index for comparisons between validated UTC dates.
+pub(crate) fn day_index(date: &str) -> Option<i64> {
+    if !is_iso_date(date) {
+        return None;
+    }
+    let y = date.get(..4)?.parse().ok()?;
+    let m = date.get(5..7)?.parse().ok()?;
+    let d = date.get(8..)?.parse().ok()?;
+    Some(index(y, m, d))
+}
+fn index(y: u32, m: u32, d: u32) -> i64 {
+    let prev = i64::from(y) - 1;
+    365 * prev + prev / 4 - prev / 100
+        + prev / 400
+        + (1..m).map(|mm| i64::from(days_in_month(y, mm))).sum::<i64>()
+        + i64::from(d)
+}
+impl UtcTimestamp {
+    pub(crate) fn nanos_since(&self, earlier: &Self) -> i128 {
+        let stamp = |t: &Self| {
+            let seconds = index(t.year, t.month, t.day) * 86400 + i64::from(t.hour * 3600 + t.minute * 60 + t.second);
+            i128::from(seconds) * 1_000_000_000 + i128::from(t.nanos)
+        };
+        stamp(self) - stamp(earlier)
+    }
 }

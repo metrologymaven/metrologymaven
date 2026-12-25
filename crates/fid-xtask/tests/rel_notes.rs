@@ -171,7 +171,7 @@ fn ac4_tier2_failure_listed() {
     assert!(text.contains(section), "{text}");
     assert!(text.contains(
         "| [release-gates.json](release-gates.json) | \
-         `sha256:1f728ba16150b4670e8ee60de679d52b7e8e5f45caaa4c118000ed1a050d6b03` |\n"
+         `sha256:4d987c7e00e12ccc4d296a7682937e6b3f88bd7dee4a750e5c2e782915a657bd` |\n"
     ));
 }
 
@@ -279,28 +279,36 @@ fn export_range_and_shape_errors() {
 #[test]
 fn gates_and_threat_errors() {
     let g = |s: &str| parse_gates(s.as_bytes(), "v1.4.0", Channel::Stable);
-    let base = r#"{"release":"v1.4.0","channel":"stable","verdict":"pass","gates":[{"id":"pkg-plan","notes":[]}]}"#;
+    let base = r#"{"release":"v1.4.0","channel":"stable","verdict":"pass","schema":"release-gates/1","stage":"approval","pre_tag":false,"gates":[{"id":"pkg-plan","status":"pass","notes":[]}]}"#;
     assert_eq!(g(base).unwrap().tier2_failures, Vec::<String>::new());
     let one = base.replace(r#""notes":[]"#, r#""notes":["n"]"#);
     assert_eq!(g(&one).unwrap().tier2_failures, ["n"]);
     let long_ok = base.replace(r#""notes":[]"#, &format!(r#""notes":["{}"]"#, "x".repeat(MAX_NOTE_BYTES)));
     assert_eq!(g(&long_ok).unwrap().tier2_failures[0].len(), MAX_NOTE_BYTES);
-    let gates = |list: &str| base.replace(r#"[{"id":"pkg-plan","notes":[]}]"#, list);
+    let gates = |list: &str| base.replace(r#"[{"id":"pkg-plan","status":"pass","notes":[]}]"#, list);
     for (bad, want) in [
         // Fail closed on the package-build gate: missing, case-different, or without notes.
         (gates("[]"), "no gate with id pkg-plan"),
         (gates(r#"[{"id":"qual-evid"}]"#), "no gate with id pkg-plan"),
         (gates(r#"[{"id":"PKG-PLAN","notes":[]}]"#), "no gate with id pkg-plan"),
         (gates(r#"[{"id":"Pkg-Plan","notes":["n"]}]"#), "no gate with id pkg-plan"),
-        (gates(r#"[{"id":"pkg-plan"}]"#), "gate pkg-plan: missing `notes`"),
-        (gates(r#"[{"id":"pkg-plan","notes":null}]"#), "gate pkg-plan: `notes` must be an array"),
-        (gates(r#"[{"id":"pkg-plan","notes":[]},{"id":"pkg-plan","notes":[]}]"#), "listed twice"),
+        (gates(r#"[{"id":"pkg-plan","status":"pass"}]"#), "gate pkg-plan: missing `notes`"),
+        (gates(r#"[{"id":"pkg-plan","status":"pass","notes":null}]"#), "gate pkg-plan: `notes` must be an array"),
+        (gates(r#"[{"id":"pkg-plan","status":"pass","notes":[]},{"id":"pkg-plan","notes":[]}]"#), "listed twice"),
         (base.replace(r#""notes":[]"#, &format!(r#""notes":["{}"]"#, "x".repeat(MAX_NOTE_BYTES + 1))), "longer than"),
         (base.replace("v1.4.0", "v1.3.0"), "verdict is for release"),
         (base.replace("stable", "beta"), "verdict is for channel"),
         (base.replace("pass", "maybe"), "must be pass or block"),
-        (gates(r#"[{"id":"pkg-plan","notes":[]},{"id":"PKG-PLAN","notes":[]}]"#), "listed twice"),
-        (gates(r#"[{"id":"pkg-plan","notes":[1]}]"#), "every note must be a string"),
+        (gates(r#"[{"id":"pkg-plan","status":"pass","notes":[]},{"id":"PKG-PLAN","notes":[]}]"#), "listed twice"),
+        (gates(r#"[{"id":"pkg-plan","status":"pass","notes":[1]}]"#), "every note must be a string"),
+        // Only the verdict before the approval says what the release is.
+        (base.replace(r#""pre_tag":false"#, r#""pre_tag":true"#), "pre_tag must be false"),
+        (base.replace(r#","pre_tag":false"#, ""), "pre_tag must be false"),
+        (base.replace("approval", "publication"), "not approval"),
+        (base.replace("release-gates/1", "release-gates/2"), "schema"),
+        (gates(r#"[{"id":"pkg-plan","status":"pending","notes":[]}]"#), "status \"pending\" must be pass or block"),
+        (gates(r#"[{"id":"pkg-plan","status":"not_applicable","notes":[]}]"#), "must be pass or block"),
+        (gates(r#"[{"id":"pkg-plan","notes":[]}]"#), "gate pkg-plan: missing `status`"),
     ] {
         let e = g(&bad).unwrap_err().to_string();
         assert!(e.starts_with("INPUT-PARSE: ") && e.contains(want), "{e}");

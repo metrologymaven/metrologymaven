@@ -12,12 +12,14 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("report.label.transcribed", "transcribed"),
     ("report.label.uncharacterized_input", "rests on uncharacterized input"),
     ("report.marker.nonconformance", "nonconforming"),
+    ("report.marker.rounded", "rounded"),
     ("report.marker.tie", "rounded toward the violated limit at maximum precision"),
     ("report.marker.undecidable_side", "side of the limit undecidable"),
     ("report.outcome.conforms", "conforms"),
     ("report.outcome.indeterminate", "indeterminate"),
     ("report.outcome.nonconforms", "nonconforms"),
     ("report.outcome.not_decidable", "not decidable"),
+    ("report.outcome.not_evaluated", "not evaluated"),
     ("report.uec.not_evaluated", "not evaluated"),
 ];
 

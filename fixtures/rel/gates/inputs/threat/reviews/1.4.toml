@@ -1,0 +1,11 @@
+# Synthetic fixture of ECO.REL.PROC.GATES
+schema = "qual-threat-review/1"
+minor = "1.4"
+reviewer = "reviewer-a"
+pr_author = "author-b"
+register_sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+changed_areas = []
+added = []
+changed = []
+closed = []
+notes = ""

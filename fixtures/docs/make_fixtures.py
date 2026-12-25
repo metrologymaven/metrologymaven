@@ -230,7 +230,8 @@ def build_docs_tree(manifest_bytes: bytes) -> dict[str, bytes]:
             "command_digest": c["definition_digest"],
             "command_id": cid,
             "determinism": det,
-            "dry_run": False,
+            # REQ-AUTO.SURF.PROJ-009: the classes that write to the record, and egress.
+            "dry_run": c["side_effect"] in {"W1", "W2", "W3", "X1"},
             "help": c["description"],
             "human_only": human_only,
             "long_running": False,

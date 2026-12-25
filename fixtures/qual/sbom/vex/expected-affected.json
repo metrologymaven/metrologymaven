@@ -1,0 +1,1 @@
+{"affected":[{"affected_since":"2027-02-26T10:00:00Z","purl":"pkg:cargo/example-xml@2.0.1","triage_ref":"TRIAGE-7","vuln_id":"TEST-0002"}],"schema":"qual-vex-affected/1"}

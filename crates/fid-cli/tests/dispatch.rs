@@ -5,17 +5,16 @@
 //! `min-classes.json`, `roots-config.json` and `fixtures/cli/dispatch/outcomes.json`, all
 //! written by `fixtures/manifest/make_fixtures.py`. Expected parameter documents and messages
 //! are hand-labelled from the leaf's acceptance criteria; expected exit codes come from the
-//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). `AUTO.CLI.ARGS` and `AUTO.CLI.GATE` are
-//! not built: [`TestArgs`] and [`TestGate`] are minimal doubles of their specs, so AC-1, AC-7
-//! and AC-12 test DISPATCH's side of those steps only (see the leaf's Open questions).
+//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). The parser and the gate are the real ones.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_canon::{parse, parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::{
-    check_tree_flags, run, ArgParser, Channel, ChannelKind, Dispatch, Gate, TargetKind, TargetTransport,
-    IDENTITY_FIELDS,
+    check_tree_flags, run, ArgParser, Channel, ChannelKind, Dispatch, TargetKind, TargetTransport, IDENTITY_FIELDS,
 };
-use fid_cli::tree::{emit, parse_tree, CliMajor, CliParam, CliTree};
+use fid_cli::gate::PreSend;
+use fid_cli::tree::{emit, parse_tree, CliParam, CliTree};
 use fid_cli::ExitCode;
 use fid_surface::jobs::{
     uuid_v7, BusEvent, BusRequest, BusTransport, CountingKeySource, ManualClock, Purpose, SendError,
@@ -24,6 +23,7 @@ use fid_surface::roots::PrincipalKind;
 use fid_surface::{project, Envelope, ErrorCode, Outcome};
 use fid_types::SideEffect;
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -162,9 +162,7 @@ impl TargetTransport for FakeTarget {
 
 // ------------------------------------------------------------------ ARGS and GATE doubles
 
-/// Minimal double of `AUTO.CLI.ARGS`: a quantity is `<decimal><unit>` with the digits and the
-/// unit kept as typed (REQ-AUTO.CLI.ARGS-001); everything else is the token as a string.
-/// `--params -` reads `stdin`.
+/// The parser of `AUTO.CLI.ARGS`, reading `--params -` from `stdin`; no root handle opens.
 struct TestArgs {
     stdin: Vec<u8>,
 }
@@ -175,58 +173,21 @@ impl TestArgs {
     }
 }
 
-fn split_quantity(raw: &str) -> Option<(&str, &str)> {
-    let end = raw.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'e' | 'E')))?;
-    let (num, unit) = raw.split_at(end);
-    let unit = unit.trim_start();
-    if num.is_empty() || unit.is_empty() {
-        return None;
+struct NoFiles;
+
+impl HandleReader for NoFiles {
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        Err(format!("{handle}: no files in this test"))
     }
-    Some((num, unit))
 }
 
 impl ArgParser for TestArgs {
     fn parse_value(&self, param: &CliParam, raw: &str) -> Result<CValue, Box<Envelope>> {
-        if param.quantity_kind.is_some() {
-            let Some((value, unit)) = split_quantity(raw) else {
-                let msg = format!("`{}` needs a unit", param.name);
-                return Err(Box::new(Envelope::failed("cli.invoke@1", ErrorCode::UsageError, &msg, None)));
-            };
-            let mut o = BTreeMap::new();
-            o.insert("unit".to_string(), CValue::Str(unit.to_string()));
-            o.insert("value".to_string(), CValue::Str(value.to_string()));
-            return Ok(CValue::Obj(o));
-        }
-        Ok(CValue::Str(raw.to_string()))
+        Args { stdin: &mut std::io::empty(), handles: &mut NoFiles }.parse_value(param, raw)
     }
 
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
-        assert_eq!(source, "-", "tests read --params from stdin only");
-        match parse_with_limits(&self.stdin, 1024 * 1024, 32) {
-            Ok(CValue::Obj(o)) => Ok(o),
-            other => panic!("bad test stdin: {other:?}"),
-        }
-    }
-}
-
-/// Minimal double of `AUTO.CLI.GATE`: M1, S1 and A0 are refused with `policy_refused`, and
-/// `--dry-run` on a projection without dry-run support with `dry_run_unsupported`.
-struct TestGate;
-
-impl Gate for TestGate {
-    fn class_and_dry_run(&self, major: &CliMajor, dry_run: bool) -> Result<(), Box<Envelope>> {
-        let id = major.command_id.as_str();
-        if matches!(major.side_effect, SideEffect::M1 | SideEffect::S1 | SideEffect::A0) {
-            return Err(Box::new(Envelope::failed(id, ErrorCode::PolicyRefused, "refused at the CLI", None)));
-        }
-        if dry_run && !major.dry_run {
-            return Err(Box::new(Envelope::failed(id, ErrorCode::DryRunUnsupported, "dry_run_unsupported", None)));
-        }
-        Ok(())
-    }
-
-    fn raw_paths(&self, _kind: PrincipalKind, _major: &CliMajor, _params: &CValue) -> Result<(), Box<Envelope>> {
-        Ok(())
+        Args { stdin: &mut self.stdin.as_slice(), handles: &mut NoFiles }.read_params(source)
     }
 }
 
@@ -241,7 +202,7 @@ struct Ran {
 
 fn run_with(tree: &CliTree, a: &[&str], target: &mut FakeTarget, args: &mut TestArgs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let d = Dispatch { tree, version: "0.0.1", args, gate: &TestGate, timeout: Duration::from_secs(5) };
+    let d = Dispatch { tree, version: "0.0.1", args, gate: &PreSend, timeout: Duration::from_secs(5) };
     let clock = target.clock.clone();
     let exit = run(d, &argv(a), target, clock, CountingKeySource::new(0x0190_0000_0000), &mut (), &mut out, &mut err);
     Ran { exit, stdout: String::from_utf8(out).unwrap(), stderr: String::from_utf8(err).unwrap() }
@@ -313,6 +274,22 @@ fn ac1_set_offset_sends_one_invocation_and_prints_the_bus_envelope() {
     let ch = bus.channel();
     assert_eq!((ch.kind, ch.identity.as_str()), (ChannelKind::Cli, TEST_USER));
     assert_eq!(r.stdout, format!("{}\n", String::from_utf8(reply.encode().unwrap()).unwrap()));
+}
+
+/// AUTO.CLI.ARGS AC-3 and AC-5: a refused value or document sends nothing.
+#[test]
+fn what_the_parser_refuses_is_never_sent() {
+    let tree = dispatch_tree();
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let r = run_on(&tree, &["demo", "set-offset", "--offset", "12.7", "--json"], &mut bus);
+    let message = usage_message(&r);
+    assert!(message.contains("`offset`") && message.contains("cm, ft, in, m, mm"), "{message}");
+    assert_eq!(one_envelope(&r).command_id, "demo.set_offset@1");
+
+    let mut args = TestArgs { stdin: vec![b' '; 2 * 1024 * 1024] };
+    let r = run_with(&tree, &["demo", "set-offset", "--params", "-", "--json"], &mut bus, &mut args);
+    assert!(usage_message(&r).starts_with("params_too_large: "), "{r:?}");
+    assert!(bus.sent.is_empty());
 }
 
 /// AC-2: every outcome and error code of AUTO.SURF.ENV passes through unchanged with its
@@ -514,21 +491,14 @@ fn ac5_unknown_missing_repeated_and_stray_arguments() {
     }
 }
 
-/// AC-6: reserved-flag and twin-property collisions.
+/// AC-6: two properties with the same flag.
 #[test]
 fn ac6_flag_collisions_name_the_major_and_the_property() {
     let errs = check_tree_flags(&tree_of("fixtures/manifest/cli-dispatch-collision.json")).unwrap_err();
     let got: Vec<(String, String)> = errs.iter().map(|e| (e.major.as_str().to_string(), e.property.clone())).collect();
-    assert_eq!(
-        got,
-        vec![
-            ("demo.bad_flags@1".to_string(), "dry_run".to_string()),
-            ("demo.twin_flags@1".to_string(), "a_b".to_string())
-        ]
-    );
-    assert!(errs.iter().all(|e| e.code() == "flag_collision"));
-    assert!(errs[0].to_string().contains("--dry-run"));
-    assert!(errs[1].to_string().contains("\"a-b\""));
+    assert_eq!(got, vec![("demo.twin_flags@1".to_string(), "a_b".to_string())]);
+    assert_eq!(errs[0].code(), "flag_collision");
+    assert!(errs[0].to_string().contains("\"a-b\""));
     // The fixtures of this leaf build cleanly.
     for m in ["fixtures/manifest/cli-dispatch.json", "fixtures/manifest/min-classes.json"] {
         assert_eq!(check_tree_flags(&tree_of(m)), Ok(()), "{m}");
@@ -654,49 +624,108 @@ fn gate_refusals_send_nothing_and_come_before_flag_errors() {
     assert!(bus.sent.is_empty());
 }
 
-/// A gate that lets everything through (as GATE would for a projection declaring dry-run).
-struct OpenGate;
-
-impl Gate for OpenGate {
-    fn class_and_dry_run(&self, _major: &CliMajor, _dry_run: bool) -> Result<(), Box<Envelope>> {
-        Ok(())
-    }
-
-    fn raw_paths(&self, _kind: PrincipalKind, _major: &CliMajor, _params: &CValue) -> Result<(), Box<Envelope>> {
-        Ok(())
-    }
-}
-
-/// The tracker cannot carry a dry-run mode, so a dry run the gate allowed is still refused
-/// with `dry_run_unsupported` and nothing is sent.
-#[test]
-fn dry_run_is_never_sent_as_a_normal_invocation() {
-    let tree = dispatch_tree();
-    let mut bus = FakeTarget::new(PrincipalKind::Script);
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut args = TestArgs::new();
-    let d =
-        Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &OpenGate, timeout: Duration::from_secs(5) };
-    let clock = bus.clock.clone();
-    let a = argv(&["demo", "show-thing", "--dry-run", "--json"]);
-    let exit = run(d, &a, &mut bus, clock, CountingKeySource::new(0x0190_0000_0000), &mut (), &mut out, &mut err);
-    assert_eq!(exit, ExitCode::Usage);
-    let env = Envelope::decode(String::from_utf8(out).unwrap().trim_end().as_bytes()).unwrap();
-    assert_eq!(env.error.unwrap().code, ErrorCode::DryRunUnsupported);
-    assert!(bus.sent.is_empty());
-}
-
 /// A major whose flag table collides is refused with details naming the property and flag.
 #[test]
 fn flag_collision_refusal_carries_details() {
     let tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
     let mut bus = FakeTarget::new(PrincipalKind::Script);
-    let r = run_on(&tree, &["demo", "bad-flags", "--json"], &mut bus);
+    let r = run_on(&tree, &["demo", "twin-flags", "--json"], &mut bus);
     assert_eq!(r.exit, ExitCode::Internal, "{r:?}");
     assert!(bus.sent.is_empty());
     let details = one_envelope(&r).error.unwrap().details.unwrap();
     let d = obj(&details);
     assert_eq!(text(&d["cli_error"]), "flag_collision");
-    assert_eq!(text(&d["property"]), "dry_run");
-    assert_eq!(text(&d["flag"]), "--dry-run");
+    assert_eq!(text(&d["property"]), "a_b");
+    assert_eq!(text(&d["flag"]), "--a-b");
+}
+
+/// AC-14: a property whose flag would be a reserved one is given through `--params`. The reserved
+/// flag keeps its meaning, the property is still required if it is, and the help says how to give it.
+#[test]
+fn ac14_a_property_named_like_a_reserved_flag_is_given_through_params() {
+    let mut tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
+    let command = ["demo", "bad-flags", "--json"];
+    let run = |tree: &CliTree, extra: &[&str], stdin: &[u8]| {
+        let mut bus = FakeTarget::new(PrincipalKind::Script);
+        let mut args = TestArgs::new();
+        args.stdin = stdin.to_vec();
+        let r = run_with(tree, &[&command[..], extra].concat(), &mut bus, &mut args);
+        (r, bus.submits().iter().map(|s| canon(&s.params)).collect::<Vec<_>>())
+    };
+    let (r, sent) = run(&tree, &["--params", "-"], br#"{"dry_run":true}"#);
+    assert_eq!((r.exit, sent), (ExitCode::Success, vec![r#"{"dry_run":true}"#.to_string()]));
+    let (r, sent) = run(&tree, &[], b"");
+    assert_eq!((r.exit, sent), (ExitCode::Success, vec!["{}".to_string()]));
+    // `--dry-run` asks for a dry run, which a read does not have.
+    let (r, sent) = run(&tree, &["--dry-run"], b"");
+    assert_eq!((one_envelope(&r).error.unwrap().code, sent.len()), (ErrorCode::DryRunUnsupported, 0));
+    // A write has one, and the property stays unset.
+    let mut write = tree.clone();
+    for command in write.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+        command.majors[0].side_effect = SideEffect::W2;
+        command.majors[0].dry_run = true;
+    }
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    run_on(&write, &["demo", "bad-flags", "--json", "--dry-run"], &mut bus);
+    let sent: Vec<(bool, String)> = bus.submits().iter().map(|s| (s.dry_run, canon(&s.params))).collect();
+    assert_eq!(sent, vec![(true, "{}".to_string())]);
+
+    for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+        command.majors[0].params[0].required = true;
+    }
+    let (r, sent) = run(&tree, &[], b"");
+    let message = usage_message(&r);
+    assert!(message.contains("`dry_run`") && message.contains("--params") && sent.is_empty(), "{message}");
+    let (r, sent) = run(&tree, &["--params", "-"], br#"{"dry_run":false}"#);
+    assert_eq!((r.exit, sent.len()), (ExitCode::Success, 1));
+
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let help = run_on(&tree, &["demo", "bad-flags", "--help"], &mut bus).stdout;
+    assert!(help.contains("    dry_run (boolean, required; only through --params)\n"), "{help}");
+    assert!(!help.contains("    --dry-run"), "{help}");
+}
+
+/// AC-15: a shared flag that was probably meant for the parameter of its name. `--major` and
+/// `--version` would be taken for the parameter without a word, so they are refused; every other
+/// refusal says how to give the parameter.
+#[test]
+fn ac15_a_shared_flag_meant_for_the_parameter_is_not_taken_silently() {
+    let named = |name: &str| {
+        let mut tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
+        for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+            command.majors[0].params[0].name = name.to_string();
+        }
+        tree
+    };
+    let run = |name: &str, extra: &[&str], stdin: &[u8]| {
+        let mut bus = FakeTarget::new(PrincipalKind::Script);
+        let mut args = TestArgs::new();
+        args.stdin = stdin.to_vec();
+        let r = run_with(&named(name), &[&["demo", "bad-flags", "--json"], extra].concat(), &mut bus, &mut args);
+        (r, bus.submits().len())
+    };
+    for (name, extra) in [
+        ("major", &["--major", "1"][..]),
+        ("major", &["--major=1"]),
+        ("major", &["--major", "2"]),
+        ("version", &["--version"]),
+        ("version", &["--version", "3"]),
+        ("version", &["--version=3"]),
+        ("project", &["--project", "root:work/p", "true"]),
+    ] {
+        let (r, sent) = run(name, extra, b"");
+        let message = usage_message(&r);
+        assert!(message.contains(&format!("`{name}` is given through `--params`")), "{extra:?}: {message}");
+        assert_eq!(sent, 0, "{extra:?}");
+    }
+    // With the parameter given, the flag has its own meaning and there is no doubt.
+    for (name, extra) in [("major", &["--major", "1"][..]), ("version", &["--version"])] {
+        let doc = format!(r#"{{"{name}":true}}"#);
+        let (r, sent) = run(name, &[extra, &["--params", "-"]].concat(), doc.as_bytes());
+        assert_eq!((r.exit, sent), (ExitCode::Success, 1), "{extra:?}: {r:?}");
+    }
+    // A command without such a parameter says nothing of it.
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let r = run_on(&named("major"), &["demo", "twin-flags", "--major", "2", "--json"], &mut bus);
+    assert!(!usage_message(&r).contains("--params"), "{r:?}");
 }

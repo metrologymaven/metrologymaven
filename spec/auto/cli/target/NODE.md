@@ -44,7 +44,7 @@ Decides where a `fid` command runs: in an in-process headless session over a pro
 - **REQ-AUTO.CLI.TARGET-002** When `--app` is given, the CLI shall run the command in the running app through the authenticated control channel, and if none is reachable within 5 s [unverified], then it shall exit 6 (`not_run`).
 - **REQ-AUTO.CLI.TARGET-003** If the project is held open by a running app, then a headless `--project` invocation of a state-changing command shall be refused with `conflict` naming the app, and shall not open a second writer.
 - **REQ-AUTO.CLI.TARGET-004** For the same manifest digest, the command set and envelope shape shall be identical for both targets.
-- **REQ-AUTO.CLI.TARGET-005** When neither flag is given, the CLI shall use `FID_PROJECT` if set, and otherwise run only commands that need no project.
+- **REQ-AUTO.CLI.TARGET-005** When neither flag is given, the CLI shall use `FID_PROJECT`, if set, for a command that needs a project, and otherwise run only commands that need none.
 
 ## Interfaces
 

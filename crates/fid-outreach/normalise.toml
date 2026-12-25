@@ -1,0 +1,6 @@
+version = 1
+uuid = '(?i)\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b'
+timestamp = '(?i)\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b'
+timing = '"timing"\s*:\s*\{[^{}]*\}'
+elapsed = '("[^"]+_(?:ms|s)"\s*:\s*)-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?'
+temporary = '(?i)(?:/private/var/folders/[^/]+/[^/]+/T|/tmp|/var/tmp|[a-z]:[\\/]Users[\\/][^\\/]+[\\/]AppData[\\/]Local[\\/]Temp)[\\/](?:\.tmp|fid-)[a-z0-9_-]+'

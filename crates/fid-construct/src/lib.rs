@@ -5,12 +5,20 @@
 //! construction contract ([`contract`], spec node `KRN.CONS.DECL`) that every construction
 //! (operations, element builders, derived elements, relationships) implements.
 
+pub mod auto_face;
 pub mod auto_pair;
+pub mod compound;
 pub mod contract;
+pub mod deriv_sys;
+pub mod elem_fitc;
 pub mod elem_prim;
+pub mod elem_set;
 pub mod elem_shape;
+pub mod formula;
 pub mod ops_intlin;
 pub mod ops_intquad;
 pub mod ops_mid;
 pub mod ops_offs;
 pub mod ops_proj;
+pub mod ops_table;
+pub mod rel;

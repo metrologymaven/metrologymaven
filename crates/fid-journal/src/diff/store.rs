@@ -233,7 +233,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             text(
                 "Lists entities added, removed and changed between a source and a target branch since their \
                  nearest common ancestor on the logical DAG, with old and new output digests, the commands that \
-                 changed each one and a conflict flag, from verified entry headers only.",
+                 changed each one and a conflict flag, from verified entry headers only. An entity that no entry \
+                 named before counts as added.",
             ),
         ),
         ("params_schema", params_schema()),

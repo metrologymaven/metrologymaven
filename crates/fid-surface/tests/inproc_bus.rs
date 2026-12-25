@@ -14,7 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus::error::InternalReason;
-use fid_bus::handler::{EntityId, EntityRef, Event, Handler, HandlerCtx, HandlerError, HandlerSet};
+use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
 use fid_bus::pipeline::{AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, RecordJournal};
 use fid_bus::policy::projection::RequestId;
@@ -31,8 +31,8 @@ use fid_journal::{AppendRequest, EntryHash, EntryTime, Manifests, GENESIS_PREV};
 use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext};
 use fid_surface::inproc::{envelope_for, hidden_as_unknown_major, InProcTransport};
 use fid_surface::jobs::{CountingKeySource, ManualClock, Reason, Tracker};
-use fid_surface::Envelope;
-use fid_types::CommandId;
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use fid_types::{CommandId, SideEffect};
 use fid_uuid::Uuid;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,6 +61,24 @@ fn def(major: u32, state: &str) -> CommandDef {
     CommandDef::from_value(parse(json.as_bytes()).unwrap()).unwrap()
 }
 
+/// Major 3 of `demo.thing`: a W2 command that declares the event [`Write`] returns.
+fn writing_def() -> CommandDef {
+    let mut d = def(3, "active").to_value();
+    let CValue::Obj(o) = &mut d else { panic!() };
+    o.insert("side_effect".to_string(), CValue::Str("W2".to_string()));
+    o.insert("effects".to_string(), CValue::Arr(vec![CValue::Str("ThingChanged".to_string())]));
+    CommandDef::from_value(d).unwrap()
+}
+
+/// One event, whether it is a dry run or not.
+struct Write;
+
+impl Handler for Write {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        Ok(vec![Event::new(EventType::new("ThingChanged").unwrap(), parse(br#"{"n":1}"#).unwrap())])
+    }
+}
+
 /// A read: no events, no result.
 struct Read;
 
@@ -70,7 +88,7 @@ impl Handler for Read {
     }
 }
 
-/// A journal nothing is committed to (every command here is R0).
+/// A journal that refuses every append.
 struct NoJournal;
 
 impl RecordJournal for NoJournal {
@@ -140,14 +158,16 @@ impl UpgradeClock for Clock {
 
 /// A read-only bus with no upgrade journal over the given majors of `demo.thing`.
 fn bus(majors: &[(u32, &str)]) -> Arc<LocalBus> {
-    let defs: Vec<CommandDef> = majors.iter().map(|(m, s)| def(*m, s)).collect();
+    let mut defs: Vec<CommandDef> = majors.iter().map(|(m, s)| def(*m, s)).collect();
+    defs.push(writing_def());
     let catalogue =
         Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
     let table = CommandTable::build(MANIFEST, defs.clone(), catalogue, &ContextTypes::new()).unwrap();
     assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
     let mut handlers = HandlerSet::new();
     for d in defs {
-        handlers.register(d, Box::new(Read)).unwrap();
+        let handler: Box<dyn Handler> = if d.side_effect == SideEffect::W2 { Box::new(Write) } else { Box::new(Read) };
+        handlers.register(d, handler).unwrap();
     }
     // Recording is off, so the Activity Log writes nothing and its folder is never created.
     let alog = std::env::temp_dir().join(format!("fid-surface-inproc-alog-{}", std::process::id()));
@@ -261,4 +281,27 @@ fn real_port_without_presence_fails_closed_and_hides_hidden_majors() {
     };
     assert_eq!(finish(&mut a), finish(&mut b));
     assert_eq!(a.transport().principal_kind(), PrincipalKind::Script);
+}
+
+/// A dry run goes through the tracker, the transport and a real bus, which answers with the events
+/// it would commit. The journal here refuses every append, so the same call for real fails.
+#[test]
+fn a_dry_run_reaches_the_real_bus_and_commits_nothing() {
+    let cmd = CommandId::parse("demo.thing@3").unwrap();
+    let transport =
+        InProcTransport::new(Box::new(port(&host(), "cli-1", &without())), Box::new(CountingKeySource::new(1)));
+    let mut tracker = Tracker::new(transport, ManualClock::new(), CountingKeySource::new(2));
+    let second = Duration::from_secs(1);
+    let dry = tracker.submit_dry_run(cmd.clone(), parse(b"{}").unwrap(), second).unwrap();
+    let real = tracker.submit(cmd, parse(b"{}").unwrap(), second).unwrap();
+    tracker.pump(&mut ());
+    let envelope = &tracker.report(dry).unwrap().envelope;
+    assert_eq!(envelope.outcome, Outcome::DryRun, "{envelope:?}");
+    assert_eq!(envelope.journal_entry_hash, None);
+    let Some(CValue::Obj(result)) = &envelope.result else { panic!("{envelope:?}") };
+    let CValue::Arr(events) = &result["events"] else { panic!("{result:?}") };
+    assert_eq!(events.len(), 1, "{events:?}");
+    let envelope = &tracker.report(real).unwrap().envelope;
+    assert_eq!(envelope.outcome, Outcome::Failed, "{envelope:?}");
+    assert_eq!(envelope.error.as_ref().unwrap().code, ErrorCode::InternalError);
 }

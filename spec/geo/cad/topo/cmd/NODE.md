@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-geo-cmd]
+built_pr: 926
 satisfies: [REQ-GEO.CAD.TOPO-007]
 covers: []
 depends_on: [GEO.CAD.TOPO.MODEL, GEO.CAD.TOPO.ADJ, GEO.CAD.TOPO.VALID, GEO.TYPES.REG, CORE.REG, CORE.STO]

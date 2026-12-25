@@ -11,6 +11,9 @@ repository.workspace = true
 # is its library: argv, help and rendering.
 
 [dependencies]
+# AUTO.CLI.TARGET.HEADLESS: the bus's refusal of a project or a confirmation (ApiError). Layer
+# model; the bus API is the one CORE crate a surface crate may link (REQ-CORE.BUS.LINT-004).
+fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # AUTO.CTRL.CLIENT: the control-channel client behind `fid ctrl status` and `fid ctrl ping`.
 fid-ctrl = { path = "../fid-ctrl" }
@@ -18,10 +21,6 @@ fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
-# AUTO.SURF.INPROC AC-3: tests/dispatch_inproc.rs builds bus replies (ApiReply, ApiError) for
-# `fid_surface::inproc::envelope_for` and checks them against `dispatch::is_absent_answer`. Layer
-# model; the bus API is the one CORE crate a surface crate may link (REQ-CORE.BUS.LINT-004).
-fid-bus-api = { path = "../fid-bus-api" }
 # AUTO.CLI.DISPATCH AC-6: the workspace registry manifest, whose flag tables must build with no
 # collision (tests/dispatch_workspace.rs). Dev-only, like fid-mcp's; layer services.
 fid-registry-build = { path = "../fid-registry-build" }

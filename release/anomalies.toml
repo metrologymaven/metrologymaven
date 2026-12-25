@@ -1,0 +1,4 @@
+# The known defects that affect values of record (spec node QUAL.EVID.ANOM): one [[anomaly]] for
+# each open issue with the label `affects-values-of-record`. `cargo xtask qual evidence anomalies`
+# checks it; its fields are described in crates/fid-xtask/src/qual/evid/anom.rs.
+schema = "qual-anomalies/1"

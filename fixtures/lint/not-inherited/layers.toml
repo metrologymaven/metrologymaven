@@ -1,0 +1,9 @@
+order = ["kernel", "tool"]
+
+[crates]
+"lint-group" = "tool"
+"lint-inherits" = "tool"
+"lint-none" = "tool"
+"lint-own" = "tool"
+"lint-some" = "tool"
+"lint-warnings" = "tool"

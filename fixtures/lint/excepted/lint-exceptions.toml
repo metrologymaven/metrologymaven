@@ -1,0 +1,5 @@
+[[exception]]
+crate = "lint-a"
+lint = "unsafe_code"
+reason = "fixture: a call of an unsafe function"
+owner = "maintainers"

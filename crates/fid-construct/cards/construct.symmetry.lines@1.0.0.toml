@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.MID). Cite designators and clause numbers only; never paste standards text.
+id = "construct.symmetry.lines@1.0.0"
+title = "Mid-line of two lines"
+method = "Averages the aligned directions and the point of the first line with its foot on the second."
+applicability = "Two 3D lines parallel within thresholds.angular; with allow_intersecting the acute bisector of others."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.MID (midpoint, mid-plane, symmetry element and bisector).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Lines that are not parallel fail with IllConditioned(angle) unless allow_intersecting is set.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/mid-v1/symmetry_lines.tsv, checked on x86-64, ARM64 and wasm32."

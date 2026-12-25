@@ -1,0 +1,126 @@
+//! Composed viewport layers for the shell, kept outside the project journal.
+use super::*;
+use fid_render::scene::idtab::{DerivedId, ViewOp};
+use fid_view::{
+    camera::PrincipalKind,
+    hilite::{Context, ProposalLabel},
+};
+use std::time::Duration;
+
+/// The frame and the mandatory proposal annotations belong together.
+pub struct DisplayFrame {
+    pub scene: Scene,
+    pub view: ViewState,
+    pub labels: Vec<ProposalLabel>,
+    pub table: IdTable,
+}
+
+struct Published {
+    session: interaction::Session,
+    actor: PrincipalKind,
+    client: String,
+    table: IdTable,
+    frame: Arc<DisplayFrame>,
+}
+
+fn compose(
+    session: &mut interaction::Session,
+    actor: PrincipalKind,
+    client: &str,
+    viewport: &str,
+    now: Duration,
+    mut table: IdTable,
+) -> Result<Arc<DisplayFrame>, BusError> {
+    let context = Context {
+        store: &session.store,
+        working: &session.working,
+        branches: &session.branches,
+        branch: session.active_branches.get(client).map(String::as_str),
+        client,
+        principal: actor,
+        now,
+    };
+    let (scene, view, labels) = session
+        .highlights
+        .compose(&context, viewport, |_, source| {
+            table.register(Some(Identity::Derived(DerivedId { source, op: ViewOp::Ghost }))).ok().map(|rid| rid.get())
+        })
+        .map_err(|e| invalid(&format!("{e:?}")))?;
+    Ok(Arc::new(DisplayFrame { scene, view, labels, table }))
+}
+
+type Surfaces = BTreeMap<(Uuid, String), Published>;
+
+/// One monotonic expiry clock and one isolated scene per project and viewport.
+#[derive(Clone)]
+pub struct Displays {
+    epoch: Instant,
+    surfaces: Arc<Mutex<Surfaces>>,
+}
+impl Default for Displays {
+    fn default() -> Self {
+        Self { epoch: Instant::now(), surfaces: Arc::default() }
+    }
+}
+impl std::fmt::Debug for Displays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Displays")
+    }
+}
+impl Displays {
+    /// Called only on installation of a committed layout or head move.
+    pub(crate) fn retain_open(
+        &self,
+        namespace: Uuid,
+        open: &std::collections::BTreeSet<String>,
+    ) -> Result<(), BusError> {
+        let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
+        surfaces.retain(|(ns, id), _| *ns != namespace || open.contains(id));
+        Ok(())
+    }
+
+    /// A redraw also expires timed layers, even with no further commands.
+    pub fn frame(&self, namespace: Uuid, viewport: &str) -> Result<Option<Arc<DisplayFrame>>, BusError> {
+        let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
+        let Some(item) = surfaces.get_mut(&(namespace, viewport.to_owned())) else { return Ok(None) };
+        let now = self.epoch.elapsed();
+        let count = item.session.highlights.count(viewport);
+        item.session.highlights.tick(now);
+        if item.session.highlights.count(viewport) != count {
+            item.frame = compose(&mut item.session, item.actor, &item.client, viewport, now, item.table.clone())?;
+        }
+        Ok(Some(Arc::clone(&item.frame)))
+    }
+
+    pub(super) fn publish(
+        &self,
+        namespace: Uuid,
+        viewport: &str,
+        mut session: interaction::Session,
+        table: IdTable,
+        params: &CValue,
+        ctx: &HandlerCtx,
+    ) -> Result<CValue, BusError> {
+        let mut surfaces = self.surfaces.lock().map_err(|_| invalid("ViewportUnavailable"))?;
+        let key = (namespace, viewport.to_owned());
+        let who = ctx.principal();
+        let actor = PrincipalKind::parse(who.kind().as_str()).ok_or_else(|| invalid("UnknownPrincipal"))?;
+        let client = who.id().as_str();
+        if let Some(previous) = surfaces.get(&key) {
+            session.highlights = previous.session.highlights.clone();
+            if matches!(params,CValue::Obj(p) if matches!(p.get("mode"), Some(CValue::Str(s)) if s=="add")) {
+                for (name, branch) in &previous.session.branches {
+                    if previous.session.heads.get(name) == session.heads.get(name) {
+                        session.branches.entry(name.clone()).or_insert_with(|| branch.clone());
+                    }
+                }
+            }
+        }
+        let now = self.epoch.elapsed();
+        let result = session.invoke_mcp("view_highlight", params, actor, client, now)?;
+        let frame = compose(&mut session, actor, client, viewport, now, table.clone())?;
+        surfaces.retain(|(ns, id), _| *ns != namespace || session.store.viewports.contains_key(id));
+        surfaces.insert(key, Published { session, actor, client: client.to_owned(), table, frame });
+        Ok(result)
+    }
+}

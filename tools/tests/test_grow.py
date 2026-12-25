@@ -22,6 +22,7 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "grow"
 FIX_TREE = FIX / "tree"
 FAKE_AGENT = FIX / "fake_agent.py"
 FAKE_AGENT_AUTHFAIL = FIX / "fake_agent_authfail.py"
+FAKE_AGENT_FAILS = FIX / "fake_agent_fails.py"
 
 EXPECTED_NODES = [
     "spec/a/one/NODE.md",
@@ -101,7 +102,7 @@ class GrowDriverTest(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         for node in EXPECTED_NODES:
             self.assertIn(node, out)
-        self.assertIn("human review", out.lower())
+        self.assertIn("independent agent review", out)
         self.assertFalse((tree / "generated" / "logs").exists())
         self.assertFalse((state_dir / "events").exists())
 
@@ -281,6 +282,35 @@ class GrowDriverTest(unittest.TestCase):
         )
         self.assertEqual(code, 1, out + err)
         self.assertIn("REQ-A-002", out)
+
+    def run_failing(self, fail_on: str) -> tuple[int, str, str, list[str]]:
+        tree = self.copy_tree()
+        env = dict(os.environ, GROW_TEST_FAIL_ON=fail_on)
+        code, out, err = run_grow("--root", str(tree), "--agent-cmd", str(FAKE_AGENT_FAILS), "--parallel", "2", env=env)
+        return code, out, err, sorted(p.name for p in (tree / "generated" / "logs").glob("*.log"))
+
+    def test_ac6_a_failed_canary_stops_the_run(self) -> None:
+        code, out, err, logs = self.run_failing(EXPECTED_NODES[0])
+        self.assertEqual((code, logs), (3, ["spec_a_one_NODE.md.log"]), out + err)
+        self.assertIn("spec_a_one_NODE.md.log", err)
+        self.assertNotIn("nodes (", out)
+
+    def test_ac7_a_failed_agent_is_named_and_the_others_still_run(self) -> None:
+        code, out, err, logs = self.run_failing(EXPECTED_NODES[1])
+        self.assertEqual((code, len(logs)), (3, 3), out + err)
+        self.assertIn("1 of 3 expansions failed", out)
+        self.assertNotIn("All expansions finished", out)
+        self.assertNotIn("level check for level", out)
+        self.assertIn("0 errors", out)
+        self.assertEqual([line for line in err.splitlines() if line.startswith("ERROR")],
+                         ["ERROR: the agent failed, see generated/logs/spec_a_three_NODE.md.log"])
+
+    def test_ac7_a_failed_level_check_is_an_error(self) -> None:
+        code, out, err, logs = self.run_failing("level-check.md")
+        self.assertEqual((code, len(logs)), (3, 4), out + err)
+        self.assertIn("All expansions finished", out)
+        self.assertIn("level-check-3.log", err)
+        self.assertIn("0 errors", out)
 
     def test_parallel_limit_enforced_with_four_open_nodes(self) -> None:
         tree = self.copy_tree()

@@ -22,14 +22,15 @@
 //! Statements are looked up by (project, digest): the same statement bytes may be stored by
 //! two projects.
 //!
-//! ResultRecords are read in their `fid.gdt-result/1` wire form (GDT.CHAR.RECORD): the
+//! ResultRecords are read in their `fid.gdt-result/1` to `/4` wire form (GDT.CHAR.RECORD): the
 //! stored bytes must be canonical, and the record has one value field, `/value`, whose
 //! uncertainty statement is the digest at `/uncertainty/statement` (`null` for UEC-0). The
 //! record's evidence facts (evaluation basis, decision, evidence class and method, and the
 //! claimed / declared-input / uncharacterized-input facts) are read into [`Evidence`], so
 //! no downstream kind ever has to invent them; the referenced statement is parsed
 //! (`fid_kunc::UncertaintyStatement::parse_canonical_verified`) and its class, method and
-//! claim facts must agree with the record's, else the record is `Invalid`. Record bytes never leave this module.
+//! claim facts must agree with the record's, else the record is `Invalid`. `/2` and `/3` (a
+//! direct reading) are read the same way. Record bytes never leave this module.
 
 use super::error::BindError;
 use super::model::{JournalHead, Quantity, QuantityUnit};
@@ -50,7 +51,16 @@ pub const RESULT_RECORD_SCHEMA: &str = "fid.gdt-result/1";
 /// Whether it needs the provisional label is `fid_gdt::requires_provisional_label_bytes`,
 /// read into [`Evidence::is_provisional`]; a `/1` record always does.
 pub const RESULT_RECORD_SCHEMA_V2: &str = "fid.gdt-result/2";
-/// The interpretation fields a `/2` record must carry.
+/// Wire schema of a direct reading (`GDT.CHAR.RECORD` REQ-008): the form of `/2` with null for
+/// [`CHAIN_FIELDS`], because no operator chain gave the value. Refused (`record reading`) if one
+/// of them is not null or the basis is another one.
+pub const RESULT_RECORD_SCHEMA_V3: &str = "fid.gdt-result/3";
+/// Wire schema of the result of one stage of a run (`GDT.CHAR.RECORD` REQ-010): the form of `/2`
+/// or `/3`, and `stage`. Refused (`record stage`) without one, or if its basis and
+/// [`CHAIN_FIELDS`] fit neither form.
+pub const RESULT_RECORD_SCHEMA_V4: &str = "fid.gdt-result/4";
+const CHAIN_FIELDS: [&str; 3] = ["dmt_digest", "dmt_row", "operator_chain_digest"];
+/// The interpretation fields a record from `/2` on must carry.
 const INTERPRETATION_FIELDS: [&str; 3] = ["interpretation", "interpretation_register", "interpretation_rules"];
 /// The value field of a `fid.gdt-result/1` record.
 pub const RECORD_VALUE_FIELD: &str = "/value";
@@ -575,9 +585,11 @@ fn read_record(bytes: &[u8]) -> Result<(Vec<ValueField>, Evidence), LookupFault>
         return Err(LookupFault::Invalid("record not canonical"));
     }
     let CValue::Obj(o) = &v else { return Err(bad) };
+    let is = |schema: &str| matches!(o.get("schema"), Some(CValue::Str(s)) if s == schema);
+    let (reading, staged) = (is(RESULT_RECORD_SCHEMA_V3), is(RESULT_RECORD_SCHEMA_V4));
     match o.get("schema") {
         Some(CValue::Str(s)) if s == RESULT_RECORD_SCHEMA => {}
-        Some(CValue::Str(s)) if s == RESULT_RECORD_SCHEMA_V2 => {
+        Some(CValue::Str(s)) if reading || staged || s == RESULT_RECORD_SCHEMA_V2 => {
             if INTERPRETATION_FIELDS.iter().any(|k| !o.contains_key(*k)) {
                 return Err(LookupFault::Invalid("record interpretation"));
             }
@@ -598,6 +610,13 @@ fn read_record(bytes: &[u8]) -> Result<(Vec<ValueField>, Evidence), LookupFault>
         Some(CValue::Str(s)) => EvaluationBasis::from_wire(s).ok_or(bad)?,
         _ => return Err(bad),
     };
+    let no_chain = || CHAIN_FIELDS.iter().all(|k| o.get(*k) == Some(&CValue::Null));
+    if reading && !(basis == EvaluationBasis::DirectReading && no_chain()) {
+        return Err(LookupFault::Invalid("record reading"));
+    }
+    if !fid_gdt::chars::record::reading_is_whole(o) {
+        return Err(LookupFault::Invalid("record stage"));
+    }
     let Some(CValue::Obj(unc)) = o.get("uncertainty") else { return Err(bad) };
     let statement = opt_str(unc, "statement")?.map(|s| Digest::parse(&s)).transpose().map_err(|_| bad)?;
     let class = opt_str(unc, "class")?.and_then(|c| EvidenceClass::parse(&c)).ok_or(bad)?;

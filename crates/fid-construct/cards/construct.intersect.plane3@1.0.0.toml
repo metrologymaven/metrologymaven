@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.INTLIN). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.plane3@1.0.0"
+title = "Intersection of three planes"
+method = "Solves the three plane equations for their common point."
+applicability = "Three planes that meet in one point."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTLIN (intersections of points, lines and planes).",
+]
+determinism = "D0"
+input_arity = "3"
+failure_modes = [
+  "Planes of which two are parallel, or whose lines of intersection are parallel, fail with Undefined(parallel); a smallest angle below thresholds.angular fails with IllConditioned(angle).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/intlin-v1/plane3.tsv, checked on x86-64, ARM64 and wasm32."

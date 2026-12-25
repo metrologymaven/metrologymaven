@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.PROJ). Cite designators and clause numbers only; never paste standards text.
+id = "construct.project.point_plane@1.0.0"
+title = "Projection of a point onto a plane"
+method = "Moves the point along the normal of the plane by its signed distance."
+applicability = "A point and a plane."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.PROJ (projections onto planes and lines).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/proj-v1/point_plane.tsv, checked on x86-64, ARM64 and wasm32."

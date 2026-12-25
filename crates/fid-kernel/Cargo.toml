@@ -1,0 +1,18 @@
+[package]
+name = "fid-kernel"
+description = "Metrology Maven kernel assembly: the table of algorithms that can be called by ID through fid_kci::evaluate, with their spec cards and the canonical encodings of point sets and fit parameters (spec node KRN.MAN.ASM)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Kernel crate (KNP-1): no third-party dependencies. fid-kci is the call interface, fid-fit the
+# algorithms that are registered and fid-solv the type of their convergence settings.
+[dependencies]
+fid-fit = { path = "../fid-fit" }
+fid-kci = { path = "../fid-kci" }
+fid-solv = { path = "../fid-solv" }
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+Balloon,Sheet,Zone,Characteristic,Type,Nominal,Lower limit,Upper limit,Limits are,Tolerance,Unit,Also required,Standards,Result,Result unit,Decision,Notes
+1,1,A1,,Length,120.0,-0.1,+0.1,deviation,,mm,,ASME Y14.5-2018,,,not_evaluated,
+2,1,A2,,Length,60.00,59.95,60.05,size,,mm,,ASME Y14.5-2018,,,not_evaluated,
+3,1,A3,,Diameter,12.00,-0.050,0.05,deviation,,mm,,ASME Y14.5-2018,,,not_evaluated,
+4,1,,,Diameter,6.50,,,,H7,mm,dimension.limits.fit.zone: HOLE,ASME Y14.5-2018,,,not_evaluated,
+5,1,B1,,Length,45.00,-0.01,0.02,deviation,,mm,nominal.target_dual: 1.7717 in,ASME Y14.5-2018,,,not_evaluated,
+6,1,B2,,Length,30.00,,,,,mm,dimension.limits.not_toleranced: SET,ASME Y14.5-2018,,,not_evaluated,
+7,1,B3,,Height,18.50 mm,'-50 um,'+50 um,deviation,,,,ASME Y14.5-2018,,,not_evaluated,
+8,1,B4,,Width,8.00,,0.02,deviation,,mm,,ASME Y14.5-2018,,,not_evaluated,
+9,1,C1,,Radius,4.0,3.8,4.2,size,,mm,dimension.controlled_radius: yes,ASME Y14.5-2018,,,not_evaluated,
+10,1,C2,KC1 M6x1.0-6H,UserDefinedLinear,4.917,4.917,5.153,size,,mm,"what_to_measure: Minor diameter, by gauge",ASME Y14.5-2018,,,not_evaluated,
+11,1,C3,,Angle,45,-0.5,0.5,deviation,,deg,,ASME Y14.5-2018,,,not_evaluated,
+12,1,C4,"Top, all over",Flatness,,,,,0.0500,mm,"definition.description: Line one
+line ""two""",ASME Y14.5-2018,,,not_evaluated,
+13,1,'=1+1,,Position,,,,,dia 0.20 (M) | A | B (M) | C (S),mm,,ASME Y14.5-2018,,,not_evaluated,
+14,1,D2,,Position,,,,,dia 0.5 | A | B | C / dia 0.1 | A,mm,fcf.segments.1.projected_zone: 12 mm,ASME Y14.5-2018,,,not_evaluated,
+15,1,'=CMD|'/C c'!A0,'=CMD|'/C calc'!A0,SurfaceProfile,,,,,0.1 | A-B,mm,definition.free_state: yes; fcf.segments.1.datums.1.datum.compound.members.2.datum.translation: yes; fcf.segments.1.unequal_zone: 0.03 mm,ASME Y14.5-2018,,,not_evaluated,

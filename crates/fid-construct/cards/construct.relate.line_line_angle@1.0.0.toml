@@ -1,0 +1,15 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.line_line_angle@1.0.0"
+title = "Angle between two lines"
+method = "Takes atan2(|a x b|, |a . b|) of the unit directions a and b, in [0, pi/2]."
+applicability = "Two lines in space."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "wrong_input_kind when an input is not of the kind that its place asks for.",
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/line_line_angle.tsv, checked on x86-64, ARM64 and wasm32."

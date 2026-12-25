@@ -23,17 +23,16 @@ const FIXTURE: &str = include_str!("../../../fixtures/fit/axis-cyl-v1/cases.txt"
 const CARD: &str = include_str!("../cards/fit.cylinder.ls@1.0.0.toml");
 const SEED: u64 = 20_261_121;
 
-/// Tolerances against the Decimal reference (the same minimum computed two ways). Each is
-/// about 10 times the worst difference on the fixture, `wrong-start` excluded (printed by
-/// `matches_reference`).
-/// Axis angle, radians (worst 2.2e-12).
-const TOL_AXIS: f64 = 2e-11;
+/// Tolerances against the Decimal reference (the same minimum computed two ways), about 10 times the
+/// worst difference on the fixture without `wrong-start`, which `matches_reference` prints.
+/// Axis angle, radians (worst 3.3e-14).
+const TOL_AXIS: f64 = 3e-13;
 /// Distance of the reference foot point from the fitted axis and radius difference, relative
-/// to the reference radius (worst 1.7e-10 and 1.6e-10).
-const TOL_LEN_REL: f64 = 2e-9;
-/// Factor on the axis and length tolerances for `wrong-start`, whose wrong local minimum is
-/// less well conditioned (worst 2.9e-9 rad and 1.6e-9).
-const WRONG_START_FACTOR: f64 = 1000.0;
+/// to the reference radius (worst 3.7e-12 and 1.1e-12).
+const TOL_LEN_REL: f64 = 4e-11;
+/// The same for `wrong-start`, whose wrong local minimum is less well conditioned (worst 1.2e-8 rad
+/// and 6.3e-9): only 1.7 times for the axis, and 300 times for the lengths.
+const TOL_WRONG_START: [f64; 2] = [2e-8, 2e-6];
 /// Residual RMS, relative (worst 6.7e-13); the plane RMS uses the same.
 const TOL_RMS_REL: f64 = 1e-11;
 
@@ -210,8 +209,8 @@ fn matches_reference() {
             (f.result.stats.rms - c.one("ref_rms")).abs() / c.one("ref_rms"),
         ];
         // The wrong local minimum of `wrong-start` is less well conditioned than the others.
-        let k = if c.name == "wrong-start" { WRONG_START_FACTOR } else { 1.0 };
-        let tols = [k * TOL_AXIS, k * TOL_LEN_REL, k * TOL_LEN_REL, TOL_RMS_REL];
+        let [axis, len] = if c.name == "wrong-start" { TOL_WRONG_START } else { [TOL_AXIS, TOL_LEN_REL] };
+        let tols = [axis, len, len, TOL_RMS_REL];
         for (k, ((&e, &t), w)) in errs.iter().zip(&tols).zip(worst.iter_mut()).enumerate() {
             assert!(e <= t, "{}: error {k} = {e:e} above {t:e}", c.name);
             if e > *w && c.name != "wrong-start" {
@@ -525,6 +524,38 @@ fn few_points_do_not_lose_the_cylinder() {
     }
 }
 
+/// Rule 3: before a start counts as converged it has tried undamped steps. An arc of 5.7 degrees with 6
+/// points and a radius of 0.32 m, 40 radii from the origin. Without those steps single starts stopped
+/// where rounding hid the rest of the way, and the fit was refused because the starts did not agree.
+/// Whether that happens hangs on the last bits, so this counts over copies whose coordinates differ by
+/// up to two units in the last place: without the steps about three of four copies are refused.
+#[test]
+fn starts_on_short_arcs_agree() {
+    #[rustfmt::skip]
+    let bits: [u64; 18] = [
+        0xc0196749cb3177bc, 0xc027f36686335771, 0xbfe657c0dcc3f61e,
+        0xc0197141e04e8b31, 0xc027f9c754b00525, 0xbfe57c334d052d31,
+        0xc0196e113234c639, 0xc027f76d88a1b933, 0xbfe5fc8ad76f1cbe,
+        0xc019670b9a834c91, 0xc027f33b71bb88fb, 0xbfe64f2288b8a6bc,
+        0xc01958c3ec688b32, 0xc027e9def9f153d4, 0xbfe5a22ef93d56a9,
+        0xc0194b9963da4bd4, 0xc027e1792469aa92, 0xbfe555eb902dcc05,
+    ];
+    let (copies, mut refused, mut state) = (100, 0, 7_u64);
+    for _ in 0..copies {
+        let xyz: Vec<f64> = bits
+            .iter()
+            .map(|b| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                f64::from_bits(b + (state >> 33) % 5 - 2)
+            })
+            .collect();
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap();
+        refused += usize::from(fit.local_optimum_only || fit.suspect_axis);
+    }
+    assert!(refused <= copies / 4, "{refused} of {copies} refused");
+}
+
 /// Rule 9: points on two rings, as a cylinder is often measured. Without the search, 503 of 1 999 random
 /// sets of 6 to 9 points and 57 of 600 of 200 to 999 ended at a wrong cylinder without a flag.
 #[test]
@@ -639,7 +670,13 @@ fn the_search_leaves_a_good_fit_alone() {
 /// `sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7`): of the 42 cases only
 /// `shortarc-3` has another result. It was flagged with an RMS of 295 micrometres. Now it has no flag and
 /// matches the Decimal reference with 69.
-const OUTPUT_PIN: &str = "sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f";
+///
+/// Re-recorded for the polishing step above a condition of 100 (previous value
+/// `sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f`): of the 42 cases
+/// `arc-30-km` and `shortarc-1`, `-3`, `-6`, `-7`, `-9` and `-10` have other results. The radius was up to
+/// 1.2e-10 of itself from the Decimal reference, in `arc-30-km`, and is now within 7e-12. An undamped
+/// step before a start counts as converged (`starts_on_short_arcs_agree`) is in this value too.
+const OUTPUT_PIN: &str = "sha256:4af360f41e1e3bd23ba33be1de03c3dbce07c75d84a9542def7316d9d8f9e088";
 
 #[test]
 fn ac3_output_bits_pinned() {

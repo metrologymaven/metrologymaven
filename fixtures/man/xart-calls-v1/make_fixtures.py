@@ -77,8 +77,9 @@ def call_json(alg, params, seed, inputs, claimed):
     return canon(v)
 
 
-def err(code):
-    return canon({"error": code})
+def err(code, reason=None):
+    """A kernel error; those of the parameters and of the algorithm itself name their reason (KRN.MAN.WASM, Stdout)."""
+    return canon({"error": code} if reason is None else {"error": code, "reason": reason})
 
 
 def envelope(alg, params, seed, inputs, output):
@@ -116,15 +117,15 @@ def answer(alg, params, seed, inputs, claimed, reversed_echo):
         return 1, err("digest_mismatch")
     if alg == ECHO:
         if not all(0x20 <= b <= 0x7E for b in params):
-            return 1, err("invalid_params")
+            return 1, err("invalid_params", "params_not_printable_ascii")
         if params == b"fail":
-            return 1, err("algorithm_failed")
+            return 1, err("algorithm_failed", "asked_to_fail")
         out = params + b"|" + (str(seed).encode() if seed is not None else b"-")
         for x in reversed(inputs) if reversed_echo else inputs:
             out += b"|" + x
         return 0, envelope(alg, params, seed, inputs, out)
     if not decimal_ok(params):
-        return 1, err("invalid_params")
+        return 1, err("invalid_params", "params_not_decimal_u64")
     return 0, envelope(alg, params, seed, inputs, str(int(params)).encode())
 
 

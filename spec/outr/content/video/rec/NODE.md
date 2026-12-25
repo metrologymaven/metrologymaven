@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-outreach]
+built_pr: 925
 satisfies: [REQ-OUTR.CONTENT.VIDEO-001]
 covers: []
 depends_on: []

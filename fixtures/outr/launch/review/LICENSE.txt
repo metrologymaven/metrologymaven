@@ -1,0 +1,3 @@
+Synthetic review inputs for OUTR.LAUNCH.REVIEW (CC-BY-4.0). No actual release.
+Each case uses the announcement in ok/criteria.toml. Use the claim rules
+at crates/fid-brand-lint/rules/claim-rules.toml.

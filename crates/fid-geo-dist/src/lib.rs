@@ -39,8 +39,8 @@ pub mod mesh;
 pub mod sign;
 
 pub use batch::{
-    encode, project_batch, summary, BatchConfig, BatchError, BatchSummary, HitSign, ProjectError, Projection,
-    ProjectionHit, ProjectionOptions, ProjectionTarget,
+    encode, map_indexed, project_batch, summary, BatchConfig, BatchError, BatchSummary, HitSign, MapError,
+    ProjectError, Projection, ProjectionHit, ProjectionOptions, ProjectionTarget,
 };
 
 pub use face::body::{BodyError, BodyTarget, FaceBounds, FaceSetTarget, FaceTarget, InstanceTarget};

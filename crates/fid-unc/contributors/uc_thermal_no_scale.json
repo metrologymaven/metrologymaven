@@ -1,0 +1,154 @@
+{
+  "applicability": [
+    "length",
+    "temperature"
+  ],
+  "digest": "sha256:a3a0e1abffdc0e1076db01b0bb3d0c81eceee49c982754a67d1ca76b40536f99",
+  "id": "uc:thermal-no-scale@1.0.0",
+  "params": [
+    {
+      "max": "3eff75104d551d69",
+      "min": "0000000000000000",
+      "name": "alpha_part",
+      "source_kinds": [
+        "certificate",
+        "declared"
+      ],
+      "unit": "si:K-1"
+    },
+    {
+      "max": "4024000000000000",
+      "min": "0000000000000000",
+      "name": "length",
+      "source_kinds": [
+        "certificate",
+        "dcc",
+        "declared",
+        "type_a_dataset"
+      ],
+      "unit": "si:m"
+    },
+    {
+      "max": "4072f26666666666",
+      "min": "4071b26666666666",
+      "name": "t_part",
+      "source_kinds": [
+        "certificate",
+        "dcc",
+        "type_a_dataset"
+      ],
+      "unit": "si:K"
+    }
+  ],
+  "references": [
+    {
+      "clause": "Reference temperature [unverified]",
+      "designator": "ISO 1:2022"
+    }
+  ],
+  "schema": "contributor/v1",
+  "semver": "1.0.0",
+  "template": {
+    "correlations": [],
+    "edges": [
+      {
+        "from": {
+          "node": "alpha_part",
+          "port": "value"
+        },
+        "to": {
+          "node": "expansion_op",
+          "port": "alpha_part"
+        }
+      },
+      {
+        "from": {
+          "node": "t_part",
+          "port": "value"
+        },
+        "to": {
+          "node": "expansion_op",
+          "port": "t_part"
+        }
+      },
+      {
+        "from": {
+          "node": "expansion_op",
+          "port": "deviation"
+        },
+        "to": {
+          "node": "length_deviation",
+          "port": "value"
+        }
+      }
+    ],
+    "inputs": [
+      {
+        "distribution": {
+          "kind": "normal",
+          "params": {
+            "mu": "3ee81e03f705857b",
+            "sigma": "3eb0c6f7a0b5ed8d"
+          }
+        },
+        "id": "alpha_part",
+        "quantity_kind": "thermal_expansion",
+        "unit": "si:K-1"
+      },
+      {
+        "distribution": {
+          "kind": "normal",
+          "params": {
+            "mu": "4072526666666666",
+            "sigma": "3ff0000000000000"
+          }
+        },
+        "id": "t_part",
+        "quantity_kind": "temperature",
+        "unit": "si:K"
+      }
+    ],
+    "name": "thermal-no-scale",
+    "operators": [
+      {
+        "algorithm_id": "unc.contrib.thermal",
+        "algorithm_version": "1.0.0",
+        "id": "expansion_op",
+        "params": {
+          "length": "$param:length"
+        },
+        "params_digest": "sha256:5bfd241da767eab3aac16c6b39aaec38957e4f495eb155ce471871b8f0e64486",
+        "ports_in": [
+          {
+            "arity": "1",
+            "name": "alpha_part",
+            "quantity_kind": "thermal_expansion",
+            "unit": "si:K-1"
+          },
+          {
+            "arity": "1",
+            "name": "t_part",
+            "quantity_kind": "temperature",
+            "unit": "si:K"
+          }
+        ],
+        "ports_out": [
+          {
+            "name": "deviation",
+            "quantity_kind": "length",
+            "unit": "si:m"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "length_deviation",
+        "quantity_kind": "length",
+        "unit": "si:m"
+      }
+    ],
+    "schema": "uncertainty-model/v1",
+    "semver": "1.0.0"
+  }
+}

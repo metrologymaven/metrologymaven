@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.MID). Cite designators and clause numbers only; never paste standards text.
+id = "construct.midpoint.points@1.0.0"
+title = "Midpoint of two locations"
+method = "Returns the mean of the two locations."
+applicability = "Two features that have one location each: the centre of a circle, sphere, torus, slot, rectangle or ellipse, the apex of a cone or paraboloid, or a point."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.MID (midpoint, mid-plane, symmetry element and bisector).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Any other feature fails with WrongInputKind.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/mid-v1/midpoint_points.tsv, checked on x86-64, ARM64 and wasm32."

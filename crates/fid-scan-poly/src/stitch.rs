@@ -412,7 +412,52 @@ pub fn stitch(fans: &[Fan], vs: &VertexSet, frame: FrameRef) -> Result<Stitched,
         cands.push(Cand { tri, votes, orient });
     }
     drop(all);
+    assemble(v, fan_status, cands, frame)
+}
 
+/// Consume a sorted, coalesced run of source triples. Owned tile fans are
+/// produced by the same validated FAN implementation as the in-memory path.
+pub(crate) fn counted(
+    vs: &VertexSet,
+    frame: FrameRef,
+    mut statuses: Vec<(u64, FanStatus)>,
+    total: usize,
+    votes: impl Iterator<Item = Result<crate::ooc::Vote, PolyError>>,
+) -> Result<Stitched, PolyError> {
+    let v = check_vertices(vs)?;
+    statuses.sort_unstable_by_key(|row| row.0);
+    if !statuses.iter().map(|(s, _)| *s).eq(v.sources.iter().copied()) {
+        return Err(PolyError::Inconsistent);
+    }
+    let fan_status = statuses.into_iter().map(|(_, status)| status).collect();
+    let mut cands = Vec::new();
+    cands.try_reserve_exact(total).map_err(|_| PolyError::Allocation)?;
+    let mut previous = None;
+    for row in votes {
+        let (sources, count) = row?;
+        if cands.len() >= total
+            || !(1..=3).contains(&count)
+            || previous.is_some_and(|t| t >= sources)
+            || sources[0] >= sources[1]
+            || sources[1] >= sources[2]
+        {
+            return Err(PolyError::Inconsistent);
+        }
+        previous = Some(sources);
+        let mut tri = [0; 3];
+        for (i, source) in tri.iter_mut().zip(sources) {
+            *i = v.index(source).ok_or(PolyError::Inconsistent)?;
+        }
+        let orient = if count >= 2 { orient(&v, tri)? } else { None };
+        cands.push(Cand { tri, votes: count, orient });
+    }
+    if cands.len() != total {
+        return Err(PolyError::Inconsistent);
+    }
+    assemble(v, fan_status, cands, frame)
+}
+
+fn assemble(v: Verts, fan_status: Vec<FanStatus>, cands: Vec<Cand>, frame: FrameRef) -> Result<Stitched, PolyError> {
     // Edge-use table over the edges of the orientable candidates with two or three votes.
     let mut edges: Vec<[u64; 2]> = Vec::new();
     for c in cands.iter().filter(|c| c.votes >= 2 && c.orient.is_some()) {

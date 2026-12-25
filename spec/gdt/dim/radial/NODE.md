@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid check eval-diameter, fid check eval-radius]
 mcp: [check_eval_diameter, check_eval_radius]
 journal: [check.eval_diameter@1, check.eval_radius@1]
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # GDT.DIM.RADIAL: Diameter and radius checks
@@ -75,7 +75,7 @@ Synthetic fitted features (analytic, no noise) generated in-repo; CC0.
 - **Chain.** The chain is resolved for DMT characteristic types `diameter` and `radius` (no modifier), with an optional variant override per call. The DMT has no such rows yet; the tests use the synthetic rows of `radial_table.json`. Expert rows are D-009 / D-016 content.
 - **Record fields.** The record's `algorithm` is the fit's ID (REQ-003); the leaf's payload `{value_si, fit_alg, flags}` has no slot in `fid.gdt-result/2`, so the fit digest and chain go to the command result and the event. Uncertainty is UEC-0 (`u_missing`) and no decision rule is bound (`NOT_DECIDABLE`, `no_rule_bound`) until UNC wiring exists. The authored-unit conversion of REQ-001 / REQ-GDT.DIM-002 is not done here: the record holds `si:m`, and the characteristic model that would carry the authored unit does not exist.
 - **Journal entry.** A record names the journal entry holding its event, which does not exist before the event is committed. So the command returns the value and the event, and `commit` finishes the record with the entry's hash. The event is not authority-bearing (no approval, sign-off or decision), so REQ-CORE.RPL.RECON.FOLD-008 does not apply; replay still takes the principal and entry hash from the entry, never the event body.
-- **D-045 pacing.** Diameter and radius are plain dimensions, not callouts of the first-review subset. This build does not claim or mark the leaf built; whether it counts as shared machinery is for `GDT.RES.PACE`.
+- **D-045 pacing.** Diameter and radius are plain dimensions, not callouts of the first-review subset. This build does not claim or mark the leaf built; whether it counts as shared machinery was for `GDT.RES.PACE`, until D-052 lifted the pacing on 2026-11-22.
 
 ## Children
 

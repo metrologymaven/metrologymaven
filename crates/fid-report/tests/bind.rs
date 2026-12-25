@@ -4,6 +4,7 @@
 //! fixtures/rpt/model/bracket_3stage/make_fixtures.py, never from this crate.
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_gdt::chars::record::EvaluationBasis;
 use fid_project::{Bits, IdError, ObservationSource, Uuid};
 use fid_registry::{check_schema, validate, Catalogue, SideEffect, Surface};
 use fid_replay::ReplayOutcome;
@@ -534,10 +535,63 @@ fn both_record_schema_versions_are_read_and_others_refused() {
     assert_eq!((ss.record_digest(), ps.record_digest()), (sv.digest(), pv.digest()));
     assert_ne!(ss.record_digest(), ps.record_digest());
     // Any other version is refused.
-    let v3 = uuid("019a9a9b-0008-7000-8000-000000000014");
-    let head = commit_result(&mut w, project, v3, r1.replace("fid.gdt-result/1", "fid.gdt-result/3"), 0xc4);
+    let other = uuid("019a9a9b-0008-7000-8000-000000000014");
+    let head = commit_result(&mut w, project, other, r1.replace("fid.gdt-result/1", "fid.gdt-result/5"), 0xc4);
     let lookup = HeadLookup::new(&w.journal, project, &JournalHead::parse(&head).unwrap()).unwrap();
-    assert_eq!(lookup.result(&v3).unwrap_err(), LookupFault::Invalid("record schema"));
+    assert_eq!(lookup.result(&other).unwrap_err(), LookupFault::Invalid("record schema"));
+    // A direct reading names no DMT row. With one, or with another basis, it is refused.
+    let reading = |basis: &str, row: CValue| {
+        let CValue::Obj(mut m) = parse(with_block("provisional").as_bytes()).unwrap() else { panic!("record") };
+        m.insert("schema".to_owned(), CValue::Str(RESULT_RECORD_SCHEMA_V3.to_owned()));
+        m.insert("evaluation_basis".to_owned(), CValue::Str(basis.to_owned()));
+        m.insert("dmt_digest".to_owned(), CValue::Null);
+        m.insert("operator_chain_digest".to_owned(), CValue::Null);
+        m.insert("dmt_row".to_owned(), row);
+        String::from_utf8(to_canonical_bytes(&CValue::Obj(m)).unwrap()).unwrap()
+    };
+    let row = CValue::Str("dmt:asme/size/none@1".to_owned());
+    let no_block = r1.replace("fid.gdt-result/1", RESULT_RECORD_SCHEMA_V3);
+    let refused = [
+        (reading("DIRECT_READING", row), "record reading"),
+        (reading("POINTS", CValue::Null), "record reading"),
+        (no_block, "record interpretation"),
+    ];
+    let read = uuid("019a9a9b-0008-7000-8000-000000000015");
+    for (n, (record, why)) in refused.into_iter().enumerate() {
+        let head = commit_result(&mut w, project, read, record, 0xc5 + u8::try_from(n).unwrap());
+        let lookup = HeadLookup::new(&w.journal, project, &JournalHead::parse(&head).unwrap()).unwrap();
+        assert_eq!(lookup.result(&read).unwrap_err(), LookupFault::Invalid(why));
+    }
+    let head = commit_result(&mut w, project, read, reading("DIRECT_READING", CValue::Null), 0xc8);
+    let lookup = HeadLookup::new(&w.journal, project, &JournalHead::parse(&head).unwrap()).unwrap();
+    assert_eq!(lookup.result(&read).unwrap().evidence().basis(), EvaluationBasis::DirectReading);
+    // The result of a stage reads like either form, and has to name the stage.
+    let staged = |record: String, stage: Option<&str>| {
+        let CValue::Obj(mut m) = parse(record.as_bytes()).unwrap() else { panic!("record") };
+        m.insert("schema".to_owned(), CValue::Str(RESULT_RECORD_SCHEMA_V4.to_owned()));
+        if let Some(stage) = stage {
+            m.insert("stage".to_owned(), CValue::Str(stage.to_owned()));
+        }
+        String::from_utf8(to_canonical_bytes(&CValue::Obj(m)).unwrap()).unwrap()
+    };
+    let of_stage = uuid("019a9a9b-0008-7000-8000-000000000016");
+    let read_record = || reading("DIRECT_READING", CValue::Null);
+    let cases = [
+        (staged(with_block("provisional"), Some("s1")), None),
+        (staged(read_record(), Some("s1")), None),
+        (staged(read_record(), None), Some("record stage")),
+        (staged(with_block("provisional"), Some("")), Some("record stage")),
+        (staged(reading("POINTS", CValue::Null), Some("s1")), Some("record stage")),
+        (staged(r1.to_owned(), Some("s1")), Some("record interpretation")),
+        // Not as the result of the whole run.
+        (staged(with_block("provisional"), Some("s1")).replace("result/4", "result/2"), Some("record stage")),
+    ];
+    for (n, (record, refused)) in cases.into_iter().enumerate() {
+        let head = commit_result(&mut w, project, of_stage, record, 0xd0 + u8::try_from(n).unwrap());
+        let lookup = HeadLookup::new(&w.journal, project, &JournalHead::parse(&head).unwrap()).unwrap();
+        let found = lookup.result(&of_stage).err();
+        assert_eq!(found, refused.map(LookupFault::Invalid), "{n}");
+    }
 }
 
 #[test]

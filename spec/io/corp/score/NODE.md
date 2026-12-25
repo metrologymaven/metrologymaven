@@ -9,6 +9,8 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-io-corp, fid-io-score]
+built_pr: 933
 satisfies: [REQ-IO.CORP-005, REQ-IO.CORP-006, REQ-IO.CORP-009]
 covers: []
 depends_on: [IO.CORP.MANIF, IO.REG.ENV]

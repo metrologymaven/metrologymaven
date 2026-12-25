@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report add-balloon, fid report move-balloon, fid report renumber-balloon, fid report relink-balloon, fid report remove-balloon, fid report list-balloon]
 mcp: [report_add_balloon, report_move_balloon, report_renumber_balloon, report_relink_balloon, report_remove_balloon, report_list_balloon]
 journal: [report.add_balloon@1, report.move_balloon@1, report.renumber_balloon@1, report.relink_balloon@1, report.remove_balloon@1]
-updated: 2026-11-24
+updated: 2026-12-13
 ---
 
 # RPT.BALLOON.REG: Balloon register and renumbering
@@ -68,11 +68,12 @@ The register of balloons on a drawing revision: each balloon has a stable ID, a 
   - `report.remove_balloon@1(balloon: BalloonId) -> ()`
   - `report.list_balloon@1(drawing_rev: DrawingRevId) -> Vec<Balloon>` (R0)
 - **Data structures:** `Balloon { id: BalloonId (UUIDv7), number: u32 (>= 1), drawing_rev, sheet, characteristic: CharId, anchor: SheetPoint, label: SheetPoint, zone: Option<Untrusted<Text>> }`; `SheetPoint { x: i64, y: i64 }` in 0.01 mm from the sheet origin defined by `RPT.BALLOON.SHEET`. The register is a `BTreeMap<BalloonId, Balloon>` plus a `BTreeMap<u32, BalloonId>` number index and a `BTreeMap<CharId, BalloonId>` link index per drawing revision; also `retired_ids`.
-- **Consumed interface:** a `SheetInfo` trait from `RPT.BALLOON.SHEET` giving `bounds(sheet) -> (width, height)` and `revision(sheet) -> DrawingRevId`. Until SHEET is built, tests use a stub implementation. Characteristics are looked up through a `CharacteristicIndex` trait (`contains(&CharId) -> bool`, `CharId` from `fid_gdt::chars::dprof`); an unknown characteristic is `report.not_found`. Until GDT.CHAR.MODEL.CMDS is built, tests stub it with a `BTreeSet`.
+- **Consumed interface:** a `SheetInfo` trait from `RPT.BALLOON.SHEET` giving `bounds(sheet) -> (width, height)` and `revision(sheet) -> DrawingRevId`. Until SHEET is built, tests use a stub implementation. Characteristics are looked up through a `CharacteristicIndex` trait (`contains(&CharId) -> bool`, `CharId` from `fid_gdt::chars::dprof`); an unknown characteristic is `report.not_found`. `balloon::char::CharsOn` is that index for the characteristics of `GDT.CHAR.MODEL.CMDS`; the tests of this leaf stub it with a `BTreeSet`.
 - **Algorithm:** insert mode shifts in descending number order inside one event so the number index never holds duplicates; compact mode sorts by current number.
 - **Errors:** `report.balloon_number_taken`, `report.char_already_ballooned`, `report.balloon_off_sheet`, `report.sheet_not_ready` (the sheet's size is not known yet: `SheetInfo::bounds` is `None`, e.g. a raster sheet with status `needs_size`), `report.not_found`, `report.text_invalid`, `report.bad_params`. Checks run in requirement order: zone, number parameters, sheet, positions, characteristic, number in use (REQ-002), link (REQ-003).
 - **Determinism:** D0; integers only; ordered maps.
 - **Journal events.** Balloon events are not authority-bearing (no approval, sign-off or decision), so REQ-CORE.RPL.RECON.FOLD-008 does not apply; replay still takes the principal and entry from the journal entry, never the event body.
+- **Composite events.** `report.add_char_balloon@1` (`RPT.BALLOON.CHAR`) and `report.carry_drawing_balloon@1` (`RPT.BALLOON.SHEET.CARRY`) add balloons with one event of their own, which is in this register's journal too.
 - **Replay environment.** Exact replay re-checks each event against the `SheetInfo` and `CharacteristicIndex` it is given, i.e. the current sheet bounds and characteristics, not those at the time of the event. Integration work must replay against the environment as of each entry (or snapshot it); otherwise a later sheet resize or characteristic removal makes an honest journal replay `DIVERGENT`.
 - **Performance budget:** add, move or renumber in a register of 2000 balloons in under 10 ms on reference hardware [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::register`).

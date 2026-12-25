@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-geo-sel]
+built_pr: 926
 satisfies: [REQ-GEO.SEL.QUERY-003, REQ-GEO.SEL.QUERY-006]
 covers: []
 depends_on: [GEO.SEL.QUERY.EVAL, GEO.INDEX.KDTREE, GEO.DIST.MESH, GEO.DIST.BATCH, GEO.DIST.FACE.BODY]

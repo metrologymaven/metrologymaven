@@ -25,6 +25,9 @@
 //! `rel sbom`: one SPDX 2.3 JSON SBOM per planned artefact (spec node `ECO.REL.SIGN.SBOM`), in
 //! [`rel::sbom`].
 //!
+//! `rel gate`: one verdict on a release from every check that can stop it (spec node
+//! `ECO.REL.PROC.GATES`), in [`rel::gates`].
+//!
 //! `plat-gpu invariance`: the cross-backend value-of-record invariance harness (spec node
 //! `PLAT.GPU.FALLBK.INVAR`), in [`plat_gpu_invar`].
 //!
@@ -49,6 +52,16 @@
 //! `ECO.REPO.ALLOW`), in [`kernel_allow`]; it reuses the layer map and the resolved graph
 //! built here.
 //!
+//! `qual evidence assemble`: copies the reports of a release into its evidence bundle, compares the
+//! kernel and reference data that they name, and writes the statement to sign (`QUAL.EVID.ASSEMBLE`).
+//!
+//! `qual evidence anomalies`: the list of known defects that affect values of record, checked
+//! against the issues of the repository (spec node `QUAL.EVID.ANOM`), in [`qual::evid::anom`].
+//!
+//! `qual threat check|render`: the threat register and the public threat model (spec node
+//! `QUAL.THREAT.REG`), in [`qual::threat`]. `qual threat trigger`: whether a pull request needs a
+//! change to it (spec node `QUAL.THREAT.TRIGGER`), in [`qual::threat::trigger`].
+//!
 //! `qual vap check-protocols`: the IQ and OQ protocol templates checked against the Registry
 //! Manifest and the `qual-record/1` schema (spec node `QUAL.VAP.PROTO`), in [`qual::vap::proto`].
 //!
@@ -69,6 +82,7 @@ pub mod deny_scope;
 pub mod fmt;
 pub mod kernel_allow;
 pub mod licence_check;
+pub mod lint_gate;
 pub mod plat_deploy_netlist;
 pub mod plat_gpu_invar;
 pub mod plat_matrix_tiers;
@@ -374,6 +388,11 @@ pub fn check(map: &LayerMap, g: &Graph) -> Vec<String> {
                 p.reverse();
                 p.join(" -> ")
             };
+            // SCAN.CMP.GPUPV.PVFIELD: this restriction also applies to
+            // tools and test-support crates normally exempt from layer order.
+            if name(node) == "fid-scan-preview" && !matches!(root_layer.as_str(), "viewer" | "app") {
+                findings.insert(format!("LAYER-PREVIEW {}", path()));
+            }
             let direct = parent.get(&state) == Some(&start);
             let mut keep_walking = !g.members.contains(node);
             match layer_of(node).as_deref() {
@@ -418,4 +437,31 @@ pub fn run(workspace: &Path, map_file: &Path) -> Result<Vec<String>, String> {
     let map = parse_layer_map(&text)?;
     let g = Graph::load(workspace)?;
     Ok(check(&map, &g))
+}
+
+#[cfg(test)]
+mod preview_isolation {
+    use super::*;
+    #[test]
+    fn even_a_tool_cannot_depend_on_the_display_field() {
+        let name = "fid-scan-preview";
+        let mut graph = Graph::default();
+        for id in ["probe", name] {
+            graph.members.insert(id.into());
+            graph.names.insert(id.into(), id.into());
+        }
+        graph.edges.insert("probe".into(), vec![Edge { to: name.into(), dev_only: false }]);
+        for layer in ["kernel", "tool", "viewer", "app"] {
+            let map = LayerMap {
+                order: vec!["kernel".into(), "viewer".into(), "app".into(), "tool".into()],
+                crates: BTreeMap::from([("probe".into(), layer.into()), (name.into(), "viewer".into())]),
+            };
+            let errors = check(&map, &graph);
+            assert_eq!(
+                errors.iter().any(|v| v.starts_with("LAYER-PREVIEW")),
+                matches!(layer, "tool" | "kernel"),
+                "{errors:?}"
+            );
+        }
+    }
 }

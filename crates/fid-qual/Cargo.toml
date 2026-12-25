@@ -1,6 +1,6 @@
 [package]
 name = "fid-qual"
-description = "Metrology Maven installation and operational qualification records, status computation, validate.show_record@1 (QUAL.IQOQ.RECORD) and golden-journal registration validate.register_golden@1 (QUAL.IQOQ.GOLDEN), and the vap-template/1 format, renderers and template-set check (QUAL.VAP.TPL)"
+description = "Metrology Maven installation and operational qualification records, status computation, validate.show_record@1 (QUAL.IQOQ.RECORD) and golden-journal registration validate.register_golden@1 (QUAL.IQOQ.GOLDEN), the release-evidence statement (QUAL.EVID.LAYOUT), and the vap-template/1 format, renderers and template-set check (QUAL.VAP.TPL)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,6 +28,9 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 # Command-schema tests validate real parameters and results with the bus's own compiled
 # schemas (fid_bus::validate::Compiled). Layer engine; already in the lock.
 fid-bus = { path = "../fid-bus" }
+# The golden envelope of the release-evidence statement (QUAL.EVID.LAYOUT) is verified with the
+# project's DSSE verifier. Layer model; already in the lock.
+fid-sign-core = { path = "../fid-sign-core" }
 
 [lints]
 workspace = true

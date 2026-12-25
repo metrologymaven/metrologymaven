@@ -1,0 +1,8 @@
+[[input]]
+name = "parity.json"
+kind = "spec_report"
+source_rev = "abc1234"
+date = "2026-11-17"
+path = "inputs/v0.1.0/parity.json"
+sha256 = "sha256:f157539477111cf1de27c9e46065a26bff069bf2c10217855685ac2cd666ebe3"
+release = "v0.1.0"

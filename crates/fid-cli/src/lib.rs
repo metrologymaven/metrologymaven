@@ -2,6 +2,10 @@
 //!
 //! Spec node AUTO.CLI.OUT: JSON and human output with exit codes. Module [`dispatch`] is
 //! AUTO.CLI.DISPATCH: visibility, the flag table and one invocation through the tracker.
+//! Module [`args`] is AUTO.CLI.ARGS: command-line text as typed values. Module [`gate`] is
+//! AUTO.CLI.GATE: what is refused before anything is sent. Module [`target`] is
+//! AUTO.CLI.TARGET.SELECT and AUTO.CLI.TARGET.HEADLESS: where a command runs. Module
+//! [`completion`] is AUTO.CLI.COMP: shell completion scripts from the command tree.
 //! The exit-code table is
 //! [`ExitCode`] (defined once, rendered to `docs/cli/exit-codes.md`); [`Output`] is the
 //! single sink that keeps stdout for the final envelope. [`invoke`] runs one
@@ -9,17 +13,22 @@
 //! acceptance tests drive until the generated command tree (AUTO.CLI.TREE) and the bus
 //! API crate land.
 
+pub mod args;
+pub mod completion;
 pub mod ctrl;
 pub mod dispatch;
 pub mod exit;
+pub mod gate;
 pub mod output;
+mod scan_args;
+pub mod target;
 pub mod tree;
 
 pub use exit::{exit_codes_markdown, ExitCode, EXIT_CODES_DOC};
 pub use output::{render_human, Output, CLI_COMMAND_ID};
 pub use tree::{
-    embedded_tree, emit, levenshtein, nearest_match, parse_tree, resolve_args, CliCommand, CliEmitOutput, CliMajor,
-    CliParam, CliTree, CliTreeError, ResolveOutcome, RESERVED_HOST_SUBCOMMANDS, SURFACE, TREE_FILE, TREE_SCHEMA,
+    emit, levenshtein, nearest_match, parse_tree, resolve_args, CliCommand, CliEmitOutput, CliMajor, CliParam, CliTree,
+    CliTreeError, ResolveOutcome, RESERVED_HOST_SUBCOMMANDS, SURFACE, TREE_FILE, TREE_SCHEMA,
 };
 
 use fid_surface::{Envelope, ErrorCode};

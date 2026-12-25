@@ -1,4 +1,4 @@
-//! Acceptance and robustness tests for `RPT.BALLOON.AUTO.TEXT` (`fid_report::balloon::auto_text`, AC-1..AC-4).
+//! Acceptance and robustness tests for `RPT.BALLOON.AUTO.TEXT` (`fid_report::balloon::auto_text`, AC-1 to AC-5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -92,6 +92,54 @@ fn build_pdf(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 // ------------------------------------------------------------------ AC-1 & AC-4
+
+/// What the importer and the extraction say of the size of a page whose page tree and which itself have these
+/// entries, and where its text begins.
+fn both_readers(tree: &str, page: &str) -> [Option<(i64, i64, i64)>; 2] {
+    let content = "BT /F1 10 Tf 60 10 Td (X) Tj ET";
+    let pdf = build_pdf(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, format!("<< /Kids [3 0 R] /Count 1 {tree} >>").into_bytes()),
+        (3, format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page} >>").into_bytes()),
+        (4, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()),
+        (5, b"2.5".to_vec()),
+    ]);
+    let id = SheetId::new(Uuid::from_bytes([1, 0x90, 0, 0, 0, 9, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1])).unwrap();
+    let read = extract_pdf_page(id, &pdf, 0, false).ok();
+    let read = read.map(|p| (p.sheet_bounds_cmm.0, p.sheet_bounds_cmm.1, p.map.runs[0].bbox.x0));
+    let x = read.map_or(0, |r| r.2);
+    let sheet = fid_io_draw::read_drawing_bytes(None, &pdf).ok();
+    [sheet.map(|d| (d.pages[0].width_cmm, d.pages[0].height_cmm, x)), read]
+}
+
+/// A sheet is as large as its page, whichever of the two readers says how large that is, and a text stays at its
+/// distance from the edge that is seen.
+#[test]
+fn the_page_is_as_large_as_its_sheet() {
+    for (tree, page, want) in [
+        ("/UserUnit 2 /MediaBox [0 0 200 100]", "", (7056, 3528, 2117)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 2", (14_111, 7056, 4233)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 5 0 R", (17_639, 8819, 5292)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 0", (7056, 3528, 2117)),
+        ("/MediaBox [0 0 200 100]", "/CropBox [50 0 250 80]", (5292, 2822, 353)),
+        ("/CropBox [-50 -50 250 80]", "/MediaBox [200 100 0 0]", (7056, 2822, 2117)),
+        ("", "/CropBox [50 0 200 100]", (5292, 3528, 353)),
+        // Turned, with its line on the edge: the box of a text begins a fifth of its height below the line.
+        ("/Rotate 90 /MediaBox [0 0 200 100]", "/Rotate null /CropBox [0 10 900 900]", (3175, 7056, -71)),
+        ("/MediaBox [0 0 200 100]", "/Rotate 45", (7056, 3528, 2117)),
+    ] {
+        // A node of the tree need not say that it is one.
+        for tree in [format!("/Type /Pages {tree}"), tree.to_string()] {
+            assert_eq!(both_readers(&tree, page), [Some(want); 2], "{tree} {page}");
+        }
+    }
+    // Nothing of the page is seen, or it has no size.
+    for crop in ["[200 0 300 100]", "[900 900 950 950]", "[0 0 0 0]"] {
+        let page = format!("/MediaBox [0 0 200 100] /CropBox {crop}");
+        assert_eq!(both_readers("/Type /Pages", &page), [None; 2], "{crop}");
+    }
+    assert_eq!(both_readers("/Type /Pages", ""), [None; 2]);
+}
 
 #[test]
 fn ac1_and_ac4_vector_bracket_ground_truth_and_determinism() {
@@ -248,6 +296,99 @@ fn ac3_hostile_100k_runs_and_gstate_bomb_fail_closed_no_panic() {
             }
         }
     }
+}
+
+// ------------------------------------------------------------------ page rotation
+
+/// `/Rotate` turns the page clockwise. The places are worked out by hand from the page, and two
+/// other PDF programs (MuPDF and PDFium) put the text there too. The second page box does not
+/// begin at the origin.
+#[test]
+fn a_turned_page_is_read_as_it_is_seen() {
+    let sheet =
+        SheetId::new(Uuid::from_bytes([0x01, 0x90, 0x00, 0x00, 0x00, 0x09, 0x70, 0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 3]))
+            .expect("uuidv7");
+    // Tenths of a point. The text begins at (300, 200) on a page of 4000 x 3000, is 216 wide and goes
+    // from 24 below its line to 96 above; the box is 800 x 200 at (1000, 500).
+    let seen = [
+        (0, (4000, 3000), 0, [300, 2704, 516, 2824], [1000, 2300, 1800, 2500]),
+        (90, (3000, 4000), 270_000, [176, 300, 296, 516], [500, 1000, 700, 1800]),
+        (180, (4000, 3000), 180_000, [3484, 176, 3700, 296], [2200, 500, 3000, 700]),
+        (270, (3000, 4000), 90_000, [2704, 3484, 2824, 3700], [2300, 2200, 2500, 3000]),
+    ];
+    let cmm = |tenths: i64| (tenths * 2540 + 360) / 720;
+    let rect = |[x0, y0, x1, y1]: [i64; 4]| SheetRect::new(cmm(x0), cmm(y0), cmm(x1), cmm(y1));
+    for (x, y) in [(0, 0), (10, 5)] {
+        for (rotate, (w, h), angle, text, frame) in seen {
+            let content =
+                format!("BT /F1 12 Tf {} {} Td (LOW) Tj ET\n{} {} 80 20 re S\n", x + 30, y + 20, x + 100, y + 50);
+            let page = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [{x} {y} {} {}] /Rotate {rotate} /Contents 4 0 R \
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >>",
+                x + 400,
+                y + 300
+            );
+            let pdf = build_pdf(&[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (3, page.into_bytes()),
+                (4, format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes()),
+            ]);
+            let got = extract_pdf_page(sheet, &pdf, 0, true).expect("a page");
+            assert_eq!(got.sheet_bounds_cmm, (cmm(w), cmm(h)), "{rotate}");
+            assert_eq!(got.map.runs.len(), 1);
+            assert_eq!(got.map.runs[0].angle_mdeg, angle, "{rotate}");
+            assert_eq!(got.map.runs[0].bbox, rect(text), "{rotate}");
+            assert_eq!(got.map.frame_boxes, [rect(frame)], "{rotate}");
+        }
+    }
+}
+
+/// A page 400 x 300 points with a text turned by 90 degrees, and with a rectangle of 80 x 20 points
+/// turned by 30 degrees, whose lower left corner is at (100, 50).
+#[test]
+fn rotations_are_read_however_they_are_written() {
+    let sheet =
+        SheetId::new(Uuid::from_bytes([0x01, 0x90, 0x00, 0x00, 0x00, 0x09, 0x70, 0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 4]))
+            .expect("uuidv7");
+    let content = "BT /F1 12 Tf 0 1 -1 0 200 100 Tm (UP) Tj ET\n\
+                   .8660254 .5 -.5 .8660254 100 50 cm 0 0 80 20 re S\n";
+    let read = |page: &str, pages: &str| {
+        let pdf = build_pdf(&[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>").into_bytes()),
+            (3, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R {page} >>").into_bytes()),
+            (4, format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes()),
+            (5, b"90".to_vec()),
+            (6, b"2".to_vec()),
+        ]);
+        let got = extract_pdf_page(sheet, &pdf, 0, true).expect("a page");
+        (got.sheet_bounds_cmm, got.map.runs[0].angle_mdeg, got.map.frame_boxes[0])
+    };
+    let cmm = |tenths: i64| (tenths * 2540 + 360) / 720;
+    let (flat, turned) = ((cmm(4000), cmm(3000)), (cmm(3000), cmm(4000)));
+    // From x = 100 - 20 sin 30 = 90 to 100 + 80 cos 30 = 169.28 points, and from y = 50 to
+    // 50 + 80 sin 30 + 20 cos 30 = 107.32 from below.
+    let tilted = SheetRect::new(3175, 6797, 5972, 8819);
+    assert_eq!(read("", ""), (flat, 90_000, tilted));
+    for (page, pages) in [
+        ("/Rotate 90", ""),
+        ("/Rotate 5 0 R", ""),
+        ("/Rotate 90.0", ""),
+        ("/Rotate -270", ""),
+        ("/Rotate 450", ""),
+        ("", "/Rotate 5 0 R"),
+        ("/Rotate null", "/Rotate 90"),
+        ("/Rotate 90", "/Rotate 180"),
+    ] {
+        let (bounds, angle, _) = read(page, pages);
+        assert_eq!((bounds, angle), (turned, 0), "{page} {pages}");
+    }
+    // Not allowed by the standard: no rotation, neither of the places nor of the angles.
+    for page in ["/Rotate 45", "/Rotate 90.5", "/Rotate /Up"] {
+        assert_eq!(read(page, ""), (flat, 90_000, tilted), "{page}");
+    }
+    assert_eq!(read("/UserUnit 6 0 R", "").0, (cmm(8000), cmm(6000)));
 }
 
 // ------------------------------------------------------------------ 20-page performance check

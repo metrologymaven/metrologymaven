@@ -1,0 +1,6 @@
+[
+  {"seq_from": "150", "seq_to": "249", "bytes": "1000000", "payload_schema": "line-scan-profile/1"},
+  {"seq_from": "200", "seq_to": "299", "bytes": "65000000", "payload_schema": "line-scan-profile/1"},
+  {"seq_from": "300", "seq_to": "399", "bytes": "1000000", "payload_schema": "areascan-frame/1"},
+  {"seq_from": "400", "seq_to": "499", "bytes": "64000000", "payload_schema": "line-scan-profile/1"}
+]

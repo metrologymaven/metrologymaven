@@ -2393,6 +2393,7 @@ impl ProblemsPanel {
             title: MessageId::parse(MSG_PROBLEMS_TITLE)?,
             default_area: DockArea::Bottom,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 let guard = panel.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.render_ui(ui);
@@ -2413,6 +2414,7 @@ impl ProblemsPanel {
             title: MessageId::parse(MSG_PROBLEMS_TITLE)?,
             default_area: DockArea::Bottom,
             is_viewport: false,
+            redact_in_capture: false,
             render: Box::new(move |ui| {
                 let guard = panel.lock().unwrap_or_else(PoisonError::into_inner);
                 guard.render_ui_capped(ui, cap);

@@ -15,7 +15,7 @@ depends_on: []
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # IO.QIF.GEN: XSD to Schema IR code generator
@@ -50,7 +50,7 @@ A build-time tool that parses the pinned DMSC QIF 3.0 XSD set into a Schema IR a
 ## Interfaces
 
 - **Offers:** the `fid-qif-model` crate (generated), `qif-json.schema.json`, the Schema IR as a library for `IO.QIF.XML` (validation tables) and `IO.QIF.JSON` (projection tables).
-- **Consumes:** the pinned DMSC XSD set (`qif-community`, Boost licence [unverified: confirm licence file]).
+- **Consumes:** the pinned DMSC XSD set (`qif-community`, Boost Software License 1.0).
 
 ## Decomposition hints
 

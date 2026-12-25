@@ -1,0 +1,33 @@
+[package]
+name = "fid-pick"
+description = "CPU refinement, semantic lasso selection and palette field bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = {path="../fid-canon"}
+fid-view-state = {path="../fid-view-state"}
+fid-view-defs = {path="../fid-view-defs"}
+fid-render = {path="../fid-render"}
+fid-geo-frame = {path="../fid-geo-frame"}
+fid-geo-types = {path="../fid-geo-types"}
+fid-geo-index = {path="../fid-geo-index"}
+fid-geo-sel = {path="../fid-geo-sel"}
+fid-geo-cmd = {path="../fid-geo-cmd"}
+fid-bus = {path="../fid-bus"}
+fid-shell = {path="../fid-shell"}
+fid-uuid = {path="../fid-uuid"}
+fid-types = {path="../fid-types"}
+fid-replay = {path="../fid-replay"}
+
+[dev-dependencies]
+fid-project = {path="../fid-project"}
+fid-dep = {path="../fid-dep"}
+fid-render-oracle = {path="../fid-render-oracle"}
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-shell, fid-view-cmd, fid-shell-ci]
 built_pr: 749
-updated: 2026-12-08
+updated: 2026-12-14
 ---
 
 # VIZ.SHELL.PALETTE.FORMS: Schema-generated argument forms with units and exact decimals
@@ -48,12 +48,15 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **AC-3** Given German UI and input `12,5`, then the payload holds `"12.5"`, identical to the English UI payload.
 - **AC-4** (error path) Given unit `deg` for a length parameter, then the form shows a unit-kind error and nothing is submitted.
 - **AC-5** Given the accessibility inspection, then each field ID is `<command id>/<path>` and its name equals the catalog label.
+- **AC-6** Given a schema whose type contains itself, then the form has no unsupported-construct placeholder and the inner value is a JSON field with the annotations of its schema; given a schema 64 levels deep in any keyword and a thread with a 1 MiB stack, then the form compiles and its deepest field reaches the payload.
 
 ## Design
 
 - **Registry command(s):** none.
 - **Data structures:** `FormModel` tree from schema; `FieldValue::Decimal { text, unit }`; `trait SelectionSource { fn current(&self) -> Vec<EntityRef>; }`.
 - **Algorithm:** walk schema; map keywords to widgets; validate locally (kind, enum, bounds as given in schema); normalise locale input via the I18N parse function supplied through THEME.L10N; submit via `ShellBus`.
+- **Nested types:** a type is recursive if it contains a reference to itself, directly or through other references. Inside of a value of a recursive type (a compound datum), the next value of that type is one JSON field, and the bus validates it. The field keeps what the schema says about it: title, description, label, default, read-only, write-only and value-of-record marks. A reference back to a recursive type for the same value, be it from the type itself or from an `anyOf` or `not` next to it, is an unsupported construct. A `const` or `enum` next to a reference to a recursive type is left to the bus. A type that does not contain itself always has a full form.
+- **Depth:** at most 64 nested schemas, followed references included. The deepest one compiles and validates on a 1 MiB stack, the main thread's on Windows, also in a build without optimisation. At most 16384 schemas are merged by `allOf`.
 - **Errors:** `UnitKindMismatch`, `UnsupportedConstruct` (CI), bus validation errors shown inline.
 - **Determinism:** D0 (payload from input).
 - **Performance budget:** form for a 50-field command under 5 ms.
@@ -65,7 +68,7 @@ Generate an argument form for any registry command from its parameter schema: nu
 
 ## Build prompt
 
-> In crate `fid-shell`, add `palette::forms`: generate argument forms from registry parameter schemas (JSON Schema 2020-12 plus project keywords), showing quantity units, enums, entity pickers fed by a `SelectionSource` trait, untrusted strings, objects and arrays. Pass decimals as exact strings with units (no binary float), normalise locale input to invariant decimals before submit, check unit kinds, and give each field widget ID `<command id>/<parameter path>` and its catalog label as accessible name. CI fails on any unsupported schema construct in the manifest. Tests AC-1..AC-5 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §4 (authored decimals keep value and unit; one journaled conversion in the bus), §8; C6.
+> In crate `fid-shell`, add `palette::forms`: generate argument forms from registry parameter schemas (JSON Schema 2020-12 plus project keywords), showing quantity units, enums, entity pickers fed by a `SelectionSource` trait, untrusted strings, objects and arrays. Pass decimals as exact strings with units (no binary float), normalise locale input to invariant decimals before submit, check unit kinds, and give each field widget ID `<command id>/<parameter path>` and its catalog label as accessible name. CI fails on any unsupported schema construct in the manifest. Tests AC-1..AC-6 with `fixtures/viz/palette/manifest-200.json`. Rules: CONSTITUTION §4 (authored decimals keep value and unit; one journaled conversion in the bus), §8; C6.
 
 ## Open questions
 

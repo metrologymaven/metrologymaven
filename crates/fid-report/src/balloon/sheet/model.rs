@@ -72,6 +72,29 @@ v7_sheet_id!(
     BalloonId
 );
 
+/// A position in integer sheet coordinates, `0.01 mm` from the sheet origin (`REQ-002`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SheetPoint {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl SheetPoint {
+    pub const fn new(x: i64, y: i64) -> SheetPoint {
+        SheetPoint { x, y }
+    }
+
+    /// Wire form `{"x": "<i64>", "y": "<i64>"}`.
+    pub fn to_value(self) -> CValue {
+        obj([("x", CValue::Str(self.x.to_string())), ("y", CValue::Str(self.y.to_string()))])
+    }
+
+    /// True when the point lies inside `0..=width` x `0..=height` (sheet edges included).
+    pub fn inside(self, width: i64, height: i64) -> bool {
+        self.x >= 0 && self.y >= 0 && self.x <= width && self.y <= height
+    }
+}
+
 /// Validates an untrusted drawing metadata string (at most 256 UTF-8 bytes, no NUL;
 /// `require_non_empty` rejects empty strings for drawing number and revision label).
 pub fn parse_drawing_text(s: &str, require_non_empty: bool) -> Result<Untrusted<Text>, SheetError> {

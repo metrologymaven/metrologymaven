@@ -1,0 +1,12 @@
+# Where releases are published (spec node ECO.REL.PROC.CHANNEL, which owns the form of this file).
+#
+# `eu_distribution` says whether people in the EU can get the files there. `cargo xtask rel gate`
+# closes such a venue until counsel has reviewed the project's position under the Cyber Resilience Act
+# (gate `qual-cra`). The other fields are for `rel manifest`, which is not built yet.
+
+[[venue]]
+id = "gh-releases"
+kind = "release_host"
+url_prefix = "https://github.com/metrologymaven/metrologymaven/releases/download/"
+eu_distribution = true
+channels = ["nightly", "beta", "stable", "lts"]

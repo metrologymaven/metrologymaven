@@ -1,0 +1,585 @@
+{
+  "schema": "uncertainty-model/v1",
+  "name": "network",
+  "semver": "1.0.0",
+  "inputs": [
+    {
+      "id": "x1",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "bfd261db6e13633c",
+          "sigma": "3ff0590c6f0478a1"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:b2e1699e3864c680082ef9058620659d8ba7a0bd87aa209b93a1e6a839c2c49d",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x2",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3f9ab8e4864a6400",
+          "sigma": "3ff4eff84a73c1f5"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:fa2918bc780791cb16dd9550d215fe7007ceed0801bc8696e3d983647b918389",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x3",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3fb0e3dba8a2cbf0",
+          "sigma": "3ffda1fac0b55e96"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:befaf22a77b2cdf12e5d1f647abb070c885e9cdfcea268a358603262b99983e1",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x4",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3fe07587f9d8fc5e",
+          "sigma": "3ffb37ede2738a25"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:98bf284a41027280855c949e134282a4131ab49df27228abd6385b91cdb9dc1b",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x5",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3fb908291089a2a0",
+          "sigma": "3fd1b313135b72c2"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:cbcf8829d1ebb361cda7a3c2c9ef5581019236e7b49d0ccfc9172822e460e935",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x6",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "bfdbdc683f46931c",
+          "sigma": "3fe251449dd22606"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:09ceb5ab1d946fd9181f758cf5ab2c8550393d997101ace6cb19de052bfa34b2",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x7",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "normal",
+        "params": {
+          "mu": "3fba5dc0f10b33b0",
+          "sigma": "3fd3ad99bf8e62e6"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:1b383e1738636305d40cd958927ba8735d23405571adfe9e8f304b7d1acb1ca9",
+        "author": "metrology-maven fixtures"
+      }
+    },
+    {
+      "id": "x8",
+      "quantity_kind": "length",
+      "unit": "si:m",
+      "distribution": {
+        "kind": "tri",
+        "params": {
+          "a": "bfe0000000000000",
+          "b": "3ff8000000000000",
+          "c": "3fd0000000000000"
+        }
+      },
+      "source": {
+        "kind": "declared",
+        "digest": "sha256:fb4575622252980199aacb5e9ba03f8883b7c20eb107eb254cc231069b90873f",
+        "author": "metrology-maven fixtures"
+      }
+    }
+  ],
+  "operators": [
+    {
+      "id": "op_a",
+      "algorithm_id": "test.lpu.linear",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "3fbd6aa2cab16d60",
+            "3ff38caae6012946",
+            "bfd6995806974458"
+          ],
+          [
+            "bfb2eb14b7830e60",
+            "3fffb28b4930843c",
+            "bfca6be16af09100"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "p",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "3"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        },
+        {
+          "name": "y1",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    },
+    {
+      "id": "op_b",
+      "algorithm_id": "test.lpu.linear2",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "3ff065fe2a44b7b6",
+            "bffbf0e08bca7646",
+            "bffc2ff7ca6e76e0"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "p",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "2"
+        },
+        {
+          "name": "q",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "1"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    },
+    {
+      "id": "op_c",
+      "algorithm_id": "test.lpu.linear",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "3ffe2f1e94977d12",
+            "bff3b8eaadf40c92",
+            "3feabc0097635c98"
+          ],
+          [
+            "bfdc224c4a368700",
+            "bff6bd49a364347a",
+            "3ffaaaa8db8d8df0"
+          ],
+          [
+            "bfe1781fa1d844a4",
+            "bffa4b5f599cc894",
+            "bfd4008f60be5e90"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "p",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "3"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        },
+        {
+          "name": "y1",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        },
+        {
+          "name": "y2",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    },
+    {
+      "id": "op_d",
+      "algorithm_id": "test.lpu.linear2",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "3fcc7ce73cd98ba0",
+            "bff0e40243b51e58",
+            "bff1c60642da8f96",
+            "bff0cfa426800e94",
+            "bfe7fc959ebf1ecc"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "p",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "3"
+        },
+        {
+          "name": "q",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "2"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    },
+    {
+      "id": "op_aa",
+      "algorithm_id": "test.lpu.linear",
+      "algorithm_version": "1.0.0",
+      "params": {
+        "rows": [
+          [
+            "bfd087c2903365c0",
+            "bf99c29dc63b7580"
+          ]
+        ]
+      },
+      "ports_in": [
+        {
+          "name": "p",
+          "quantity_kind": "length",
+          "unit": "si:m",
+          "arity": "2"
+        }
+      ],
+      "ports_out": [
+        {
+          "name": "y0",
+          "quantity_kind": "length",
+          "unit": "si:m"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "id": "out_1",
+      "quantity_kind": "length",
+      "unit": "si:m"
+    },
+    {
+      "id": "out_2",
+      "quantity_kind": "length",
+      "unit": "si:m"
+    },
+    {
+      "id": "out_3",
+      "quantity_kind": "length",
+      "unit": "si:m"
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "node": "x1",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_a",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x2",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_a",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x3",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_a",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x4",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_b",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x5",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_b",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "op_a",
+        "port": "y0"
+      },
+      "to": {
+        "node": "op_b",
+        "port": "q"
+      }
+    },
+    {
+      "from": {
+        "node": "op_a",
+        "port": "y1"
+      },
+      "to": {
+        "node": "op_c",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "op_b",
+        "port": "y0"
+      },
+      "to": {
+        "node": "op_c",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x6",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_c",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "op_c",
+        "port": "y0"
+      },
+      "to": {
+        "node": "op_d",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "op_c",
+        "port": "y2"
+      },
+      "to": {
+        "node": "op_d",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x1",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_d",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x7",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_d",
+        "port": "q"
+      }
+    },
+    {
+      "from": {
+        "node": "x8",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_d",
+        "port": "q"
+      }
+    },
+    {
+      "from": {
+        "node": "op_d",
+        "port": "y0"
+      },
+      "to": {
+        "node": "op_aa",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "x3",
+        "port": "value"
+      },
+      "to": {
+        "node": "op_aa",
+        "port": "p"
+      }
+    },
+    {
+      "from": {
+        "node": "op_aa",
+        "port": "y0"
+      },
+      "to": {
+        "node": "out_1",
+        "port": "value"
+      }
+    },
+    {
+      "from": {
+        "node": "op_c",
+        "port": "y1"
+      },
+      "to": {
+        "node": "out_2",
+        "port": "value"
+      }
+    },
+    {
+      "from": {
+        "node": "op_a",
+        "port": "y0"
+      },
+      "to": {
+        "node": "out_3",
+        "port": "value"
+      }
+    }
+  ],
+  "correlations": [
+    {
+      "inputs": [
+        "x1",
+        "x4",
+        "x6"
+      ],
+      "matrix": [
+        [
+          "3ff0000000000000",
+          "3fd3333333333333",
+          "bfe3333333333333"
+        ],
+        [
+          "3fd3333333333333",
+          "3ff0000000000000",
+          "3fd0000000000000"
+        ],
+        [
+          "bfe3333333333333",
+          "3fd0000000000000",
+          "3ff0000000000000"
+        ]
+      ]
+    },
+    {
+      "inputs": [
+        "x2",
+        "x7"
+      ],
+      "matrix": [
+        [
+          "3ff0000000000000",
+          "bfe999999999999a"
+        ],
+        [
+          "bfe999999999999a",
+          "3ff0000000000000"
+        ]
+      ]
+    }
+  ]
+}

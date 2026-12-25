@@ -176,6 +176,8 @@ fixtures/viz/shlint/** -text
 # KRN.MAN.WASM: hand-encoded wasm modules, canonical calls and manifests, and the pinned runtime
 # settings whose SHA-256 is the manifest's replay_runtime.config_digest; compared byte for byte.
 fixtures/man/wasm/** -text
+# KRN.SOLV.CONIC.WRAP: the kernel manifest has the digest of this file.
+crates/fid-solv/solver-limits.json -text
 crates/fid-kernel-wasm/wasm-runtime.toml -text
 crates/fid-kernel-wasm/wasm-imports.allow -text
 # KRN.MAN.REPRO toolchain-digest cases: inputs hashed and expected records compared byte for byte by
@@ -184,11 +186,16 @@ fixtures/man/repro/** -text
 # KRN.MAN.MANI.GEN toy kernel: sources hashed as committed bytes, hand-assembled wasm modules and
 # expected manifests compared byte for byte by make_fixtures.py --check and the CI double run.
 fixtures/man/gen-toy-v1/** -text
+# KRN.MAN.VAL fixtures: canonical JSON, pages and evidence files compared and digested byte for byte.
+fixtures/man/val-toy-v1/** -text
 # RPT.OUTPUT.PDF.TEXT: fonts and byte-compared golden outputs (PDFs, CMap, text objects).
 crates/fid-report-pdf/assets/fonts/*.ttf binary
 fixtures/rpt/output/text/** -text
 fixtures/rpt/output/layout/** -text
 fixtures/rpt/output/pdf/*.pdf binary
+fixtures/rpt/balloon/auto/producers/*.pdf binary
+fixtures/rpt/balloon/carry_two_revs/*.pdf binary
+fixtures/rpt/balloon/carry_two_revs/*.tif binary
 # CORE.BUS.PRIN fixtures: hand-labelled channel descriptors, presence outcomes and identifier cases; never convert line endings.
 fixtures/core/bus/principal/** -text
 # GEO.NURBS.EVAL fixtures: digests compared byte for byte by make_eval_fixtures.py --check and the tests.
@@ -265,5 +272,22 @@ fixtures/viz/palette/** -text
 fixtures/viz/layout/** -text
 # VIZ.SHELL.TREE.RESULTS fixtures: canonical RFC 8785 500-record results table fixture, expected oracle, and SHA-256 digest compared byte for byte by make_fixtures.py --check.
 fixtures/viz/results-500/** -text
+# RPT.BALLOON.AUTO.EXPORT expected table: CRLF, compared byte for byte by make_fixture.py --check.
+fixtures/rpt/balloon/auto/export/** -text
 # RPT.OUTPUT.SHEET.CSV expected files: CRLF and canonical JSON, compared byte for byte by make_csv_fixtures.py --check.
 fixtures/rpt/output/sheet/** -text
+fixtures/slice/*.pdf binary
+# UNC.RDL.FREEZE.SET fixtures: records and inputs are named by their SHA-256, one selection has CR LF.
+fixtures/rdl/freeze/** -text
+# UNC.RDL.GEN.MAKE fixtures: records and inputs are named by their SHA-256.
+fixtures/rdl/gen/make/** -text
+# AUTO.CLI.COMP completion scripts: compared byte for byte with the generator's LF output, so the
+# CRLF rule for *.ps1 must not apply to these fixtures.
+fixtures/cli/completions/** -text
+fixtures/surfaces/*/completions/** -text
+# Public content and media fixtures include byte-exact journals and caption digests.
+fixtures/outr/video/** -text
+fixtures/outr/content/** -text
+fixtures/outr/repro/** -text
+fixtures/outr/launch/kit/** -text
+fixtures/outr/tut/** -text

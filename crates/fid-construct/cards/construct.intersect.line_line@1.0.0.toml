@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.OPS.INTLIN). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.line_line@1.0.0"
+title = "Intersection of two lines"
+method = "Takes the two nearest points of the lines and returns their midpoint; for 2D lines both are the intersection."
+applicability = "Two 2D lines or two 3D lines. The parameter rule is common_perpendicular_midpoint (default) or strict."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTLIN (intersections of points, lines and planes).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Exactly parallel inputs fail with Undefined(parallel); an angle below thresholds.angular fails with IllConditioned(angle).",
+  "With rule strict, 3D lines further apart than thresholds.distance fail with Undefined(skew).",
+  "With the default rule skew lines give a point that lies on neither; the result reports their distance.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/intlin-v1/line_line.tsv and 400 nearly parallel ones in line_line_near.tsv, checked on x86-64, ARM64 and wasm32."

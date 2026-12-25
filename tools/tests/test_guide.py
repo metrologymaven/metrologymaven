@@ -313,6 +313,20 @@ class FieldGuideTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+        # The policy of every page blocks inline styles (strict style-src 'self' CSP).
+        pages = sorted(DIST.rglob("*.html"))
+        self.assertGreater(len(pages), 10)
+        for p in pages:
+            html_text = p.read_text(encoding="utf-8")
+            for tag, attrs in re.findall(_TAG, html_text):
+                names = re.sub(r"\"[^\"]*\"|'[^']*'", "", attrs)
+                self.assertNotRegex(names, r"(?i)(?<![\w-])style\s*=", f"inline style of <{tag}> in {p.relative_to(DIST)}")
+            self.assertNotRegex(html_text, r"(?i)<style\b", f"style element in {p.relative_to(DIST)}")
+        bars = re.findall(r'<rect width="(\d+)" height="8"/>', (DIST / "status" / "index.html").read_text(encoding="utf-8"))
+        self.assertGreater(len(bars), 10)
+        self.assertGreater(len(set(bars)), 5)
+        self.assertTrue(all(0 <= int(b) <= 100 for b in bars), bars)
+
         guide_pages = [DIST / "guide" / "index.html"] + [
             DIST / "guide" / t["slug"] / "index.html" for t in self.topics
         ]
@@ -320,13 +334,12 @@ class FieldGuideTest(unittest.TestCase):
             self.assertTrue(gp.exists(), f"missing built page {gp}")
             html_text = gp.read_text(encoding="utf-8")
             self.assertLess(len(html_text.encode("utf-8")), 500_000)
-            # Zero inline style= attributes (strict style-src 'self' CSP).
-            self.assertIsNone(re.search(r'\bstyle="', html_text), f"inline style attribute in {gp}")
-            # No inline executable <script> tags (only type="application/json" or src="/guide-lab.js").
+            # No inline executable <script> tags (only type="application/json" or the local guide-lab.js).
             for m in re.finditer(r"<script\b([^>]*)>", html_text, re.I):
                 attrs = m.group(1)
                 is_json = 'type="application/json"' in attrs
-                is_same_origin_src = 'src="/guide-lab.js"' in attrs
+                prefix = "../" * len(gp.parent.relative_to(DIST).parts)
+                is_same_origin_src = f'src="{prefix}guide-lab.js"' in attrs
                 self.assertTrue(is_json or is_same_origin_src, f"disallowed script tag in {gp}: <script{attrs}>")
             # Zero third-party origins in src= links (REQ-OUTR.SITE-007).
             self.assertIsNone(re.search(r'src="https?://', html_text))

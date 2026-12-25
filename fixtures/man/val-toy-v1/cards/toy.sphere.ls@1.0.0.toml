@@ -1,0 +1,10 @@
+# Toy spec card of fixtures/man/val-toy-v1 (CC-BY-4.0)
+id = "toy.sphere.ls@1.0.0"
+title = "Toy sphere fit without a case"
+method = "Stands in for a fit in the tests of the validation harness."
+applicability = "Tests only."
+references = ["Metrology Maven spec node KRN.MAN.VAL.RPT."]
+determinism = "D0"
+input_arity = "1"
+failure_modes = ["None that is of interest."]
+validation = "fixtures/man/val-toy-v1"

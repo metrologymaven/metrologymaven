@@ -1,0 +1,68 @@
+//! KRN.MAN.ASM: settings that a call cannot change.
+//!
+//! A registered fit can have settings that `fit-params@1` does not carry. The algorithm's version
+//! fixes them, so this test fails when one changes. Then the version of the algorithms that use it
+//! has to go up, or old calls would mean something else. Before the first released manifest the
+//! pin itself may change.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_fit::{init, ls_cone, ls_cyl, ls_ell, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3};
+use fid_solv::cert::CertKind;
+use fid_solv::nlls::NllsConfig;
+use fid_solv::seq::SeqConfig;
+
+/// One row for each module: the names and values of its constants.
+macro_rules! constants {
+    ($($module:ident: $($name:ident)+;)+) => {
+        [$(concat!(stringify!($module), ":").to_owned() + &[$(format!(" {}={:?}", stringify!($name), $module::$name)),+].concat()),+]
+    };
+}
+
+#[test]
+fn settings_outside_the_call() {
+    // `Debug` writes every field, and every float so that it reads back to the same bits.
+    let mut got = vec![
+        format!("{:?}", ls_cone::ConeOptions::default()),
+        format!("{:?}", ls_ell::EllipseOptions::default()),
+        format!("{:?}", mz_circ::MzCircle2Params::default()),
+        format!("{:?}", mz_line3::MzLine3Params::default()),
+        // The zone fits and the circumscribed cylinder.
+        format!("{:?}", SeqConfig::new(CertKind::Zone)),
+        // Inside the zone fits of circles and cylinders, whatever the call has for `nlls`.
+        format!("{:?}", NllsConfig::default()),
+    ];
+    let envelope = SeqConfig { kind: CertKind::Zone, ..SeqConfig::new(CertKind::Envelope) };
+    assert_eq!(envelope, SeqConfig::new(CertKind::Zone));
+    got.extend(constants! {
+        init: DEFAULT_COUNT;
+        ls_cone: REPARAM_ROUNDS;
+        ls_cyl: REPARAM_ROUNDS SUSPECT_RATIO CERT_MARGIN SEARCH_POINTS SEARCH_FAR SEARCH_MARGIN SEARCH_EXACT;
+        ls_ell: FOOT_MAX_ITER FOOT_TOL_M;
+        mcc_cyl: DEFAULT_COUNT STREAM AGREE_TOL DISC_RATIO INSIDE_TOL CERT_MARGIN SUSPECT_ZONE_RATIO CROSS_TOL;
+        mz_circ: STREAM AGREE_TOL SIDE_TOL VORONOI_AGREE_TOL;
+        mz_cyl: MIN_ASPECT FORM_FLOOR GLOBAL_REL_TOL GLOBAL_ABS_TOL MAX_GAP SIDE_TOL;
+        mz_flat: SIDE_TOL GLOBAL_TOL PLANE_DIRECT_MAX LINE_DIRECT_MAX;
+        mz_line3: GAP ROUNDING FINE_GAP FINE_WORK MAX_RESTARTS;
+    });
+    let want = [
+        "ConeOptions { fixed_half_angle: None, near_zero: 0.0017453292519943296, near_ninety: 0.0017453292519943296, apex_report_limit_m: 1.0, cond_limit: 300.0, max_axis_u_rad: 0.001 }",
+        "EllipseOptions { ratio_tol: 0.001 }",
+        "MzCircle2Params { starts: 4, seq: None }",
+        "MzLine3Params { aspect_min: 2.0 }",
+        "SeqConfig { max_iter: 100, stable_iters: 3, step_tol_rel: 1e-12, decrease_tol_rel: 1e-9, boundary_tol_rel: 1e-6, radius_0: 1.0, radius_min: 9.094947017729282e-13, radius_max: 1024.0, thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, kind: Zone, cert: CertConfig { thresholds: Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 }, recomp: RecompConfig { rel_tol: 8.881784197001252e-16, cond_max: 1000000000000.0, gn_steps: 8 }, kkt: KktTolerances { tol_p: 1e-9, tol_d: 1e-9, tol_s: 1e-9, tol_c: 1e-9, rank_tol: 8.881784197001252e-16 } } }",
+        "NllsConfig { method: LevenbergMarquardt, max_iter: 200, tol_grad: 1e-10, tol_step: 1e-12, tol_cost: 1e-14, cond_limit: 1000000000000.0, rank_tol: 1e-12, lm_tau: 0.001 }",
+        "init: DEFAULT_COUNT=8",
+        "ls_cone: REPARAM_ROUNDS=8",
+        "ls_cyl: REPARAM_ROUNDS=8 SUSPECT_RATIO=0.3 CERT_MARGIN=1e-9 SEARCH_POINTS=64 SEARCH_FAR=16 SEARCH_MARGIN=1e-9 SEARCH_EXACT=1e-14",
+        "ls_ell: FOOT_MAX_ITER=50 FOOT_TOL_M=1e-12",
+        "mcc_cyl: DEFAULT_COUNT=8 STREAM=4 AGREE_TOL=1e-9 DISC_RATIO=0.01 INSIDE_TOL=1e-12 CERT_MARGIN=1e-9 SUSPECT_ZONE_RATIO=3.0 CROSS_TOL=1e-9",
+        "mz_circ: STREAM=5 AGREE_TOL=1e-9 SIDE_TOL=1e-11 VORONOI_AGREE_TOL=1e-9",
+        "mz_cyl: MIN_ASPECT=0.01 FORM_FLOOR=1e-12 GLOBAL_REL_TOL=0.0001 GLOBAL_ABS_TOL=1e-12 MAX_GAP=0.01 SIDE_TOL=1e-11",
+        "mz_flat: SIDE_TOL=1e-11 GLOBAL_TOL=1e-11 PLANE_DIRECT_MAX=2048 LINE_DIRECT_MAX=2048",
+        "mz_line3: GAP=0.01 ROUNDING=1e-15 FINE_GAP=1e-6 FINE_WORK=(4096, 64) MAX_RESTARTS=20",
+    ];
+    for (got, want) in got.iter().zip(want) {
+        assert_eq!(got, want);
+    }
+    assert_eq!(got.len(), want.len());
+}

@@ -181,14 +181,61 @@ fn ac4_streamed_synthetic_point_set_stays_under_200_mib_rss() {
     }
 }
 
+/// Registers and rosters as `fid-gdt` writes them (`fixtures/gdt/status/`).
+#[test]
+fn a_real_register_is_gathered_with_all_its_rosters() {
+    let file = |name: &str| {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/gdt/status/");
+        std::fs::read(format!("{folder}{name}")).unwrap()
+    };
+    let mut cas = MemoryBlobStore::new();
+    let roster = cas.insert(JSON_MEDIA_TYPE, file("roster.normalised.json"));
+    let other = cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.normalised.json"));
+    let gathered = |cas: &MemoryBlobStore, register: Digest| {
+        let record = ResultRecord { id: "r".into(), input_digests: vec![], interpretation_register: Some(register) };
+        let members = gather(cas, &[record], EvidenceTier::Results)?.interp_members;
+        Ok::<_, PkgError>(members.iter().map(|m| m.digest).collect::<Vec<_>>())
+    };
+    let r2 = cas.insert(JSON_MEDIA_TYPE, file("currency/register_r2.json"));
+    assert_eq!(gathered(&cas, r2), Ok(vec![r2, roster]));
+
+    // This register's own roster is not the one that earlier reviews were checked against.
+    let foreign = cas.insert(JSON_MEDIA_TYPE, file("foreign_roster/register.json"));
+    let mut rosters = [roster, other];
+    rosters.sort_by_key(|d| d.hex().to_owned());
+    assert_eq!(gathered(&cas, foreign), Ok(vec![foreign, rosters[0], rosters[1]]));
+    for missing in rosters {
+        let mut cas = cas.clone();
+        cas.remove(&missing);
+        assert_eq!(gathered(&cas, foreign), Err(PkgError::RegisterMissing(missing)));
+    }
+
+    // Without both members nobody can say which rosters are needed.
+    let register = String::from_utf8(file("currency/register_r2.json")).unwrap();
+    let trusted = format!(r#""trusted_rosters":["{roster}"#);
+    assert!(register.contains(&trusted));
+    for broken in [
+        register.replace("built_from", "made_from"),
+        register.replace("\"roster_digest\"", "\"roster\""),
+        register.replace("trusted_rosters", "trusted"),
+        register.replace(&trusted, r#""trusted_rosters":["sha256:0"#),
+        format!(r#"{{"roster_digest":"{roster}"}}"#),
+    ] {
+        let digest = cas.insert(JSON_MEDIA_TYPE, broken.clone().into_bytes());
+        assert_eq!(gathered(&cas, digest), Err(PkgError::RegisterMissing(digest)), "{broken}");
+    }
+}
+
 #[test]
 fn ac5_d045_gathers_deduplicated_register_and_roster_at_every_tier() {
     let mut cas = MemoryBlobStore::new();
     let roster_bytes = br#"{"reviewers":["eng:alice"],"schema":"interp-roster/1"}"#.to_vec();
     let roster_digest = cas.insert(JSON_MEDIA_TYPE, roster_bytes.clone());
 
-    let reg_json =
-        format!(r#"{{"entries":[],"roster_digest":"{}","schema":"interp-register/1"}}"#, roster_digest.as_str());
+    let reg_json = format!(
+        r#"{{"built_from":{{"roster_digest":"{0}","trusted_rosters":["{0}"]}},"entries":[],"schema":"gdt-rule-status/v1"}}"#,
+        roster_digest.as_str()
+    );
     let reg_bytes = reg_json.into_bytes();
     let reg_digest = cas.insert(JSON_MEDIA_TYPE, reg_bytes.clone());
 

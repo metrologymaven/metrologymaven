@@ -625,6 +625,18 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
     config: &BatchConfig,
     cancel: &AtomicBool,
 ) -> Result<Vec<Projection>, BatchError> {
+    project_batch_checked(points, target, opts, config, &|| cancel.load(Ordering::Acquire))
+}
+
+/// Like [`project_batch`] for callers that own a read-only cancellation
+/// token. The predicate is sampled before each block and before returning.
+pub fn project_batch_checked<T: ProjectionTarget + ?Sized>(
+    points: &PointSet,
+    target: &T,
+    opts: &ProjectionOptions<'_, '_>,
+    config: &BatchConfig,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Projection>, BatchError> {
     require_same_frame_ref(points.frame(), target.frame()).map_err(BatchError::FrameMismatch)?;
     if config.threads == 0 || config.threads > MAX_THREADS {
         return Err(BatchError::InvalidThreads { threads: config.threads });
@@ -652,26 +664,121 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
         }
     }
 
-    let bytes = (n as u64).saturating_mul(core::mem::size_of::<Projection>() as u64);
-    let mut out: Vec<Projection> = Vec::new();
-    out.try_reserve_exact(n).map_err(|_| BatchError::AllocationFailed { bytes })?;
-    out.resize(n, Projection::NoHit);
+    let each = |i: usize| -> Result<Projection, Option<ProjectError>> {
+        let (Some(&x), Some(&y), Some(&z)) = (xs.get(i), ys.get(i), zs.get(i)) else { return Err(None) };
+        let p = [x, y, z];
+        match opts.direction {
+            Some(v) => target.project_along(p, v, opts),
+            None => target.project(p, opts),
+        }
+        .map_err(Some)
+    };
+    map_indexed_checked(n, Projection::NoHit, config, cancelled, each).map_err(|e| match e {
+        MapError::InvalidThreads { threads } => BatchError::InvalidThreads { threads },
+        MapError::InvalidBlockSize { block } => BatchError::InvalidBlockSize { block },
+        MapError::AllocationFailed { bytes } => BatchError::AllocationFailed { bytes },
+        MapError::Cancelled => BatchError::Cancelled,
+        MapError::Item { index, error: Some(error) } => BatchError::Point { index, error },
+        MapError::Item { error: None, .. } | MapError::WorkerFailed => BatchError::WorkerFailed,
+    })
+}
+
+// ------------------------------------------------------------------ the block loop
+
+/// Every way [`map_indexed`] fails.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapError<E> {
+    /// The thread count is zero or above [`MAX_THREADS`].
+    InvalidThreads {
+        /// The thread count given.
+        threads: usize,
+    },
+    /// The block size is zero, not a multiple of [`BLOCK_QUANTUM`] or above [`MAX_BLOCK`].
+    InvalidBlockSize {
+        /// The block size given.
+        block: usize,
+    },
+    /// A buffer could not be allocated.
+    AllocationFailed {
+        /// Bytes requested.
+        bytes: u64,
+    },
+    /// The cancellation flag was set. No results are returned.
+    Cancelled,
+    /// An item failed (the lowest such index).
+    Item {
+        /// The item index.
+        index: u64,
+        /// Its error.
+        error: E,
+    },
+    /// A worker thread or lock failed (never expected).
+    WorkerFailed,
+}
+
+/// `f(0) .. f(n - 1)` in index order, computed in blocks on `config.threads` threads: the loop
+/// of [`project_batch`], for other per-point kernels. `fill` only initialises the buffer.
+///
+/// `f` must depend on its index alone; then the thread count, the block size and the schedule
+/// cannot change the result. When several items fail, the error of the lowest index is
+/// returned. Cancellation and errors as in the [module documentation](self).
+pub fn map_indexed<T, E, F>(
+    n: usize,
+    fill: T,
+    config: &BatchConfig,
+    cancel: &AtomicBool,
+    f: F,
+) -> Result<Vec<T>, MapError<E>>
+where
+    T: Copy + Send,
+    E: Send,
+    F: Fn(usize) -> Result<T, E> + Sync,
+{
+    map_indexed_checked(n, fill, config, &|| cancel.load(Ordering::Acquire), f)
+}
+
+fn map_indexed_checked<T, E, F>(
+    n: usize,
+    fill: T,
+    config: &BatchConfig,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    f: F,
+) -> Result<Vec<T>, MapError<E>>
+where
+    T: Copy + Send,
+    E: Send,
+    F: Fn(usize) -> Result<T, E> + Sync,
+{
+    if config.threads == 0 || config.threads > MAX_THREADS {
+        return Err(MapError::InvalidThreads { threads: config.threads });
+    }
+    if config.block == 0 || config.block % BLOCK_QUANTUM != 0 || config.block > MAX_BLOCK {
+        return Err(MapError::InvalidBlockSize { block: config.block });
+    }
+    let bytes = (n as u64).saturating_mul(core::mem::size_of::<T>() as u64);
+    let mut out: Vec<T> = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| MapError::AllocationFailed { bytes })?;
+    out.resize(n, fill);
 
     let first_error = AtomicU64::new(u64::MAX);
-    let error: Mutex<Option<(u64, ProjectError)>> = Mutex::new(None);
+    let error: Mutex<Option<(u64, E)>> = Mutex::new(None);
     let failed = AtomicBool::new(false);
+    // A caller may supply a one-shot signal. Once any worker has observed
+    // cancellation, no unprocessed (fill-valued) block may escape as output.
+    let stopped = AtomicBool::new(false);
     {
-        let mut blocks: Vec<(usize, &mut [Projection])> = Vec::new();
+        let mut blocks: Vec<(usize, &mut [T])> = Vec::new();
         let count = n.div_ceil(config.block);
-        blocks.try_reserve_exact(count).map_err(|_| BatchError::AllocationFailed {
-            bytes: (count as u64).saturating_mul(core::mem::size_of::<(usize, &mut [Projection])>() as u64),
+        blocks.try_reserve_exact(count).map_err(|_| MapError::AllocationFailed {
+            bytes: (count as u64).saturating_mul(core::mem::size_of::<(usize, &mut [T])>() as u64),
         })?;
         // Reversed, so popping takes the blocks in ascending order.
         blocks.extend(out.chunks_mut(config.block).enumerate().rev());
         let queue = Mutex::new(blocks);
 
         let worker = || loop {
-            if cancel.load(Ordering::Acquire) {
+            if stopped.load(Ordering::Acquire) || cancelled() {
+                stopped.store(true, Ordering::Release);
                 return;
             }
             let item = match queue.lock() {
@@ -688,17 +795,8 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
             }
             for (k, slot) in chunk.iter_mut().enumerate() {
                 let i = start + k;
-                let (Some(&x), Some(&y), Some(&z)) = (xs.get(i), ys.get(i), zs.get(i)) else {
-                    failed.store(true, Ordering::Release);
-                    return;
-                };
-                let p = [x, y, z];
-                let r = match opts.direction {
-                    Some(v) => target.project_along(p, v, opts),
-                    None => target.project(p, opts),
-                };
-                match r {
-                    Ok(pr) => *slot = pr,
+                match f(i) {
+                    Ok(v) => *slot = v,
                     Err(e) => {
                         let idx = i as u64;
                         first_error.fetch_min(idx, Ordering::AcqRel);
@@ -735,16 +833,16 @@ pub fn project_batch<T: ProjectionTarget + ?Sized>(
         });
     }
 
-    if cancel.load(Ordering::Acquire) {
-        return Err(BatchError::Cancelled);
+    if stopped.load(Ordering::Acquire) || cancelled() {
+        return Err(MapError::Cancelled);
     }
     if failed.load(Ordering::Acquire) {
-        return Err(BatchError::WorkerFailed);
+        return Err(MapError::WorkerFailed);
     }
     match error.into_inner() {
-        Ok(Some((index, error))) => Err(BatchError::Point { index, error }),
+        Ok(Some((index, error))) => Err(MapError::Item { index, error }),
         Ok(None) => Ok(out),
-        Err(_) => Err(BatchError::WorkerFailed),
+        Err(_) => Err(MapError::WorkerFailed),
     }
 }
 

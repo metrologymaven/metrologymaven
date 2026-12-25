@@ -1,0 +1,7 @@
+base_url = "https://maven.example/sandbox/"
+current_release = "none"
+support_matrix_url = "https://maven.example/support/"
+[verify_guide]
+windows = "https://maven.example/verify/#windows"
+linux = "https://maven.example/verify/#linux"
+macos = "https://maven.example/verify/#macos"

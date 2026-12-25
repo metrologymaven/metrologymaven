@@ -1,4 +1,4 @@
-//! Acceptance criteria of spec node GDT.CHAR.RECORD (AC-1 .. AC-7) plus requirement checks.
+//! Acceptance criteria of spec node GDT.CHAR.RECORD (AC-1 .. AC-9) plus requirement checks.
 //!
 //! Inputs and expected record bytes come from the independent stdlib-Python reference
 //! `fixtures/gdt/record/make_cases.py`; error paths are hand-labelled from the leaf's rules.
@@ -13,9 +13,9 @@ use fid_canon::CValue;
 use fid_gdt::chars::dprof::{parse_profile, CharId, KeyVocabulary, ProfileDoc};
 use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::record::{
-    command_def, get_result, invoke_cli, invoke_mcp, AlgorithmRef, EvaluationBasis, InputDigests, Interpreted,
-    KernelVersion, Measurand, NotDecidableReason, Quantity, RecordError, ResultRecord, ResultRecordBuilder,
-    ResultStore, RunId, Uncertainty, GET_RESULT_CLI, GET_RESULT_COMMAND, GET_RESULT_MCP,
+    command_def, get_result, invoke_cli, invoke_mcp, render_text, AlgorithmRef, EvaluationBasis, InputDigests,
+    Interpreted, KernelVersion, Measurand, NotDecidableReason, Quantity, RecordError, ResultRecord,
+    ResultRecordBuilder, ResultStore, RunId, StageId, Uncertainty, GET_RESULT_CLI, GET_RESULT_COMMAND, GET_RESULT_MCP,
 };
 use fid_gdt::chars::spec::{GoverningSpec, SpecError};
 use fid_gdt::dmt_flow::status::JournalExtract;
@@ -167,10 +167,41 @@ fn builder_with(
     if skip != "dmt_digest" {
         b = b.dmt_digest(digest(s(o, "dmt_digest")));
     }
-    let row = flatness_row();
+    b.interpretation(&[&flatness_row()], Some(&profile()), &no_register())
+}
+
+fn no_register() -> RegisterView {
     let journal = std::fs::read(format!("{GDT}interp/flatness_signed/journal.json")).unwrap();
     let journal = JournalExtract::load(&journal).unwrap();
-    b.interpretation(&[&row], Some(&profile()), &RegisterView::none(&journal))
+    RegisterView::none(&journal)
+}
+
+/// The builder of a reading, with every field but the three of an operator chain.
+fn reading(value: f64) -> ResultRecordBuilder {
+    let o = inputs();
+    let (run, ch) = (RunId::parse(s(&o, "run")).unwrap(), CharId::parse(s(&o, "characteristic")).unwrap());
+    like(ResultRecordBuilder::new(run, ch), value)
+}
+
+/// [`reading`] of another characteristic or in another run.
+fn like(b: ResultRecordBuilder, value: f64) -> ResultRecordBuilder {
+    let o = inputs();
+    let Some(CValue::Arr(ds)) = o.get("input_digests") else { panic!("input_digests") };
+    let ds = ds.iter().map(|v| if let CValue::Str(x) = v { digest(x) } else { panic!("digest") }).collect();
+    b.measurand(Measurand::parse(s(&o, "measurand")).unwrap())
+        .evaluation_basis(EvaluationBasis::DirectReading)
+        .value(Quantity::new(value, "si:m").unwrap())
+        .uncertainty(Uncertainty::of(&statement(s(&o, "uncertainty_statement"))))
+        .bind_decision(None, None)
+        .spec(spec(&o))
+        .algorithm(AlgorithmRef::parse("core.unit.normalise@1.0.0").unwrap())
+        .kernel_version(KernelVersion::parse(s(&o, "kernel_version")).unwrap())
+        .input_digests(InputDigests::new(ds).unwrap())
+        .journal_entry(digest(s(&o, "journal_entry")))
+}
+
+fn finished(value: f64) -> ResultRecord {
+    reading(value).interpretation(&[], Some(&profile()), &no_register()).finish().unwrap()
 }
 
 /// The AC-1 builder: UEC-2 statement, stub rule returning CONFORMS.
@@ -193,9 +224,9 @@ fn ac1_record_has_every_field_and_the_stub_rule() {
     assert_eq!(r.canonical_json(), expected("flatness_conforms").as_slice());
     assert_eq!(r.decision().rule(), Some(&stub_rule(&o)));
     assert_eq!(r.decision().outcome(), "CONFORMS");
-    assert_eq!(r.dmt_row().as_str(), s(&o, "dmt_row"));
-    assert_eq!(r.operator_chain_digest(), digest(s(&o, "operator_chain_digest")));
-    assert_eq!(r.dmt_digest(), digest(s(&o, "dmt_digest")));
+    assert_eq!(r.dmt_row().map(DmtKey::as_str), Some(s(&o, "dmt_row")));
+    assert_eq!(r.operator_chain_digest(), Some(digest(s(&o, "operator_chain_digest"))));
+    assert_eq!(r.dmt_digest(), Some(digest(s(&o, "dmt_digest"))));
     assert_eq!(r.digest(), Digest::from_bytes(fid_canon::digest_bytes(r.canonical_json()).0));
     // Deterministic: the same inputs give the same bytes.
     assert_eq!(ac1_record().canonical_json(), r.canonical_json());
@@ -327,14 +358,240 @@ fn ac5_second_record_for_same_run_and_char_is_duplicate() {
     assert_eq!(store.len(), 1);
 }
 
+/// AC-8: a reading names no DMT row, and says so.
+#[test]
+fn ac8_a_direct_reading_has_no_operator_chain() {
+    let r = finished(0.0000123);
+    assert_eq!(r.canonical_json(), expected("direct_reading").as_slice());
+    assert_eq!((r.dmt_row(), r.operator_chain_digest(), r.dmt_digest()), (None, None, None));
+    assert_eq!(r.interpretation_rules().len(), 1);
+    assert!(render_text(&r).contains("dmt_row: none (direct reading)\n"));
+    // Every form of the result fits the schema of the command.
+    let schema = command_def().unwrap().result_schema;
+    let CValue::Obj(schema) = schema else { panic!() };
+    let Some(CValue::Obj(properties)) = schema.get("properties") else { panic!() };
+    let Some(CValue::Obj(tag)) = properties.get("schema") else { panic!() };
+    let tags = ["fid.gdt-result/2", "fid.gdt-result/3", "fid.gdt-result/4"].map(|t| CValue::Str(t.into()));
+    assert_eq!(tag.get("enum"), Some(&CValue::Arr(tags.into())));
+    for k in ["dmt_row", "operator_chain_digest", "dmt_digest"] {
+        let Some(CValue::Obj(p)) = properties.get(k) else { panic!() };
+        let types = ["string", "null"].map(|t| CValue::Str(t.into()));
+        assert_eq!(p.get("type"), Some(&CValue::Arr(types.into())), "{k}");
+    }
+}
+
+/// REQ-008: only all three DMT fields can be left out, only for this basis, and then no rows are named.
+#[test]
+fn a_chain_is_left_out_whole_and_only_for_a_direct_reading() {
+    let o = inputs();
+    let incomplete = |field| Some(RecordError::IncompleteResult { field });
+    let key = || DmtKey::parse(s(&o, "dmt_row")).unwrap();
+    let d = digest(s(&o, "dmt_digest"));
+    let end = |b: ResultRecordBuilder| b.interpretation(&[], Some(&profile()), &no_register()).finish().err();
+    assert_eq!(end(reading(1.0)), None);
+    assert_eq!(end(reading(1.0).dmt_row(key())), incomplete("operator_chain_digest"));
+    assert_eq!(end(reading(1.0).operator_chain_digest(d)), incomplete("dmt_row"));
+    assert_eq!(end(reading(1.0).dmt_digest(d)), incomplete("dmt_row"));
+    let whole = reading(1.0).dmt_row(key()).operator_chain_digest(d).dmt_digest(d);
+    assert_eq!(end(whole), incomplete("interpretation_rules"));
+    let with_rows = reading(1.0).interpretation(&[&flatness_row()], Some(&profile()), &no_register());
+    assert_eq!(with_rows.finish().err(), Some(RecordError::InvalidField { field: "interpretation_rules" }));
+    let no_profile = reading(1.0).interpretation(&[], None, &no_register());
+    assert_eq!(no_profile.finish().err(), incomplete("interpretation_rules"));
+    // Another basis needs the row, which `ac2` shows for `POINTS`.
+    for basis in [EvaluationBasis::Features, EvaluationBasis::ResultsOnly] {
+        let stmt = statement("uec2_lpu.json");
+        let b = ResultRecordBuilder::new(RunId::parse("r").unwrap(), CharId::parse("c").unwrap())
+            .measurand(Measurand::parse("m").unwrap())
+            .evaluation_basis(basis)
+            .value(Quantity::new(1.0, "si:m").unwrap())
+            .uncertainty(Uncertainty::of(&stmt))
+            .bind_decision(None, None)
+            .spec(spec(&o))
+            .algorithm(AlgorithmRef::parse(s(&o, "algorithm")).unwrap())
+            .kernel_version(KernelVersion::parse("0.1.0").unwrap())
+            .input_digests(InputDigests::new(vec![d]).unwrap())
+            .journal_entry(d);
+        assert_eq!(end(b), incomplete("dmt_row"), "{basis:?}");
+    }
+}
+
+/// AC-9: a voided reading is kept, is no longer the result, and makes room for another one.
+#[test]
+fn ac9_a_voided_reading_makes_room_for_another() {
+    let (first, second, third) = (finished(1.0), finished(2.0), finished(3.0));
+    let (run, ch) = (first.run().clone(), first.characteristic().clone());
+    let mut store = ResultStore::new();
+    assert_eq!(store.void(H, &first), Err(RecordError::NotFound));
+    store.commit(H, first.clone()).unwrap();
+    assert_eq!(store.commit(H, second.clone()), Err(RecordError::DuplicateResult));
+    // Nobody voids what is on another branch, not even where it is seen.
+    assert!(store.get(A, &run, &ch).is_ok());
+    assert_eq!(store.void(A, &first), Err(RecordError::NotFound));
+
+    assert_eq!(store.void(H, &second), Err(RecordError::NotCurrent));
+    assert_eq!(store.get(H, &run, &ch), Ok(&first));
+    assert_eq!(store.void(H, &first), Ok(()));
+    assert_eq!(store.get(H, &run, &ch), Err(RecordError::NotFound));
+    assert_eq!(store.void(H, &first), Err(RecordError::NotFound));
+    assert!(store.is_empty());
+    store.commit(H, second.clone()).unwrap();
+    assert_eq!(store.get(H, &run, &ch), Ok(&second));
+    // The same call again does not void what was entered since.
+    assert_eq!(store.void(H, &first), Err(RecordError::NotCurrent));
+    assert_eq!(RecordError::NotCurrent.to_string(), "not_current");
+    store.void(H, &second).unwrap();
+    store.commit(H, third.clone()).unwrap();
+    assert_eq!(store.voided(H, &run, &ch), [&first, &second]);
+    // An agent sees them like the records of the working branch, after its own.
+    assert_eq!(store.voided(A, &run, &ch), [&first, &second]);
+    let mut agent = ResultStore::new();
+    agent.commit(A, second.clone()).unwrap();
+    agent.void(A, &second).unwrap();
+    agent.commit(H, first.clone()).unwrap();
+    agent.void(H, &first).unwrap();
+    assert_eq!((agent.voided(H, &run, &ch), agent.voided(A, &run, &ch)), (vec![&first], vec![&second, &first]));
+    assert_eq!((store.len(), store.get(H, &run, &ch)), (1, Ok(&third)));
+
+    // An evaluation is not a person's observation: it is repeated in a new run.
+    let mut store = ResultStore::new();
+    store.commit(H, ac1_record()).unwrap();
+    assert_eq!(store.void(H, &ac1_record()), Err(RecordError::NotVoidable));
+    assert_eq!(RecordError::NotVoidable.to_string(), "not_voidable");
+    assert!(store.get(H, &run, &ch).is_ok() && store.voided(H, &run, &ch).is_empty());
+
+    // A reading that was evaluated through a row is still what a person read.
+    let o = inputs();
+    let d = digest(s(&o, "dmt_digest"));
+    let key = DmtKey::parse(s(&o, "dmt_row")).unwrap();
+    let chain = digest(s(&o, "operator_chain_digest"));
+    let through_a_row = reading(1.0).dmt_row(key).operator_chain_digest(chain).dmt_digest(d);
+    let row = flatness_row();
+    let through_a_row = through_a_row.interpretation(&[&row], Some(&profile()), &no_register()).finish().unwrap();
+    let mut store = ResultStore::new();
+    store.commit(H, through_a_row.clone()).unwrap();
+    assert_eq!(store.void(H, &through_a_row), Ok(()));
+}
+
+/// The reading `value` of a stage of the run of the fixture.
+fn of_stage(stage: &str, value: f64) -> ResultRecord {
+    let b = reading(value).stage(StageId::parse(stage).unwrap());
+    b.interpretation(&[], Some(&profile()), &no_register()).finish().unwrap()
+}
+
+/// AC-10: the record of a stage, with and without an operator chain. Without a stage the record is
+/// the one of AC-1 and AC-8.
+#[test]
+fn ac10_a_record_names_its_stage() {
+    let record = of_stage("stage-1", 0.0000123);
+    assert_eq!(record.canonical_json(), expected("stage_reading").as_slice());
+    assert_eq!(record.stage().map(StageId::as_str), Some("stage-1"));
+    assert!(render_text(&record).contains("\nstage: stage-1\n"));
+    let evaluated = ac1_builder("").stage(StageId::parse("stage-1").unwrap()).finish().unwrap();
+    assert_eq!(evaluated.canonical_json(), expected("stage_conforms").as_slice());
+    assert_eq!(ac1_record().stage(), None);
+    assert!(!render_text(&ac1_record()).contains("stage"));
+    // Like every other field it is set once.
+    let stage = |s: &str| StageId::parse(s).unwrap();
+    let changed = ac1_builder("").stage(stage("stage-1")).stage(stage("stage-2")).finish();
+    assert_eq!(changed.err(), Some(RecordError::FieldChanged { field: "stage" }));
+    let long = "s".repeat(129);
+    for bad in ["", "-a", "a b", "a/b", long.as_str()] {
+        assert_eq!(StageId::parse(bad), Err(RecordError::InvalidField { field: "stage" }), "{bad}");
+    }
+    assert!(StageId::parse(&long[1..]).is_ok());
+}
+
+/// AC-10: each stage has its own result; the whole run has one only if no stage has.
+#[test]
+fn ac10_one_result_for_each_stage_or_one_for_the_run() {
+    let (one, two, whole) = (of_stage("1", 1.0), of_stage("2", 2.0), finished(3.0));
+    let (run, ch) = (one.run().clone(), one.characteristic().clone());
+    let stage = |s: &str| StageId::parse(s).unwrap();
+    let mut store = ResultStore::new();
+    store.commit(H, one.clone()).unwrap();
+    store.commit(H, two.clone()).unwrap();
+    assert_eq!(store.commit(H, of_stage("2", 9.0)), Err(RecordError::DuplicateResult));
+    assert_eq!(store.commit(H, whole.clone()), Err(RecordError::DuplicateResult));
+    assert_eq!(store.commit(A, whole.clone()), Err(RecordError::DuplicateResult));
+    assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("1"))), Ok(&one));
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("2"))), Ok(&two));
+    assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("3"))), Err(RecordError::NotFound));
+    assert_eq!(store.get(H, &run, &ch), Err(RecordError::NotFound));
+    // Voiding one leaves the others.
+    store.void(H, &one).unwrap();
+    assert_eq!(store.void(H, &one), Err(RecordError::NotFound));
+    assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("2"))), Ok(&two));
+    assert_eq!(store.commit(H, whole.clone()), Err(RecordError::DuplicateResult));
+    store.void(H, &two).unwrap();
+    assert_eq!(store.voided(H, &run, &ch), [&one, &two]);
+    store.commit(H, whole.clone()).unwrap();
+    assert_eq!(store.get(H, &run, &ch), Ok(&whole));
+    assert_eq!(store.commit(H, one.clone()), Err(RecordError::DuplicateResult));
+    assert_eq!(store.commit(A, one.clone()), Err(RecordError::DuplicateResult));
+    // Another characteristic and another run are not in the way: theirs sort right after.
+    let mut store = ResultStore::new();
+    for (r, c) in [("run-a", "flat-2"), ("run-b", "flat-1")] {
+        let b = ResultRecordBuilder::new(RunId::parse(r).unwrap(), CharId::parse(c).unwrap());
+        store
+            .commit(
+                H,
+                like(b, 1.0).stage(stage("1")).interpretation(&[], Some(&profile()), &no_register()).finish().unwrap(),
+            )
+            .unwrap();
+    }
+    let b = ResultRecordBuilder::new(RunId::parse("run-a").unwrap(), CharId::parse("flat-1").unwrap());
+    store.commit(H, like(b, 1.0).interpretation(&[], Some(&profile()), &no_register()).finish().unwrap()).unwrap();
+    assert_eq!(store.len(), 3);
+    // What an agent proposes is not in the way of a person.
+    let mut store = ResultStore::new();
+    store.commit(A, one.clone()).unwrap();
+    store.commit(H, whole.clone()).unwrap();
+    assert_eq!((store.get(H, &run, &ch), store.get_stage(A, &run, &ch, Some(&stage("1")))), (Ok(&whole), Ok(&one)));
+    // The agent sees its own form only, and the stages of both branches together.
+    assert_eq!(store.get(A, &run, &ch), Err(RecordError::NotFound));
+    store.void(H, &whole).unwrap();
+    store.commit(H, two.clone()).unwrap();
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Ok(&one));
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("2"))), Ok(&two));
+    let mut store = ResultStore::new();
+    store.commit(A, whole.clone()).unwrap();
+    store.commit(H, one.clone()).unwrap();
+    assert_eq!(store.get(A, &run, &ch), Ok(&whole));
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Err(RecordError::NotFound));
+    assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("1"))), Ok(&one));
+}
+
+/// AC-10: both surfaces find the result of a stage, and only under its name.
+#[test]
+fn ac10_the_command_reads_a_stage() {
+    let mut store = ResultStore::new();
+    store.commit(H, of_stage("stage-1", 0.0000123)).unwrap();
+    let o = inputs();
+    let (run, ch) = (s(&o, "run"), s(&o, "characteristic"));
+    let want = expected("stage_reading");
+    let cli = |args: &[&str]| {
+        invoke_cli(&store, H, &[&[GET_RESULT_CLI, "--run", run, "--char", ch, "--json"], args].concat())
+    };
+    assert_eq!(cli(&["--stage", "stage-1"]), Ok(want.clone()));
+    assert_eq!(cli(&["--stage", "stage-2"]), Err(RecordError::NotFound));
+    assert_eq!(cli(&[]), Err(RecordError::NotFound));
+    assert_eq!(cli(&["--stage", "-"]), Err(RecordError::InvalidField { field: "stage" }));
+    let mcp = |params: String| invoke_mcp(&store, A, GET_RESULT_MCP, params.as_bytes());
+    assert_eq!(mcp(format!(r#"{{"run":"{run}","char":"{ch}","stage":"stage-1"}}"#)), Ok(want));
+    assert_eq!(mcp(format!(r#"{{"run":"{run}","char":"{ch}"}}"#)), Err(RecordError::NotFound));
+    let not_text = mcp(format!(r#"{{"run":"{run}","char":"{ch}","stage":null}}"#));
+    assert_eq!(not_text, Err(RecordError::BadParams { reason: "parameter is not a string" }));
+}
+
 #[test]
 fn agent_records_never_reach_the_working_branch() {
     let o = inputs();
     let mut store = ResultStore::new();
     store.commit(A, ac1_record()).unwrap();
     let (run, ch) = (s(&o, "run"), s(&o, "characteristic"));
-    assert_eq!(get_result(&store, H, run, ch).unwrap_err(), RecordError::NotFound);
-    assert_eq!(get_result(&store, Principal::Script, run, ch).unwrap(), ac1_record().canonical_json());
+    assert_eq!(get_result(&store, H, run, ch, None).unwrap_err(), RecordError::NotFound);
+    assert_eq!(get_result(&store, Principal::Script, run, ch, None).unwrap(), ac1_record().canonical_json());
     assert_eq!(store.commit(Principal::Script, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
     // The person's own record is separate.
     store.commit(H, ac1_record()).unwrap();
@@ -349,13 +606,13 @@ fn ac6_get_result_prints_the_stored_canonical_json() {
     let record = ac1_record();
     let stored = record.canonical_json().to_vec();
     store.commit(H, record).unwrap();
-    let out = get_result(&store, H, s(&o, "run"), s(&o, "characteristic")).unwrap();
+    let out = get_result(&store, H, s(&o, "run"), s(&o, "characteristic"), None).unwrap();
     assert_eq!(out, stored.as_slice());
     assert_eq!(out, expected("flatness_conforms").as_slice());
-    assert_eq!(get_result(&store, H, "run-other", "flat-1").unwrap_err(), RecordError::NotFound);
-    assert_eq!(get_result(&store, H, s(&o, "run"), "flat-2").unwrap_err(), RecordError::NotFound);
-    assert_eq!(get_result(&store, H, "", "flat-1").unwrap_err(), RecordError::InvalidField { field: "run" });
-    assert_eq!(get_result(&store, H, "r", "-x").unwrap_err(), RecordError::InvalidField { field: "char" });
+    assert_eq!(get_result(&store, H, "run-other", "flat-1", None).unwrap_err(), RecordError::NotFound);
+    assert_eq!(get_result(&store, H, s(&o, "run"), "flat-2", None).unwrap_err(), RecordError::NotFound);
+    assert_eq!(get_result(&store, H, "", "flat-1", None).unwrap_err(), RecordError::InvalidField { field: "run" });
+    assert_eq!(get_result(&store, H, "r", "-x", None).unwrap_err(), RecordError::InvalidField { field: "char" });
 }
 
 #[test]
@@ -504,8 +761,8 @@ fn person_then_agent_is_a_duplicate_and_the_agent_reads_the_persons_result() {
     let mut store = ResultStore::new();
     store.commit(H, ac1_record()).unwrap();
     // The person's result is visible to agents and scripts ...
-    assert_eq!(get_result(&store, A, run, ch).unwrap(), ac1_record().canonical_json());
-    assert_eq!(get_result(&store, Principal::Script, run, ch).unwrap(), ac1_record().canonical_json());
+    assert_eq!(get_result(&store, A, run, ch, None).unwrap(), ac1_record().canonical_json());
+    assert_eq!(get_result(&store, Principal::Script, run, ch, None).unwrap(), ac1_record().canonical_json());
     // ... so neither may add a second record for the same (run, characteristic).
     assert_eq!(store.commit(A, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
     assert_eq!(store.commit(Principal::Script, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
@@ -521,11 +778,11 @@ fn agent_then_person_is_accepted_and_the_agent_record_is_shadowed() {
     let proposal =
         builder_with(&o, "", Some(Uncertainty::of(&statement("uec2_lpu.json"))), None, None).finish().unwrap();
     store.commit(A, proposal.clone()).unwrap();
-    assert_eq!(get_result(&store, H, run, ch).unwrap_err(), RecordError::NotFound);
+    assert_eq!(get_result(&store, H, run, ch, None).unwrap_err(), RecordError::NotFound);
     store.commit(H, ac1_record()).unwrap();
     // The person sees only the working record; the agent still sees its own first.
-    assert_eq!(get_result(&store, H, run, ch).unwrap(), ac1_record().canonical_json());
-    assert_eq!(get_result(&store, A, run, ch).unwrap(), proposal.canonical_json());
+    assert_eq!(get_result(&store, H, run, ch, None).unwrap(), ac1_record().canonical_json());
+    assert_eq!(get_result(&store, A, run, ch, None).unwrap(), proposal.canonical_json());
     // And the person cannot commit twice.
     assert_eq!(store.commit(H, ac1_record()).unwrap_err(), RecordError::DuplicateResult);
     assert_eq!(store.len(), 2);

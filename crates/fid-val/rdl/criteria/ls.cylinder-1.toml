@@ -1,0 +1,10 @@
+# The internal limits rdl-mpe@1 of UNC.RDL.AST [unverified against PTB's published test conditions],
+# in metres and radians. Written by make_tables.py. CC-BY-4.0.
+set = "ls.cylinder"
+version = "1"
+
+[limits]
+dir = 1e-8
+point = 1e-8
+radius = 1e-8
+rms = 1e-9

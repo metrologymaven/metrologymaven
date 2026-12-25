@@ -1,8 +1,8 @@
 //! Runs a call set through one kernel artifact and tabulates the answers (REQ-001, REQ-002).
 //!
 //! An artifact is anything that speaks the `fid-kernel-wasm` protocol: one canonical call on
-//! stdin, and on stdout either the canonical `KernelResult` with exit 0 or `{"error":"<code>"}`
-//! with exit 1, nothing on stderr. The WASM artifact is run through the pinned runner
+//! stdin, and on stdout either the canonical `KernelResult` with exit 0 or `{"error":"<code>"}`,
+//! which can have a `reason`, with exit 1, nothing on stderr. The WASM artifact is run through the pinned runner
 //! (`fid-wasm-check run <wasm-runtime.toml> <wasm-imports.allow> <module>`), which passes those
 //! answers through unchanged; a native artifact is the native build of the same shim.
 //!
@@ -160,12 +160,21 @@ fn check_result(call: &Call, stdout: &[u8]) -> Result<(), String> {
 
 fn check_error(stdout: &[u8]) -> Result<(), String> {
     let v = json::parse_canonical(stdout, 1024)?;
-    let code = json::string(json::object(&v, &["error"], &[])?, "error")?;
-    if (1..=64).contains(&code.len()) && code.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
-        Ok(())
-    } else {
-        Err("bad error code".to_string())
+    let m = json::object(&v, &["error"], &["reason"])?;
+    let code = json::string(m, "error")?;
+    if !(1..=64).contains(&code.len()) || !code.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
+        return Err("bad error code".to_string());
     }
+    if let Some(reason) = m.get("reason") {
+        let ok = |s: &str| {
+            let known = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'.';
+            (1..=96).contains(&s.len()) && s.bytes().all(known)
+        };
+        if !matches!(reason, fid_canon::CValue::Str(s) if ok(s)) {
+            return Err("bad error reason".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Checks one answer; `Ok(exit)` (0 result, 1 kernel error) or why the artifact failed.

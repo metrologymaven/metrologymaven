@@ -1,0 +1,38 @@
+[package]
+name = "fid-construct-cmd"
+description = "Metrology Maven construction commands on the bus: construct.intersect_elements@1, project_element, offset_element, midpoint_elements, symmetry_elements and bisect_elements (spec node KRN.CONS.OPS.CMD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Handler contract, events and typed bus errors (CORE.BUS). Layer engine, the same layer as this
+# crate; the kernel crate fid-construct may not depend on it, which is why the handlers live here.
+fid-bus = { path = "../fid-bus" }
+# Canonical JSON of parameters and values (CORE.JRN.CANON). Layer model.
+fid-canon = { path = "../fid-canon" }
+# The operations, their support table and the data rows of their commands (KRN.CONS.OPS). Layer kernel.
+fid-construct = { path = "../fid-construct" }
+# The features as geometry (KRN.LSQ.TRAIT). Layer kernel.
+fid-fit = { path = "../fid-fit" }
+# The form of a feature in a value, and its element types (KRN.LSQ.CMD). Layer engine.
+fid-fit-cmd = { path = "../fid-fit-cmd" }
+# Elements with a value (GEO.TYPES.GIVEN). Layer engine.
+fid-geo-cmd = { path = "../fid-geo-cmd" }
+# The element tree and new IDs (CORE.PRJ.TREE, CORE.PRJ.CONT.ID). Layer model.
+fid-project = { path = "../fid-project" }
+# Units of length and angle (GEO.FRAME.UNITS). Layer kernel.
+fid-geo-frame = { path = "../fid-geo-frame" }
+# Exact decimals (KRN.NUM.KDEC). Layer num.
+fid-num = { path = "../fid-num" }
+# The state view as the tree reads it (CORE.PRJ.TREE). Layer engine.
+fid-project-cmd = { path = "../fid-project-cmd" }
+# The registry definitions (CORE.REG.DEF). Layer model.
+fid-registry = { path = "../fid-registry" }
+# `sha256:` digests (AGENTS.md rule 14). Layer num.
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

@@ -1,0 +1,204 @@
+{
+ "schema": "uncertainty-model/v1",
+ "name": "linear",
+ "semver": "1.0.0",
+ "inputs": [
+  {
+   "id": "block",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3fb0000000000000",
+     "sigma": "3e60000000000000"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:b073c57110e5089346d4ea4480adb28e2c4f883e680d8d5a075df953032b85d2",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "diff",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3e90000000000000",
+     "sigma": "3e40000000000000"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:6fde0c673b6f6433c41c9baa46f278bc21651cbaa560b31934b32f3f718387af",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "drift",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "0000000000000000",
+     "sigma": "3e50000000000000"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:d597869ee6f3807fe18d42be7cd42c09cf19a61ef04b65d6f8fd46a5108fb26a",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "probe_a",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "3e10000000000000",
+     "sigma": "3e30000000000000"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:0156b7791c7d1d53bb3e59bc57f5139376651029fb17d0d92f06d3f70ce16952",
+    "author": "metrology-maven fixtures"
+   }
+  },
+  {
+   "id": "probe_b",
+   "quantity_kind": "length",
+   "unit": "si:m",
+   "distribution": {
+    "kind": "normal",
+    "params": {
+     "mu": "be20000000000000",
+     "sigma": "3e30000000000000"
+    }
+   },
+   "source": {
+    "kind": "declared",
+    "digest": "sha256:65d5eef3650554e6f4efcf928308a9ebf171be21827d6633761ae7f207606957",
+    "author": "metrology-maven fixtures"
+   }
+  }
+ ],
+ "operators": [
+  {
+   "id": "f",
+   "algorithm_id": "test.nlin.poly",
+   "algorithm_version": "1.0.0",
+   "params": {
+    "terms": "3ff0000000000000*0 3ff0000000000000*1 3ff0000000000000*2 3ff0000000000000*3 bff0000000000000*4"
+   },
+   "ports_in": [
+    {
+     "name": "x",
+     "quantity_kind": "length",
+     "unit": "si:m",
+     "arity": "5"
+    }
+   ],
+   "ports_out": [
+    {
+     "name": "y0",
+     "quantity_kind": "length",
+     "unit": "si:m"
+    }
+   ]
+  }
+ ],
+ "outputs": [
+  {
+   "id": "y",
+   "quantity_kind": "length",
+   "unit": "si:m"
+  }
+ ],
+ "edges": [
+  {
+   "from": {
+    "node": "block",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "diff",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "drift",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "probe_a",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "probe_b",
+    "port": "value"
+   },
+   "to": {
+    "node": "f",
+    "port": "x"
+   }
+  },
+  {
+   "from": {
+    "node": "f",
+    "port": "y0"
+   },
+   "to": {
+    "node": "y",
+    "port": "value"
+   }
+  }
+ ],
+ "correlations": [
+  {
+   "inputs": [
+    "probe_a",
+    "probe_b"
+   ],
+   "matrix": [
+    [
+     "3ff0000000000000",
+     "3fe0000000000000"
+    ],
+    [
+     "3fe0000000000000",
+     "3ff0000000000000"
+    ]
+   ]
+  }
+ ]
+}

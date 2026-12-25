@@ -17,8 +17,8 @@
 //!   [`StateView`] over `fid_project::Tree` and the mapping of tree refusals to bus errors.
 //! - [`stage`]: the five stage commands (spec nodes `CORE.PRJ.STAGE.MODEL` and
 //!   `CORE.PRJ.STAGE.SWITCH`, bus half); [`stage_switch`]: the store adapters of the value reads.
-//! - [`command_defs`] lists all nine commands of this crate (container, then stage) and
-//!   [`register`] registers all nine handlers.
+//! - [`value`]: `project.show_value@1`, the value of an element in a stage (`CORE.PRJ.TREE.VALUE`).
+//! - [`command_defs`] lists every command of this crate and [`register`] registers their handlers.
 //!
 //! [`container_defs`] and [`register_containers`] cover the four container commands only.
 
@@ -44,6 +44,7 @@ pub mod stage;
 pub mod stage_switch;
 pub mod tree;
 pub mod tree_cmds;
+pub mod value;
 
 const LIFECYCLE_SINCE: &str = "2026-11-19";
 
@@ -144,27 +145,40 @@ impl fmt::Debug for CreateHandler {
 
 impl Handler for CreateHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    /// The event and [`result_of`]: the new ID, which a caller needs for the next level.
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let by = created_by(ctx.principal()).map_err(|e| HandlerError::Refused(to_bus_error(&e)))?;
+        let refused = |e: ContainerError| HandlerError::Refused(to_bus_error(&e));
+        let by = created_by(ctx.principal()).map_err(refused)?;
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        let event = run_create(self.kind, view, params.value(), &by, self.namespace, &mut *source)?;
-        Ok(vec![event])
+        let made = create(self.kind, &BusView(view), params.value(), &by, self.namespace, &mut *source);
+        let container = made.map_err(refused)?;
+        Ok((vec![created_event(&container)?], Some(result_of(&container))))
     }
 }
 
-/// Registers all fifteen handlers of this crate: the four container commands
+/// Registers every handler of this crate: the four container commands
 /// ([`register_containers`]), the five stage commands ([`stage::register`]), the four tree
-/// group commands ([`tree_cmds::register`]), and the two tree query commands
-/// ([`query::register`]), each with its definition from [`command_defs`]. A handler already in
+/// group commands ([`tree_cmds::register`]), the two tree query commands
+/// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
 /// `set` is `internal/invariant_violated`.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
-    query::register(set, namespace)
+    query::register(set, namespace)?;
+    value::register(set, namespace)
 }
 
 /// Registers the four container create handlers only, each with its definition from
@@ -217,13 +231,14 @@ const IMPORTED: &str = "Imported ID, kept unchanged; omit it to get a new UUIDv7
 
 /// Every command definition of this crate: the four container commands in
 /// [`ContainerKind::ALL`] order, the five stage commands ([`stage::command_defs`]), the four
-/// tree group commands ([`tree_cmds::command_defs`]), and the two tree query commands
-/// ([`query::command_defs`]).
+/// tree group commands ([`tree_cmds::command_defs`]), the two tree query commands
+/// ([`query::command_defs`]) and the value query ([`value::command_defs`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
+    defs.extend(value::command_defs()?);
     Ok(defs)
 }
 

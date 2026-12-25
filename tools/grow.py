@@ -5,13 +5,15 @@ Python 3.9+ standard-library replacement for tools/grow.ps1 that runs on
 Windows, Linux and macOS:
 
 1. Lists open nodes via ``tools/scope.py open``.
-2. Prints the list and a human-review reminder when the target level <= 2.
+2. Prints the list and a reminder of the independent review when the target level <= 2.
 3. Stops on ``--dry-run`` without starting any agent process.
 4. Runs the first node alone as a canary and aborts with exit code 2 if its
-   log matches an authentication-failure pattern.
+   log matches an authentication-failure pattern, or 3 if the agent fails.
 5. Runs remaining nodes with at most ``--parallel`` concurrent agent processes.
-6. Optionally runs the level-check prompt unless ``--no-level-check`` is set.
-7. Runs ``tools/scope.py check`` and exits with its exit code.
+6. Runs the level-check prompt unless ``--no-level-check`` is set or an agent
+   failed.
+7. Runs ``tools/scope.py check`` and exits with its exit code, or with 3 if an
+   agent failed.
 
 This script never invokes git (no commit, no push).
 """
@@ -35,6 +37,9 @@ AUTH_FAIL_RE = re.compile(
 )
 
 POLL_INTERVAL_S = 0.02
+
+EXIT_AUTH = 2
+EXIT_AGENT_FAILED = 3
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -259,9 +264,10 @@ def run_parallel_pool(
     model: str,
     agent_cmd: Optional[str],
     log_dir: Path,
-) -> None:
-    """Run remaining nodes keeping at most ``parallel`` agent processes active."""
+) -> list[Path]:
+    """Run the nodes with at most ``parallel`` agent processes active; return the logs of failed agents."""
     active: list[tuple[subprocess.Popen[bytes], IO[bytes], Path]] = []
+    failed: list[Path] = []
     pending = list(nodes)
 
     try:
@@ -280,7 +286,8 @@ def run_parallel_pool(
             reaped = False
             for proc, fh, path in active:
                 if proc.poll() is not None:
-                    finalize_process(proc, fh, path)
+                    if finalize_process(proc, fh, path) != 0:
+                        failed.append(path)
                     reaped = True
                 else:
                     still_running.append((proc, fh, path))
@@ -299,6 +306,12 @@ def run_parallel_pool(
             except OSError:
                 pass
         raise
+    return failed
+
+
+def report_failed(logs: Sequence[Path]) -> None:
+    for path in sorted(logs):
+        print(f"ERROR: the agent failed, see generated/logs/{path.name}", file=sys.stderr, flush=True)
 
 
 def run_scope_check(root: Path) -> int:
@@ -331,7 +344,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"  {node}")
     if target_level <= 2:
         print(
-            f"NOTE: level {target_level} splits need human review in a PR before merging."
+            f"NOTE: level {target_level} splits need an independent agent review in a PR before merging."
         )
 
     if args.dry_run:
@@ -345,7 +358,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     canary_log = log_path_for_node(log_dir, canary)
     print(f"-> expanding {canary}", flush=True)
     canary_msg = f"Follow prompts/expand-node.md exactly. TARGET: {canary}"
-    run_single_agent(
+    canary_rc = run_single_agent(
         root,
         args.agent,
         canary_msg,
@@ -354,11 +367,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         canary_log,
     )
     if not check_auth_ok(canary_log, args.agent):
-        return 2
+        return EXIT_AUTH
+    if canary_rc != 0:
+        report_failed([canary_log])
+        return EXIT_AGENT_FAILED
 
     # Run remaining nodes up to --parallel concurrently.
+    failed: list[Path] = []
     if len(nodes) > 1:
-        run_parallel_pool(
+        failed = run_parallel_pool(
             root,
             nodes[1:],
             args.parallel,
@@ -368,14 +385,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             log_dir,
         )
 
-    print("All expansions finished. Logs: generated/logs/", flush=True)
+    if failed:
+        report_failed(failed)
+        print(f"{len(failed)} of {len(nodes)} expansions failed. Logs: generated/logs/", flush=True)
+    else:
+        print("All expansions finished. Logs: generated/logs/", flush=True)
 
-    if not args.no_level_check:
+    if not args.no_level_check and not failed:
         next_level = target_level + 1
         print(f"-> level check for level {next_level}", flush=True)
         lc_log = log_dir / f"level-check-{next_level}.log"
         lc_msg = f"Follow prompts/level-check.md exactly. LEVEL: {next_level}"
-        run_single_agent(
+        rc = run_single_agent(
             root,
             args.agent,
             lc_msg,
@@ -383,9 +404,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.agent_cmd,
             lc_log,
         )
-        check_auth_ok(lc_log, args.agent)
+        if not check_auth_ok(lc_log, args.agent) or rc != 0:
+            failed.append(lc_log)
+            report_failed(failed)
 
-    return run_scope_check(root)
+    rc = run_scope_check(root)
+    return EXIT_AGENT_FAILED if failed else rc
 
 
 if __name__ == "__main__":

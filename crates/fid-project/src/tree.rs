@@ -1021,6 +1021,17 @@ impl Tree {
         self.groups.get(id).map(|g| (GROUP_KIND, &g.body))
     }
 
+    /// Every entity that the tree holds with its body: the groups, the stages, the list of the
+    /// stages and the elements, each kind in ascending order of ID. Not the group list and the
+    /// tree index: they are indexes over the others. The order of the children of a group, which
+    /// an `ElementsMoved` event can change, is in no body.
+    pub fn entities(&self) -> impl Iterator<Item = (Uuid, &CValue)> {
+        let groups = self.groups.iter().map(|(id, g)| (*id, &g.body));
+        let stages = self.records.iter().map(|(id, s)| (*id, s.body()));
+        let elements = self.elements.iter().map(|(id, e)| (*id, &e.body));
+        groups.chain(stages).chain([(self.stage_list, &self.list_body)]).chain(elements)
+    }
+
     fn group_list_value(&self) -> CValue {
         let mut children: BTreeMap<String, Vec<CValue>> = BTreeMap::new();
         for g in self.groups.values() {

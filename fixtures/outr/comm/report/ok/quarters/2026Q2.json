@@ -1,0 +1,49 @@
+{
+  "schema": "metric-quarter@1",
+  "quarter": "2026Q2",
+  "metrics": [
+    {
+      "id": "downloads",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 100
+    },
+    {
+      "id": "stars",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 101
+    },
+    {
+      "id": "forks",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 102
+    },
+    {
+      "id": "contributors",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 103
+    },
+    {
+      "id": "issues",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 104
+    },
+    {
+      "id": "feedback",
+      "aggregation": "last",
+      "unit": "count",
+      "status": "available",
+      "value": 105
+    }
+  ],
+  "warnings": []
+}

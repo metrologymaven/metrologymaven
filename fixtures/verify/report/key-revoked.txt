@@ -1,0 +1,20 @@
+fid-verify 0.0.0-test, report 1.0.0
+PASS (exit code 0)
+package     format 1.0.0, tier points, 3 files, intact
+signatures  12 of 12 valid and trusted
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json [revoked_after_claimed_signing]
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  ... and 2 more
+chain       VALID, 12 entries verified, 3 of 3 results linked, 2 checkpoints
+replay      IDENTICAL, 3 results, REP-1 1.0.0
+limitations
+  - signing time is signer-asserted
+  - a signing key was revoked after the signing time, which the signer wrote: ask the signer

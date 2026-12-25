@@ -444,7 +444,9 @@ impl<'k> BlockModel<'k> {
 
 // ------------------------------------------------------------------ trials
 
-enum TrialError {
+/// Why a trial has no result.
+pub(crate) enum TrialError {
+    /// Code and detail of [`TrialFailure`].
     Fail(&'static str, Option<&'static str>),
     Abort(McmError),
 }
@@ -478,37 +480,57 @@ fn trial(model: &BlockModel<'_>, plan: &SamplingPlan, seed: u64, t: u64, v: &mut
     if v[..model.inputs].iter().any(|x| !x.is_finite()) {
         return Err(TrialError::Fail(FAIL_NON_FINITE, Some("sample")));
     }
-    for op in &model.ops {
-        let mut inputs = Vec::with_capacity(op.ports_in.len());
-        for srcs in &op.ports_in {
-            let mut blob = Vec::with_capacity(srcs.len() * VALUE_BYTES);
-            for &s in srcs {
-                blob.extend_from_slice(&v[s].to_le_bytes());
-            }
-            let d = sha256_digest(&blob);
-            inputs.push((blob, d));
-        }
-        let call = KernelCall { algorithm: op.algorithm.clone(), params: op.params.clone(), seed: None, inputs };
-        let result = match evaluate(model.kernel, &call) {
-            Ok(r) => r,
-            Err(KernelError::Algorithm(f)) => return Err(TrialError::Fail(FAIL_ALGORITHM, Some(f.code))),
-            Err(e) => return Err(TrialError::Abort(McmError::Kernel { code: e.code(), trial: t })),
-        };
-        let out = result.output();
-        if out.len() != op.outs * VALUE_BYTES {
-            return Err(TrialError::Fail(FAIL_BAD_OUTPUT, None));
-        }
-        for (k, chunk) in out.chunks_exact(VALUE_BYTES).enumerate() {
-            let mut b = [0u8; VALUE_BYTES];
-            b.copy_from_slice(chunk);
-            let x = f64::from_le_bytes(b);
-            if !x.is_finite() {
-                return Err(TrialError::Fail(FAIL_NON_FINITE, Some("output")));
-            }
-            v[op.out_slot + k] = x;
-        }
+    model.operate(v, t)
+}
+
+impl BlockModel<'_> {
+    /// Number of value slots: the inputs in ID order, then the output ports of every operator,
+    /// operators in ID order and ports in declared order.
+    pub(crate) fn slots(&self) -> usize {
+        self.slots
     }
-    Ok(())
+
+    /// The value slot of every output, in ID order.
+    pub(crate) fn output_slots(&self) -> &[usize] {
+        &self.outputs
+    }
+
+    /// Step 2 of a trial: every operator once, in Kahn order. `v` has one value per slot,
+    /// those of the inputs set by the caller, and gets those of the output ports; `t` is only
+    /// named in an error. `prop::propagate` calls it at the estimates, `prop::nlin` near them.
+    pub(crate) fn operate(&self, v: &mut [f64], t: u64) -> Result<(), TrialError> {
+        for op in &self.ops {
+            let mut inputs = Vec::with_capacity(op.ports_in.len());
+            for srcs in &op.ports_in {
+                let mut blob = Vec::with_capacity(srcs.len() * VALUE_BYTES);
+                for &s in srcs {
+                    blob.extend_from_slice(&v[s].to_le_bytes());
+                }
+                let d = sha256_digest(&blob);
+                inputs.push((blob, d));
+            }
+            let call = KernelCall { algorithm: op.algorithm.clone(), params: op.params.clone(), seed: None, inputs };
+            let result = match evaluate(self.kernel, &call) {
+                Ok(r) => r,
+                Err(KernelError::Algorithm(f)) => return Err(TrialError::Fail(FAIL_ALGORITHM, Some(f.code))),
+                Err(e) => return Err(TrialError::Abort(McmError::Kernel { code: e.code(), trial: t })),
+            };
+            let out = result.output();
+            if out.len() != op.outs * VALUE_BYTES {
+                return Err(TrialError::Fail(FAIL_BAD_OUTPUT, None));
+            }
+            for (k, chunk) in out.chunks_exact(VALUE_BYTES).enumerate() {
+                let mut b = [0u8; VALUE_BYTES];
+                b.copy_from_slice(chunk);
+                let x = f64::from_le_bytes(b);
+                if !x.is_finite() {
+                    return Err(TrialError::Fail(FAIL_NON_FINITE, Some("output")));
+                }
+                v[op.out_slot + k] = x;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn invalid_block(detail: &'static str) -> McmError {

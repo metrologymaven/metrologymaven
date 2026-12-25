@@ -18,7 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # ECO.REL.PROC.FLOW: Release workflow from tag to publication
@@ -33,7 +33,7 @@ The CI workflow that a release tag starts. It runs every runbook step in order, 
 - The release workflow file (in the CI system chosen by `ECO.CI.WF`) with one job per `ci` runbook step
 - `release-state.json`: state machine `tagged → built → gated → awaiting_approval → approved → signed → published → feeds_updated`, plus `blocked` and `failed`
 - Pre-sign manifest digest: the digest of the unsigned artefact set that the approver approves
-- Idempotent publication to the venues `release-gates.json` leaves enabled
+- Idempotent publication to the venues that `release-gates-publication.json` enables
 - Nightly variant: scheduled, no approval step, nightly key only
 
 **Out:**
@@ -48,7 +48,7 @@ The CI workflow that a release tag starts. It runs every runbook step in order, 
 - **REQ-ECO.REL.PROC.FLOW-003** If the gate verdict is `block`, then the workflow shall set state `blocked`, attach `release-gates.json` to the workflow run, and request no approval.
 - **REQ-ECO.REL.PROC.FLOW-004** When the workflow is re-run for the same tag, it shall resume after the last completed step and shall not upload an artefact to a venue that already holds a file of the same name and SHA-256.
 - **REQ-ECO.REL.PROC.FLOW-005** If a venue already holds a file of the same name with a different SHA-256, then the workflow shall stop with state `failed` and name the file and venue.
-- **REQ-ECO.REL.PROC.FLOW-006** The workflow shall publish only to venues that `release-gates.json` leaves enabled.
+- **REQ-ECO.REL.PROC.FLOW-006** The workflow shall publish only to the venues that `enabled_venues` of a passing `release-gates-publication.json` (written after the signing by `ECO.REL.PROC.GATES` with `--stage publication`) lists.
 - **REQ-ECO.REL.PROC.FLOW-007** Jobs before the approval shall run with no access to release signing or OS signing secrets.
 
 ## Acceptance criteria
@@ -64,7 +64,7 @@ The CI workflow that a release tag starts. It runs every runbook step in order, 
 ## Design
 
 - **Registry command(s):** none. CI workflow plus a simulator `cargo xtask rel flow-sim` that executes the step graph with stub jobs for tests. Publication sends data off the machine (X1 in spirit; it runs in CI, not through the product bus).
-- **Data structures:** `release-state.json { tag, channel, state, steps: [{id, status, outputs_sha256}], presign_digest, approval_ref, reasons }`. Pre-sign digest = SHA-256 over the canonical JSON list of (name, sha256) of every unsigned artefact plus `release-gates.json` and SBOMs.
+- **Data structures:** `release-state.json { tag, channel, state, steps: [{id, status, outputs_sha256}], presign_digest, approval_ref, reasons }`. Pre-sign digest = SHA-256 over the canonical JSON list of (name, sha256) of every unsigned artefact plus `release-gates.json` (the approval verdict) and SBOMs.
 - **Algorithm:** derive the job graph from `release/runbook.toml`; each job checks the state file first and skips completed steps; uploads compare remote (name, sha256) before sending.
 - **Errors:** `blocked`, `failed(step, reason)`, `approval_digest_mismatch`, `venue_conflict(file, venue)`.
 - **Determinism:** N (depends on CI scheduling and remote venues); the simulator is D0.

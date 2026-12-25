@@ -8,6 +8,7 @@
 //! returns a sorted [`Report`]; [`test_rules`] checks that every rule's examples behave.
 
 pub mod catalog;
+pub mod claims;
 pub mod rules;
 pub mod text;
 pub mod units;

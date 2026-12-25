@@ -20,7 +20,10 @@
 //! `unc.prop.validate_lpu@1.0.0`, see [`prop::valid`]) and `UNC.PROP.LPU.TAN` (the operator
 //! tangent contract, the tangent table and the `tangent-coverage@1` report, see
 //! [`prop::lpu::tan`]; its test-only central-difference harness is `tangent_harness`, behind
-//! the `tangent-harness` feature) and `UNC.PROP.MVAR.PARAM` (the feature covariance type and
+//! the `tangent-harness` feature), `UNC.PROP.LPU.COMB` (linear propagation through the model
+//! graph with its coverage factor, `unc.prop.lpu@1.0.0`, see [`prop::propagate_lpu`]),
+//! `UNC.PROP.NLIN` (whether that linear result can be trusted, see [`prop::nlin`]) and
+//! `UNC.PROP.MVAR.PARAM` (the feature covariance type and
 //! the `fcov-param@1` parameterisations, see [`prop::mvar::param`]), `UNC.PROP.MVAR.VMCM`
 //! (joint Monte Carlo sample covariance and Mahalanobis coverage region of a characteristic
 //! group, see [`prop::mvar::vmcm`]), `UNC.PROP.RANK` (contributor ranking,
@@ -33,7 +36,8 @@
 //! whitening factor of an observation covariance, `unc.inst.weights@1.0.0`, see
 //! [`inst::weight`]) and `UNC.MODEL.CONTRIB.STYLUS` (the effective stylus tip radius
 //! uncertainty from a probe qualification, `unc.contrib.stylus_radius@1.0.0`, see
-//! [`contrib::stylus`]).
+//! [`contrib::stylus`]) and `UNC.MODEL.CONTRIB.THERM` (the thermal expansion deviation of a
+//! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.

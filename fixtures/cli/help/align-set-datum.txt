@@ -7,7 +7,7 @@ Command: align.set_datum@1
 Manifest: sha256:ab5b02bfd9ccc91fc95a6d58e93ebf920d4b1f2f19ac26a20d26b64b67b3381c
 Side-effect class: W2
 Determinism: D0
-Dry run: unsupported
+Dry run: supported
 Majors: 1 (default: 1)
 
 Parameters:

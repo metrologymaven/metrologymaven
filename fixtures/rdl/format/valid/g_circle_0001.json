@@ -35,6 +35,7 @@
   "cross_check": [
     {
       "oracle": "oracle.flint.circle",
+      "version": "3.1.2+g0a1b2c3",
       "outcome": "agree",
       "max_deviation_hex": "0x3c9cd2b297d889bc"
     }

@@ -264,19 +264,32 @@ pub fn gate_root_config(kind: PrincipalKind, command: &SurfaceProjection) -> Res
 /// declared `path_like` are not looked at; `params` that is not an object has no file
 /// parameter to refuse (the bus's schema validation refuses it).
 pub fn gate_raw_paths(kind: PrincipalKind, command: &SurfaceProjection, params: &CValue) -> Result<(), RootError> {
-    if command.nested_path_like {
-        return Err(RootError::NestedPathLike { command: command.command_id.as_str().to_string() });
+    let paths = command.params.iter().filter(|p| p.path_like).map(|p| p.name.as_str());
+    gate_path_params(kind, command.command_id.as_str(), command.nested_path_like, paths, params)
+}
+
+/// [`gate_raw_paths`] for a surface that holds its own form of the projection: the command's ID,
+/// whether it declares a nested `path_like` parameter, and the names of the top-level ones.
+pub fn gate_path_params<'a>(
+    kind: PrincipalKind,
+    command_id: &str,
+    nested_path_like: bool,
+    path_params: impl Iterator<Item = &'a str>,
+    params: &CValue,
+) -> Result<(), RootError> {
+    if nested_path_like {
+        return Err(RootError::NestedPathLike { command: command_id.to_string() });
     }
     let CValue::Obj(values) = params else { return Ok(()) };
-    for p in command.params.iter().filter(|p| p.path_like) {
-        match values.get(&p.name) {
+    for name in path_params {
+        match values.get(name) {
             None => {}
             Some(CValue::Str(s)) => {
                 if !is_handle(s) && !may_pass_raw_path(kind) {
-                    return Err(RootError::RawPathRefused { kind, param: p.name.clone() });
+                    return Err(RootError::RawPathRefused { kind, param: name.to_string() });
                 }
             }
-            Some(_) => return Err(RootError::BadHandle { param: p.name.clone() }),
+            Some(_) => return Err(RootError::BadHandle { param: name.to_string() }),
         }
     }
     Ok(())

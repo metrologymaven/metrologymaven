@@ -28,7 +28,7 @@ Under [D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md), no spec nod
 claude -p "Follow prompts/expand-node.md exactly. TARGET: spec/aln/NODE.md"
 ```
 
-Any agent works; `AGENTS.md` is tool-neutral. To expand a whole level, use `tools/grow.ps1`.
+Any agent works; `AGENTS.md` is tool-neutral. To expand a whole level, use `python tools/grow.py` (on Windows also `tools/grow.ps1`).
 
 ## PR checklist
 

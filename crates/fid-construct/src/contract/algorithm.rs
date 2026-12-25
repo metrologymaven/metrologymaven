@@ -50,6 +50,9 @@ impl ConstructAlgorithmId {
             return Err(bad);
         }
         let id = AlgorithmId::parse(s).map_err(|_| bad)?;
+        if s == "expr.evaluate_formula.ir@1.0.0" {
+            return Ok(Self(id));
+        }
         if id.module != MODULE {
             return Err(bad);
         }

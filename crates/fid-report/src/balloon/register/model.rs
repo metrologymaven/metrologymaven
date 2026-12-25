@@ -1,9 +1,10 @@
 //! Data model of the balloon register (`RPT.BALLOON.REG`, `Design: Data structures`).
 //!
-//! Integer geometry only (`SheetPoint` in `0.01 mm` from the sheet origin defined by
-//! `RPT.BALLOON.SHEET`), no float type or operation (RPT float rule).
+//! Integer geometry only ([`SheetPoint`], defined by `RPT.BALLOON.SHEET`), no float type or
+//! operation (RPT float rule).
 
 use super::error::RegisterError;
+pub use crate::balloon::sheet::SheetPoint;
 use crate::balloon::sheet::{BalloonId, DrawingRevId, SheetId};
 use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
@@ -38,23 +39,7 @@ impl CharacteristicIndex for BTreeSet<CharId> {
     }
 }
 
-/// A position in integer sheet coordinates, `0.01 mm` from the sheet origin (`REQ-008`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SheetPoint {
-    pub x: i64,
-    pub y: i64,
-}
-
 impl SheetPoint {
-    pub const fn new(x: i64, y: i64) -> SheetPoint {
-        SheetPoint { x, y }
-    }
-
-    /// Wire form `{"x": "<i64>", "y": "<i64>"}`.
-    pub fn to_value(self) -> CValue {
-        obj([("x", CValue::Str(self.x.to_string())), ("y", CValue::Str(self.y.to_string()))])
-    }
-
     /// Reads the wire form; exactly the keys `x` and `y`, each a decimal `i64` string.
     pub fn from_value(v: &CValue) -> Result<SheetPoint, RegisterError> {
         let CValue::Obj(m) = v else { return Err(RegisterError::BadParams("point must be an object")) };
@@ -64,11 +49,6 @@ impl SheetPoint {
         let x = parse_i64(m.get("x")).ok_or(RegisterError::BadParams("point x"))?;
         let y = parse_i64(m.get("y")).ok_or(RegisterError::BadParams("point y"))?;
         Ok(SheetPoint { x, y })
-    }
-
-    /// True when the point lies inside `0..=width` x `0..=height` (sheet edges included).
-    pub fn inside(self, width: i64, height: i64) -> bool {
-        self.x >= 0 && self.y >= 0 && self.x <= width && self.y <= height
     }
 }
 

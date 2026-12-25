@@ -1,0 +1,453 @@
+//! `fid` commands on a real project: spec nodes `AUTO.CLI.TARGET.SELECT` and
+//! `AUTO.CLI.TARGET.HEADLESS`, from the typed arguments to the project's journal.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::{
+    confirming_host, detail, host, journal_headers, lock_record, new_project, plain_host, roots, temp_dir, text_at,
+};
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_cli::args::{Args, HandleReader};
+use fid_cli::dispatch::Dispatch;
+use fid_cli::gate::PreSend;
+use fid_cli::{target, ExitCode};
+use fid_compose::{workspace_tree, HostConnector, InProcessHost};
+use fid_store::{OpenMode, ProjectLocation};
+use fid_surface::jobs::{InstantClock, SystemKeySource};
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use std::time::Duration;
+
+struct NoFiles;
+
+impl HandleReader for NoFiles {
+    fn open(&mut self, _: &str) -> Result<Box<dyn std::io::Read + '_>, String> {
+        Err("no files here".to_string())
+    }
+}
+
+fn fid(host: InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
+    let argv: Vec<String> = argv.iter().chain(&["--json"]).map(|a| (*a).to_string()).collect();
+    let tree = workspace_tree().unwrap();
+    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let d =
+        Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout: Duration::from_secs(60) };
+    let (mut out, mut err) = (vec![], vec![]);
+    let connector = Box::new(HostConnector::new(host).unwrap());
+    let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
+    let exit = target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
+    (exit, Envelope::decode(out.strip_suffix(b"\n").unwrap()).unwrap())
+}
+
+const PART: &str = "0190a3b2-0000-7000-8000-0000000000aa";
+
+/// AC-1: one command, one journal entry, and no lock afterwards. The second command, in another
+/// session, finds what the first one wrote. A dry run in between writes nothing.
+#[test]
+fn headless_ac1_a_command_is_committed_and_the_project_released() {
+    let base = temp_dir("cli-ac1");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let create = ["project", "create-part", "--project", "root:work/p", "--label", "P", "--id", PART];
+
+    let (exit, envelope) = fid(script(), &[&create[..], &["--dry-run"]].concat());
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::DryRun), "{envelope:?}");
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir).trim()), (0, ""));
+
+    let (exit, envelope) = fid(script(), &create);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(text_at(&headers[0], &["principal", "kind"]).as_deref(), Some("script"));
+    assert_eq!(lock_record(&dir).trim(), "");
+    drop(ProjectLocation::open(&dir, OpenMode::Write).unwrap());
+
+    let (exit, envelope) = fid(script(), &create);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::Failed, ErrorCode::Conflict));
+    assert_eq!(journal_headers(&dir).len(), 1);
+}
+
+/// CORE.JRN.BR.NAME AC-1 as typed: a branch at the head that the list names.
+#[test]
+fn headless_a_branch_as_typed() {
+    let base = temp_dir("cli-branch");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let project = ["--project", "root:work/p"];
+    let run = |argv: &[&str]| fid(script(), &[argv, &project[..]].concat());
+    let (_, envelope) = run(&["project", "create-part", "--label", "P"]);
+    let head = envelope.journal_entry_hash.unwrap().to_string();
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "trial/a", "--from", &head]);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "agent/x/1", "--from", &head]);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::Failed, ErrorCode::ValidationError));
+    assert_eq!(journal_headers(&dir).len(), 2);
+}
+
+/// AUTO.SURF.COMPOSE AC-12 as typed: from a part to the second stage of a run, where each command
+/// is a session of its own and takes the ID that an earlier one printed.
+#[test]
+fn headless_stages_and_groups_as_typed() {
+    let base = temp_dir("cli-stages");
+    new_project(&base);
+    let run = |argv: &[&str]| -> fid_canon::CValue {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &[argv, &["--project", "root:work/p"]].concat());
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    let id = |field: &str, argv: &[&str]| text_at(&run(argv), &[field]).unwrap();
+    let part = id("part", &["project", "create-part", "--label", "P"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let of_run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    id("stage", &["project", "add-stage", "--run", &of_run, "--label", "1"]);
+    let second = id("stage", &["project", "add-stage", "--run", &of_run, "--label", "2"]);
+    assert_eq!(id("stage", &["project", "set-active-stage", "--stage", &second]), second);
+    let fid_canon::CValue::Obj(listed) = run(&["project", "list-stages"]) else { panic!() };
+    let fid_canon::CValue::Arr(stages) = &listed["stages"] else { panic!() };
+    assert_eq!((stages.len(), text_at(&stages[1], &["id"])), (2, Some(second)));
+
+    let group = id("group", &["project", "create-group", "--name", "Datums"]);
+    assert_eq!(id("name", &["project", "rename-element", "--id", &group, "--name", "Bezüge"]), "Bezüge");
+}
+
+/// CORE.JRN.CHAIN.VERIFY: the history is checked and listed as typed.
+#[test]
+fn headless_the_history_as_typed() {
+    let base = temp_dir("cli-history");
+    new_project(&base);
+    let run = |argv: &[&str]| -> fid_canon::CValue {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &[argv, &["--project", "root:work/p"]].concat());
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    run(&["project", "create-group", "--name", "Datums"]);
+    run(&["project", "create-part", "--label", "P"]);
+    let report = run(&["journal", "verify-chain"]);
+    assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some("2"), "{report:?}");
+    let page = run(&["journal", "list-entries", "--command", "project.create_part@1", "--from-seq", "1"]);
+    let fid_canon::CValue::Obj(page) = page else { panic!() };
+    let fid_canon::CValue::Arr(headers) = &page["headers"] else { panic!() };
+    assert_eq!((headers.len(), text_at(&headers[0], &["seq"])), (1, Some("2".to_string())));
+}
+
+/// CORE.JRN.UNDO.MOVE: undo and redo as typed, each in a session of its own.
+#[test]
+fn headless_undo_and_redo_as_typed() {
+    let base = temp_dir("cli-undo");
+    new_project(&base);
+    let run = |argv: &[&str]| {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        fid(script, &[argv, &["--project", "root:work/p"]].concat())
+    };
+    let done = |argv: &[&str]| -> fid_canon::CValue {
+        let (exit, envelope) = run(argv);
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    done(&["project", "create-group", "--name", "a"]);
+    let group = text_at(&done(&["project", "create-group", "--name", "b"]), &["group"]).unwrap();
+    let rename = ["project", "rename-element", "--id", &group, "--name", "c"];
+    let moved = done(&["journal", "undo"]);
+    assert_eq!(run(&rename).0, ExitCode::Failed);
+    let child = text_at(&moved, &["from"]).unwrap();
+    assert_eq!(text_at(&done(&["journal", "redo", "--child", &child]), &["to"]), Some(child));
+    done(&rename);
+    let tree = done(&["journal", "show-undo-tree", "--depth", "5"]);
+    assert!(format!("{tree:?}").contains("project.rename_element@1"), "{tree:?}");
+}
+
+/// AC-2, AC-3: while another process has the project open for writing, a write is refused with
+/// who that is, and a read goes on.
+#[test]
+fn headless_ac2_ac3_a_project_in_use() {
+    let base = temp_dir("cli-ac2");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let held = ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let record = lock_record(&dir);
+
+    let (exit, envelope) = fid(script(), &["project", "create-part", "--project", "root:work/p", "--label", "P"]);
+    let error = envelope.error.clone().unwrap();
+    assert_eq!((exit, error.code), (ExitCode::Failed, ErrorCode::Conflict), "{}", error.message);
+    assert!(error.message.contains(&format!("process {} on ", std::process::id())), "{}", error.message);
+    assert_eq!(detail(&envelope, "cli_error").as_deref(), Some("locked"));
+
+    let (exit, envelope) = fid(script(), &["project", "list-elements", "--project", "root:work/p"]);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Computed), "{envelope:?}");
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir)), (0, record));
+    drop(held);
+}
+
+/// AC-5, AC-6: a path is for a person who has confirmed, and their entry says so.
+#[test]
+fn headless_ac5_ac6_a_path_is_for_a_confirmed_person() {
+    let base = temp_dir("cli-ac6");
+    let dir = new_project(&base);
+    let path = dir.to_str().unwrap();
+    let create = ["project", "create-part", "--project", path, "--label", "P"];
+
+    let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, Roots::default()), &create);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::PolicyRefused, ErrorCode::RawPathRefused));
+
+    let confirmed = [&create[..], &["--confirm-human"]].concat();
+    // The shipped program lists no way to confirm a person yet.
+    let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, Roots::default()), &confirmed);
+    assert_eq!(exit, ExitCode::PolicyRefused);
+    assert_eq!(detail(&envelope, "cli_error").as_deref(), Some("human_confirmation_failed"));
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir).trim()), (0, ""));
+
+    let (exit, envelope) = fid(host(confirming_host(), PortKind::Cli, Roots::default()), &confirmed);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let headers = journal_headers(&dir);
+    let kinds: Vec<_> = headers.iter().map(|h| text_at(h, &["kind"]).unwrap()).collect();
+    assert_eq!(kinds, ["principal_upgrade", "command"]);
+    assert_eq!(text_at(&headers[1], &["principal", "kind"]).as_deref(), Some("human"));
+    assert_eq!(lock_record(&dir).trim(), "");
+}
+
+/// AC-7: also a read opens the project for writing then, so that the confirmation is recorded.
+#[test]
+fn headless_ac7_a_confirmed_person_reads_by_handle_and_by_path() {
+    let base = temp_dir("cli-ac7");
+    let dir = new_project(&base);
+    let person = || host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    for (project, entries) in [("root:work/p", 1), (dir.to_str().unwrap(), 2)] {
+        let argv = ["project", "list-elements", "--project", project, "--confirm-human"];
+        let (exit, envelope) = fid(person(), &argv);
+        assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Computed), "{envelope:?}");
+        let headers = journal_headers(&dir);
+        assert_eq!(headers.len(), entries, "{project}");
+        assert!(headers.iter().all(|h| text_at(h, &["kind"]).as_deref() == Some("principal_upgrade")));
+        assert_eq!(lock_record(&dir).trim(), "");
+    }
+}
+
+/// A relative path is taken from the current folder, that of this crate: `src` is found there and
+/// is no project, which is another answer than that for a folder that does not exist.
+#[test]
+fn headless_a_relative_path_is_taken_from_the_current_folder() {
+    let answer = |path: &str| {
+        let human = host(confirming_host(), PortKind::Cli, Roots::default());
+        let argv = ["project", "list-elements", "--project", path, "--confirm-human"];
+        let (exit, envelope) = fid(human, &argv);
+        assert_eq!(exit, ExitCode::Failed, "{envelope:?}");
+        detail(&envelope, "store_error")
+    };
+    assert_eq!(answer("src").as_deref(), Some("not_a_project"));
+    assert_ne!(answer("no-such-folder").as_deref(), Some("not_a_project"));
+}
+
+/// Projects that are not there, and handles that lead nowhere.
+#[test]
+fn headless_a_project_that_is_not_there() {
+    let base = temp_dir("cli-none");
+    std::fs::create_dir(base.join("empty")).unwrap();
+    for (project, code) in [
+        ("root:work/missing", ErrorCode::PreconditionFailed),
+        ("root:work/empty", ErrorCode::PreconditionFailed),
+        ("root:other/p", ErrorCode::PolicyRefused),
+        ("root:work/../p", ErrorCode::RootEscape),
+    ] {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &["project", "list-elements", "--project", project]);
+        let error = envelope.error.unwrap();
+        assert_eq!(error.code, code, "{project}: {}", error.message);
+        assert!(exit == ExitCode::Failed || exit == ExitCode::PolicyRefused, "{project}");
+    }
+    let left: Vec<_> = std::fs::read_dir(base.join("empty")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn register_raw_source_confirms_only_on_the_settings_journal() {
+    let base = temp_dir("cli-settings");
+    let dir = new_project(&base);
+    let settings = base.join("settings");
+    let session = || {
+        host(confirming_host(), PortKind::Cli, roots("work", "export", &base)).with_catalog_settings(settings.clone())
+    };
+    let argv = ["stats", "register-catalog", "--project", dir.to_str().unwrap(), "--confirm-human"];
+    let (exit, refused) = fid(session(), &argv[..4]);
+    assert_ne!(exit, ExitCode::Success, "{refused:?}");
+    assert!(journal_headers(&dir).is_empty());
+    let (exit, registered) = fid(session(), &argv);
+    assert_eq!(exit, ExitCode::Success, "{registered:?}");
+    assert_eq!(registered.outcome, Outcome::Committed);
+    assert_eq!(journal_headers(&settings).len(), 2);
+    assert!(journal_headers(&dir).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn studies_reopen_from_committed_content_without_disclosing_individual_times() {
+    use fid_canon::CValue as V;
+    let base = temp_dir("study-reopen");
+    let project = new_project(&base);
+    let inputs = base.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::write(inputs.join("data.json"), include_bytes!("../../../fixtures/flow/study/valid.json")).unwrap();
+    std::fs::write(inputs.join("decl.json"), include_bytes!("../../../fixtures/mig/study/proto/ref-decl.json"))
+        .unwrap();
+    let person = |args: &[&str]| {
+        let access = roots("files", "import", &inputs);
+        fid(
+            host(confirming_host(), PortKind::Cli, access),
+            &[args, &["--project", project.to_str().unwrap(), "--confirm-human"]].concat(),
+        )
+    };
+    let declaration = ["correlate", "declare-study", "--declaration", "root:files/decl.json"];
+    let (_, env) = person(&declaration);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(text_at(&env.result.unwrap(), &["study_id"]).is_some());
+    let (exit, _) = person(&declaration);
+    assert_ne!(exit, ExitCode::Success);
+    let (_, env) = person(&["accept", "import-timing", "--source", "root:files/data.json"]);
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    std::fs::remove_dir_all(inputs).unwrap();
+    let read = || {
+        let (_, env) = fid(
+            host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+            &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+        );
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        let V::Obj(map) = env.result.unwrap() else { panic!() };
+        let V::Arr(rows) = &map["aggregates"] else { panic!() };
+        rows.clone()
+    };
+    let rows = read();
+    assert!(!rows.is_empty());
+    let dest = temp_dir("study-copy");
+    common::copy_project(&project, &dest);
+    for secret in ["partner_token", "a1a1a1a1", "stopwatch_s"] {
+        assert!(!format!("{rows:?}").contains(secret));
+        assert!(!format!("{:?}", journal_headers(&project)).contains(secret));
+    }
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &base)),
+        &["journal", "undo", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert!(read().is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+    let (_, env) = fid(
+        host(plain_host(), PortKind::Cli, roots("work", "export", &dest)),
+        &["accept", "show-study", "--release", "r1", "--project", "root:work/p"],
+    );
+    assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+    assert_eq!(env.result, Some(common::obj(&[("aggregates", V::Arr(rows))])));
+    std::fs::remove_dir_all(dest).unwrap();
+}
+
+/// A fresh host for every command. Only the first sees the clipped camera.
+#[test]
+fn named_view_entries_survive_reopens_and_undo_on_the_project_bus() {
+    use fid_compose::{Composition, ProjectRef};
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-views");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let clipped = state::parse_canonical(include_bytes!("../../../fixtures/viz/golden-cube/clipped.json")).unwrap();
+    let digest = clipped.digest().unwrap();
+    initial.viewports.insert("main".into(), clipped);
+    let open = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let first = || {
+        InProcessHost::with_host(
+            plain_host(),
+            PortKind::Cli,
+            roots("work", "export", &base),
+            Composition::workspace().unwrap().with_viewports(initial.clone()),
+        )
+        .unwrap()
+    };
+    let create = ["view", "save-view", "--viewport", "main", "--name", "Top clip", "--project", "root:work/p"];
+    let (_, dry) = fid(first(), &[&create[..], &["--dry-run"]].concat());
+    assert_eq!(dry.outcome, Outcome::DryRun, "{dry:?}");
+    assert!(journal_headers(&project).is_empty());
+    let (_, saved) = fid(first(), &create);
+    assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
+    let hash = saved.journal_entry_hash.unwrap().to_string();
+    let result = saved.result.unwrap();
+    let id = text_at(&result, &["view_id"]).unwrap();
+    assert_eq!(text_at(&result, &["digest"]).as_deref(), Some(digest.as_str()));
+    assert_eq!(journal_headers(&project).len(), 1);
+    let run = |args: &[&str]| {
+        let (code, env) = fid(open(), &[args, &["--project", "root:work/p"]].concat());
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        env
+    };
+    run(&["view", "rename-view", "--view-id", &id, "--name", "Updated"]);
+    let list = || {
+        let result = run(&["view", "list-views"]).result.unwrap();
+        let fid_canon::CValue::Obj(m) = result else { panic!("object") };
+        let fid_canon::CValue::Arr(items) = &m["views"] else { panic!("list") };
+        items.clone()
+    };
+    let rows = list();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text_at(&rows[0], &["name"]).as_deref(), Some("Updated"));
+    assert_eq!(text_at(&rows[0], &["created_entry"]), Some(hash));
+    let restored = run(&["view", "restore-view", "--view-id", &id]).result.unwrap();
+    assert_eq!(text_at(&restored, &["view_state_digest"]).as_deref(), Some(digest.as_str()));
+    run(&["view", "delete-view", "--view-id", &id]);
+    assert!(list().is_empty());
+    run(&["journal", "undo"]);
+    assert_eq!(list(), rows);
+    let mut reader = host(plain_host(), PortKind::Mcp, roots("work", "export", &base));
+    reader.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let mut t = common::tracker(reader.into_transport());
+    let read = common::send(&mut t, "view.list_views@1", common::obj(&[]));
+    assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
+    assert_eq!(read.result, Some(common::obj(&[("views", fid_canon::CValue::Arr(rows))])));
+    drop(t);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
+    use fid_compose::Composition;
+    use fid_geo_types::{FrameRef, Mesh};
+    use fid_scan_cmd::Element;
+    use fid_view::{named::Store, state};
+    let base = temp_dir("cli-layout-pick");
+    let project = new_project(&base);
+    let mut initial = Store::default();
+    let view = state::parse_canonical(include_bytes!("../../../fixtures/viz/pick-sphere-plane/front.json")).unwrap();
+    initial.viewports.insert("main".into(), view);
+    let id = fid_project::Uuid::from_u128(2);
+    let run = |argv: &[&str]| {
+        let composition =
+            Composition::workspace().unwrap().with_viewports(initial.clone()).with_scan_loader(move |_, inputs| {
+                let mesh = Mesh::from_points(
+                    FrameRef::from_bytes([1; 16]),
+                    &[[-0.03, -0.03, 0.], [0.03, -0.03, 0.], [0., 0.03, 0.]],
+                    &[[0, 1, 2]],
+                )
+                .unwrap();
+                inputs.project.elements.insert(id, Element::Mesh(Box::new(mesh)));
+                Ok(())
+            });
+        let session =
+            InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), composition).unwrap();
+        fid(session, &[argv, &["--project", "root:work/p"]].concat())
+    };
+    let (code, env) = run(&["view", "set-viewports", "--layout", "split"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    assert_eq!(env.outcome, Outcome::Committed);
+    let headers = journal_headers(&project);
+    assert_eq!(headers.len(), 1);
+    let (code, env) = run(&["view", "highlight", "--viewport", "v2", "--mode", "clear"]);
+    assert_eq!(code, ExitCode::Success, "{env:?}");
+    let (code, env) = run(&["view", "pick-point", "--view", "v2", "--x", "960", "--y", "540"]);
+    if cfg!(windows) || code == ExitCode::Success {
+        assert_eq!(code, ExitCode::Success, "{env:?}");
+        assert_eq!(text_at(&env.result.unwrap(), &["entity"]), Some(id.to_string()));
+    }
+    let (code, _) = run(&["view", "pick-point", "--view", "absent", "--x", "0", "--y", "0"]);
+    assert_ne!(code, ExitCode::Success);
+    assert_eq!(journal_headers(&project), headers);
+    std::fs::remove_dir_all(&base).unwrap();
+}

@@ -158,8 +158,10 @@ const COLUMNS: [&str; 10] =
     ["char_id", "id", "name", "nominal", "measured", "deviation", "uncertainty", "decision", "decision_rule", "stage"];
 
 /// The columns of a template that resolved reports do not have yet.
-const ABSENT: [&str; 8] =
-    ["limits", "lower_limit", "upper_limit", "type", "evaluation_basis", "source_label", "run", "tag"];
+const ABSENT: [&str; 5] = ["type", "evaluation_basis", "source_label", "run", "tag"];
+
+/// The columns of a template for the limits, which reports have since 2026-12-13.
+const LIMITS: [&str; 3] = ["limits", "lower_limit", "upper_limit"];
 
 /// The columns of the template, as (key, title). A table that asks for anything else than these is not one of
 /// results by stage.
@@ -169,7 +171,7 @@ fn columns(payload: &Object) -> Result<Vec<(&str, &str)>, Refusal> {
         for column in list(payload, "columns")? {
             let column = object(column)?;
             let key = text(column, "key")?;
-            if !COLUMNS.contains(&key) && !ABSENT.contains(&key) {
+            if !COLUMNS.contains(&key) && !ABSENT.contains(&key) && !LIMITS.contains(&key) {
                 return Err("a column that the report does not have");
             }
             columns.push((key, text(column, "title")?));
@@ -198,8 +200,11 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     }
     let columns = columns(payload)?;
     let ids = columns.iter().any(|(key, _)| *key == "id");
-    let absent: Vec<_> = columns.into_iter().filter(|(key, _)| ABSENT.contains(key)).collect();
-    let mut titles: Vec<Shown> = ["Characteristic", "Nominal", "Result"].map(Shown::name).into();
+    let limits = rows.is_empty() || rows.iter().any(|row| row.contains_key("limits"));
+    let is_absent = |key: &str| ABSENT.contains(&key) || (!limits && LIMITS.contains(&key));
+    let absent: Vec<_> = columns.into_iter().filter(|(key, _)| is_absent(key)).collect();
+    let nominal = if limits { "Nominal and limits" } else { "Nominal" };
+    let mut titles: Vec<Shown> = ["Characteristic", nominal, "Result"].map(Shown::name).into();
     for (i, stage) in stages.iter().enumerate() {
         let CValue::Str(id) = stage else { return Err("a stage that is no text") };
         titles.push(Shown::name(&format!("Stage {}\n{id}", i + 1)));
@@ -215,16 +220,20 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         if ids || !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
             name = format!("{name}\n{}", text(row, "characteristic_id")?);
         }
-        let nominal = match member(row, "nominal")? {
-            CValue::Null => String::new(),
-            v => value(v, &mut notes, None)?,
-        };
+        let mut required: [String; RESULTS.len()] = Default::default();
+        required[0] = shown(row, "nominal", "", &mut notes)?;
+        if limits && member(row, "limits")? != &CValue::Null {
+            let of_row = object(member(row, "limits")?)?;
+            required[1] = shown(of_row, "lower", "min ", &mut notes)?;
+            required[2] = shown(of_row, "upper", "max ", &mut notes)?;
+        }
         let mut group: Vec<Vec<Shown>> = RESULTS
             .iter()
+            .zip(&required)
             .enumerate()
-            .map(|(i, (_, title))| {
-                let first = |s| if i == 0 { s } else { "" };
-                vec![Shown::name(first(&name)), Shown::whole(first(&nominal)), Shown::whole(title)]
+            .map(|(i, ((_, title), required))| {
+                let name = if i == 0 { &name } else { "" };
+                vec![Shown::name(name), Shown::whole(required), Shown::whole(title)]
             })
             .collect();
         for (of_stage, stage) in cells.iter().zip(stages) {
@@ -243,6 +252,14 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
     let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
     Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
+}
+
+/// The value `key` with `word` in front, or nothing if there is none.
+fn shown(o: &Object, key: &str, word: &str, notes: &mut Notes) -> Result<String, Refusal> {
+    match member(o, key)? {
+        CValue::Null => Ok(String::new()),
+        v => Ok(format!("{word}{}", value(v, notes, None)?)),
+    }
 }
 
 fn stage_results(of_stage: &Object, notes: &mut Notes) -> Result<[String; 4], Refusal> {

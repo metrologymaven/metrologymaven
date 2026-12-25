@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "version": "0.1.0",
+  "channel": "stable",
+  "commit": "ffffffffffffffffffffffffffffffffffffffff",
+  "apps": [
+    {
+      "id": "inspect",
+      "status": "ga"
+    }
+  ],
+  "venues": [
+    "host"
+  ],
+  "artefacts": [
+    {
+      "name": "SHA256SUMS",
+      "kind": "checksums",
+      "os": "any",
+      "arch": "any",
+      "tier": "1",
+      "size": "100",
+      "sha256": "sha256:29ea186e06f9b7ecfd59f533cb34b80ce6701ed7c0ab8136acded1c5c5045f1f",
+      "url": "https://releases.maven.example/v0.1.0/SHA256SUMS",
+      "signing_key_class": "release"
+    },
+    {
+      "name": "fid.msi",
+      "kind": "installer",
+      "os": "windows",
+      "arch": "x86_64",
+      "tier": 1,
+      "size": 101,
+      "sha256": "fd1f05862cf20550d2cba872fb8fed1008af3af8c2a37a27d1de7c4f27940b6c",
+      "url": "https://releases.maven.example/v0.1.0/fid.msi?source=site&lang=en",
+      "signing_key_class": "release"
+    }
+  ],
+  "release_date": "2026-10-18T12:34:56Z"
+}

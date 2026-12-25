@@ -1,0 +1,34 @@
+version = 1
+release = "v0.5.0-beta.1"
+review_record = "review.toml"
+material = ["handout.md"]
+devices = []
+
+[[hardware]]
+item = "Laptop"
+qty = 1
+
+[demo]
+example_project = "project"
+journal = "demo.journal"
+fid = "fid"
+
+[[file]]
+path = "project/example.txt"
+sha256 = "sha256:7972dc5523df8d86dfcdff9fa6dbc6d4724921ca6c535a01e46c1d5e6811cc02"
+
+[[file]]
+path = "demo.journal"
+sha256 = "sha256:2944133aae0c65f1f4114ca332c81897d1fdc84cea9ea9c8e89300fc4099f08d"
+
+[[file]]
+path = "handout.md"
+sha256 = "sha256:4219b3c5b4abb30c803f9e0fbe86e4d68f0194202c69d637424108079693846e"
+
+[[file]]
+path = "review.toml"
+sha256 = "sha256:fa0d09aa29b025e167f0ff47c906f24a3c0135508ec0b13628baeb07af33906a"
+
+[[file]]
+path = "fid"
+sha256 = "sha256:9e633480e9a64eb15c8b637691b4dad39e32fdcd2c578a780a04bb41307f203d"

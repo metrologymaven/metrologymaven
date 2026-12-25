@@ -25,10 +25,12 @@
 //! `fid_kunc::model::validate` (`contributor_invalid { findings }`).
 //!
 //! Shipped contributors: [`stylus`] (`uc:stylus-qual@1.0.0`, spec node
-//! `UNC.MODEL.CONTRIB.STYLUS`).
+//! `UNC.MODEL.CONTRIB.STYLUS`) and [`thermal`] (`uc:thermal@1.0.0` and
+//! `uc:thermal-no-scale@1.0.0`, spec node `UNC.MODEL.CONTRIB.THERM`).
 
 pub mod command;
 pub mod stylus;
+pub mod thermal;
 
 pub use command::{
     cli_params, declarations, invoke_cli, invoke_mcp, list_contributor, mcp_params, show_contributor, ContribCall,
@@ -552,10 +554,12 @@ impl SubGraph {
 ///    with `<instance_id>.`.
 /// 5. Canonicalize as an [`UncertaintyModel`] and validate through `fid_kunc::model::validate`
 ///    against `manifest`, returning `contributor_invalid { findings }` on any finding.
-/// 6. Check every node of a kernel operator whose parameters `contributor/v1` cannot
-///    express as ranges (today `unc.contrib.stylus_radius`, see [`stylus`]): its parameters
-///    must be ones the operator applies (`out_of_range` naming the parameter otherwise) and
-///    its input must have the distribution the operator's contract fixes (`bad_params`).
+/// 6. Check every node of a kernel operator whose rules `contributor/v1` cannot express.
+///    `unc.contrib.stylus_radius` (see [`stylus`]): its parameters must be ones the operator
+///    applies (`out_of_range` naming the parameter otherwise) and its input must have the
+///    distribution the operator's contract fixes (`bad_params`). `unc.contrib.thermal` (see
+///    [`thermal`]): every input needs a distribution from the caller, centred on the
+///    parameter's value (`bad_params`), never the template's placeholder spread.
 ///
 /// A distribution override ([`ParamInput::with_distribution`]) for a parameter whose valid
 /// range is a single value (`min == max`) is refused with `bad_params`: such a parameter fixes
@@ -683,6 +687,7 @@ pub(crate) fn expand_inner(
     let valid_model =
         validate(&expanded, manifest).map_err(|findings| ContribError::ContributorInvalid { findings })?;
     stylus::check_nodes(contributor, instance_id, params, valid_model.model())?;
+    thermal::check_nodes(contributor, instance_id, params, valid_model.model())?;
 
     Ok(SubGraph {
         contributor_id: contributor.id.clone(),

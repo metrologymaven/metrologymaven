@@ -421,10 +421,8 @@ pub(crate) fn eval_for(
     let value = evaluate_angle(&angle_input).map_err(EvalError::Angle)?;
 
     // 5. Enforce one record per (run, characteristic).
-    match store.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if store.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     // 6. Build and validate ResultRecord before emitting anything.

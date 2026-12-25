@@ -97,14 +97,34 @@ fn ac6_real_release_dir() {
     ] {
         let s = &steps[pos(id)];
         assert!(pos(id) < approval, "{id} must precede {SIGN_APPROVAL}");
-        assert_eq!(s.gates, vec![gate.to_string()], "{id}");
+        assert!(s.gates.iter().any(|g| g == gate), "{id}");
         for c in ["beta", "stable", "lts"] {
             assert!(s.channels.iter().any(|x| x == c), "{id} lacks {c}");
         }
     }
     // Only steps whose tool exists today are `available`; flipping a planned step fails here.
     let available: Vec<&str> = steps.iter().filter(|s| s.status == Status::Available).map(|s| s.id.as_str()).collect();
-    assert_eq!(available, ["tag-validate", "sbom", "sums"]);
+    assert_eq!(available, ["tag-validate", "sbom", "gates-summary", "gates-publication", "sums"]);
+    // Every gate in exactly the step that the spec page names; a step that drops one fails here.
+    let listed: Vec<(&str, Vec<&str>)> = steps
+        .iter()
+        .filter(|s| !s.gates.is_empty())
+        .map(|s| (s.id.as_str(), s.gates.iter().map(String::as_str).collect()))
+        .collect();
+    let want: Vec<(&str, Vec<&str>)> = vec![
+        ("build-packages", vec!["pkg-plan"]),
+        ("vuln-gate", vec!["qual-sbom"]),
+        ("platform-gate", vec!["plat-matrix"]),
+        ("evidence-complete", vec!["qual-evid", "krn-val"]),
+        ("threat-review-minor", vec!["qual-threat"]),
+        ("eu-venue-gate", vec!["qual-cra"]),
+        ("redteam-verdict", vec!["agent-redteam"]),
+        ("i18n-gate", vec!["i18n"]),
+        ("kernel-patch-gate", vec!["krn-xart"]),
+        ("lts-gate", vec!["lts"]),
+        ("os-sign", vec!["os-sign"]),
+    ];
+    assert_eq!(listed, want);
     // The spec's initial order (pinned here, not by runbook-check, so fixtures may differ).
     let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
@@ -128,6 +148,7 @@ fn ac6_real_release_dir() {
             "notes",
             "sign-approval",
             "os-sign",
+            "gates-publication",
             "sums",
             "sign-statements",
             "publish",

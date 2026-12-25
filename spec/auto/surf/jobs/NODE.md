@@ -19,7 +19,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # AUTO.SURF.JOBS: Progress, cancellation and honest timeouts for surfaces
@@ -48,6 +48,7 @@ A surface-side invocation tracker that every surface uses to submit a command, w
 - **REQ-AUTO.SURF.JOBS-004** While an accepted invocation runs, the tracker shall deliver every progress update the job publishes (fraction and stage label) to its subscriber in order.
 - **REQ-AUTO.SURF.JOBS-005** When the subscriber requests cancellation of an accepted invocation, the tracker shall send `job.cancel_job@1` for its job and report the job's final state.
 - **REQ-AUTO.SURF.JOBS-006** When a resend after `no_reply` returns the original result through the bus idempotency rule, the tracker shall report that result and not a second commit.
+- **REQ-AUTO.SURF.JOBS-007** When an invocation is submitted as a dry run, the tracker shall mark every attempt of it as a dry run.
 
 ## Acceptance criteria
 
@@ -57,11 +58,13 @@ A surface-side invocation tracker that every surface uses to submit a command, w
 - **AC-4** Given `FakeBus` publishing progress 0.1, 0.5, 1.0, then the subscriber receives exactly those three updates in order.
 - **AC-5** Given an accepted long job, when cancel is requested, then `job.cancel_job@1` is sent once and the outcome is `cancelled`.
 - **AC-6** (property) Over 10,000 random interleavings of accept, progress, finish, drop and timeout from `FakeBus` (seeded), the tracker never reports `not_run` after an acceptance was received.
+- **AC-7** Given an invocation submitted as a dry run that is waited for, cancelled and resent, then both submits are marked as a dry run, and neither the wait, the cancel nor another invocation is.
 
 ## Design
 
 - **Registry command(s):** uses `job.show_status@1` (R0), `job.wait_job@1` (R0), `job.cancel_job@1` (W1) from `CORE.JOB`.
 - **Data structures:** `Invocation { id, idempotency_key: Uuid (v7), command, state: Created|Sent|Accepted{job}|Finished(Envelope) }`; `trait BusTransport { send, recv }` so in-process, control-channel and host-protocol transports share the tracker.
+- **Dry run:** `BusRequest.dry_run`, set by `Tracker::submit_dry_run`. A transport that cannot ask its bus for a dry run must not send the request.
 - **Algorithm:** explicit state machine; timeouts from the caller's deadline; classification is a pure function of the state at the deadline.
 - **Errors:** `transport_closed`, `protocol_violation` (finish before accept), both mapped to envelope outcomes.
 - **Determinism:** N. Outcomes depend on wall-clock timing; the classification function itself is pure and tested exhaustively.

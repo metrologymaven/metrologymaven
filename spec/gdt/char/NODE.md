@@ -15,7 +15,7 @@ depends_on: [CORE, IO, UNC.UEC, UNC.DEC]
 cli: [fid gdt *-characteristic, fid gdt *-defaults-profile, fid gdt *-result]
 mcp: [gdt_*_characteristic, gdt_*_defaults_profile, gdt_*_result]
 journal: [gdt.*_characteristic, gdt.*_defaults_profile]
-updated: 2026-11-19
+updated: 2026-12-14
 ---
 
 # GDT.CHAR: Characteristic model, dialects and result records
@@ -51,7 +51,7 @@ Owns the data that every other GDT child reads and writes: the characteristic (a
 - **REQ-GDT.CHAR-003** When a plan or tenant default dialect exists, the system shall copy it into a new characteristic's governing spec explicitly at creation time, and the journal entry shall record that the value was inherited and from which level.
 - **REQ-GDT.CHAR-004** A defaults profile shall be immutable once published; any change shall produce a new version with a new digest, and existing characteristics shall keep referencing the version they were created with until a journaled command re-points them.
 - **REQ-GDT.CHAR-005** The characteristic model shall represent every QIF 3.0 feature-control-frame element listed in Scope (modifiers, composite segments up to the QIF maximum, simultaneous-requirement groups, datum references with modifiers) and shall round-trip them through QIF import and export without loss, verified against the IO round-trip corpus.
-- **REQ-GDT.CHAR-006** Every evaluation shall produce exactly one ResultRecord per characteristic per run containing all CONSTITUTION §5 minimum fields, plus the DMT row ID, operator-chain digest and DMT digest supplied by `GDT.RES`.
+- **REQ-GDT.CHAR-006** Every evaluation shall produce exactly one ResultRecord per characteristic per run containing all CONSTITUTION §5 minimum fields, plus the DMT row ID, operator-chain digest and DMT digest supplied by `GDT.RES`. A value that is read directly from an instrument is not an evaluation: its record has no DMT row and neither digest (`GDT.CHAR.RECORD` REQ-008).
 - **REQ-GDT.CHAR-007** The ResultRecord decision field shall be filled only from a decision returned by a UNC decision rule; if no rule is bound or UNC returns none, then the decision outcome shall be `NOT_DECIDABLE` with a reason code, and GDT shall never compute a conformance outcome itself.
 - **REQ-GDT.CHAR-008** The ResultRecord shall record `evaluation_basis` (`POINTS`, `FEATURES`, `RESULTS_ONLY` or `DIRECT_READING`) as declared by the evaluating child and shall never upgrade it.
 - **REQ-GDT.CHAR-009** A characteristic's identity (QPId where QIF provides a slot, otherwise the `fx:qpid` extension) shall remain unchanged across edits, re-evaluation and re-export.

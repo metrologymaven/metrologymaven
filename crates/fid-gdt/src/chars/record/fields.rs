@@ -22,6 +22,14 @@ fn invalid(field: &'static str) -> RecordError {
     RecordError::InvalidField { field }
 }
 
+/// The grammar of a run and a stage ID.
+fn is_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= MAX_RUN_ID_LEN
+        && b.first().is_some_and(u8::is_ascii_alphanumeric)
+        && b.iter().all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+}
+
 /// A run ID: 1 to 128 bytes, first byte `[A-Za-z0-9]`, the rest `[A-Za-z0-9._:-]` (the
 /// characteristic-ID grammar).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,16 +38,7 @@ pub struct RunId(String);
 impl RunId {
     /// Parses a run ID (`invalid_field{run}`).
     pub fn parse(s: &str) -> Result<RunId, RecordError> {
-        let b = s.as_bytes();
-        let ok = !b.is_empty()
-            && b.len() <= MAX_RUN_ID_LEN
-            && b[0].is_ascii_alphanumeric()
-            && b.iter().all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'));
-        if ok {
-            Ok(RunId(s.to_owned()))
-        } else {
-            Err(invalid("run"))
-        }
+        is_id(s).then(|| RunId(s.to_owned())).ok_or(invalid("run"))
     }
 
     /// The ID text.
@@ -49,6 +48,29 @@ impl RunId {
 }
 
 impl fmt::Display for RunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The ID of a stage, one of the parts measured in a run (`CORE.PRJ.STAGE`). The grammar is that of
+/// [`RunId`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StageId(String);
+
+impl StageId {
+    /// Parses a stage ID (`invalid_field{stage}`).
+    pub fn parse(s: &str) -> Result<StageId, RecordError> {
+        is_id(s).then(|| StageId(s.to_owned())).ok_or(invalid("stage"))
+    }
+
+    /// The ID text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for StageId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -138,6 +160,12 @@ impl Quantity {
         }
         let unit = fid_kunc::statement::UNITS.iter().copied().find(|u| *u == unit).ok_or(invalid("unit"))?;
         Ok(Quantity { value, unit })
+    }
+
+    /// The SI value of a typed literal, in `unit`: the one rounding of `CORE.BUS.UNIT`. A zero has
+    /// no sign here, so `-0.00 mm` is zero.
+    pub fn from_normalised(n: &fid_bus::unit::Normalised, unit: &str) -> Result<Quantity, RecordError> {
+        Quantity::new(if n.literal().value().is_zero() { 0.0 } else { n.si() }, unit)
     }
 
     /// The value.

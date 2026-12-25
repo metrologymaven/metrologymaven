@@ -22,6 +22,10 @@
 //!   result comes from the caller's principal or from an event body: principal kinds are the
 //!   verified entry headers', owners the origin-bound branch table's.
 //!
+//! - [`HistoryHandler`], [`run_history`] and [`register_history`] (module `history`):
+//!   `journal.verify_chain@1` and `journal.list_entries@1` (spec node `CORE.JRN.CHAIN.VERIFY`, R0),
+//!   reading the journal from a [`HistorySource`]; [`read_bus_error`] maps their refusals.
+//!
 //! - [`PromoteHandler`], [`run_promote`] and [`register_promote`] (module `promote`):
 //!   `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
 //!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`), the person/agent
@@ -44,17 +48,19 @@ use fid_journal::branch::{
     EventSource, CREATE_BRANCH, LIST_BRANCHES, MAIN, PROTECT_BRANCH, SET_BRANCH_COEDITING,
 };
 use fid_journal::diff::{BranchDiff, CancelFlag, DiffError, DiffOptions};
-use fid_journal::verify::ReadError;
 use fid_types::Digest;
 use fid_types::SideEffect;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod history;
 mod promote;
 mod supersede;
 mod undo;
 
+pub use history::{read_bus_error, register_history, run_history, HistoryHandler, HistoryOp, HistorySource};
 pub use promote::{parse_params, promote_bus_error, register_promote, run_promote, PromoteHandler, PromoteWiring};
 pub use supersede::{
     entry_for_call, parse_supersede, register_supersede, run_supersede, supersede_bus_error, SupersedeHandler,
@@ -67,20 +73,21 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Contract: [`BranchSource::branches`] is `Branches::replay` over the branch events of every
 /// committed entry, in append order, each with its entry's origin (`EntryOrigin`: the entry's
 /// principal kind, command, class, branch and adding stage, as the entry records them), and
-/// the heads from the head cache. It covers every committed entry whatever later head moves
+/// each branch's head is its last entry. It covers every committed entry whatever later head moves
 /// or undo did: a branch, once created or protected, stays.
 ///
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check
 /// the payload's events against the verified header's `events_commit` (`CORE.JRN.ENTRY`)
 /// before folding them, and must refuse (`internal/invariant_violated`) an entry whose payload
-/// does not reproduce it. No wiring exists yet; this is a requirement on it. An entry whose payload was removed contributes no events, so after
-/// payload removal the table keeps only what the wiring can prove (`CORE.JRN.BR.DIFF` AC-3 is
-/// met for the diff's own reads, not yet for this table; follow-up with the bus wiring).
+/// does not reproduce it. `fid_journal::replay_branches_store` does all of this. An entry whose payload was
+/// removed contributes no events, so after payload removal the table keeps only what can be proved
+/// (`CORE.JRN.BR.DIFF` AC-3 is met for the diff's own reads, not for this table).
 pub trait BranchSource: Send + Sync {
     /// The current branch table.
-    fn branches(&self) -> Result<Branches, String>;
-    /// Whether `head` is an entry hash of this project.
-    fn is_head(&self, head: &Digest) -> bool;
+    fn branches(&self) -> Result<Branches, BusError>;
+    /// Whether `head` is an entry hash of this project. A journal that cannot be read is an error,
+    /// not an unknown head.
+    fn is_head(&self, head: &Digest) -> Result<bool, BusError>;
 }
 
 /// The bus error of a planner refusal: same code, same reason (catalogue v3).
@@ -161,13 +168,20 @@ pub fn run(
 ) -> Result<(Vec<Event>, CValue), BusError> {
     let kind = ctx.principal().kind();
     let actor = Actor::of(kind);
-    let mut b = source.branches().map_err(|e| invariant(&format!("branch table: {e}")))?;
-    let is_head = |d: &Digest| source.is_head(d);
+    let mut b = source.branches()?;
+    let unread = RefCell::new(None);
+    let is_head = |d: &Digest| {
+        source.is_head(d).unwrap_or_else(|e| {
+            *unread.borrow_mut() = Some(e);
+            false
+        })
+    };
     let (event, name) = match op {
         Op::List => return Ok((Vec::new(), b.to_value())),
         Op::Create => {
             let name = text(params, "name")?;
-            (Some(plan_create(&b, actor, name, text(params, "from")?, &is_head).map_err(|e| to_bus_error(&e))?), name)
+            let planned = plan_create(&b, actor, name, text(params, "from")?, &is_head);
+            (Some(planned.map_err(|e| unread.take().unwrap_or_else(|| to_bus_error(&e)))?), name)
         }
         Op::Protect => {
             let name = text(params, "branch")?;
@@ -224,11 +238,21 @@ impl fmt::Debug for BranchHandler {
 }
 
 impl Handler for BranchHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run(self.op, self.source.as_ref(), params.value(), ctx)?.0)
+        let (events, result) = run(self.op, self.source.as_ref(), params.value(), ctx)?;
+        Ok((events, Some(result)))
     }
 }
 
@@ -272,18 +296,7 @@ pub fn diff_bus_error(e: &DiffError) -> BusError {
         DiffError::Corrupt(_) | DiffError::Tampered(_) => BusError::Internal(InternalReason::InvariantViolated, d),
         DiffError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         DiffError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
-        DiffError::Read(r) => match r {
-            ReadError::UnknownStream(_) => BusError::NotFound(NotFoundReason::UnknownStream, d),
-            ReadError::UnknownBranch(_) => BusError::NotFound(NotFoundReason::UnknownBranch, d),
-            ReadError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
-            ReadError::BadParam(_) => BusError::Validation(ValidationReason::Schema, d),
-            ReadError::BadToken => BusError::Validation(ValidationReason::BadToken, d),
-            ReadError::StaleToken => BusError::Validation(ValidationReason::StaleToken, d),
-            ReadError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
-            ReadError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
-            ReadError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
-            ReadError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
-        },
+        DiffError::Read(r) => read_bus_error(r),
     }
 }
 
@@ -297,7 +310,7 @@ pub fn run_diff(
 ) -> Result<CValue, BusError> {
     let source = text(params, "source")?;
     let target = text(params, "target")?;
-    let table = branches.branches().map_err(|e| invariant(&format!("branch table: {e}")))?;
+    let table = branches.branches()?;
     let token = ctx.cancel().clone();
     let cancel: CancelFlag = Arc::new(move || token.is_cancelled());
     // Agents (MCP) get lower bounds; the kind is the principal the bus derived for the call.
@@ -324,12 +337,21 @@ impl fmt::Debug for DiffHandler {
 }
 
 impl Handler for DiffHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        run_diff(self.branches.as_ref(), self.journal.as_ref(), params.value(), ctx)?;
-        Ok(Vec::new())
+        let diff = run_diff(self.branches.as_ref(), self.journal.as_ref(), params.value(), ctx)?;
+        Ok((Vec::new(), Some(diff)))
     }
 }
 

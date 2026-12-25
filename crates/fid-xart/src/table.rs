@@ -10,7 +10,7 @@
 //! ```
 //!
 //! `result_digest` is the SHA-256 of the artifact's whole stdout for the call: the canonical
-//! `KernelResult` envelope (exit 0) or the `{"error":"<code>"}` object (exit 1). Two artifacts
+//! `KernelResult` envelope (exit 0) or the object of the error with its reason (exit 1). Two artifacts
 //! agree on a call exactly when they wrote the same bytes with the same exit code.
 
 use fid_canon::CValue;

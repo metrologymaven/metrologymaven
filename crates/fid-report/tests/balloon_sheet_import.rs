@@ -1,6 +1,7 @@
-//! Acceptance and integration tests for `RPT.BALLOON.SHEET.IMPORT` (`fid_report::balloon::sheet`, AC-1..AC-6).
+//! Acceptance and integration tests for `RPT.BALLOON.SHEET.IMPORT` (`fid_report::balloon::sheet`, AC-1..AC-6; AC-7 is in `balloon_sheet_carry.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +23,7 @@ impl Hooks for NoHooks {
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_project::Uuid;
 use fid_replay::ReplayOutcome;
+use fid_report::balloon::register::{BalloonRegister, RegisterSink};
 use fid_report::balloon::sheet::{
     add_drawing_balloon, command_defs, digest_bytes, execute, list_drawing_balloon, list_drawing_value, replay_exact,
     set_size_drawing_balloon, AddDrawingParams, CasDrawingBlobs, DeterministicV7Gen, DrawingEvent, DrawingStore,
@@ -155,9 +157,12 @@ fn ac2_and_ac6_nodpi_png_needs_size_set_dpi_and_exact_replay() {
     assert_eq!(store.bounds(sheet_id), None);
     assert_eq!(store.image(sheet_id), res.sheets[0].image);
 
+    let (mut register, chars) = (BalloonRegister::new(), BTreeSet::new());
+    let none = RegisterSink { register: &mut register, chars: &chars };
     // Set DPI to 300: 64 * 2540 / 300 = 541.866.. -> 542; 48 * 2540 / 300 = 406.4 -> 406.
     let sized = set_size_drawing_balloon(
         &mut store,
+        &none,
         &SetSizeParams { sheet: sheet_id, size: SizeSpec::Dpi { x: 300, y: 300 } },
     )
     .expect("set dpi 300");
@@ -169,9 +174,12 @@ fn ac2_and_ac6_nodpi_png_needs_size_set_dpi_and_exact_replay() {
     assert_eq!(store.journal().len(), 2);
 
     // Also verify aspect-preserving Width spec: width = 16000 cmm -> height = 16000 * 48 / 64 = 12000 cmm.
-    let sized2 =
-        set_size_drawing_balloon(&mut store, &SetSizeParams { sheet: sheet_id, size: SizeSpec::Width { cmm: 16_000 } })
-            .expect("set width 16000");
+    let sized2 = set_size_drawing_balloon(
+        &mut store,
+        &none,
+        &SetSizeParams { sheet: sheet_id, size: SizeSpec::Width { cmm: 16_000 } },
+    )
+    .expect("set width 16000");
     assert_eq!((sized2.width_cmm, sized2.height_cmm), (16_000, 12_000));
     assert_eq!(store.journal().len(), 3);
 
@@ -375,10 +383,11 @@ fn ac5_js_action_pdf_succeeds_with_warning_visible_in_list() {
 #[test]
 fn registry_command_defs_validate_params_and_results_and_dry_run() {
     let defs = command_defs().expect("command_defs must validate");
-    assert_eq!(defs.len(), 3);
+    assert_eq!(defs.len(), 4);
     assert_eq!(defs[0].id.as_str(), "report.add_drawing_balloon");
     assert_eq!(defs[1].id.as_str(), "report.list_drawing_balloon");
     assert_eq!(defs[2].id.as_str(), "report.set_size_drawing_balloon");
+    assert_eq!(defs[3].id.as_str(), "report.carry_drawing_balloon");
 
     let add_params_schema = Compiled::compile(&defs[0].params_schema).expect("compile add params schema");
     let add_result_schema = Compiled::compile(&defs[0].result_schema).expect("compile add result schema");
@@ -393,15 +402,18 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
     let mut store = DrawingStore::new();
     let part_rev = part_rev_id(6);
 
+    let (mut register, chars) = (BalloonRegister::new(), BTreeSet::new());
+    let none = RegisterSink { register: &mut register, chars: &chars };
     // Dry-run does not mutate store or CAS.
     let dry_json = format!(
         r#"{{"part_rev":"{part_rev}","file":"root://drawings/nodpi.png","drawing_number":"D-600","revision_label":"A","dry_run":true}}"#
     );
     let dry_params = fid_canon::parse(dry_json.as_bytes()).expect("json");
-    assert!(add_params_schema.evaluate(&dry_params, &NoHooks).is_ok());
+    // `dry_run` comes from the host, not from the caller: the CLI has a flag of that name.
+    assert!(add_params_schema.evaluate(&dry_params, &NoHooks).is_err());
     {
         let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
-        let dry_res = execute(ADD_DRAWING_BALLOON, &dry_params, &mut store, &mut env).expect("dry-run ok");
+        let dry_res = execute(ADD_DRAWING_BALLOON, &dry_params, &mut store, &none, &mut env).expect("dry-run ok");
         assert!(add_result_schema.evaluate(&dry_res, &NoHooks).is_ok());
     }
     assert_eq!(store.journal().len(), 0);
@@ -415,7 +427,7 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
     assert!(add_params_schema.evaluate(&add_params, &NoHooks).is_ok());
     let add_res = {
         let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
-        execute(ADD_DRAWING_BALLOON, &add_params, &mut store, &mut env).expect("live add ok")
+        execute(ADD_DRAWING_BALLOON, &add_params, &mut store, &none, &mut env).expect("live add ok")
     };
     assert!(add_result_schema.evaluate(&add_res, &NoHooks).is_ok());
 
@@ -438,7 +450,7 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
     assert!(size_params_schema.evaluate(&size_params, &NoHooks).is_ok());
     let size_res = {
         let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
-        execute(SET_SIZE_DRAWING_BALLOON, &size_params, &mut store, &mut env).expect("set size ok")
+        execute(SET_SIZE_DRAWING_BALLOON, &size_params, &mut store, &none, &mut env).expect("set size ok")
     };
     assert!(size_result_schema.evaluate(&size_res, &NoHooks).is_ok());
 
@@ -446,7 +458,7 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
     assert!(list_params_schema.evaluate(&list_params, &NoHooks).is_ok());
     let list_res = {
         let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
-        execute(LIST_DRAWING_BALLOON, &list_params, &mut store, &mut env).expect("list ok")
+        execute(LIST_DRAWING_BALLOON, &list_params, &mut store, &none, &mut env).expect("list ok")
     };
     assert!(list_result_schema.evaluate(&list_res, &NoHooks).is_ok());
     let _ = list_drawing_value(&list_drawing_balloon(&store, &ListDrawingParams { part_rev: None }));

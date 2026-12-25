@@ -12,8 +12,9 @@
 //!   opening a project by handle or raw path, and the [`HostTransport`] handed to a surface;
 //! - [`presence`]: the source scan that keeps unlisted `HumanPresence` implementations out of
 //!   shipped code;
-//! - the `fid` executable (bin target `fid`), moved here from `fid-cli`, which keeps today's
-//!   behaviour until `fid-cli` takes transports (`AUTO.CLI.TARGET.SELECT`, `.HEADLESS`).
+//! - [`HostConnector`]: the targets of the command line (`AUTO.CLI.TARGET.HEADLESS`) over the
+//!   in-process host;
+//! - the `fid` executable (bin target `fid`).
 //!
 //! Surfaces never compose a bus: `fid-cli` and `fid-mcp` link no CORE crate but the bus API
 //! (REQ-CORE.BUS.LINT-004). No principal kind, identity or upgrade is read from environment
@@ -21,11 +22,20 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
+mod cli;
 mod compose;
 mod host;
+pub mod inspection;
+mod interop;
 pub mod presence;
+mod quality;
+mod quality_io;
+mod reads;
+pub mod scan;
 mod sources;
+mod views;
 
+pub use cli::{workspace_tree, HostConnector};
 pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
@@ -34,7 +44,10 @@ pub use host::{
     port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
     InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
+pub use interop::TreeSnapshot;
+pub use reads::Commands;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
-    HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
+    Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
+pub use views::interactive::{DisplayFrame, Displays};

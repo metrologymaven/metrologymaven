@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-accept]
+built_pr: 933
 satisfies: [REQ-FLOW.RUNNER-005, REQ-FLOW.RUNNER-006, REQ-FLOW.RUNNER-007, REQ-FLOW.RUNNER-011]
 covers: []
 depends_on: [FLOW.RUNNER.PKG, FLOW.RUNNER.VERDICT]

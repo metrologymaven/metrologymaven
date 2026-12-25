@@ -12,10 +12,10 @@ claimed_by:
 satisfies: [REQ-CORE.PRJ-006, REQ-CORE.PRJ-007, REQ-CORE.PRJ-008, REQ-CORE.PRJ-011]
 covers: [GOM.PRJ.03, PW.PRJ.03]
 depends_on: [CORE.BUS.PIPE, CORE.PRJ.CONT]
-cli: [fid project list-elements, fid project describe-element, fid project create-group, fid project move-element, fid project rename-element, fid project set-visibility]
-mcp: [project_list_elements, project_describe_element, project_create_group, project_move_element, project_rename_element, project_set_visibility]
+cli: [fid project list-elements, fid project describe-element, fid project create-group, fid project move-element, fid project rename-element, fid project set-visibility, fid project show-value]
+mcp: [project_list_elements, project_describe_element, project_create_group, project_move_element, project_rename_element, project_set_visibility, project_show_value]
 journal: [project.create_group@1, project.move_element@1, project.rename_element@1, project.set_visibility@1]
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # CORE.PRJ.TREE: Element tree, element states and type registration
@@ -49,6 +49,7 @@ Holds every element of a project in one tree: its registered type, its parent gr
 - **REQ-CORE.PRJ.TREE-005** If a move would make a group its own ancestor, then the element tree shall reject it with a typed `hierarchy` error.
 - **REQ-CORE.PRJ.TREE-006** Grouping, moving, renaming and visibility changes shall be registry commands of side-effect class W2, and list and describe shall be R0.
 - **REQ-CORE.PRJ.TREE-007** Element names shall be typed as untrusted text and shall not be required to be unique; identity shall be the element ID only.
+- **REQ-CORE.PRJ.TREE-008** The value that an element has in a live stage shall be readable through a registry command of side-effect class R0.
 
 ## Interfaces
 
@@ -71,3 +72,4 @@ MODEL (element record and states), TYPES (type registration), GROUP (groups and 
 | CORE.PRJ.TREE.MODEL | Element record, states, state view and type registry (leaf) | 001 003 004 007 | GOM.PRJ.03, PW.PRJ.03 |
 | CORE.PRJ.TREE.GROUP | Groups, move, rename and visibility commands (leaf) | 005 006 007 | none |
 | CORE.PRJ.TREE.QUERY | List and describe queries at scale (leaf) | 002 006 | GOM.PRJ.03, PW.PRJ.03 |
+| CORE.PRJ.TREE.VALUE | Show the value of an element (leaf) | 008 | none |

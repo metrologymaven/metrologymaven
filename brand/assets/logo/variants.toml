@@ -1,0 +1,72 @@
+# Planned files, relative to the asset pack root.
+name_accepted = false
+
+[[variant]]
+path = "logo/master-light.svg"
+kind = "vector"
+theme = "light"
+
+[[variant]]
+path = "logo/raster/32-light.png"
+kind = "raster"
+size_px = 32
+theme = "light"
+
+[[variant]]
+path = "logo/raster/64-light.png"
+kind = "raster"
+size_px = 64
+theme = "light"
+
+[[variant]]
+path = "logo/raster/128-light.png"
+kind = "raster"
+size_px = 128
+theme = "light"
+
+[[variant]]
+path = "logo/raster/256-light.png"
+kind = "raster"
+size_px = 256
+theme = "light"
+
+[[variant]]
+path = "logo/raster/512-light.png"
+kind = "raster"
+size_px = 512
+theme = "light"
+
+[[variant]]
+path = "logo/master-dark.svg"
+kind = "vector"
+theme = "dark"
+
+[[variant]]
+path = "logo/raster/32-dark.png"
+kind = "raster"
+size_px = 32
+theme = "dark"
+
+[[variant]]
+path = "logo/raster/64-dark.png"
+kind = "raster"
+size_px = 64
+theme = "dark"
+
+[[variant]]
+path = "logo/raster/128-dark.png"
+kind = "raster"
+size_px = 128
+theme = "dark"
+
+[[variant]]
+path = "logo/raster/256-dark.png"
+kind = "raster"
+size_px = 256
+theme = "dark"
+
+[[variant]]
+path = "logo/raster/512-dark.png"
+kind = "raster"
+size_px = 512
+theme = "dark"

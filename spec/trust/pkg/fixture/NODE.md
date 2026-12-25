@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-21
+updated: 2026-12-14
 ---
 
 # TRUST.PKG.FIXTURE: Published package spec and conformance fixtures
@@ -102,7 +102,7 @@ If the CONTENT leaves choose other shapes, `make_golden.py` follows them and the
 - Two signatures are two envelopes, `signatures/0.dsse.json` (P-256) and `signatures/1.dsse.json` (Ed25519), each over a signature statement whose single subject is `statement.json` (the multi-signer form `TRUST.SIGN.TROOT` checks), not one envelope with two signatures.
 - The predicate schema is `schema/statement-1.json` (the whole statement with its predicate).
 - The run-conformance protocol: the reader is called as `READER ARG ... <package>` and prints `{"result":"accepted"}` or `{"result":"rejected","error_code":...,"reason":...}`.
-- The drift check (`fixtures/pkg/check_spec_drift.py`) also compares reason tags and manifest/statement fields, not only error codes.
+- The drift check (`fixtures/pkg/check_spec_drift.py`) also compares reason tags, the fields of the manifest and of the statement, and the folders of members, not only error codes.
 - Performance: full regeneration and check take about 3 s locally.
 
 ## Children

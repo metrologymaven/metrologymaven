@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.MID). Cite designators and clause numbers only; never paste standards text.
+id = "construct.bisect.planes@1.0.0"
+title = "Bisector of two planes"
+method = "Returns the plane along the sum (acute) or difference (obtuse) of the aligned normals, through the line of intersection."
+applicability = "Two planes that are not parallel. The required parameter branch is acute or obtuse."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.MID (midpoint, mid-plane, symmetry element and bisector).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Planes parallel within thresholds.angular fail with Undefined(parallel).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/mid-v1/bisect_planes.tsv and 400 nearly parallel pairs in bisect_near.tsv, checked on x86-64, ARM64 and wasm32."

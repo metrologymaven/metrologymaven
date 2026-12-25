@@ -88,13 +88,17 @@ fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
 }
 
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of
-/// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO` and
-/// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER` (handlers in `fid-journal-cmd`).
+/// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO`,
+/// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, `journal.verify_chain@1` and
+/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, and the undo commands of
+/// `CORE.JRN.UNDO.MOVE` (handlers in `fid-journal-cmd`).
 fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_journal::branch::command_defs()?;
     defs.extend(fid_journal::diff::command_defs()?);
     defs.extend(fid_journal::promote::command_defs()?);
     defs.extend(fid_journal::supersede::command_defs()?);
+    defs.extend(fid_journal::verify::command_defs()?);
+    defs.extend(fid_journal::undo::command_defs()?);
     Ok(defs)
 }
 
@@ -111,14 +115,26 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
 /// RPT.MODEL.TMPL.VER (`report.save_template@1`, `report.apply_template@1`,
 /// `report.show_template@1`, `report.list_template@1`), the six balloon register commands
-/// of RPT.BALLOON.REG (`report.add_balloon@1` ... `report.list_balloon@1`), the two
+/// of RPT.BALLOON.REG (`report.add_balloon@1` ... `report.list_balloon@1`), the four
+/// drawing commands of RPT.BALLOON.SHEET (`report.add_drawing_balloon@1`,
+/// `report.list_drawing_balloon@1`, `report.set_size_drawing_balloon@1`,
+/// `report.carry_drawing_balloon@1`), `report.check_gauge@1` of RPT.BALLOON.GAUGE,
+/// `report.set_drawing_balloon@1` of RPT.BALLOON.BLOCK, the two
 /// page-setup commands of RPT.DESIGN.PAGE (`report.set_page_layout@1`,
 /// `report.show_page_layout@1`) and the block placement command of RPT.DESIGN.PLACE.FRAME
 /// (`report.move_block_layout@1`).
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
     defs.extend(fid_report::tmpl::ver::command_defs()?);
+    defs.extend(fid_report::style::commands::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
+    defs.extend(fid_report::balloon::char::command_defs()?);
+    defs.extend(fid_report::balloon::auto_propose::command_defs()?);
+    defs.extend(fid_report::balloon::entry::command_defs()?);
+    defs.extend(fid_report::balloon::sheet::command_defs()?);
+    defs.extend(fid_report::balloon::gauge::command_defs()?);
+    defs.extend(fid_report::balloon::auto_export::command_defs()?);
+    defs.extend(fid_report::balloon::block::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
     Ok(defs)
@@ -136,29 +152,59 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 22] = [
+/// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
+pub const SOURCES: [Source; 37] = [
+    Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
-    Source { krate: "fid-align", defs: fid_align::command_defs },
+    Source {
+        krate: "fid-align",
+        defs: || {
+            let mut defs = fid_align::command_defs()?;
+            defs.extend(fid_align::workspace::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
+    Source { krate: "fid-catalog", defs: fid_catalog::commands::definitions },
+    Source {
+        krate: "fid-construct-cmd",
+        defs: || {
+            let mut defs = fid_construct_cmd::command_defs()?;
+            defs.extend(fid_construct_cmd::compound::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-dep", defs: dep_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
+    Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
+    Source { krate: "fid-inbox", defs: fid_view_defs::inbox_commands },
+    Source { krate: "fid-io-cad-export", defs: fid_io_cad_export::stepw::command_defs },
+    Source { krate: "fid-io-mesh", defs: fid_io_mesh::command_defs },
+    Source { krate: "fid-io-res", defs: fid_io_res::exchange::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
     Source { krate: "fid-ors", defs: fid_ors::command_defs },
+    Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
+    Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },
     Source { krate: "fid-program-rec", defs: program_rec_defs },
     Source { krate: "fid-project-cmd", defs: fid_project_cmd::command_defs },
+    Source { krate: "fid-qif", defs: fid_qif::json::cmd::command_defs },
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
+    Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
+    Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
+    Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
     Source { krate: "fid-unc-inst", defs: fid_unc_inst::command_defs },
+    Source { krate: "fid-view", defs: fid_view_defs::interaction::view_commands },
 ];
 
 /// A crate's settings function, generated by `fid_store::fid_settings!`.
@@ -185,10 +231,12 @@ impl fmt::Debug for SettingsSource {
 /// rotation settings `journal.activity_log_*` (CORE.JRN.STREAM.ALOG); `fid-report` the report
 /// designer grid pitch `report.grid_pitch` (RPT.DESIGN.PLACE.FRAME); `fid-store` the telemetry
 /// consent record `privacy.telemetry_consent` (CORE.STO.PRIV).
-pub const SETTINGS_SOURCES: [SettingsSource; 5] = [
+pub const SETTINGS_SOURCES: [SettingsSource; 7] = [
     SettingsSource { krate: "fid-bus", settings: fid_bus::policy::fs::fs_settings },
+    SettingsSource { krate: "fid-capture", settings: fid_view_defs::redaction_settings },
     SettingsSource { krate: "fid-catalog", settings: fid_catalog::catalog_settings },
     SettingsSource { krate: "fid-journal", settings: fid_journal::stream::activity_settings },
+    SettingsSource { krate: "fid-render", settings: fid_view_defs::point_settings },
     SettingsSource { krate: "fid-report", settings: fid_report::layout::frame::report_settings },
     SettingsSource { krate: "fid-store", settings: fid_store::privacy::privacy_settings },
 ];
@@ -216,8 +264,10 @@ impl fmt::Debug for QuantitySource {
 pub const KINDS_FORMAT: &str = "fid-quantity-kinds/1";
 
 /// Every crate on main that publishes quantity kinds, sorted by crate name; the merge order.
-pub const QUANTITY_SOURCES: [QuantitySource; 1] =
-    [QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue }];
+pub const QUANTITY_SOURCES: [QuantitySource; 2] = [
+    QuantitySource { krate: "fid-construct-cmd", kinds: fid_construct_cmd::compound::area_units },
+    QuantitySource { krate: "fid-jobs", kinds: fid_jobs::quantity_catalogue },
+];
 
 /// Why the build failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,4 +492,12 @@ pub fn settings(sources: &[SettingsSource], catalogue: &dyn QuantityCatalogue) -
 /// `manifest()` is `settings-manifest.json`.
 pub fn workspace_settings(catalogue: &Catalogue) -> Result<SettingsRegistry, BuildError> {
     settings(&SETTINGS_SOURCES, catalogue)
+}
+
+/// Application command metadata only. Keep the acceptance runner out of the service layer.
+pub fn accept_defs() -> Result<Vec<CommandDef>, DefError> {
+    let CValue::Arr(a) = fid_canon::parse(include_bytes!("accept.json")).map_err(|_| DefError::Json("accept"))? else {
+        return Err(DefError::Json("accept"));
+    };
+    a.into_iter().map(CommandDef::from_value).collect()
 }

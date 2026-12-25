@@ -28,7 +28,7 @@ use fid_store::{OpenMode, ProjectLocation, Store, Value};
 use fid_types::{Determinism, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -492,8 +492,7 @@ fn bounds_are_refusals_not_success() {
     assert!(matches!(verify_model(&base, &opts), Err(ReadError::InputLimit(_))));
     let opts = VerifyOptions { max_blobs: 19, ..VerifyOptions::default() };
     assert!(matches!(verify_model(&base, &opts), Err(ReadError::InputLimit(_))));
-    let cancel = Arc::new(AtomicBool::new(true));
-    let opts = VerifyOptions { cancel: Some(cancel), ..VerifyOptions::default() };
+    let opts = VerifyOptions { cancel: Some(Arc::new(|| true)), ..VerifyOptions::default() };
     assert_eq!(verify_model(&base, &opts), Err(ReadError::Cancelled));
 
     // A header declared over the bound is not parsed.

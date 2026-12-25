@@ -16,6 +16,7 @@ repository.workspace = true
 # fid-kci (its portable FIPS 180-4 SHA-256), fid-num (KNP-1 transcendentals and total
 # order) and fid-types (the shared `sha256:` Digest wire form).
 [dependencies]
+fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }

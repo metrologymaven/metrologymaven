@@ -1,0 +1,21 @@
+fid-verify 0.0.0-test, report 1.0.0
+ERROR (exit code 64)
+package     format 1.0.0, tier points, 12 files, 12 not intact
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}0
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}1
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}2
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}3
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}4
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}5
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}6
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}7
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}8
+  digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}9
+  ... and 2 more
+signatures  1 of 1 valid and trusted
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+chain       VALID, 12 entries verified, 3 of 3 results linked, 0 checkpoints
+replay      not requested
+limitations
+  - signing time is signer-asserted
+  - replay was not requested: the results were not computed again

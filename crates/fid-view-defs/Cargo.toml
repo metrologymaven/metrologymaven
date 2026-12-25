@@ -1,0 +1,24 @@
+[package]
+name = "fid-view-defs"
+description = "Proposal inbox and capture setting declarations shared by the registry collector and viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Pure view projections can use the command schema on WASI without linking
+# the native settings database. The registry collector retains every setting.
+[features]
+default = ["settings"]
+settings = ["dep:fid-store"]
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-registry = { path = "../fid-registry" }
+fid-store = { path = "../fid-store", optional = true }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

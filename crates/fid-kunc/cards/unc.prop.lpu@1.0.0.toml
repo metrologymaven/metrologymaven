@@ -1,0 +1,19 @@
+# Spec card (UNC.PROP.LPU.COMB). Cite designators and clause numbers only; never paste standards text.
+id = "unc.prop.lpu@1.0.0"
+title = "Linear propagation of uncertainty through a model graph"
+method = "The model is evaluated once, every input at the expectation of its distribution. The sensitivity of each output to each input is chained from the analytic Jacobians of the operators, in the topological order of the graph with ties by node ID. With w_i = c_i * u_i, the variance is the sum of w_i^2 over all inputs and of 2 * rho_ij * w_i * w_j over the pairs of every correlation group, products split exactly and added in a fixed order (fid-num red::sum, no FMA). u_c is its square root and U = k * u_c. k is fixed, or the two-sided quantile of Student's t for the effective degrees of freedom 1 / sum((v_g / v)^2 / nu_g) over the independent parts, where a correlation group is one part with the smallest degrees of freedom of its members and the sum of the sizes of their parts as its share, a lower bound if parts work against each other. A kink of an operator nearer than kink_factor times the standard uncertainty of the value it is in raises the flag lpu_not_applicable."
+applicability = "Models that are close to linear over the uncertainty of their inputs. Terms of higher order are left out, and where a sensitivity vanishes at the estimates (a product with a factor of zero) that can be the larger part: validate with a propagation of distributions. A fixed k claims no coverage probability. The degrees of freedom are those the caller declares. Kinks are only known where the derivative of an operator reports them. The Welch-Satterthwaite formula assumes independent parts."
+references = [
+  "JCGM 100:2008, clause 5 (combined standard uncertainty) [unverified: clause numbering]",
+  "JCGM 100:2008, Annex G (effective degrees of freedom, coverage factor) [unverified: annex numbering]",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A profile field out of range returns invalid_profile{field}.",
+  "Degrees of freedom that are not a number of at least 1, for no input, given twice or other than those of a scaled-t input return invalid_dof{input, reason}; with Welch-Satterthwaite a type-A input without any returns dof_missing{input}.",
+  "An operator without a registered derivative returns no_derivative; other failures of a derivative keep their codes of UNC.PROP.LPU.TAN. An operator without a finite value at the estimates returns operator_failed.",
+  "A kernel that is not that of the manifest returns provenance; an overflow, or an underflow that would hide an uncertainty, returns numeric; more than 2^24 sensitivities return too_large.",
+  "Correlated parts that cancel within what the correlation matrix can tell leave that limit as the variance, with the flag cancelled. Effective degrees of freedom below 1 count as 1, with the flag dof_floor; k may then be too small.",
+]
+validation = "Reproduces fixtures/unc/lpu/comb (a five-input length model and a network of five operators with two correlation groups) against exact rational arithmetic within 1e-14 for u_c and 1e-12 for the effective degrees of freedom and k. The quantile of Student's t is within 5e-12 of 50-digit quadrature for probabilities from 0.5 to 0.9999 and 1 to 1e9 degrees of freedom. The published examples of JCGM 100:2008, Annex H have not been run."

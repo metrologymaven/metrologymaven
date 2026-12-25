@@ -9,6 +9,8 @@ phase: P2
 size: S
 owners: []
 claimed_by:
+built_in: [fid-hal-idl]
+built_pr: 938
 satisfies: [REQ-HAL.IDL.CNC-004]
 covers: []
 depends_on: [HAL.IDL.BASE, HAL.IDL.UNITS, HAL.IDL.GEN.FMT]

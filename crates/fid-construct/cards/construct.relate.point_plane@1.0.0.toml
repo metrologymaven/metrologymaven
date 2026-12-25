@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.point_plane@1.0.0"
+title = "Distance of a point from a plane"
+method = "Takes the component along the unit normal of the vector from a point of the plane: positive on the side that the caller names."
+applicability = "A point, a plane, and the parameters toward_x, toward_y and toward_z."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "wrong_input_kind when an input is not of the kind that its place asks for.",
+  "missing_param (toward_x, toward_y or toward_z) when the caller does not name the positive direction.",
+  "invalid_params (toward) when the direction is zero, or within 0.1 rad of the plane.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/point_plane.tsv, checked on x86-64, ARM64 and wasm32."

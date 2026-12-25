@@ -1,0 +1,12 @@
+[package]
+name = "lint-own"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lints.clippy]
+unwrap-used = "deny"
+expect_used = "deny"
+
+[lints.rust]
+unsafe_code = "deny"

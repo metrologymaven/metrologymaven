@@ -1,0 +1,30 @@
+# cargo-fuzz harness for the whole verifier (TRUST.VERIFY.CLI AC-5). Not a workspace member: it
+# needs nightly and libFuzzer. CI runs it for 10 minutes; by hand, from crates/fid-verify/fuzz:
+#   mkdir -p corpus/verify
+#   cargo +nightly fuzz run --sanitizer none verify corpus/verify ../../../fixtures/pkg/malformed \
+#     ../../../fixtures/pkg/golden ../../../fixtures/troot/packages \
+#     -- -max_total_time=600 -timeout=10 -rss_limit_mb=512
+[package]
+name = "fid-verify-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fid-pkg = { path = "../../fid-pkg" }
+fid-verify = { path = ".." }
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+# Keep this harness out of the repository workspace.
+[workspace]

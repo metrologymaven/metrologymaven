@@ -1,0 +1,3 @@
+<uuid> <time>
+{"timing":{"t_ms":<elapsed>, "t_s":<elapsed>},"x_s":5}
+<tmp>/demo

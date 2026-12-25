@@ -931,7 +931,7 @@ fn opt_si_unit(v: Option<&CValue>, field: &str) -> Result<Option<UnitCode>, Subs
         None | Some(CValue::Null) => Ok(None),
         Some(CValue::Str(s)) => {
             let u = UnitCode::parse(s)
-                .ok_or_else(|| invalid_value(field, format!("non-SI unit {s:?}; expected si:m, si:rad, or si:1")))?;
+                .ok_or_else(|| invalid_value(field, format!("unit {s:?} is not a coherent SI unit of a model")))?;
             Ok(Some(u))
         }
         Some(_) => Err(invalid_value(field, "expected SI unit string")),

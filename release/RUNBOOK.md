@@ -43,28 +43,29 @@ nightly key; `beta`, `stable` and `lts` releases stop at sign-approval.
 | # | Step | Title | Performer | Job | Gates | Channels | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | `tag-validate` | Validate the release tag against the channel and the product version | `ci` | `tag-validate` | - | nightly, beta, stable, lts | available |
-| 2 | `build-packages` | Build the desktop installers | `ci` | `build-packages` | `pkg-plan`, `os-sign` | nightly, beta, stable, lts | planned |
+| 2 | `build-packages` | Build the desktop installers | `ci` | `build-packages` | `pkg-plan` | nightly, beta, stable, lts | planned |
 | 3 | `build-web` | Build the web bundle | `ci` | `build-web` | - | nightly, beta, stable, lts | planned |
 | 4 | `sbom` | Generate the SBOMs for every artefact | `ci` | `sbom` | - | nightly, beta, stable, lts | available |
 | 5 | `vuln-gate` | Vulnerability gate over the SBOMs | `ci` | `vuln-gate` | `qual-sbom` | nightly, beta, stable, lts | planned |
 | 6 | `platform-gate` | Platform matrix gate | `ci` | `platform-gate` | `plat-matrix` | nightly, beta, stable, lts | planned |
-| 7 | `evidence-complete` | Evidence bundle is complete | `ci` | `evidence-complete` | `qual-evid` | beta, stable, lts | planned |
+| 7 | `evidence-complete` | Evidence bundle is complete | `ci` | `evidence-complete` | `qual-evid`, `krn-val` | beta, stable, lts | planned |
 | 8 | `threat-review-minor` | Threat-model review exists for this MAJOR.MINOR | `ci` | `threat-review-minor` | `qual-threat` | beta, stable, lts | planned |
-| 9 | `eu-venue-gate` | EU distribution counsel gate | `ci` | `eu-venue-gate` | `qual-cra` | beta, stable, lts | planned |
+| 9 | `eu-venue-gate` | EU distribution counsel gate | `ci` | `eu-venue-gate` | `qual-cra` | nightly, beta, stable, lts | planned |
 | 10 | `redteam-verdict` | Red-team verdict for this release candidate | `ci` | `redteam-verdict` | `agent-redteam` | beta, stable, lts | planned |
 | 11 | `ga-gate` | Acceptance gate for every app labelled GA | `ci` | `ga-gate` | - | stable, lts | planned |
 | 12 | `i18n-gate` | Translation gate | `ci` | `i18n-gate` | `i18n` | beta, stable, lts | planned |
-| 13 | `kernel-patch-gate` | Kernel bit-identity gate for patch releases | `ci` | `kernel-patch-gate` | `krn-xart` | stable, lts | planned |
+| 13 | `kernel-patch-gate` | Kernel bit-identity gate | `ci` | `kernel-patch-gate` | `krn-xart` | beta, stable, lts | planned |
 | 14 | `lts-gate` | LTS gate | `ci` | `lts-gate` | `lts` | lts | planned |
-| 15 | `gates-summary` | Aggregate every gate into one release verdict | `ci` | `gates-summary` | - | nightly, beta, stable, lts | planned |
+| 15 | `gates-summary` | Aggregate every gate into one release verdict | `ci` | `gates-summary` | - | nightly, beta, stable, lts | available |
 | 16 | `notes` | Generate the release notes | `ci` | `notes` | - | nightly, beta, stable, lts | planned |
 | 17 | `sign-approval` | Approve signing of the exact pre-sign digest | `role:release-approver` | - | - | beta, stable, lts | planned |
-| 18 | `os-sign` | OS code signing and notarisation of the installers | `ci` | `os-sign` | - | beta, stable, lts | planned |
-| 19 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
-| 20 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
-| 21 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
-| 22 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
-| 23 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
+| 18 | `os-sign` | OS code signing and notarisation of the installers | `ci` | `os-sign` | `os-sign` | beta, stable, lts | planned |
+| 19 | `gates-publication` | Evaluate every gate again after the signing | `ci` | `gates-publication` | - | nightly, beta, stable, lts | available |
+| 20 | `sums` | Write SHA256SUMS and the checksum statement | `ci` | `sums` | - | nightly, beta, stable, lts | available |
+| 21 | `sign-statements` | Sign SHA256SUMS and the release statements | `ci` | `sign-statements` | - | nightly, beta, stable, lts | planned |
+| 22 | `publish` | Publish the artefacts to the enabled venues | `ci` | `publish` | - | nightly, beta, stable, lts | planned |
+| 23 | `feeds` | Update and sign the channel feeds | `ci` | `feeds` | - | nightly, beta, stable, lts | planned |
+| 24 | `rebuild-compare` | Rebuild independently and compare the artefacts | `ci` | `rebuild-compare` | - | nightly, beta, stable, lts | planned |
 
 ## Step details
 
@@ -84,13 +85,12 @@ workspace Cargo.toml; it never creates, moves or pushes tags and needs no networ
 
 - Performer: `ci`
 - Workflow job: `build-packages`
-- Gates: `pkg-plan`, `os-sign`
+- Gates: `pkg-plan`
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
 Planned: ECO.REL.PKG (package plan and builds) is not built yet. The package-build gate
-`pkg-plan` and the OS-signing readiness gate `os-sign` (ECO.REL.SIGN.OSSIGN) are evaluated
-from the files this step and its producers write.
+`pkg-plan` is evaluated from the file this step writes.
 
 ### 3. `build-web`: Build the web bundle
 
@@ -127,7 +127,7 @@ this tool reads per artefact, so until it does the plan entries must be complete
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: the gate file is produced by QUAL.SBOM, which is not built yet.
+Planned: the gate file is written by `cargo xtask qual vuln-scan --mode release --rc <tag> --inputs <dir> --now <time> --out <dir>` (QUAL.SBOM.SCAN). The job that keeps a copy of the advisory database and runs the scan is not built, so the gate blocks every release until it is.
 
 ### 6. `platform-gate`: Platform matrix gate
 
@@ -143,11 +143,13 @@ Planned: the gate file is produced by PLAT.MATRIX.CI, which is not built yet.
 
 - Performer: `ci`
 - Workflow job: `evidence-complete`
-- Gates: `qual-evid`
+- Gates: `qual-evid`, `krn-val`
 - Channels: beta, stable, lts
 - Status: planned
 
-Planned: the completeness file is produced by QUAL.EVID, which is not built yet.
+Planned: `cargo xtask qual evidence assemble` (QUAL.EVID.ASSEMBLE) collects the reports and writes
+the completeness file, but five of the reports have no producer yet. The gate `krn-val` reads the
+validation report (KRN.MAN.VAL): a failed reference case stops the release.
 
 ### 8. `threat-review-minor`: Threat-model review exists for this MAJOR.MINOR
 
@@ -157,16 +159,17 @@ Planned: the completeness file is produced by QUAL.EVID, which is not built yet.
 - Channels: beta, stable, lts
 - Status: planned
 
-Planned: the review record comes from QUAL.THREAT, which is not built yet. The gate only
-applies to the first release of a MAJOR.MINOR; it can be met before tagging with the
-gate tool's pre-tag mode (ECO.REL.PROC.GATES).
+Planned: the record is drafted with `qual threat review-draft` and checked in its own PR with
+`qual threat review-check` (QUAL.THREAT.REVIEW); the workflow that runs the check is not built.
+The gate only applies to the first release of a MAJOR.MINOR; it can be met before tagging with
+the gate tool's pre-tag mode (ECO.REL.PROC.GATES).
 
 ### 9. `eu-venue-gate`: EU distribution counsel gate
 
 - Performer: `ci`
 - Workflow job: `eu-venue-gate`
 - Gates: `qual-cra`
-- Channels: beta, stable, lts
+- Channels: nightly, beta, stable, lts
 - Status: planned
 
 Planned: the status file comes from QUAL.CRA, which is not built yet. A failing gate
@@ -204,15 +207,17 @@ in this step's `gates`.
 
 Planned: the gate file comes from I18N.XLATE, which is not built yet.
 
-### 13. `kernel-patch-gate`: Kernel bit-identity gate for patch releases
+### 13. `kernel-patch-gate`: Kernel bit-identity gate
 
 - Performer: `ci`
 - Workflow job: `kernel-patch-gate`
 - Gates: `krn-xart`
-- Channels: stable, lts
+- Channels: beta, stable, lts
 - Status: planned
 
-Planned: the report comes from KRN.MAN.XART, which is not built yet. Patch releases only.
+Planned: `fid-xart` (KRN.MAN.XART) writes the report, but the release workflow does not run it yet.
+The kernel gives the same bits on every system, and a patch release gives the bits of the release
+before it.
 
 ### 14. `lts-gate`: LTS gate
 
@@ -230,11 +235,15 @@ Planned: the gate file comes from ECO.REL.LTS, which is not built yet.
 - Workflow job: `gates-summary`
 - Gates: -
 - Channels: nightly, beta, stable, lts
-- Status: planned
+- Status: available
+- Tool: `cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --out <dir>`
 
-Planned: `cargo xtask rel gate` (ECO.REL.PROC.GATES) is not built yet. It reads every gate
-in gates.toml and writes release-gates.json; nobody is asked to approve signing unless the
-verdict is `pass`.
+Spec node ECO.REL.PROC.GATES. Reads every gate in gates.toml and the venues in venues.toml, and
+writes release-gates.json. Exit code 1 when a gate blocks: nobody is asked to approve the signing
+then. A gate with `stage = "publication"` is `pending` here, and the file lists no venue to publish
+to: step `gates-publication` decides that after the signing. Before tagging the first release of a
+MAJOR.MINOR, `--pre-tag` asks for the threat review alone and writes release-gates-pre-tag.json,
+which the release notes refuse.
 
 ### 16. `notes`: Generate the release notes
 
@@ -264,13 +273,27 @@ builds need no approval: they are signed with a separate nightly key.
 
 - Performer: `ci`
 - Workflow job: `os-sign`
-- Gates: -
+- Gates: `os-sign`
 - Channels: beta, stable, lts
 - Status: planned
 
 Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
 
-### 19. `sums`: Write SHA256SUMS and the checksum statement
+### 19. `gates-publication`: Evaluate every gate again after the signing
+
+- Performer: `ci`
+- Workflow job: `gates-publication`
+- Gates: -
+- Channels: nightly, beta, stable, lts
+- Status: available
+- Tool: `cargo xtask rel gate --release <tag> --channel <channel> --inputs <dir> --stage publication --out <dir>`
+
+Spec node ECO.REL.PROC.GATES. The same tool as `gates-summary`, now with the gates whose files
+exist only after the approval (`os-sign`). It writes release-gates-publication.json, the only
+verdict that lists `enabled_venues`, and only when it passes. Exit code 1 when a gate blocks:
+nothing is published then. `publish` uses only the venues of this file.
+
+### 20. `sums`: Write SHA256SUMS and the checksum statement
 
 - Performer: `ci`
 - Workflow job: `sums`
@@ -282,7 +305,7 @@ Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs 
 Spec node ECO.REL.SIGN.SUMS. Offline; it writes the two files and signs nothing (signing is
 the next step).
 
-### 20. `sign-statements`: Sign SHA256SUMS and the release statements
+### 21. `sign-statements`: Sign SHA256SUMS and the release statements
 
 - Performer: `ci`
 - Workflow job: `sign-statements`
@@ -293,7 +316,7 @@ the next step).
 Planned: signing (ECO.REL.SIGN) is not built yet. Releases are signed with the release key
 after sign-approval; nightly builds with the separate nightly key.
 
-### 21. `publish`: Publish the artefacts to the enabled venues
+### 22. `publish`: Publish the artefacts to the enabled venues
 
 - Performer: `ci`
 - Workflow job: `publish`
@@ -301,10 +324,10 @@ after sign-approval; nightly builds with the separate nightly key.
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues the gate verdict
-enables.
+Planned: ECO.REL.PROC.FLOW is not built yet. Publishes only to the venues that
+release-gates-publication.json enables (step `gates-publication`).
 
-### 22. `feeds`: Update and sign the channel feeds
+### 23. `feeds`: Update and sign the channel feeds
 
 - Performer: `ci`
 - Workflow job: `feeds`
@@ -314,7 +337,7 @@ enables.
 
 Planned: ECO.REL.PROC.CHANNEL is not built yet.
 
-### 23. `rebuild-compare`: Rebuild independently and compare the artefacts
+### 24. `rebuild-compare`: Rebuild independently and compare the artefacts
 
 - Performer: `ci`
 - Workflow job: `rebuild-compare`

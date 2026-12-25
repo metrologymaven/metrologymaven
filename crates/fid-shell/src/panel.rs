@@ -295,6 +295,29 @@ pub struct AxMeta {
     pub keyboard_shortcut: Option<String>,
 }
 
+/// A read-only RGBA8 surface for an embedded viewport. Display lists share
+/// its bytes, and stale or malformed buffers cannot be mounted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewportImage {
+    size: [u32; 2],
+    rgba: Arc<[[u8; 4]]>,
+}
+impl ViewportImage {
+    pub fn new(size: [u32; 2], rgba: Vec<[u8; 4]>) -> Option<Self> {
+        let [w, h] = size;
+        if w == 0 || h == 0 || w.checked_mul(h)? as usize != rgba.len() {
+            return None;
+        }
+        Some(Self { size, rgba: rgba.into() })
+    }
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+    pub fn pixels(&self) -> &[[u8; 4]] {
+        &self.rgba
+    }
+}
+
 /// One declarative display-list + semantic-tree node emitted through [`PanelUi`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiNode {
@@ -312,6 +335,7 @@ pub struct UiNode {
     pub border: Option<UiStyleToken>,
     pub decimal_column: Option<String>,
     pub is_viewport_slot: bool,
+    pub viewport_image: Option<ViewportImage>,
     /// Enforced logical dimensions in logical pixels (`REQ-VIZ.SHELL.THEME.SCALE-002`).
     pub logical_size: crate::theme::LogicalSize,
     /// Physical dimensions derived from `logical_size` × OS display scale (`AC-1`).
@@ -489,6 +513,7 @@ impl PanelUi {
             border: None,
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: message_id.or(label_msg_id), ..AxMeta::default() },
@@ -519,6 +544,7 @@ impl PanelUi {
             border: None,
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -557,6 +583,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -612,6 +639,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { command, message_id, ..AxMeta::default() },
@@ -634,6 +662,24 @@ impl PanelUi {
         state: &str,
         requested: crate::theme::LogicalSize,
     ) {
+        self.viewport_surface(key, label, state, requested, None);
+    }
+
+    /// Mount an immutable comparison frame in a normal accessible viewport.
+    pub fn viewport_image(&mut self, key: &str, label: impl Into<UiLabel>, state: &str, image: ViewportImage) {
+        let [w, h] = image.size();
+        let size = crate::theme::LogicalSize::new(f64::from(w), f64::from(h));
+        self.viewport_surface(key, label, state, size, Some(image));
+    }
+
+    fn viewport_surface(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        state: &str,
+        requested: crate::theme::LogicalSize,
+        viewport_image: Option<ViewportImage>,
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let (clean, label_msg_id) = self.resolve_label(label.into());
@@ -652,6 +698,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: true,
+            viewport_image,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -679,6 +726,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -735,6 +783,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { selected: Some(selected), message_id, ..AxMeta::default() },
@@ -762,6 +811,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -793,6 +843,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -823,6 +874,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -854,6 +906,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: decimal_column.map(str::to_string),
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
@@ -897,6 +950,7 @@ impl PanelUi {
             border,
             decimal_column: decimal_column.map(str::to_string),
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, read_only, position, ..AxMeta::default() },
@@ -933,6 +987,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -964,6 +1019,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1013,6 +1069,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1061,6 +1118,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1129,6 +1187,7 @@ impl PanelUi {
             border,
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1183,6 +1242,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1232,6 +1292,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1278,6 +1339,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1324,6 +1386,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1384,6 +1447,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1429,6 +1493,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1476,6 +1541,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1535,6 +1601,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1601,6 +1668,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1670,6 +1738,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1712,6 +1781,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, role_override: Some(AxRole::Group), ..AxMeta::default() },
@@ -1740,6 +1810,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, role_override: Some(AxRole::List), ..AxMeta::default() },
@@ -1784,6 +1855,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1841,6 +1913,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1881,6 +1954,7 @@ impl PanelUi {
             border: None,
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta { message_id: label_msg_id, live, ..AxMeta::default() },
@@ -1922,6 +1996,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -1965,6 +2040,7 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            viewport_image: None,
             logical_size,
             physical_size,
             ax: AxMeta {
@@ -2048,6 +2124,8 @@ pub struct PanelMeta {
     pub title: MessageId,
     pub default_area: DockArea,
     pub is_viewport: bool,
+    /// Always mask the full panel when recording this window.
+    pub redact_in_capture: bool,
 }
 
 /// Registration payload accepted by [`crate::dock::host::PanelHost::register`] (`NODE.md` Design).
@@ -2057,6 +2135,8 @@ pub struct PanelDecl {
     pub title: MessageId,
     pub default_area: DockArea,
     pub is_viewport: bool,
+    /// Always mask the full panel when recording this window.
+    pub redact_in_capture: bool,
     pub render: Box<dyn FnMut(&mut PanelUi)>,
 }
 
@@ -2069,6 +2149,7 @@ impl PanelDecl {
             title: self.title.clone(),
             default_area: self.default_area,
             is_viewport: self.is_viewport,
+            redact_in_capture: self.redact_in_capture,
         }
     }
 }

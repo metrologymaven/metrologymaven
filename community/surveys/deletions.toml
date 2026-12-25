@@ -1,0 +1,3 @@
+# There are no closed surveys yet. Add a record at close, then document actual deletion by PR.
+# See fixtures/outr/comm/survey/agg/deletions.toml for a synthetic example.
+survey = []

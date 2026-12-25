@@ -613,10 +613,8 @@ pub(crate) fn eval_distance_for(
     let basis = if value.from_raw_points { EvaluationBasis::Points } else { EvaluationBasis::Features };
 
     // 5. One record per (run, characteristic).
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     // 6. Build and validate ResultRecord.
@@ -722,10 +720,8 @@ pub(crate) fn eval_caliper_for(
     let value = evaluate_caliper(&ps.points, req.direction, req.authored_unit).map_err(EvalError::Linear)?;
     let basis = EvaluationBasis::Points;
 
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     let spec_err = |e: SpecError| EvalError::Chain(CommandError::Spec(e));

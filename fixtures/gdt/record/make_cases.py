@@ -29,7 +29,12 @@ Cases:
 - `flatness_conforms` (AC-1): UEC-2 LPU statement, stub `dr:simple-acceptance@1` -> CONFORMS;
 - `no_rule_bound` (AC-3): same inputs, no rule bound;
 - `claimed_conforms`: a DECLARED (claimed) UEC-1 statement under the same stub, so the
-  record must say `claimed: true` in both `uncertainty` and `decision.basis`.
+  record must say `claimed: true` in both `uncertainty` and `decision.basis`;
+- `direct_reading` (AC-8): the same value read directly from an instrument, with no rule bound.
+  No operator chain gave it, so the schema is `fid.gdt-result/3`, the three DMT fields are null
+  and the only interpretation rule is the defaults profile;
+- `stage_reading` and `stage_conforms` (AC-10): `direct_reading` and `flatness_conforms` as the
+  results of the stage `stage-1` of the run: the schema `fid.gdt-result/4` and the member `stage`.
 
 The JCS serializer here is this script's own, not the Rust code under test. With `--check`
 it rebuilds every file in memory and fails if a committed file differs byte for byte.
@@ -174,7 +179,7 @@ def interpretation():
     return {"interpretation": "provisional", "interpretation_register": "none", "interpretation_rules": rules}
 
 
-def record(stmt_name, rule_bound):
+def record(stmt_name, rule_bound, reading=False, stage=None):
     stmt_bytes = (STMT / stmt_name).read_bytes()
     u = uncertainty(stmt_bytes)
     if rule_bound:
@@ -203,6 +208,16 @@ def record(stmt_name, rule_bound):
     r["uncertainty"] = u
     r["decision"] = decision
     r.update(interpretation())
+    if reading:
+        r["schema"] = "fid.gdt-result/3"
+        r["evaluation_basis"] = "DIRECT_READING"
+        # What made the value from the text that was read; nothing was evaluated.
+        r["algorithm"] = "core.unit.normalise@1.0.0"
+        r["dmt_row"] = r["operator_chain_digest"] = r["dmt_digest"] = None
+        r["interpretation_rules"] = [u for u in r["interpretation_rules"] if u["kind"] == "profile"]
+    if stage is not None:
+        r["schema"] = "fid.gdt-result/4"
+        r["stage"] = stage
     return jcs(r)
 
 
@@ -211,6 +226,9 @@ def files():
     out["expected/flatness_conforms.json"] = record("uec2_lpu.json", True)
     out["expected/no_rule_bound.json"] = record("uec2_lpu.json", False)
     out["expected/claimed_conforms.json"] = record("uec1_declared.json", True)
+    out["expected/direct_reading.json"] = record("uec2_lpu.json", False, reading=True)
+    out["expected/stage_reading.json"] = record("uec2_lpu.json", False, reading=True, stage="stage-1")
+    out["expected/stage_conforms.json"] = record("uec2_lpu.json", True, stage="stage-1")
     return out
 
 

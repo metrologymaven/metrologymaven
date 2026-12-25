@@ -1,0 +1,13 @@
+<h1>Search documentation</h1>
+<form role="search" action="search.html" method="get">
+  <label for="q">Command name or keywords</label>
+  <input id="q" type="search" name="q" required>
+  <button type="submit">Search</button>
+</form>
+<section aria-live="polite" aria-label="Search results">
+  <p id="summary">Enter a command name or keywords to search this edition.</p>
+  <ol id="results"></ol>
+</section>
+<noscript>Enable JavaScript to search or use the navigation links to browse.</noscript>
+<script src="search-index.js"></script>
+<script src="search.js"></script>

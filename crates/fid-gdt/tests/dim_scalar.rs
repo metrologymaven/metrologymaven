@@ -24,6 +24,8 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod staged;
+
 const H: Principal = Principal::Human;
 const TOL: f64 = 1e-12;
 
@@ -369,8 +371,8 @@ fn the_record_and_the_event_hold_what_was_evaluated() {
         assert_eq!(unhex(&e["authored_value"]).to_bits(), unhex(&obj(&ev.to_value())["authored_value"]).to_bits());
         // The event and the record name the same chain, and the record its journal entry.
         let chain = obj(&e["chain"]);
-        assert_eq!(st(&chain["chain_digest"]), record.operator_chain_digest().as_str());
-        assert_eq!(st(&chain["dmt_digest"]), record.dmt_digest().as_str());
+        assert_eq!(st(&chain["chain_digest"]), record.operator_chain_digest().unwrap().as_str());
+        assert_eq!(st(&chain["dmt_digest"]), record.dmt_digest().unwrap().as_str());
         assert_ne!(record.operator_chain_digest(), record.dmt_digest());
         assert_eq!(st(&e["interpretation"]), record.interpretation().as_str());
         assert_eq!(record.journal_entry(), source("entry"));
@@ -523,6 +525,9 @@ fn ac6_exact_replay_and_divergence() {
         commit(&mut results, H, &ev, hash).unwrap();
         journal.push((hash, H, bytes));
         assert_eq!(cli(&w, &results, H, line).unwrap_err().code(), "duplicate_result");
+        // A result of a stage is in the way too.
+        let staged = staged::with_a_stage(&ev.record(hash).unwrap(), &w.dprof, &w.register);
+        assert_eq!(cli(&w, &staged, H, &format!("{line} --dry-run")).unwrap_err().code(), "duplicate_result");
     }
     assert_eq!(replay_into(&w, &journal), (ReplayOutcome::Identical, 4));
 

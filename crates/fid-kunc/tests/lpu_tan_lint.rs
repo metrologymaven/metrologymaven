@@ -32,16 +32,33 @@ const USE_ALLOW: &[&str] = &[
     "std::cmp::Ordering",
     "std::error::Error",
     "fid_kci::kci::json",
+    "fid_kci::kci::sha256_digest",
     "fid_kci::AlgorithmId",
     "fid_kci::KernelManifest",
+    "fid_num::check_finite",
+    "fid_num::f",
+    "fid_num::red",
+    "fid_num::NumError",
     "fid_num::la::Mat",
     "fid_num::la::MAX_DIM",
     "fid_types::Digest",
     "crate::dist::UnitCode",
+    "crate::dist::coverage_factor",
+    "crate::dist::CORR_TAU_FACTOR",
+    "crate::dist::DistError",
+    "crate::dist::P_MAX",
+    "crate::dist::P_MIN",
+    "crate::dist::Params",
+    "crate::model::CorrelationGroup",
     "crate::model::Endpoint",
+    "crate::model::InputSourceKind",
     "crate::model::OperatorNode",
     "crate::model::UncertaintyModel",
+    "crate::model::VALUE_PORT",
+    "crate::model::ValidModel",
+    "crate::prop::lpu::tan",
     "self",
+    "comb",
     "tan",
 ];
 
@@ -422,7 +439,12 @@ fn req003_lpu_modules_pass_the_allowlist_lint() {
     let mut files = Vec::new();
     rust_files(&crate_dir().join("src/prop/lpu"), &mut files);
     files.sort();
-    assert!(files.iter().any(|f| f.ends_with("tan.rs")) && files.iter().any(|f| f.ends_with("mod.rs")), "{files:?}");
+    assert!(
+        files.iter().any(|f| f.ends_with("tan.rs"))
+            && files.iter().any(|f| f.ends_with("comb.rs"))
+            && files.iter().any(|f| f.ends_with("mod.rs")),
+        "{files:?}"
+    );
     let mut found = Vec::new();
     for f in &files {
         found.extend(lint(&f.display().to_string(), &std::fs::read_to_string(f).unwrap()));
@@ -444,7 +466,7 @@ fn req003_lint_flags_the_harness_and_known_evasions() {
         "use fid_kci::KernelAlgorithm as A;\nfn s(k: &Kx, p: &[u8], x: &[&[u8]]) { let _ = A::run(k, p, None, x); }",
         // Evasion 3: a `//` inside a string literal hiding code after it.
         "fn s(t: &T, c: &C) { let sep = \"//\"; let r = fid_kci::kci::evaluate(t, c); }",
-        "fn s(t: &T, c: &C) { let sep = r#\"//\"#; let r = fid_kci::kci::sha256_digest(t); }",
+        "fn s(t: &T, c: &C) { let sep = r#\"//\"#; let r = fid_kci::kci::sha256(t); }",
         // Evasion 4: an operator behind `impl Trait`, applied at x + h.
         "fn s(op: impl Apply, x0: f64, h: f64) -> f64 { (op.apply(x0 + h) - op.apply(x0)) / h }",
         "trait Apply { fn apply(&self, x: f64) -> f64; }",

@@ -1,0 +1,7 @@
+{
+  "title": "Panel, eight discrete hits, six locked",
+  "source": "panel_hits.json",
+  "case": "exact6",
+  "unit": "m",
+  "command": "align.run_rps_vector@1"
+}

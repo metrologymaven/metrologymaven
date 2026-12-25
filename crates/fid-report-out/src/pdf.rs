@@ -166,12 +166,9 @@ impl PreparedPdf {
     /// The one journal event of the export. It has all that the bytes of the file come from: the report, the
     /// page set-up and the renderer.
     pub fn event(&self) -> CValue {
-        let mut event = event(EXPORT_PDF, &self.report, self.overwrite, std::slice::from_ref(self.receipt()));
+        let mut event = event(EXPORT_PDF, RENDERER, &self.report, self.overwrite, std::slice::from_ref(self.receipt()));
         if let CValue::Obj(members) = &mut event {
-            let renderer = [("id", RENDERER.0), ("version", RENDERER.1)];
-            let renderer = renderer.map(|(key, value)| (key.to_owned(), CValue::Str(value.to_owned())));
             members.insert("page_setup".to_owned(), self.setup.clone());
-            members.insert("renderer".to_owned(), CValue::Obj(renderer.into()));
         }
         event
     }

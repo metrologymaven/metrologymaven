@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 926
 satisfies: [REQ-MIG.SRC-003, REQ-MIG.SRC-004]
 covers: []
 depends_on: [MIG.SRC.REG, IO.REG.DETECT, IO.REG.ENV]

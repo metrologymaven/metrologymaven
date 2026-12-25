@@ -23,6 +23,7 @@
 //! - [`matrix_policy`]: Tier 1 rolling window and two-RC promotion checks
 //!   (`PLAT.MATRIX.POLICY.ROWS`).
 
+pub mod bench_compare;
 pub mod bench_schema;
 pub mod gpu_policy;
 pub mod install_manifest;
@@ -31,5 +32,7 @@ pub mod matrix_policy;
 pub mod os_eol;
 pub mod page;
 pub mod peruser_layout;
+pub mod plat_hw_suite;
+pub mod ref_machines;
 
 pub use fid_platform_core::{hw_profile, matrix};

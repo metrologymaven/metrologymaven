@@ -1,0 +1,22 @@
+# Synthetic venues for the tests of `rel gate`.
+
+[[venue]]
+id = "internal-mirror"
+kind = "mirror"
+url_prefix = "https://mirror.example/"
+eu_distribution = false
+channels = ["beta", "stable"]
+
+[[venue]]
+id = "gh-releases"
+kind = "release_host"
+url_prefix = "https://releases.example/"
+eu_distribution = true
+channels = ["beta"]
+
+[[venue]]
+id = "eu-mirror"
+kind = "mirror"
+url_prefix = "https://eu-mirror.example/"
+eu_distribution = true
+channels = ["stable", "lts"]

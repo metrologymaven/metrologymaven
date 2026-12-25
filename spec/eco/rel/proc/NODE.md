@@ -12,11 +12,11 @@ claimed_by:
 satisfies: [REQ-ECO.REL-004, REQ-ECO.REL-007]
 covers: []
 depends_on: [ECO.CI.WF]
-uses_artifacts: [ECO.PARITY.GEN, ECO.PARITY.STATUS, ECO.APPS.LIST, ECO.DATA.BENCH, QUAL.EVID, QUAL.THREAT, QUAL.CRA, QUAL.SBOM, AGENT.REDTEAM, PLAT.MATRIX.CI, FLOW.RUNNER, I18N.XLATE, KRN.MAN.XART]
+uses_artifacts: [ECO.PARITY.GEN, ECO.PARITY.STATUS, ECO.APPS.LIST, ECO.DATA.BENCH, QUAL.EVID, QUAL.THREAT, QUAL.CRA, QUAL.SBOM, AGENT.REDTEAM, PLAT.MATRIX.CI, FLOW.RUNNER, I18N.XLATE, KRN.MAN.XART, KRN.MAN.VAL]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # ECO.REL.PROC: Release process, versioning, channels and notes
@@ -31,7 +31,7 @@ The release pipeline as a whole: the written runbook, the version scheme for app
 - Runbook and checklist (step by step, with who does each step)
 - Version scheme: one product version per release train; SDK crates versioned separately under ECO.SDK's semver policy
 - Channels: nightly, beta, stable, lts; promotion rules between them; a signed channel feed per channel; the per-release release manifest; the distribution-venue list
-- Release gates: one aggregated go/no-go over every gate file other domains publish (evidence completeness, threat-model review per minor, EU distribution counsel gate, red-team verdict, vulnerability gate, platform gate, GA gates, translation gate, kernel patch bit-identity)
+- Release gates: one aggregated go/no-go over every gate file other domains publish (evidence completeness, threat-model review per minor, EU distribution counsel gate, red-team verdict, vulnerability gate, platform gate, GA gates, translation gate, kernel bit-identity on every system and, for a patch, with the release before, failed reference cases of the kernel)
 - Release workflow orchestration from tag to "awaiting signing approval" to publication
 - Release notes generation from merged PR titles and labels, with the parity, status, release-numbers and gate reports attached
 

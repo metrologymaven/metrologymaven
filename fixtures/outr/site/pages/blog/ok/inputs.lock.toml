@@ -1,0 +1,9 @@
+# Synthetic release data for the static site.
+
+[[input]]
+name = "release-manifest.json"
+kind = "release_manifest"
+path = "inputs/v0.1.0/release-manifest.json"
+release = "v0.1.0"
+date = "2026-10-18"
+sha256 = "sha256:50f4858dee0afb961f9ce2d5ff21d552deea76d7a9e6e1ddf437899fed968869"

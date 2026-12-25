@@ -31,6 +31,10 @@ fn committed_constant_is_unset_and_reported_as_such() {
     );
 }
 
+fn refused(reason: &str) -> Vec<u8> {
+    format!("{{\"error\":\"invalid_params\",\"reason\":\"{reason}\"}}").into_bytes()
+}
+
 #[test]
 fn embedded_digest_is_reported_byte_for_byte() {
     let digest = std::fs::read_to_string(toy().join("expected-core-digest.txt")).unwrap();
@@ -39,9 +43,9 @@ fn embedded_digest_is_reported_byte_for_byte() {
     assert_eq!(respond(Some(&table), QUERY), (EXIT_OK, expected));
     // Parameters, a seed or an input are refused.
     let with_params = br#"{"algorithm":"kernel.manifest.core_digest@1.0.0","inputs":[],"params":"00"}"#;
-    assert_eq!(respond(Some(&table), with_params), (EXIT_KERNEL_ERROR, br#"{"error":"invalid_params"}"#.to_vec()));
+    assert_eq!(respond(Some(&table), with_params), (EXIT_KERNEL_ERROR, refused("params_not_empty")));
     let with_seed = br#"{"algorithm":"kernel.manifest.core_digest@1.0.0","inputs":[],"params":"","seed":"1"}"#;
-    assert_eq!(respond(Some(&table), with_seed), (EXIT_KERNEL_ERROR, br#"{"error":"invalid_params"}"#.to_vec()));
+    assert_eq!(respond(Some(&table), with_seed), (EXIT_KERNEL_ERROR, refused("seed_not_accepted")));
 }
 
 #[test]

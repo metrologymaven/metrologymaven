@@ -1,0 +1,11 @@
+# Wide limits: these references are the shapes that the points were made for. CC-BY-4.0.
+set = "kernel-calls"
+version = "1.0"
+
+[limits]
+centre = 2e-5
+direction = 1e-3
+half_angle = 1e-3
+point = 2e-5
+radius = 2e-5
+rms = 1e-5

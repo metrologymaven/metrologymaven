@@ -1,0 +1,9 @@
+[package]
+name = "lint-warnings"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Makes errors of warnings, and switches no lint on.
+[lints.rust]
+warnings = "deny"

@@ -1,6 +1,7 @@
 //! Command handlers for `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1` and
 //! `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`).
 
+use super::carry::BalloonSink;
 use super::error::SheetError;
 use super::event::{
     canonical_digest, DrawingEvent, ADD_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
@@ -361,11 +362,23 @@ pub fn list_drawing_value(rows: &[ListedDrawingRevision]) -> CValue {
     obj([("revisions", CValue::Arr(rows.iter().map(ListedDrawingRevision::to_value).collect()))])
 }
 
-/// Executes `report.set_size_drawing_balloon@1` (W2; `REQ-003`, `AC-2`).
-pub fn set_size_drawing_balloon(store: &mut DrawingStore, p: &SetSizeParams) -> Result<DrawingSheet, SheetError> {
+/// Executes `report.set_size_drawing_balloon@1` (W2; `REQ-003`, `AC-2`). Another size is refused while
+/// `balloons` has any on the sheet (`REQ-009`): they are at places in 0.01 mm, and what is drawn there
+/// would be something else.
+pub fn set_size_drawing_balloon(
+    store: &mut DrawingStore,
+    balloons: &dyn BalloonSink,
+    p: &SetSizeParams,
+) -> Result<DrawingSheet, SheetError> {
     let existing = store.sheet(p.sheet).ok_or(SheetError::NotFound("sheet"))?.clone();
     let px = existing.px.ok_or(SheetError::SizeInvalid("sheet is not a raster sheet"))?;
     let (width_cmm, height_cmm) = compute_raster_bounds_cmm(px, p.size)?;
+    if (width_cmm, height_cmm) != (existing.width_cmm, existing.height_cmm) {
+        let on_sheet = balloons.list(existing.drawing_rev).iter().filter(|b| b.sheet == p.sheet).count();
+        if on_sheet > 0 {
+            return Err(SheetError::SheetHasBalloons { balloons: on_sheet });
+        }
+    }
 
     let mut updated = existing;
     updated.width_cmm = width_cmm;
@@ -384,6 +397,7 @@ pub fn execute(
     command: &str,
     params: &CValue,
     store: &mut DrawingStore,
+    balloons: &dyn BalloonSink,
     env: &mut ImportEnv<'_>,
 ) -> Result<CValue, SheetError> {
     match command {
@@ -399,7 +413,7 @@ pub fn execute(
         }
         SET_SIZE_DRAWING_BALLOON => {
             let p = SetSizeParams::from_value(params)?;
-            let sheet = set_size_drawing_balloon(store, &p)?;
+            let sheet = set_size_drawing_balloon(store, balloons, &p)?;
             Ok(sheet.to_value())
         }
         _ => Err(SheetError::BadParams("unknown drawing balloon command")),

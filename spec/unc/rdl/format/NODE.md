@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid rdl list-dataset, fid rdl show-dataset]
 mcp: [rdl_list_dataset, rdl_show_dataset]
 journal: [rdl.list_dataset@1, rdl.show_dataset@1]
-updated: 2026-11-16
+updated: 2026-12-16
 ---
 
 # UNC.RDL.FORMAT: RDL dataset record format and listing
@@ -72,7 +72,7 @@ Defines the `RdlDataset` record shared by every tier (X external, G generated, O
   - Input: `{digest, unit, role}`; digest `sha256:` plus 64 lower-case hex digits (fid-types); unit exactly one of `m`, `mm`, `µm` (U+00B5 MICRO SIGN then `m`; `um` and U+03BC are `bad_unit`), `rad`, `deg`; role `[a-z][a-z0-9_]*`, at most 64 bytes; 1 to 256 inputs. Declared conversion to SI: m, mm, µm to m by 1, 1/1000, 1/1000000; rad, deg to rad by 1, pi/180. The conversion is applied where the input is used, not here.
   - Reference: `{outputs, precision_digits}`; 1 to 256 outputs with unique names; `precision_digits` an integer 1 to 1000. Output: `{name, kind, value_hex, value_dec?, test_uncertainty_hex}`; kind one of `length`, `angle`, `dimensionless` with values in SI (m, rad, 1).
   - Hex floats: `0x` followed by exactly 16 lower-case hex digits of the IEEE 754 binary64 bits (upper-case digits, the `0X` prefix and short forms such as `0x1` refused); every NaN (any sign or payload) and both infinities refused; subnormals such as `0x0000000000000001` are valid; test uncertainty and cross-check deviation must have the sign bit clear (so -0 is refused). `value_dec` matches `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`, at most 128 bytes; its agreement with `value_hex` is checked by the producer (GEN, EXT), not here.
-  - Generator: `{id, version, seed}`; id `[a-z][a-z0-9_.-]*` (128 bytes); version `[A-Za-z0-9.+-]+` (64 bytes); seed a decimal u64 string without leading zeros. Cross-check: `{oracle, outcome, max_deviation_hex}`; outcome `agree` or `disagree`; at most 16.
+  - Generator: `{id, version, seed}`; id `[a-z][a-z0-9_.-]*` (128 bytes); version `[A-Za-z0-9.+-]+` (64 bytes); seed a decimal u64 string without leading zeros. Cross-check: `{oracle, version, outcome, max_deviation_hex}`; oracle and version in the grammar of the generator's; outcome `agree` or `disagree`; at most 16. `version` was added on 2026-12-16, because REQ-UNC.RDL.GEN-003 asks for it. The tag stayed `rdl-dataset/v1`: no release existed, so there were no records to keep readable. From the first real release on, such a change needs a new tag.
   - Provenance: `{source, method?}`, printable text, 1 to 512 bytes, refusing control characters (Unicode category Cc) and format characters (category Cf, Unicode 16.0, for example U+202E RIGHT-TO-LEFT OVERRIDE and U+200B ZERO WIDTH SPACE; table in `fixtures/rdl/format/format-chars.txt`, checked against Python's `unicodedata`); a missing or empty source is `missing_provenance`.
   - Licence: one SPDX ID `[A-Za-z0-9][A-Za-z0-9.+-]*` or `LicenseRef-[A-Za-z0-9.-]+`, at most 64 bytes; expressions are refused. Redistributable licences are the `[policy] redistributable` list of `datasets.toml` (CC0-1.0, CC-BY-4.0, CC-BY-SA-4.0, MIT, Apache-2.0, BSD-3-Clause, ODbL-1.0, PDDL-1.0), matched exactly; every other licence and every `LicenseRef-*` is treated as not redistributable.
   - Visibility rules: `blind` if and only if tier B (so a tier B record with a non-redistributable licence is `blind`, stricter than the `reference_only` of REQ-003, and its view is REQ-004's); `public` only with a redistributable licence (otherwise `schema_invalid{visibility}`).
@@ -98,6 +98,7 @@ Defines the `RdlDataset` record shared by every tier (X external, G generated, O
 ## Open questions
 
 - **Proposed (from `UNC.RDL.GEN.GEOM`, #707): optional case metadata.** Generated families need to record per-case parameters (coverage angle, aspect ratio, half-angle) and `rdl-dataset/v1` has no field for them, so GEOM writes them in the ID case segment and the provenance method text. Proposal: an optional `case_metadata` object of `[a-z][a-z0-9_]*` keys to decimal strings, bounded like the other fields, in a later schema version.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this change of the format came in the PR with the code.
 
 ## Children
 

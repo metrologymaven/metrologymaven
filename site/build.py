@@ -95,6 +95,14 @@ def git_rev() -> str:
         return "local"
 
 
+def revision_date() -> str:
+    try:
+        return subprocess.run(["git", "log", "-1", "--format=%cs"], cwd=ROOT, capture_output=True,
+                              text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return dt.date.today().isoformat()
+
+
 def load():
     rep = scope.Report()
     nodes = scope.load_nodes(rep)
@@ -114,12 +122,14 @@ def load():
                 per[dom(n)]["built"] += 1
     phase_leaves = Counter(n.meta.get("phase") for n in nodes if n.status == "leaf")
     phase_built = Counter(n.meta.get("phase") for n in nodes if n.lst("built_in"))
-    oos_patterns = [p for p, _ in oos]
+    covers = scope.Covers(seeds)
+    out_of_scope = covers.all([p for p, _ in oos])
+    covered_by = scope.deepest_cover(nodes, covers)
     seed_rows = defaultdict(lambda: Counter())
     for sid, (_feat, fname) in seeds.items():
-        if scope.matches(oos_patterns, sid):
+        if sid in out_of_scope:
             seed_rows[fname]["out of scope"] += 1
-        elif scope.deepest_cover(nodes, sid):
+        elif sid in covered_by:
             seed_rows[fname]["covered"] += 1
         else:
             seed_rows[fname]["uncovered"] += 1
@@ -159,7 +169,7 @@ def load():
             "leaves": sum(1 for n in nodes if n.status == "leaf"),
             "built": sum(1 for n in nodes if n.lst("built_in")),
             "open": sum(1 for n in nodes if n.status == "open"),
-            "rev": git_rev(), "date": dt.date.today().isoformat()}
+            "rev": git_rev(), "date": revision_date()}
 
 
 # ---------------------------------------------------------------- layout
@@ -221,14 +231,14 @@ def app_counts(a, d) -> tuple[int, int]:
     return built, leaves
 
 
-def app_card(a, d) -> str:
+def app_card(a, d, heading="h3") -> str:
     built, leaves = app_counts(a, d)
     if built > 0:
         pill = f'<span class="pill p">in build · {built}/{leaves} leaves</span>'
     else:
         pill = '<span class="pill spec">specification</span>'
     return (f'<a class="card" href="/apps/{a["slug"]}/"><span class="tag">App {a["order"]} · starts {a["phase"]}</span>'
-            f'<h3>Metrology Maven {e(a["name"])}</h3><p>{e(a["workflow"])}</p>'
+            f'<{heading} class="card-title">Metrology Maven {e(a["name"])}</{heading}><p>{e(a["workflow"])}</p>'
             f'{pill}</a>')
 
 
@@ -292,7 +302,7 @@ def apps_index(d):
 <section class="hero">{fcf("A", "APPS")}
 <h1>The app family</h1>
 <p class="lead">Report and Inspect come first, because they help shops that run several brands of equipment straight away. Probe and Network follow.</p>{notice(d)}</section>
-<section class="sheet"><div class="grid">{"".join(app_card(a, d) for a in APPS)}</div></section>
+<section class="sheet"><div class="grid">{"".join(app_card(a, d, "h2") for a in APPS)}</div></section>
 <section class="sheet">{fcf("C", "SHARED CORE", "FOUNDATION")}
 <h2>Shared core &amp; platform domains</h2>
 <p class="muted">All four apps sit on the same deterministic kernel, geometry engine, command registry, journal, CLI and MCP surfaces.</p>
@@ -300,6 +310,12 @@ def apps_index(d):
 <p class="muted">See all {len(d['domains'])} domains on the <a href="/status/">status page</a>.</p>
 </section>"""
     return page("/apps/", "Apps", "The Metrology Maven app family: Report, Inspect, Probe and Network.", body, d)
+
+
+def bar(part, whole) -> str:
+    """A bar as long as the share. An SVG, because the site's policy (worker.js) blocks `style=` attributes."""
+    return (f'<svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">'
+            f'<rect width="{100 * part / whole:.0f}" height="8"/></svg>')
 
 
 def app_page(a, d):
@@ -320,7 +336,7 @@ def app_page(a, d):
             c = d["seed_rows"][f]
             tot = sum(c.values()) or 1
             srows.append(f'<tr><td>{e(f.removesuffix(".md"))}</td><td class="n">{c["covered"]}</td><td class="n">{c["out of scope"]}</td>'
-                         f'<td class="n">{c["uncovered"]}</td><td><div class="bar"><i style="width:{100 * c["covered"] / tot:.0f}%"></i></div></td></tr>')
+                         f'<td class="n">{c["uncovered"]}</td><td>{bar(c["covered"], tot)}</td></tr>')
         seeds = f"""<h3>Industry workflow coverage mapped into the spec</h3>
 <p class="muted">Reference workflow inventories in <code>seeds/</code> are traced to the spec nodes that will cover them. "Specified" means written down as a work order, not built.</p>
 <div class="tbl"><table><thead><tr><th>Workflow inventory</th><th>Specified</th><th>Out of scope</th><th>Not yet</th><th>Share specified</th></tr></thead><tbody>{"".join(srows)}</tbody></table></div>"""
@@ -391,7 +407,7 @@ def status(d):
         c = d["per"][x.id]
         rows.append(f'<tr><td><span class="mono">{x.id}</span></td><td>{e(x.meta.get("title", ""))}</td><td class="n">{x.meta.get("phase", "")}</td>'
                     f'<td class="n">{c["nodes"]}</td><td class="n">{c["leaf"]}</td><td class="n">{c["built"]}</td><td class="n">{c["open"]}</td>'
-                    f'<td><div class="bar"><i style="width:{100 * c["leaf"] / mx:.0f}%"></i></div></td></tr>')
+                    f'<td>{bar(c["leaf"], mx)}</td></tr>')
     srows = "".join(f'<tr><td>{e(f.removesuffix(".md"))}</td><td class="n">{c["covered"]}</td><td class="n">{c["out of scope"]}</td><td class="n">{c["uncovered"]}</td></tr>'
                     for f, c in sorted(d["seed_rows"].items()))
     acc = sum(1 for x in d["decisions"] if x.get("status") == "accepted")
@@ -438,10 +454,10 @@ def contribute(d):
 <div class="btns"><a class="btn primary" href="{REPO}">Open repository</a><a class="btn" href="{REPO}/blob/main/generated/milestones/launch-1.md">Launch-1 build waves</a><a class="btn" href="{REPO}/blob/main/CONTRIBUTING.md">Contributing guide</a></div></section>
 <section class="sheet">{fcf("1", "SELF-SERVICE WORKFLOWS")}
 <div class="grid">
-<div class="card"><h3>Build Rust leaves</h3><p>Pick an unbuilt leaf from the earliest waves in <code>generated/milestones/launch-1.md</code>. Each leaf's build prompt is self-contained and checked by CI.</p></div>
-<div class="card"><h3>Expand open spec nodes</h3><p>Run <code>python tools/scope.py open</code> and follow <code>prompts/expand-node.md</code> with a coding agent or by hand. Name your agent tool in the PR.</p></div>
-<div class="card"><h3>Improve fixtures &amp; workflow rows</h3><p>Add clean-room mathematical fixtures under <code>fixtures/</code> or refine workflow coverage rows in <code>seeds/</code>.</p></div>
-<div class="card"><h3>Optional GD&amp;T rule sign-off</h3><p>Unreviewed GD&amp;T rules carry <code>interpretation: provisional</code> (<a href="{REPO}/blob/main/decisions/D-045-provisional-gdt-interpretation.md">D-045</a>). Reviewers may optionally sign off rules via PR, without ever blocking development.</p></div>
+<div class="card"><h2 class="card-title">Build Rust leaves</h2><p>Pick an unbuilt leaf from the earliest waves in <code>generated/milestones/launch-1.md</code>. Each leaf's build prompt is self-contained and checked by CI.</p></div>
+<div class="card"><h2 class="card-title">Expand open spec nodes</h2><p>Run <code>python tools/scope.py open</code> and follow <code>prompts/expand-node.md</code> with a coding agent or by hand. Name your agent tool in the PR.</p></div>
+<div class="card"><h2 class="card-title">Improve fixtures &amp; workflow rows</h2><p>Add clean-room mathematical fixtures under <code>fixtures/</code> or refine workflow coverage rows in <code>seeds/</code>.</p></div>
+<div class="card"><h2 class="card-title">Optional GD&amp;T rule sign-off</h2><p>Unreviewed GD&amp;T rules carry <code>interpretation: provisional</code> (<a href="{REPO}/blob/main/decisions/D-045-provisional-gdt-interpretation.md">D-045</a>). Reviewers may optionally sign off rules via PR, without ever blocking development.</p></div>
 </div>
 <p class="muted">All commits are DCO signed-off (<code>git commit -s</code>). Never paste text from ISO, ASME, or VDA standards: cite the designator and clause in your own words.</p>
 </section>"""
@@ -454,8 +470,8 @@ def company(d):
 <h1>Metrology Maven, the company</h1>
 <p class="lead">Metrology Maven stewards the open-source core platform and funds its infrastructure. The four base apps, deterministic kernel and verifier are free and open source. The company builds commercial enterprise, industry-pack, AI-fleet and regulated-assurance products on top.</p></section>
 <section class="sheet">{fcf("1", "OPEN-CORE BOUNDARY")}<div class="two">
-<div class="col free"><h3>Open core (MIT OR Apache-2.0)</h3><ul class="clean"><li>All four base apps (Report, Inspect, Probe, Network), the deterministic math kernel and QIF/STEP/DMIS formats</li><li>The CLI, MCP servers, Python scripting and vendor-neutral HAL</li><li>The independent verifier (<code>fid-verify</code>)</li><li>Open validation templates (<code>QUAL.VAP</code>), IQ/OQ runner and the <code>IND.CONTRACT</code> plugin SDK</li></ul></div>
-<div class="col"><h3>Commercial products &amp; services (D-053)</h3><ul class="clean"><li>Multi-site Enterprise server: SSO/SAML, RBAC, sync, cross-site dashboards and PLM/MES/ERP connectors (<code>ENT</code>)</li><li>Commercial industry packs built on <code>IND.CONTRACT</code> (airfoil, gear, sheet metal, gap &amp; flush, tube, pattern, portable)</li><li>Hosted verification, evidence archive and OEM supplier quality verification portal</li><li>On-premises private machine-adapter LoRA fine-tuning, fleet drift monitoring and autonomous AI auto-programming (D-049)</li><li>Pre-built certified regulated LTS builds, release dossiers, support SLAs and OEM hardware integration packs</li></ul></div>
+<div class="col free"><h2 class="card-title">Open core (MIT OR Apache-2.0)</h2><ul class="clean"><li>All four base apps (Report, Inspect, Probe, Network), the deterministic math kernel and QIF/STEP/DMIS formats</li><li>The CLI, MCP servers, Python scripting and vendor-neutral HAL</li><li>The independent verifier (<code>fid-verify</code>)</li><li>Open validation templates (<code>QUAL.VAP</code>), IQ/OQ runner and the <code>IND.CONTRACT</code> plugin SDK</li></ul></div>
+<div class="col"><h2 class="card-title">Commercial products &amp; services (D-053)</h2><ul class="clean"><li>Multi-site Enterprise server: SSO/SAML, RBAC, sync, cross-site dashboards and PLM/MES/ERP connectors (<code>ENT</code>)</li><li>Commercial industry packs built on <code>IND.CONTRACT</code> (airfoil, gear, sheet metal, gap &amp; flush, tube, pattern, portable)</li><li>Hosted verification, evidence archive and OEM supplier quality verification portal</li><li>On-premises private machine-adapter LoRA fine-tuning, fleet drift monitoring and autonomous AI auto-programming (D-049)</li><li>Pre-built certified regulated LTS builds, release dossiers, support SLAs and OEM hardware integration packs</li></ul></div>
 </div>
 <p>No feature of the four open base apps will ever be moved behind a licence check (<a href="{REPO}/blob/main/decisions/D-036-funding-alignment.md">D-036</a>, <a href="{REPO}/blob/main/decisions/D-053-open-core-commercial-boundary.md">D-053</a>).</p></section>"""
     return page("/company/", "Company", "Metrology Maven stewards the open-source metrology platform and defines a clear open-core and commercial boundary (D-053).", body, d)
@@ -699,6 +715,24 @@ def not_found(d):
 
 # ---------------------------------------------------------------- build
 
+def stylesheet(path: Path) -> str:
+    """Share the light and dark colour source with the accessibility gate."""
+    themes = json.loads((SITE / "style-tokens.json").read_text(encoding="utf-8"))["themes"]
+
+    def theme(name):
+        props = []
+        for key, value in sorted(themes[name].items()):
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", key) or not re.fullmatch(r"#[a-fA-F0-9]{3}(?:[a-fA-F0-9]{3})?", value):
+                raise ValueError(f"Invalid colour token {name}.{key}")
+            props.append(f"--{key}:{value};")
+        return ":root{" + "".join(props) + "}"
+
+    if themes["light"].keys() != themes["dark"].keys():
+        raise ValueError("Light and dark themes require the same colour tokens")
+    return (theme("light") + "\n@media (prefers-color-scheme:dark){" + theme("dark") + "}\n"
+            + path.read_text(encoding="utf-8"))
+
+
 def main() -> int:
     d = load()
     pages = [home(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
@@ -708,7 +742,10 @@ def main() -> int:
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
     for f in (SITE / "src").iterdir():
-        shutil.copy2(f, DIST / f.name)
+        if f.name == "style.css":
+            (DIST / f.name).write_text(stylesheet(f), encoding="utf-8", newline="\n")
+        else:
+            shutil.copy2(f, DIST / f.name)
     if WASM_SRC.exists():
         wasm_out = DIST / "guide" / "fid-guide-wasm.wasm"
         wasm_out.parent.mkdir(parents=True, exist_ok=True)
@@ -721,11 +758,19 @@ def main() -> int:
             out = DIST / path.strip("/") / "index.html" if path != "/" else DIST / "index.html"
             urls.append(path)
         out.parent.mkdir(parents=True, exist_ok=True)
+        # Keep canonical public addresses, but resolve every local path from this page.
+        base = "../" * len(out.parent.relative_to(DIST).parts) or "./"
+        text = re.sub(r'(\s(?:href|src|data-wasm-url)=")/(?!/)', lambda m: m[1] + base, text)
         out.write_text(text, encoding="utf-8", newline="\n")
     (DIST / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8", newline="\n")
     sm = "".join(f"<url><loc>{ORIGIN}{u}</loc><lastmod>{d['date']}</lastmod></url>" for u in urls)
     (DIST / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                                       + sm + "</urlset>\n", encoding="utf-8", newline="\n")
+    files = {p.relative_to(DIST).as_posix(): "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(DIST.rglob("*")) if p.is_file()}
+    manifest = {"site_revision": d["rev"], "revision_date": d["date"], "files": files}
+    (DIST / "build-manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")),
+                                               encoding="utf-8")
     budget = 500_000
     worst = max((p.stat().st_size, p) for p in DIST.rglob("*.html"))
     wasm_msg = f", WASM kernel {d['wasm_size']:,} bytes" if d["wasm_sha256"] else ", no WASM binary staged"

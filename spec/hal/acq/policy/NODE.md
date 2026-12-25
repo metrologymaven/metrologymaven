@@ -9,6 +9,8 @@ phase: P2
 size: M
 owners: []
 claimed_by:
+built_in: [fid-hal-runtime]
+built_pr: 938
 satisfies: [REQ-HAL.ACQ-007, REQ-HAL.ACQ-008]
 covers: []
 depends_on: [HAL.IDL.STAMP, HAL.IDL.BASE]

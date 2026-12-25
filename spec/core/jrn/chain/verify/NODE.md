@@ -9,7 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-built_in: [fid-journal]
+built_in: [fid-journal, fid-journal-cmd]
 built_pr: 351
 satisfies: [REQ-CORE.JRN.CHAIN-006, REQ-CORE.JRN.CHAIN-007, REQ-CORE.JRN.CHAIN-008]
 covers: []
@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid journal list-entries, fid journal verify-chain]
 mcp: [journal_list_entries, journal_verify_chain]
 journal: [journal.list_entries@1, journal.verify_chain@1]
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # CORE.JRN.CHAIN.VERIFY: Verify and list commands
@@ -86,7 +86,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - Build: the payload is checked when present: it must hash to its digest and reproduce every header commitment (`blob/payload_mismatch`); an absent payload file counts as `without_payload` (REQ-007), a missing payload row is a failure.
 - Build: a verification failure is a successful call with `ok: false`; callers that must refuse on it (`Bus::execute`, replay, the extract adapter) use `internal/invariant_violated`. Command refusals map to catalogue v3: `not_found/unknown_stream|unknown_branch`, `validation/bad_range|bad_token|stale_token|schema|input_limit`, `cancelled/requested`, `internal/storage`. A listed row that does not verify on its own is `internal/invariant_violated`, never listed.
 - Build: list pages scan at most 100,000 rows; a page can carry a token with fewer than 1,000 headers. The token binds 16 hex digits of the query digest (`stale_token` for another query). Parameters `from_seq`/`to_seq` are decimal strings, as every u64 in the journal.
-- Deferred to the bus (CORE.BUS.ROUTE, CORE.BUS.PIPE.STAGE, not built): the CLI `fid journal verify-chain | list-entries` and MCP surfaces, the R0 handlers that hand the project store to these functions, and AC-5 (one Activity Log record while recording). AC-1 and AC-4 are tested at library level; the read-only property (REQ-006) is tested by comparing every table before and after.
+- On the bus since 2026-12-15: the handlers are in `fid-journal-cmd` (module `history`), `fid-compose` hands them the project's store (`AUTO.SURF.COMPOSE` AC-15), and both commands are in the registry manifest, so `fid journal verify-chain | list-entries` work as typed. A failed verification is a result, not an error. The walk stops with `validation/input_limit` at 10,000,000 entries or 1,000,000 distinct blobs, for an agent at 1,000,000 entries or 500,000 blobs (`VerifyOptions::for_caller`). Every entry has a payload of its own, so the bound on blobs comes first. Who waits: the walk holds the connection that only reads. In a project open for writing the commands on branches and on the history wait, and commits do not; in one open for reading every call waits. Opening another session waits in both. The walk reads one snapshot, so a commit in between cannot make it fail. Nothing can cancel a call yet: the bus gives a token that can be cancelled only to jobs, `journal.verify_chain@1` is not registered as one and `fid-compose` has no scheduler. The handler passes the token on, so that will work once there is one. An entry in the list has its schema from the shapes of `CORE.JRN.ENTRY`, so an agent gets hashes, numbers and command IDs as they are, and only names that somebody chose are marked as untrusted. Not covered yet: AC-5 (one Activity Log record while recording). AC-1 and AC-4 are tested at library level with the fixtures; the read-only property (REQ-006) is tested by comparing every table before and after.
 - Performance budget (1 M entries in < 60 s) not measured.
 
 ## Children

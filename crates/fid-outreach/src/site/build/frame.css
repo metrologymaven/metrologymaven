@@ -1,0 +1,22 @@
+body {
+  margin: auto;
+  padding: var(--space-section);
+  max-width: var(--space-measure);
+  font-family: var(--type-body);
+  font-size: var(--type-size);
+  line-height: 1.55;
+  color: var(--text-body);
+  background: var(--surface-page);
+  overflow-wrap: anywhere;
+}
+a { color: var(--brand-link); text-underline-offset: from-font; }
+a:focus-visible { outline: solid var(--focus-ring); }
+.skip:not(:focus) { position: absolute; clip-path: inset(100%); }
+nav { display: flex; flex-wrap: wrap; gap: var(--space-gap); }
+[aria-current] { font-weight: bold; }
+h1 { font-size: var(--type-title); line-height: 1.15; }
+main { padding-block: var(--space-section); }
+header, footer, article { padding-block: var(--space-gap); border-block-end: thin solid var(--border-rule); }
+pre, table { display: block; overflow-x: auto; }
+th, td { text-align: start; padding-inline-end: var(--space-gap); }
+img { max-width: 100%; height: auto; }

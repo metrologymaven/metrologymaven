@@ -15,7 +15,7 @@ depends_on: [KRN.CONS.DECL]
 cli: [fid construct intersect-elements, fid construct project-element, fid construct offset-element, fid construct midpoint-elements, fid construct symmetry-elements, fid construct bisect-elements]
 mcp: [construct_intersect_elements, construct_project_element, construct_offset_element, construct_midpoint_elements, construct_symmetry_elements, construct_bisect_elements]
 journal: [construct.intersect_elements@1, construct.project_element@1, construct.offset_element@1, construct.midpoint_elements@1, construct.symmetry_elements@1, construct.bisect_elements@1]
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # KRN.CONS.OPS: Construction operations on element pairs
@@ -72,3 +72,4 @@ INTER (intersections, the largest group), PROJ (projections), OFFS (offsets), MI
 | KRN.CONS.OPS.OFFS | Offsets of points, lines, planes and circles | 001 002 004 | GOM.CON.16 |
 | KRN.CONS.OPS.MID | Midpoint, mid-plane, symmetry element and bisector | 001 002 004 | GOM.CON.17 |
 | KRN.CONS.OPS.TABLE | Support table, dispatch and the six operation commands | 001 002 005 | PCD.CON.01, PW.CON.04 |
+| KRN.CONS.OPS.CMD | The construction operations as commands | 002 005 | none |

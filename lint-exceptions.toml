@@ -1,0 +1,16 @@
+# Named exceptions to the never-crash lints (spec node ECO.CI.LINT, CONSTITUTION §8).
+# `cargo xtask lint-gate` reads this file. Each entry lets one crate use one denied lint in its
+# shipped code; a crate in the layer `num` or `kernel` of layers.toml may not be named here.
+#
+# [[exception]]
+# crate = "<crate>"
+# lint = "clippy::unwrap_used"   # or expect_used, panic, todo, unimplemented, unreachable; unsafe_code
+# reason = "<why, with the decision record>"
+# owner = "<who answers for it>"
+# review_by = "YYYY-MM-DD"       # optional; the gate does not compare it with today
+
+[[exception]]
+crate = "fid-ctrl-acl"
+lint = "unsafe_code"
+reason = "Win32 calls for the access list of the control-channel token file, in `mod ffi` only (D-048)"
+owner = "maintainers"

@@ -1056,3 +1056,110 @@ fn mutated_files_never_panic() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
+    use fid_report::{
+        doc::Untrusted,
+        style::{
+            commands, defaults,
+            ovr::{Edit, Styles},
+            set::{points, Patch},
+        },
+        tmpl::format::TemplateId,
+    };
+    let mut w = World::new();
+    let c = cases();
+    let r = st(&c, "report_r");
+    let page = st(&c, "page_r");
+    let acme = st(&c, "ids.acme");
+    let fixture = parse(include_bytes!("../../../fixtures/rpt/design/one_page_report/report.json")).unwrap();
+    w.doc("report.create_report@1", obj([("title", s(st(&fixture, "title"))), ("project", s(st(&c, "project")))]));
+    for label in ["B1", "B2"] {
+        w.doc(
+            "report.add_block@1",
+            obj([("report", s(r)), ("page", s(page)), ("kind", s("text")), ("payload", obj([("text", s(label))]))]),
+        );
+    }
+    w.tmpl(SAVE_TEMPLATE, obj([("template", s(acme)), ("from_report", s(r))])).unwrap();
+    let id = ReportId::new(uuid(r)).unwrap();
+    let stored = w.backend.stored(&id).unwrap();
+    let before = stored.digest;
+    let report = stored.open(&id, &w.kinds).unwrap();
+    let initial = Styles::for_report(&w.backend, &report).unwrap();
+    assert_eq!(commands::command_defs().unwrap().len(), 5);
+    assert_eq!(initial.show_style(), &defaults::built_in().unwrap());
+    assert!(initial.show_style().provisional);
+    let mut styles = initial.clone();
+    let bad = Patch::Symbol("NONCONFORMS".into(), String::new());
+    assert!(styles.set_style(vec![bad.clone()]).is_err());
+    assert!(styles.set_style(vec![Patch::Size("body".into(), 500)]).is_err());
+    assert!(styles.set_style(vec![Patch::Colour("body".into(), "blue".into())]).is_err());
+    assert!(styles.journal().is_empty());
+    let run = |w: &mut World, styles: &mut Styles, cmd: &str, params: CValue| {
+        commands::execute(cmd, &params, &report, styles, &mut w.backend, &w.builtins)
+    };
+    for args in [
+        obj([("report", s(acme)), ("role", s("body")), ("size", s("9.5pt"))]),
+        obj([("report", s(r)), ("role", s("body")), ("payload", s("changed"))]),
+    ] {
+        assert!(run(&mut w, &mut styles, "report.set_style@1", args).is_err());
+    }
+    assert!(styles.journal().is_empty());
+    let changed = run(
+        &mut w,
+        &mut styles,
+        "report.set_style@1",
+        obj([("report", s(r)), ("role", s("body")), ("size", s("9.5pt"))]),
+    )
+    .unwrap();
+    assert_eq!(changed, run(&mut w, &mut styles, "report.show_style@1", obj([("report", s(r))])).unwrap());
+    assert_eq!(get(&changed, "style.roles.body.size"), &CValue::Num(950.0));
+    let last = w.journal_len();
+    let template = TemplateId::new(uuid(acme)).unwrap();
+    let next = run(&mut w, &mut styles, "report.save_style@1", obj([("template", s(acme)), ("name", s("Inspection"))]))
+        .unwrap();
+    assert_eq!(get(&next, "template.version"), &CValue::U64(2));
+    assert_eq!(w.journal_len(), last + 1);
+    assert_eq!(w.backend.stored(&id).unwrap().digest, before);
+    let applied = apply_template(
+        &mut w.backend,
+        &Env { kinds: &w.kinds, builtins: &w.builtins, roots: &w.roots, principal: Principal::Human },
+        &mut w.ids,
+        &ApplyTemplate { template, version: Some(2), builtin: false, title: Untrusted::text("New").unwrap() },
+    )
+    .unwrap();
+    let inherited = Styles::for_report(&w.backend, &applied).unwrap();
+    assert_eq!(inherited.show_style().roles["body"].size, 950);
+    let a = report.pages()[0].blocks()[0].id();
+    let b = report.pages()[0].blocks()[1].id();
+    assert!(styles.set_block_style(a, vec![Edit::Set(bad)], false).is_err());
+    let change = vec![Edit::Set(Patch::Size("body".into(), points("14pt").unwrap()))];
+    let view = styles.set_block_style(a, change, true).unwrap();
+    assert_eq!(view.roles["body"].size, 1400);
+    assert_eq!(styles.journal().len(), 1);
+    let target = s(&a.uuid().to_string());
+    let change = run(
+        &mut w,
+        &mut styles,
+        "report.set_block_style@1",
+        obj([("block", target.clone()), ("role", s("body")), ("size", s("14pt"))]),
+    )
+    .unwrap();
+    assert_eq!(
+        change,
+        run(&mut w, &mut styles, "report.show_style@1", obj([("report", s(r)), ("block", target.clone())])).unwrap()
+    );
+    assert_eq!(styles.effective_style(a).unwrap().roles["body"].size, 1400);
+    assert_eq!(styles.effective_style(b).unwrap().roles["body"].size, 950);
+    run(&mut w, &mut styles, "report.set_block_style@1", obj([("block", target), ("clear", s("body.size"))])).unwrap();
+    assert_eq!(styles.effective_style(a), styles.effective_style(b));
+    let default_value = parse(defaults::built_in().unwrap().encode().unwrap().as_bytes()).unwrap();
+    run(&mut w, &mut styles, "report.apply_style@1", obj([("report", s(r)), ("style", default_value)])).unwrap();
+    assert_eq!(Styles::replay(initial, styles.journal()).unwrap(), styles);
+    styles.remove_block(b);
+    assert!(styles.effective_style(b).is_err());
+    let run =
+        replay_exact(&w.backend.journal_values(), w.backend.objects(), &w.kinds, &w.builtins, w.backend.project());
+    assert_eq!(run.outcome, ReplayOutcome::Identical);
+}

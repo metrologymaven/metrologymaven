@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-14
 ---
 
 # GEO.DIST.BATCH: Deterministic batch projection and options
@@ -71,6 +71,8 @@ Projects millions of points at once onto a target, in parallel, with results tha
 - **Crate:** `fid-geo-dist` (kernel graph, KNP-1 applies; the cancellation token is a plain atomic flag passed in by the caller).
 
 ### Pinned at build (fid-geo-dist module `batch`)
+
+- **Block loop as its own function (SCAN.CMP.DEV.PRIM, #827):** the loop of `project_batch` is the public `map_indexed(n, fill, &BatchConfig, &cancel, f) -> Result<Vec<T>, MapError<E>>`, for callers whose per-point result is not a `Projection`. It keeps the same rules: fixed blocks, slots by index, the lowest failing index wins, a block starting above a known failure is skipped, cancellation is checked before each block and at the end. `project_batch` calls it with its own checks first, in the pinned order.
 
 These pins were made when the leaf was built. Where one differs from the text above, the pin wins, and the reason is given.
 

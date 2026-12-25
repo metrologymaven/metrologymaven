@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<id>https://maven.example/sandbox/blog/</id>
+<title>Metrology Maven blog</title>
+<author><name>Metrology Maven</name></author>
+<updated>2026-10-19T00:00:00Z</updated>
+<link rel="self" href="https://maven.example/sandbox/blog/feed.xml"/>
+<entry>
+<id>https://maven.example/sandbox/blog/2026-10-19-angles/</id>
+<title>Angles &amp; planes</title>
+<link href="https://maven.example/sandbox/blog/2026-10-19-angles/"/>
+<updated>2026-10-19T00:00:00Z</updated>
+<summary>What does &lt;0.1° mean?</summary>
+</entry>
+<entry>
+<id>https://maven.example/sandbox/blog/2026-10-19-lab/</id>
+<title>Inside the lab</title>
+<link href="https://maven.example/sandbox/blog/2026-10-19-lab/"/>
+<updated>2026-10-19T00:00:00Z</updated>
+<summary>How we test scan alignment.</summary>
+</entry>
+<entry>
+<id>https://maven.example/sandbox/blog/2026-10-18-v010/</id>
+<title>Version 0.1.0</title>
+<link href="https://maven.example/sandbox/blog/2026-10-18-v010/"/>
+<updated>2026-10-18T00:00:00Z</updated>
+<summary>Download and verify version 0.1.0.</summary>
+</entry>
+<entry>
+<id>https://maven.example/sandbox/blog/2026-10-09-first/</id>
+<title>Before the beta</title>
+<link href="https://maven.example/sandbox/blog/2026-10-09-first/"/>
+<updated>2026-10-09T00:00:00Z</updated>
+<summary>Preparing data for a first run.</summary>
+</entry>
+</feed>

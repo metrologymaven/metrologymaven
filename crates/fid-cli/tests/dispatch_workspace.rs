@@ -1,45 +1,62 @@
 //! AUTO.CLI.DISPATCH AC-6, second half: the flag tables of the workspace registry manifest
 //! (REQ-AUTO.CLI.DISPATCH-003).
 //!
-//! AC-6 expects no collision, but the manifest on main has properties named `major`,
-//! `version`, `project`, `params` and `dry_run`, whose flags equal reserved flags. Renaming them
-//! changes other domains' command contracts, so this leaf does not do it. The conflict is
-//! recorded under the leaf's Open questions, and this test is a ratchet: it pins exactly the
-//! known collisions, so any new one fails, and so does removing one without updating the list.
+//! Properties named `major`, `version`, `project`, `params` and `dry_run` would have the flags that
+//! every command shares, so they are given through `--params` (REQ-AUTO.CLI.DISPATCH-015). That is
+//! less handy than a flag, so this test pins exactly the known ones. New entries need an
+//! explicit decision and coverage of the document form.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_cli::dispatch::check_tree_flags;
+use fid_cli::dispatch::{check_tree_flags, has_flag};
 use fid_cli::tree::{emit, parse_tree};
 use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
 
-/// The collisions on main when this test was written, as (command major, property).
-const KNOWN: [(&str, &str); 9] = [
+/// The properties without a flag, as (command major, property).
+const KNOWN: [(&str, &str); 28] = [
+    ("accept.evaluate_gate@1", "app"),
+    ("align.run_321_iterative@1", "dry_run"),
+    ("align.run_rps_vector@1", "dry_run"),
+    ("export.cad_step@1", "dry_run"),
+    ("export.mesh_3mf@1", "dry_run"),
+    ("export.qif_json@1", "dry_run"),
+    ("export.results_aqdef@1", "dry_run"),
+    ("export.results_piweb@1", "dry_run"),
+    ("geo.evaluate_curve@1", "params"),
+    ("geo.evaluate_surface@1", "params"),
+    ("geo.extract_nominal@1", "dry_run"),
+    ("import.mesh_3mf@1", "dry_run"),
+    ("import.qif_json@1", "dry_run"),
+    ("import.results_aqdef@1", "dry_run"),
+    ("import.results_csv@1", "dry_run"),
     ("registry.describe_command@1", "major"),
     ("report.apply_template@1", "version"),
     ("report.create_report@1", "project"),
+    ("report.set_block_style@1", "dry_run"),
     ("report.show_template@1", "version"),
     ("request.file_request@1", "params"),
     ("sign.set_profile@1", "params"),
+    ("stats.register_catalog@1", "project"),
+    ("stats.reindex_catalog@1", "project"),
     ("unc.bind_instrument_model@1", "dry_run"),
+    ("unc.bind_instrument_model@1", "project"),
     ("unc.create_model@1", "dry_run"),
     ("unc.import_instrument_model@1", "dry_run"),
 ];
 
 #[test]
-fn workspace_manifest_has_only_the_known_flag_collisions() {
+fn workspace_manifest_has_no_collision_and_only_the_known_properties_without_a_flag() {
     let export = build_workspace(&workspace_catalogue().unwrap()).unwrap();
     let proj = project(&export.bytes).unwrap();
     assert!(proj.commands.len() >= 30, "expected the workspace's commands, found {}", proj.commands.len());
     let tree = parse_tree(&emit(&proj).unwrap().bytes).unwrap();
-    let mut got: Vec<(String, String)> = match check_tree_flags(&tree) {
-        Ok(()) => Vec::new(),
-        Err(errs) => errs.iter().map(|e| (e.major.as_str().to_string(), e.property.clone())).collect(),
-    };
+    assert_eq!(check_tree_flags(&tree), Ok(()));
+    let majors = tree.domains.values().flatten().flat_map(|c| &c.majors);
+    let mut got: Vec<(String, String)> = majors
+        .flat_map(|m| m.params.iter().map(move |p| (m.command_id.as_str().to_string(), p.name.clone())))
+        .filter(|(_, property)| !has_flag(property))
+        .collect();
     got.sort();
     let want: Vec<(String, String)> = KNOWN.iter().map(|(m, p)| ((*m).to_string(), (*p).to_string())).collect();
-    assert_eq!(
-        got, want,
-        "flag collisions in the workspace manifest changed; update KNOWN and the leaf's Open questions"
-    );
+    assert_eq!(got, want, "the properties without a flag changed; rename a new one or update KNOWN");
 }

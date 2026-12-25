@@ -14,7 +14,7 @@ use std::sync::Arc;
 /// Where the undo handlers read the projected undo tree and default branch.
 pub trait UndoSource: Send + Sync {
     /// Current undo tree projected from the verified journal.
-    fn tree(&self) -> Result<UndoTree, String>;
+    fn tree(&self) -> Result<UndoTree, UndoError>;
     /// Default branch for `ctx` when the caller omits `branch` (e.g. `"main"` or an agent branch).
     fn default_branch(&self, ctx: &HandlerCtx) -> Result<String, String>;
 }
@@ -31,6 +31,7 @@ pub fn undo_bus_error(e: &UndoError) -> BusError {
         UndoError::UnknownState(_) => BusError::NotFound(NotFoundReason::UnknownEntity, d),
         UndoError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
         UndoError::Schema(_) => BusError::Validation(ValidationReason::Schema, d),
+        UndoError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         UndoError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
         UndoError::Tampered(_) | UndoError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
     }
@@ -109,7 +110,7 @@ pub fn run_undo(
         UndoOp::Redo => check_allowed_keys(params, &["branch", "child", "steps"])?,
         UndoOp::ShowUndoTree => check_allowed_keys(params, &["branch", "depth", "from"])?,
     }
-    let tree = source.tree().map_err(|e| invariant(&format!("undo tree: {e}")))?;
+    let tree = source.tree().map_err(|e| undo_bus_error(&e))?;
     let branch = match opt_str(params, "branch")? {
         Some(b) => b.to_string(),
         None => source.default_branch(ctx).map_err(|e| invariant(&format!("default branch: {e}")))?,
@@ -157,11 +158,21 @@ impl fmt::Debug for UndoHandler {
 }
 
 impl Handler for UndoHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run_undo(self.op, self.source.as_ref(), params.value(), ctx)?.0)
+        let (events, result) = run_undo(self.op, self.source.as_ref(), params.value(), ctx)?;
+        Ok((events, Some(result)))
     }
 }
 

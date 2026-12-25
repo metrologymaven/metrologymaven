@@ -586,10 +586,8 @@ fn evaluate(
         return Err(EvalError::UnsupportedStep { alg: "none".to_owned() });
     }
 
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     let spec_err = |e: SpecError| EvalError::Chain(CommandError::Spec(e));

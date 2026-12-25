@@ -1,0 +1,967 @@
+{
+ "cases": [
+  {
+   "case_id": "line3",
+   "case_type": "ls",
+   "points": [
+    [
+     "0x3f8478f525f8ffa2",
+     "0x3f947a2e52b20ce6",
+     "0x3f9eb8ee81e1a55a"
+    ],
+    [
+     "0x3f8b4fbae1a12892",
+     "0x3f92c5cc6f2090e1",
+     "0x3fa110b796930d47"
+    ],
+    [
+     "0x3f91105e1c15097d",
+     "0x3f91116a8b8f14db",
+     "0x3fa2c669057d1783"
+    ],
+    [
+     "0x3f947bc0f9e91df5",
+     "0x3f8eba114ffb31ac",
+     "0x3fa47aa95b1f521c"
+    ],
+    [
+     "0x3f97e537b6081d94",
+     "0x3f8b4d75456e0ff0",
+     "0x3fa62f64b92ed1ec"
+    ],
+    [
+     "0x3f85d6d51cb5d197",
+     "0x3f94237fa89e60f0",
+     "0x3f9f67de7d400e55"
+    ],
+    [
+     "0x3f8cad9ad85dfa87",
+     "0x3f926f1dc50ce4eb",
+     "0x3fa1682f944241c4"
+    ],
+    [
+     "0x3f91c044284dfce3",
+     "0x3f90b8cfbfc6540d",
+     "0x3fa31ceaf251c194"
+    ],
+    [
+     "0x3f9528c4d3927216",
+     "0x3f8e08dbb869b00f",
+     "0x3fa4d29c613bcbd0"
+    ],
+    [
+     "0x3f989427b166868e",
+     "0x3f8aa017f146b804",
+     "0x3fa686dcb6de0669"
+    ],
+    [
+     "0x3f8734b51372a38c",
+     "0x3f93ccd0fe8ab4fa",
+     "0x3fa00b673c4f3ba7"
+    ],
+    [
+     "0x3f8e07a28bb0a2cb",
+     "0x3f921682f944241c",
+     "0x3fa1c0229a5ebb77"
+    ],
+    [
+     "0x3f926f3423ac65dd",
+     "0x3f90622115b2a817",
+     "0x3fa37462f000f611"
+    ],
+    [
+     "0x3f95d7b4cef0db11",
+     "0x3f8d5b7e64425823",
+     "0x3fa52a145eeb004d"
+    ],
+    [
+     "0x3f994317acc4ef89",
+     "0x3f89f2ba9d1f6018",
+     "0x3fa6de54b48d3ae7"
+    ],
+    [
+     "0x3f8894812be48a59",
+     "0x3f93743632c1f42c",
+     "0x3fa061e92923e5b8"
+    ],
+    [
+     "0x3f8f6582826d74bf",
+     "0x3f91bfd44f307826",
+     "0x3fa2179a980deff4"
+    ],
+    [
+     "0x3f931e241f0aced8",
+     "0x3f900b726b9efc21",
+     "0x3fa3cbdaedb02a8e"
+    ],
+    [
+     "0x3f96879adb29ce77",
+     "0x3f8caa48ccb0d685",
+     "0x3fa580964bbfaa5e"
+    ],
+    [
+     "0x3f99f01b866e43aa",
+     "0x3f894185058dde7a",
+     "0x3fa73647baa9b49a"
+    ],
+    [
+     "0x3f89f26122a15c4d",
+     "0x3f931d8788ae4836",
+     "0x3fa0b96126d31a35"
+    ],
+    [
+     "0x3f9061b13c95235a",
+     "0x3f916925a51ccc30",
+     "0x3fa26f1295bd2472"
+    ],
+    [
+     "0x3f93cb27f8b422f9",
+     "0x3f8f65af3fac76a4",
+     "0x3fa423cdf3cca441"
+    ],
+    [
+     "0x3f97368ad6883772",
+     "0x3f8bfceb78897e99",
+     "0x3fa5d80e496ededb"
+    ]
+   ],
+   "primitive": "line",
+   "reference": {
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3fe5555555555555",
+      "0xbfd5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "point": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "plane",
+   "case_type": "ls",
+   "points": [
+    [
+     "0x3f847bc0f9e91df5",
+     "0x3f947a0195730b01",
+     "0x3f9eb772394a153f"
+    ],
+    [
+     "0x3f91bfa791f17641",
+     "0x3f96dee61b9a010f",
+     "0x3fa00b18f120f856"
+    ],
+    [
+     "0x3f994264b7c8e7f4",
+     "0x3f9941de800be245",
+     "0x3fa0b982b4c25ba1"
+    ],
+    [
+     "0x3f97357e670e2c13",
+     "0x3f921815a07b352b",
+     "0x3fa3cc8de2ac3223"
+    ],
+    [
+     "0x3f9eb83b8ce59dc6",
+     "0x3f947b0e04ed1660",
+     "0x3fa47af7a64d956d"
+    ],
+    [
+     "0x3f8893faf42784a9",
+     "0x3f95807fed20296b",
+     "0x3f9eb7cbb3c81909"
+    ],
+    [
+     "0x3f93cbc48f10a99b",
+     "0x3f97e56473471f79",
+     "0x3fa00b45ae5ffa3c"
+    ],
+    [
+     "0x3f91bfd44f307826",
+     "0x3f90b9af72015d86",
+     "0x3fa31d5acb6f4651"
+    ],
+    [
+     "0x3f9942917507e9d9",
+     "0x3f931ca7d6733ebc",
+     "0x3fa3cbc48f10a99b"
+    ],
+    [
+     "0x3fa0622c45026890",
+     "0x3f95818c5c9a34ca",
+     "0x3fa47b24638c9753"
+    ],
+    [
+     "0x3f8cac34ee65eb5e",
+     "0x3f9686fe44cd47d5",
+     "0x3f9eb8252e461cd3"
+    ],
+    [
+     "0x3f95d8d79d0a6762",
+     "0x3f98e9f6a93f290b",
+     "0x3fa00a7c5ac471b4"
+    ],
+    [
+     "0x3f93cbf14c4fab81",
+     "0x3f91c02dc9ae7bf1",
+     "0x3fa31d8788ae4836"
+    ],
+    [
+     "0x3f9b4eae72271d34",
+     "0x3f9423262e205d26",
+     "0x3fa3cbf14c4fab81"
+    ],
+    [
+     "0x3f9941c8216c6152",
+     "0x3f89f2ba9d1f6018",
+     "0x3fa6defc7a398202"
+    ],
+    [
+     "0x3f90623774522909",
+     "0x3f978d7c9c7a663f",
+     "0x3f9eb87ea8c4209d"
+    ],
+    [
+     "0x3f97e4f49a299abc",
+     "0x3f99f07500ec4775",
+     "0x3fa00aa91803739a"
+    ],
+    [
+     "0x3f95d80e496ededb",
+     "0x3f92c6ac215b9a5b",
+     "0x3fa31db445ed4a1b"
+    ],
+    [
+     "0x3f9d5acb6f46508e",
+     "0x3f9529a485cd7b90",
+     "0x3fa3cc1e098ead66"
+    ],
+    [
+     "0x3f9b4edb2f661f19",
+     "0x3f8bfbdf090f733b",
+     "0x3fa6de33269df97b"
+    ],
+    [
+     "0x3f926e5471715c64",
+     "0x3f9893faf42784a9",
+     "0x3f9eb8d823422468"
+    ],
+    [
+     "0x3f90626431912aee",
+     "0x3f916845f2e1c2b7",
+     "0x3fa26e812eb05e49"
+    ],
+    [
+     "0x3f97e52157689ca2",
+     "0x3f93cb3e5753a3ec",
+     "0x3fa31ceaf251c194"
+    ],
+    [
+     "0x3f9f66e86c6583e8",
+     "0x3f963022dd7a99fa",
+     "0x3fa3cc4ac6cdaf4b"
+    ]
+   ],
+   "primitive": "plane",
+   "reference": {
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0xbfd5555555555555",
+      "0x3fe5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "point": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "circle3",
+   "case_type": "ls",
+   "points": [
+    [
+     "0xbf5bdd1bb8b7b2cf",
+     "0x3f928790ecf2c15d",
+     "0x3f9aad37c2f3a69a"
+    ],
+    [
+     "0xbf5cfcabad07bedc",
+     "0x3f91fd984f3482e9",
+     "0x3f9b30f485afc286"
+    ],
+    [
+     "0xbf5d3571a890841e",
+     "0x3f915be68401553e",
+     "0x3f9bcf4d79cf98f9"
+    ],
+    [
+     "0xbf5c733d95f3fc33",
+     "0x3f909ee5fbeaa3d9",
+     "0x3f9c90ccfb441d8f"
+    ],
+    [
+     "0xbf59a49583fd515f",
+     "0x3f8f8ba9e8192ed3",
+     "0x3f9d8313e8523d2e"
+    ],
+    [
+     "0xbf538718260cd169",
+     "0x3f8d929f9b4706f2",
+     "0x3f9eaef25273c410"
+    ],
+    [
+     "0xbf404d819cbef782",
+     "0x3f8b57cd59c81167",
+     "0x3fa012e5c35ccc3a"
+    ],
+    [
+     "0x3f4872f652842773",
+     "0x3f8903fdb90a3a73",
+     "0x3fa0fabaedbaf722"
+    ],
+    [
+     "0x3f675744c19052f5",
+     "0x3f86ea811c3aa327",
+     "0x3fa20a24fabaceb6"
+    ],
+    [
+     "0x3f793d1bfbf32496",
+     "0x3f85de525d58f1e7",
+     "0x3fa3257ef08a6231"
+    ],
+    [
+     "0x3f861d72d49cd9da",
+     "0x3f875020d8d52490",
+     "0x3fa3fa483ecfed65"
+    ],
+    [
+     "0x3f9068918dc43caf",
+     "0x3f8c7d8efeb3ca24",
+     "0x3fa404996a9a2f69"
+    ],
+    [
+     "0x3f949c79e218204c",
+     "0x3f9272be47f55714",
+     "0x3fa2f8f86db19e3c"
+    ],
+    [
+     "0x3f9647256e11c657",
+     "0x3f96e06be40c1895",
+     "0x3fa12c032f091e77"
+    ],
+    [
+     "0x3f95a7c36d33da60",
+     "0x3f9a47f1041cd549",
+     "0x3f9e9f3d965b7931"
+    ],
+    [
+     "0x3f93d4786a2df5da",
+     "0x3f9c5ff360e0600a",
+     "0x3f9ba0565cb55a05"
+    ],
+    [
+     "0x3f91b654a783fdba",
+     "0x3f9d73dae3465310",
+     "0x3f997bca51c359e2"
+    ],
+    [
+     "0x3f8f76d9d9fd78bf",
+     "0x3f9de9bfa6c8bccf",
+     "0x3f9806df09c73e67"
+    ],
+    [
+     "0x3f8c05bee60b47c8",
+     "0x3f9e05c4d0a65c04",
+     "0x3f971153c78d70cd"
+    ],
+    [
+     "0x3f8924fc23fcc80f",
+     "0x3f9df091e4fc465b",
+     "0x3f966cc35b7cd57a"
+    ],
+    [
+     "0x3f86c19c4ad81a7d",
+     "0x3f9dc60c364a0bce",
+     "0x3f95fcde6caed394"
+    ],
+    [
+     "0x3f84c27c5e6cea5c",
+     "0x3f9d90edcf51b82f",
+     "0x3f95b4f57d2cb903"
+    ],
+    [
+     "0x3f8318a7b52c2f3c",
+     "0x3f9d56826ff29d05",
+     "0x3f9583590b049458"
+    ],
+    [
+     "0x3f81af38b92782df",
+     "0x3f9d2045251f7380",
+     "0x3f9561fb3b76f09e"
+    ]
+   ],
+   "primitive": "circle",
+   "reference": {
+    "centre": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0xbfd5555555555555",
+      "0x3fe5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "radius": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x3f8999999999999a"
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "sphere",
+   "case_type": "ls",
+   "points": [
+    [
+     "0x3f85f56e19db75e2",
+     "0x3f877db6b3c3c0e8",
+     "0x3f956646af9bad22"
+    ],
+    [
+     "0x3f74c89217a6f183",
+     "0x3f890a446af7d4c5",
+     "0x3f960dfd02eee322"
+    ],
+    [
+     "0xbf39d92fc758af59",
+     "0x3f8eb556f1003237",
+     "0x3f99cc695ff7fc8c"
+    ],
+    [
+     "0xbf6412848827b5f7",
+     "0x3f93fa309d61e79f",
+     "0x3f9fce721bd454ef"
+    ],
+    [
+     "0xbf31d13e41ec3693",
+     "0x3f987b32ba559a09",
+     "0x3fa2690f94044d98"
+    ],
+    [
+     "0x3f843cdf044ef7d5",
+     "0x3f84f38439302870",
+     "0x3f96bdc858f9402e"
+    ],
+    [
+     "0x3f73c927687f3049",
+     "0x3f837aad2f937324",
+     "0x3f9a2f56e60fdec3"
+    ],
+    [
+     "0x3f55ebba1d29576c",
+     "0x3f8702b5063cf81d",
+     "0x3fa06f3de5880c5f"
+    ],
+    [
+     "0x3f5c5856ea6b6787",
+     "0x3f9088d0632f97ce",
+     "0x3fa3bb5c614b6670"
+    ],
+    [
+     "0x3f723433d3afb7d2",
+     "0x3f96d1b06861be00",
+     "0x3fa4f96cf8cd1ed3"
+    ],
+    [
+     "0x3f8cddeb5233f9ca",
+     "0x3f81e2e16c50e401",
+     "0x3f9b18b73681f392"
+    ],
+    [
+     "0x3f91bd1fa419e817",
+     "0x3f84ff693134a375",
+     "0x3fa0c2e1f99c7bb5"
+    ],
+    [
+     "0x3f949ce9bb35a508",
+     "0x3f9271de95ba4d9a",
+     "0x3fa2f8889494197f"
+    ],
+    [
+     "0x3f91b50a40f86b5c",
+     "0x3f9b4ec5243f7075",
+     "0x3fa3473c7c4ee280"
+    ],
+    [
+     "0x3f86cf606e811ce3",
+     "0x3f9eb24726c75921",
+     "0x3fa32cfc43407ff0"
+    ],
+    [
+     "0x3f92de03975bd3f1",
+     "0x3f9148fbf2caa6e5",
+     "0x3f95d1a3c9a46b29"
+    ],
+    [
+     "0x3f92d72b50ae9675",
+     "0x3f9861da8cd4a4b6",
+     "0x3f9615bb10a78dd1"
+    ],
+    [
+     "0x3f8e502ee21920be",
+     "0x3f9ee7bd9dcb22a9",
+     "0x3f9924fd82c955a1"
+    ],
+    [
+     "0x3f848da1a0bfbb8f",
+     "0x3fa0a3b629310b8d",
+     "0x3f9e906085764fdd"
+    ],
+    [
+     "0x3f7c5ecb41f30580",
+     "0x3f9fd524c6694312",
+     "0x3fa1db7cd97c4bb0"
+    ],
+    [
+     "0x3f8cac0a4541ea93",
+     "0x3f933adbdb2aa330",
+     "0x3f92a7870a23858b"
+    ],
+    [
+     "0x3f87d5433a81ea76",
+     "0x3f99db4ae68c01ef",
+     "0x3f933a0b75c6611c"
+    ],
+    [
+     "0x3f8109b30a4471dd",
+     "0x3f9f2a975d23222b",
+     "0x3f97e5b999f44565"
+    ],
+    [
+     "0x3f78a241d8c20ca9",
+     "0x3fa04e8ff5ec4d5e",
+     "0x3f9ea6111c5913ad"
+    ]
+   ],
+   "primitive": "sphere",
+   "reference": {
+    "centre": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "radius": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x3f8999999999999a"
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "cylinder",
+   "case_type": "ls",
+   "points": [
+    [
+     "0xbf5bdfe78ca7d122",
+     "0x3f9287ea6770c527",
+     "0x3f9aad913d71aa64"
+    ],
+    [
+     "0xbf6c2217e80bc72e",
+     "0x3f956688d3967cd9",
+     "0x3f9e99e50a11bc76"
+    ],
+    [
+     "0xbf74f443ca1a2ae4",
+     "0x3f982f5a33fc5a2c",
+     "0x3fa1516094e54ef4"
+    ],
+    [
+     "0xbf7b98bd1ca51ee7",
+     "0x3f9adcdcd77eb3c6",
+     "0x3fa36761eb6c16be"
+    ],
+    [
+     "0xbf80db2095f7b03f",
+     "0x3f9d6c62d9849d7c",
+     "0x3fa594d0e6e521a0"
+    ],
+    [
+     "0xbf58fd3217080a12",
+     "0x3f8ef0261785d51c",
+     "0x3f9f5db590932b26"
+    ],
+    [
+     "0xbf64787a0e11862f",
+     "0x3f91c52d169c7ac7",
+     "0x3fa21f88f8390544"
+    ],
+    [
+     "0xbf67eab839d09709",
+     "0x3f9403dc50218573",
+     "0x3fa4bba9a7892b3e"
+    ],
+    [
+     "0xbf645a3dbb4579ea",
+     "0x3f9661a12d52c4cb",
+     "0x3fa780554a558852"
+    ],
+    [
+     "0xbf4b855ccd4ebeb0",
+     "0x3f99460cf97af72a",
+     "0x3faa50f0d5f1a14c"
+    ],
+    [
+     "0x3f84c045d2dc0f7a",
+     "0x3f8a0a7adc56b950",
+     "0x3fa4a8debfb05295"
+    ],
+    [
+     "0x3f8c0972ee2ea400",
+     "0x3f930677acb3ba70",
+     "0x3fa6687181471a19"
+    ],
+    [
+     "0x3f90845646793a8a",
+     "0x3f9aa3057f332298",
+     "0x3fa7111c095083fe"
+    ],
+    [
+     "0x3f9079c03ca65b16",
+     "0x3fa13d9b2371778c",
+     "0x3fa6f968607489b8"
+    ],
+    [
+     "0x3f8c4a394bf7d33f",
+     "0x3fa4a69f49465b65",
+     "0x3fa6d2459265ad59"
+    ],
+    [
+     "0x3f92cead077cdf05",
+     "0x3f9e6b8a26428db5",
+     "0x3f9dabed221787b0"
+    ],
+    [
+     "0x3f8df68f5e0cc2cb",
+     "0x3fa174fa6a20c5dd",
+     "0x3f9ef1e442be928b"
+    ],
+    [
+     "0x3f86963cbd693518",
+     "0x3fa3652e61ae803b",
+     "0x3fa073be132dc107"
+    ],
+    [
+     "0x3f7f79157f261bf5",
+     "0x3fa5277c7b8f4ae9",
+     "0x3fa1ad43f702d54d"
+    ],
+    [
+     "0x3f72e289a3d70686",
+     "0x3fa6d2249b86c593",
+     "0x3fa3103d56c70d23"
+    ],
+    [
+     "0x3f8405afa01f74af",
+     "0x3fa040fc708158ce",
+     "0x3f98b8cb17677962"
+    ],
+    [
+     "0x3f7d3bf153a09ccf",
+     "0x3fa1dab8c1f72a12",
+     "0x3f9bd97931c954f7"
+    ],
+    [
+     "0x3f731341a9ed1093",
+     "0x3fa372c4a81421fc",
+     "0x3f9f125feb3a3b4a"
+    ],
+    [
+     "0x3f62de6b3c37971b",
+     "0x3fa50bf1879c884c",
+     "0x3fa12ccc92c846db"
+    ]
+   ],
+   "primitive": "cylinder",
+   "reference": {
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0xbfd5555555555555",
+      "0x3fe5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "point": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "radius": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x3f8999999999999a"
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "cone",
+   "case_type": "ls",
+   "points": [
+    [
+     "0x3f75cccfbc3cfb28",
+     "0x3f93b369ff8e31ed",
+     "0x3f9d1aaad9411b8c"
+    ],
+    [
+     "0x3f54d757cb6312e5",
+     "0x3f9665c1d6ddb1ce",
+     "0x3fa001c421d32e46"
+    ],
+    [
+     "0xbf6699d4870a7feb",
+     "0x3f98cf357396108f",
+     "0x3fa19be88d81c272"
+    ],
+    [
+     "0xbf7b98bd1ca51ee7",
+     "0x3f9adcdcd77eb3c6",
+     "0x3fa36761eb6c16be"
+    ],
+    [
+     "0xbf859794c1db4b92",
+     "0x3f9c7b418802eb9a",
+     "0x3fa575d30a298727"
+    ],
+    [
+     "0x3f736e2d7241578b",
+     "0x3f92a88231d2df5a",
+     "0x3f9f62f5a983a19c"
+    ],
+    [
+     "0x3f54f6b6c8277a0d",
+     "0x3f9438323c6a8d7c",
+     "0x3fa1dda510e32603"
+    ],
+    [
+     "0xbf5793f0e0b4a368",
+     "0x3f954a7c6a31d6e1",
+     "0x3fa4795f98ccb4b2"
+    ],
+    [
+     "0xbf66b24fa97f75ea",
+     "0x3f960538cebda21d",
+     "0x3fa79bc8ea2e49ca"
+    ],
+    [
+     "0xbf5cdb189ef074c5",
+     "0x3f96fbe8921d260f",
+     "0x3fab39a160bf6584"
+    ],
+    [
+     "0x3f83e66afca6e324",
+     "0x3f919c1995eeb053",
+     "0x3fa2423551080335"
+    ],
+    [
+     "0x3f8816839e750cc1",
+     "0x3f95054fec233687",
+     "0x3fa4eaa777982926"
+    ],
+    [
+     "0x3f8e8b76638bc615",
+     "0x3f9ae188613c65fd",
+     "0x3fa6a233d31f0c6c"
+    ],
+    [
+     "0x3f917055783f6042",
+     "0x3fa1562504b6c0c3",
+     "0x3fa71e83ce1581cd"
+    ],
+    [
+     "0x3f9156f640132f43",
+     "0x3fa57685641343af",
+     "0x3fa6ced5de1e9678"
+    ],
+    [
+     "0x3f8c68602a8f642d",
+     "0x3f9aa1d6bdb406fa",
+     "0x3f9f2862118b77f5"
+    ],
+    [
+     "0x3f89c7158721db90",
+     "0x3fa03353112b63b9",
+     "0x3fa034aa3f774e82"
+    ],
+    [
+     "0x3f85b5684f0c3979",
+     "0x3fa30496e1984d24",
+     "0x3fa0b83b057854ab"
+    ],
+    [
+     "0x3f80a44f0c777b38",
+     "0x3fa5ba0733a23542",
+     "0x3fa137b1c88c789b"
+    ],
+    [
+     "0x3f75dee5c625e862",
+     "0x3fa855c3f02a51a1",
+     "0x3fa1bc63c4486f32"
+    ],
+    [
+     "0x3f8305bb0324f431",
+     "0x3f9c6b01540208ca",
+     "0x3f9c8fc57d298215"
+    ],
+    [
+     "0x3f7d1966bf379eb9",
+     "0x3fa0c39d8e2fee19",
+     "0x3f9e035e46caad25"
+    ],
+    [
+     "0x3f732fa240f0a49c",
+     "0x3fa34563f5088ea2",
+     "0x3f9f70ad6431d47f"
+    ],
+    [
+     "0x3f611507a8bd4139",
+     "0x3fa5bcea9d4acb58",
+     "0x3fa06d88607e3121"
+    ]
+   ],
+   "primitive": "cone",
+   "reference": {
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0xbfd5555555555555",
+      "0x3fe5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "half_angle": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x3fddac670561bb4f"
+    },
+    "point": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "radius": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x3f747ae147ae147b"
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  },
+  {
+   "case_id": "plane-two-points",
+   "case_type": "ls",
+   "points": [
+    [
+     "0x3f847bc0f9e91df5",
+     "0x3f947a0195730b01",
+     "0x3f9eb772394a153f"
+    ],
+    [
+     "0x3f91bfa791f17641",
+     "0x3f96dee61b9a010f",
+     "0x3fa00b18f120f856"
+    ]
+   ],
+   "primitive": "plane",
+   "reference": {
+    "direction": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0xbfd5555555555555",
+      "0x3fe5555555555555",
+      "0x3fe5555555555555"
+     ]
+    },
+    "point": {
+     "uncertainty": "0x0000000000000000",
+     "value": [
+      "0x3f847ae147ae147b",
+      "0x3f947ae147ae147b",
+      "0x3f9eb851eb851eb8"
+     ]
+    },
+    "rms": {
+     "uncertainty": "0x0000000000000000",
+     "value": "0x0000000000000000"
+    }
+   },
+   "set": "kernel-calls",
+   "set_version": "1.0"
+  }
+ ],
+ "license": "CC-BY-4.0",
+ "release_id": "val-kernel-v1",
+ "schema": "val-release/v1",
+ "suite_digest": "sha256:47f5da25336c9e10b10655e27eeee98c3050e50bea2aabe4a6816c3583a2a800"
+}

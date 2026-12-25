@@ -25,7 +25,7 @@ use crate::tree::{to_bus_error, TreeState};
 use crate::BusView;
 
 const LIFECYCLE_SINCE: &str = "2026-11-22";
-const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
+pub(crate) const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 
 /// The two element-tree read commands (`CORE.PRJ.TREE.QUERY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -106,10 +106,24 @@ impl fmt::Debug for QueryHandler {
 
 impl Handler for QueryHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    /// No events, and the answer as the result.
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run_query(self.op, view, params.value(), self.namespace)?)
+        let answer = match self.op {
+            QueryOp::ListElements => list_result(view, params.value(), self.namespace)?,
+            QueryOp::DescribeElement => describe_result(view, params.value())?,
+        };
+        Ok((Vec::new(), Some(answer)))
     }
 }
 

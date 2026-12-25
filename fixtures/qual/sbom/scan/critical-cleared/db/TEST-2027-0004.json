@@ -1,0 +1,29 @@
+{
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "crates.io",
+    "name": "example-png"
+   },
+   "ranges": [
+    {
+     "events": [
+      {
+       "introduced": "0"
+      }
+     ],
+     "type": "SEMVER"
+    }
+   ]
+  }
+ ],
+ "id": "TEST-2027-0004",
+ "modified": "2027-03-02T06:00:00Z",
+ "severity": [
+  {
+   "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+   "type": "CVSS_V3"
+  }
+ ],
+ "withdrawn": "2027-02-01T00:00:00Z"
+}

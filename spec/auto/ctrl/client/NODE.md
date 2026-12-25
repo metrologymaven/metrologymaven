@@ -19,7 +19,7 @@ determinism: N
 cli: [fid ctrl status, fid ctrl ping]
 mcp: []
 journal: []
-updated: 2026-11-21
+updated: 2026-12-15
 ---
 
 # AUTO.CTRL.CLIENT: Rust control-channel client and fid ctrl diagnostics
@@ -48,6 +48,7 @@ The client library every local consumer of the channel uses (MCP bridge mode, th
 - **REQ-AUTO.CTRL.CLIENT-003** When the connection drops, the client shall report `no_reply` with the job ID for every accepted request without a final envelope, and, for every in-flight request without an acceptance event, `not_run` only when it is certain the server never received it (no byte of it was written) or the server explicitly refused it, and `no_reply` without a job ID otherwise (REQ-AUTO.SURF-007, REQ-AUTO.SURF.JOBS-003).
 - **REQ-AUTO.CTRL.CLIENT-004** `fid ctrl status` shall report whether an app was found, whether authentication succeeded and the negotiated protocol version, and shall exit 6 when no app is reachable.
 - **REQ-AUTO.CTRL.CLIENT-005** `fid ctrl ping` shall report the round-trip time of an authenticated ping and execute no registry command.
+- **REQ-AUTO.CTRL.CLIENT-006** The client shall send a submit that is a dry run as op `command.dry_run`, and every other submit as `command.execute`.
 
 ## Acceptance criteria
 
@@ -56,6 +57,7 @@ The client library every local consumer of the channel uses (MCP bridge mode, th
 - **AC-3** (error path) Given a fake server that answers with a wrong server proof, then the client reports `server_auth_failed` and the fake server receives no operation after `auth`.
 - **AC-4** Given three in-flight requests, one accepted, when the fake server drops the connection, then the client reports `no_reply` (with job ID) for the accepted one and `no_reply` without a job ID for the other two; a request submitted after the drop is `not_run`, and a request the fake server refuses (error event) before acceptance is `not_run`.
 - **AC-5** Given a discovery file pointing at a non-loopback address, then the client refuses to connect with `ctrl_non_loopback`.
+- **AC-6** Given a server that does not know `command.dry_run`, when a dry run is sent, then the client reports `not_run` and the server has received no `command.execute` for it.
 
 ## Design
 
@@ -82,7 +84,7 @@ In-process test app; scripted fake server for wrong-proof and drop cases.
 - 2026-11-21 (build, `fid-ctrl::client` and `fid ctrl`): REQ-003 and AC-4 originally said every in-flight request without an acceptance is `not_run` on a drop. That contradicts REQ-AUTO.SURF-007 (never report `NO_REPLY` as `NOT_RUN`): a request whose line reached the server may have been submitted to the bus before the connection dropped. The tracker of `AUTO.SURF.JOBS` (which this client feeds as its `BusTransport`) was already amended the same way. Both were amended here to match; needs the independent review per D-037 P2.
 - **Server-side discovery directory on Windows (open, AUTO.CTRL.WIRE).** The client now refuses a Windows runtime directory whose DACL lets another principal write, but the server's own `discovery::write` still checks the directory on Unix only. That check belongs to AUTO.CTRL.WIRE (its Open question on the Windows owner-only discovery file).
 - **Candidates.** A candidate that does not decode, is not private, names a non-loopback address, has nothing listening, answers with another instance ID or with a wrong server proof is skipped; the most telling error is reported when none works. With `--instance X`, a file whose record names another instance is `instance_mismatch`.
-- **Wire contract for operations (for `AUTO.CTRL.EXEC`, not yet built).** The client sends `BusRequest`s as op `command.execute` (submit and wait) or `job.cancel` (cancel) with `params = {command, params, key, attempt}`, and expects, under the request's ID, an event `{kind:"accepted", job}`, then events `{kind:"progress", fraction, stage}`, then exactly one final envelope. Only an `error` event before acceptance with a code on the refusal allow-list above means the request did not and will not run (`not_run`); every other error leaves it `no_reply`. EXEC should adopt or revise this; the client is the only place it is written down so far.
+- **Wire contract for operations (for `AUTO.CTRL.EXEC`, not yet built).** The client sends `BusRequest`s as op `command.execute` (submit and wait), `command.dry_run` (a submit that is a dry run) or `job.cancel` (cancel) with `params = {command, params, key, attempt}`, and expects, under the request's ID, an event `{kind:"accepted", job}`, then events `{kind:"progress", fraction, stage}`, then exactly one final envelope. Only an `error` event before acceptance with a code on the refusal allow-list above means the request did not and will not run (`not_run`); every other error leaves it `no_reply`. A dry run has its own op, because a server that overlooks a field in `command.execute` would run the command for real, while one that does not know an op answers `unknown_op`. EXEC should adopt or revise this; the client is the only place it is written down so far.
 - **`fid ctrl ping` uses `hello`.** The server has no ping operation. An authenticated `hello` is answered by the transport without reaching any operation handler, so it is a round trip that runs no registry command. A dedicated `ping` op can replace it without changing the CLI.
 - **Locations.** PLAT has not fixed the runtime directory or the token file location, so `fid ctrl` takes `--runtime-dir` / `--token-file` (or `FID_CTRL_RUNTIME_DIR` / `FID_CTRL_TOKEN_FILE`); missing either is a usage error (exit 2). With several discovery files, the first in name order whose app is listening is used (stale files are skipped); `--instance` selects one.
 - **Status exit codes beyond REQ-004.** Not found is `not_run` (exit 6). An app that is found but not authenticated is `failed` (exit 4; `ctrl_non_loopback` exit 3) with `found`, `authenticated` and `ctrl_error` in the error details.

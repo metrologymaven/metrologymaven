@@ -56,6 +56,8 @@ const APPS_POLICY_USAGE: &str = "usage: cargo xtask apps-policy --workspace <dir
                                  --apps-status <json> [--config apps-policy.toml]";
 const KERNEL_ALLOW_USAGE: &str =
     "usage: cargo xtask kernel-allow [--workspace <dir>] [--map <layers.toml>] [--allowlist <kernel-allowlist.toml>]";
+mod mig_checks;
+
 const MIG_LADDER_USAGE: &str =
     "usage: cargo xtask mig ladder-check --ladder <json> --manifest <registry manifest json>";
 const MIG_SOURCES_USAGE: &str =
@@ -76,6 +78,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("layers") => layers(&args[1..]),
         Some("fmt") => fid_xtask::fmt::cli(&args[1..]),
+        Some("lint-gate") => fid_xtask::lint_gate::cli(&args[1..]),
         Some("licence-check") => fid_xtask::licence_check::cli(&args[1..]),
         Some("lint-crate-graph") => lint_crate_graph(&args[1..]),
         Some("kernel-allow") => kernel_allow(&args[1..]),
@@ -101,6 +104,9 @@ fn main() -> ExitCode {
         Some("pins") => pins::cli(&args[1..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("ladder-check") => mig_ladder_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("sources-check") => mig_sources_check(&args[2..]),
+        Some("mig") if matches!(args.get(1).map(String::as_str), Some("profile-check" | "sources-gate-check")) => {
+            mig_checks::run(&args[1..])
+        }
         Some("mig") if args.get(1).map(String::as_str) == Some("taxonomy-check") => mig_taxonomy_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("corpus-check") => mig_corpus_check(&args[2..]),
         Some("conic-audit") => fid_xtask::conic_audit::cli(&args[1..]),
@@ -123,6 +129,39 @@ fn main() -> ExitCode {
         {
             qual_vap_check_protocols(&args[3..])
         }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("evidence")
+                && args.get(2).map(String::as_str) == Some("anomalies") =>
+        {
+            fid_xtask::qual::evid::anom::cli(&args[3..])
+        }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("evidence")
+                && args.get(2).map(String::as_str) == Some("assemble") =>
+        {
+            fid_xtask::qual::evid::assemble::cli(&args[3..])
+        }
+        Some("qual") if args.get(1).map(String::as_str) == Some("threat") => fid_xtask::qual::threat::cli(&args[2..]),
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("cra") && args.get(2).map(String::as_str) == Some("support") =>
+        {
+            fid_xtask::qual::cra::support::cli(&args[3..])
+        }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("cra")
+                && args.get(2).map(String::as_str) == Some("check-class") =>
+        {
+            fid_xtask::qual::cra::class::check_cli(&args[3..])
+        }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("cra") && args.get(2).map(String::as_str) == Some("status") =>
+        {
+            fid_xtask::qual::cra::class::status_cli(&args[3..])
+        }
+        Some("qual") if args.get(1).map(String::as_str) == Some("vex") => fid_xtask::qual::vex::cli(&args[2..]),
+        Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
+            fid_xtask::qual::vuln_scan::cli(&args[2..])
+        }
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -132,6 +171,7 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("runbook-render") => runbook_render(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("notes") => fid_xtask::rel::notes::cli(&args[2..]),
         _ => {
             eprintln!("{USAGE}");
@@ -149,8 +189,19 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::convergence::DOC_USAGE);
             eprintln!("{GEN_SURFACES_USAGE}");
             eprintln!("{QUAL_VAP_TPL_USAGE}");
+            eprintln!("{}", fid_xtask::qual::evid::anom::USAGE);
+            eprintln!("{}", fid_xtask::qual::evid::assemble::USAGE);
+            eprintln!("{}", fid_xtask::qual::threat::USAGE);
+            eprintln!("{}", fid_xtask::qual::threat::review::USAGE);
+            eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
+            eprintln!("{}", fid_xtask::qual::cra::support::USAGE);
+            eprintln!("{}", fid_xtask::qual::cra::class::USAGE);
+            eprintln!("{}", fid_xtask::qual::vex::USAGE);
+            eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
+            eprintln!("{}", fid_xtask::rel::gates::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
+            eprintln!("{}", fid_xtask::lint_gate::USAGE);
             eprintln!("{}", fid_xtask::ci_plan::USAGE);
             ExitCode::from(2)
         }

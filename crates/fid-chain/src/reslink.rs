@@ -379,6 +379,12 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
         }
     }
 
+    // The event of typed readings holds the records themselves, so the entry has to name exactly this
+    // one. Inputs alone would let it vouch for a record with another value or decision.
+    if ENTER_READING.contains(&cmd_id) && !entry.output_digests.contains(&rec.digest_without_journal_entry) {
+        return Some(MislinkReason::OutputDigestMissing);
+    }
+
     // Direct cryptographic digest match: if the entry explicitly lists the canonical digest
     // of the record (with or without `journal_entry`), accept the output linkage.
     let direct_record_digest_match = entry.output_digests.contains(&rec.canonical_digest)
@@ -422,8 +428,16 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
     None
 }
 
+/// The report commands that produce records: a person enters what an instrument showed, for one part
+/// or for several.
+const ENTER_READING: [&str; 2] = ["report.enter_reading", "report.enter_series_reading"];
+
 /// Checks whether `command_id` is permitted to produce a ResultRecord for `evaluation_basis`.
 fn is_result_producing_command(command_id: &str, evaluation_basis: &str, algorithms: &[String]) -> bool {
+    if ENTER_READING.contains(&command_id) {
+        return evaluation_basis == "DIRECT_READING";
+    }
+
     // Administrative, UI, storage, verification and non-result import commands never produce
     // ResultRecords directly.
     const NON_RESULT_PREFIXES: &[&str] = &[

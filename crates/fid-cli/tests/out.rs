@@ -318,3 +318,37 @@ fn human_rendering() {
     assert!(text.contains("error[not_found]: no such"));
     assert!(!text.contains('\u{1b}'));
 }
+
+#[test]
+fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
+    struct CheckBus(&'static str, &'static str);
+    impl Bus for CheckBus {
+        fn resolve(&self, domain: &str, verb: &str) -> Option<String> {
+            (domain == "accept" && verb == "check-fixes").then(|| "accept.check_fixes@1".to_string())
+        }
+        fn call(&mut self, command: &str, _: &mut Output<'_>) -> Envelope {
+            let mut env = Envelope::bare(command, Outcome::Computed);
+            env.result = Some(CValue::Obj(BTreeMap::from([
+                ("outcome".into(), CValue::Str(self.0.into())),
+                ("findings".into(), CValue::Arr(vec![CValue::Str(self.1.into())])),
+                ("manifest_digest".into(), CValue::Str("manifest".into())),
+                ("catalogue_digest".into(), CValue::Str("catalogue".into())),
+            ])));
+            env
+        }
+    }
+    let args = ["accept", "check-fixes", "--json"].map(String::from);
+    for code in ["FIX-MISSING", "FIX-UNKNOWN-COMMAND", "FIX-BAD-ARG", "FIX-ORPHAN"] {
+        let warn = code == "FIX-ORPHAN";
+        let mut bus = CheckBus(if warn { "computed" } else { "failed" }, code);
+        let (mut out, mut err) = (vec![], vec![]);
+        let exit = invoke(&args, &mut bus, &mut out, &mut err);
+        assert_eq!(exit.code(), u8::from(!warn));
+        let env = one_envelope_line(std::str::from_utf8(&out).unwrap());
+        assert_eq!(env.outcome, if warn { Outcome::Computed } else { Outcome::Failed });
+        let body = env.result.unwrap();
+        assert_eq!(st(&arr(&obj(&body)["findings"])[0]), code);
+        assert_eq!(st(&obj(&body)["manifest_digest"]), "manifest");
+        assert_eq!(st(&obj(&body)["catalogue_digest"]), "catalogue");
+    }
+}

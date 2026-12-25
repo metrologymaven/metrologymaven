@@ -13,10 +13,10 @@ name = "fid-brand-lint"
 path = "src/main.rs"
 
 [dependencies]
-# The shared vocabulary and claim lint engine (ECO.RULES.VOCAB.ENGINE): rule file, matcher,
-# suppressions and report. This crate only turns Markdown and HTML into its text units.
+# Both binaries use the same Markdown and HTML adapter and rule engine.
 fid-vocab = { path = "../fid-vocab" }
-# Canonical JSON (RFC 8785) for the --json error object.
+[dev-dependencies]
+# Decode canonical command output in acceptance tests.
 fid-canon = { path = "../fid-canon" }
 
 [lints]

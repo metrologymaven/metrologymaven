@@ -1,0 +1,15 @@
+# Spec card (KRN.CONS.OPS.INTQUAD). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.plane_cone@1.0.0"
+title = "Intersection of a plane and a cone"
+method = "Returns the circle or ellipse in which the plane cuts the nappe that the axis points into."
+applicability = "A plane less steep than the generators of the cone, that cuts the nappe beyond its apex."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A parabola or hyperbola fails with Undefined(not_supported); an angle to that limit below thresholds.angular fails with IllConditioned(angle).",
+  "A plane on the other side of the apex fails with Undefined(no_intersection) and the gap; one closer to the apex than thresholds.distance fails with IllConditioned(distance).",
+]
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/plane_cone.tsv and 400 small sections in plane_cone_small.tsv, checked on x86-64, ARM64 and wasm32."

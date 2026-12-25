@@ -1,6 +1,4 @@
-//! Governance-profile gates on promotion (spec node `VIZ.INBOX.GATES`).
-//!
-//! - [`plan`] (`VIZ.INBOX.GATES.PLAN`): pure gate plan selection, optional `CeremonyProvider`
-//!   trait, and all-or-nothing `GateRunner`.
-
+//! Governance-profile selection and interactive gate controls.
+#[cfg(feature = "gui")]
+pub mod lean;
 pub mod plan;

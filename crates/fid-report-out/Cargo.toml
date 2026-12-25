@@ -17,6 +17,13 @@ fid-store = { path = "../fid-store" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
+# Characteristics, decisions and uncertainty statements for the ballooned drawing of the tests.
+fid-gdt = { path = "../fid-gdt" }
+fid-kdec = { path = "../fid-kdec" }
+fid-kunc = { path = "../fid-kunc" }
+fid-project = { path = "../fid-project" }
+# Interpretation status from record bytes.
+fid-report = { path = "../fid-report", features = ["test-interpretation"] }
 fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }
 sha2 = "0.10"
 

@@ -1,0 +1,13 @@
+version = 1
+[[guide]]
+slot = "tutorials"
+title = "Zeta"
+source = "guides/Zeta.md"
+[[guide]]
+slot = "tutorials"
+title = "Alpha"
+source = "guides/Alpha.md"
+[[guide]]
+slot = "migration"
+title = "Migrate"
+source = "guides/Migrate.md"

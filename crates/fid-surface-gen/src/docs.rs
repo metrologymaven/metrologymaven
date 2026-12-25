@@ -140,6 +140,7 @@ pub struct RefRecord {
     pub determinism: Determinism,
     pub human_only: bool,
     pub long_running: bool,
+    /// The bus can run it as a dry run. Not every surface has a way to ask for one.
     pub dry_run: bool,
     pub cli: SurfaceDoc,
     pub mcp: SurfaceDoc,

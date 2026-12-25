@@ -95,6 +95,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "fid-fit/src/ls_ell.rs::fit_ellipse",
         "LS ellipse fit (KRN.LSQ.PLAN2D.ELL): projects every point onto the plane, count and order kept, uniform weights only; one residual per point in input order",
     ),
+    (
+        "fid-fit/src/ls_lin.rs::off_plane",
+        "reads every point, returns the smallest and the largest distance from the projection plane",
+    ),
     ("fid-fit/src/ls_rnd.rs::sphere_coverage", "sphere coverage of a Centred set, returns a fraction"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder", "MCC cylinder fit"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),

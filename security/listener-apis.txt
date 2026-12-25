@@ -1,0 +1,10 @@
+# Functions that open a listening socket or pipe, as they stand in Rust source. The search for them
+# is a heuristic (spec node QUAL.THREAT.TRIGGER).
+TcpListener::bind
+TcpSocket::new
+UdpSocket::bind
+UnixDatagram::bind
+UnixListener::bind
+CreateNamedPipe
+named_pipe::ServerOptions
+ListenerOptions::new

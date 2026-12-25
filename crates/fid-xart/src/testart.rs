@@ -199,6 +199,14 @@ fn error(code: &str) -> Vec<u8> {
     format!("{{\"error\":\"{code}\"}}").into_bytes()
 }
 
+/// A kernel error, with the code of the fault behind it where there is one.
+fn kernel_error(e: &KernelError) -> Vec<u8> {
+    match e.reason() {
+        Some(reason) => format!("{{\"error\":\"{}\",\"reason\":\"{reason}\"}}", e.code()).into_bytes(),
+        None => error(e.code()),
+    }
+}
+
 /// Exit code and stdout for one call, as the `fid-kernel-wasm` shim answers.
 pub fn respond(order: Order, input: &[u8]) -> (u8, Vec<u8>) {
     if input.len() > MAX_CALL_BYTES {
@@ -212,7 +220,7 @@ pub fn respond(order: Order, input: &[u8]) -> (u8, Vec<u8>) {
     };
     match evaluate(&table, &call) {
         Ok(r) => (0, r.canonical_json()),
-        Err(e) => (1, error(e.code())),
+        Err(e) => (1, kernel_error(&e)),
     }
 }
 

@@ -151,7 +151,7 @@ fn req003_records_no_mapping_and_kernel_error_reasons() {
 
     let c_kerr = results.cases.iter().find(|c| c.case_id == "plane-2pts").unwrap();
     assert_eq!(c_kerr.outcome, CaseOutcome::NotRun);
-    assert_eq!(c_kerr.reason, Some(NotRunReason::KernelError { code: "insufficient_points".into() }));
+    assert_eq!(c_kerr.reason, Some(NotRunReason::KernelError { code: "algorithm_failed/insufficient_points".into() }));
 }
 
 /// AC-H5: Seeded fault injection on clean cases (half shifted by 2 × criteria limit) yields
@@ -192,4 +192,33 @@ fn ach5_seeded_2x_limit_fault_injection_has_100_percent_detection_and_zero_false
     let failed_ids: BTreeSet<String> =
         results.cases.iter().filter(|c| c.outcome == CaseOutcome::Failed).map(|c| c.case_id.clone()).collect();
     assert_eq!(failed_ids, shifted_ids, "fault detection mismatch");
+}
+
+/// AC-H5 for directions: a normal that is off by twice the limit fails its case, and one that is off
+/// by half the limit does not.
+#[test]
+fn ach5_directions_off_by_twice_the_limit_fail() {
+    let dir = fixture_dir();
+    let mappings = load_mapping_table(&dir.join("mappings.toml")).unwrap();
+    let criteria = load_criteria_dir(&dir.join("criteria")).unwrap();
+    let limit = criteria.get("toy-set", "1.0").unwrap().per_parameter_limits["normal"];
+    for (tilt, outcome) in [(2.0 * limit, CaseOutcome::Failed), (0.5 * limit, CaseOutcome::Passed)] {
+        let mut release = load_release(&dir.join("release.json")).unwrap();
+        release.cases.retain(|c| c.case_id != "plane-06-fail");
+        for case in &mut release.cases {
+            let normal = case.reference.get_mut("normal").unwrap();
+            let ParamValue::Vec3([x, y, z]) = normal.value else { panic!("normal") };
+            // A vector across the normal.
+            let across = if x == 0.0 && y == 0.0 { [z, 0.0, 0.0] } else { [y, -x, 0.0] };
+            let length = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let k = tilt * length([x, y, z]) / length(across);
+            normal.value = ParamValue::Vec3([x + k * across[0], y + k * across[1], z + k * across[2]]);
+        }
+        let results = run_validation(&release, &mappings, &criteria, &mut toy_runner()).unwrap();
+        assert_eq!(results.cases.len(), 11);
+        for c in &results.cases {
+            assert_eq!(c.outcome, outcome, "{}: {:e}", c.case_id, c.deviations["normal"]);
+            assert!((c.deviations["normal"] - tilt).abs() < 1e-14, "{}", c.case_id);
+        }
+    }
 }

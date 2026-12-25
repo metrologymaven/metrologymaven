@@ -19,6 +19,7 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// `report.save_template@1`.
+pub const SAVE_STYLE: &str = "report.save_style@1";
 pub const SAVE_TEMPLATE: &str = "report.save_template@1";
 /// `report.apply_template@1`.
 pub const APPLY_TEMPLATE: &str = "report.apply_template@1";
@@ -30,6 +31,8 @@ pub const LIST_TEMPLATE: &str = "report.list_template@1";
 /// Where a saved template came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveSource {
+    /// Validated presentation metadata stored with the same immutable layout.
+    Style { data: String },
     /// A stored report, with the digest of its stored form at the save.
     Report { report: ReportId, report_digest: Digest },
     /// A template file named by an import-root handle (or, for a human, a raw path), as
@@ -56,6 +59,7 @@ fn digest_of(v: &CValue, what: &'static str) -> Result<Digest, ReportError> {
 impl TemplateEvent {
     pub fn event_type(&self) -> &'static str {
         match self {
+            TemplateEvent::Save { source: SaveSource::Style { .. }, .. } => SAVE_STYLE,
             TemplateEvent::Save { .. } => SAVE_TEMPLATE,
             TemplateEvent::Apply { .. } => APPLY_TEMPLATE,
         }
@@ -70,7 +74,7 @@ impl TemplateEvent {
 
     /// Whether `ty` is the type of a template event.
     pub fn is_template_type(ty: &str) -> bool {
-        ty == SAVE_TEMPLATE || ty == APPLY_TEMPLATE
+        ty == SAVE_STYLE || ty == SAVE_TEMPLATE || ty == APPLY_TEMPLATE
     }
 
     /// The journal payload (canonical JSON value).
@@ -82,6 +86,10 @@ impl TemplateEvent {
             TemplateEvent::Save { source, .. } => {
                 let mut s = BTreeMap::new();
                 match source {
+                    SaveSource::Style { data } => {
+                        s.insert("kind".into(), CValue::Str("style".into()));
+                        s.insert("data".into(), CValue::Str(data.clone()));
+                    }
                     SaveSource::Report { report, report_digest } => {
                         s.insert("kind".to_string(), CValue::Str("report".to_string()));
                         s.insert("report".to_string(), CValue::Str(report.uuid().to_string()));
@@ -120,7 +128,7 @@ impl TemplateEvent {
             _ => return Err(ReportError::StoreInvalid("event type")),
         };
         match ty {
-            SAVE_TEMPLATE => {
+            SAVE_TEMPLATE | SAVE_STYLE => {
                 let o = exact_obj(v, &["type", "template", "source"])?;
                 let template = TemplateRef::from_value(field(o, "template")?)?;
                 if template.builtin {
@@ -129,14 +137,23 @@ impl TemplateEvent {
                 let src = field(o, "source")?;
                 let CValue::Obj(so) = src else { return Err(ReportError::StoreInvalid("source")) };
                 let source = match so.get("kind") {
-                    Some(CValue::Str(k)) if k == "report" => {
+                    Some(CValue::Str(k)) if k == "style" && ty == SAVE_STYLE => {
+                        let so = exact_obj(src, &["data", "kind"])?;
+                        let CValue::Str(data) = field(so, "data")? else {
+                            return Err(ReportError::StoreInvalid("style data"));
+                        };
+                        crate::style::set::StyleSet::decode(data)
+                            .map_err(|_| ReportError::StoreInvalid("style data"))?;
+                        SaveSource::Style { data: data.clone() }
+                    }
+                    Some(CValue::Str(k)) if k == "report" && ty == SAVE_TEMPLATE => {
                         let so = exact_obj(src, &["kind", "report", "report_digest"])?;
                         SaveSource::Report {
                             report: ReportId::from_value(field(so, "report")?)?,
                             report_digest: digest_of(field(so, "report_digest")?, "report_digest")?,
                         }
                     }
-                    Some(CValue::Str(k)) if k == "file" => {
+                    Some(CValue::Str(k)) if k == "file" && ty == SAVE_TEMPLATE => {
                         let so = exact_obj(src, &["handle", "kind"])?;
                         SaveSource::File { handle: Untrusted::from_value(field(so, "handle")?)? }
                     }

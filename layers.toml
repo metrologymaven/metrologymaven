@@ -24,6 +24,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # lives in vendor/fid-clarabel/crate and is audited by `cargo xtask conic-audit`.
 "fid-clarabel" = "kernel"
 "fid-fit" = "kernel"
+# Kernel assembly (KRN.MAN.ASM): the one algorithm table; KNP-1, only fid-fit, fid-kci and fid-solv.
+"fid-kernel" = "kernel"
 # Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
 "fid-construct" = "kernel"
 # Outlier policies and point selection (KRN.OUT.POL first): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
@@ -66,6 +68,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # through fid-canon (model) and sha2, which the kernel graph (KNP-1, zero dependencies) cannot reach.
 "fid-gps" = "model"
 "fid-registry" = "model"
+# Shared inbox and recording declarations for the viewer and the registry collector.
+"fid-view-defs" = "model"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
 "fid-store" = "model"
@@ -88,6 +92,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Standalone verifier replay (TRUST.REPLAY.COMPARE, SELECT): over fid-rep (kernel), fid-canon, fid-num and
 # fid-types (fid-pkg for tests only); model, beside fid-pkg, so fid-verify can link it.
 "fid-vreplay" = "model"
+# Standalone verifier (TRUST.VERIFY.REPORT, TRUST.VERIFY.CLI): composes the checks of fid-pkg, fid-sign-core, fid-chain
+# and fid-vreplay into one report; model, so it cannot reach project-store or GUI crates.
+"fid-verify" = "model"
 "fid-uuid" = "model"
 "fid-hal-idl" = "model"
 # Normalised QIF 3.0 Schema IR types and canonical JSON codec (IO.QIF.GEN.FLAT); model so both fid-qif and fid-qif-gen can load it.
@@ -107,6 +114,11 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-profile-cmd" = "engine"
 # Electronic signature catalogue and ceremony (TRUST.ESIG.MEANING): over fid-profile (model) and fid-bus (engine).
 "fid-esig" = "engine"
+# The least-squares fits as commands: handlers over fid-fit (kernel) and the element tree (KRN.LSQ.CMD).
+"fid-fit-cmd" = "engine"
+# The construction operations as commands: handlers over fid-construct (kernel) and the features of
+# fid-fit-cmd (KRN.CONS.OPS.CMD).
+"fid-construct-cmd" = "engine"
 "fid-dep" = "engine"
 # Alignment element (ALN.MODEL.ELEM): needs fid-dep (engine), so engine, not model.
 "fid-align" = "engine"
@@ -116,6 +128,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # SCAN mesh-operation command adapter (SCAN.MESHOP.CUT.INVERT): registry definition, CLI and MCP
 # of mesh.invert_normals@1 over fid-scan-mesh (kernel), fid-geo-cmd (engine) and fid-registry.
 "fid-scan-mesh-cmd" = "engine"
+"fid-scan-cmd" = "engine"
 "fid-hal-runtime" = "engine"
 # Uncertainty commands (UNC.MODEL.GRAPH.STORE first): model store, journal and surfaces over the
 # fid-kunc kernel types; needs fid-bus and fid-replay (engine), so engine, outside the kernel graph.
@@ -154,6 +167,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-e57" = "services"
 "fid-io-las" = "services"
 "fid-io-mesh" = "services"
+# Shared offline corpus manifest and scratch scorer (IO.CORP.SCORE).
+"fid-io-score" = "services"
 "fid-io-step" = "services"
 # Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
 "fid-io-iges" = "services"
@@ -166,6 +181,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-res" = "services"
 "fid-xml" = "services"
 "fid-qif" = "services"
+"fid-qif-model" = "services"
 "fid-ctrl" = "services"
 # Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
 "fid-ctrl-acl" = "services"
@@ -192,6 +208,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-xart" = "tool"
 # Kernel validation harness (KRN.MAN.VAL.RUN): CI tool outside the kernel graph over fid-rdl, fid-kci, fid-canon and fid-num.
 "fid-val" = "tool"
+# Native fits of the kernel against generated references (KRN.MAN.VAL.TRUTH): CI tool over fid-kernel and fid-rdl-gen.
+"fid-fit-truth" = "tool"
 "fid-data" = "tool"
 "fid-knp1-lint" = "tool"
 "fid-manifest-gen" = "tool"
@@ -201,8 +219,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-corp" = "tool"
 "fid-eval-suite" = "tool"
 "fid-qif-gen" = "tool"
-# Tier-G RDL generator foundation (UNC.RDL.GEN.HPREC): pure-Rust 256-bit Hp, round16, hp_refine.
-"fid-rdl-gen" = "tool"
+# Tier-G RDL generators (UNC.RDL.GEN): pure-Rust 256-bit Hp, round16, hp_refine. In `app` and not in
+# `tool`, because tools use it (fid-fit-truth) and no crate may depend on a tool. Shipped programs are in `app` too: they must not link it.
+"fid-rdl-gen" = "app"
 # Surface generator (AUTO.SURF.GEN): build-time xtask library over fid-surface (services).
 "fid-surface-gen" = "tool"
 # Agent experience CI checks and L3 proposal brief command (AGENT.SKILLS.*, AGENT.PROPOSE.BRIEF).
@@ -220,7 +239,10 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-brand-lint" = "tool"
 "fid-eval-board" = "tool"
 "fid-shlint" = "tool"
+"fid-golden" = "tool"
+"fid-render-oracle" = "viewer"
 "fid-render" = "viewer"
+"fid-scan-preview" = "viewer"
 # GPU adapter probing and backend selection (PLAT.GPU.DETECT): wgpu, on fid-gpu-policy; outside the kernel graph.
 "fid-gpu-select" = "viewer"
 # Status markers, palette guard, provenance badges (VIZ.OVERLAY.STATUS).
@@ -234,7 +256,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # machinery below the `app` crates; over fid-registry and fid-store (model).
 "fid-app-manifest" = "viewer"
 # View state model (VIZ.VIEW.STATE): ViewState, its canonical form and digest.
+"fid-pick" = "viewer"
 "fid-view" = "viewer"
+"fid-view-state" = "viewer"
 # View and render commands on the bus (VIZ.RENDER.FRAME.TIER: view.get_render_info@1).
 "fid-view-cmd" = "viewer"
 "fid-eval-harness" = "tool"

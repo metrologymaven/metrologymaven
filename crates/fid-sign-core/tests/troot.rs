@@ -14,9 +14,9 @@ use fid_canon::CValue;
 use fid_pkg::reader::{FileOpener, HandleTable};
 use fid_registry::decl::CommandDecl;
 use fid_sign_core::troot::{
-    check_envelope, check_signature, declarations, invoke_cli, invoke_mcp, CheckParams, Keyring, Revocations,
-    SignatureStatus, TrustInputs, TrustRoot, TrustedKey, UtcTime, DETAILS, MAX_FILE_BYTES, MAX_KEYID_TRIALS,
-    MAX_SIGNATURES_PER_PACKAGE, MAX_SIGNATURE_STATEMENT_BYTES, MAX_VERIFIED_BYTES, MCP_CHECK, NOTES,
+    check_envelope, check_signature, declarations, invoke_cli, invoke_mcp, CheckParams, Keyring, PackageStatement,
+    Revocations, SignatureStatus, TrustInputs, TrustRoot, TrustedKey, UtcTime, DETAILS, MAX_FILE_BYTES,
+    MAX_KEYID_TRIALS, MAX_SIGNATURES_PER_PACKAGE, MAX_SIGNATURE_STATEMENT_BYTES, MAX_VERIFIED_BYTES, MCP_CHECK, NOTES,
     SIGNATURE_PREDICATE_TYPE, TROOT_REASONS,
 };
 use fid_sign_core::{Envelope, Sig};
@@ -227,6 +227,19 @@ fn req006_unsigned_package() {
     assert!(sigs(&r).is_empty());
 }
 
+/// The contents were changed and the manifest with them; the statement and its two trusted
+/// signatures are the old ones, and every file agrees with the manifest. Still nothing is trusted.
+#[test]
+fn ac7_signatures_do_not_vouch_for_other_contents() {
+    let file = std::fs::File::open(path("packages/swapped.zip")).unwrap();
+    assert!(fid_pkg::reader::inspect(file).unwrap().all_ok());
+    let r = report("swapped-contents");
+    assert_eq!(sigs(&r).len(), 2);
+    for sig in sigs(&r) {
+        assert_eq!((s(&sig, "status"), s(&sig, "detail")), (Some("INVALID"), Some("statement_mismatch")));
+    }
+}
+
 #[test]
 fn detail_codes_are_the_documented_ones() {
     let mut seen = std::collections::BTreeSet::new();
@@ -408,7 +421,8 @@ fn one(e: &Envelope, root: &TrustRoot) -> (SignatureStatus, Option<String>) {
     let (rev, ring) = (Revocations::default(), Keyring::default());
     let inputs = TrustInputs { trust_root: root, revocations: &rev, keyring: &ring, as_of: None };
     let mut budget = MAX_VERIFIED_BYTES;
-    let r = check_envelope(e, "signatures/x", Some(&"a".repeat(64)), &inputs, 0, &mut budget).unwrap();
+    let r =
+        check_envelope(e, "signatures/x", PackageStatement::Sha256(&"a".repeat(64)), &inputs, 0, &mut budget).unwrap();
     assert_eq!(r.len(), 1);
     (r[0].status, r[0].detail.clone())
 }
@@ -476,21 +490,21 @@ fn bounds_verification_budget_edge() {
     let len = u64::try_from(e.pae().len()).unwrap();
     // One keyid signature costs one PAE.
     let mut exact = len;
-    let r = check_envelope(&e, "s", Some(&digest), &inputs, 0, &mut exact).unwrap();
+    let r = check_envelope(&e, "s", PackageStatement::Sha256(&digest), &inputs, 0, &mut exact).unwrap();
     assert_eq!((r.len(), exact), (1, 0));
     let mut short = len - 1;
-    let err = check_envelope(&e, "s", Some(&digest), &inputs, 0, &mut short).unwrap_err();
+    let err = check_envelope(&e, "s", PackageStatement::Sha256(&digest), &inputs, 0, &mut short).unwrap_err();
     assert_eq!((err.needed, err.left, short), (len, len - 1, len - 1));
     // An empty keyid costs one PAE per listed key (three here).
     let e = env(payload, "");
     let mut exact = 3 * len;
-    assert!(check_envelope(&e, "s", Some(&digest), &inputs, 0, &mut exact).is_ok());
+    assert!(check_envelope(&e, "s", PackageStatement::Sha256(&digest), &inputs, 0, &mut exact).is_ok());
     assert_eq!(exact, 0);
     let mut short = 3 * len - 1;
-    assert!(check_envelope(&e, "s", Some(&digest), &inputs, 0, &mut short).is_err());
+    assert!(check_envelope(&e, "s", PackageStatement::Sha256(&digest), &inputs, 0, &mut short).is_err());
     // An unbound envelope costs nothing, even with no budget left.
     let mut none = 0;
     let unbound = env(b"not the statement".to_vec(), &fp);
-    let r = check_envelope(&unbound, "s", Some(&digest), &inputs, 0, &mut none).unwrap();
+    let r = check_envelope(&unbound, "s", PackageStatement::Sha256(&digest), &inputs, 0, &mut none).unwrap();
     assert_eq!(r[0].detail.as_deref(), Some("payload_not_bound"));
 }

@@ -75,11 +75,22 @@ pub struct Binding {
     pub class: BindingClass,
 }
 
+/// A selected vertex entry and its instance streams and resource bindings.
+/// Stream names follow WGSL location order. All resource names are checked
+/// against the module's declared bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VertexPass {
+    pub entry: String,
+    pub streams: Vec<String>,
+    pub resources: Vec<String>,
+}
+
 /// One WGSL module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     pub path: String,
     pub bindings: Vec<Binding>,
+    pub passes: Vec<VertexPass>,
 }
 
 /// A read-back target that is not a shader binding.
@@ -125,7 +136,7 @@ impl ShaderManifest {
         let mut paths = BTreeSet::new();
         for (i, t) in tables(&table, "module")?.into_iter().enumerate() {
             let at = format!("module #{}", i + 1);
-            only_keys(t, &["path", "binding"], &at)?;
+            only_keys(t, &["path", "binding", "pass"], &at)?;
             let path = string(t, "path", &at)?;
             check_path(&path).map_err(|r| format!("{at}: path `{path}` {r}"))?;
             if !paths.insert(path.clone()) {
@@ -151,7 +162,25 @@ impl ShaderManifest {
                 }
                 bindings.push(Binding { group, binding, name, class });
             }
-            out.modules.push(Module { path, bindings });
+            let mut entries = BTreeSet::new();
+            let mut passes = Vec::new();
+            for pass in tables(t, "pass")? {
+                only_keys(pass, &["entry", "streams", "resources"], &at)?;
+                let entry = string(pass, "entry", &at)?;
+                check_ident(&entry).map_err(|r| format!("{at}: entry {entry} {r}"))?;
+                if !entries.insert(entry.clone()) {
+                    return Err(format!("{at}: duplicate entry {entry}"));
+                }
+                let streams = identifiers(pass, "streams", &at)?;
+                let resources = identifiers(pass, "resources", &at)?;
+                for key in &resources {
+                    if !names.contains(key) {
+                        return Err(format!("{at}: {entry} uses undeclared binding {key}"));
+                    }
+                }
+                passes.push(VertexPass { entry, streams, resources });
+            }
+            out.modules.push(Module { path, bindings, passes });
         }
         let mut target_names = BTreeSet::new();
         for (i, t) in tables(&table, "target")?.into_iter().enumerate() {
@@ -243,6 +272,23 @@ fn string(t: &Table, key: &str, at: &str) -> Result<String, String> {
         Some(_) => Err(format!("{at}: `{key}` must be a string")),
         None => Err(format!("{at}: `{key}` is missing")),
     }
+}
+
+fn identifiers(t: &Table, key: &str, at: &str) -> Result<Vec<String>, String> {
+    let bad = || format!("{at}: {key} must be an array of distinct identifiers");
+    let items = t.get(key).and_then(toml::Value::as_array).ok_or_else(bad)?;
+    let mut names = BTreeSet::new();
+    items
+        .iter()
+        .map(|v| {
+            let name = v.as_str().ok_or_else(bad)?;
+            check_ident(name).map_err(|_| bad())?;
+            if !names.insert(name) {
+                return Err(bad());
+            }
+            Ok(name.to_owned())
+        })
+        .collect()
 }
 
 fn u32_field(t: &Table, key: &str, at: &str) -> Result<u32, String> {

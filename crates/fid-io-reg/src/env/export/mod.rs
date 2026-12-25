@@ -259,6 +259,12 @@ pub trait Writer {
         }
     }
 
+    /// Check format-specific refusals before opening the sink. Record details
+    /// remain bounded and untrusted all the way back to the caller.
+    fn check_source(&self, _src: &Self::Source, _opts: &CValue) -> Result<(), ExportError> {
+        Ok(())
+    }
+
     /// Serialises `src` with the effective options `opts` into `sink`, reporting warnings and
     /// lossy names to `report`. Must be deterministic (D0) for the same inputs. An error it
     /// returns (other than one the sink gave it) is a writer failure (`internal/handler_failed`).
@@ -308,6 +314,8 @@ pub enum ExportError {
     Io(IoError),
     /// The writer itself failed (returned an error the sink did not give it).
     Writer(IoError),
+    /// An unsupported record for the chosen format, reported by a writer.
+    Diagnostic { code: &'static str, record: crate::ReportText, target: &'static str },
     /// The target is a link, folder or read-only file and `overwrite` is set (the explicit
     /// target check of `IO.REG.WRITE`).
     TargetProtected(IoError),
@@ -344,6 +352,7 @@ impl ExportError {
         match self {
             ExportError::Io(e) => e.code(),
             ExportError::Writer(_) => "writer_failed",
+            ExportError::Diagnostic { code, .. } => code,
             ExportError::TargetProtected(_) => "target_protected",
             ExportError::Cancelled => "cancelled",
             ExportError::ForceExtensionHumanOnly => "force_extension_human_only",
@@ -366,6 +375,7 @@ impl ExportError {
         match self {
             ExportError::Io(e) => io_bus_code(e),
             ExportError::Writer(_) => ("internal", "handler_failed"),
+            ExportError::Diagnostic { .. } => ("validation", "schema"),
             ExportError::TargetProtected(_) => ("policy", "target_protected"),
             ExportError::Cancelled => ("cancelled", "requested"),
             ExportError::PreparedExpired => ("cancelled", "timeout"),
@@ -403,6 +413,9 @@ impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ExportError::Io(e) => write!(f, "{e}"),
+            ExportError::Diagnostic { code, record, target } => {
+                write!(f, "{code}: {} ({target})", record.text().as_display())
+            }
             ExportError::Writer(e) | ExportError::TargetProtected(e) => write!(f, "{}: {e}", self.code()),
             ExportError::BadParams(r) | ExportError::BadOptions(r) | ExportError::BadEvent(r) => {
                 write!(f, "{}: {r}", self.code())
@@ -977,6 +990,7 @@ fn prepare_with<W: Writer + ?Sized>(
         return Err(ExportError::Cancelled);
     }
 
+    writer.check_source(source, &options)?;
     let target = env.roots.resolve_export(env.principal, &params.target)?;
     let location = location_of(&params.target)?;
     let name = target.name().to_str().ok_or(ExportError::BadParams("target: the file name is not UTF-8"))?;

@@ -31,7 +31,7 @@
 //!   [`RECORD_MARKER`], or when it parses (depth [`MAX_RECORD_DEPTH`], no duplicate keys) as a
 //!   JSON object whose `schema` starts with `fid.gdt-result/`. Any other object (a feature, a
 //!   mesh) is not a characteristic and is skipped. A ResultRecord must be RFC 8785 canonical,
-//!   of schema `fid.gdt-result/1` or `/2`, and carry `characteristic` (non-empty),
+//!   of schema `fid.gdt-result/1` to `/4`, and carry `characteristic` (non-empty),
 //!   `value.value` (`0x` + 16 lowercase hex digits), `value.unit`, `uncertainty.class`
 //!   (`UEC-0` .. `UEC-3`), the evidence facts `uncertainty.claimed`,
 //!   `uncertainty.declared_input` and `uncertainty.uncharacterized_input` (booleans) and
@@ -99,7 +99,7 @@ pub const MAX_IMPACT_PARAMS_BYTES: usize = 4096;
 const MAX_PARAMS_DEPTH: usize = 4;
 const MAX_CLI_ARGS: usize = 8;
 const RECORD_SCHEMA_PREFIX: &str = "fid.gdt-result/";
-const RECORD_SCHEMAS: [&str; 2] = ["fid.gdt-result/1", "fid.gdt-result/2"];
+const RECORD_SCHEMAS: [&str; 4] = ["fid.gdt-result/1", "fid.gdt-result/2", "fid.gdt-result/3", "fid.gdt-result/4"];
 const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const BITS_PATTERN: &str = "^0x[0-9a-f]{16}$";
 const LIFECYCLE_SINCE: &str = "2026-11-26";
@@ -457,6 +457,8 @@ impl Evidence {
 pub struct RecordFacts {
     pub digest: Digest,
     pub characteristic: String,
+    /// The stage of the run that it is the result of, `None` for the whole run.
+    pub stage: Option<String>,
     pub outcome: Outcome,
     pub uec: Uec,
     pub value: StoredValue,
@@ -550,6 +552,9 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
     if !RECORD_SCHEMAS.contains(&schema) {
         return Err(invalid(digest, "unknown result schema version"));
     }
+    if !fid_gdt::chars::record::reading_is_whole(o) {
+        return Err(invalid(digest, "a record whose stage, basis and operator chain do not fit its schema"));
+    }
     match to_canonical_bytes(&v) {
         Ok(c) if c == bytes => {}
         _ => return Err(invalid(digest, "record is not RFC 8785 canonical")),
@@ -558,6 +563,7 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
         Some(c) if !c.is_empty() => c.to_string(),
         _ => return Err(invalid(digest, "characteristic")),
     };
+    let stage = str_at(o, &["stage"]).map(str::to_string);
     let bits = str_at(o, &["value", "value"]).and_then(parse_bits).ok_or_else(|| invalid(digest, "value.value"))?;
     let unit = str_at(o, &["value", "unit"]).ok_or_else(|| invalid(digest, "value.unit"))?.to_string();
     let uec = str_at(o, &["uncertainty", "class"])
@@ -577,6 +583,7 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
     Ok(Some(RecordFacts {
         digest,
         characteristic,
+        stage,
         outcome,
         uec,
         value: StoredValue { bits, unit },
@@ -634,7 +641,12 @@ impl ImpactRow {
         let value = |r: Option<&RecordFacts>| r.map_or(CValue::Null, |r| r.value.to_value());
         let label = |r: Option<&RecordFacts>| opt_text(r.map(|r| r.interpretation.as_str()));
         let evidence = |r: Option<&RecordFacts>| r.map_or(CValue::Null, |r| r.evidence.to_value());
-        obj([
+        let stage = |r: Option<&RecordFacts>| opt_text(r.and_then(|r| r.stage.as_deref()));
+        let mut row = BTreeMap::from([("new_stage".to_string(), stage(n)), ("old_stage".to_string(), stage(o))]);
+        if row.values().all(|s| *s == CValue::Null) {
+            row.clear();
+        }
+        let always = [
             ("change", text(self.change.as_str())),
             ("characteristic", text(&self.characteristic)),
             ("evidence_changed", CValue::Bool(self.evidence_changed)),
@@ -653,7 +665,9 @@ impl ImpactRow {
             ("old_uec", uec(o)),
             ("old_value", value(o)),
             ("value_changed", CValue::Bool(self.value_changed)),
-        ])
+        ];
+        row.extend(always.map(|(k, v)| (k.to_string(), v)));
+        CValue::Obj(row)
     }
 }
 
@@ -748,10 +762,13 @@ fn entries_of(
     project: &ImpactProject<'_>,
     branch: &str,
     fork_seq: i64,
+    end: i64,
 ) -> Result<(u32, BTreeSet<SideEffect>), ImpactError> {
     let mut n = 0u32;
     let mut classes = BTreeSet::new();
-    for r in project.rows.iter().filter(|r| r.branch == branch && r.kind == "command" && r.seq > fork_seq) {
+    for r in
+        project.rows.iter().filter(|r| r.branch == branch && r.kind == "command" && r.seq > fork_seq && r.seq <= end)
+    {
         let h = parse_with_limits(&r.header, MAX_HEADER_BYTES, MAX_DEPTH)
             .map_err(|e| invariant(format!("verified header {} does not parse: {}", r.seq, e.code())))?;
         let CValue::Obj(h) = h else { return Err(invariant("a verified header is not an object")) };
@@ -785,7 +802,7 @@ fn entries_of(
 }
 
 /// The row of one delta, `None` when it is not listed.
-fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
+pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
     if d.source_commands.is_empty() {
         return Ok(None);
     }
@@ -806,7 +823,7 @@ fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactR
                 return Err(invalid(n.digest, "record names another characteristic than the one it replaces"));
             }
             let flags = (o.value != n.value, o.interpretation != n.interpretation, o.evidence != n.evidence);
-            if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec) {
+            if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec || o.stage != n.stage) {
                 return Ok(None);
             }
             (Change::Changed, flags, n.characteristic.clone())
@@ -831,6 +848,35 @@ pub fn compute_impact(
     project: &ImpactProject<'_>,
     branch: &str,
     opts: &DiffOptions,
+) -> Result<ProposalImpact, ImpactError> {
+    // The public command audits all commands on the branch since the fork,
+    // including commands later undone (the pinned impact contract).
+    impact_through(project, branch, opts, i64::MAX)
+}
+
+/// Compare an Inbox proposal pinned to a historical branch head. Leave
+/// later rows available for journal verification and target reconstruction,
+/// but exclude them from the reviewed branch's command audit.
+pub fn compute_impact_at_head(
+    project: &ImpactProject<'_>,
+    branch: &str,
+    opts: &DiffOptions,
+) -> Result<ProposalImpact, ImpactError> {
+    let head = project.branches.head(branch).ok_or_else(|| ImpactError::UnknownBranch(truncate(branch)))?;
+    let end = project
+        .rows
+        .iter()
+        .find(|r| r.hash == head.as_str())
+        .ok_or_else(|| invariant(format!("branch {branch} has an unknown head {head}")))?
+        .seq;
+    impact_through(project, branch, opts, end)
+}
+
+fn impact_through(
+    project: &ImpactProject<'_>,
+    branch: &str,
+    opts: &DiffOptions,
+    end: i64,
 ) -> Result<ProposalImpact, ImpactError> {
     let (target, fork_seq) = target_of(project, branch)?;
     let diff = diff_rows(project.stream, project.rows.iter().cloned().map(Ok), project.branches, branch, &target, opts)
@@ -857,7 +903,7 @@ pub fn compute_impact(
         }
         characteristics.push(row);
     }
-    let (entry_count, classes) = entries_of(project, branch, fork_seq)?;
+    let (entry_count, classes) = entries_of(project, branch, fork_seq, end)?;
     Ok(ProposalImpact {
         branch: branch.to_string(),
         target,
@@ -1027,12 +1073,14 @@ fn row_schema() -> CValue {
             ("new_interpretation", or_null(one_of(&labels), "D-045 label of the new record; null when removed.")),
             ("new_outcome", or_null(one_of(&outcomes), "Stored decision outcome of the new record.")),
             ("new_record", or_null(pattern(DIGEST_PATTERN, 71.0), "Digest of the new record.")),
+            ("new_stage", or_null(untrusted(128.0, "A stage."), "Stage that the new record is the result of.")),
             ("new_uec", or_null(one_of(&uecs), "Stored UEC class of the new record.")),
             ("new_value", or_null(value_schema(), "Stored value of the new record.")),
             ("old_evidence", or_null(evidence_schema(), "Stored evidence facts of the old record.")),
             ("old_interpretation", or_null(one_of(&labels), "D-045 label of the old record; null when added.")),
             ("old_outcome", or_null(one_of(&outcomes), "Stored decision outcome of the old record.")),
             ("old_record", or_null(pattern(DIGEST_PATTERN, 71.0), "Digest of the old record.")),
+            ("old_stage", or_null(untrusted(128.0, "A stage."), "Stage that the old record is the result of.")),
             ("old_uec", or_null(one_of(&uecs), "Stored UEC class of the old record.")),
             ("old_value", or_null(value_schema(), "Stored value of the old record.")),
             (

@@ -1,0 +1,46 @@
+# Invented statements for the tests of `qual vex`.
+
+schema = "qual-vex/1"
+
+[[statement]]
+vuln_id = "TEST-0003"
+purl = "pkg:cargo/example-zip@0.4.0"
+status = "fixed"
+author = "ada"
+reviewer = "grace"
+timestamp = "2027-02-10T12:00:00Z"
+note = "Our copy of the component has the fix."
+
+[[statement]]
+vuln_id = "TEST-0002"
+purl = "pkg:cargo/example-xml@2.0.1"
+status = "affected"
+action = "Do not open files from people you do not trust until 1.4.1 is out."
+author = "ada"
+timestamp = "2027-02-26T10:00:00Z"
+triage_ref = "TRIAGE-7"
+
+[[statement]]
+vuln_id = "TEST-0001"
+purl = "pkg:cargo/example-png@1.2.3"
+status = "not_affected"
+justification = "vulnerable_code_not_in_execute_path"
+author = "ada"
+reviewer = "grace"
+timestamp = "2027-03-01T09:00:00Z"
+
+[[statement]]
+vuln_id = "TEST-0001"
+purl = "pkg:generic/example-lib@7"
+status = "under_investigation"
+author = "grace"
+timestamp = "2027-03-02T07:00:00Z"
+
+[[statement]]
+vuln_id = "TEST-0001"
+purl = "pkg:cargo/example-png@1.2.2"
+status = "not_affected"
+justification = "component_not_present"
+author = "ada"
+reviewer = "grace"
+timestamp = "2026-12-01T09:00:00Z"

@@ -63,6 +63,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,6 +163,17 @@ jobs:
           stage="$RUNNER_TEMP/site-import-stage"
           sudo unshare --net -- ./target/debug/fid-outreach site import verify --site fixtures/outr/site/import/ok --stage "$stage" --revision abc123 --revision-date 2026-11-17
           cmp "$stage/build-manifest.json" fixtures/outr/site/import/expected/build-manifest.json
+      - name: Verifier gives the same report with the network cut (TRUST.VERIFY.CLI AC-2)
+        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-verify')
+        shell: bash
+        run: |
+          cargo build -q -p fid-verify
+          if sudo unshare --net -- curl -sS -m 10 -o /dev/null https://github.com; then exit 1; fi
+          args="fixtures/pkg/golden/two-signatures.zip --trust-root fixtures/troot/roots/both.json --json"
+          ./target/debug/fid-verify $args > "$RUNNER_TEMP/online.json"
+          sudo unshare --net -- ./target/debug/fid-verify $args > "$RUNNER_TEMP/offline.json"
+          cmp "$RUNNER_TEMP/online.json" "$RUNNER_TEMP/offline.json"
+          grep -q '"verdict":"PASS"' "$RUNNER_TEMP/offline.json"
       - name: DMIS conformance table is fresh (IO.DMIS.CONF AC-4)
         if: needs.changes.outputs.run_dmis_conf == 'true'
         shell: bash
@@ -173,6 +188,11 @@ jobs:
             --tests "$RUNNER_TEMP/test-inventory.txt" --check docs/dmis
       - name: Crate layering (ECO.REPO.LAYERS)
         run: cargo xtask layers
+      # The scan reads all shipped code, also when the tests are limited to the crates that a pull request
+      # changes. It finds no `unwrap` or `expect`: the clippy step does, in each crate that inherits the
+      # lints of the workspace. The formatter runs in the job `fmt`.
+      - name: No lowered lints, panics or unsafe code in shipped code (ECO.CI.LINT)
+        run: cargo xtask lint-gate --scan-only
       - name: Kernel-graph dependency allowlist (ECO.REPO.ALLOW)
         run: cargo xtask kernel-allow
       - name: Fuzz harnesses compile on stable
@@ -353,12 +373,21 @@ jobs:
           grep -q '^"starter" = ' layers.toml
           cargo +stable clippy --workspace --all-targets -- -D warnings
           cargo +stable test --workspace
+      - name: Disk space left
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh target/*/* crates/*/fuzz/target "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -10
 
   test-windows:
     name: test (windows-latest)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -443,6 +472,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -567,19 +600,27 @@ jobs:
       - name: Decide whether to run
         id: scope
         shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
         run: |
           run=true
+          verify=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             base="${{ github.event.pull_request.base.sha }}"
-            if ! grep -qE '^(crates/fid-pkg/|fixtures/pkg/)' <<<"$(git diff --name-only "$base"...HEAD)"; then run=false; fi
+            files="$(git diff --name-only "$base"...HEAD)"
+            if ! grep -qE '^(crates/fid-pkg/|fixtures/pkg/)' <<<"$files"; then run=false; fi
+            # CRATES holds every crate that depends on a changed one, so this covers all that is in the program.
+            if [ "$MODE" != full ] && ! grep -q 'fid-verify' <<<"$CRATES" && ! grep -qE '^fixtures/(pkg|troot)/' <<<"$files"; then verify=false; fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "verify=$verify" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' || steps.scope.outputs.verify == 'true'
         with:
           toolchain: nightly
       - name: Install cargo-fuzz
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' || steps.scope.outputs.verify == 'true'
         run: cargo install cargo-fuzz --locked
       - name: Fuzz the package reader for 10 minutes
         if: steps.scope.outputs.run == 'true'
@@ -588,6 +629,13 @@ jobs:
           mkdir -p corpus/reader
           seeds="../../../fixtures/pkg/malformed ../../../fixtures/pkg/reader/valid ../../../fixtures/pkg/golden"
           cargo fuzz run --sanitizer none reader corpus/reader $seeds -- -max_total_time=600 -timeout=5 -rss_limit_mb=256
+      - name: Fuzz the whole verifier for 10 minutes (TRUST.VERIFY.CLI AC-5)
+        if: steps.scope.outputs.verify == 'true'
+        working-directory: crates/fid-verify/fuzz
+        run: |
+          mkdir -p corpus/verify
+          seeds="../../../fixtures/pkg/malformed ../../../fixtures/pkg/golden ../../../fixtures/troot/packages"
+          cargo fuzz run --sanitizer none verify corpus/verify $seeds -- -max_total_time=600 -timeout=10 -rss_limit_mb=512
 
   msrv:
     name: msrv
@@ -729,6 +777,8 @@ jobs:
           echo "$out"
           test "$code" = 1 && grep -qx 'DENIED wasi_snapshot_preview1 random_get (func)' <<< "$out"
           $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow "$tst" $w/calls-v1.txt
+          # The fits in the module itself, with the bits that the native build gave (KRN.MAN.ASM).
+          $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow "$ref" fixtures/man/asm/golden-v1.txt
           call='{"algorithm":"test.echo.identity@1.0.0","inputs":[],"params":""}'
           set +e; out=$(printf '%s' "$call" | $chk run $c/wasm-runtime.toml $c/wasm-imports.allow "$ref"); code=$?; set -e
           test "$code" = 1 && test "$out" = '{"error":"unknown_algorithm"}'
@@ -744,3 +794,7 @@ jobs:
         if: needs.changes.outputs.run_wasm_kernel == 'true'
         shell: bash
         run: bash scripts/manifest-gen-ci.sh
+      - name: The reference module against cross-checked reference data (KRN.MAN.VAL.RUN)
+        if: needs.changes.outputs.run_wasm_kernel == 'true'
+        shell: bash
+        run: bash scripts/val-chain-ci.sh "$RUNNER_TEMP/fid-kernel-wasm.wasm" "$RUNNER_TEMP/val-chain"

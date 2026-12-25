@@ -15,6 +15,7 @@ disallowed-types = [
 # inference, with no float type named. `tools/rpt_float_lint.py` (RPT-CONFIG) fails when a
 # dependency gains such a function that is not listed here.
 disallowed-methods = [
+    { path = "fid_bus::unit::Normalised::si", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_gdt::chars::record::Quantity::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_gdt::dim::radial::event::RadialEvent::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_io_reg::prov::UnitResolution::to_metres", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
@@ -30,9 +31,11 @@ disallowed-methods = [
     { path = "fid_kunc::contrib::stylus::size_deviation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::stylus::size_slope", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::stylus::stylus_radius", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::contrib::thermal::length_deviation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::expectation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::sample_at", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::std_uncertainty", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::dist::coverage_factor", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::open_unit", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::ppnd16", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::inst::Cov3::get", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },

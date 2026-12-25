@@ -72,7 +72,11 @@ fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a
                 payload: &entry.payload,
                 args: None,
             };
-            Ok((record, Vec::new()))
+            let events = match &entry.header.body {
+                HeaderBody::HeadMove(moved) => vec![super::head_move::event_of(&entry.header.branch, moved)?],
+                _ => Vec::new(),
+            };
+            Ok((record, events))
         }
     }
 }

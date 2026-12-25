@@ -5,10 +5,14 @@ version = "val-map-toy@1"
 set = "toy-set"
 primitive = "plane"
 case_type = "ls"
-algorithm = "ls.plane@1.0.0"
+algorithm = "toy.plane.ls@1.0.0"
 
-[mapping.params_template]
-method = "orthogonal_ls"
+params = '{"method":"orthogonal_ls"}'
+
+[mapping.output]
+normal = "feature.n"
+point = "feature.p"
+rms = "stats.rms"
 
 [[mapping.compare_rules]]
 param = "point"
@@ -28,10 +32,15 @@ kind = "scalar"
 set = "toy-set"
 primitive = "circle"
 case_type = "ls"
-algorithm = "ls.circle@1.0.0"
+algorithm = "toy.circle.ls@1.0.0"
 
-[mapping.params_template]
-method = "algebraic_ls"
+params = '{"method":"algebraic_ls"}'
+
+[mapping.output]
+centre = "feature.c"
+normal = "feature.n"
+radius = "feature.r"
+rms = "stats.rms"
 
 [[mapping.compare_rules]]
 param = "centre"

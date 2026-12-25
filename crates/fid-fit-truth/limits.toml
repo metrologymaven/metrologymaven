@@ -1,0 +1,8 @@
+# The internal limits rdl-mpe@1 of UNC.RDL.AST [unverified against PTB's published test conditions]:
+# 0.01 um for position and radius, 0.01 urad for direction and half angle, 0.001 um for form.
+# In metres and radians.
+position = 1e-8
+radius = 1e-8
+direction = 1e-8
+half_angle = 1e-8
+rms = 1e-9

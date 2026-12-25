@@ -15,7 +15,7 @@ depends_on: [CORE]
 cli: [fid geo describe-*]
 mcp: [geo_describe_*]
 journal: []
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # GEO.TYPES: Geometry element types and invariants
@@ -86,3 +86,4 @@ Alternatives considered:
 | GEO.TYPES.MESH | Indexed triangle mesh and topology facts (leaf) | 001 003 004 006 | none |
 | GEO.TYPES.DIGEST | Canonical byte layout and element digest (leaf) | 002 005 | none |
 | GEO.TYPES.REG | Element registration and describe command (leaf) | 007 008 | none |
+| GEO.TYPES.GIVEN | Point sets given in a call (leaf) | 002 003 004 007 | none |

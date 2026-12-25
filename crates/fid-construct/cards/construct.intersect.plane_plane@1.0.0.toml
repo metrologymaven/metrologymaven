@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.INTLIN). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.plane_plane@1.0.0"
+title = "Intersection of two planes"
+method = "Returns the line along the cross product of the normals, through the minimum-norm solution of the two plane equations."
+applicability = "Two planes that are not parallel."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTLIN (intersections of points, lines and planes).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Exactly parallel inputs fail with Undefined(parallel); an angle below thresholds.angular fails with IllConditioned(angle).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/intlin-v1/plane_plane.tsv, checked on x86-64, ARM64 and wasm32."

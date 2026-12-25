@@ -37,7 +37,7 @@
 //!
 //! - `f64`: the IEEE-754 bit pattern as exactly 16 lowercase hex digits. NaN, infinities
 //!   and negative zero are refused, so every number has one spelling.
-//! - `unit`: `si:m`, `si:rad` or `si:1` ([`UnitCode`]). The distribution carries no unit
+//! - `unit`: `si:m`, `si:rad`, `si:1`, `si:K` or `si:K-1` ([`UnitCode`]). The distribution carries no unit
 //!   of its own: location and scale parameters take the node's unit, `nu` and `beta` are
 //!   `si:1`. Distribution kinds and parameters: `normal {mu, sigma}`, `rect {a, b}`,
 //!   `tri {a, b, c}`, `arcsine {a, b}`, `scaled_t {mu, s, nu}`, `trap {a, b, beta}`, checked

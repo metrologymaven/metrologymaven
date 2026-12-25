@@ -1,0 +1,23 @@
+.site-header, form[role="search"] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.site-header { justify-content: space-between; }
+form[role="search"] { max-width: 100%; }
+form[role="search"] input, form[role="search"] button {
+  font: inherit;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+}
+form[role="search"] input { flex: 1 1 12rem; }
+form[role="search"] button { cursor: pointer; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+#results { padding-left: 1.75rem; }
+#results li { margin-bottom: 1rem; overflow-wrap: anywhere; }
+#results a { font-weight: 600; }
+#results small { display: block; }

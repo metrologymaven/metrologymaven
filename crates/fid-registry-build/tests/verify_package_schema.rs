@@ -1,0 +1,61 @@
+//! `verify.package@1` (TRUST.VERIFY.CLI): its schemas compile for the bus and accept the
+//! parameters the MCP tool takes and the reports it gives on real packages; values outside the
+//! schema are refused. Here for the reason given in `check_signature_schema.rs`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_bus::error::{BusError, Detail, ValidationReason};
+use fid_bus::unit::Normalised;
+use fid_bus::validate::{Compiled, Hooks, RefLookup};
+use fid_canon::CValue;
+use fid_pkg::reader::HandleTable;
+use fid_verify::command::{declarations, invoke_mcp, MCP_TOOL};
+use std::path::PathBuf;
+
+struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn literal(&self, _: &str, _: &CValue) -> Result<Normalised, BusError> {
+        Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no quantities here")))
+    }
+    fn entity(&self, _: &str) -> RefLookup {
+        RefLookup::Missing
+    }
+}
+
+#[test]
+fn schemas_compile_and_accept_real_values() {
+    let decls = declarations();
+    assert_eq!(decls.len(), 1);
+    let params = Compiled::compile(&decls[0].def.params_schema).unwrap();
+    let result = Compiled::compile(&decls[0].def.result_schema).unwrap();
+    let parse = |b: &[u8]| fid_canon::parse(b).unwrap();
+
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut handles = HandleTable::new();
+    handles.insert("trust", dir.join("troot/roots/both.json"));
+    for (name, package) in [
+        ("signed", "pkg/golden/two-signatures.zip"),
+        ("unsigned", "pkg/golden/points.zip"),
+        ("features", "pkg/golden/features.zip"),
+        ("damaged", "pkg/malformed/digest_mismatch/package.zip"),
+    ] {
+        handles.insert(name, dir.join(package));
+        for rest in ["", r#","trust_root":"trust""#, r#","trust_root":"trust","replay":true,"fail_fast":false"#] {
+            let p = format!(r#"{{"package":"{name}"{rest}}}"#);
+            assert!(params.evaluate(&parse(p.as_bytes()), &NoHooks).is_ok(), "{p}");
+            let report = parse(&invoke_mcp(&handles, MCP_TOOL, p.as_bytes()).unwrap());
+            if let Err(f) = result.evaluate(&report, &NoHooks) {
+                panic!("{p}: {} at {} ({})", f.keyword, f.pointer, f.message);
+            }
+        }
+    }
+    for p in [
+        "{}",
+        r#"{"package":""}"#,
+        r#"{"package":"p","rep1":"t"}"#,
+        r#"{"package":"p","replay":"yes"}"#,
+        r#"{"package":"p","as_of":"now"}"#,
+    ] {
+        assert!(params.evaluate(&parse(p.as_bytes()), &NoHooks).is_err(), "{p}");
+    }
+}

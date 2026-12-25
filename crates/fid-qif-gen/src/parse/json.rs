@@ -18,12 +18,17 @@ impl RawIr {
             .map(|(f, ns)| (f.as_str().to_string(), ns.as_deref().map_or(CValue::Null, s)))
             .collect();
         let decls = self.decls.iter().map(decl_val).collect();
-        obj([
-            ("decls", CValue::Arr(decls)),
-            ("files", CValue::Arr(files)),
-            ("schema", s("qif-raw-ir@1")),
-            ("target_namespaces", CValue::Obj(tns)),
-        ])
+        let mut root = BTreeMap::from([
+            ("decls".to_string(), CValue::Arr(decls)),
+            ("files".to_string(), CValue::Arr(files)),
+            ("schema".to_string(), s("qif-raw-ir@1")),
+            ("target_namespaces".to_string(), CValue::Obj(tns)),
+        ]);
+        if !self.external_types.is_empty() {
+            let external = self.external_types.iter().map(qname_val).collect();
+            root.insert("external_types".to_string(), CValue::Arr(external));
+        }
+        CValue::Obj(root)
     }
 
     /// Serialises the raw IR to RFC 8785 canonical JSON bytes.
@@ -206,6 +211,14 @@ fn particle_val(p: &Particle) -> CValue {
             ("occurs", occurs_val(*occurs)),
             ("pos", pos_val(pos)),
             ("target", qname_val(target)),
+        ]),
+        Particle::Any { namespace, process, occurs, annotation, pos } => obj([
+            ("annotation", ann_val(annotation.as_ref())),
+            ("kind", s("any")),
+            ("namespace", s(namespace)),
+            ("occurs", occurs_val(*occurs)),
+            ("pos", pos_val(pos)),
+            ("process_contents", s(process.as_str())),
         ]),
     }
 }

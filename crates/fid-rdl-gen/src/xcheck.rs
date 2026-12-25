@@ -32,8 +32,6 @@ pub const MAX_ORACLE_DEPTH: usize = 16;
 pub const MAX_ORACLE_ENTRIES: usize = 100_000;
 /// Maximum number of outputs per record entry (matches `fid_rdl::record::MAX_OUTPUTS`).
 pub const MAX_OUTPUTS_PER_ENTRY: usize = 256;
-/// Maximum byte length for oracle IDs.
-pub const MAX_ORACLE_ID_LEN: usize = 128;
 /// Maximum byte length for oracle version strings and output names.
 pub const MAX_NAME_LEN: usize = 64;
 /// Maximum byte length for decimal strings in oracle entries.
@@ -118,7 +116,12 @@ impl CrossCheck {
         let max_deviation_hex = HexF64::from_f64(if dev_f64 == 0.0 { 0.0 } else { dev_f64 }).ok_or_else(|| {
             XCheckError::OracleFileInvalid { detail: "max deviation overflows finite binary64".to_string() }
         })?;
-        Ok(Some(fid_rdl::CrossCheck { oracle: self.oracle_id.clone(), outcome, max_deviation_hex }))
+        Ok(Some(fid_rdl::CrossCheck {
+            oracle: self.oracle_id.clone(),
+            version: self.oracle_version.clone(),
+            outcome,
+            max_deviation_hex,
+        }))
     }
 }
 
@@ -233,20 +236,6 @@ impl std::error::Error for XCheckError {}
 
 // ------------------------------------------------------------------ validation helpers
 
-fn oracle_id_ok(s: &str) -> bool {
-    let mut b = s.bytes();
-    !s.is_empty()
-        && s.len() <= MAX_ORACLE_ID_LEN
-        && matches!(b.next(), Some(c) if c.is_ascii_lowercase())
-        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-'))
-}
-
-fn version_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_NAME_LEN
-        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'-'))
-}
-
 fn output_name_ok(s: &str) -> bool {
     let mut b = s.bytes();
     !s.is_empty()
@@ -343,11 +332,11 @@ impl OracleResultFile {
             _ => return Err(invalid(format!("schema must be {ORACLE_RESULT_SCHEMA}"))),
         }
         let oracle_id = match root.get("oracle_id") {
-            Some(CValue::Str(s)) if oracle_id_ok(s) => s.clone(),
+            Some(CValue::Str(s)) if fid_rdl::generator_id_ok(s) => s.clone(),
             _ => return Err(invalid("oracle_id must match [a-z][a-z0-9_.-]* (1..=128 bytes)")),
         };
         let oracle_version = match root.get("oracle_version") {
-            Some(CValue::Str(s)) if version_ok(s) => s.clone(),
+            Some(CValue::Str(s)) if fid_rdl::version_ok(s) => s.clone(),
             _ => return Err(invalid("oracle_version must be 1..=64 bytes of [A-Za-z0-9.+-]")),
         };
         let CValue::Obj(raw_entries) = root.get("entries").ok_or_else(|| invalid("missing required field: entries"))?
@@ -570,6 +559,7 @@ pub fn finalize_rdl_datasets(
                     entry.insert("max_deviation_hex".to_string(), CValue::Str(rdl_cc.max_deviation_hex.to_wire()));
                     entry.insert("oracle".to_string(), CValue::Str(rdl_cc.oracle));
                     entry.insert("outcome".to_string(), CValue::Str(rdl_cc.outcome.as_str().to_string()));
+                    entry.insert("version".to_string(), CValue::Str(rdl_cc.version));
                     arr.push(CValue::Obj(entry));
                 }
             }

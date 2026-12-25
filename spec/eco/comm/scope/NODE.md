@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [tools/]
 built_pr: 463
-updated: 2026-11-22
+updated: 2026-12-15
 ---
 
 # ECO.COMM.SCOPE: Spec-tree validator, open-node listing and generated reports
@@ -46,7 +46,7 @@ updated: 2026-11-22
 ## Requirements
 
 - **REQ-ECO.COMM.SCOPE-001** If any parent requirement is satisfied by no child, any seed covered by a parent is covered by no child, or any in-scope seed is covered by no node, then `check` shall report an error and exit 1.
-- **REQ-ECO.COMM.SCOPE-002** `check` shall report as errors: missing required frontmatter fields or sections, bad or duplicate IDs, reserved Windows device names as segments, level and folder mismatches, leaves that are not size S or M or lack leaf sections, side-effect class or determinism class, feature leaves without CLI, MCP and journal names, decision status without a decision file, and dependency cycles.
+- **REQ-ECO.COMM.SCOPE-002** `check` shall report as errors: missing required frontmatter fields or sections, a list in a field that holds one value, bad or duplicate IDs, reserved Windows device names as segments, level and folder mismatches, leaves that are not size S or M or lack leaf sections, side-effect class or determinism class, feature leaves without CLI, MCP and journal names, decision status without a decision file, and dependency cycles.
 - **REQ-ECO.COMM.SCOPE-003** `check` shall report as warnings, never errors: unknown `depends_on` targets, covers patterns that match no seed, a child whose phase is earlier than its parent's, and non-leaf nodes with size S or M.
 - **REQ-ECO.COMM.SCOPE-004** `open` shall list only nodes with status `open` and an empty `claimed_by`, at the requested level (default: the shallowest level that has any), sorted by ID, one repo-relative path per line.
 - **REQ-ECO.COMM.SCOPE-005** The tool shall import only Python standard-library modules and shall produce byte-identical reports on Windows, Linux and macOS for the same tree.
@@ -79,7 +79,7 @@ Small fixture trees under `tools/tests/fixtures/scope/` written for this leaf (C
 
 ## Build prompt
 
-> In the spec repository, bring `tools/scope.py` (Python 3.9+, standard library only) to this contract and add tests under `tools/tests/` using `unittest`. Add a `--root <dir>` option so tests run against fixture trees. Change `open` to skip nodes whose `claimed_by` is non-empty. Keep every existing rule: errors for missing fields/sections, bad or duplicate IDs, reserved Windows names (CON, PRN, AUX, NUL, COM1-9, LPT1-9), level/folder mismatch, leaf size/kind/sections/side_effect/determinism, feature leaves needing cli/mcp/journal, decision status needing a decision file, unsatisfied parent requirements, dropped seeds, uncovered seeds, dependency cycles; warnings for unknown depends_on, unmatched covers patterns, child phase earlier than parent, S/M on non-leaves. Write reports with `newline="\n"` so output is byte-identical across OSes. Add fixtures `valid`, `unsatisfied`, `cycle`, `reserved`, `claimed`, `phase` and tests for AC-1..AC-8 of spec node ECO.COMM.SCOPE, and a CI job that runs the tests on Windows, Linux and macOS. Never import third-party modules.
+> In the spec repository, bring `tools/scope.py` (Python 3.9+, standard library only) to this contract and add tests under `tools/tests/` using `unittest`. Add a `--root <dir>` option so tests run against fixture trees. Change `open` to skip nodes whose `claimed_by` is non-empty. Keep every existing rule: errors for missing fields/sections, a list in a field that holds one value, bad or duplicate IDs, reserved Windows names (CON, PRN, AUX, NUL, COM1-9, LPT1-9), level/folder mismatch, leaf size/kind/sections/side_effect/determinism, feature leaves needing cli/mcp/journal, decision status needing a decision file, unsatisfied parent requirements, dropped seeds, uncovered seeds, dependency cycles; warnings for unknown depends_on, unmatched covers patterns, child phase earlier than parent, S/M on non-leaves. Write reports with `newline="\n"` so output is byte-identical across OSes. Add fixtures `valid`, `unsatisfied`, `cycle`, `reserved`, `claimed`, `phase` and tests for AC-1..AC-8 of spec node ECO.COMM.SCOPE, and a CI job that runs the tests on Windows, Linux and macOS. Never import third-party modules.
 
 ## Open questions
 

@@ -205,7 +205,7 @@ impl SpecState {
 
     /// What a characteristic created in `plan` inherits (REQ-004): a copy of the plan
     /// default marked `plan`, else of the tenant default marked `tenant`, else nothing. Pure;
-    /// this is the body of the `SpecInheritor` that `GDT.CHAR.MODEL.CMDS` injects.
+    /// `GDT.CHAR.MODEL.CMDS` uses it through [`Self::create_characteristic`].
     pub fn inherit(&self, plan: &PlanId) -> Option<GoverningSpec> {
         match (self.plans.get(plan), &self.tenant) {
             (Some(p), _) => Some(p.with_inherited_from(InheritedFrom::Plan)),

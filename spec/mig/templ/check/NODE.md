@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-mig]
+built_pr: 930
 satisfies: [REQ-MIG.TEMPL-004]
 covers: []
 depends_on: [MIG.TEMPL.MAP, RPT.MODEL.BIND, RPT.MODEL.FMT, CORE.JRN.CANON]

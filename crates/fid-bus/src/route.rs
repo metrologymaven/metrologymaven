@@ -729,6 +729,10 @@ impl SessionHandle {
 }
 
 impl Router for SessionRouter {
+    fn review_branch(&self, channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
+        Ok(self.agent_branch_of(channel.session())?.or_else(|| channel.review_branch().cloned()))
+    }
+
     fn branch(&self, principal: &Principal, channel: &dyn Channel, def: &CommandDef) -> Result<String, BusError> {
         Ok(self.target(principal, channel.session(), def.side_effect)?.branch.as_str().to_string())
     }

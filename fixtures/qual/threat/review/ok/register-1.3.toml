@@ -1,0 +1,53 @@
+schema = "qual-threat-register/1"
+
+[[threat]]
+id = "TM-001"
+area = "mcp"
+boundary = "Outside 1 to inside 1"
+vector = "Somebody does thing 1."
+residual = "low"
+owner = "team a"
+
+[[threat.controls]]
+text = "Control 1."
+node = "SYN.N01"
+requirements = ["REQ-SYN.N01-001"]
+
+[[threat]]
+id = "TM-002"
+area = "mcp"
+boundary = "Outside 2 to inside 2"
+vector = "Somebody does thing 2."
+residual = "low"
+owner = "team a"
+
+[[threat.controls]]
+text = "Control 2."
+node = "SYN.N02"
+requirements = ["REQ-SYN.N02-001"]
+
+[[threat]]
+id = "TM-003"
+area = "file_cad_import"
+boundary = "Outside 3 to inside 3"
+vector = "Somebody does thing 3."
+residual = "low"
+owner = "team a"
+
+[[threat.controls]]
+text = "Control 3."
+node = "SYN.N03"
+requirements = ["REQ-SYN.N03-001"]
+
+[[threat]]
+id = "TM-005"
+area = "signing_keys"
+boundary = "Outside 5 to inside 5"
+vector = "Somebody does thing 5."
+residual = "low"
+owner = "team a"
+
+[[threat.controls]]
+text = "Control 5."
+node = "SYN.N05"
+requirements = ["REQ-SYN.N05-001"]

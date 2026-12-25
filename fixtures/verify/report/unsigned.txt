@@ -1,0 +1,9 @@
+fid-verify 0.0.0-test, report 1.0.0
+FAIL (exit code 1)
+package     format 1.0.0, tier results, 1 file, intact
+signatures  none
+chain       VALID, 12 entries verified, 3 of 3 results linked, 0 checkpoints
+replay      not requested
+limitations
+  - unsigned package
+  - replay was not requested: the results were not computed again

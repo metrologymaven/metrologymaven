@@ -351,15 +351,16 @@ impl Evaluated {
     /// The fields the result and the journal event share.
     fn shared(&self) -> Vec<(&'static str, CValue)> {
         let text = |v: &str| CValue::Str(v.to_owned());
+        let digest = |d: Option<Digest>| d.map_or(CValue::Null, |d| text(d.as_str()));
         let r = &self.trial;
         vec![
             ("branch", text(Branch::for_principal(self.principal).as_str())),
             (
                 "chain",
                 obj([
-                    ("chain_digest", text(r.operator_chain_digest().as_str())),
-                    ("dmt_digest", text(r.dmt_digest().as_str())),
-                    ("row", text(r.dmt_row().as_str())),
+                    ("chain_digest", digest(r.operator_chain_digest())),
+                    ("dmt_digest", digest(r.dmt_digest())),
+                    ("row", r.dmt_row().map_or(CValue::Null, |k| text(k.as_str()))),
                     ("variant", text(&self.chain_variant)),
                 ]),
             ),
@@ -495,10 +496,8 @@ fn eval_for(
         .ok_or(EvalError::ChainNotResolved { outcome: "UNRESOLVED" })?;
 
     // One record per run and characteristic; checked before the fit, which can be slow.
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     let mut sets: Vec<&[[f64; 3]]> = Vec::with_capacity(names.len());

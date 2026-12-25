@@ -1,0 +1,52 @@
+[[input]]
+name = "parity.md"
+kind = "spec_report"
+release = "v0.1.0"
+date = "2026-02-10"
+path = "inputs/v0.1.0/parity.md"
+sha256 = "sha256:d10f9fece8ed6b5eccfece352b7e15a8ea605ec28fb94ece8cc3d2ccfb2fd57b"
+
+[[input]]
+name = "COVERAGE.md"
+kind = "spec_report"
+release = "v0.2.0"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/v0.2.0/COVERAGE.md"
+sha256 = "sha256:c524304314aa5bfbb073b0ee23304e981d04f98fa7b9ab5843d7a2614ad1a111"
+
+[[input]]
+name = "INDEX.md"
+kind = "spec_report"
+release = "v0.2.0"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/v0.2.0/INDEX.md"
+sha256 = "sha256:d3aa14f8ac15f0a3d34b211e8d0694beaea433e837092dd9190895d1ae985ec3"
+
+[[input]]
+name = "parity.md"
+kind = "spec_report"
+release = "v0.2.0"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/v0.2.0/parity.md"
+sha256 = "sha256:4808c8adde9d01e13f7e873b487d56cfcee420098ab64fa58fec6d64e1712709"
+
+[[input]]
+name = "status.json"
+kind = "spec_report"
+release = "v0.2.0"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/v0.2.0/status.json"
+sha256 = "sha256:373fdbe516edd719035bd897a438a42fd0b1506f0c41a898517b1fa76ff13c91"
+
+[[input]]
+name = "status.md"
+kind = "spec_report"
+release = "v0.2.0"
+source_rev = "abcd1234"
+date = "2026-11-17"
+path = "inputs/v0.2.0/status.md"
+sha256 = "sha256:5b4714d223e615229dcf6c9220791b8c9c83cbf06608808c353f37dffbdea430"

@@ -68,6 +68,7 @@ fn ac1_all_seed1_records_agree_with_recorded_deviations() {
     for ds in &datasets {
         assert_eq!(ds.cross_check().len(), 1);
         assert_eq!(ds.cross_check()[0].oracle, "fiducial-oracles-mpmath");
+        assert_eq!(ds.cross_check()[0].version, "0.1.0");
         assert_eq!(ds.cross_check()[0].outcome, fid_rdl::CrossOutcome::Agree);
     }
 }

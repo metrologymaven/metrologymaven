@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # UNC.MODEL.GRAPH.CHECK: Structural validation passes
@@ -51,7 +51,7 @@ updated: 2026-11-20
 ## Design
 
 - **Registry command(s):** none (called by `unc.validate_model@1` in `UNC.MODEL.GRAPH.STORE`).
-- **Algorithm:** Kahn topological sort with BTreeMap-ordered ready set; manifest lookup; unit codes compared exactly (`si:m`, `si:rad`, `si:1`; `si:rad` and `si:1` differ although both have dimension one) together with quantity kinds; iterative Tarjan for the cycle members; correlation via `dist::validate_correlation`.
+- **Algorithm:** Kahn topological sort with BTreeMap-ordered ready set; manifest lookup; unit codes compared exactly (`si:m`, `si:rad`, `si:1`, `si:K`, `si:K-1`; `si:rad` and `si:1` differ although both have dimension one) together with quantity kinds; iterative Tarjan for the cycle members; correlation via `dist::validate_correlation`.
 - **Errors:** findings, in pass order: `dangling_edge`, `cycle`, `unknown_operator`, `unsourced_input`, `arity_mismatch`, `unit_mismatch`, `unreachable_output`, `correlation_not_input`, `invalid_correlation` (see Resolved at build).
 - **Manifest precondition:** `validate` trusts the manifest it is given; provenance is the caller's job. `UNC.MODEL.GRAPH.STORE` takes the manifest only from the release manifest file, read with `KernelManifest::parse_canonical`, whose core digest must equal the core digest the running kernel artifact reports (`manifest_core_digest`, `KRN.MAN.MANI.GEN`); the manifest never comes from command parameters. `UNC.PROP` refuses a `ValidModel` whose `manifest_digest()` differs from the running kernel's manifest digest.
 - **Determinism:** D0.

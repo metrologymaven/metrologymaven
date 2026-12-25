@@ -894,6 +894,16 @@ impl<'b> FaceSetTarget<'b> {
         self.members.iter().map(|m| m.ix).collect()
     }
 
+    /// Whether `face` is one of the target's faces.
+    pub fn holds(&self, face: FaceIx) -> bool {
+        self.members.binary_search_by(|m| m.ix.cmp(&face)).is_ok()
+    }
+
+    /// The incident-normal index of the target's whole body (GEO.DIST.FACE.INCID).
+    pub fn incidence(&self) -> &Incid<'b> {
+        &self.incid
+    }
+
     /// The face boxes, in the order of [`Self::faces`].
     pub fn bounds(&self) -> &FaceBounds {
         &self.bounds
