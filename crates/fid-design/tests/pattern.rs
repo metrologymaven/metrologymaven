@@ -225,8 +225,8 @@ fn manifest_rules() {
     }
 }
 
-/// Real inputs: the shipped template passes against the shipped package and the shipped
-/// persona journey maps (no manifest is built here, so commands are reported unchecked).
+/// Check all shipped patterns against the real package and persona journey maps.
+/// The command manifests below are synthetic fixtures, independent of runtime availability.
 #[test]
 fn shipped_patterns_pass() {
     let o = run_in(
@@ -247,18 +247,71 @@ fn shipped_patterns_pass() {
     assert!(j.contains("\"id\":\"pat.template\"") && j.contains("\"findings\":[]"), "{j}");
     assert!(j.contains("\"comp.template\""), "{j}");
     assert!(j.contains("\"unchecked\":[\"commands\"]"), "{j}");
-    // Against a manifest that has the template's one command, nothing is unchecked.
+    // Pin the command vocabulary independently of the documents so a typo still fails.
+    let names = [
+        "cmm.confirm_setup_run",
+        "cmm.request_hold",
+        "decide.bind_rule",
+        "decide.change_rule",
+        "decide.evaluate_rule",
+        "decide.explain_decision",
+        "decide.set_default_rule",
+        "egress.send",
+        "geo.combine_selection",
+        "geo.resolve_selection",
+        "job.cancel_job",
+        "job.list_jobs",
+        "job.show_status",
+        "job.wait_job",
+        "journal.create_branch",
+        "journal.promote_branch",
+        "journal.promote_protected_branch",
+        "journal.redo",
+        "journal.show_undo_tree",
+        "journal.undo",
+        "program.answer_step",
+        "program.release",
+        "project.create_project",
+        "report.export_pdf",
+        "report.remove_page",
+        "sign.sign_package",
+        "stats.compute_capability",
+        "unc.bind_instrument_model",
+        "unc.bind_model",
+        "unc.declare_uncertainty",
+        "unc.list_profile",
+        "unc.propagate_auto",
+        "view.get_selection",
+        "view.list_proposals",
+        "view.pick_point",
+        "view.reject_proposal",
+        "view.resolve_lasso",
+        "view.set_selection",
+        "view.show_proposal",
+    ];
     let dir = std::env::temp_dir().join(format!("fid-design-pattern-man-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let man = dir.join("m.json");
-    std::fs::write(&man, r#"{"commands":[{"id":"project.create_project","major":1}]}"#).unwrap();
-    let r = check(&Options {
+    let opts = Options {
         root: &root().join("design/patterns"),
         package: &root().join("design"),
         manifest: Some(&man),
         journeys: Some(&root().join("acceptance/journeys/persona")),
-    })
-    .unwrap();
+    };
+    // With only the template command available, every other distinct command must warn.
+    std::fs::write(&man, r#"{"commands":[{"id":"project.create_project","major":1}]}"#).unwrap();
+    let partial = check(&opts).unwrap();
+    assert!(partial.ok(), "{:#?}", partial.findings);
+    let expected: BTreeSet<_> = names
+        .iter()
+        .filter(|&&name| name != "project.create_project")
+        .map(|name| (COMMAND_UNMATCHED.to_string(), format!("{name}@1")))
+        .collect();
+    assert_eq!(got(&partial.warnings), expected);
+
+    let commands = names.map(|name| format!(r#"{{"id":"{name}","major":1}}"#)).join(",");
+    std::fs::write(&man, format!(r#"{{"commands":[{commands}]}}"#)).unwrap();
+    let r = check(&opts).unwrap();
     assert!(r.ok() && r.warnings.is_empty(), "{:#?} {:#?}", r.findings, r.warnings);
     let _ = std::fs::remove_dir_all(&dir);
 }
