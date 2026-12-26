@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-replay]
 satisfies: [REQ-CORE.RPL.EXEC-003, REQ-CORE.RPL.EXEC-007]
 covers: []
 depends_on: [CORE.BUS.PIPE, CORE.BUS.PRIN, CORE.JRN.CHAIN, CORE.JRN.ENTRY, CORE.REG.VER.LIFE, CORE.RPL.EXEC.SUBST]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-14
 ---
 
 # CORE.RPL.EXEC.LOOP: Re-execution loop, old-major dispatch and step cursor
