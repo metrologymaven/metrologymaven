@@ -283,7 +283,14 @@ fn ac2_voronoi_mic_matches_grid_oracle_and_flags_the_boundary() {
 
 /// AC-3: output-bit pin of every AC-1 (seed 1) and AC-2 result, recorded from a local x86-64
 /// run and checked by CI on x86-64 Linux and Windows, ARM64 macOS and wasm32 under wasmtime.
-const OUTPUT_PIN: &str = "sha256:8743b5732fef912dead4a9022af3af9e1d6b55cab25f73da93884833a656c784";
+///
+/// Last re-recorded when `vor::tri::delaunay_nearest` moved from finite super-triangle + lex
+/// insertion to symbolic point-at-infinity (`INF`) + deterministic BRIO insertion order (previous
+/// value `sha256:8743b5732fef912dead4a9022af3af9e1d6b55cab25f73da93884833a656c784`). Because
+/// `delaunay_nearest` produces the exact same Delaunay mesh up to triangle cyclic vertex order
+/// (`circumcenter` origin ULP) and cocircular diagonal choice, every AC-1 Welzl oracle and AC-2
+/// Voronoi MIC grid-oracle/boundary/contact assertion passes unchanged.
+const OUTPUT_PIN: &str = "sha256:d154452f5ea9653e7f81452683e6e5771cfabeb2bd9202edd6c044e4c4d3c4f2";
 
 #[test]
 fn ac3_output_bits_pinned() {

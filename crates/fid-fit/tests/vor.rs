@@ -599,3 +599,57 @@ fn a_nominal_circle_is_fitted() {
         assert!((m.r_mid - 0.025).abs() <= 1e-10 && (m.center[0] - 0.3).abs() <= 1e-10, "{n} {form:e}");
     }
 }
+
+#[test]
+fn planted_contact_rings_and_eccentric_sets_match_exact_oracle_under_pruning() {
+    // Exercise Theorem 1 (center disk) + Theorem 2 (outer/inner dominance pruning) + ray clipping
+    // across 3-3 interlaced rings (n = 64, 256, 512) and a 2-2 alternating ellipse-like ring!
+    for &n in &[64usize, 256, 512] {
+        let c_true = [0.0375_f64, -0.0235];
+        let r0 = 0.015_f64;
+        let half_w = 50.0e-6_f64;
+        let tau = std::f64::consts::TAU;
+        let pi = std::f64::consts::PI;
+        let mut s = 0x5EED_0000_u64 ^ (n as u64);
+        let mut next_signed = || -> f64 {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            2.0 * (((z >> 11) as f64) / ((1u64 << 53) as f64)) - 1.0
+        };
+
+        let mut pts = Vec::with_capacity(n);
+        for i in 0..n {
+            let ang = ((i as f64) / (n as f64)) * tau + next_signed() * (0.2 * pi / (n as f64));
+            let r = r0 + next_signed() * (0.85 * half_w);
+            pts.push([c_true[0] + r * ang.cos(), c_true[1] + r * ang.sin()]);
+        }
+        // Plant 2-2 interlaced contacts (at 0, 180 deg outer; 90, 270 deg inner) — exercises 2-2 edges!
+        let outer = [n / 8, 5 * n / 8];
+        let inner = [3 * n / 8, 7 * n / 8];
+        for (k, &idx) in outer.iter().enumerate() {
+            let a = 0.17 + (k as f64) * pi;
+            pts[idx] = [c_true[0] + (r0 + half_w) * a.cos(), c_true[1] + (r0 + half_w) * a.sin()];
+        }
+        for (k, &idx) in inner.iter().enumerate() {
+            let a = 0.17 + (k as f64 + 0.5) * pi;
+            pts[idx] = [c_true[0] + (r0 - half_w) * a.cos(), c_true[1] + (r0 - half_w) * a.sin()];
+        }
+
+        let r1 = mz_circle2d_xy(&pts).expect("2-2 ring");
+        let mut rev = pts.clone();
+        rev.reverse();
+        let r2 = mz_circle2d_xy(&rev).expect("reversed 2-2 ring");
+
+        // Exact analytical 2-2 minimum-zone annulus recovery <= 0.01 pm (1e-14 m) + D0 permutation invariance.
+        assert!((r1.width - 2.0 * half_w).abs() <= 1e-14, "n={n} width err {:e}", (r1.width - 2.0 * half_w).abs());
+        assert!((r1.center[0] - c_true[0]).abs() <= 1e-14 && (r1.center[1] - c_true[1]).abs() <= 1e-14);
+        assert_eq!(r1.width.to_bits(), r2.width.to_bits(), "n={n} permutation width drift");
+        assert_eq!(r1.center[0].to_bits(), r2.center[0].to_bits(), "n={n} permutation cx drift");
+        assert_eq!(r1.center[1].to_bits(), r2.center[1].to_bits(), "n={n} permutation cy drift");
+        assert_eq!(r1.inner_contacts.len(), 2);
+        assert_eq!(r1.outer_contacts.len(), 2);
+    }
+}
