@@ -22,8 +22,6 @@ pub use fold::{
     IncidentSink, JournalReader, JournalReconstructor, LiveState, MemJournalReader, Reconstructed, Reconstructor,
     VecIncidentSink, ACTIVITY_INCIDENT_COMMAND, CLOSE_CHECK_INTERVAL,
 };
-#[cfg(feature = "store")]
-pub use run::store_adapter::{StoreBlobSource, StoreSpanSource};
 pub use run::{
     entry_to_recorded_step, is_replay_engine_principal, is_w_class, payload_from_value, replay_span,
     span_to_recorded_span, BusStepError, CallerPrincipal, CancelCheck, DispatchOutput, JournalSink, MemSpanSource,
@@ -37,6 +35,8 @@ pub use run::{
     MAX_ERROR_MSG_BYTES_CAP, MAX_MIGRATORS_CAP, MAX_MIGRATOR_HOPS_CAP, MAX_MIGRATOR_ID_BYTES, MAX_PER_STEP_CAP,
     MAX_REQUESTER_ID_BYTES, REPLAY_PRINCIPAL_ID,
 };
+#[cfg(feature = "store")]
+pub use run::{NativeReplayBus, ReplayHandlers, StoreBlobSource, StoreSpanSource};
 #[cfg(feature = "store")]
 pub use snapshot::store_adapter::{ActivityWarningSink, StoreLogicalAncestors, StoreSnapshotCache, StoreSnapshotTable};
 pub use snapshot::{

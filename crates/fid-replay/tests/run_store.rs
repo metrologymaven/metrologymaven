@@ -9,20 +9,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fid_bus::handler::{
+    EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, SettingKey, StateView, ValidParams,
+};
+use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
+use fid_journal::stream::{ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{UndoEntry, UndoTree};
 use fid_journal::{
     build, AiAssistance, AppendRequest, Clock, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Field,
     Journal, Manifests, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, Salt, SessionInfo, UpgradeDraft,
     VerifyOptions, GENESIS_PREV, ROLE_PAYLOAD,
 };
-use fid_registry::State;
+use fid_registry::{Catalogue, CommandDef, ContextTypes, FieldPath, PredContext, PredError, State};
+use fid_replay::subst::StepObservations;
 use fid_replay::{
     content_digest, replay_span, span_to_recorded_span, BusStepError, Determinism, DispatchOutput, DocState, EventBody,
     FoldError, MemSpanSource, NeverCancel, ObservationSource, RecordedOutput, RecordingSink, ReplayCatalog,
     ReplayConfig, ReplayDispatchTable, ReplayOutcome, Requester, RunError, ScratchSink, Span, SpanSource,
     StoreBlobSource, StoreSpanSource, Tolerance,
 };
+use fid_replay::{NativeReplayBus, ReplayHandlers, StepError};
 use fid_store::cas::PutOpts;
 use fid_store::{OpenMode, ProjectLocation, Store, Value};
 use fid_types::{CommandId, Digest, SideEffect};
@@ -56,6 +63,10 @@ impl DocState for DemoKvState {
     fn apply(&mut self, event: &EventBody) -> Result<(), FoldError> {
         let CValue::Obj(o) = event else {
             return Err(FoldError::ApplyFailed { detail: "event must be object".into() });
+        };
+        let o = match o.get("body") {
+            Some(CValue::Obj(body)) => body,
+            _ => o,
         };
         let (Some(CValue::Str(k)), Some(CValue::Str(v))) = (o.get("key"), o.get("value")) else {
             return Err(FoldError::ApplyFailed { detail: "event missing key/value".into() });
@@ -338,6 +349,175 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+impl StateView for DemoKvState {
+    fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
+        None
+    }
+    fn head(&self) -> fid_canon::Digest {
+        if self.map.is_empty() {
+            GENESIS_PREV
+        } else {
+            fid_canon::Digest(self.digest().to_bytes())
+        }
+    }
+    fn setting(&self, key: &SettingKey) -> Option<CValue> {
+        self.map.get(key.as_str()).cloned().map(CValue::Str)
+    }
+}
+
+impl PredContext for DemoKvState {
+    fn get(&self, path: &FieldPath) -> Result<fid_registry::Value, PredError> {
+        NoRoots.get(path)
+    }
+}
+
+struct NativeHandlers;
+struct Write(u32);
+const LAST_ENTITY: &str = "01937b2b-b925-733d-8a10-1b11cb527aa8";
+
+impl ReplayHandlers for NativeHandlers {
+    fn handler(&self, command: &CommandId, _: &mut StepObservations<'_>) -> Result<Box<dyn Handler>, BusStepError> {
+        Ok(Box::new(Write(command.major())))
+    }
+
+    fn project(&self, _: &CommandId, events: &[Event], _: Option<&CValue>) -> Result<DispatchOutput, BusStepError> {
+        let CValue::Obj(body) = events[0].body() else { panic!("event object") };
+        let CValue::Str(value) = &body["value"] else { panic!("value") };
+        let digest = content_digest(value.as_bytes());
+        Ok(DispatchOutput {
+            outputs: vec![RecordedOutput::new("length", Some(value.parse().unwrap()), digest).with_entity(LAST_ENTITY)],
+            ..DispatchOutput::default()
+        })
+    }
+}
+
+impl Handler for Write {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let principal = ctx.principal();
+        assert_eq!(principal.kind(), PrincipalKind::System);
+        assert_eq!(principal.id().as_str(), "replay");
+        let requester = principal.on_behalf_of().unwrap();
+        assert_eq!(requester.kind, PrincipalKind::Human);
+        assert_eq!(requester.id.as_str(), "auditor");
+        assert_eq!(ctx.seed(), u64::from(self.0));
+        let previous = view.setting(&SettingKey::new("last").unwrap());
+        assert_eq!(previous, (self.0 > 1).then(|| CValue::Str((self.0 - 1).to_string())));
+        let CValue::Obj(args) = params.value() else { panic!("unvalidated params") };
+        let CValue::Str(target) = &args["target"] else { panic!("unvalidated target") };
+        Ok(vec![Event::new(EventType::new("TestWritten").unwrap(), make_event("last", target))])
+    }
+}
+
+#[test]
+fn native_bus_checks_hidden_active_and_w3_against_current_scratch_and_rejects_bad_parameters() {
+    let dir = temp_dir("native-bus");
+    let path = dir.join("project");
+    let manifests = demo_draft(1, "main", None, "", "").manifests;
+    let mut head = None;
+    {
+        let (location, lock) = ProjectLocation::create(&path).unwrap();
+        let clock = Arc::new(FixedClock(Duration::from_secs(1_797_242_500)));
+        let journal = Journal::open_with_clock(location, lock, "record", clock).unwrap();
+        for seq in 1..=5 {
+            let mut draft = demo_draft(seq, "main", head, "last", &seq.to_string());
+            let DraftBody::Command(cmd) = &mut draft.body else { panic!("command draft") };
+            cmd.id = "test.write".into();
+            cmd.major = match seq {
+                1 => 1,
+                3 => 3,
+                4 => 4,
+                _ => 2,
+            };
+            cmd.class = match seq {
+                3 => SideEffect::W3,
+                4 => SideEffect::W1,
+                _ => SideEffect::W2,
+            };
+            cmd.args = CValue::Obj(BTreeMap::from([
+                ("target".into(), CValue::Str(seq.to_string())),
+                ("count".into(), if seq == 5 { CValue::Null } else { CValue::Num(1.0) }),
+            ]));
+            cmd.outputs.push(OutputDigest {
+                entity: Some(LAST_ENTITY.to_string()),
+                digest: digest_bytes(seq.to_string().as_bytes()),
+            });
+            cmd.events = cmd
+                .events
+                .drain(..)
+                .map(|e| Event::new(EventType::new("TestWritten").unwrap(), e).to_value())
+                .collect();
+            head = Some(journal.append(AppendRequest::new(draft)).unwrap());
+        }
+    }
+    let before = hash_file(&path.join("project.db"));
+    {
+        let ro = Store::open(&path, OpenMode::Read).unwrap();
+        let source = StoreSpanSource::from_store(&ro);
+        let span = Span::new("main", 1, 5).unwrap();
+        let recorded = span_to_recorded_span(&source.entries(&span).unwrap()).unwrap();
+        let blobs = StoreBlobSource::new(ro.blobs());
+        let observations = ObservationSource::new(&recorded, &blobs);
+
+        let registry = parse(include_bytes!("../../../fixtures/core/bus/pipe/stage/probes/registry.json")).unwrap();
+        let CValue::Obj(root) = registry else { panic!("registry") };
+        let CValue::Arr(defs) = &root["commands"] else { panic!("commands") };
+        let mut active = CommandDef::from_value(defs[0].clone()).unwrap();
+        assert_eq!(active.id, "test.write");
+        let mut hidden = active.clone();
+        hidden.lifecycle.insert("state".into(), CValue::Str("hidden".into()));
+        hidden.lifecycle.insert("replaced_by".into(), CValue::Str("test.write@2".into()));
+        hidden.lifecycle.insert("remove_after".into(), CValue::Str("2027-12-01".into()));
+        active.major = 2;
+        let mut release = active.clone();
+        release.major = 3;
+        release.side_effect = SideEffect::W3;
+        let mut update = active.clone();
+        update.major = 4;
+        update.side_effect = SideEffect::W1;
+        let units = Catalogue::from_json(include_bytes!("../../../fixtures/core/bus/unit/catalogue.json")).unwrap();
+        let table =
+            CommandTable::build(manifests.registry, vec![hidden, active, release, update], units, &ContextTypes::new())
+                .unwrap();
+        assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
+        let streams =
+            Streams::new(Arc::new(ActivityLog::new(&dir.join("activity"), ActivityLogConfig::default(), manifests)));
+        let bus = NativeReplayBus::new(Arc::new(table), NativeHandlers, streams, manifests);
+        let mut catalog = ReplayCatalog::new();
+        for (major, state) in [(1, State::Hidden), (2, State::Active), (3, State::Active), (4, State::Active)] {
+            catalog.register_command(CommandId::parse(&format!("test.write@{major}")).unwrap(), state).unwrap();
+        }
+        let mut sink = ScratchSink::new();
+        let run = replay_span(
+            span,
+            &source,
+            &observations,
+            &catalog,
+            &bus,
+            Requester::new(PrincipalKind::Human, "auditor").unwrap(),
+            DemoKvState::default(),
+            &mut sink,
+            &NeverCancel,
+            ReplayConfig::new(Digest::from_bytes(manifests.kernel.0), true),
+        )
+        .unwrap();
+        assert_eq!(sink.len(), 4, "{:?}", run.steps);
+        assert!(run.steps[0].hidden_major);
+        for step in &run.steps[..4] {
+            assert_eq!(step.comparison.outputs[0].kind, "length");
+            assert_eq!(step.comparison.outputs[0].replayed, step.seq as f64);
+            assert_eq!(
+                step.classify(&BTreeMap::<String, Tolerance>::new(), Some(&observations)).unwrap().outcome,
+                ReplayOutcome::Identical
+            );
+        }
+        assert!(matches!(&run.steps[4].error, Some(StepError::BusError { code, .. }) if code == "validation"));
+        assert_eq!(source.branch_head_hash("main").unwrap(), head.map(|h| Digest::from_bytes(h.0)));
+        assert_eq!(source.branch_entry_count("main").unwrap(), 5);
+    }
+    assert_eq!(hash_file(&path.join("project.db")), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
     let dir = temp_dir("detached-payload");
@@ -565,18 +745,11 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
     }
 }
 
-fn build_journal_entry_raw(
-    seq: u64,
-    prev: fid_canon::Digest,
-    branch: &str,
-    logical_parent: Option<fid_canon::Digest>,
-    k: &str,
-    v: &str,
-) -> fid_journal::Entry {
+fn demo_draft(seq: u64, branch: &str, logical_parent: Option<fid_canon::Digest>, k: &str, v: &str) -> EntryDraft {
     let mut args = BTreeMap::new();
     args.insert("key".to_string(), CValue::Str(k.to_string()));
     args.insert("value".to_string(), CValue::Str(v.to_string()));
-    let draft = EntryDraft {
+    EntryDraft {
         stream: "record".to_string(),
         branch: branch.to_string(),
         logical_parent,
@@ -609,7 +782,18 @@ fn build_journal_entry_raw(
             algorithms: Vec::new(),
             event_sources: Vec::new(),
         }),
-    };
+    }
+}
+
+fn build_journal_entry_raw(
+    seq: u64,
+    prev: fid_canon::Digest,
+    branch: &str,
+    logical_parent: Option<fid_canon::Digest>,
+    k: &str,
+    v: &str,
+) -> fid_journal::Entry {
+    let draft = demo_draft(seq, branch, logical_parent, k, v);
     let mut salts = BTreeMap::new();
     for (idx, field) in [Field::Identity, Field::Args, Field::Events].into_iter().enumerate() {
         let mut b = [0u8; 16];

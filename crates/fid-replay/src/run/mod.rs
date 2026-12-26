@@ -1,8 +1,8 @@
 //! Replay execution loop, old-major dispatch, and step cursor. Spec node `CORE.RPL.EXEC.LOOP`.
 //!
 //! Walks a journal [`Span`] in strictly increasing sequence order, skips non-W entries
-//! (`R0`, `R1`, non-command entries such as `session_header`, `principal_upgrade`, `head_move`,
-//! and non-W side-effect classes `X1`/`I1`/`D1`/`M1`/`S1`/`A0`), verifies each W-class
+//! (`R0`, `R1`, non-command entries such as `session_header`, `principal_upgrade`,
+//! and non-W side-effect classes `X1`/`I1`/`D1`/`M1`/`S1`/`A0`), restores head moves, verifies each W-class
 //! (`W1`/`W2`/`W3`) entry's recorded arguments and events against its header commitments,
 //! resolves command lifecycle state (`Active`/`Deprecated`/`Hidden`/`Removed`) and migrator
 //! chains via [`ReplayCatalog`], dispatches through [`ReplayBus`] as principal `system`
@@ -21,6 +21,10 @@
 
 pub mod bus;
 pub mod catalog;
+#[cfg(feature = "store")]
+mod native;
+#[cfg(feature = "store")]
+pub use native::{NativeReplayBus, ReplayHandlers};
 #[cfg(feature = "store")]
 pub mod store_adapter;
 pub mod types;
@@ -253,7 +257,9 @@ fn extract_recorded_outputs(entry: &ReplayEntry) -> Result<Vec<RecordedOutput>, 
             .outputs
             .iter()
             .map(|o| RecordedOutput {
-                kind: o.entity.clone().unwrap_or_else(|| "output".to_string()),
+                entity: o.entity.clone(),
+                // Bare headers carry no quantity. Only the replay projection can supply one.
+                kind: String::new(),
                 value: None,
                 digest: Digest::from_bytes(o.digest.0),
             })
@@ -268,7 +274,8 @@ fn extract_recorded_outputs(entry: &ReplayEntry) -> Result<Vec<RecordedOutput>, 
         ));
     }
 
-    for (i, (rec, hdr_out)) in entry.recorded_outputs.iter().zip(cmd.outputs.iter()).enumerate() {
+    let mut outputs = entry.recorded_outputs.clone();
+    for (i, (rec, hdr_out)) in outputs.iter_mut().zip(cmd.outputs.iter()).enumerate() {
         let hdr_digest = Digest::from_bytes(hdr_out.digest.0);
         if rec.digest != hdr_digest {
             return Err(format!(
@@ -276,19 +283,16 @@ fn extract_recorded_outputs(entry: &ReplayEntry) -> Result<Vec<RecordedOutput>, 
                 rec.digest
             ));
         }
-        if let Some(ref ent) = hdr_out.entity {
-            if rec.kind != *ent {
-                return Err(format!(
-                    "recorded_outputs[{i}] kind ({:?}) disagrees with committed header entity ({ent:?})",
-                    rec.kind
-                ));
-            }
-        } else if validate_clean_id(&rec.kind, MAX_DECISION_BYTES, "recorded output kind").is_err() {
+        if rec.entity.is_some() && rec.entity != hdr_out.entity {
+            return Err(format!("recorded_outputs[{i}] entity disagrees with committed header entity"));
+        }
+        rec.entity.clone_from(&hdr_out.entity);
+        if validate_clean_id(&rec.kind, MAX_DECISION_BYTES, "recorded output kind").is_err() {
             return Err(format!("recorded_outputs[{i}] kind ({:?}) is invalid", rec.kind));
         }
     }
 
-    Ok(entry.recorded_outputs.clone())
+    Ok(outputs)
 }
 
 fn check_finite_outputs(label: &str, outputs: &[RecordedOutput]) -> Result<(), String> {
@@ -379,6 +383,12 @@ struct ComparisonInputs<'a> {
     events_commit_mismatch: Option<(String, String)>,
 }
 
+fn same_output(rec: &RecordedOutput, rep: &RecordedOutput) -> bool {
+    // Legacy journals may only have a digest. Keep a known quantity distinct from
+    // the stable entity ID, matching positional outputs when no entity is projected.
+    (rec.kind.is_empty() || rec.kind == rep.kind) && (rep.entity.is_none() || rec.entity == rep.entity)
+}
+
 fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
     let ComparisonInputs {
         class,
@@ -397,10 +407,10 @@ fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
     let out_len = recorded_outputs.len().max(replayed_outputs.len());
     for i in 0..out_len {
         match (recorded_outputs.get(i), replayed_outputs.get(i)) {
-            (Some(rec), Some(rep)) if rec.kind == rep.kind => match (rec.value, rep.value) {
+            (Some(rec), Some(rep)) if same_output(rec, rep) => match (rec.value, rep.value) {
                 (Some(rv), Some(pv)) => {
                     outputs.push(Output {
-                        kind: rec.kind.clone(),
+                        kind: rep.kind.clone(),
                         recorded: rv,
                         replayed: pv,
                         recorded_digest: rec.digest.as_str().to_string(),
@@ -410,7 +420,7 @@ fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
                 (None, Some(pv)) => {
                     if rec.digest == rep.digest {
                         outputs.push(Output {
-                            kind: rec.kind.clone(),
+                            kind: rep.kind.clone(),
                             recorded: pv,
                             replayed: pv,
                             recorded_digest: rec.digest.as_str().to_string(),
@@ -424,7 +434,7 @@ fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
                             replayed: format!("output[{i}]:{}", rep.digest),
                         });
                         outputs.push(Output {
-                            kind: rec.kind.clone(),
+                            kind: rep.kind.clone(),
                             recorded: 0.0,
                             replayed: pv,
                             recorded_digest: rec.digest.as_str().to_string(),
@@ -442,7 +452,7 @@ fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
                     // Tag digest-only outputs so fabricated `0.0` can never falsely match numeric
                     // decision limits for `rec.kind` and emit a spurious `Annotation::Marginal`.
                     outputs.push(Output {
-                        kind: format!("digest_only:{}", rec.kind),
+                        kind: format!("digest_only:{}", rep.kind),
                         recorded: rec_val.unwrap_or(0.0),
                         replayed: 0.0,
                         recorded_digest: rec.digest.as_str().to_string(),
@@ -460,8 +470,8 @@ fn assemble_comparison(inp: ComparisonInputs<'_>) -> StepComparison {
                     replayed_digest: rep.digest.as_str().to_string(),
                 });
                 decisions.push(Decision {
-                    recorded: format!("output[{i}]:{}", rec.kind),
-                    replayed: format!("output[{i}]:{}", rep.kind),
+                    recorded: format!("output[{i}]:{:?}:{}", rec.entity, rec.kind),
+                    replayed: format!("output[{i}]:{:?}:{}", rep.entity, rep.kind),
                 });
             }
             (Some(rec), None) => {
@@ -535,6 +545,64 @@ fn find_next_w_index(entries: &[ReplayEntry], from: usize) -> Option<usize> {
 
 // ------------------------------------------------------------------ ReplayCursor
 
+struct UndoState {
+    bytes: Vec<u8>,
+    digest: Digest,
+}
+
+/// Keep snapshots only for heads that the span will revisit. Never continue from the
+/// pre-undo state if the target is unavailable, failed to commit or exceeded the budget.
+struct UndoTargets {
+    states: BTreeMap<[u8; 32], Option<UndoState>>,
+    remaining: usize,
+}
+
+impl UndoTargets {
+    fn new(entries: &[ReplayEntry], initial: &impl DocState) -> Self {
+        let states = entries
+            .iter()
+            .filter_map(|e| match &e.header.body {
+                HeaderBody::HeadMove(m) => Some((m.to.0, None)),
+                _ => None,
+            })
+            .collect();
+        let mut targets = Self { states, remaining: 64 * 1024 * 1024 };
+        if let Some(first) = entries.first() {
+            if let HeaderBody::HeadMove(m) = &first.header.body {
+                targets.remember(m.from, initial);
+            } else if let Some(parent) = first.header.logical_parent {
+                targets.remember(parent, initial);
+            } else if first.header.seq == FIRST_SEQ {
+                targets.remember(GENESIS_PREV, initial);
+            }
+        }
+        targets
+    }
+
+    fn remember(&mut self, hash: fid_canon::Digest, state: &impl DocState) {
+        if let Some(slot) = self.states.get_mut(&hash.0) {
+            let bytes = state.encode();
+            if let Some(remaining) = self.remaining.checked_sub(bytes.len()) {
+                self.remaining = remaining;
+                *slot = Some(UndoState { bytes, digest: state.digest() });
+            }
+        }
+    }
+
+    fn restore<S: DocState>(&self, seq: u64, target: fid_canon::Digest) -> Result<S, RunError> {
+        let failed =
+            |detail: &str| RunError::StateApplyFailed { seq, detail: format!("head_move target {target}: {detail}") };
+        let Some(Some(UndoState { bytes, digest })) = self.states.get(&target.0) else {
+            return Err(failed("scratch snapshot unavailable"));
+        };
+        let state = S::decode(bytes, S::format_version()).map_err(|err| failed(&err.to_string()))?;
+        if state.digest() != *digest {
+            return Err(failed("restored scratch digest differs"));
+        }
+        Ok(state)
+    }
+}
+
 /// Step-by-step replay execution cursor (`CORE.RPL.EXEC.LOOP` REQ-006, REQ-007, AC-4, AC-5).
 ///
 /// Advances exactly one W-class journal entry per [`ReplayCursor::step`] call, applies replayed
@@ -544,7 +612,7 @@ fn find_next_w_index(entries: &[ReplayEntry], from: usize) -> Option<usize> {
 pub struct ReplayCursor<'a, 'obs, S, B, K, C>
 where
     S: DocState,
-    B: ReplayBus,
+    B: ReplayBus<S>,
     K: JournalSink,
     C: CancelCheck,
 {
@@ -552,6 +620,7 @@ where
     entries: Vec<ReplayEntry>,
     index: usize,
     scratch: S,
+    undo: UndoTargets,
     sink: K,
     bus: B,
     catalog: &'a ReplayCatalog,
@@ -569,7 +638,7 @@ where
 impl<'a, 'obs, S, B, K, C> ReplayCursor<'a, 'obs, S, B, K, C>
 where
     S: DocState,
-    B: ReplayBus,
+    B: ReplayBus<S>,
     K: JournalSink,
     C: CancelCheck,
 {
@@ -597,6 +666,7 @@ where
         validate_span_entries(&span, &entries, &config.limits)?;
         Ok(Self {
             span,
+            undo: UndoTargets::new(&entries, &initial_state),
             entries,
             index: 0,
             scratch: initial_state,
@@ -671,8 +741,8 @@ where
 
     /// Advances the cursor by exactly one W-class entry (`REQ-006`).
     ///
-    /// Skips non-W entries (`R0`, `R1`, `session_header`, `principal_upgrade`, `head_move`,
-    /// and non-W classes) cleanly without emitting commits or mutating scratch state.
+    /// Restores a head move's target before the next command, failing if no snapshot
+    /// is available. Other non-W entries are skipped without emitting commits.
     /// Checks cancellation BEFORE opening the next step's [`crate::subst::StepObservations`]
     /// (`REQ-007`). If a fatal [`RunError`] occurs, the cursor latches into a failed state
     /// without advancing `index` or mutating `scratch`.
@@ -688,6 +758,20 @@ where
         while let Some(entry) = self.entries.get(self.index) {
             if is_w_entry(entry) {
                 break;
+            }
+            if let HeaderBody::HeadMove(m) = &entry.header.body {
+                if self.cancel.is_cancelled() {
+                    self.cancelled = true;
+                    return Ok(None);
+                }
+                match self.undo.restore(entry.header.seq, m.to) {
+                    Ok(state) => self.scratch = state,
+                    Err(err) => {
+                        self.failed = Some(err.to_string());
+                        return Err(err);
+                    }
+                }
+                self.undo.remember(entry.header.hash, &self.scratch);
             }
             self.skipped_entries = self.skipped_entries.saturating_add(1);
             self.index += 1;
@@ -716,6 +800,9 @@ where
             &mut self.commits_written,
         ) {
             Ok(record) => {
+                if record.committed {
+                    self.undo.remember(entry.header.hash, &self.scratch);
+                }
                 self.index += 1;
                 self.steps_completed = self.steps_completed.saturating_add(1);
                 Ok(Some(record))
@@ -743,7 +830,7 @@ fn execute_one_step<S, B, K, C>(
 ) -> Result<StepRecord, RunError>
 where
     S: DocState,
-    B: ReplayBus,
+    B: ReplayBus<S>,
     K: JournalSink,
     C: CancelCheck,
 {
@@ -963,6 +1050,8 @@ where
     };
 
     let bus_result = bus.execute(ReplayDispatchContext {
+        scratch,
+        header: &entry.header,
         principal,
         call: &call,
         seed: cmd.seed,
@@ -1293,7 +1382,7 @@ pub fn replay_span<S, Src, B, K, C>(
 where
     S: DocState,
     Src: SpanSource + ?Sized,
-    B: ReplayBus + ?Sized,
+    B: ReplayBus<S> + ?Sized,
     K: JournalSink + ?Sized,
     C: CancelCheck + ?Sized,
 {

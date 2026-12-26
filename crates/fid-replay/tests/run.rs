@@ -292,7 +292,7 @@ fn build_synthetic_command_entry(
 ) -> ReplayEntry {
     let header_outputs: Vec<OutputDigest> = recorded_outputs
         .iter()
-        .map(|o| OutputDigest { entity: Some(o.kind.clone()), digest: fid_canon::Digest(o.digest.to_bytes()) })
+        .map(|o| OutputDigest { entity: o.entity.clone(), digest: fid_canon::Digest(o.digest.to_bytes()) })
         .collect();
     let draft = EntryDraft {
         stream: "record".to_string(),
@@ -1859,9 +1859,10 @@ fn w2_r1_1_digest_only_outputs_fail_closed_and_never_emit_false_marginal() {
         rec_kernel,
         CValue::Obj(BTreeMap::new()),
         vec![],
-        vec![RecordedOutput::new("length", None, d_num)],
+        vec![RecordedOutput::new("length", None, d_num).with_entity("01937b2b-b925-733d-8a10-1b11cb527aa8")],
         vec![],
     );
+    e_1d.recorded_outputs.clear(); // A bare journal header contains no tolerance kind.
     e_1d.recorded_limits = vec![Limit { kind: "length".to_string(), value: 10.0 }];
     let rec_span_1d = span_to_recorded_span(std::slice::from_ref(&e_1d)).unwrap();
     let obs_1d = ObservationSource::new(&rec_span_1d, &blobs);
@@ -1890,6 +1891,7 @@ fn w2_r1_1_digest_only_outputs_fail_closed_and_never_emit_false_marginal() {
         ReplayConfig::new(same_kernel, true),
     )
     .unwrap();
+    assert_eq!(run_1d.steps[0].comparison.outputs[0].kind, "length");
     let res_1d = run_1d.steps[0].classify(&tol, Some(&obs_1d)).unwrap();
     assert_eq!(res_1d.outcome, ReplayOutcome::Identical);
     assert_eq!(res_1d.annotations, vec![Annotation::Marginal]);
@@ -1918,7 +1920,7 @@ fn w2_r1_2_four_valued_conformance_decisions_and_count_mismatch() {
         kernel,
         CValue::Obj(BTreeMap::new()),
         vec![],
-        vec![RecordedOutput::new("length", Some(10.0), d_out)],
+        vec![RecordedOutput::new("length", Some(10.0), d_out).with_entity("01937b2b-b925-733d-8a10-1b11cb527aa8")],
         vec!["INDETERMINATE".to_string()],
     );
     let rec_span = span_to_recorded_span(std::slice::from_ref(&e_flip)).unwrap();
@@ -1947,6 +1949,8 @@ fn w2_r1_2_four_valued_conformance_decisions_and_count_mismatch() {
         ReplayConfig::new(kernel_t, true),
     )
     .unwrap();
+    assert!(run.steps[0].committed);
+    assert_eq!(run.steps[0].comparison.outputs[0].kind, "length");
     assert_eq!(run.steps[0].classify(&empty_tol, Some(&obs)).unwrap().outcome, ReplayOutcome::Divergent);
 
     // 2. Count mismatch with literal "<missing>" string CANNOT hide count difference!
@@ -2286,7 +2290,7 @@ fn w2_sec_1_recorded_outputs_verified_against_committed_header_outputs() {
     assert!(matches!(run2.steps[0].error, Some(StepError::PayloadCommitmentMismatch(_))));
     assert_eq!(run2.steps[0].classify(&empty_tol, Some(&obs2)).unwrap().outcome, ReplayOutcome::Divergent);
 
-    // PoC 1c: Output kind tampering (header commits entity="length", sidecar changes to "angle").
+    // PoC 1c: The sidecar claims the digest belongs to a different stable entity.
     let mut e_kind = build_synthetic_command_entry(
         1,
         GENESIS_PREV,
@@ -2298,10 +2302,10 @@ fn w2_sec_1_recorded_outputs_verified_against_committed_header_outputs() {
         kernel,
         CValue::Obj(BTreeMap::new()),
         vec![],
-        vec![RecordedOutput::new("length", Some(1.0), d_a)],
+        vec![RecordedOutput::new("length", Some(1.0), d_a).with_entity("01937b2b-b925-733d-8a10-1b11cb527aa8")],
         vec![],
     );
-    e_kind.recorded_outputs[0].kind = "angle".to_string();
+    e_kind.recorded_outputs[0].entity = Some("01937b2b-b925-733d-8a10-1b11cb527aa9".into());
     let rs3 = span_to_recorded_span(std::slice::from_ref(&e_kind)).unwrap();
     let obs3 = ObservationSource::new(&rs3, &blobs);
     let mut sink3 = ScratchSink::new();
@@ -2715,6 +2719,8 @@ fn w2_sec_4_unspoofable_hidden_authorization_and_ctx_hidden_major() {
     };
     let out = bus
         .execute(ReplayDispatchContext {
+            scratch: &DemoKvState::default(),
+            header: &e1.header,
             principal: &rp,
             call: &call,
             seed: 1,
@@ -3514,6 +3520,36 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
     .unwrap();
     assert_eq!(run_intact.steps.iter().map(|s| s.seq).collect::<Vec<_>>(), vec![1, 2, 4]);
     assert_eq!(run_intact.aggregate_outcome(&empty_tol, Some(&obs_intact)).unwrap(), ReplayOutcome::Identical);
+
+    let mut expected = DemoKvState::default();
+    expected.apply(&make_event("k1", "v1")).unwrap();
+    expected.apply(&make_event("k4", "v4")).unwrap();
+    assert_eq!(run_intact.final_state_digest, expected.digest(), "undo must remove k2 before k4");
+
+    let missing_target = build_synthetic_entry_with_body(
+        3,
+        e2.header.hash,
+        "main",
+        Some(e2.header.hash),
+        kernel,
+        DraftBody::HeadMove(HeadMove { from: e2.header.hash, to: fid_canon::Digest([0x11; 32]) }),
+    );
+    let unavailable = vec![e1.clone(), e2.clone(), missing_target];
+    let recorded = span_to_recorded_span(&unavailable).unwrap();
+    let observations = ObservationSource::new(&recorded, &blobs);
+    let failed = replay_span(
+        Span::new("main", 1, 3).unwrap(),
+        &MemSpanSource::new(unavailable),
+        &observations,
+        &catalog,
+        &bus,
+        requester(),
+        DemoKvState::default(),
+        &mut ScratchSink::new(),
+        &NeverCancel,
+        ReplayConfig::new(kernel_t, true),
+    );
+    assert!(matches!(failed, Err(RunError::StateApplyFailed { seq: 3, .. })));
 
     // W2-SEC-2 (2A-i): Forged splice `[seq=1 Cmd(H1), seq=4 Cmd(prev=0xDE.., lp=H1)]` MUST fail closed!
     let forged_e4 = mk_cmd(4, fid_canon::Digest([0xDE; 32]), Some(e1.header.hash), "k4", "forged");

@@ -584,6 +584,9 @@ impl Default for ReplayConfig {
 /// One recorded or replayed output with quantity kind, optional numeric value, and digest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedOutput {
+    /// Optional stable entity ID. A bare journal digest commits this ID, never a quantity kind.
+    pub entity: Option<String>,
+    /// Quantity kind for tolerance lookup, supplied by the domain projection.
     pub kind: String,
     pub value: Option<f64>,
     pub digest: Digest,
@@ -591,7 +594,13 @@ pub struct RecordedOutput {
 
 impl RecordedOutput {
     pub fn new(kind: impl Into<String>, value: Option<f64>, digest: Digest) -> Self {
-        Self { kind: kind.into(), value, digest }
+        Self { entity: None, kind: kind.into(), value, digest }
+    }
+
+    /// Binds a projection to a specific entity instead of matching by position and digest alone.
+    pub fn with_entity(mut self, entity: impl Into<String>) -> Self {
+        self.entity = Some(entity.into());
+        self
     }
 }
 

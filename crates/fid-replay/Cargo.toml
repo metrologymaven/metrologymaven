@@ -10,9 +10,11 @@ repository.workspace = true
 [features]
 # CORE.RPL.RECON.SNAP: SQLite snapshot table and fid-store cache integration. Off by default so
 # fid-replay stays wasm32-wasip1 compatible when built with default features.
-store = ["dep:fid-store", "fid-journal/store"]
+store = ["dep:fid-store", "fid-journal/store", "dep:fid-bus"]
 
 [dependencies]
+# CORE.RPL.EXEC.LOOP: the native command bus uses the store-backed journal API.
+fid-bus = { path = "../fid-bus", optional = true }
 fid-types = { path = "../fid-types" }
 # Canonical JSON for the bisect report fragment and snapshot digests; fid-canon sits below
 # fid-replay in layers.toml.

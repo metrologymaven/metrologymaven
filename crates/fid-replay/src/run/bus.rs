@@ -27,7 +27,10 @@ use super::types::{
 /// Handlers read class-N observations (clock, salt, device, human text, LLM output, external
 /// file) through `observations.observe(...)`. Commitment salts (`Field::Args`, `Field::Events`,
 /// `Field::Identity`, etc.) are drawn by the replay loop when assembling the [`crate::run::ScratchCommit`].
-pub struct ReplayDispatchContext<'a, 'obs> {
+pub struct ReplayDispatchContext<'a, 'obs, S> {
+    /// Current replay-owned state, after all prior committed steps and undo operations.
+    pub scratch: &'a S,
+    pub header: &'a fid_journal::EntryHeader,
     pub principal: &'a ReplayPrincipal,
     pub call: &'a ReplayCall,
     pub seed: u64,
@@ -93,12 +96,12 @@ impl std::error::Error for BusStepError {}
 
 /// Execution boundary through which the replay loop dispatches prepared W-class commands
 /// (`REQ-001`, `REQ-002`).
-pub trait ReplayBus {
-    fn execute(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError>;
+pub trait ReplayBus<S> {
+    fn execute(&self, ctx: ReplayDispatchContext<'_, '_, S>) -> Result<DispatchOutput, BusStepError>;
 }
 
-impl<B: ReplayBus + ?Sized> ReplayBus for &B {
-    fn execute(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
+impl<S, B: ReplayBus<S> + ?Sized> ReplayBus<S> for &B {
+    fn execute(&self, ctx: ReplayDispatchContext<'_, '_, S>) -> Result<DispatchOutput, BusStepError> {
         (**self).execute(ctx)
     }
 }
@@ -300,8 +303,8 @@ impl ReplayDispatchTable {
     }
 }
 
-impl ReplayBus for ReplayDispatchTable {
-    fn execute(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
+impl<S> ReplayBus<S> for ReplayDispatchTable {
+    fn execute(&self, ctx: ReplayDispatchContext<'_, '_, S>) -> Result<DispatchOutput, BusStepError> {
         let effective_hidden = ctx.hidden_major || ctx.call.hidden_major;
         self.dispatch_inner(
             ctx.principal,
