@@ -1,0 +1,5 @@
+{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"fixture-client","version":"1.0"},"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"id":2,"jsonrpc":"2.0","method":"ping"}
+{"id":3,"jsonrpc":"2.0","method":"tools/list","params":{}}
+{"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"plan":"P-1"},"name":"demo_show_plan"}}
