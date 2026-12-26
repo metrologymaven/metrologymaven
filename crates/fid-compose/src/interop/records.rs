@@ -1,6 +1,6 @@
 //! Resolve transcriptions and their immutable source identity at this head.
 use super::*;
-pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
+pub(crate) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
 type Characteristics = (BTreeSet<String>, BTreeMap<String, String>);
 
@@ -63,7 +63,7 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
     Ok((ids, names))
 }
 
-pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
+pub(crate) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
     for id in tree.tree_order() {
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };

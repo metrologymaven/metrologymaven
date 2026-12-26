@@ -42,6 +42,9 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
+    /// Trusted project and saved-query sources. The loader sees the pinned
+    /// project, branch head and authenticated user for each read.
+    pub stats: Option<Arc<crate::StatsSource>>,
 }
 impl fmt::Debug for Inputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

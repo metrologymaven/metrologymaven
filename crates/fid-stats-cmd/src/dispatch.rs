@@ -19,6 +19,9 @@ pub const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 12;
 type Params = BTreeMap<String, CValue>;
 
+mod project;
+pub use project::prepare_dataset_args;
+
 /// Allocated by the host, after applying its branch and principal policy.
 /// A new element requires a fresh UUIDv7. Updates use the existing element ID.
 #[derive(Clone, Copy, Debug)]
@@ -232,6 +235,16 @@ impl StatsSession {
         p: &Params,
         writer: Option<WriteContext<'_>>,
     ) -> Result<Vec<u8>, DispatchError> {
+        to_canonical_bytes(&self.run_value(source, command, p, writer)?).map_err(Into::into)
+    }
+
+    fn run_value(
+        &mut self,
+        source: &Snapshot,
+        command: &str,
+        p: &Params,
+        writer: Option<WriteContext<'_>>,
+    ) -> Result<CValue, DispatchError> {
         let keys = allowed(command)?;
         if p.keys().any(|k| !keys.contains(&k.as_str())) {
             return Err(bad("unknown parameter"));
@@ -323,6 +336,6 @@ impl StatsSession {
             }
             _ => return Err(bad("command")),
         };
-        Ok(to_canonical_bytes(&result)?)
+        Ok(result)
     }
 }

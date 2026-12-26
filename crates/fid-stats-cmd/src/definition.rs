@@ -441,8 +441,20 @@ impl DefinitionStore {
     /// The caller obtains new_id from the project UUIDv7 allocator. Ignore it on update.
     pub fn save(
         &mut self,
-        mut def: DataSetDef,
+        def: DataSetDef,
         refs: &dyn References,
+        new_id: &str,
+        principal: &str,
+    ) -> Result<CValue, DefError> {
+        self.save_checked(def, Some(refs), new_id, principal)
+    }
+
+    // A committed save has already resolved its references at the historical
+    // head. Reopening must still work when a saved catalog is offline.
+    pub(crate) fn save_checked(
+        &mut self,
+        mut def: DataSetDef,
+        refs: Option<&dyn References>,
         new_id: &str,
         principal: &str,
     ) -> Result<CValue, DefError> {
@@ -454,7 +466,7 @@ impl DefinitionStore {
         // Save cannot remove, replace or forge existing exclusions. Replay derives the
         // same list from preceding events, so the command need not duplicate it.
         def.user_exclusions.clear();
-        def.validate(refs)?;
+        def.check(refs)?;
         let change = DefinitionChange::Save(Box::new(def.clone()));
         if creating {
             let id = Uuid::parse(new_id).map_err(|_| invalid("id"))?;

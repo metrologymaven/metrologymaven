@@ -144,6 +144,12 @@ impl FrozenStore {
         id: &str,
         principal: &str,
     ) -> Result<FrozenLimits, FreezeError> {
+        let id = self.check_id(id, principal)?;
+        let limits = compute_limits(reader, request).map_err(FreezeError::Compute)?;
+        self.accept(request, expect, id, principal, limits)
+    }
+
+    pub(crate) fn check_id(&self, id: &str, principal: &str) -> Result<Uuid, FreezeError> {
         check_principal(principal)?;
         let id = Uuid::parse(id).map_err(|_| FreezeError::BadId)?;
         if id.version() != 7 || id.variant_bits() != 0b10 {
@@ -152,7 +158,19 @@ impl FrozenStore {
         if self.records.contains_key(&id) {
             return Err(FreezeError::DuplicateId);
         }
-        let limits = compute_limits(reader, request).map_err(FreezeError::Compute)?;
+        Ok(id)
+    }
+
+    // Both fresh computes and verified frozen snapshots use the same
+    // supersession and digest checks. Replay never calls the data reader.
+    pub(crate) fn accept(
+        &mut self,
+        request: &ComputeLimits<'_>,
+        expect: Option<Digest>,
+        id: Uuid,
+        principal: &str,
+        limits: ControlLimits,
+    ) -> Result<FrozenLimits, FreezeError> {
         if matches!(limits.values, LimitsOrInsufficient::InsufficientData) {
             return Err(FreezeError::InsufficientData);
         }

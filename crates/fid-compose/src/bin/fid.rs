@@ -39,7 +39,7 @@ USAGE:
 ";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
     }
@@ -90,6 +90,9 @@ fn main() -> ExitCode {
             if let Some(cmd) = tree.find(&domain, &verb) {
                 if let Some(maj) = cmd.major(major) {
                     print!("{}", tree.render_command_help(cmd, maj));
+                    if maj.command_id.as_str() == "stats.save_dataset@1" {
+                        println!("    --name NAME (--runs all|IDS [--stages IDS] | --query ID) --order ORDER [--chars IDS] [--id ID] (replaces --def)");
+                    }
                     return ExitCode::SUCCESS;
                 }
             }
@@ -116,7 +119,12 @@ fn main() -> ExitCode {
                 Fx::Usage.into()
             }
         },
-        ResolveOutcome::Invoke { .. } => invoke(&full, version, &args),
+        ResolveOutcome::Invoke { command_id, json, .. } => {
+            if let Err(error) = fid_stats_cmd::dispatch::prepare_dataset_args(command_id.as_str(), &mut args) {
+                return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &error.detail, None));
+            }
+            invoke(&full, version, &args)
+        }
         ResolveOutcome::UsageError { message, json, .. } => {
             if json {
                 emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &message, None))

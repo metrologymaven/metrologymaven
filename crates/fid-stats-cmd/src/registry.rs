@@ -17,7 +17,7 @@ fn command(
     result: CValue,
 ) -> Result<CommandDef, DefError> {
     let write = class == SideEffect::W2;
-    let effects = if write { strings(&[&format!("stats.{name}@1")]) } else { strings(&[]) };
+    let effects = if write { strings(&["ProjectOperation"]) } else { strings(&[]) };
     CommandDef::from_value(obj([
         ("id", text(&format!("stats.{name}"))),
         ("major", CValue::Num(1.0)),
@@ -189,7 +189,7 @@ mod tests {
         for command in &defs {
             let event = format!("{}@{}", command.id, command.major);
             if command.side_effect == SideEffect::W2 {
-                assert_eq!(command.effects, [event]);
+                assert_eq!(command.effects, ["ProjectOperation"], "{event}");
                 assert_eq!(command.undo, fid_registry::Undo::HeadMove);
             } else {
                 assert!(command.effects.is_empty(), "{event}");
