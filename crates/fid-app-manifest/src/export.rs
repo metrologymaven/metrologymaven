@@ -13,6 +13,34 @@ use std::path::{Path, PathBuf};
 const NAME: &str = "apps-status.json";
 // Bound the expansion when many apps enable all registry namespaces.
 const MAX_COMMAND_REFS: usize = 250_000;
+const MAX_ENTRIES: usize = 16_384;
+const MAX_MANIFESTS: usize = 512;
+const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ID_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FINDINGS: usize = 4096;
+const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+
+fn charge(left: &mut usize, count: usize, field: &str) -> Result<(), Error> {
+    *left = left.checked_sub(count).ok_or_else(|| invalid(field, "limit_exceeded"))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    entries: Vec<Finding>,
+    bytes: usize,
+}
+
+impl Diagnostics {
+    fn add(&mut self, finding: Finding) -> Result<(), Error> {
+        self.bytes = self.bytes.saturating_add(finding.name.len()).saturating_add(finding.detail.len());
+        if self.entries.len() >= MAX_FINDINGS || self.bytes > MAX_DIAGNOSTIC_BYTES {
+            return Err(invalid("diagnostics", "limit_exceeded"));
+        }
+        self.entries.push(finding);
+        Ok(())
+    }
+}
 
 enum Error {
     Invalid(Vec<Finding>),
@@ -49,8 +77,14 @@ fn input(path: &Path, limit: usize) -> Result<Vec<u8>, Error> {
 /// Support both a flat set of TOML files and app directories with an app.toml.
 /// Identity always comes from the validated manifest, never its file name.
 fn manifests(root: &Path) -> Result<Vec<PathBuf>, Error> {
+    if !fs::symlink_metadata(root).map_err(|_| Error::Io)?.is_dir() {
+        return Err(Error::Io);
+    }
     let mut paths = Vec::new();
+    let mut entries = MAX_ENTRIES;
+    let mut candidates = MAX_MANIFESTS;
     for entry in fs::read_dir(root).map_err(|_| Error::Io)? {
+        charge(&mut entries, 1, "entries")?;
         let entry = entry.map_err(|_| Error::Io)?;
         let kind = entry.file_type().map_err(|_| Error::Io)?;
         let path = entry.path();
@@ -61,15 +95,21 @@ fn manifests(root: &Path) -> Result<Vec<PathBuf>, Error> {
             // Inspect real names so case-sensitive and case-insensitive volumes
             // discover the same files. Never follow a nested link.
             for child in fs::read_dir(&path).map_err(|_| Error::Io)? {
+                charge(&mut entries, 1, "entries")?;
                 let child = child.map_err(|_| Error::Io)?;
                 if child.file_name().eq_ignore_ascii_case("app.toml") {
                     if !child.file_type().map_err(|_| Error::Io)?.is_file() {
                         return Err(Error::Io);
                     }
+                    charge(&mut candidates, 1, "manifests")?;
                     paths.push(child.path());
                 }
             }
         } else if path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("toml")) {
+            if !kind.is_file() {
+                return Err(Error::Io);
+            }
+            charge(&mut candidates, 1, "manifests")?;
             paths.push(path);
         }
     }
@@ -122,34 +162,45 @@ fn build(root: &Path, apps: &Path, registry: &Path) -> Result<Vec<u8>, Error> {
     let catalogues = Catalogues::with_inputs(dir, None, Ok(view), Ok(ids)).map_err(Error::Invalid)?;
     let mut hashes = BTreeMap::new();
     let mut rows = BTreeMap::new();
-    let mut findings = Vec::new();
+    let mut findings = Diagnostics::default();
+    let mut input_bytes = MAX_INPUT_BYTES;
+    let mut id_bytes = MAX_ID_BYTES;
     let mut remaining = MAX_COMMAND_REFS;
     for path in manifests(root)? {
         let bytes = match input(&path, crate::MAX_MANIFEST_BYTES) {
             Ok(bytes) => bytes,
             Err(Error::Invalid(_)) => {
-                findings.push(Finding::new(crate::code::IO, "manifest", "too_large"));
+                charge(&mut input_bytes, crate::MAX_MANIFEST_BYTES + 1, "manifests")?;
+                findings.add(Finding::new(crate::code::IO, "manifest", "too_large"))?;
                 continue;
             }
             Err(Error::Io) => return Err(Error::Io),
         };
+        charge(&mut input_bytes, bytes.len(), "manifests")?;
         match load_manifest_bytes(&bytes, &catalogues) {
             Ok(loaded) => {
                 let id = &loaded.manifest().id;
                 if hashes.insert(id.clone(), sha(&bytes)).is_some() {
-                    findings.push(Finding::new(crate::code::APP_ID, id, "duplicate"));
+                    findings.add(Finding::new(crate::code::APP_ID, id, "duplicate"))?;
                     continue;
                 }
                 remaining = remaining
                     .checked_sub(loaded.effective_commands().len())
                     .ok_or_else(|| invalid("commands", "too_many"))?;
+                for command in loaded.effective_commands() {
+                    charge(&mut id_bytes, command.as_str().len(), "commands")?;
+                }
                 rows.insert(id.clone(), app_row(&loaded, &catalogues.registry, &digests)?);
             }
-            Err(errors) => findings.extend(errors),
+            Err(errors) => {
+                for error in errors {
+                    findings.add(error)?;
+                }
+            }
         }
     }
-    if !findings.is_empty() {
-        return Err(Error::Invalid(sort_findings(findings)));
+    if !findings.entries.is_empty() {
+        return Err(Error::Invalid(sort_findings(findings.entries)));
     }
     let apps = catalogues
         .apps

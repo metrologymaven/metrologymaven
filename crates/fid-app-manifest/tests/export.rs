@@ -171,3 +171,22 @@ fn non_directory_output_reports_io_without_clobbering_it() -> TestResult {
     assert_eq!(fs::read(file)?, b"keep");
     Ok(())
 }
+
+#[test]
+fn flat_and_nested_manifests_share_one_discovery_limit() -> TestResult {
+    let tmp = Scratch::new()?;
+    let dir = tmp.0.join("manifests");
+    let out = tmp.0.join("out");
+    fs::create_dir_all(dir.join("nested"))?;
+    fs::create_dir(&out)?;
+    fs::write(out.join("apps-status.json"), b"previous")?;
+    for index in 0..512 {
+        fs::write(dir.join(format!("{index}.toml")), b"")?;
+    }
+    fs::write(dir.join("nested/app.toml"), b"")?;
+    let result = export(&dir, &out)?;
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8(result.stdout)?.contains("EXPORT-INVALID manifests limit_exceeded"));
+    assert_eq!(fs::read(out.join("apps-status.json"))?, b"previous");
+    Ok(())
+}
