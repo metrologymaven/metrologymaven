@@ -1,5 +1,6 @@
 //! The trace is the input contract for both generators. Check it before aggregating.
-use fid_canon::{parse, to_canonical_bytes, CValue};
+use super::parse;
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -156,15 +157,30 @@ impl Seed {
 }
 
 impl Trace {
-    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+    pub fn bytes(&self, limit: usize) -> Result<Vec<u8>, String> {
         let inputs = obj([
             ("revision", text(&self.revision)),
             ("manifest_sha256", text(&self.manifest_sha256)),
             ("tests_sha256", text(&self.tests_sha256)),
         ]);
-        let seeds = CValue::Arr(self.seeds.iter().map(Seed::value).collect());
-        let mut bytes = to_canonical_bytes(&obj([("inputs", inputs), ("seeds", seeds)])).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
+        // Keep canonical key order and encode one row at a time. Reserve room
+        // for the closing delimiters and LF, also counted by the decoder.
+        let mut bytes = b"{\"inputs\":".to_vec();
+        bytes.extend(to_canonical_bytes(&inputs).map_err(|e| e.to_string())?);
+        bytes.extend_from_slice(b",\"seeds\":[");
+        let end = b"]}\n";
+        let limit = limit.min(fid_canon::MAX_INPUT_BYTES).checked_sub(end.len()).ok_or("trace too large")?;
+        for (i, seed) in self.seeds.iter().enumerate() {
+            let row = to_canonical_bytes(&seed.value()).map_err(|e| e.to_string())?;
+            if bytes.len() + usize::from(i != 0) + row.len() > limit {
+                return Err("trace too large".into());
+            }
+            if i != 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(&row);
+        }
+        bytes.extend_from_slice(end);
         Ok(bytes)
     }
 
@@ -178,6 +194,9 @@ impl Trace {
             return Err("invalid revision".into());
         }
         let Some(CValue::Arr(rows)) = doc.get("seeds") else { return Err("missing seeds".into()) };
+        if rows.is_empty() {
+            return Err("no seed rows".into());
+        }
         let mut seeds = BTreeMap::new();
         for v in rows {
             let CValue::Obj(row) = v else { return Err("invalid seed".into()) };

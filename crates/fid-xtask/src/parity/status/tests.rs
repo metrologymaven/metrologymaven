@@ -1,4 +1,4 @@
-use super::{number, render, text, CValue, Seed, Trace};
+use super::{applications, check_work, number, parse, render, text, CValue, Seed, Trace};
 
 const APPS: &[u8] = include_bytes!("../../../../../fixtures/status/apps-status.json");
 const MAP: &[u8] = include_bytes!("../../../../../fixtures/status/status-scope.toml");
@@ -17,6 +17,25 @@ fn seed(id: &str, state: &str, commands: &[&str]) -> Seed {
 
 fn trace(seeds: Vec<Seed>) -> Trace {
     Trace { revision: "test".into(), manifest_sha256: String::new(), tests_sha256: String::new(), seeds }
+}
+
+#[test]
+fn limit_cross_product_and_command_lookups_before_rendering() -> Result<(), String> {
+    let root = parse(
+        br#"{"apps":[
+        {"id":"aa","manifest":true,"status":"stable","namespaces":[],"known_gaps":[]},
+        {"id":"bb","manifest":true,"status":"stable","namespaces":[],"known_gaps":[]},
+        {"id":"cc","manifest":false}]}"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let apps = applications(&root)?;
+    let input = trace(vec![seed("X.A.01", "not-live", &["a.run@1", "b.run@1"]), seed("X.A.02", "not-live", &[])]);
+    // Three app rows plus four pairs. Each active app checks two commands
+    // and up to three dotted prefixes, even if its scope is empty.
+    check_work(&input, &apps, 7, 10)?;
+    assert!(check_work(&input, &apps, 6, 10).is_err());
+    assert!(check_work(&input, &apps, 7, 9).is_err());
+    Ok(())
 }
 
 #[test]

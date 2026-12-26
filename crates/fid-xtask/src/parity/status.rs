@@ -1,7 +1,7 @@
 //! ECO.PARITY.STATUS. A command-bearing row belongs to the apps enabling its
 //! namespace. The prefix map covers only rows with no command information.
 
-use super::{cell, number, obj, percent, text, Seed, Trace};
+use super::{cell, number, obj, parse, percent, text, Seed, Trace};
 use fid_canon::CValue;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,6 +145,45 @@ fn prefixes(bytes: &[u8], apps: &BTreeMap<&str, App<'_>>) -> Result<PrefixMap, S
     Ok(out)
 }
 
+// Check the cross product before materializing any scoped rows, Markdown,
+// missing rows or findings. Long IDs can appear twice per app in each report.
+fn check_work(
+    trace: &Trace,
+    apps: &BTreeMap<&str, App<'_>>,
+    max_rows: usize,
+    max_lookups: usize,
+) -> Result<(), String> {
+    let active = apps.values().filter(|app| app.status != "planned").count();
+    let gaps = apps.values().map(|app| app.gaps.len()).sum::<usize>();
+    let pairs = active.saturating_mul(trace.seeds.len());
+    if pairs.saturating_add(gaps).saturating_add(apps.len()) > max_rows {
+        return Err("app/seed row limit exceeded".into());
+    }
+    let mut lookups = max_lookups;
+    // A Markdown cell can expand a single '&' to five bytes. Include the
+    // declarations as well as repeated seed IDs before building the reports.
+    let mut bytes = fid_canon::MAX_INPUT_BYTES;
+    for app in apps.values() {
+        bytes = bytes.checked_sub(5 * app.scope.map_or(0, str::len)).ok_or("status scope too large")?;
+        for gap in &app.gaps {
+            let charge = match gap {
+                Gap::Seed(id) => 2 * id.len(),
+                Gap::Note { node, description } => node.len() + 5 * description.len(),
+            };
+            bytes = bytes.checked_sub(charge).ok_or("status gaps too large")?;
+        }
+    }
+    for seed in &trace.seeds {
+        let count = if seed.commands.is_empty() { seed.id.split('.').count() } else { seed.commands.len() };
+        lookups = lookups.checked_sub(active.saturating_mul(count)).ok_or("app/seed lookup limit exceeded")?;
+        if seed.state == "not-live" {
+            bytes =
+                bytes.checked_sub(active.saturating_mul(2 * 5 * seed.id.len())).ok_or("app/seed ID limit exceeded")?;
+        }
+    }
+    Ok(())
+}
+
 fn in_scope(seed: &Seed, id: &str, app: &App<'_>, map: &PrefixMap) -> bool {
     if seed.state == "out-of-scope" {
         return false;
@@ -254,8 +293,9 @@ fn details<'a>(
 /// Build both representations from the same rows. Strict mode acts only after
 /// the caller has published the pair of reports.
 pub(super) fn render(trace: &Trace, apps_bytes: &[u8], scope_bytes: &[u8]) -> Result<(CValue, String, bool), String> {
-    let root = fid_canon::parse(apps_bytes).map_err(|e| format!("invalid apps-status JSON ({e})"))?;
+    let root = parse(apps_bytes).map_err(|e| format!("invalid apps-status JSON ({e})"))?;
     let apps = applications(&root)?;
+    check_work(trace, &apps, 100_000, 8_000_000)?;
     let map = prefixes(scope_bytes, &apps)?;
     let mut rows = Vec::new();
     let mut findings = false;

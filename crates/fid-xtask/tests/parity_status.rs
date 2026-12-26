@@ -31,9 +31,13 @@ impl Drop for Scratch {
 }
 
 fn status(apps: &Path, out: &Path) -> Command {
+    status_with_trace(&fixture("parity/trace.json"), apps, out)
+}
+
+fn status_with_trace(trace: &Path, apps: &Path, out: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fid-xtask"));
     cmd.args(["parity", "status", "--trace"])
-        .arg(fixture("parity/trace.json"))
+        .arg(trace)
         .arg("--apps-status")
         .arg(apps)
         .arg("--scope-map")
@@ -41,6 +45,37 @@ fn status(apps: &Path, out: &Path) -> Command {
         .arg("--out")
         .arg(out);
     cmd
+}
+
+#[test]
+fn many_apps_and_seeds_do_not_expand_into_reports() -> TestResult {
+    let temp = Scratch::new()?;
+    let trace = temp.0.join("trace.json");
+    let apps = temp.0.join("apps.json");
+    let out = temp.0.join("reports");
+    let CValue::Obj(mut input) = parse(&fs::read(fixture("parity/trace.json"))?)? else {
+        return Err("expected trace".into());
+    };
+    let Some(CValue::Arr(rows)) = input.get_mut("seeds") else { return Err("expected seeds".into()) };
+    let Some(CValue::Obj(seed)) = rows.get(1).cloned() else { return Err("expected missing seed".into()) };
+    rows.clear();
+    for i in 0..200 {
+        let mut row = seed.clone();
+        row.insert("id".into(), CValue::Str(format!("X.A.{i:03}")));
+        rows.push(CValue::Obj(row));
+    }
+    fs::write(&trace, to_canonical_bytes(&CValue::Obj(input))?)?;
+    let mut entries = vec![r#"{"id":"alpha","manifest":false}"#.into()];
+    for i in 0..501 {
+        entries
+            .push(format!(r#"{{"id":"app{i}","manifest":true,"status":"stable","namespaces":["a"],"known_gaps":[]}}"#));
+    }
+    fs::write(&apps, format!(r#"{{"apps":[{}]}}"#, entries.join(",")))?;
+    let result = status_with_trace(&trace, &apps, &out).output()?;
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("STATUS-INPUT app/seed row limit"));
+    assert!(!out.exists() && result.stdout.is_empty());
+    Ok(())
 }
 
 fn findings(dir: &Path) -> TestResult<CValue> {

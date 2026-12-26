@@ -1,8 +1,8 @@
 //! R0 report verification: regenerate in memory, never write under --report.
 use super::generate::{reports, NOTICE};
 use super::model::{hash, string, valid_revision};
-use super::{digest, read};
-use fid_canon::{parse, CValue};
+use super::{digest, parse, read};
+use fid_canon::CValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -11,7 +11,7 @@ type Header = BTreeMap<String, CValue>;
 const BASE: [&str; 3] = ["trace_sha256", "manifest_sha256", "tests_sha256"];
 const EXTRA: [&str; 2] = ["apps_status_sha256", "scope_map_sha256"];
 
-fn header(bytes: &[u8], name: &str) -> Result<Header, String> {
+fn header(bytes: &[u8], name: &str, wanted: &mut BTreeSet<String>) -> Result<Header, String> {
     let line = bytes.split(|b| *b == b'\n').next().ok_or("no header")?;
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let json = if name.ends_with(".json") {
@@ -24,13 +24,9 @@ fn header(bytes: &[u8], name: &str) -> Result<Header, String> {
     if string(&h, "generated")? != NOTICE || !valid_revision(string(&h, "revision")?) {
         return Err("invalid provenance".into());
     }
-    for key in BASE {
-        hash(&h, key)?;
-    }
-    if name.starts_with("status.") {
-        for key in EXTRA {
-            hash(&h, key)?;
-        }
+    let extra = EXTRA.into_iter().filter(|_| name.starts_with("status."));
+    for key in BASE.into_iter().chain(extra) {
+        wanted.insert(hash(&h, key)?.to_owned());
     }
     Ok(h)
 }
@@ -87,14 +83,7 @@ pub(super) fn check(dir: &Path, source: &Path) -> Result<(), String> {
             return Err(format!("DRIFT-IO {name}: {e}"));
         }
         let raw = read(&path).map_err(|e| format!("DRIFT-IO {name}: {e}"))?;
-        let h = header(&raw, name).map_err(|e| format!("DRIFT-HEADER {name}: {e}"))?;
-        for (k, v) in &h {
-            if let CValue::Str(value) = v {
-                if k.ends_with("_sha256") {
-                    wanted.insert(value.clone());
-                }
-            }
-        }
+        let h = header(&raw, name, &mut wanted).map_err(|e| format!("DRIFT-HEADER {name}: {e}"))?;
         documents.push((name, raw, h));
     }
     if documents.is_empty() {

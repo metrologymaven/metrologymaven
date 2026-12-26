@@ -13,6 +13,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+// A byte limit alone allows millions of tiny JSON objects. This also leaves
+// room for a generated trace (15 elements per seed, plus its references).
+fn parse(bytes: &[u8]) -> Result<fid_canon::CValue, fid_canon::CanonError> {
+    fid_canon::parse_with_budget(bytes, fid_canon::MAX_INPUT_BYTES, fid_canon::MAX_DEPTH, 2_000_000)
+}
+
 pub(super) const USAGE: &str = "usage: cargo xtask parity trace --tree <root> --manifest <json> --tests <json> [--revision <id>] [--json] [--out <dir>]
        cargo xtask parity gen --trace <json> --out <dir> [--release <tag>]
        cargo xtask parity status --trace <json> --apps-status <json> --scope-map <toml> --out <dir> [--strict] [--release <tag>]
@@ -59,9 +65,14 @@ fn execute(args: &[String]) -> Result<(), String> {
         return drift::check(path("--report")?, path("--inputs")?);
     }
     if command == "trace" {
-        let trace =
-            trace::build(path("--tree")?, &input("--manifest")?, &input("--tests")?, opts.get("--revision").copied())?;
-        let bytes = trace.bytes().map_err(output_error)?;
+        let trace = trace::build(
+            path("--tree")?,
+            &input("--manifest")?,
+            &input("--tests")?,
+            opts.get("--revision").copied(),
+            trace::Budget::default(),
+        )?;
+        let bytes = trace.bytes(fid_canon::MAX_INPUT_BYTES).map_err(|e| format!("TRACE-INPUT {e}"))?;
         if let Some(dir) = opts.get("--out") {
             publish(Path::new(dir), &[("trace.json", &bytes)]).map_err(output_error)?;
         }

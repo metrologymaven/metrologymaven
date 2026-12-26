@@ -4,17 +4,22 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, String> {
+    read_limited(path, fid_canon::MAX_INPUT_BYTES)
+}
+
+pub(super) fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let limit = limit.min(fid_canon::MAX_INPUT_BYTES);
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > fid_canon::MAX_INPUT_BYTES as u64 {
-        return Err("expected regular file of at most 64 MiB".into());
+    if !meta.is_file() || meta.len() > limit as u64 {
+        return Err(format!("expected regular file of at most {limit} bytes"));
     }
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| e.to_string())?
-        .take(fid_canon::MAX_INPUT_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > fid_canon::MAX_INPUT_BYTES {
+    if bytes.len() > limit {
         return Err("input too large".into());
     }
     Ok(bytes)

@@ -1,7 +1,8 @@
 //! Read the subset of tools/scope.py's Markdown format used for parity.
 //! Only read data in the supplied tree, never its implementation of the scope tool.
 
-use super::super::{read, Seed};
+use super::super::{io::read_limited, Seed};
+use super::Budget;
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,7 +15,7 @@ pub(super) struct Leaf {
     pub criteria: BTreeSet<String>,
 }
 
-fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn entries(dir: &Path, budget: &mut Budget) -> Result<Vec<PathBuf>, String> {
     let error = |_| format!("TRACE-TREE cannot list {}", dir.display());
     let meta = fs::symlink_metadata(dir).map_err(error)?;
     if !meta.is_dir() {
@@ -29,6 +30,7 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
     let mut paths = Vec::new();
     for item in fs::read_dir(dir).map_err(error)? {
+        budget.entries = budget.entries.checked_sub(1).ok_or("TRACE-TREE too many directory entries")?;
         let item = item.map_err(error)?;
         let kind = item.file_type().map_err(error)?;
         if kind.is_symlink() {
@@ -40,8 +42,10 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-fn markdown(path: &Path) -> Result<String, String> {
-    let bytes = read(path).map_err(|_| format!("TRACE-TREE cannot read {}", path.display()))?;
+fn markdown(path: &Path, budget: &mut Budget) -> Result<String, String> {
+    let bytes = read_limited(path, budget.markdown.min(1024 * 1024))
+        .map_err(|e| format!("TRACE-TREE cannot read {}: {e}", path.display()))?;
+    budget.markdown -= bytes.len();
     String::from_utf8(bytes).map_err(|_| format!("TRACE-TREE invalid UTF-8 in {}", path.display()))
 }
 
@@ -53,15 +57,15 @@ fn area(id: &str) -> Option<&str> {
         .then_some(area)
 }
 
-pub(super) fn seeds(root: &Path) -> Result<Vec<Seed>, String> {
+pub(super) fn seeds(root: &Path, budget: &mut Budget) -> Result<Vec<Seed>, String> {
     let mut seeds = BTreeMap::new();
     let mut excluded = Vec::new();
-    for path in entries(&root.join("seeds"))? {
+    for path in entries(&root.join("seeds"), budget)? {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         if !name.ends_with(".md") || name.eq_ignore_ascii_case("README.md") {
             continue;
         }
-        for line in markdown(&path)?.lines() {
+        for line in markdown(&path, budget)?.lines() {
             let Some((id, rest)) = line.strip_prefix('|').and_then(|s| s.split_once('|')) else { continue };
             if !rest.contains('|') {
                 continue;
@@ -73,11 +77,18 @@ pub(super) fn seeds(root: &Path) -> Result<Vec<Seed>, String> {
                     && pattern.contains('.')
                     && pattern.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'.' | b'*'))
                 {
-                    excluded.push(pattern.to_owned());
+                    excluded.push(item(pattern, budget).map_err(|why| format!("TRACE-TREE {why}"))?);
                 }
                 continue;
             }
             let Some(area) = area(id) else { continue };
+            if seeds.len() >= 50_000
+                || id.len() > 512
+                || name.len() + "seeds/".len() > 512
+                || name.chars().any(char::is_control)
+            {
+                return Err("TRACE-TREE seed count or field limit exceeded".into());
+            }
             let seed = Seed {
                 id: id.to_owned(),
                 file: format!("seeds/{name}"),
@@ -96,7 +107,7 @@ pub(super) fn seeds(root: &Path) -> Result<Vec<Seed>, String> {
         return Err("TRACE-TREE no seed rows".into());
     }
     for seed in seeds.values_mut() {
-        if excluded.iter().any(|p| matches(p, &seed.id)) {
+        if covered(&excluded, &seed.id, budget)? {
             seed.state = "out-of-scope".into();
         }
     }
@@ -107,18 +118,25 @@ pub(super) fn criterion(ac: &str) -> bool {
     ac.strip_prefix("AC-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn list(value: Option<&&str>) -> Result<Vec<String>, &'static str> {
-    let Some(s) = value else { return Ok(Vec::new()) };
-    let body = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or("malformed list")?;
-    Ok(body
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.trim_matches(['\'', '"']).to_owned())
-        .collect())
+fn item(s: &str, budget: &mut Budget) -> Result<String, &'static str> {
+    budget.items = budget.items.checked_sub(1).ok_or("too many list entries")?;
+    if s.len() > 512 {
+        return Err("list entry too long");
+    }
+    Ok(s.to_owned())
 }
 
-fn node(text: &str) -> Result<(&str, Option<Leaf>), &'static str> {
+fn list(value: Option<&&str>, budget: &mut Budget) -> Result<Vec<String>, &'static str> {
+    let Some(s) = value else { return Ok(Vec::new()) };
+    let body = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or("malformed list")?;
+    body.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| item(s.trim_matches(['\'', '"']), budget))
+        .collect()
+}
+
+fn node<'a>(text: &'a str, budget: &mut Budget) -> Result<(&'a str, Option<Leaf>), &'static str> {
     let mut lines = text.lines().map(str::trim);
     if lines.next() != Some("---") {
         return Err("missing frontmatter");
@@ -139,10 +157,12 @@ fn node(text: &str) -> Result<(&str, Option<Leaf>), &'static str> {
     }
     let scalar = |k: &str| fields.get(k).map(|s| s.trim_matches(['\'', '"'])).filter(|s| !s.is_empty());
     let id = scalar("id").ok_or("missing node ID")?;
-    if !id.split('.').all(|part| {
-        part.starts_with(|c: char| c.is_ascii_uppercase())
-            && part.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-    }) {
+    if id.len() > 256
+        || !id.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_uppercase())
+                && part.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+    {
         return Err("invalid node ID");
     }
     match scalar("status") {
@@ -150,15 +170,20 @@ fn node(text: &str) -> Result<(&str, Option<Leaf>), &'static str> {
         Some("open" | "split" | "decision" | "frozen") => return Ok((id, None)),
         _ => return Err("bad node status"),
     }
-    let covers = list(fields.get("covers"))?;
+    let covers = list(fields.get("covers"), budget)?;
     if covers.is_empty() {
         return Ok((id, None));
     }
     // Journals can also name events such as device.event. Only command IDs carry a major.
-    let commands = list(fields.get("journal"))?
+    let commands = list(fields.get("journal"), budget)?
         .iter()
         .filter(|s| s.contains('@'))
-        .map(|s| CommandId::parse(s).map_err(|_| "invalid journal command"))
+        .map(|s| {
+            if s.len() > 256 {
+                return Err("journal command too long");
+            }
+            CommandId::parse(s).map_err(|_| "invalid journal command")
+        })
         .collect::<Result<_, _>>()?;
     let criteria = lines
         .skip_while(|line| *line != "## Acceptance criteria")
@@ -168,18 +193,19 @@ fn node(text: &str) -> Result<(&str, Option<Leaf>), &'static str> {
         .filter_map(|suffix| suffix.split_once("**"))
         .map(|(n, _)| format!("AC-{n}"))
         .filter(|ac| criterion(ac))
-        .collect();
+        .map(|ac| item(&ac, budget))
+        .collect::<Result<_, _>>()?;
     Ok((id, Some(Leaf { id: id.to_owned(), covers, commands, criteria })))
 }
 
 #[test]
 fn journal_events_are_distinct_from_broken_command_references() {
     let source = "---\nid: X\nstatus: leaf\ncovers: [X.A.*]\njournal: [device.event, a.run@1]\n---\n";
-    assert!(matches!(node(source), Ok((_, Some(leaf))) if leaf.commands.len() == 1));
-    assert!(node(&source.replace("@1", "@bogus")).is_err());
+    assert!(matches!(node(source, &mut Budget::default()), Ok((_, Some(leaf))) if leaf.commands.len() == 1));
+    assert!(node(&source.replace("@1", "@bogus"), &mut Budget::default()).is_err());
 }
 
-pub(super) fn leaves(root: &Path) -> Result<Vec<Leaf>, String> {
+pub(super) fn leaves(root: &Path, budget: &mut Budget) -> Result<Vec<Leaf>, String> {
     let mut nodes = BTreeSet::new();
     let mut leaves = Vec::new();
     let mut pending = vec![root.join("spec")];
@@ -187,12 +213,12 @@ pub(super) fn leaves(root: &Path) -> Result<Vec<Leaf>, String> {
         if dir.components().count() > root.components().count() + 64 {
             return Err("TRACE-TREE excessive directory depth".into());
         }
-        for path in entries(&dir)? {
+        for path in entries(&dir, budget)? {
             if path.is_dir() {
                 pending.push(path);
             } else if path.file_name().is_some_and(|n| n == "NODE.md") {
-                let text = markdown(&path)?;
-                let (id, leaf) = node(&text).map_err(|why| format!("TRACE-TREE {}: {why}", path.display()))?;
+                let text = markdown(&path, budget)?;
+                let (id, leaf) = node(&text, budget).map_err(|why| format!("TRACE-TREE {}: {why}", path.display()))?;
                 if !nodes.insert(id.to_owned()) {
                     return Err(format!("TRACE-TREE duplicate node {id}"));
                 }
@@ -206,11 +232,26 @@ pub(super) fn leaves(root: &Path) -> Result<Vec<Leaf>, String> {
     Ok(leaves)
 }
 
+pub(super) fn covered(patterns: &[String], id: &str, budget: &mut Budget) -> Result<bool, String> {
+    for pattern in patterns {
+        if matches(pattern, id, budget)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Case-sensitive fnmatch over ASCII seed IDs. Only the most recent star can
 // require backtracking, so patterns with many stars cannot cause recursive blowup.
-pub(super) fn matches(pattern: &str, id: &str) -> bool {
+pub(super) fn matches(pattern: &str, id: &str, budget: &mut Budget) -> Result<bool, String> {
+    // Account for each scan, including retries over a wildcard suffix.
+    let mut scan = |len: usize| -> Result<(), String> {
+        budget.match_work = budget.match_work.checked_sub(1 + len).ok_or("TRACE-TREE match work limit")?;
+        Ok(())
+    };
+    scan(pattern.len())?;
     if !pattern.contains(['*', '?', '[']) {
-        return pattern == id;
+        return Ok(pattern == id);
     }
     let (mut p, mut text) = (pattern.as_bytes(), id.as_bytes());
     let mut star = None;
@@ -229,14 +270,15 @@ pub(super) fn matches(pattern: &str, id: &str) -> bool {
             p = rest;
             text = more;
         } else if let Some((rest, retry)) = star {
+            scan(rest.len())?;
             p = rest;
             text = retry;
             star = retry.get(1..).map(|shorter| (rest, shorter));
         } else {
-            return false;
+            return Ok(false);
         }
     }
-    p.iter().all(|&b| b == b'*')
+    Ok(p.iter().all(|&b| b == b'*'))
 }
 
 fn class(raw: &[u8], ch: u8) -> Option<&[u8]> {

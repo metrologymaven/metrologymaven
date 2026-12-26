@@ -57,6 +57,86 @@ fn error(output: &Output, expected: &str) {
     );
 }
 
+#[test]
+fn oversized_markdown_never_produces_a_trace() -> TestResult {
+    let temp = Scratch::new()?;
+    let out = temp.0.join("reports");
+    fs::create_dir(temp.0.join("seeds"))?;
+    fs::create_dir(temp.0.join("spec"))?;
+    let file = temp.0.join("seeds/large.md");
+    fs::write(&file, "| X.A.01 | feature |\n")?;
+    fs::OpenOptions::new().write(true).open(file)?.set_len(1024 * 1024 + 1)?;
+    let result = parity("trace")
+        .arg("--tree")
+        .arg(&temp.0)
+        .arg("--manifest")
+        .arg(fixture("parity/manifest.json"))
+        .arg("--tests")
+        .arg(fixture("parity/report-pass.json"))
+        .args(["--revision", "test", "--json", "--out"])
+        .arg(&out)
+        .output()?;
+    error(&result, "TRACE-TREE");
+    assert!(result.stdout.is_empty() && !out.exists());
+    Ok(())
+}
+
+#[test]
+fn trace_binds_explicit_test_revision_before_publishing() -> TestResult {
+    let temp = Scratch::new()?;
+    let tests = temp.0.join("tests.json");
+    let out = temp.0.join("reports");
+    let mut command = parity("trace");
+    command
+        .arg("--tree")
+        .arg(fixture("parity/tree"))
+        .arg("--manifest")
+        .arg(fixture("parity/manifest.json"))
+        .arg("--tests")
+        .arg(&tests)
+        .args(["--revision", "fixture-v1", "--json", "--out"])
+        .arg(&out);
+    let report = fs::read_to_string(fixture("parity/report-pass.json"))?;
+    for value in [r#""other-revision""#, "null", "1", r#""fixture-v1""#] {
+        fs::write(&tests, report.replacen('{', &format!(r#"{{"revision":{value},"schema":1,"#), 1))?;
+        let result = command.output()?;
+        if value == r#""fixture-v1""# {
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(result.stdout, fs::read(out.join("trace.json"))?);
+        } else {
+            error(&result, "TRACE-INPUT");
+            assert!(result.stdout.is_empty() && !out.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_trace_with_valid_provenance_is_rejected_by_both_generators() -> TestResult {
+    let temp = Scratch::new()?;
+    let input = temp.0.join("empty.json");
+    let out = temp.0.join("reports");
+    let CValue::Obj(mut trace) = parse(&fs::read(fixture("parity/trace.json"))?)? else {
+        return Err("expected a trace".into());
+    };
+    trace.insert("seeds".into(), CValue::Arr(Vec::new()));
+    fs::write(&input, to_canonical_bytes(&CValue::Obj(trace))?)?;
+    error(&generate(&input, &out).output()?, "PARITY-TRACE");
+    let status = parity("status")
+        .arg("--trace")
+        .arg(&input)
+        .arg("--apps-status")
+        .arg(fixture("status/apps-status.json"))
+        .arg("--scope-map")
+        .arg(fixture("status/status-scope.toml"))
+        .arg("--out")
+        .arg(&out)
+        .output()?;
+    error(&status, "STATUS-INPUT");
+    assert!(!out.exists());
+    Ok(())
+}
+
 fn totals(row: &CValue, expected: [usize; 4]) -> TestResult {
     let CValue::Obj(fields) = row else { return Err("expected a report row".into()) };
     for (key, value) in ["live", "in_scope", "out_of_scope", "pct"].into_iter().zip(expected) {
@@ -233,6 +313,18 @@ fn drift_regenerates_both_reports_by_digest_and_flags_every_edited_file() -> Tes
     assert!(status.status.success(), "{status:?}");
     let clean = drift(&report, &inputs)?;
     assert!(clean.status.success(), "{clean:?}");
+
+    // Unrelated hashes, including STATUS-only keys in a parity header, do
+    // not name inputs. The extra field is an edit on line one.
+    for (name, field) in [("parity.md", "apps_status_sha256"), ("status.json", "unknown_sha256")] {
+        let path = report.join(name);
+        let original = fs::read_to_string(&path)?;
+        let key = digest_bytes(b"unrelated blob");
+        let edited = original.replacen(r#""generated":"#, &format!(r#""{field}":"{key}","generated":"#), 1);
+        fs::write(&path, edited)?;
+        error(&drift(&report, &inputs)?, &format!("DRIFT-DIFF {name}:1"));
+        fs::write(&path, original)?;
+    }
 
     // A parser can ignore trailing whitespace. Provenance must still identify the exact input bytes.
     for name in ["apps", "map", "trace", "registry", "tests"] {
