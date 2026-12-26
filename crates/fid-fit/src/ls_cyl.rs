@@ -91,8 +91,9 @@
 //!    all points. If its RMS is below the run's by more than the fraction [`SEARCH_MARGIN`] and
 //!    [`SEARCH_EXACT`] in scaled units, or the run was refused as `multi_start` or `implausible_fit`,
 //!    rules 3 to 8 are run again about its axis, and the second run is the result unless it is refused
-//!    or its RMS is not below the first. This is a search, not a proof: the result can still be a local
-//!    optimum.
+//!    or its RMS is not below the first. A run whose RMS is so small that not even an RMS of 0 would be
+//!    better by both is the result without a search, which could not change it. This is a search, not a
+//!    proof: the result can still be a local optimum.
 //! 10. **Trait (fail closed).** [`Fit::fit`] returns only clean fits: a fit with
 //!     `local_optimum_only` or `suspect_axis` is [`FitError::FlaggedFit`], so a generic caller
 //!     can never receive a flagged fit unflagged. Callers that accept flagged fits use
@@ -1730,6 +1731,12 @@ fn ms_error(e: MultiStartError<FitError>) -> FitError {
     }
 }
 
+/// Whether rule 9 keeps a run with the scaled RMS `scaled` whatever the search finds: its test is
+/// `of_found + SEARCH_EXACT < scaled * (1 - SEARCH_MARGIN)`, and `of_found` is never below 0.
+fn search_cannot_win(scaled: f64) -> Result<bool, FitError> {
+    Ok(f::total_cmp(SEARCH_EXACT, scaled * (1.0 - SEARCH_MARGIN))? != Ordering::Less)
+}
+
 /// The cylinder fit with its multi-start record, starts from [`crate::init::cylinder_start`]
 /// (`seed`, or [`DEFAULT_SEED`]).
 ///
@@ -1759,6 +1766,13 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
         Err(FitError::MultiStartFailed { .. } | FitError::ImplausibleFit { .. }) => f64::INFINITY,
         Err(_) => return first,
     };
+    if rms.is_finite() {
+        if let Ok(scaled) = prep.c.map().forward_length(rms) {
+            if search_cannot_win(scaled)? {
+                return first;
+            }
+        }
+    }
     // Whatever goes wrong from here on, the first run stands.
     let Ok(Some((found, of_found))) = search(&prep, radius) else { return first };
     if rms.is_finite() {
@@ -2072,6 +2086,59 @@ mod tests {
 
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
+
+    /// The search is left out up to the last number for which it could not win, and not beyond.
+    #[test]
+    fn the_search_is_left_out_only_where_it_cannot_win() {
+        let cannot = |x: f64| super::search_cannot_win(x).unwrap();
+        assert!([0.0, -0.0, f64::from_bits(1), super::SEARCH_EXACT].into_iter().all(cannot));
+        let last = f64::from_bits(0x3d06_849b_8701_e268);
+        assert_eq!(last * (1.0 - super::SEARCH_MARGIN), super::SEARCH_EXACT);
+        assert!(cannot(last) && !cannot(f64::from_bits(last.to_bits() + 1)) && !cannot(f64::INFINITY));
+        assert!(super::search_cannot_win(f64::NAN).is_err());
+    }
+
+    /// Exact cylinders need no search, and the result is that of the first run bit for bit.
+    #[test]
+    fn an_exact_cylinder_needs_no_search() {
+        let axis_raw = [0.25_f64, 0.35, 0.902_773_504_263_389];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+        let origin = [0.055_f64, 0.031, -0.024];
+        let radius = 0.0125_f64;
+        let params = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+
+        for n in [60_usize, 2_000_usize] {
+            let mut pts = Vec::with_capacity(n * 3);
+            for i in 0..n {
+                let u = (i as f64) / ((n - 1) as f64);
+                let z = -0.040 + 0.080 * u;
+                let th = (i as f64) * (core::f64::consts::TAU * 37.0 / (n as f64));
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                for c in 0..3 {
+                    pts.push(origin[c] + z * d[c] + radius * (ct * e1[c] + st * e2[c]));
+                }
+            }
+            let view = crate::contract::PointsView::new(&pts, None).unwrap();
+            let prep = crate::init::prepare_cylinder_cloud(&view, &params.thresholds).unwrap();
+            let start = crate::init::cylinder_start_prepared(&view, &prep, 42).unwrap();
+            let fit = super::fit_cylinder(&view, &params, Some(42)).unwrap();
+            let from = super::fit_cylinder_from(&view, &params, &start).unwrap();
+            let scaled_rms = prep.c.map().forward_length(fit.result.stats.rms).unwrap();
+            assert!(super::search_cannot_win(scaled_rms).unwrap(), "n={n} scaled_rms={scaled_rms:e}");
+            assert_eq!(fit, from, "n={n} fit_cylinder diverged from fit_cylinder_from");
+            if let crate::contract::FittedFeature::Cylinder { d: axis, r: fit_r, .. } = fit.result.feature {
+                assert!((fit_r - radius).abs() <= 1e-14, "n={n} r_err={:e}", (fit_r - radius).abs());
+                let dot = (axis[0] * d[0] + axis[1] * d[1] + axis[2] * d[2]).abs();
+                assert!((1.0 - dot).abs() <= 1e-14, "n={n} axis_dot={dot}");
+            } else {
+                assert!(matches!(fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            }
+        }
+    }
 
     /// Rule 9: the far group of one ring with a few points elsewhere is in the sample, and no point twice.
     #[test]
