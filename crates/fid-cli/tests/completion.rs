@@ -185,7 +185,9 @@ fn bash_complete(script: &str, words: &[&str]) -> Vec<String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // One file per call: the tests run in parallel threads of one process.
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fid-comp-{}", N.fetch_add(1, Ordering::SeqCst)));
+    // The process id too: cargo-nextest runs every test in a process of its own.
+    let name = format!("fid-comp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join(BASH_FILE);
     fs::write(&file, script).unwrap();
