@@ -101,6 +101,14 @@ pub(crate) fn layout_step(
     layouts: &mut BTreeMap<ReportId, ReportLayout>,
 ) -> Step {
     let Ok(ev) = LayoutEvent::from_value(v) else { return Step::NotReplayable };
+    apply_page(&ev, reports, layouts)
+}
+
+pub(crate) fn apply_page(
+    ev: &LayoutEvent,
+    reports: &BTreeMap<ReportId, (Report, Digest)>,
+    layouts: &mut BTreeMap<ReportId, ReportLayout>,
+) -> Step {
     let Some((report, _)) = reports.get(&ev.report) else { return Step::Divergent };
     if let Some(page) = ev.page {
         if live_page(report, &page.uuid()) != Some(page) {

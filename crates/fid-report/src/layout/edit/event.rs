@@ -84,20 +84,20 @@ pub(crate) fn replay_step(
     reports: &BTreeMap<ReportId, (Report, Digest)>,
     layouts: &BTreeMap<ReportId, ReportLayout>,
     frames: &mut BTreeMap<ReportId, ReportFrames>,
-) -> Step {
-    let Ok((event, edit)) = EditEvent::read(value) else { return Step::NotReplayable };
-    let Some((report, digest)) = reports.get(&event.report) else { return Step::Divergent };
+) -> Result<CValue, Step> {
+    let (event, edit) = EditEvent::read(value).map_err(|_| Step::NotReplayable)?;
+    let (report, digest) = reports.get(&event.report).ok_or(Step::Divergent)?;
     let mut next = frames.get(&event.report).cloned().unwrap_or_default();
     let default_layout = ReportLayout::default();
     let layout = layouts.get(&event.report).unwrap_or(&default_layout);
-    if *digest != event.report_digest
-        || layout.digest() != Ok(event.layout_digest)
-        || next.digest() != Ok(event.before)
-        || apply(report, layout, &mut next, &edit).is_err()
-        || next.digest() != Ok(event.frames_digest)
+    if *digest != event.report_digest || layout.digest() != Ok(event.layout_digest) || next.digest() != Ok(event.before)
     {
-        return Step::Divergent;
+        return Err(Step::Divergent);
+    }
+    let result = apply(report, layout, &mut next, &edit).map_err(|_| Step::Divergent)?;
+    if next.digest() != Ok(event.frames_digest) {
+        return Err(Step::Divergent);
     }
     frames.insert(event.report, next);
-    Step::Ok
+    Ok(result)
 }

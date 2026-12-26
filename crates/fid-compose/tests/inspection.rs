@@ -209,6 +209,95 @@ fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index()
     std::fs::remove_dir_all(base).unwrap();
 }
 #[test]
+fn layout_edits_replay_snapped_frames_groups_breaks_and_page_moves() {
+    use fid_report::{
+        blocks::text::{RunBlockKind, RunBlockPayload},
+        layout::frame::GridPitch,
+    };
+    let base = temp_dir("report-layout");
+    let (_, report, page) = create_report(&base);
+    let params = |args: &[(&str, V)]| {
+        let mut args = args.to_vec();
+        args.push(("report", report.clone()));
+        obj(&args)
+    };
+    let command = |cmd, args: &[(&str, V)]| run(&base, cmd, params(args));
+    let headers = || common::journal_headers(&base.join("p"));
+    command("report.set_page_layout@1", &[("size", s("A3")), ("orientation", s("landscape"))]);
+    let start = headers();
+    let V::Obj(setup) = command("report.show_page_layout@1", &[]) else { panic!() };
+    let V::Arr(pages) = &setup["pages"] else { panic!() };
+    assert_eq!(text_at(&pages[0], &["page_width"]).as_deref(), Some("42000"));
+    assert_eq!(headers(), start);
+    let payload = RunBlockPayload::empty(RunBlockKind::Text).to_value();
+    let add = |x| {
+        let added =
+            command("report.add_block@1", &[("page", page.clone()), ("kind", s("text")), ("payload", payload.clone())]);
+        let block = s(&text_at(&added, &["block_id"]).unwrap());
+        let inputs = Inputs { grid_pitch: Some(GridPitch::parse("2mm")), ..Inputs::default() };
+        let moved = call(
+            &base,
+            inputs,
+            "report.move_block_layout@1",
+            params(&[
+                ("block", block.clone()),
+                ("x", s(x)),
+                ("y", s("2mm")),
+                ("w", s("10mm")),
+                ("h", s("6mm")),
+                ("snap", V::Bool(true)),
+            ]),
+        );
+        assert_eq!(moved.outcome, Outcome::Committed, "{moved:?}");
+        block
+    };
+    let a = add("4.8mm");
+    let b = add("30mm");
+    let blocks = V::Arr(vec![a.clone(), b.clone()]);
+    let aligned = command("report.align_block_layout@1", &[("blocks", blocks.clone()), ("mode", s("left"))]);
+    let V::Str(id) = &b else { panic!() };
+    assert_eq!(text_at(&aligned, &["frames", id, "x"]).as_deref(), Some("400"));
+    let order = command("report.order_block_layout@1", &[("block", a.clone()), ("op", s("front"))]);
+    assert_eq!(order, obj(&[("z_order", V::Arr(vec![b.clone(), a.clone()]))]));
+    let group = [("blocks", blocks), ("action", s("group"))];
+    let before = headers();
+    {
+        use fid_bus::principal::SessionId;
+        use fid_bus_api::{ApiReply, BusCall, BusPort};
+        use fid_compose::OpenedProject;
+        let comp = Composition::workspace().unwrap();
+        let opened = OpenedProject::open(&base.join("p"), OpenMode::Write).unwrap();
+        let (bus, _guard) = comp.compose_project(opened).unwrap().into_parts();
+        let session = plain_host();
+        let mut port = session.open(PortKind::Cli, SessionId::new("layout/preview").unwrap(), bus).unwrap();
+        let preview = port.call(&BusCall {
+            command: fid_types::CommandId::parse("report.group_block_layout@1").unwrap(),
+            params: params(&group),
+            dry_run: true,
+        });
+        assert!(matches!(preview, ApiReply::DryRun { .. }), "{preview:?}");
+    }
+    assert_eq!(headers(), before);
+    let created = command("report.group_block_layout@1", &group);
+    let group_id = s(&text_at(&created, &["group"]).unwrap());
+    let duplicate = call(&base, Inputs::default(), "report.group_block_layout@1", params(&group));
+    assert_ne!(duplicate.outcome, Outcome::Committed);
+    assert_eq!(headers().len(), before.len() + 1);
+    command("report.set_break_block_layout@1", &[("block", b.clone()), ("mode", s("keep_together"))]);
+    command("report.move_block_layout@1", &[("block", a.clone()), ("dx", s("1mm"))]);
+    let peer = command("report.move_block_layout@1", &[("block", b), ("dy", s("1mm"))]);
+    assert_eq!(text_at(&peer, &["x"]).as_deref(), Some("500"));
+    command("report.group_block_layout@1", &[("action", s("ungroup")), ("group", group_id)]);
+    let other = command("report.add_page@1", &[]);
+    let target = s(&text_at(&other, &["page_id"]).unwrap());
+    let original = command("report.show_report@1", &[]);
+    command("report.move_block_layout@1", &[("block", a), ("page", target), ("x", s("1mm"))]);
+    assert_ne!(command("report.show_report@1", &[]), original);
+    run(&base, "journal.undo@1", obj(&[]));
+    assert_eq!(command("report.show_report@1", &[]), original);
+    std::fs::remove_dir_all(base).unwrap();
+}
+#[test]
 fn active_report_style_survives_reopen_and_undo() {
     let base = temp_dir("styles");
     let id = Store::create(&base.join("p")).unwrap().location().uuid().to_owned();

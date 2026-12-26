@@ -57,6 +57,7 @@ struct Book {
     kinds: doc::KindRegistry,
     builtins: ver::BuiltinRegistry,
     backend: ver::MemoryTemplateBackend,
+    layout: page::MemoryProject,
     styles: BTreeMap<doc::ReportId, Styles>,
     active: Option<doc::ReportId>,
 }
@@ -78,6 +79,7 @@ impl Book {
             kinds,
             builtins: ver::BuiltinRegistry::with_starters().map_err(invalid)?,
             backend: ver::MemoryTemplateBackend::new(project),
+            layout: page::MemoryProject::new(project),
             styles: BTreeMap::new(),
             active: None,
         })
@@ -128,6 +130,14 @@ impl Book {
     fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
         let result = match cmd {
             doc::SET_CHART_BLOCK | doc::SET_VIEW_BLOCK => return self.replay_block(cmd, params),
+            page::SET_PAGE_LAYOUT
+            | frame::MOVE_BLOCK_LAYOUT
+            | edit::ALIGN
+            | edit::GROUP
+            | edit::ORDER
+            | edit::SET_BREAK => {
+                self.backend.replay_layout(&mut self.layout, &self.kinds, cmd, params).map_err(|e| bad(e.code()))?
+            }
             doc::CREATE_REPORT
             | doc::ADD_PAGE
             | doc::ADD_BLOCK
@@ -174,7 +184,7 @@ impl Book {
         Ok(result)
     }
 }
-pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
+fn reopen(a: &Adapter, view: &dyn StateView) -> Result<Book, BusError> {
     let mut book = Book::new(a.namespace)?;
     for old in history(view, "report") {
         let old = old?;
@@ -183,6 +193,37 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
             book.apply(text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?, &mut ids)?;
         verify(old, &value, &ids)?;
     }
+    Ok(book)
+}
+
+pub(super) fn layout(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, dry_run: bool) -> Reply {
+    let mut book = reopen(a, view)?;
+    let id = report_id(text(args, "report").ok_or_else(|| bad("missing report"))?)?;
+    let state = &mut book.layout;
+    book.backend.stage_layout(state, id).map_err(|e| bad(e.code()))?;
+    let cmd = a.command.as_str();
+    let result = match cmd {
+        page::SET_PAGE_LAYOUT | page::SHOW_PAGE_LAYOUT => page::execute(cmd, args, state, &book.kinds),
+        frame::MOVE_BLOCK_LAYOUT => {
+            let default = Ok(frame::GridPitch::default());
+            let pitch = a.inputs.grid_pitch.as_ref().unwrap_or(&default);
+            frame::execute(cmd, args, state, &book.kinds, pitch)
+        }
+        _ => edit::execute(state, &book.kinds, &mut SystemSource, cmd, args, dry_run),
+    }
+    .map_err(|e| bad(e.code()))?;
+    // Only this call's private stage can contain a fresh layout event.
+    // The resolved event includes the generated group ID and snapped frame.
+    if dry_run || cmd == page::SHOW_PAGE_LAYOUT {
+        return Ok((Vec::new(), result));
+    }
+    let [committed] = state.journal() else { return Err(bad("expected one layout event")) };
+    let data = record(cmd, committed, &result, &[]);
+    Ok((vec![event(cmd, "report", data)?], result))
+}
+
+pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
+    let mut book = reopen(a, view)?;
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
     if matches!(cmd, doc::SET_CHART_BLOCK | doc::SET_VIEW_BLOCK) {

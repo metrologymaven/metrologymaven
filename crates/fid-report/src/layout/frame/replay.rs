@@ -53,7 +53,10 @@ pub fn replay_exact(events: &[CValue], kinds: &KindRegistry, project: Uuid) -> F
         let step = if i >= MAX_REPLAY_EVENTS {
             Step::NotReplayable
         } else if edit::is_edit_event(v) {
-            edit::replay_step(v, &reports, &layouts, &mut frames)
+            match edit::replay_step(v, &reports, &layouts, &mut frames) {
+                Ok(_) => Step::Ok,
+                Err(step) => step,
+            }
         } else if is_frame_event(v) {
             frame_step(v, &mut reports, &mut frames)
         } else if is_layout_event(v) {
@@ -77,6 +80,14 @@ fn frame_step(
     frames: &mut BTreeMap<ReportId, ReportFrames>,
 ) -> Step {
     let Ok(ev) = FrameEvent::from_value(v) else { return Step::NotReplayable };
+    apply_frame(&ev, reports, frames)
+}
+
+pub(crate) fn apply_frame(
+    ev: &FrameEvent,
+    reports: &mut BTreeMap<ReportId, (Report, Digest)>,
+    frames: &mut BTreeMap<ReportId, ReportFrames>,
+) -> Step {
     let Some((report, digest)) = reports.get(&ev.report) else { return Step::Divergent };
     let block = ev.block.uuid();
     if report.block(&block).is_none() || report.page_of_block(&block) != Some(ev.from_page) {
