@@ -13,7 +13,7 @@
 //! | `validation` | a reference case failed, or an algorithm has no result at all (`KRN.MAN.VAL.RPT`) |
 //! | `threat-review` | the review record is for another version, is a draft, or its reviewer wrote its pull request |
 //! | `redteam` | the outcome is not `pass`, or it is for another release |
-//! | `eu-counsel` | the file cannot be read; until counsel has reviewed, the venues that distribute in the EU are closed |
+//! | `eu-counsel` | the file cannot be read, or its `schema` is not `qual-cra-status/1`; until counsel has reviewed, the venues that distribute in the EU are closed |
 //!
 //! Every adapter fails closed: a file that cannot be read as what it should be blocks its gate.
 //!
@@ -30,6 +30,7 @@
 //! The tool reads only the list, `venues.toml` beside it and the files that the list names, and the
 //! verdict holds the digests of both lists. It uses no network and no clock. The same inputs give the same bytes (D0).
 
+use crate::qual::cra::class::STATUS_SCHEMA as CRA_STATUS_SCHEMA;
 use crate::qual::evid::assemble::COMPLETENESS_SCHEMA;
 use crate::qual::input::{read, remove_files, text, write_files, MAX_INPUT_BYTES};
 use crate::qual::threat::review::{is_account, Review};
@@ -585,8 +586,11 @@ fn redteam(doc: &BTreeMap<String, CValue>, version: &Version) -> Result<Found, S
 }
 
 /// Never blocks for what the file says: its notes close the EU venues instead
-/// (REQ-ECO.REL.PROC.GATES-004).
+/// (REQ-ECO.REL.PROC.GATES-004). A file of another schema is no status file, and blocks.
 fn eu_counsel(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
+    if field(doc, "schema")? != CRA_STATUS_SCHEMA {
+        return Err(format!("schema is not {CRA_STATUS_SCHEMA:?}"));
+    }
     let mut notes = Vec::new();
     for name in ["support_status", "classification_status"] {
         let status = field(doc, name)?;
