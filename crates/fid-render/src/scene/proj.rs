@@ -611,15 +611,19 @@ impl<'a> LineBuf<'a> {
     }
 
     #[inline]
-    fn push_f64_bits(&mut self, v: f64) {
-        let be = v.to_bits().to_be_bytes();
-        let end = self.pos.saturating_add(17);
+    fn push_f64_bits_9(&mut self, origin: [f64; 3], bmin: [f64; 3], bmax: [f64; 3]) {
+        const TOTAL: usize = 9 * 17;
+        let end = self.pos.saturating_add(TOTAL);
         if let Some(dst) = self.buf.get_mut(self.pos..end) {
-            dst[0] = b' ';
-            for (pair, &b) in dst[1..].chunks_exact_mut(2).zip(be.iter()) {
-                let h = HEX2[usize::from(b)];
-                pair[0] = h[0];
-                pair[1] = h[1];
+            let vals = [origin[0], origin[1], origin[2], bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2]];
+            for (slot, v) in dst.chunks_exact_mut(17).zip(vals) {
+                slot[0] = b' ';
+                let be = v.to_bits().to_be_bytes();
+                for (pair, b) in slot[1..].chunks_exact_mut(2).zip(be) {
+                    let h = HEX2[usize::from(b)];
+                    pair[0] = h[0];
+                    pair[1] = h[1];
+                }
             }
             self.pos = end;
         }
@@ -673,15 +677,7 @@ fn encode_node_line(node: &SceneNode, buf: &mut [u8]) -> usize {
         let fb = node.frame.to_bytes();
         w.push_hex_bytes(&fb);
     }
-    for v in node.origin_m {
-        w.push_f64_bits(v);
-    }
-    for v in node.bounds_m.min() {
-        w.push_f64_bits(v);
-    }
-    for v in node.bounds_m.max() {
-        w.push_f64_bits(v);
-    }
+    w.push_f64_bits_9(node.origin_m, node.bounds_m.min(), node.bounds_m.max());
     w.push_byte(b' ');
     w.push_bytes(node.style.as_bytes());
     w.push_byte(b' ');
@@ -868,7 +864,12 @@ const SLAB_MASK: usize = SLAB_LEN - 1;
 #[derive(Debug)]
 enum SinkBuf<'a> {
     Planned(&'a mut Vec<Planned>),
-    Slabs { slabs: &'a mut Vec<Vec<Option<SceneNode>>>, count: &'a mut usize, slab_cap_hint: usize },
+    Slabs {
+        slabs: &'a mut Vec<Vec<Option<SceneNode>>>,
+        identities: &'a mut Vec<Identity>,
+        count: &'a mut usize,
+        slab_cap_hint: usize,
+    },
 }
 
 impl SinkBuf<'_> {
@@ -883,7 +884,8 @@ impl SinkBuf<'_> {
     fn reserve_for_element(&mut self) -> Result<(), SceneError> {
         match self {
             SinkBuf::Planned(v) => v.try_reserve(MAX_IDS_PER_ENTITY).map_err(|_| SceneError::AllocationFailed),
-            SinkBuf::Slabs { slabs, count, slab_cap_hint } => {
+            SinkBuf::Slabs { slabs, identities, count, slab_cap_hint } => {
+                identities.try_reserve(MAX_IDS_PER_ENTITY).map_err(|_| SceneError::AllocationFailed)?;
                 let cur = **count;
                 let end = cur.checked_add(MAX_IDS_PER_ENTITY).ok_or(SceneError::AllocationFailed)?;
                 let needed_slabs = (end + SLAB_MASK) >> SLAB_SHIFT;
@@ -918,8 +920,9 @@ impl SinkBuf<'_> {
     fn truncate(&mut self, target_count: usize) {
         match self {
             SinkBuf::Planned(v) => v.truncate(target_count),
-            SinkBuf::Slabs { slabs, count, .. } => {
+            SinkBuf::Slabs { slabs, identities, count, .. } => {
                 truncate_slabs(slabs, target_count);
+                identities.truncate(target_count);
                 **count = target_count;
             }
         }
@@ -931,7 +934,7 @@ impl SinkBuf<'_> {
                 v.push(p);
                 Ok(())
             }
-            SinkBuf::Slabs { slabs, count, .. } => {
+            SinkBuf::Slabs { slabs, identities, count, .. } => {
                 let idx = **count;
                 let raw = u32::try_from(idx.saturating_add(1)).unwrap_or(0);
                 let Some(rid) = RenderId::new(raw) else {
@@ -941,6 +944,7 @@ impl SinkBuf<'_> {
                 let Some(slab) = slabs.get_mut(s_idx) else {
                     return Err(ProjError::TooManyNodes);
                 };
+                identities.push(p.identity);
                 slab.push(Some(p.into_node(rid)));
                 **count = idx + 1;
                 Ok(())
@@ -1316,11 +1320,6 @@ fn slab_coords(id: RenderId) -> (usize, usize) {
 }
 
 #[inline]
-fn slab_node_ref(slabs: &[Vec<Option<SceneNode>>], idx: usize) -> Option<&SceneNode> {
-    slabs.get(idx >> SLAB_SHIFT).and_then(|s| s.get(idx & SLAB_MASK)).and_then(Option::as_ref)
-}
-
-#[inline]
 fn slab_node_mut(slabs: &mut [Vec<Option<SceneNode>>], idx: usize) -> Option<&mut SceneNode> {
     slabs.get_mut(idx >> SLAB_SHIFT).and_then(|s| s.get_mut(idx & SLAB_MASK)).and_then(Option::as_mut)
 }
@@ -1430,8 +1429,8 @@ impl SceneGraph {
 
     /// Zero-copy fast path for projecting a [`Document`] into a fresh graph (`allocated == 0`,
     /// `live_count == 0`, preserving any pre-existing `outdated` marks). Writes [`SceneNode`]s
-    /// directly into 256-node slabs (`~84 KiB < 128 KiB`) and moves them into `self.nodes`
-    /// with zero intermediate `Vec<Planned>` allocation or copy.
+    /// directly into 256-node slabs (`~84 KiB < 128 KiB`), hashes deferred derived digests in
+    /// parallel with O(N) sorted bulk [`IdTable`] construction, and moves slabs into `self.nodes`.
     fn project_into_empty(&mut self, registry: &ProjectorRegistry, doc: &Document) -> Result<Outcome, SceneError> {
         let n_elems = doc.elements.len();
         let has_outdated = !self.outdated.is_empty();
@@ -1439,14 +1438,12 @@ impl SceneGraph {
         // 1. Plan directly from `doc.elements` into local 256-node slabs (zero mutation to `self`).
         let mut diagnostics = Vec::new();
         let mut new_slabs: Vec<Vec<Option<SceneNode>>> = Vec::new();
+        let mut identities: Vec<Identity> = Vec::new();
+        identities.try_reserve(n_elems.saturating_mul(3)).map_err(|_| SceneError::AllocationFailed)?;
         let mut total_nodes = 0usize;
         let slab_cap_hint = n_elems.saturating_mul(3).clamp(MAX_IDS_PER_ENTITY, SLAB_LEN);
-        // Bounded L1-resident staging buffer (~12 KiB): flushed every `DERIVED_BATCH_CHUNK`
-        // entries AFTER an element succeeds so partial-failure rollback stays exact.
         let mut pending_derived: Vec<([u8; 40], usize)> = Vec::new();
-        pending_derived
-            .try_reserve_exact(DERIVED_BATCH_CHUNK + MAX_IDS_PER_ENTITY)
-            .map_err(|_| SceneError::AllocationFailed)?;
+        pending_derived.try_reserve(n_elems.saturating_mul(2)).map_err(|_| SceneError::AllocationFailed)?;
         let mut runs: Vec<(EntityId, usize, usize, bool)> = Vec::new();
         runs.try_reserve_exact(n_elems).map_err(|_| SceneError::AllocationFailed)?;
 
@@ -1468,25 +1465,84 @@ impl SceneGraph {
                 projector,
                 el,
                 marked,
-                SinkBuf::Slabs { slabs: &mut new_slabs, count: &mut total_nodes, slab_cap_hint },
+                SinkBuf::Slabs {
+                    slabs: &mut new_slabs,
+                    identities: &mut identities,
+                    count: &mut total_nodes,
+                    slab_cap_hint,
+                },
                 &mut pending_derived,
                 &mut diagnostics,
             )?;
             let count = total_nodes.saturating_sub(start);
             runs.push((el.entity, start, count, marked));
-            if pending_derived.len() >= DERIVED_BATCH_CHUNK {
-                resolve_pending_derived_slabs(&mut new_slabs, &pending_derived);
-                pending_derived.clear();
-            }
         }
         truncate_slabs(&mut new_slabs, total_nodes);
+        identities.truncate(total_nodes);
 
-        // 1b. Flush remaining deferred derived digests before stale status / commit.
-        if !pending_derived.is_empty() {
-            resolve_pending_derived_slabs(&mut new_slabs, &pending_derived);
+        let budget = u64::from(self.ids.limit());
+        if u64::try_from(total_nodes).unwrap_or(u64::MAX) > budget {
+            return Err(SceneError::Id(IdError::IdSpaceExhausted));
         }
 
-        // 2. Apply stale transition only if any pre-existing `outdated` marks exist.
+        let mut batch = ChangeBatch::default();
+        batch.added.try_reserve_exact(total_nodes).map_err(|_| SceneError::AllocationFailed)?;
+
+        // 2. Overlap 4-wide derived-digest hashing with O(N) sorted bulk IdTable registration
+        //    (identical D0 results regardless of thread availability).
+        let mut raw_derived: Vec<[u8; 32]> = Vec::new();
+        raw_derived.try_reserve_exact(pending_derived.len()).map_err(|_| SceneError::AllocationFailed)?;
+        raw_derived.resize(pending_derived.len(), [0u8; 32]);
+
+        let sorted_entities = doc
+            .index
+            .iter()
+            .filter_map(|(&entity, &pos)| runs.get(pos).map(|&(_, start, count, _)| (entity, start, count)));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let id_res: Result<(), IdError> = if pending_derived.len() >= 512 {
+            // Balance work across 2 cores: main thread handles ~40% of hashes + bulk IdTable;
+            // scoped worker handles the remaining ~60% of hashes concurrently.
+            let mid = (pending_derived.len() * 2) / 5;
+            let (p_lo, p_hi) = pending_derived.split_at(mid);
+            let (r_lo, r_hi) = raw_derived.split_at_mut(mid);
+            let (res, worker_ok) = std::thread::scope(|s| {
+                let worker = std::thread::Builder::new().spawn_scoped(s, || {
+                    hash_derived_slice(p_hi, r_hi);
+                });
+                hash_derived_slice(p_lo, r_lo);
+                let res = self.ids.register_fresh_sorted_bulk(&identities, n_elems, sorted_entities, &mut batch.added);
+                let ok = match worker {
+                    Ok(handle) => handle.join().is_ok(),
+                    Err(_) => false,
+                };
+                (res, ok)
+            });
+            if !worker_ok {
+                hash_derived_slice(p_hi, r_hi);
+            }
+            res
+        } else {
+            hash_derived_slice(&pending_derived, &mut raw_derived);
+            self.ids.register_fresh_sorted_bulk(&identities, n_elems, sorted_entities, &mut batch.added)
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let id_res: Result<(), IdError> = {
+            hash_derived_slice(&pending_derived, &mut raw_derived);
+            self.ids.register_fresh_sorted_bulk(&identities, n_elems, sorted_entities, &mut batch.added)
+        };
+
+        id_res.map_err(SceneError::Id)?;
+
+        // Write resolved derived digests into slabs.
+        for (digest_bytes, &(_, idx)) in raw_derived.iter().zip(pending_derived.iter()) {
+            if let Some(node) = slab_node_mut(&mut new_slabs, idx) {
+                node.data_digest = Digest::from_bytes(*digest_bytes);
+            }
+        }
+
+        // 3. Apply stale transition only if any pre-existing `outdated` marks exist.
         let mut added_stale = 0usize;
         if has_outdated {
             for &(_, start, count, marked) in &runs {
@@ -1500,40 +1556,6 @@ impl SceneGraph {
                         }
                     }
                 }
-            }
-        }
-
-        let budget = u64::from(self.ids.limit());
-        if u64::try_from(total_nodes).unwrap_or(u64::MAX) > budget {
-            return Err(SceneError::Id(IdError::IdSpaceExhausted));
-        }
-
-        let mut batch = ChangeBatch::default();
-        batch.added.try_reserve_exact(total_nodes).map_err(|_| SceneError::AllocationFailed)?;
-        self.ids.reserve_additional(total_nodes).map_err(SceneError::Id)?;
-
-        // 3. Register one entity at a time via bulk single-insert `register_fresh_entity`.
-        let mut ident_buf = [Identity::Entity(EntityId::NIL); MAX_IDS_PER_ENTITY];
-        for &(entity, start, count, _) in &runs {
-            if count == 0 {
-                continue;
-            }
-            if count > MAX_IDS_PER_ENTITY {
-                for &rid in &batch.added {
-                    let _ = self.ids.retire(rid);
-                }
-                return Err(SceneError::Id(IdError::EntityFull(entity)));
-            }
-            for (k, dst) in ident_buf.iter_mut().take(count).enumerate() {
-                if let Some(node) = slab_node_ref(&new_slabs, start + k) {
-                    *dst = node.identity;
-                }
-            }
-            if let Err(e) = self.ids.register_fresh_entity(entity, &ident_buf[..count], &mut batch.added) {
-                for &rid in &batch.added {
-                    let _ = self.ids.retire(rid);
-                }
-                return Err(SceneError::Id(e));
             }
         }
 
@@ -1829,8 +1851,126 @@ impl SceneGraph {
         Ok(out)
     }
 
-    /// The SHA-256 digest of [`SceneGraph::serialise`], computed without building the text.
+    /// The SHA-256 digest of [`SceneGraph::serialise`], computed without building the full text.
+    ///
+    /// On native targets (`not(wasm32)`), streams encoded chunks into hardware-accelerated FIPS
+    /// 180-4 SHA-256 (`ring::digest::SHA256`: AVX2/BMI2/SHA-NI/ARMv8-SHA2), overlapping line
+    /// encoding on a scoped producer thread with SHA-256 compression on the calling thread for
+    /// large graphs (`live_count >= 512`). Produces the exact bit-identical SHA-256 of
+    /// [`SceneGraph::serialise`] on every platform.
     pub fn digest(&self) -> Result<Digest, SceneError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.live_count >= 512 {
+                if let Some(d) = self.digest_ring_pipelined()? {
+                    return Ok(d);
+                }
+            }
+            Ok(self.digest_ring_serial())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(self.digest_fast_sha256())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn digest_ring_serial(&self) -> Digest {
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut chunk = [0u8; 32 * 1024];
+        let mut used = 0usize;
+        for slab in &self.nodes {
+            for node in slab.iter().flatten() {
+                if used > chunk.len() - MAX_NODE_LINE_BYTES {
+                    ctx.update(&chunk[..used]);
+                    used = 0;
+                }
+                if let Some(dst) = chunk.get_mut(used..) {
+                    let len = encode_node_line(node, dst);
+                    if let Some(nl) = dst.get_mut(len) {
+                        *nl = b'\n';
+                    }
+                    used += len + 1;
+                }
+            }
+        }
+        if used > 0 {
+            ctx.update(&chunk[..used]);
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(ctx.finish().as_ref());
+        Digest::from_bytes(out)
+    }
+
+    /// 2-thread pipelined `encode_node_line` -> `ring::digest::SHA256` over 3 recycled 64 KiB
+    /// buffers. Returns `Ok(None)` if thread creation fails so the caller falls back cleanly to
+    /// [`Self::digest_ring_serial`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn digest_ring_pipelined(&self) -> Result<Option<Digest>, SceneError> {
+        // 64 KiB stays below glibc's 128 KiB M_MMAP_THRESHOLD (avoiding per-call mmap/munmap
+        // page faults) while keeping channel synchronization to ~32 handoffs per 2 MiB graph.
+        const CHUNK_CAP: usize = 64 * 1024;
+        const POOL: usize = 3;
+        let (tx_full, rx_full) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize)>(POOL);
+        let (tx_empty, rx_empty) = std::sync::mpsc::sync_channel::<Vec<u8>>(POOL);
+        for _ in 0..POOL {
+            let mut v = Vec::new();
+            v.try_reserve_exact(CHUNK_CAP).map_err(|_| SceneError::AllocationFailed)?;
+            v.resize(CHUNK_CAP, 0u8);
+            if tx_empty.send(v).is_err() {
+                return Ok(None);
+            }
+        }
+        let nodes = &self.nodes;
+        std::thread::scope(|s| {
+            let producer = std::thread::Builder::new().spawn_scoped(s, move || {
+                let Ok(mut buf) = rx_empty.recv() else { return };
+                let mut used = 0usize;
+                for slab in nodes {
+                    for node in slab.iter().flatten() {
+                        if used > CHUNK_CAP - MAX_NODE_LINE_BYTES {
+                            if tx_full.send((buf, used)).is_err() {
+                                return;
+                            }
+                            let Ok(next) = rx_empty.recv() else { return };
+                            buf = next;
+                            used = 0;
+                        }
+                        if let Some(dst) = buf.get_mut(used..) {
+                            let len = encode_node_line(node, dst);
+                            if let Some(nl) = dst.get_mut(len) {
+                                *nl = b'\n';
+                            }
+                            used += len + 1;
+                        }
+                    }
+                }
+                if used > 0 {
+                    let _ = tx_full.send((buf, used));
+                }
+            });
+            let Ok(handle) = producer else {
+                return Ok(None);
+            };
+            let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+            while let Ok((buf, used)) = rx_full.recv() {
+                if let Some(slice) = buf.get(..used) {
+                    ctx.update(slice);
+                }
+                let _ = tx_empty.send(buf);
+            }
+            drop(tx_empty);
+            if handle.join().is_err() {
+                return Ok(None);
+            }
+            let mut out = [0u8; 32];
+            out.copy_from_slice(ctx.finish().as_ref());
+            Ok(Some(Digest::from_bytes(out)))
+        })
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn digest_fast_sha256(&self) -> Digest {
         let mut h = FastSha256::new();
         let mut chunk = [0u8; 8192];
         let mut used = 0usize;
@@ -1856,7 +1996,7 @@ impl SceneGraph {
         if used > 0 {
             h.update(&chunk[..used]);
         }
-        Ok(Digest::from_bytes(h.finish()))
+        Digest::from_bytes(h.finish())
     }
 }
 
@@ -1864,24 +2004,18 @@ impl SceneGraph {
 /// are identical 40-byte single-block inputs) while staying small on the stack (`10 KiB`).
 const DERIVED_BATCH_CHUNK: usize = 256;
 
-/// Resolves deferred derived digests 4-wide directly into `slabs`.
-fn resolve_pending_derived_slabs(slabs: &mut [Vec<Option<SceneNode>>], pending_derived: &[([u8; 40], usize)]) {
-    if pending_derived.is_empty() {
+/// Hashes a slice of deferred 40-byte derived messages 4-wide into `out` (1:1 aligned).
+fn hash_derived_slice(pending: &[([u8; 40], usize)], out: &mut [[u8; 32]]) {
+    if pending.is_empty() {
         return;
     }
     let mut refs: [&[u8]; DERIVED_BATCH_CHUNK] = [&[]; DERIVED_BATCH_CHUNK];
-    let mut raw = [[0u8; 32]; DERIVED_BATCH_CHUNK];
-    for chunk in pending_derived.chunks(DERIVED_BATCH_CHUNK) {
+    for (chunk, dst) in pending.chunks(DERIVED_BATCH_CHUNK).zip(out.chunks_mut(DERIVED_BATCH_CHUNK)) {
         let n = chunk.len();
         for (slot, (msg, _)) in refs.iter_mut().zip(chunk.iter()) {
             *slot = msg.as_slice();
         }
-        fid_canon::digest_batch(&refs[..n], &mut raw[..n]);
-        for (digest_bytes, &(_, idx)) in raw[..n].iter().zip(chunk.iter()) {
-            if let Some(node) = slab_node_mut(slabs, idx) {
-                node.data_digest = Digest::from_bytes(*digest_bytes);
-            }
-        }
+        fid_canon::digest_batch(&refs[..n], dst);
     }
 }
 
@@ -1963,310 +2097,316 @@ fn plan_element_into(
 }
 
 // ============================================================================
-// Pure-Rust Safe Streaming FIPS 180-4 SHA-256 (4-Block-Parallel Schedule)
+// Pure-Rust Safe Streaming FIPS 180-4 SHA-256 (wasm32 fallback + test oracle)
 // ============================================================================
 
-const SHA256_IV: [u32; 8] =
-    [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
+#[cfg(any(target_arch = "wasm32", test))]
+use fast_sha::FastSha256;
 
-const SHA256_K: [u32; 64] = [
-    0x428a_2f98,
-    0x7137_4491,
-    0xb5c0_fbcf,
-    0xe9b5_dba5,
-    0x3956_c25b,
-    0x59f1_11f1,
-    0x923f_82a4,
-    0xab1c_5ed5,
-    0xd807_aa98,
-    0x1283_5b01,
-    0x2431_85be,
-    0x550c_7dc3,
-    0x72be_5d74,
-    0x80de_b1fe,
-    0x9bdc_06a7,
-    0xc19b_f174,
-    0xe49b_69c1,
-    0xefbe_4786,
-    0x0fc1_9dc6,
-    0x240c_a1cc,
-    0x2de9_2c6f,
-    0x4a74_84aa,
-    0x5cb0_a9dc,
-    0x76f9_88da,
-    0x983e_5152,
-    0xa831_c66d,
-    0xb003_27c8,
-    0xbf59_7fc7,
-    0xc6e0_0bf3,
-    0xd5a7_9147,
-    0x06ca_6351,
-    0x1429_2967,
-    0x27b7_0a85,
-    0x2e1b_2138,
-    0x4d2c_6dfc,
-    0x5338_0d13,
-    0x650a_7354,
-    0x766a_0abb,
-    0x81c2_c92e,
-    0x9272_2c85,
-    0xa2bf_e8a1,
-    0xa81a_664b,
-    0xc24b_8b70,
-    0xc76c_51a3,
-    0xd192_e819,
-    0xd699_0624,
-    0xf40e_3585,
-    0x106a_a070,
-    0x19a4_c116,
-    0x1e37_6c08,
-    0x2748_774c,
-    0x34b0_bcb5,
-    0x391c_0cb3,
-    0x4ed8_aa4a,
-    0x5b9c_ca4f,
-    0x682e_6ff3,
-    0x748f_82ee,
-    0x78a5_636f,
-    0x84c8_7814,
-    0x8cc7_0208,
-    0x90be_fffa,
-    0xa450_6ceb,
-    0xbef9_a3f7,
-    0xc671_78f2,
-];
+#[cfg(any(target_arch = "wasm32", test))]
+mod fast_sha {
+    const SHA256_IV: [u32; 8] =
+        [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
 
-#[derive(Clone, Copy)]
-#[repr(align(16))]
-struct W4([u32; 4]);
+    const SHA256_K: [u32; 64] = [
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
+    ];
 
-/// Computes the `W + K` message schedules of 4 consecutive 64-byte SHA-256 blocks in parallel
-/// using 4-wide auto-vectorizable SSE2/NEON arithmetic (`#![forbid(unsafe_code)]`).
-#[inline(never)]
-fn schedule_4_blocks(blocks: &[u8; 256], wk: &mut [W4; 64]) {
-    let mut w = [W4([0; 4]); 16];
-    for r in 0..16 {
-        let o = r * 4;
-        let v = [
-            u32::from_be_bytes([blocks[o], blocks[o + 1], blocks[o + 2], blocks[o + 3]]),
-            u32::from_be_bytes([blocks[64 + o], blocks[64 + o + 1], blocks[64 + o + 2], blocks[64 + o + 3]]),
-            u32::from_be_bytes([blocks[128 + o], blocks[128 + o + 1], blocks[128 + o + 2], blocks[128 + o + 3]]),
-            u32::from_be_bytes([blocks[192 + o], blocks[192 + o + 1], blocks[192 + o + 2], blocks[192 + o + 3]]),
-        ];
-        w[r] = W4(v);
-        let kr = SHA256_K[r];
-        wk[r] = W4([v[0].wrapping_add(kr), v[1].wrapping_add(kr), v[2].wrapping_add(kr), v[3].wrapping_add(kr)]);
-    }
-    for r in 16..64 {
-        let idx = r & 15;
-        let w0 = w[idx].0;
-        let w1 = w[(idx + 1) & 15].0;
-        let w9 = w[(idx + 9) & 15].0;
-        let w14 = w[(idx + 14) & 15].0;
-        let kr = SHA256_K[r];
-        let mut nv = [0u32; 4];
-        let mut nvk = [0u32; 4];
-        for i in 0..4 {
-            let x0 = w1[i];
-            let s0 = ((x0 >> 7) ^ (x0 >> 18) ^ (x0 >> 3)) ^ ((x0 << 25) ^ (x0 << 14));
-            let x1 = w14[i];
-            let s1 = ((x1 >> 17) ^ (x1 >> 19) ^ (x1 >> 10)) ^ ((x1 << 15) ^ (x1 << 13));
-            let val = w0[i].wrapping_add(s0).wrapping_add(w9[i]).wrapping_add(s1);
-            nv[i] = val;
-            nvk[i] = val.wrapping_add(kr);
+    #[derive(Clone, Copy)]
+    #[repr(align(16))]
+    struct W4([u32; 4]);
+
+    /// Computes the `W + K` message schedules of 4 consecutive 64-byte SHA-256 blocks in parallel
+    /// using 4-wide auto-vectorizable SSE2/NEON arithmetic (`#![forbid(unsafe_code)]`).
+    #[inline(never)]
+    fn schedule_4_blocks(blocks: &[u8; 256], wk: &mut [W4; 64]) {
+        let mut w = [W4([0; 4]); 16];
+        for r in 0..16 {
+            let o = r * 4;
+            let v = [
+                u32::from_be_bytes([blocks[o], blocks[o + 1], blocks[o + 2], blocks[o + 3]]),
+                u32::from_be_bytes([blocks[64 + o], blocks[64 + o + 1], blocks[64 + o + 2], blocks[64 + o + 3]]),
+                u32::from_be_bytes([blocks[128 + o], blocks[128 + o + 1], blocks[128 + o + 2], blocks[128 + o + 3]]),
+                u32::from_be_bytes([blocks[192 + o], blocks[192 + o + 1], blocks[192 + o + 2], blocks[192 + o + 3]]),
+            ];
+            w[r] = W4(v);
+            let kr = SHA256_K[r];
+            wk[r] = W4([v[0].wrapping_add(kr), v[1].wrapping_add(kr), v[2].wrapping_add(kr), v[3].wrapping_add(kr)]);
         }
-        w[idx] = W4(nv);
-        wk[r] = W4(nvk);
-    }
-}
-
-/// Executes 64 SHA-256 compression rounds for one pre-scheduled lane (`0..4`) with zero GPR spills.
-#[inline(never)]
-fn rounds_lane(s: &mut [u32; 8], wk: &[W4; 64], lane: usize) {
-    let l = lane & 3;
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *s;
-    macro_rules! rnd {
-        ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wk:expr) => {{
-            let hw = $h.wrapping_add($wk);
-            let ch = $g ^ ($e & ($f ^ $g));
-            let sig1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
-            let maj = ($a & $b) ^ ($c & ($a ^ $b));
-            let sig0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
-            let t1 = hw.wrapping_add(ch).wrapping_add(sig1);
-            let t2 = sig0.wrapping_add(maj);
-            $d = $d.wrapping_add(t1);
-            $h = t1.wrapping_add(t2);
-        }};
-    }
-    for chunk in wk.chunks_exact(8) {
-        rnd!(a, b, c, d, e, f, g, h, chunk[0].0[l]);
-        rnd!(h, a, b, c, d, e, f, g, chunk[1].0[l]);
-        rnd!(g, h, a, b, c, d, e, f, chunk[2].0[l]);
-        rnd!(f, g, h, a, b, c, d, e, chunk[3].0[l]);
-        rnd!(e, f, g, h, a, b, c, d, chunk[4].0[l]);
-        rnd!(d, e, f, g, h, a, b, c, chunk[5].0[l]);
-        rnd!(c, d, e, f, g, h, a, b, chunk[6].0[l]);
-        rnd!(b, c, d, e, f, g, h, a, chunk[7].0[l]);
-    }
-    s[0] = s[0].wrapping_add(a);
-    s[1] = s[1].wrapping_add(b);
-    s[2] = s[2].wrapping_add(c);
-    s[3] = s[3].wrapping_add(d);
-    s[4] = s[4].wrapping_add(e);
-    s[5] = s[5].wrapping_add(f);
-    s[6] = s[6].wrapping_add(g);
-    s[7] = s[7].wrapping_add(h);
-}
-
-/// Scalar 1-block compression for tail blocks (`0..3` blocks at the end of a stream).
-fn compress_1_block(s: &mut [u32; 8], block: &[u8; 64]) {
-    let mut w = [0u32; 16];
-    let mut wk = [0u32; 64];
-    for (i, chunk) in block.chunks_exact(4).enumerate() {
-        let v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        w[i] = v;
-        wk[i] = v.wrapping_add(SHA256_K[i]);
-    }
-    for r in 16..64 {
-        let idx = r & 15;
-        let w15 = w[(idx + 1) & 15];
-        let w2 = w[(idx + 14) & 15];
-        let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
-        let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
-        let v = w[idx].wrapping_add(s0).wrapping_add(w[(idx + 9) & 15]).wrapping_add(s1);
-        w[idx] = v;
-        wk[r] = v.wrapping_add(SHA256_K[r]);
-    }
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *s;
-    macro_rules! rnd {
-        ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wk:expr) => {{
-            let hw = $h.wrapping_add($wk);
-            let ch = $g ^ ($e & ($f ^ $g));
-            let sig1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
-            let maj = ($a & $b) ^ ($c & ($a ^ $b));
-            let sig0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
-            let t1 = hw.wrapping_add(ch).wrapping_add(sig1);
-            let t2 = sig0.wrapping_add(maj);
-            $d = $d.wrapping_add(t1);
-            $h = t1.wrapping_add(t2);
-        }};
-    }
-    for chunk in wk.chunks_exact(8) {
-        rnd!(a, b, c, d, e, f, g, h, chunk[0]);
-        rnd!(h, a, b, c, d, e, f, g, chunk[1]);
-        rnd!(g, h, a, b, c, d, e, f, chunk[2]);
-        rnd!(f, g, h, a, b, c, d, e, chunk[3]);
-        rnd!(e, f, g, h, a, b, c, d, chunk[4]);
-        rnd!(d, e, f, g, h, a, b, c, chunk[5]);
-        rnd!(c, d, e, f, g, h, a, b, chunk[6]);
-        rnd!(b, c, d, e, f, g, h, a, chunk[7]);
-    }
-    s[0] = s[0].wrapping_add(a);
-    s[1] = s[1].wrapping_add(b);
-    s[2] = s[2].wrapping_add(c);
-    s[3] = s[3].wrapping_add(d);
-    s[4] = s[4].wrapping_add(e);
-    s[5] = s[5].wrapping_add(f);
-    s[6] = s[6].wrapping_add(g);
-    s[7] = s[7].wrapping_add(h);
-}
-
-struct FastSha256 {
-    state: [u32; 8],
-    buf: [u8; 256],
-    buf_len: usize,
-    total_bytes: u64,
-    wk: [W4; 64],
-}
-
-impl FastSha256 {
-    fn new() -> Self {
-        Self { state: SHA256_IV, buf: [0u8; 256], buf_len: 0, total_bytes: 0, wk: [W4([0; 4]); 64] }
-    }
-
-    #[inline]
-    fn compress_4(&mut self, blocks: &[u8; 256]) {
-        schedule_4_blocks(blocks, &mut self.wk);
-        rounds_lane(&mut self.state, &self.wk, 0);
-        rounds_lane(&mut self.state, &self.wk, 1);
-        rounds_lane(&mut self.state, &self.wk, 2);
-        rounds_lane(&mut self.state, &self.wk, 3);
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let need = 256 - self.buf_len;
-            if data.len() < need {
-                let end = self.buf_len + data.len();
-                if let Some(dst) = self.buf.get_mut(self.buf_len..end) {
-                    dst.copy_from_slice(data);
-                }
-                self.buf_len = end;
-                return;
+        for r in 16..64 {
+            let idx = r & 15;
+            let w0 = w[idx].0;
+            let w1 = w[(idx + 1) & 15].0;
+            let w9 = w[(idx + 9) & 15].0;
+            let w14 = w[(idx + 14) & 15].0;
+            let kr = SHA256_K[r];
+            let mut nv = [0u32; 4];
+            let mut nvk = [0u32; 4];
+            for i in 0..4 {
+                let x0 = w1[i];
+                let s0 = ((x0 >> 7) ^ (x0 >> 18) ^ (x0 >> 3)) ^ ((x0 << 25) ^ (x0 << 14));
+                let x1 = w14[i];
+                let s1 = ((x1 >> 17) ^ (x1 >> 19) ^ (x1 >> 10)) ^ ((x1 << 15) ^ (x1 << 13));
+                let val = w0[i].wrapping_add(s0).wrapping_add(w9[i]).wrapping_add(s1);
+                nv[i] = val;
+                nvk[i] = val.wrapping_add(kr);
             }
-            if let (Some(dst), Some(src)) = (self.buf.get_mut(self.buf_len..256), data.get(..need)) {
+            w[idx] = W4(nv);
+            wk[r] = W4(nvk);
+        }
+    }
+
+    /// Executes 64 SHA-256 compression rounds for one pre-scheduled lane (`0..4`) with zero GPR spills.
+    #[inline(never)]
+    fn rounds_lane(s: &mut [u32; 8], wk: &[W4; 64], lane: usize) {
+        let l = lane & 3;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *s;
+        macro_rules! rnd {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wk:expr) => {{
+                let hw = $h.wrapping_add($wk);
+                let ch = $g ^ ($e & ($f ^ $g));
+                let sig1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let maj = ($a & $b) ^ ($c & ($a ^ $b));
+                let sig0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                let t1 = hw.wrapping_add(ch).wrapping_add(sig1);
+                let t2 = sig0.wrapping_add(maj);
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(t2);
+            }};
+        }
+        for chunk in wk.chunks_exact(8) {
+            rnd!(a, b, c, d, e, f, g, h, chunk[0].0[l]);
+            rnd!(h, a, b, c, d, e, f, g, chunk[1].0[l]);
+            rnd!(g, h, a, b, c, d, e, f, chunk[2].0[l]);
+            rnd!(f, g, h, a, b, c, d, e, chunk[3].0[l]);
+            rnd!(e, f, g, h, a, b, c, d, chunk[4].0[l]);
+            rnd!(d, e, f, g, h, a, b, c, chunk[5].0[l]);
+            rnd!(c, d, e, f, g, h, a, b, chunk[6].0[l]);
+            rnd!(b, c, d, e, f, g, h, a, chunk[7].0[l]);
+        }
+        s[0] = s[0].wrapping_add(a);
+        s[1] = s[1].wrapping_add(b);
+        s[2] = s[2].wrapping_add(c);
+        s[3] = s[3].wrapping_add(d);
+        s[4] = s[4].wrapping_add(e);
+        s[5] = s[5].wrapping_add(f);
+        s[6] = s[6].wrapping_add(g);
+        s[7] = s[7].wrapping_add(h);
+    }
+
+    /// Scalar 1-block compression for tail blocks (`0..3` blocks at the end of a stream).
+    fn compress_1_block(s: &mut [u32; 8], block: &[u8; 64]) {
+        let mut w = [0u32; 16];
+        let mut wk = [0u32; 64];
+        for (i, chunk) in block.chunks_exact(4).enumerate() {
+            let v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            w[i] = v;
+            wk[i] = v.wrapping_add(SHA256_K[i]);
+        }
+        for r in 16..64 {
+            let idx = r & 15;
+            let w15 = w[(idx + 1) & 15];
+            let w2 = w[(idx + 14) & 15];
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+            let v = w[idx].wrapping_add(s0).wrapping_add(w[(idx + 9) & 15]).wrapping_add(s1);
+            w[idx] = v;
+            wk[r] = v.wrapping_add(SHA256_K[r]);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *s;
+        macro_rules! rnd {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $wk:expr) => {{
+                let hw = $h.wrapping_add($wk);
+                let ch = $g ^ ($e & ($f ^ $g));
+                let sig1 = $e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25);
+                let maj = ($a & $b) ^ ($c & ($a ^ $b));
+                let sig0 = $a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22);
+                let t1 = hw.wrapping_add(ch).wrapping_add(sig1);
+                let t2 = sig0.wrapping_add(maj);
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(t2);
+            }};
+        }
+        for chunk in wk.chunks_exact(8) {
+            rnd!(a, b, c, d, e, f, g, h, chunk[0]);
+            rnd!(h, a, b, c, d, e, f, g, chunk[1]);
+            rnd!(g, h, a, b, c, d, e, f, chunk[2]);
+            rnd!(f, g, h, a, b, c, d, e, chunk[3]);
+            rnd!(e, f, g, h, a, b, c, d, chunk[4]);
+            rnd!(d, e, f, g, h, a, b, c, chunk[5]);
+            rnd!(c, d, e, f, g, h, a, b, chunk[6]);
+            rnd!(b, c, d, e, f, g, h, a, chunk[7]);
+        }
+        s[0] = s[0].wrapping_add(a);
+        s[1] = s[1].wrapping_add(b);
+        s[2] = s[2].wrapping_add(c);
+        s[3] = s[3].wrapping_add(d);
+        s[4] = s[4].wrapping_add(e);
+        s[5] = s[5].wrapping_add(f);
+        s[6] = s[6].wrapping_add(g);
+        s[7] = s[7].wrapping_add(h);
+    }
+
+    pub(super) struct FastSha256 {
+        state: [u32; 8],
+        buf: [u8; 256],
+        buf_len: usize,
+        total_bytes: u64,
+        wk: [W4; 64],
+    }
+
+    impl FastSha256 {
+        pub(super) fn new() -> Self {
+            Self { state: SHA256_IV, buf: [0u8; 256], buf_len: 0, total_bytes: 0, wk: [W4([0; 4]); 64] }
+        }
+
+        #[inline]
+        fn compress_4(&mut self, blocks: &[u8; 256]) {
+            schedule_4_blocks(blocks, &mut self.wk);
+            rounds_lane(&mut self.state, &self.wk, 0);
+            rounds_lane(&mut self.state, &self.wk, 1);
+            rounds_lane(&mut self.state, &self.wk, 2);
+            rounds_lane(&mut self.state, &self.wk, 3);
+        }
+
+        pub(super) fn update(&mut self, mut data: &[u8]) {
+            self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+            if self.buf_len > 0 {
+                let need = 256 - self.buf_len;
+                if data.len() < need {
+                    let end = self.buf_len + data.len();
+                    if let Some(dst) = self.buf.get_mut(self.buf_len..end) {
+                        dst.copy_from_slice(data);
+                    }
+                    self.buf_len = end;
+                    return;
+                }
+                if let (Some(dst), Some(src)) = (self.buf.get_mut(self.buf_len..256), data.get(..need)) {
+                    dst.copy_from_slice(src);
+                }
+                let block = self.buf;
+                self.compress_4(&block);
+                self.buf_len = 0;
+                data = data.get(need..).unwrap_or(&[]);
+            }
+            let mut chunks = data.chunks_exact(256);
+            for chunk in &mut chunks {
+                if let Ok(blocks) = <&[u8; 256]>::try_from(chunk) {
+                    self.compress_4(blocks);
+                }
+            }
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                if let Some(dst) = self.buf.get_mut(..rem.len()) {
+                    dst.copy_from_slice(rem);
+                }
+                self.buf_len = rem.len();
+            }
+        }
+
+        pub(super) fn finish(mut self) -> [u8; 32] {
+            let full64 = self.buf_len & !63;
+            let mut off = 0usize;
+            while off < full64 {
+                if let Some(slice) = self.buf.get(off..off + 64) {
+                    if let Ok(block) = <&[u8; 64]>::try_from(slice) {
+                        compress_1_block(&mut self.state, block);
+                    }
+                }
+                off += 64;
+            }
+            let rem_len = self.buf_len - full64;
+            let mut pad = [0u8; 128];
+            if let (Some(dst), Some(src)) = (pad.get_mut(..rem_len), self.buf.get(full64..self.buf_len)) {
                 dst.copy_from_slice(src);
             }
-            let block = self.buf;
-            self.compress_4(&block);
-            self.buf_len = 0;
-            data = data.get(need..).unwrap_or(&[]);
-        }
-        let mut chunks = data.chunks_exact(256);
-        for chunk in &mut chunks {
-            if let Ok(blocks) = <&[u8; 256]>::try_from(chunk) {
-                self.compress_4(blocks);
+            if let Some(slot) = pad.get_mut(rem_len) {
+                *slot = 0x80;
             }
-        }
-        let rem = chunks.remainder();
-        if !rem.is_empty() {
-            if let Some(dst) = self.buf.get_mut(..rem.len()) {
-                dst.copy_from_slice(rem);
-            }
-            self.buf_len = rem.len();
-        }
-    }
-
-    fn finish(mut self) -> [u8; 32] {
-        let full64 = self.buf_len & !63;
-        let mut off = 0usize;
-        while off < full64 {
-            if let Some(slice) = self.buf.get(off..off + 64) {
-                if let Ok(block) = <&[u8; 64]>::try_from(slice) {
-                    compress_1_block(&mut self.state, block);
+            let bit_len = self.total_bytes.wrapping_mul(8).to_be_bytes();
+            if rem_len <= 55 {
+                pad[56..64].copy_from_slice(&bit_len);
+                if let Ok(b0) = <&[u8; 64]>::try_from(&pad[0..64]) {
+                    compress_1_block(&mut self.state, b0);
+                }
+            } else {
+                pad[120..128].copy_from_slice(&bit_len);
+                if let Ok(b0) = <&[u8; 64]>::try_from(&pad[0..64]) {
+                    compress_1_block(&mut self.state, b0);
+                }
+                if let Ok(b1) = <&[u8; 64]>::try_from(&pad[64..128]) {
+                    compress_1_block(&mut self.state, b1);
                 }
             }
-            off += 64;
-        }
-        let rem_len = self.buf_len - full64;
-        let mut pad = [0u8; 128];
-        if let (Some(dst), Some(src)) = (pad.get_mut(..rem_len), self.buf.get(full64..self.buf_len)) {
-            dst.copy_from_slice(src);
-        }
-        if let Some(slot) = pad.get_mut(rem_len) {
-            *slot = 0x80;
-        }
-        let bit_len = self.total_bytes.wrapping_mul(8).to_be_bytes();
-        if rem_len <= 55 {
-            pad[56..64].copy_from_slice(&bit_len);
-            if let Ok(b0) = <&[u8; 64]>::try_from(&pad[0..64]) {
-                compress_1_block(&mut self.state, b0);
+            let mut out = [0u8; 32];
+            for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+                chunk.copy_from_slice(&self.state[i].to_be_bytes());
             }
-        } else {
-            pad[120..128].copy_from_slice(&bit_len);
-            if let Ok(b0) = <&[u8; 64]>::try_from(&pad[0..64]) {
-                compress_1_block(&mut self.state, b0);
-            }
-            if let Ok(b1) = <&[u8; 64]>::try_from(&pad[64..128]) {
-                compress_1_block(&mut self.state, b1);
-            }
+            out
         }
-        let mut out = [0u8; 32];
-        for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
-            chunk.copy_from_slice(&self.state[i].to_be_bytes());
-        }
-        out
     }
 }
 
@@ -2640,6 +2780,91 @@ mod tests {
             let total: usize = slabs.iter().map(Vec::len).sum();
             assert_eq!(total, target, "target={target}");
             assert!(slabs.iter().all(|s| !s.is_empty()), "target={target}");
+        }
+    }
+
+    #[test]
+    fn ring_pipelined_serial_and_fast_sha256_digests_match_serialise() {
+        struct ThreeNodeProj {
+            kind: ElementKind,
+            p: StyleToken,
+            l: StyleToken,
+            r: StyleToken,
+        }
+        impl Projector for ThreeNodeProj {
+            fn kind(&self) -> ElementKind {
+                self.kind.clone()
+            }
+            fn project(&self, el: &ElementView, out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+                out.primary(NodeDraw { origin_m: el.origin_m, bounds_m: el.bounds_m, style: self.p.clone() })?;
+                out.derived(
+                    ViewOp::Label,
+                    NodeDraw { origin_m: el.origin_m, bounds_m: el.bounds_m, style: self.l.clone() },
+                )?;
+                out.derived(
+                    ViewOp::Leader,
+                    NodeDraw { origin_m: el.origin_m, bounds_m: el.bounds_m, style: self.r.clone() },
+                )
+            }
+        }
+
+        let mut reg = ProjectorRegistry::new();
+        let kind = ElementKind::new("characteristic").unwrap();
+        reg.register(Box::new(ThreeNodeProj {
+            kind: kind.clone(),
+            p: StyleToken::new("char.primary").unwrap(),
+            l: StyleToken::new("char.label").unwrap(),
+            r: StyleToken::new("char.leader").unwrap(),
+        }))
+        .unwrap();
+
+        // 260 elements -> 780 nodes (520 derived, exceeding both 512 derived-parallel and 512
+        // digest-pipeline thresholds) in scrambled EntityId order so sorted_entities differs from
+        // document tree order.
+        let mut elems = Vec::with_capacity(260);
+        for i in 0..260usize {
+            let scrambled = (i.wrapping_mul(173) + 19) % 260;
+            let entity = EntityId::from_u128(0x9000_0000_0000_0001u128 + scrambled as u128);
+            let x = (i as f64) * 0.001 - 0.1;
+            let bounds = Aabb::new([x - 0.01, -0.01, -0.01], [x + 0.01, 0.01, 0.01]).unwrap();
+            elems.push(ElementView {
+                entity,
+                kind: kind.clone(),
+                frame: FrameId::WORLD,
+                origin_m: [x, 0.0, 0.0],
+                bounds_m: bounds,
+                status: DisplayStatus::Kernel(KernelStatus {
+                    outcome: if i % 2 == 0 { KernelOutcome::Conforms } else { KernelOutcome::Nonconforms },
+                    claimed: i % 3 == 0,
+                    declared_input: i % 5 == 0,
+                    uncharacterized_input: false,
+                }),
+                data_digest: fid_kci::kci::sha256_digest(&i.to_le_bytes()),
+            });
+        }
+        let doc = Document::new(elems).unwrap();
+        let (g, out) = SceneGraph::project(&reg, &doc).unwrap();
+        assert_eq!(g.len(), 780);
+        assert_eq!(out.batch.added.len(), 780);
+
+        let serial = g.serialise().unwrap();
+        let expected = fid_kci::kci::sha256_digest(serial.as_bytes());
+        assert_eq!(g.digest().unwrap(), expected);
+        assert_eq!(g.digest_fast_sha256(), expected);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(g.digest_ring_serial(), expected);
+            assert_eq!(g.digest_ring_pipelined().unwrap(), Some(expected));
+        }
+
+        // Verify reverse entity lookup matches RenderIds in document tree order.
+        for (pos, el) in doc.elements().iter().enumerate() {
+            let rids = g.render_ids(el.entity);
+            assert_eq!(rids.len(), 3);
+            let base_raw = u32::try_from(pos * 3 + 1).unwrap();
+            assert_eq!(rids[0].get(), base_raw);
+            assert_eq!(rids[1].get(), base_raw + 1);
+            assert_eq!(rids[2].get(), base_raw + 2);
         }
     }
 }
