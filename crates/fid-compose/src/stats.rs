@@ -6,7 +6,7 @@ use crate::{
     ProjectParts, TreeSnapshot,
 };
 use fid_bus::{
-    error::{BusError, Detail, InternalReason},
+    error::{BusError, Detail, InternalReason, MAX_DETAIL_CHARS},
     handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
     principal::Principal,
 };
@@ -18,7 +18,7 @@ use fid_project_cmd::SharedSource;
 use fid_registry::SideEffect;
 use fid_stats_cmd::{
     dataset::{Candidate, Column, Reading, Snapshot, DEFAULT_MAX_CANDIDATES},
-    dispatch::{StatsSession, WriteContext},
+    dispatch::{DispatchError, StatsSession, WriteContext},
 };
 use fid_types::Digest;
 use std::sync::Arc;
@@ -131,6 +131,29 @@ fn has_id(params: &V, key: &str) -> bool {
     matches!(def.get("id"), Some(V::Str(id)) if !id.is_empty())
 }
 
+// The surface shows this untrusted detail verbatim. Retain the command's
+// diagnostic (including missing references and automatic exclusion reasons)
+// without letting control or bidi characters change the displayed message.
+fn dispatch_error(error: DispatchError) -> BusError {
+    let mut message = error.code.to_owned();
+    let detail = match error.detail.strip_prefix(error.code) {
+        Some(rest) => rest,
+        None => {
+            message.push_str(": ");
+            &error.detail
+        }
+    };
+    for ch in detail.chars().take(MAX_DETAIL_CHARS + 1) {
+        if fid_types::text::is_forbidden_char(ch) {
+            message.extend(ch.escape_unicode());
+        } else {
+            message.push(ch);
+        }
+    }
+    // Detail enforces the final character limit, including escape expansion.
+    bad(message)
+}
+
 impl Handler for Adapter {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(view, params, ctx).map(|(events, _)| events)
@@ -149,12 +172,12 @@ impl Handler for Adapter {
             (e.type_id().as_str() == "ProjectOperation" && matches!(e.body(), V::Obj(m) if m.contains_key("stats")))
                 .then_some(e.body())
         });
-        let mut session = StatsSession::from_project(committed).map_err(|e| bad(e.code))?;
+        let mut session = StatsSession::from_project(committed).map_err(dispatch_error)?;
         let book = self.source(view, ctx)?;
         let id = self.allocate(params.value())?;
         let writer = self.write.then_some(WriteContext { principal: ctx.principal().id().as_str(), new_id: &id });
         let (result, operation) =
-            session.dispatch_project(&book, &self.command, params.value(), writer).map_err(|e| bad(e.code))?;
+            session.dispatch_project(&book, &self.command, params.value(), writer).map_err(dispatch_error)?;
         let events = match operation {
             Some(body) => {
                 // Large subgroup lists must fit on reopen. Reserve half the

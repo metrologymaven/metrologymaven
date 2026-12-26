@@ -17,6 +17,16 @@ fn s(x: &str) -> V {
 }
 
 fn call(base: &Path, command: &str, params: V, offset: f64) -> Envelope {
+    call_with(base, command, params, offset, |_| {})
+}
+
+fn call_with(
+    base: &Path,
+    command: &str,
+    params: V,
+    offset: f64,
+    edit: impl Fn(&mut Snapshot) + Send + Sync + 'static,
+) -> Envelope {
     let inputs = Inputs {
         stats: Some(Arc::new(move |project, head, actor| {
             assert!(!actor.id().as_str().is_empty());
@@ -32,6 +42,7 @@ fn call(base: &Path, command: &str, params: V, offset: f64) -> Envelope {
                 source.project.records.push(candidate);
                 source.runs.insert(run);
             }
+            edit(&mut source);
             let mut catalog = source.project.clone();
             for c in &mut catalog.records {
                 c.catalog_status = Some(CatalogStatus::Current);
@@ -127,6 +138,44 @@ fn accepted_edits_survive_reopen_and_rejected_writes_and_reads_leave_no_entry() 
     verify_operations(&project, 5);
     run(&base, "journal.undo@1", obj(&[]));
     assert_eq!(unfreeze().outcome, Outcome::Committed);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn validation_details_reach_the_surface_without_publishing_failed_requests() {
+    let base = temp_dir("stats-details");
+    let project = new_project(&base);
+    let dataset = save(&base, obj(&[("runs", s("all"))]));
+    let before = journal_headers(&project);
+    let failed = |reply: Envelope| {
+        let message = reply.error.unwrap().message;
+        assert!(message.chars().count() <= fid_bus::error::MAX_DETAIL_CHARS);
+        assert!(!message.chars().any(fid_types::text::is_forbidden_char));
+        message
+    };
+
+    let source = obj(&[("runs", V::Arr(vec![s("missing\"lot")]))]);
+    let definition = obj(&[("source", source), ("name", s("Bad selection")), ("order", s("run-time"))]);
+    let message = failed(call(&base, "stats.save_dataset@1", obj(&[("def", definition)]), 0.));
+    assert_eq!(message, r#"stats.dataset_invalid source.runs: "missing\"lot""#);
+
+    let reinclude = obj(&[("dataset", dataset.clone()), ("record", s("record-0"))]);
+    let message = failed(call_with(&base, "stats.reinclude_dataset@1", reinclude, 0., |s| {
+        s.project.records[0].voided = true;
+    }));
+    assert_eq!(message, "stats.auto_excluded VOIDED");
+
+    let summary = obj(&[("dataset", dataset)]);
+    let message = failed(call_with(&base, "stats.compute_summary@1", summary.clone(), 0., |s| {
+        s.project.records[0].kind = "angle".into();
+    }));
+    assert_eq!(message, "stats.mixed_units: characteristic width");
+    let message = failed(call_with(&base, "stats.compute_summary@1", summary, 0., |s| {
+        s.project.records[0].record = "sample\u{202e}bad".into();
+        s.project.records[0].value = Some(f64::INFINITY);
+    }));
+    assert_eq!(message, r"stats.non_finite: record sample\u{202e}bad");
+    assert_eq!(journal_headers(&project), before);
     std::fs::remove_dir_all(base).unwrap();
 }
 
