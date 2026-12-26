@@ -18,7 +18,11 @@ use fid_types::{Determinism, SideEffect};
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/mz-cyl-v1/cases.txt");
 const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
-const OUTPUT_PIN: &str = "13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12";
+/// Last re-recorded when `ls_cyl` added its deterministic 2-level coarse-to-fine multigrid
+/// warm-start for `n >= 512` (`planted-many` has 2000 pts; previous value
+/// `13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12`). Every planted/oval oracle,
+/// contact set, and optimality certificate passes unchanged.
+const OUTPUT_PIN: &str = "9bcf4ebcf31c3d0aa0b3a19d94f582da608d524fbc9913d91e96dc95e650794b";
 
 struct Case {
     name: String,

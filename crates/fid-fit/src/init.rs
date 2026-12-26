@@ -1041,6 +1041,16 @@ fn circle_from_moments(
     moments: Option<&Moments35>,
     d: V3,
 ) -> Result<Option<Circle>, FitError> {
+    circle_from_moments_opt(c, soa, moments, d, true)
+}
+
+fn circle_from_moments_opt(
+    c: &Centred,
+    soa: Soa<'_>,
+    moments: Option<&Moments35>,
+    d: V3,
+    need_residual: bool,
+) -> Result<Option<Circle>, FitError> {
     let Some(m) = moments else {
         return circle(c, d);
     };
@@ -1100,23 +1110,28 @@ fn circle_from_moments(
         return circle(c, d);
     }
 
-    let y_sq = (y0 * y0 + y1 * y1) + y2 * y2;
-    let res2 = g33 - y_sq;
-    let residual = if res2.is_finite() && res2 > 1e-10 * m.s2 {
-        f::sqrt(res2)?
+    let residual = if need_residual {
+        let y_sq = (y0 * y0 + y1 * y1) + y2 * y2;
+        let res2 = g33 - y_sq;
+        let res = if res2.is_finite() && res2 > 1e-10 * m.s2 {
+            f::sqrt(res2)?
+        } else {
+            kasa_residual_soa(soa, e1, e2, dd, ee, ff)?
+        };
+        if !res.is_finite() {
+            return circle(c, d);
+        }
+        res
     } else {
-        kasa_residual_soa(soa, e1, e2, dd, ee, ff)?
+        0.0
     };
-    if !residual.is_finite() {
-        return circle(c, d);
-    }
     Ok(Some(Circle { e1, e2, centre: [-dd / 2.0, -ee / 2.0], r: f::sqrt(r2)?, residual }))
 }
 
-/// Fast Kasa algebraic circle for `PreparedCylinder` (used by fixed-direction fits in `ls_cyl`).
+/// Fast Kasa algebraic circle for `PreparedCylinder` (used by fixed-direction and search fits in `ls_cyl`).
 pub(crate) fn kasa_prepared(prep: &PreparedCylinder, d: V3) -> Result<Option<Kasa>, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-    Ok(circle_from_moments(&prep.c, soa, prep.moments.as_ref(), d)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
+    Ok(circle_from_moments_opt(&prep.c, soa, prep.moments.as_ref(), d, false)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
 }
 
 /// The start specification about a known axis (centred, scaled units): through `p`, the foot of the

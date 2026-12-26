@@ -194,15 +194,27 @@ impl Centred {
             *c = red::mean(&col)?;
         }
         drop(col);
+        let [cx, cy, cz] = centroid;
         let mut d = alloc(OP, xyz.len())?;
-        for (i, &x) in xyz.iter().enumerate() {
-            d.push(finite(x - centroid[i % 3])?);
+        for p in xyz.chunks_exact(3) {
+            d.push(finite(p[0] - cx)?);
+            d.push(finite(p[1] - cy)?);
+            d.push(finite(p[2] - cz)?);
         }
         let rms = finite(red::norm2(&d)? / f::sqrt(n as f64)?)?;
         let exp = if rms == 0.0 { 0 } else { exponent(rms) };
-        let s = pow2(exp);
-        for x in d.iter_mut() {
-            *x /= s;
+        if (-1022..=1022).contains(&exp) {
+            // Multiplying by `2^-exp` is bit-identical to dividing by `2^exp` for normal
+            // exponents (exact IEEE-754 exponent shift) and avoids per-element `divsd`.
+            let inv_s = pow2(-exp);
+            for x in d.iter_mut() {
+                *x *= inv_s;
+            }
+        } else {
+            let s = pow2(exp);
+            for x in d.iter_mut() {
+                *x /= s;
+            }
         }
         Ok(Centred { map: Normalisation { centroid, exp }, xyz: d })
     }
