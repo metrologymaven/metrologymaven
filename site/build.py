@@ -612,14 +612,35 @@ def render_field_map_section(fmap: dict, d) -> str:
     )
 
 
+CHAPTER_WORKBENCH_TABS = {
+    "fits": ("form", "Form & Fit"),
+    "gdt": ("fcf", "GD&T FCF & MMC"),
+    "uncertainty": ("unc", "Uncertainty Budget"),
+    "decisions": ("risk", "ISO 14253-1 Risk"),
+    "numerics-replay": ("replay", "REP-1 Replay"),
+    "field-map": ("inspect", "Part Inspection"),
+    "alignment": ("align", "3-2-1 / Kabsch / RPS Alignment"),
+    "scanning": ("mesh", "Mesh & 3D Scan Audit"),
+    "spc-msa": ("msa", "Gage R&R MSA & Capability"),
+    "trust-provenance": ("dsse", "DSSE & Hash-Chain Audit"),
+}
+
+
 def _static_preset_rows(presets: list[dict]) -> str:
     rows = []
     for pr in presets:
         res = pr.get("expected_result", {})
         highlights = []
-        for k in ("outcome", "diameter", "usage_size", "lpu_check_passed", "mc_validation", "replay_verdict", "tilt_mrad",
-                  "diameter_envelope_excess", "evidence_class", "interpretation_status"):
-            if k in res:
+        for k in (
+            "outcome", "diameter", "usage_size", "lpu_check_passed", "mc_validation", "replay_verdict", "tilt_mrad",
+            "diameter_envelope_excess", "evidence_class", "interpretation_status",
+            "rms_before_um", "max_before_um", "point_count", "tol_um",
+            "surface_area_mm2", "signed_volume_mm3", "method_gap_mm", "silhouette_conforms",
+            "status", "connected", "global_rms_um",
+            "verdict", "pct_sv_grr", "ndc", "cp", "cpk", "ppk_weibull", "cpk_normal",
+            "key_algorithm", "is_valid", "entries_verified", "package_outcome", "determinism",
+        ):
+            if k in res and len(highlights) < 4:
                 highlights.append(f"{k}={res[k]}")
         summary = ", ".join(highlights) if highlights else "verified"
         rows.append(
@@ -659,14 +680,14 @@ def guide_index(d):
 {fcf("G", "FIELD GUIDE", "EXECUTABLE METROLOGY", "D-054")}
 <h1>Executable Dimensional Metrology Field Guide</h1>
 <p class="lead">Piece-by-piece dimensional metrology labs backed directly by Metrology Maven's implemented pure-Rust kernel crates compiled to WebAssembly—never a detached prose wiki, never hand-invented numbers.</p>
-<p>{wasm_note} <span class="pill p">Zero third-party requests</span></p>
+<p>{wasm_note} <span class="pill p">{len(topics)} chapters</span> <span class="pill p">Zero third-party requests</span></p>
 <div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench →</a></div>
 {notice(d)}
 </section>
 <section class="sheet" aria-labelledby="chapters-h">
-{fcf("1", "LIVE KERNEL LABS", "P0–P1a")}
+{fcf("1", "LIVE KERNEL LABS", f"{len(topics)} CHAPTERS")}
 <h2 id="chapters-h">Interactive chapters locked to implemented crates</h2>
-<p class="muted">Each chapter executes real functions from <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code> and <code>fid-canon</code>. Every preset output and SHA-256 digest is checked against the Rust kernel in CI.</p>
+<p class="muted">Each chapter executes real functions from Metrology Maven's Rust workspace crates—covering feature fitting, GD&amp;T, alignment, 3D scanning, GUM/MCM uncertainty, ISO 14253-1 decisions, SPC &amp; Gage R&amp;R MSA, KNP-1 numerics, and DSSE/hash-chain provenance. Every preset output and SHA-256 digest is checked against the Rust kernel in CI.</p>
 <div class="grid">{"".join(cards)}</div>
 </section>
 <section class="sheet" aria-labelledby="map-h">
@@ -675,7 +696,7 @@ def guide_index(d):
 <p class="muted">Rather than claiming every branch of metrology in 1.0, Metrology Maven publishes an honest three-tier map across twelve orders of magnitude, with live spec-tree counts generated at build time.</p>
 {fmap_html}
 </section>"""
-    return page("/guide/", "Field Guide", "Executable, WASM-interactive Dimensional Metrology Field Guide and complete 0.1 nm to 100 m scope map.", body, d,
+    return page("/guide/", "Field Guide", "Executable, WASM-interactive Dimensional Metrology Field Guide with 10 live chapters and complete 0.1 nm to 100 m scope map.", body, d,
                 extra_head='<script src="/guide-lab.js" defer></script>\n')
 
 
@@ -685,7 +706,7 @@ def guide_topic_page(topic: dict, d):
     if topic.get("provisional"):
         prov_banner = (
             '<p class="notice"><b>Provisional interpretation notice (D-045 / D-052):</b> '
-            'GD&amp;T and decision-rule defaults in this chapter are clean-room mathematical implementations '
+            'GD&amp;T, MSA and decision-rule defaults in this chapter are clean-room mathematical implementations '
             'checked against independent oracles and stay visibly labelled <code>interpretation: provisional</code> '
             'until independent credentialed sign-off.</p>'
         )
@@ -727,12 +748,15 @@ def guide_topic_page(topic: dict, d):
         f'<a href="/guide/{e(t["slug"])}/"{" aria-current=page" if t["slug"] == slug else ""}>{t["order"]:02d}. {e(t["slug"])}</a>'
         for t in d["topics"]
     )
+    wb_tab = topic.get("workbench_tab") or CHAPTER_WORKBENCH_TABS.get(slug, ("inspect", "Live Workbench"))[0]
+    wb_label = CHAPTER_WORKBENCH_TABS.get(slug, (wb_tab, "Live Workbench"))[1]
     body = f"""
 <section class="hero">
 {fcf(f"{topic['order']:02d}", "FIELD GUIDE", topic["phase"], "PROVISIONAL" if topic.get("provisional") else "KNP-1")}
 <h1>{e(topic["title"])}</h1>
 <p class="lead">{e(topic["subtitle"])}</p>
-<p class="muted"><a href="/guide/">← All Field Guide chapters</a> · {all_links}</p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/#{e(wb_tab)}">Open in Live Workbench: {e(wb_label)} →</a><a class="btn" href="/guide/">← All {len(d["topics"])} Chapters</a></div>
+<p class="muted">{all_links}</p>
 {prov_banner}
 </section>
 <section class="sheet" aria-labelledby="lab-h">
@@ -752,7 +776,7 @@ def guide_topic_page(topic: dict, d):
 {fcf("CLI", "REPRODUCE", "LOCAL")}
 <h2 id="cli-h">Run the exact same computation locally</h2>
 <pre><code>{e(topic.get("cli_example", ""))}</code></pre>
-<p class="muted">Backed by crates: <code>{e(crates_str)}</code> · Spec nodes: <code>{e(nodes_str)}</code></p>
+<p class="muted">Backed by crates: <code>{e(crates_str)}</code> · Spec nodes: <code>{e(nodes_str)}</code> · <a href="/guide/workbench/#{e(wb_tab)}">Open full tool in Live Workbench →</a></p>
 </section>"""
     return page(f"/guide/{slug}/", topic["title"], topic["subtitle"], body, d,
                 extra_head='<script src="/guide-lab.js" defer></script>\n')

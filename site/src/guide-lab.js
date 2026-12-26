@@ -319,8 +319,8 @@
       const svgCoords = (ev) => {
         const rect = svg.getBoundingClientRect();
         return [
-          ((ev.clientX - rect.left) / Math.max(rect.width, 1)) * W,
-          ((ev.clientY - rect.top) / Math.max(rect.height, 1)) * H,
+          ((ev.clientX - rect.left) / Math.max(rect.width, 1)) * (svg._W || W),
+          ((ev.clientY - rect.top) / Math.max(rect.height, 1)) * (svg._H || H),
         ];
       };
       svg.addEventListener("pointerdown", (ev) => {
@@ -345,6 +345,10 @@
       svg.addEventListener("pointercancel", endDrag);
       svg.addEventListener("lostpointercapture", endDrag);
     }
+    svg._W = W;
+    svg._H = H;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("aria-label", ariaLabel);
     svg._onPointer = onPointer || null;
     svg.setAttribute("class", onPointer ? "lab-svg has-drag" : "lab-svg");
     const layer = svg.querySelector("g[data-layer]");
@@ -436,6 +440,10 @@
     else if (kind === "unc-lab") mountUncLab(host, presets, evaluate, !!wasmModule);
     else if (kind === "decision-lab") mountDecisionLab(host, presets, evaluate, !!wasmModule);
     else if (kind === "canon-lab") mountCanonLab(host, presets, evaluate, !!wasmModule);
+    else if (kind === "alignment-lab") mountAlignmentLab(host, presets, evaluate, !!wasmModule);
+    else if (kind === "scanning-lab") mountScanningLab(host, presets, evaluate, !!wasmModule);
+    else if (kind === "spc-msa-lab") mountSpcMsaLab(host, presets, evaluate, !!wasmModule);
+    else if (kind === "trust-lab") mountTrustLab(host, presets, evaluate, !!wasmModule);
   }
 
   // ---------------------------------------------------------------- Fit Lab
@@ -1283,6 +1291,562 @@
     taA.addEventListener("input", update);
     taB.addEventListener("input", update);
     loadPreset(0);
+  }
+
+  // ---------------------------------------------------------------- Shared Horizontal Metric Bars SVG (Wave 12)
+  function drawMetricBarsSvg(wrap, key, title, bars, ariaLabel) {
+    const W = 400;
+    const rowH = 38;
+    const H = Math.max(150, 44 + bars.length * rowH + 22);
+    const { layer } = ensurePersistentSvg(wrap, key, W, H, ariaLabel, null);
+    layer.appendChild(sel("text", { x: 10, y: 18, class: "svg-lbl" }, title));
+    let maxV = 1e-6;
+    for (const b of bars) {
+      if (typeof b.value === "number" && Number.isFinite(b.value) && Math.abs(b.value) > maxV) {
+        maxV = Math.abs(b.value);
+      }
+    }
+    const barX = 128;
+    const barMaxW = 160;
+    bars.forEach((b, idx) => {
+      const y = 36 + idx * rowH;
+      const val = typeof b.value === "number" && Number.isFinite(b.value) ? Math.abs(b.value) : 0;
+      const w = Math.max(4, (val / maxV) * barMaxW);
+      const cls = b.tone === "ok" ? "svg-accept" : b.tone === "bad" ? "svg-hull" : "svg-bar";
+      layer.appendChild(sel("text", { x: 10, y: y + 15, class: "svg-cap" }, b.label));
+      layer.appendChild(sel("rect", { x: barX, y: y + 2, width: w.toFixed(1), height: 20, class: cls }));
+      layer.appendChild(sel("text", { x: W - 8, y: y + 16, "text-anchor": "end", class: "svg-lbl" }, b.text));
+    });
+  }
+
+  function showStaticHint(controls) {
+    controls.appendChild(el("span", { className: "muted", textContent: "Compile fid-guide-wasm to adjust parameters live." }));
+  }
+
+  // ---------------------------------------------------------------- Alignment Lab (Chapter 07)
+  function mountAlignmentLab(host, presets, evaluate, isLive) {
+    host.textContent = "";
+    let activeIdx = 0;
+    let padWear = 35;
+    let icpMetric = "point_to_plane";
+
+    const bar = el("div", { className: "lab-bar" });
+    const controls = el("div", { className: "lab-controls" });
+    const svgWrap = el("div", { className: "lab-canvas" });
+    const readouts = el("div", { className: "lab-readouts" });
+    const note = el("p", { className: "muted" });
+    host.append(bar, controls, el("div", { className: "lab-grid" }, [svgWrap, readouts]), note);
+
+    function renderBar() {
+      bar.textContent = "";
+      presets.forEach((p, idx) => {
+        bar.appendChild(el("button", {
+          type: "button",
+          className: "lab-btn" + (idx === activeIdx ? " active" : ""),
+          "aria-pressed": idx === activeIdx ? "true" : "false",
+          textContent: p.label,
+          onclick() {
+            activeIdx = idx;
+            if (p.op === "workbench.align_methods") {
+              padWear = p.request.params.pad_wear_um != null ? Number(p.request.params.pad_wear_um) : 35;
+            } else if (p.op === "workbench.scan_compare") {
+              icpMetric = p.request.params.metric != null ? String(p.request.params.metric) : "point_to_plane";
+            }
+            renderBar();
+            renderControls();
+            update();
+          },
+        }));
+      });
+    }
+
+    function renderControls() {
+      controls.textContent = "";
+      const p = presets[activeIdx];
+      if (!isLive) { showStaticHint(controls); return; }
+      if (p.op === "workbench.align_methods") {
+        const lbl = el("span", { className: "mono", textContent: padWear + " um" });
+        const inp = el("input", { type: "range", min: "0", max: "150", step: "5", value: String(padWear), "aria-label": "Datum pad wear in micrometres" });
+        inp.addEventListener("input", () => { padWear = Number(inp.value); lbl.textContent = padWear + " um"; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Datum pad wear: ", inp, lbl]));
+      } else if (p.op === "workbench.scan_compare") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "ICP objective metric" }, [
+          el("option", { value: "point_to_plane", textContent: "Point-to-Plane SE(3) ICP" }),
+          el("option", { value: "point_to_point", textContent: "Point-to-Point SE(3) ICP" }),
+        ]);
+        selEl.value = icpMetric;
+        selEl.addEventListener("change", () => { icpMetric = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["ICP metric: ", selEl]));
+      }
+    }
+
+    const METHOD_NAMES = { rps321: "3-2-1 Datum", pairs: "Kabsch SVD", rps_vec: "Iterative RPS" };
+
+    function update() {
+      const p = presets[activeIdx];
+      note.textContent = p.description;
+      const req = JSON.parse(JSON.stringify(p.request));
+      if (p.op === "workbench.align_methods") req.params.pad_wear_um = padWear;
+      else if (p.op === "workbench.scan_compare") req.params.metric = icpMetric;
+
+      const out = evaluate(req, p);
+      if (!out.ok) { svgWrap.textContent = ""; renderKV(readouts, [["Status", out.error, "bad"]], null); return; }
+      const r = out.result;
+      if (p.op === "workbench.align_methods") {
+        const methods = r.methods || [];
+        const bars = methods.map((m) => ({
+          label: METHOD_NAMES[m.id] || String(m.label || m.id).slice(0, 16),
+          value: Number(m.rms_3d_um || 0),
+          text: fmt(m.rms_3d_um, 1) + " um",
+          tone: Number(m.rms_3d_um || 0) < 25 ? "ok" : "bad",
+        }));
+        drawMetricBarsSvg(svgWrap, "align-bars", "3D Residual RMS by Alignment Method (um)", bars, "Alignment residual comparison chart");
+        const kvs = [["Before Alignment RMS", fmt(r.rms_before_um, 1) + " um"]];
+        for (const m of methods) {
+          const lockedStr = m.locked_dir_rms_um != null ? " · Locked-Axis " + fmt(m.locked_dir_rms_um, 2) + " um" : "";
+          kvs.push([m.label, "3D RMS " + fmt(m.rms_3d_um, 2) + " um" + lockedStr, Number(m.rms_3d_um) < 25 ? "ok" : "warn"]);
+        }
+        renderKV(readouts, kvs, out.digest, out.live ? "WASM fid-align-solve" : "Preset");
+      } else {
+        const bRms = Number((r.before_stats && r.before_stats.rms_um) || 0);
+        const aRms = Number((r.after_stats && r.after_stats.rms_um) || 0);
+        drawMetricBarsSvg(svgWrap, "icp-bars", "SE(3) ICP Scan-to-CAD RMS Reduction (um)", [
+          { label: "Before ICP", value: bRms, text: fmt(bRms, 1) + " um", tone: "bad" },
+          { label: "After ICP", value: aRms, text: fmt(aRms, 2) + " um", tone: "ok" },
+        ], "Before and after ICP RMS chart");
+        renderKV(readouts, [
+          ["ICP Convergence", (r.icp && r.icp.converged ? "CONVERGED" : "STOPPED") + " (" + ((r.icp && r.icp.iterations) || 0) + " iters)", r.icp && r.icp.converged ? "ok" : "warn"],
+          ["Before / After RMS", fmt(bRms, 1) + " um -> " + fmt(aRms, 2) + " um", "ok"],
+          ["In-Tolerance Hits", fmt(r.after_stats && r.after_stats.in_tol_pct, 1) + "% (tol +/-" + fmt(r.tol_um, 0) + " um)"],
+          ["Point Count", String(r.point_count || 0)],
+        ], out.digest, out.live ? "WASM fid-scan-cmp" : "Preset");
+      }
+    }
+
+    renderBar();
+    renderControls();
+    update();
+  }
+
+  // ---------------------------------------------------------------- Scanning Lab (Chapter 08)
+  function mountScanningLab(host, presets, evaluate, isLive) {
+    host.textContent = "";
+    let activeIdx = 0;
+    let meshPreset = "defective_bracket";
+    let burrMm = 0.18;
+    let regPreset = "three_view_connected";
+
+    const bar = el("div", { className: "lab-bar" });
+    const controls = el("div", { className: "lab-controls" });
+    const svgWrap = el("div", { className: "lab-canvas" });
+    const readouts = el("div", { className: "lab-readouts" });
+    const note = el("p", { className: "muted" });
+    host.append(bar, controls, el("div", { className: "lab-grid" }, [svgWrap, readouts]), note);
+
+    function renderBar() {
+      bar.textContent = "";
+      presets.forEach((p, idx) => {
+        bar.appendChild(el("button", {
+          type: "button",
+          className: "lab-btn" + (idx === activeIdx ? " active" : ""),
+          "aria-pressed": idx === activeIdx ? "true" : "false",
+          textContent: p.label,
+          onclick() {
+            activeIdx = idx;
+            if (p.op === "workbench.mesh_inspect") meshPreset = p.request.params.preset;
+            else if (p.op === "workbench.edge_analyze") burrMm = p.request.params.burr_mm != null ? Number(p.request.params.burr_mm) : 0.18;
+            else if (p.op === "workbench.cloud_register") regPreset = p.request.params.preset;
+            renderBar();
+            renderControls();
+            update();
+          },
+        }));
+      });
+    }
+
+    function renderControls() {
+      controls.textContent = "";
+      const p = presets[activeIdx];
+      if (!isLive) { showStaticHint(controls); return; }
+      if (p.op === "workbench.mesh_inspect") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Mesh fixture preset" }, [
+          el("option", { value: "defective_bracket", textContent: "Defective Bracket (open hole & non-manifold)" }),
+          el("option", { value: "stepped_housing", textContent: "Stepped Housing (watertight closed shell)" }),
+          el("option", { value: "flange_ring", textContent: "Flange Ring (genus-1 torus topology)" }),
+        ]);
+        selEl.value = meshPreset;
+        selEl.addEventListener("change", () => { meshPreset = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Mesh preset: ", selEl]));
+      } else if (p.op === "workbench.edge_analyze") {
+        const lbl = el("span", { className: "mono", textContent: burrMm.toFixed(2) + " mm" });
+        const inp = el("input", { type: "range", min: "0", max: "0.35", step: "0.01", value: String(burrMm), "aria-label": "Burr height in millimetres" });
+        inp.addEventListener("input", () => { burrMm = Number(inp.value); lbl.textContent = burrMm.toFixed(2) + " mm"; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Machined burr height: ", inp, lbl]));
+      } else if (p.op === "workbench.cloud_register") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Multi-scan graph scenario" }, [
+          el("option", { value: "three_view_connected", textContent: "3-View Connected Calibration Artifact" }),
+          el("option", { value: "four_view_loop", textContent: "4-View Closed Loop Closure" }),
+          el("option", { value: "disconnected_scan", textContent: "Disconnected Island (Fail-Closed)" }),
+        ]);
+        selEl.value = regPreset;
+        selEl.addEventListener("change", () => { regPreset = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Scan graph: ", selEl]));
+      }
+    }
+
+    function update() {
+      const p = presets[activeIdx];
+      note.textContent = p.description;
+      const req = JSON.parse(JSON.stringify(p.request));
+      if (p.op === "workbench.mesh_inspect") req.params.preset = meshPreset;
+      else if (p.op === "workbench.edge_analyze") req.params.burr_mm = burrMm;
+      else if (p.op === "workbench.cloud_register") req.params.preset = regPreset;
+
+      const out = evaluate(req, p);
+      if (!out.ok) { svgWrap.textContent = ""; renderKV(readouts, [["Status", out.error, "bad"]], null); return; }
+      const r = out.result;
+      if (p.op === "workbench.mesh_inspect") {
+        const q = r.quality || {};
+        drawMetricBarsSvg(svgWrap, "mesh-bars", "Mesh Topology Counts (edges / faces)", [
+          { label: "Triangles", value: Number(q.triangles || 0), text: String(q.triangles || 0), tone: "ok" },
+          { label: "Boundary Edges", value: Number(q.boundary_edges || 0), text: String(q.boundary_edges || 0), tone: q.boundary_edges ? "bad" : "ok" },
+          { label: "Non-Manifold", value: Number(q.nonmanifold_edges || 0), text: String(q.nonmanifold_edges || 0), tone: q.nonmanifold_edges ? "bad" : "ok" },
+          { label: "Degenerate", value: Number(q.degenerate || 0), text: String(q.degenerate || 0), tone: q.degenerate ? "bad" : "ok" },
+        ], "Mesh topology counts");
+        renderKV(readouts, [
+          ["Watertight", q.watertight ? "YES (closed manifold)" : "NO (defects found)", q.watertight ? "ok" : "bad"],
+          ["Triangles / Vertices", String(q.triangles || 0) + " / " + String(q.vertices || 0)],
+          ["Boundary Loops / Non-Manifold", String(q.boundary_loops || 0) + " loops · " + String(q.nonmanifold_edges || 0) + " edges · " + String(q.degenerate || 0) + " degen", q.watertight ? "ok" : "bad"],
+          ["Surface Area / Volume", fmt(r.surface_area_mm2, 1) + " mm^2 · " + fmt(r.signed_volume_mm3, 1) + " mm^3"],
+        ], out.digest, out.live ? "WASM fid-scan-mesh" : "Preset");
+      } else if (p.op === "workbench.edge_analyze") {
+        const silRaw = Number(r.mean_silhouette_x_mm || 0);
+        const tanRaw = Number(r.mean_tangency_x_mm || 0);
+        const sil = Math.abs(silRaw) < 1e-9 ? 0 : silRaw;
+        const tan = Math.abs(tanRaw) < 1e-9 ? 0 : tanRaw;
+        const gap = Number(r.method_gap_mm || 0);
+        drawMetricBarsSvg(svgWrap, "edge-bars", "Trim-Edge Offset Magnitude |x| & Gap (mm)", [
+          { label: "|Silhouette X|", value: Math.abs(sil), text: (sil >= 0 ? "+" : "") + fmt(sil, 3) + " mm", tone: r.silhouette_conforms ? "ok" : "bad" },
+          { label: "|Tangency X|", value: Math.abs(tan), text: (tan >= 0 ? "+" : "") + fmt(tan, 3) + " mm", tone: r.tangency_conforms ? "ok" : "bad" },
+          { label: "Method Gap", value: gap, text: fmt(gap, 3) + " mm", tone: gap > 0.05 ? "bad" : "ok" },
+        ], "Silhouette versus tangency trim edge chart");
+        renderKV(readouts, [
+          ["Silhouette vs Tangency Gap", fmt(gap, 4) + " mm", gap > 0.05 ? "warn" : "ok"],
+          ["Silhouette Conforms", r.silhouette_conforms ? "CONFORMS" : "NONCONFORMS", r.silhouette_conforms ? "ok" : "bad"],
+          ["Tangency Conforms", r.tangency_conforms ? "CONFORMS" : "NONCONFORMS", r.tangency_conforms ? "ok" : "bad"],
+          ["Stations / Persistence", String(r.station_count || 0) + " · " + String(r.persistence || "—")],
+        ], out.digest, out.live ? "WASM fid-scan-edge" : "Preset");
+      } else {
+        const mat = Array.isArray(r.overlap_matrix_pct) ? r.overlap_matrix_pct : [];
+        const gate = Number(r.min_overlap_pct || 15);
+        const pairBars = [];
+        for (let i = 0; i < mat.length; i++) {
+          for (let j = i + 1; j < mat.length; j++) {
+            const ov = Math.min(Number(mat[i][j] || 0), Number(mat[j][i] || 0));
+            pairBars.push({
+              label: "Pair S" + i + "-S" + j,
+              value: ov,
+              text: fmt(ov, 1) + "%",
+              tone: ov >= gate ? "ok" : "bad",
+            });
+          }
+        }
+        drawMetricBarsSvg(svgWrap, "reg-bars", "Pairwise View Overlap % (gate >= " + gate + "%)", pairBars.slice(0, 6), "Pairwise multi-view scan overlap chart");
+        const rmsStr = r.connected && r.global_rms_um != null ? fmt(r.global_rms_um, 3) + " um" : "Refused (" + String(r.error_code || "disconnected") + ")";
+        const detailStr = r.connected ? String(r.stop_reason || "—") : String(r.error_code || "disconnected");
+        renderKV(readouts, [
+          ["Graph Status", String(r.status || "—"), r.connected ? "ok" : "bad"],
+          ["Connected", r.connected ? "YES (" + String(r.scan_count || 0) + " views)" : "NO (fail-closed)", r.connected ? "ok" : "bad"],
+          ["Global Alignment RMS", rmsStr, r.connected ? "ok" : "bad"],
+          ["Stop Reason / Error", detailStr],
+        ], out.digest, out.live ? "WASM fid-scan-cloud" : "Preset");
+      }
+    }
+
+    renderBar();
+    renderControls();
+    update();
+  }
+
+  // ---------------------------------------------------------------- SPC & MSA Lab (Chapter 09)
+  function mountSpcMsaLab(host, presets, evaluate, isLive) {
+    host.textContent = "";
+    let activeIdx = 0;
+    let msaPreset = "capable_cmm_bore";
+    let capUsl = 0.10;
+    let spcRules = "nelson";
+
+    const bar = el("div", { className: "lab-bar" });
+    const controls = el("div", { className: "lab-controls" });
+    const svgWrap = el("div", { className: "lab-canvas" });
+    const readouts = el("div", { className: "lab-readouts" });
+    const note = el("p", { className: "muted" });
+    host.append(bar, controls, el("div", { className: "lab-grid" }, [svgWrap, readouts]), note);
+
+    function renderBar() {
+      bar.textContent = "";
+      presets.forEach((p, idx) => {
+        bar.appendChild(el("button", {
+          type: "button",
+          className: "lab-btn" + (idx === activeIdx ? " active" : ""),
+          "aria-pressed": idx === activeIdx ? "true" : "false",
+          textContent: p.label,
+          onclick() {
+            activeIdx = idx;
+            if (p.op === "workbench.msa_grr") msaPreset = p.request.params.preset;
+            else if (p.op === "workbench.cap_nonnormal") capUsl = p.request.params.usl_mm != null ? Number(p.request.params.usl_mm) : 0.10;
+            else if (p.op === "workbench.spc_analyze") spcRules = p.request.params.rule_set || "nelson";
+            renderBar();
+            renderControls();
+            update();
+          },
+        }));
+      });
+    }
+
+    function renderControls() {
+      controls.textContent = "";
+      const p = presets[activeIdx];
+      if (!isLive) { showStaticHint(controls); return; }
+      if (p.op === "workbench.msa_grr") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Gage R&R study preset" }, [
+          el("option", { value: "capable_cmm_bore", textContent: "Capable CMM Bore (%Tol GRR < 10%)" }),
+          el("option", { value: "marginal_micrometer", textContent: "Marginal Micrometer (10-30% Tol)" }),
+          el("option", { value: "operator_bias_caliper", textContent: "Operator-Biased Caliper (>30% Tol)" }),
+        ]);
+        selEl.value = msaPreset;
+        selEl.addEventListener("change", () => { msaPreset = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["MSA study: ", selEl]));
+      } else if (p.op === "workbench.cap_nonnormal") {
+        const lbl = el("span", { className: "mono", textContent: capUsl.toFixed(3) + " mm" });
+        const inp = el("input", { type: "range", min: "0.05", max: "0.18", step: "0.005", value: String(capUsl), "aria-label": "Upper specification limit USL in mm" });
+        inp.addEventListener("input", () => { capUsl = Number(inp.value); lbl.textContent = capUsl.toFixed(3) + " mm"; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["USL tolerance: ", inp, lbl]));
+      } else if (p.op === "workbench.spc_analyze") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Control chart rule set" }, [
+          el("option", { value: "nelson", textContent: "Nelson 8 Rules" }),
+          el("option", { value: "western_electric", textContent: "Western Electric Rules" }),
+        ]);
+        selEl.value = spcRules;
+        selEl.addEventListener("change", () => { spcRules = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Rule set: ", selEl]));
+      }
+    }
+
+    function update() {
+      const p = presets[activeIdx];
+      note.textContent = p.description;
+      const req = JSON.parse(JSON.stringify(p.request));
+      if (p.op === "workbench.msa_grr") req.params.preset = msaPreset;
+      else if (p.op === "workbench.cap_nonnormal") req.params.usl_mm = capUsl;
+      else if (p.op === "workbench.spc_analyze") req.params.rule_set = spcRules;
+
+      const out = evaluate(req, p);
+      if (!out.ok) { svgWrap.textContent = ""; renderKV(readouts, [["Status", out.error, "bad"]], null); return; }
+      const r = out.result;
+      if (p.op === "workbench.msa_grr") {
+        const tolGrr = Number(r.pct_tol_grr || 0);
+        const svGrr = Number(r.pct_sv_grr || 0);
+        const vStr = String(r.verdict || "—");
+        const vCls = vStr === "ACCEPTABLE" ? "ok" : vStr === "MARGINAL" ? "warn" : "bad";
+        drawMetricBarsSvg(svgWrap, "msa-bars", "ANOVA Gage R&R % of Tolerance Breakdown", [
+          { label: "Repeatability EV", value: Number(r.pct_tol_ev || 0), text: fmt(r.pct_tol_ev, 1) + "%", tone: Number(r.pct_tol_ev || 0) < 10 ? "ok" : "bad" },
+          { label: "Reprod. AV+Int", value: Number(r.pct_tol_reprod || 0), text: fmt(r.pct_tol_reprod, 1) + "%", tone: Number(r.pct_tol_reprod || 0) < 10 ? "ok" : "bad" },
+          { label: "Total GRR %Tol", value: tolGrr, text: fmt(tolGrr, 1) + "%", tone: vCls === "ok" ? "ok" : "bad" },
+        ], "Gage R&R percentage of tolerance breakdown");
+        renderKV(readouts, [
+          ["AIAG MSA Verdict", vStr, vCls],
+          ["%Tolerance / %StudyVar GRR", fmt(tolGrr, 2) + "% Tol · " + fmt(svGrr, 2) + "% SV", vCls],
+          ["Distinct Categories (ndc)", String(r.ndc || 0) + " (>= 5 target)", Number(r.ndc || 0) >= 5 ? "ok" : "bad"],
+          ["Interaction Pooled", r.interaction_pooled ? "YES (F < F_crit)" : "NO (significant)"],
+        ], out.digest, out.live ? "WASM fid-stats" : "Preset");
+      } else if (p.op === "workbench.cap_nonnormal") {
+        const vCls = r.verdict === "CAPABLE" ? "ok" : r.verdict === "MARGINAL" ? "warn" : "bad";
+        drawMetricBarsSvg(svgWrap, "cap-bars", "Capability Index: Weibull vs. Naive Normal", [
+          { label: "Naive Normal Cpk", value: Number(r.cpk_normal || 0), text: fmt(r.cpk_normal, 3), tone: r.normal_misleads ? "bad" : "ok" },
+          { label: "Percentile Ppk", value: Number(r.ppk_percentile || 0), text: fmt(r.ppk_percentile, 3), tone: "ok" },
+          { label: "Weibull MLE Ppk", value: Number(r.ppk_weibull || 0), text: fmt(r.ppk_weibull, 3), tone: Number(r.ppk_weibull || 0) >= 1.33 ? "ok" : "bad" },
+        ], "Weibull versus Normal capability comparison");
+        renderKV(readouts, [
+          ["Verdict", String(r.verdict || "—"), vCls],
+          ["Weibull Ppk / Normal Cpk", fmt(r.ppk_weibull, 3) + " vs " + fmt(r.cpk_normal, 3), r.normal_misleads ? "warn" : "ok"],
+          ["Impossible Normal x < 0 Tail", fmt(r.normal_negative_tail_pct, 2) + "%", Number(r.normal_negative_tail_pct || 0) > 2 ? "warn" : "ok"],
+          ["Scrap PPM (Weibull vs Normal)", fmt(r.ppm_weibull, 1) + " vs " + fmt(r.ppm_normal, 1)],
+        ], out.digest, out.live ? "WASM fid-stats" : "Preset");
+      } else {
+        const vioCount = Array.isArray(r.violations) ? r.violations.length : 0;
+        drawMetricBarsSvg(svgWrap, "spc-bars", "Process Capability Indices", [
+          { label: "Cp (Potential)", value: Number(r.cp || 0), text: fmt(r.cp, 3), tone: Number(r.cp || 0) >= 1.33 ? "ok" : "bad" },
+          { label: "Cpk (Centered)", value: Number(r.cpk || 0), text: fmt(r.cpk, 3), tone: Number(r.cpk || 0) >= 1.33 ? "ok" : "bad" },
+        ], "Process capability indices");
+        renderKV(readouts, [
+          ["Cp / Cpk", fmt(r.cp, 3) + " / " + fmt(r.cpk, 3), Number(r.cpk || 0) >= 1.33 ? "ok" : "warn"],
+          ["Mean / Center Line", fmt(r.mean, 4) + " mm"],
+          ["Rule Violations (" + spcRules + ")", String(vioCount) + " flagged", vioCount === 0 ? "ok" : "bad"],
+          ["Spec Limits [LSL, USL]", "[" + fmt(r.lsl, 3) + ", " + fmt(r.usl, 3) + "] mm"],
+        ], out.digest, out.live ? "WASM fid-stats" : "Preset");
+      }
+    }
+
+    renderBar();
+    renderControls();
+    update();
+  }
+
+  // ---------------------------------------------------------------- Trust & Provenance Lab (Chapter 10)
+  function mountTrustLab(host, presets, evaluate, isLive) {
+    host.textContent = "";
+    let activeIdx = 0;
+    let dssePreset = "ed25519_valid";
+    let tamperPayload = false;
+    let chainAttack = "modify_entry";
+    let replayDet = "D1";
+    let replayDeltaNm = 0.4;
+
+    const bar = el("div", { className: "lab-bar" });
+    const controls = el("div", { className: "lab-controls" });
+    const svgWrap = el("div", { className: "lab-canvas" });
+    const readouts = el("div", { className: "lab-readouts" });
+    const note = el("p", { className: "muted" });
+    host.append(bar, controls, el("div", { className: "lab-grid" }, [svgWrap, readouts]), note);
+
+    function renderBar() {
+      bar.textContent = "";
+      presets.forEach((p, idx) => {
+        bar.appendChild(el("button", {
+          type: "button",
+          className: "lab-btn" + (idx === activeIdx ? " active" : ""),
+          "aria-pressed": idx === activeIdx ? "true" : "false",
+          textContent: p.label,
+          onclick() {
+            activeIdx = idx;
+            if (p.op === "workbench.dsse_verify") { dssePreset = p.request.params.preset; tamperPayload = false; }
+            else if (p.op === "workbench.chain_audit") chainAttack = p.request.params.attack;
+            else if (p.op === "workbench.replay_compare") {
+              replayDet = p.request.params.determinism || "D1";
+              replayDeltaNm = p.request.params.delta_nm != null ? Number(p.request.params.delta_nm) : 0.4;
+            }
+            renderBar();
+            renderControls();
+            update();
+          },
+        }));
+      });
+    }
+
+    function renderControls() {
+      controls.textContent = "";
+      const p = presets[activeIdx];
+      if (!isLive) { showStaticHint(controls); return; }
+      if (p.op === "workbench.dsse_verify") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "DSSE signature scenario" }, [
+          el("option", { value: "ed25519_valid", textContent: "Ed25519 Valid Envelope" }),
+          el("option", { value: "p256_valid", textContent: "ECDSA P-256 Valid (Low-S)" }),
+          el("option", { value: "p256_high_s", textContent: "ECDSA P-256 High-S Malleable (Refused)" }),
+          el("option", { value: "rsa_unsupported", textContent: "RSA Unsupported Algorithm (Refused)" }),
+        ]);
+        selEl.value = dssePreset;
+        selEl.addEventListener("change", () => { dssePreset = selEl.value; update(); });
+        const cb = el("input", { type: "checkbox" });
+        cb.checked = tamperPayload;
+        cb.addEventListener("change", () => { tamperPayload = cb.checked; update(); });
+        controls.append(
+          el("label", { className: "lab-slider" }, ["Scenario: ", selEl]),
+          el("label", { className: "lab-check" }, [cb, "Flip 1 payload byte"])
+        );
+      } else if (p.op === "workbench.chain_audit") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Journal chain attack scenario" }, [
+          el("option", { value: "clean", textContent: "Clean Intact Journal Chain" }),
+          el("option", { value: "modify_entry", textContent: "Modify 1 Payload Field" }),
+          el("option", { value: "remove_entry", textContent: "Delete Middle Entry" }),
+          el("option", { value: "reorder_entries", textContent: "Swap Two Entries" }),
+        ]);
+        selEl.value = chainAttack;
+        selEl.addEventListener("change", () => { chainAttack = selEl.value; update(); });
+        controls.appendChild(el("label", { className: "lab-slider" }, ["Audit scenario: ", selEl]));
+      } else if (p.op === "workbench.replay_compare") {
+        const selEl = el("select", { className: "lab-select", "aria-label": "Determinism class" }, [
+          el("option", { value: "D0", textContent: "D0 (Bit-Exact CPU Kernel)" }),
+          el("option", { value: "D1", textContent: "D1 (REP-1 1.0 nm Length Bound)" }),
+        ]);
+        selEl.value = replayDet;
+        selEl.addEventListener("change", () => { replayDet = selEl.value; update(); });
+        const lbl = el("span", { className: "mono", textContent: replayDeltaNm.toFixed(1) + " nm" });
+        const inp = el("input", { type: "range", min: "0", max: "3.0", step: "0.1", value: String(replayDeltaNm), "aria-label": "Replay numeric delta in nanometres" });
+        inp.addEventListener("input", () => { replayDeltaNm = Number(inp.value); lbl.textContent = replayDeltaNm.toFixed(1) + " nm"; update(); });
+        controls.append(
+          el("label", { className: "lab-slider" }, ["Class: ", selEl]),
+          el("label", { className: "lab-slider" }, ["Drift delta: ", inp, lbl])
+        );
+      }
+    }
+
+    function update() {
+      const p = presets[activeIdx];
+      note.textContent = p.description;
+      const req = JSON.parse(JSON.stringify(p.request));
+      if (p.op === "workbench.dsse_verify") {
+        req.params.preset = dssePreset;
+        if (tamperPayload) req.params.tamper_payload = true;
+        else delete req.params.tamper_payload;
+      } else if (p.op === "workbench.chain_audit") {
+        req.params.attack = chainAttack;
+      } else if (p.op === "workbench.replay_compare") {
+        req.params.determinism = replayDet;
+        req.params.delta_nm = replayDeltaNm;
+      }
+
+      const out = evaluate(req, p);
+      if (!out.ok) { svgWrap.textContent = ""; renderKV(readouts, [["Status", out.error, "bad"]], null); return; }
+      const r = out.result;
+      if (p.op === "workbench.dsse_verify") {
+        const ok = String(r.status || "").toLowerCase() === "verified";
+        drawMetricBarsSvg(svgWrap, "dsse-bars", "DSSE v1.0 Envelope Byte Sizes", [
+          { label: "PAE Bytes", value: Number(r.pae_bytes_len || 0), text: String(r.pae_bytes_len || 0) + " B", tone: ok ? "ok" : "bad" },
+          { label: "Payload Bytes", value: Number(r.payload_bytes_len || 0), text: String(r.payload_bytes_len || 0) + " B", tone: ok ? "ok" : "bad" },
+        ], "DSSE verification summary");
+        renderKV(readouts, [
+          ["DSSE Verdict", String(r.status || "—").toUpperCase(), ok ? "ok" : "bad"],
+          ["Algorithm", String(r.key_algorithm || "—")],
+          ["Error / Note", String(r.error_code || r.note || "Signature verified"), ok ? "ok" : "bad"],
+          ["PAE SHA-256", String(r.pae_sha256 || "—").slice(0, 26) + "..."],
+        ], out.digest, out.live ? "WASM fid-sign-core" : "Preset");
+      } else if (p.op === "workbench.chain_audit") {
+        const tot = Number(r.entries_total || 1);
+        const ver = Number(r.entries_verified || 0);
+        drawMetricBarsSvg(svgWrap, "chain-bars", "SHA-256 Hash-Chain Link Verification", [
+          { label: "Total Entries", value: tot, text: String(tot) + " records", tone: "ok" },
+          { label: "Verified Prefix", value: ver, text: String(ver) + " intact", tone: r.is_valid ? "ok" : "bad" },
+        ], "Journal hash chain verification chart");
+        renderKV(readouts, [
+          ["Chain Verdict", String(r.verdict || "—"), r.is_valid ? "ok" : "bad"],
+          ["Entries Verified", String(ver) + " / " + String(tot), r.is_valid ? "ok" : "bad"],
+          ["First Broken Link", r.first_failing_index != null ? "Entry #" + r.first_failing_index : "None (intact)", r.is_valid ? "ok" : "bad"],
+          ["Attack Scenario", String(r.attack || "—")],
+        ], out.digest, out.live ? "WASM fid-chain" : "Preset");
+      } else {
+        const outcome = String(r.package_outcome || "—");
+        const ok = outcome === "IDENTICAL" || outcome === "EQUIVALENT";
+        const lenEntry = Array.isArray(r.rep1_bounds) ? r.rep1_bounds.find((b) => b.kind === "length") : null;
+        const d1BoundNm = lenEntry && Number.isFinite(Number(lenEntry.bound)) ? Number(lenEntry.bound) * 1e9 : 1.0;
+        const activeBoundNm = String(r.determinism || replayDet) === "D0" ? 0.0 : d1BoundNm;
+        const boundTitle = activeBoundNm === 0.0 ? "D0 Bit-Exact (0.0 nm)" : "REP-1 D1 Bound (" + fmt(activeBoundNm, 1) + " nm)";
+        drawMetricBarsSvg(svgWrap, "replay-bars", "Replay Drift vs. " + boundTitle, [
+          { label: "Observed Delta", value: replayDeltaNm, text: fmt(replayDeltaNm, 1) + " nm", tone: ok ? "ok" : "bad" },
+          { label: "Allowed Bound", value: activeBoundNm, text: fmt(activeBoundNm, 1) + " nm", tone: "ok" },
+        ], "REP-1 replay drift chart");
+        renderKV(readouts, [
+          ["Package Outcome", outcome, ok ? "ok" : "bad"],
+          ["Determinism Class", String(r.determinism || "—") + " (bound " + fmt(activeBoundNm, 1) + " nm)"],
+          ["REP-1 Spec Version", String(r.rep1_version || "—")],
+          ["Same Platform Class", r.same_platform_class ? "YES" : "NO (cross-arch)"],
+        ], out.digest, out.live ? "WASM fid-vreplay" : "Preset");
+      }
+    }
+
+    renderBar();
+    renderControls();
+    update();
   }
 
   if (typeof document !== "undefined") {

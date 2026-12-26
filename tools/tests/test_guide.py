@@ -3,7 +3,7 @@
 
 Checks:
 1. Dimensional Metrology Field Map schema, live spec node existence, D-054 tiers, vocab hygiene.
-2. All 6 Field Guide topic chapters: crate existence, spec node existence, D-045 provisional flags,
+2. All 10 Field Guide topic chapters: crate existence, spec node existence, D-045 provisional flags,
    no standards-text leakage or incumbent comparisons (including lab instructions & preset text).
 3. Bit-exact execution of every preset through the native `fid-guide-wasm` binary.
 4. Bit-exact execution of every preset through the browser WASI shim (`site/src/guide-lab.js`)
@@ -246,13 +246,17 @@ class FieldGuideTest(unittest.TestCase):
         self.assertEqual(vocab_errors, [], "\n".join(vocab_errors))
 
     def test_ac2_topics_structure_crates_nodes_and_provisional_labels(self) -> None:
-        self.assertEqual(len(self.topics), 6)
+        self.assertEqual(len(self.topics), 10)
         by_slug = {t["slug"]: t for t in self.topics}
-        for req_slug in ("fits", "gdt", "uncertainty", "decisions", "numerics-replay", "field-map"):
+        for req_slug in (
+            "fits", "gdt", "uncertainty", "decisions", "numerics-replay", "field-map",
+            "alignment", "scanning", "spc-msa", "trust-provenance",
+        ):
             self.assertIn(req_slug, by_slug)
 
         self.assertTrue(by_slug["gdt"]["provisional"])
         self.assertTrue(by_slug["decisions"]["provisional"])
+        self.assertTrue(by_slug["spc-msa"]["provisional"])
 
         vocab_errors: list[str] = []
         for t in self.topics:
@@ -301,7 +305,7 @@ class FieldGuideTest(unittest.TestCase):
                     f"expected_result differs from the kernel result for {t['slug']}/{pr['id']}",
                 )
                 checked += 1
-        self.assertGreaterEqual(checked, 15)
+        self.assertGreaterEqual(checked, 27)
 
     def test_ac4_site_build_csp_and_browser_wasi_bit_identity(self) -> None:
         proc = subprocess.run(
@@ -784,6 +788,15 @@ console.log(JSON.stringify(all));
             self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
             executed += 1
         self.assertGreaterEqual(executed, 43, f"expected >= 43 executable fid-guide-wasm snippets, ran {executed}")
+
+        # Verify every Field Guide chapter page deep-links to a real Workbench tab ID.
+        valid_tabs = set(snippets.keys())
+        for t in self.topics:
+            ch_html = (DIST / "guide" / t["slug"] / "index.html").read_text(encoding="utf-8")
+            m = re.search(r'href="\.\./\.\./guide/workbench/#([a-z0-9]+)"', ch_html)
+            self.assertIsNotNone(m, f"Field Guide chapter {t['slug']} missing Workbench deep-link")
+            if m:
+                self.assertIn(m.group(1), valid_tabs, f"Chapter {t['slug']} links to unknown tab #{m.group(1)}")
 
 
 if __name__ == "__main__":

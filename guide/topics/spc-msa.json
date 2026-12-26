@@ -1,0 +1,808 @@
+{
+  "schema": "guide-topic/v1",
+  "slug": "spc-msa",
+  "order": 9,
+  "title": "Statistical Process Control, Gage R&R MSA & Non-Normal Capability",
+  "subtitle": "Separating measurement system variation from part variation, catching Nelson trends, and avoiding naive Normal Cpk traps on unilateral GD&T.",
+  "phase": "P1b\u2013P3",
+  "status": "live-kernel",
+  "provisional": true,
+  "workbench_tab": "msa",
+  "crates": [
+    "fid-stats",
+    "fid-num",
+    "fid-fit"
+  ],
+  "spec_nodes": [
+    "RPT.STATS.SPC",
+    "RPT.STATS.CAP",
+    "RPT.STATS.MSA",
+    "RPT.STATS.DESC"
+  ],
+  "standards": [
+    {
+      "designator": "AIAG MSA 4th Ed.",
+      "topic": "Crossed Gage R&R Two-Way ANOVA, X-bar/R, %StudyVar and ndc"
+    },
+    {
+      "designator": "ISO 22514-2:2017",
+      "topic": "Non-normal capability indices via percentile and Weibull models"
+    },
+    {
+      "designator": "ISO 7870-2:2023",
+      "topic": "Shewhart control charts and run/trend instability rules"
+    }
+  ],
+  "sections": [
+    {
+      "heading": "Measure the gage before trusting capability",
+      "paragraphs": [
+        "Before a process capability study can distinguish good parts from bad parts, Gage R&R decomposes observed variance into equipment repeatability (EV), appraiser reproducibility (AV), operator-by-part interaction, and true part-to-part variation (PV). `fid-stats` computes both Two-Way ANOVA and X-bar/R methods deterministically and reports %GRR and distinct categories (`ndc`)."
+      ]
+    },
+    {
+      "heading": "Why unilateral GD&T breaks Normal Cpk",
+      "paragraphs": [
+        "Geometric tolerances such as true position, flatness, and roundness are physically bounded below by zero and strongly right-skewed. Applying a symmetric Normal `Cpk` formula often places a substantial fraction of the bell curve below zero while severely understating upper-tail scrap PPM. ISO 22514-2 non-parametric percentile `Ppk` and 2-parameter Weibull MLE capture the true upper tail honestly."
+      ]
+    }
+  ],
+  "lab": {
+    "widget_kind": "spc-msa-lab",
+    "op": "workbench.msa_grr",
+    "secondary_ops": [
+      "workbench.spc_analyze",
+      "workbench.cap_nonnormal"
+    ],
+    "instructions": "Explore crossed Gage R&R ANOVA decomposition, Nelson trend detection on drifting bore diameters, and Weibull vs. Normal capability on unilateral GD&T\u2014or adjust the USL limit live in WebAssembly.",
+    "presets": [
+      {
+        "id": "msa-capable-bore",
+        "label": "Crossed Gage R&R: Capable CMM Bore Study",
+        "op": "workbench.msa_grr",
+        "description": "Evaluates 10 parts x 3 operators x 3 trials with Two-Way ANOVA and X-bar/R, confirming %GRR < 10% and ndc >= 5.",
+        "request": {
+          "op": "workbench.msa_grr",
+          "params": {
+            "preset": "capable_cmm_bore"
+          }
+        },
+        "expected_digest": "sha256:f1dcb31f5de32c3615c11969d68bfc8ab628b7969e2230fac3cda88573351b22",
+        "expected_result": {
+          "anova_table": [
+            {
+              "df": 9,
+              "f_stat": 2731.7449884935368,
+              "ms": 0.0010336883344443434,
+              "source": "Part",
+              "ss": 0.00930319500999909
+            },
+            {
+              "df": 2,
+              "f_stat": 13.25155135359153,
+              "ms": 5.014367777810649e-06,
+              "source": "Operator",
+              "ss": 1.0028735555621298e-05
+            },
+            {
+              "df": 18,
+              "f_stat": 0.6698847843363047,
+              "ms": 2.743862962970211e-07,
+              "source": "Part x Operator",
+              "ss": 4.93895333334638e-06
+            },
+            {
+              "df": 60,
+              "f_stat": null,
+              "ms": 4.09602222222247e-07,
+              "source": "Repeatability (Equip)",
+              "ss": 2.457613333333482e-05
+            },
+            {
+              "df": 89,
+              "f_stat": null,
+              "ms": 0.00010497459362046508,
+              "source": "Total",
+              "ss": 0.009342738832221392
+            }
+          ],
+          "constants_review_status": "UNVERIFIED",
+          "data_csv": "part,operator,trial,value_mm\nP01,Op_A,1,24.98486\nP01,Op_A,2,24.98441\nP01,Op_A,3,24.98455\nP01,Op_B,1,24.98449\nP01,Op_B,2,24.98416\nP01,Op_B,3,24.98431\nP01,Op_C,1,24.98628\nP01,Op_C,2,24.98426\nP01,Op_C,3,24.98470\nP02,Op_A,1,24.98771\nP02,Op_A,2,24.98850\nP02,Op_A,3,24.98755\nP02,Op_B,1,24.98807\nP02,Op_B,2,24.98873\nP02,Op_B,3,24.98817\nP02,Op_C,1,24.98844\nP02,Op_C,2,24.98871\nP02,Op_C,3,24.98921\nP03,Op_A,1,24.98983\nP03,Op_A,2,24.99081\nP03,Op_A,3,24.99001\nP03,Op_B,1,24.99151\nP03,Op_B,2,24.99229\nP03,Op_B,3,24.99161\nP03,Op_C,1,24.99210\nP03,Op_C,2,24.99197\nP03,Op_C,3,24.99169\nP04,Op_A,1,24.99449\nP04,Op_A,2,24.99490\nP04,Op_A,3,24.99557\nP04,Op_B,1,24.99619\nP04,Op_B,2,24.99498\nP04,Op_B,3,24.99458\nP04,Op_C,1,24.99495\nP04,Op_C,2,24.99414\nP04,Op_C,3,24.99688\nP05,Op_A,1,24.99729\nP05,Op_A,2,24.99807\nP05,Op_A,3,24.99929\nP05,Op_B,1,24.99885\nP05,Op_B,2,24.99872\nP05,Op_B,3,24.99820\nP05,Op_C,1,24.99934\nP05,Op_C,2,24.99916\nP05,Op_C,3,24.99795\nP06,Op_A,1,25.00291\nP06,Op_A,2,25.00271\nP06,Op_A,3,25.00239\nP06,Op_B,1,25.00310\nP06,Op_B,2,25.00323\nP06,Op_B,3,25.00306\nP06,Op_C,1,25.00367\nP06,Op_C,2,25.00383\nP06,Op_C,3,25.00207\nP07,Op_A,1,25.00310\nP07,Op_A,2,25.00334\nP07,Op_A,3,25.00323\nP07,Op_B,1,25.00457\nP07,Op_B,2,25.00421\nP07,Op_B,3,25.00310\nP07,Op_C,1,25.00403\nP07,Op_C,2,25.00444\nP07,Op_C,3,25.00515\nP08,Op_A,1,25.00977\nP08,Op_A,2,25.00902\nP08,Op_A,3,25.00931\nP08,Op_B,1,25.00960\nP08,Op_B,2,25.00966\nP08,Op_B,3,25.01086\nP08,Op_C,1,25.01194\nP08,Op_C,2,25.01000\nP08,Op_C,3,25.00999\nP09,Op_A,1,25.01274\nP09,Op_A,2,25.01267\nP09,Op_A,3,25.01278\nP09,Op_B,1,25.01250\nP09,Op_B,2,25.01228\nP09,Op_B,3,25.01312\nP09,Op_C,1,25.01329\nP09,Op_C,2,25.01256\nP09,Op_C,3,25.01299\nP10,Op_A,1,25.01589\nP10,Op_A,2,25.01586\nP10,Op_A,3,25.01674\nP10,Op_B,1,25.01755\nP10,Op_B,2,25.01638\nP10,Op_B,3,25.01616\nP10,Op_C,1,25.01743\nP10,Op_C,2,25.01631\nP10,Op_C,3,25.01727\n",
+          "grand_mean_mm": 25.000436555555556,
+          "interaction_f": 0.6698847843363047,
+          "interaction_f_crit_025": 1.2551542768457722,
+          "interaction_pooled": true,
+          "ndc": 20,
+          "operator_series": [
+            {
+              "mean_mm": 25.00001,
+              "operator": "Op_A",
+              "part_means_mm": [
+                24.984606666666668,
+                24.98792,
+                24.99021666666667,
+                24.994986666666666,
+                24.998216666666664,
+                25.00267,
+                25.003223333333334,
+                25.009366666666665,
+                25.01273,
+                25.016163333333335
+              ]
+            },
+            {
+              "mean_mm": 25.000474666666666,
+              "operator": "Op_B",
+              "part_means_mm": [
+                24.984319999999997,
+                24.98832333333333,
+                24.991803333333337,
+                24.99525,
+                24.998589999999997,
+                25.00313,
+                25.003960000000003,
+                25.010040000000004,
+                25.012633333333337,
+                25.016696666666665
+              ]
+            },
+            {
+              "mean_mm": 25.000825000000003,
+              "operator": "Op_C",
+              "part_means_mm": [
+                24.98508,
+                24.98878666666667,
+                24.991920000000004,
+                24.995323333333335,
+                24.998816666666666,
+                25.00319,
+                25.004540000000002,
+                25.010643333333334,
+                25.012946666666668,
+                25.017003333333335
+              ]
+            }
+          ],
+          "operators_count": 3,
+          "part_labels": [
+            "P01",
+            "P02",
+            "P03",
+            "P04",
+            "P05",
+            "P06",
+            "P07",
+            "P08",
+            "P09",
+            "P10"
+          ],
+          "parts_count": 10,
+          "pct_sv_grr": 6.797289561041305,
+          "pct_tol_ev": 3.690846473685189,
+          "pct_tol_grr": 4.380126798310375,
+          "pct_tol_pv": 64.2902772088388,
+          "pct_tol_reprod": 2.358635850860047,
+          "preset": "capable_cmm_bore",
+          "r_chart_oob_cells": 1,
+          "r_double_bar_mm": 0.0010376666666669365,
+          "sigma_av_mm": 0.00039310597514334117,
+          "sigma_ev_mm": 0.0006151410789475316,
+          "sigma_grr_mm": 0.0007300211330517292,
+          "sigma_int_mm": 0,
+          "sigma_pv_mm": 0.010715046201473136,
+          "sigma_reprod_mm": 0.00039310597514334117,
+          "sigma_tv_mm": 0.010739885751459649,
+          "spc_d2_trials": "1.693",
+          "spc_d4_trials": "2.574",
+          "summary_csv": "component,variance,sigma_mm,study_var_6s_mm,pct_sv,pct_tol\nRepeatability_EV,3.78398547e-7,0.000615,0.003691,5.73,3.69\nReproducibility_AV,1.54532308e-7,0.000393,0.002359,3.66,2.36\nInteraction_PxO,0.00000000e0,0.000000,0.000000,0.00,0.00\nTotal_Gage_RR,5.32930855e-7,0.000730,0.004380,6.80,4.38\nPart_to_Part_PV,1.14812215e-4,0.010715,0.064290,99.77,64.29\nTotal_Variation_TV,1.15345146e-4,0.010740,0.064439,100.00,64.44\n",
+          "title": "Capable CMM Bore Gage Study (10 Parts x 3 Operators x 3 Trials)",
+          "tolerance_mm": 0.1,
+          "total_measurements": 90,
+          "trials_count": 3,
+          "ucl_r_mm": 0.0026709540000006944,
+          "verdict": "ACCEPTABLE",
+          "xbar_pct_tol_grr": 4.62772301264764,
+          "xbar_sigma_av_mm": 0.00046820717798069696,
+          "xbar_sigma_ev_mm": 0.0006129159283325083,
+          "xbar_sigma_grr_mm": 0.0007712871687746067,
+          "xbar_sigma_pv_mm": 0.0103808389285964
+        }
+      },
+      {
+        "id": "spc-nelson-drift",
+        "label": "Shewhart I-MR Chart & Nelson Trend Drift",
+        "op": "workbench.spc_analyze",
+        "description": "Runs process capability (Cp, Cpk) and Nelson stability rules on 20 consecutive bore readings showing late tool-wear drift.",
+        "request": {
+          "op": "workbench.spc_analyze",
+          "params": {
+            "unit": "mm",
+            "lsl": 19.98,
+            "usl": 20.02,
+            "rule_set": "nelson",
+            "values": [
+              20.001,
+              19.999,
+              20.002,
+              19.998,
+              20.0,
+              20.001,
+              19.999,
+              20.0,
+              19.998,
+              20.001,
+              19.999,
+              20.0,
+              19.997,
+              19.999,
+              20.001,
+              20.003,
+              20.005,
+              20.007,
+              20.009,
+              20.012
+            ]
+          }
+        },
+        "expected_digest": "sha256:e0e1167cf929163e8ef919d260e3e03bb3f06c1e9201957db87120601cb069e0",
+        "expected_result": {
+          "cap_algorithm_id": "stats.cap.index@1.0.0",
+          "cl": 20.00155,
+          "cp": 3.484878048779778,
+          "cpk": 3.21479999999904,
+          "d2_n2": 1.128,
+          "histogram": {
+            "counts": [
+              7,
+              7,
+              2,
+              1,
+              2,
+              1
+            ],
+            "edges": [
+              19.997,
+              19.9995,
+              20.002,
+              20.0045,
+              20.007,
+              20.0095,
+              20.012
+            ],
+            "rule": "sturges@1"
+          },
+          "lcl": 19.99581091825308,
+          "lsl": 19.98,
+          "max": 20.012,
+          "mean": 20.00155,
+          "min": 19.997,
+          "n": 20,
+          "out_of_spec_count": 0,
+          "pp": 1.709520023473535,
+          "ppk": 1.5770322216541866,
+          "rule_set": "nelson@1",
+          "rule_set_review": "UNVERIFIED",
+          "sigma_overall": 0.0038997300851268623,
+          "sigma_within": 0.0019130272489738464,
+          "standards_ref": "ISO 22514; AIAG SPC",
+          "ucl": 20.007289081746922,
+          "unit": "mm",
+          "usl": 20.02,
+          "values": [
+            20.001,
+            19.999,
+            20.002,
+            19.998,
+            20,
+            20.001,
+            19.999,
+            20,
+            19.998,
+            20.001,
+            19.999,
+            20,
+            19.997,
+            19.999,
+            20.001,
+            20.003,
+            20.005,
+            20.007,
+            20.009,
+            20.012
+          ],
+          "violation_count": 12,
+          "violations": [
+            {
+              "from": 3,
+              "index": 11,
+              "review": "UNVERIFIED",
+              "rule_id": "2",
+              "set_id": "nelson",
+              "to": 11
+            },
+            {
+              "from": 4,
+              "index": 12,
+              "review": "UNVERIFIED",
+              "rule_id": "2",
+              "set_id": "nelson",
+              "to": 12
+            },
+            {
+              "from": 5,
+              "index": 13,
+              "review": "UNVERIFIED",
+              "rule_id": "2",
+              "set_id": "nelson",
+              "to": 13
+            },
+            {
+              "from": 6,
+              "index": 14,
+              "review": "UNVERIFIED",
+              "rule_id": "2",
+              "set_id": "nelson",
+              "to": 14
+            },
+            {
+              "from": 12,
+              "index": 17,
+              "review": "UNVERIFIED",
+              "rule_id": "3",
+              "set_id": "nelson",
+              "to": 17
+            },
+            {
+              "from": 18,
+              "index": 18,
+              "review": "UNVERIFIED",
+              "rule_id": "1",
+              "set_id": "nelson",
+              "to": 18
+            },
+            {
+              "from": 13,
+              "index": 18,
+              "review": "UNVERIFIED",
+              "rule_id": "3",
+              "set_id": "nelson",
+              "to": 18
+            },
+            {
+              "from": 17,
+              "index": 18,
+              "review": "UNVERIFIED",
+              "rule_id": "5",
+              "set_id": "nelson",
+              "to": 18
+            },
+            {
+              "from": 19,
+              "index": 19,
+              "review": "UNVERIFIED",
+              "rule_id": "1",
+              "set_id": "nelson",
+              "to": 19
+            },
+            {
+              "from": 14,
+              "index": 19,
+              "review": "UNVERIFIED",
+              "rule_id": "3",
+              "set_id": "nelson",
+              "to": 19
+            },
+            {
+              "from": 18,
+              "index": 19,
+              "review": "UNVERIFIED",
+              "rule_id": "5",
+              "set_id": "nelson",
+              "to": 19
+            },
+            {
+              "from": 16,
+              "index": 19,
+              "review": "UNVERIFIED",
+              "rule_id": "6",
+              "set_id": "nelson",
+              "to": 19
+            }
+          ]
+        }
+      },
+      {
+        "id": "cap-weibull-skewed",
+        "label": "Unilateral True Position: Weibull MLE vs. Naive Normal",
+        "op": "workbench.cap_nonnormal",
+        "description": "Compares ISO 22514-2 percentile and Weibull MLE Ppk against naive Normal Cpk on right-skewed true-position readings.",
+        "request": {
+          "op": "workbench.cap_nonnormal",
+          "params": {
+            "preset": "unilateral_true_pos"
+          }
+        },
+        "expected_digest": "sha256:b6398bed775334b2ffd2ab7f79063fd83fdb41e2048308c8e1b268c93ca90813",
+        "expected_result": {
+          "cpk_normal": 1.3363532359994057,
+          "histogram_bins": [
+            {
+              "count": 5,
+              "density": 9.4416278271235,
+              "lower": 0.0028666624810006385,
+              "upper": 0.007279743300281448
+            },
+            {
+              "count": 8,
+              "density": 15.106604523397603,
+              "lower": 0.007279743300281448,
+              "upper": 0.011692824119562257
+            },
+            {
+              "count": 10,
+              "density": 18.883255654247,
+              "lower": 0.011692824119562257,
+              "upper": 0.016105904938843067
+            },
+            {
+              "count": 12,
+              "density": 22.6599067850964,
+              "lower": 0.016105904938843067,
+              "upper": 0.020518985758123876
+            },
+            {
+              "count": 12,
+              "density": 22.6599067850964,
+              "lower": 0.020518985758123876,
+              "upper": 0.024932066577404686
+            },
+            {
+              "count": 12,
+              "density": 22.6599067850964,
+              "lower": 0.024932066577404686,
+              "upper": 0.029345147396685495
+            },
+            {
+              "count": 12,
+              "density": 22.659906785096382,
+              "lower": 0.029345147396685495,
+              "upper": 0.03375822821596631
+            },
+            {
+              "count": 10,
+              "density": 18.883255654247,
+              "lower": 0.03375822821596631,
+              "upper": 0.03817130903524712
+            },
+            {
+              "count": 9,
+              "density": 16.9949300888223,
+              "lower": 0.03817130903524712,
+              "upper": 0.04258438985452793
+            },
+            {
+              "count": 7,
+              "density": 13.2182789579729,
+              "lower": 0.04258438985452793,
+              "upper": 0.04699747067380874
+            },
+            {
+              "count": 7,
+              "density": 13.2182789579729,
+              "lower": 0.04699747067380874,
+              "upper": 0.05141055149308955
+            },
+            {
+              "count": 4,
+              "density": 7.5533022616988,
+              "lower": 0.05141055149308955,
+              "upper": 0.05582363231237036
+            },
+            {
+              "count": 4,
+              "density": 7.5533022616988,
+              "lower": 0.05582363231237036,
+              "upper": 0.060236713131651166
+            },
+            {
+              "count": 3,
+              "density": 5.664976696274109,
+              "lower": 0.060236713131651166,
+              "upper": 0.06464979395093197
+            },
+            {
+              "count": 2,
+              "density": 3.7766511308494,
+              "lower": 0.06464979395093197,
+              "upper": 0.06906287477021278
+            },
+            {
+              "count": 1,
+              "density": 1.8883255654247,
+              "lower": 0.06906287477021278,
+              "upper": 0.07347595558949359
+            },
+            {
+              "count": 1,
+              "density": 1.8883255654247,
+              "lower": 0.07347595558949359,
+              "upper": 0.0778890364087744
+            },
+            {
+              "count": 1,
+              "density": 1.8883255654247,
+              "lower": 0.0778890364087744,
+              "upper": 0.08230211722805521
+            }
+          ],
+          "mean_mm": 0.03180446335484504,
+          "normal_misleads": true,
+          "normal_negative_tail_pct": 3.076186926280137,
+          "p0135_mm": 0.0030737305280682213,
+          "p50_mm": 0.02968451757729,
+          "p99865_mm": 0.08125010421615557,
+          "pdf_curves": [
+            [
+              0.0011979166666666666,
+              2.0402026340484474,
+              4.647242605395826
+            ],
+            [
+              0.0035937499999999997,
+              5.848622250348756,
+              5.928535291260524
+            ],
+            [
+              0.005989583333333333,
+              9.408715568961915,
+              7.414539254021941
+            ],
+            [
+              0.008385416666666666,
+              12.672361225610759,
+              9.090873674847243
+            ],
+            [
+              0.01078125,
+              15.579377299683143,
+              10.927272462044169
+            ],
+            [
+              0.013177083333333332,
+              18.077542214209807,
+              12.876641833760349
+            ],
+            [
+              0.015572916666666664,
+              20.128144994758987,
+              14.875725461879139
+            ],
+            [
+              0.01796875,
+              21.708189870092767,
+              16.847613402485155
+            ],
+            [
+              0.020364583333333332,
+              22.810973184524848,
+              18.706102806690353
+            ],
+            [
+              0.022760416666666665,
+              23.445540966121527,
+              20.361648698691074
+            ],
+            [
+              0.025156249999999998,
+              23.635288009145803,
+              21.728375529159045
+            ],
+            [
+              0.02755208333333333,
+              23.41590624838014,
+              22.731404577065543
+            ],
+            [
+              0.029947916666666668,
+              22.8328819127575,
+              23.313634294557264
+            ],
+            [
+              0.03234375,
+              21.93873807573118,
+              23.441121320878928
+            ],
+            [
+              0.03473958333333333,
+              20.790209984542134,
+              23.106357070562368
+            ],
+            [
+              0.037135416666666664,
+              19.44552209642668,
+              22.328999963511855
+            ],
+            [
+              0.03953125,
+              17.961908792566494,
+              21.15396397969121
+            ],
+            [
+              0.04192708333333333,
+              16.39348759845471,
+              19.647122043691397
+            ],
+            [
+              0.04432291666666666,
+              14.789557387557226,
+              17.889195909074413
+            ],
+            [
+              0.046718749999999996,
+              13.193357543442424,
+              15.968620222028798
+            ],
+            [
+              0.04911458333333333,
+              11.641290161297368,
+              13.974254850937706
+            ],
+            [
+              0.05151041666666666,
+              10.162578281769111,
+              11.988769797661886
+            ],
+            [
+              0.053906249999999996,
+              8.77931036516218,
+              10.08336011859227
+            ],
+            [
+              0.05630208333333333,
+              7.5068054838608465,
+              8.314203105097684
+            ],
+            [
+              0.058697916666666655,
+              6.354225083861349,
+              6.720795424608954
+            ],
+            [
+              0.061093749999999995,
+              5.325355094528371,
+              5.326052185502227
+            ],
+            [
+              0.06348958333333334,
+              4.4194856535795495,
+              4.137851053002708
+            ],
+            [
+              0.06588541666666665,
+              3.6323234861956477,
+              3.151584709600295
+            ],
+            [
+              0.06828124999999999,
+              2.9568826423200294,
+              2.3532486095590026
+            ],
+            [
+              0.07067708333333333,
+              2.3843114945330877,
+              1.7226273239138923
+            ],
+            [
+              0.07307291666666665,
+              1.9046264156621575,
+              1.236230765131824
+            ],
+            [
+              0.07546875,
+              1.5073343993039092,
+              0.8697460357807539
+            ],
+            [
+              0.07786458333333333,
+              1.1819373306944052,
+              0.599887846561777
+            ],
+            [
+              0.08026041666666665,
+              0.9183192040655735,
+              0.40563214471736586
+            ],
+            [
+              0.08265624999999999,
+              0.7070241109896784,
+              0.26889291485201033
+            ],
+            [
+              0.08505208333333333,
+              0.5394372991379274,
+              0.17474753130939868
+            ],
+            [
+              0.08744791666666665,
+              0.4078841908580619,
+              0.11133390294953228
+            ],
+            [
+              0.08984375,
+              0.305663232758812,
+              0.0695390116663627
+            ],
+            [
+              0.09223958333333333,
+              0.2270281556558043,
+              0.04258084627866986
+            ],
+            [
+              0.09463541666666665,
+              0.1671340079740025,
+              0.02556140716512418
+            ],
+            [
+              0.09703124999999999,
+              0.12195951528825988,
+              0.015043189372054941
+            ],
+            [
+              0.09942708333333333,
+              0.08821620244221223,
+              0.008679201715173904
+            ],
+            [
+              0.10182291666666665,
+              0.06325252596267762,
+              0.004909127776571916
+            ],
+            [
+              0.10421875,
+              0.044959177185348295,
+              0.00272215960650508
+            ],
+            [
+              0.10661458333333333,
+              0.03167984726525379,
+              0.0014798153545865593
+            ],
+            [
+              0.10901041666666665,
+              0.022130160166925338,
+              0.0007886533784182234
+            ],
+            [
+              0.11140624999999998,
+              0.01532620371125322,
+              0.00041204960464635956
+            ],
+            [
+              0.11380208333333333,
+              0.010523115744427216,
+              0.00021105591609911167
+            ]
+          ],
+          "ppk_percentile": 1.3636125758668753,
+          "ppk_weibull": 1.0976082414220414,
+          "ppm_normal": 30.49493883933163,
+          "ppm_weibull": 552.5236048687549,
+          "preset": "unilateral_true_pos",
+          "sample_count": 120,
+          "sd_mm": 0.01701035694457292,
+          "skewness": 0.5791988272975441,
+          "standard_ref": "ISO 22514-2:2017; AIAG SPC",
+          "title": "True Position (Right-Skewed Rayleigh/Weibull k=1.9, USL 0.100 mm)",
+          "usl_mm": 0.1,
+          "verdict": "MARGINAL",
+          "weibull_p0135_mm": 0.0012492684447521112,
+          "weibull_p50_mm": 0.029803205797518474,
+          "weibull_p99865_mm": 0.09375753080471397,
+          "weibull_scale_mm": 0.035906426520557574,
+          "weibull_shape_k": 1.9673230194116174
+        }
+      }
+    ]
+  },
+  "cli_example": "echo '{\"op\":\"workbench.msa_grr\",\"params\":{\"preset\":\"capable_cmm_bore\"}}' | cargo run -q -p fid-guide-wasm"
+}
