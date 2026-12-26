@@ -37,6 +37,9 @@ NON_RUST_PREFIXES = (
     "research/",
     "generated/",
     "site/",
+    # Field Guide JSON content is consumed solely by site/build.py and
+    # tools/tests/test_guide.py, gated unconditionally by required workflow site.yml.
+    "guide/",
     "community/",
 )
 NON_RUST_FILES = frozenset(
@@ -50,6 +53,9 @@ NON_RUST_FILES = frozenset(
         "ATTRIBUTION.md",
         "LICENSE.md",
         ".gitignore",
+        # Run unconditionally on every PR with FID_GUIDE_REQUIRE_WASM=1 by required
+        # workflow site.yml; all other tools/** paths remain in FULL_MODE_PREFIXES.
+        "tools/tests/test_guide.py",
     }
 )
 
@@ -262,6 +268,17 @@ def closure(seeds: set[str], edges: dict[str, set[str]]) -> set[str]:
 
 
 def is_non_rust_path(path: str) -> bool:
+    """Return True only for canonical relative non-Rust paths; fail closed otherwise."""
+    if (
+        not path
+        or path.startswith("/")
+        or path.endswith("/")
+        or "\\" in path
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in path)
+    ):
+        return False
+    if any(seg in ("", ".", "..") for seg in path.split("/")):
+        return False
     if path in NON_RUST_FILES:
         return True
     return any(path.startswith(p) for p in NON_RUST_PREFIXES)
