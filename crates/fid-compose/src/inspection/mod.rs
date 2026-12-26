@@ -35,7 +35,7 @@ use fid_report::{
 };
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
-pub use reports::CaptureIndex;
+pub use reports::{CaptureIndex, CaptureLoader};
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -49,8 +49,8 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     /// Series definitions at the host's inspection head, by project namespace.
     pub chart_series: BTreeMap<Uuid, BTreeMap<chart::SeriesRef, chart::ChartType>>,
-    /// Trusted view and snapshot references for one open project head.
-    pub captures: Option<CaptureIndex>,
+    /// The trusted VIZ reader resolves captures at each call's project head.
+    pub captures: Option<Arc<CaptureLoader>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
     /// Trusted project and saved-query sources. The loader sees the pinned

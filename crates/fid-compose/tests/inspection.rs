@@ -100,6 +100,7 @@ fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index()
     use fid_report::blocks::view::{store::ManifestLinks, ViewPayload};
     use fid_store::cas::{BlobStore, PutOpts};
     use fid_types::Digest;
+    use std::sync::{Arc, Mutex};
     fn parse_manifest(raw: &[u8]) -> Option<ManifestLinks> {
         let data = fid_canon::parse(raw).ok()?;
         Some(ManifestLinks {
@@ -114,13 +115,29 @@ fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index()
     let fixture = fid_canon::parse(include_bytes!("../../../fixtures/rpt/model/bracket_views/V1.json")).unwrap();
     let field = |key| text_at(&fixture, &[key]).unwrap();
     let id = Uuid::parse(&field("view")).unwrap();
-    let initial = fid_report::bind::view_block_payload(id, None).unwrap().value().clone();
+    let headers = || common::journal_headers(&base.join("p"));
+    let before_add = headers();
+    let caption = "é".repeat(128);
+    let long = fid_report::bind::view_block_payload(id, Some(&format!("{caption}x"))).unwrap();
+    let refused = call(
+        &base,
+        Inputs::default(),
+        "report.add_block@1",
+        obj(&[
+            ("report", report.clone()),
+            ("page", page.clone()),
+            ("kind", s("view")),
+            ("payload", long.value().clone()),
+        ]),
+    );
+    assert_eq!(refused.outcome, Outcome::Failed);
+    assert_eq!(headers(), before_add);
+    let initial = fid_report::bind::view_block_payload(id, Some(&caption)).unwrap().value().clone();
     let added = run(
         &base,
         "report.add_block@1",
         obj(&[("report", report.clone()), ("page", page), ("kind", s("view")), ("payload", initial.clone())]),
     );
-    let headers = || common::journal_headers(&base.join("p"));
     let before = headers();
     let cas = BlobStore::open_existing(&base.join("p").join(fid_store::layout::BLOBS_DIR)).unwrap();
     let put = |bytes: &[u8]| cas.put(bytes, PutOpts::default()).unwrap();
@@ -137,34 +154,56 @@ fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index()
         addresses: [state, image, manifest].into_iter().map(|a| (a.digest(), a)).collect(),
         parse_manifest,
     };
-    let set = |captures| {
-        call(
-            &base,
-            Inputs { captures: Some(captures), ..Inputs::default() },
-            "report.set_view_block@1",
-            obj(&[
-                ("report", report.clone()),
-                ("block", s(&text_at(&added, &["block_id"]).unwrap())),
-                ("view", s(&id.to_string())),
-                ("snapshot", s(image.digest().as_str())),
-                ("caption", s("Bracket")),
-            ]),
-        )
+    let params = |caption| {
+        obj(&[
+            ("report", report.clone()),
+            ("block", s(&text_at(&added, &["block_id"]).unwrap())),
+            ("view", s(&id.to_string())),
+            ("snapshot", s(image.digest().as_str())),
+            ("caption", s(caption)),
+        ])
     };
-    let mut stale = index.clone();
-    stale.head = fid_journal::GENESIS_PREV;
-    assert_ne!(set(stale).outcome, Outcome::Committed);
+    let cmd = "report.set_view_block@1";
     let mut corrupt = index.clone();
     corrupt.addresses.insert(image.digest(), state);
-    assert_ne!(set(corrupt).outcome, Outcome::Committed);
+    let inputs = Inputs { captures: Some(Arc::new(move |_, _| Some(Arc::new(corrupt.clone())))), ..Inputs::default() };
+    assert_eq!(call(&base, inputs, cmd, params("Corrupt")).outcome, Outcome::Failed);
     assert_eq!(headers(), before);
-    let edited = set(index);
-    assert_eq!(edited.outcome, Outcome::Committed, "{edited:?}");
-    assert_eq!(headers().len(), before.len() + 1);
+    {
+        let published = Arc::new(Mutex::new(index));
+        let source = published.clone();
+        let inputs = Inputs {
+            captures: Some(Arc::new(move |namespace, _| {
+                assert_eq!(namespace, project);
+                Some(Arc::new(source.lock().unwrap().clone()))
+            })),
+            ..Inputs::default()
+        };
+        let mut host = InProcessHost::with_host(
+            plain_host(),
+            PortKind::Cli,
+            roots("work", "export", &base),
+            Composition::workspace().unwrap().with_inspection(inputs),
+        )
+        .unwrap();
+        host.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        let mut session = tracker(host.into_transport());
+        let edited = send(&mut session, cmd, params("First"));
+        assert_eq!(edited.outcome, Outcome::Committed, "{edited:?}");
+        assert_eq!(send(&mut session, cmd, params("Stale")).outcome, Outcome::Failed);
+        let hash = Digest::parse(edited.journal_entry_hash.as_deref().unwrap()).unwrap();
+        published.lock().unwrap().head = fid_canon::Digest(hash.to_bytes());
+        let next = send(&mut session, cmd, params("Second"));
+        assert_eq!(next.outcome, Outcome::Committed, "{next:?}");
+    }
+    assert_eq!(headers().len(), before.len() + 2);
     let pinned = ViewPayload::from_value(&first_payload(&base, &report)).unwrap();
+    assert_eq!(pinned.caption.unwrap().untrusted_value().as_str(), "Second");
     assert_eq!(pinned.view_digest, state.digest());
     assert_eq!(pinned.manifest_digest, manifest.digest());
     assert_eq!(pinned.snapshot_digest, image.digest());
+    run(&base, "journal.undo@1", obj(&[]));
+    assert_eq!(text_at(&first_payload(&base, &report), &["caption"]).as_deref(), Some("First"));
     run(&base, "journal.undo@1", obj(&[]));
     assert_eq!(first_payload(&base, &report), initial);
     std::fs::remove_dir_all(base).unwrap();

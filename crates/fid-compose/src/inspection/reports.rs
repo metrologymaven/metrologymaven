@@ -26,17 +26,20 @@ pub struct CaptureIndex {
     pub addresses: BTreeMap<Digest, Address>,
     pub parse_manifest: fn(&[u8]) -> Option<ManifestLinks>,
 }
+/// Fetch the index for this project and head. The returned identity is
+/// checked independently before any address is read.
+pub type CaptureLoader = dyn Fn(Uuid, fid_canon::Digest) -> Option<Arc<CaptureIndex>> + Send + Sync;
+
 fn with_views<T>(
     a: &Adapter,
     state: &dyn StateView,
     check: impl FnOnce(&ProjectViews<'_>) -> Result<T, BusError>,
 ) -> Result<T, BusError> {
     let missing = || bad("report.view_not_found");
-    let index = a
-        .inputs
-        .captures
-        .as_ref()
-        .filter(|index| index.project == a.namespace && index.head == state.head())
+    let load = a.inputs.captures.as_ref().ok_or_else(missing)?;
+    let head = state.head();
+    let index = load(a.namespace, head)
+        .filter(|index| index.project == a.namespace && index.head == head)
         .ok_or_else(missing)?;
     let root = a.project_root.as_ref().ok_or_else(missing)?;
     let cas = BlobStore::open_existing(&root.join(fid_store::layout::BLOBS_DIR)).map_err(|_| missing())?;
@@ -202,8 +205,7 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
         // A reference-only view can be pinned later. Never accept caller-
         // supplied state or manifest digests without verifying the capture.
         let raw = field(args, "payload")?;
-        if view::ViewPayload::is_pinned(raw) {
-            let pin = view::ViewPayload::from_value(raw).map_err(invalid)?;
+        if let Some(pin) = view::ViewPayload::for_add(raw).map_err(invalid)? {
             with_views(a, view, |artifacts| {
                 if artifacts.verify(&pin.view_id, &pin.snapshot_digest) != Some((pin.view_digest, pin.manifest_digest))
                 {

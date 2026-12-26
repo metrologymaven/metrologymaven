@@ -51,8 +51,22 @@ pub struct ViewPayload {
 impl ViewPayload {
     /// Any pin requires the full, closed schema. A damaged pinned payload
     /// cannot silently fall back to the old reference-only resolution.
-    pub fn is_pinned(value: &CValue) -> bool {
+    pub(crate) fn is_pinned(value: &CValue) -> bool {
         matches!(value, CValue::Obj(o) if ["view_digest", "snapshot_digest", "manifest_digest"].iter().any(|k| o.contains_key(*k)))
+    }
+
+    /// Live additions use the current caption rules even for reference-only
+    /// blocks. Historical reference-only documents use the original kind
+    /// validator during replay and remain readable.
+    pub fn for_add(value: &CValue) -> Result<Option<Self>, PayloadError> {
+        if Self::is_pinned(value) {
+            return Self::from_value(value).map(Some);
+        }
+        let CValue::Obj(fields) = value else { return Err(PayloadError::new("", "not_object")) };
+        if let Some(CValue::Str(text)) = fields.get("caption") {
+            caption(text)?;
+        }
+        Ok(None)
     }
 
     /// Preserve the view block's existing string-or-null caption on the wire.
