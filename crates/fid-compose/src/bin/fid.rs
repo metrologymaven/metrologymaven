@@ -34,6 +34,7 @@ const MCP_HELP: &str = "\
 fid mcp: Model Context Protocol host subcommand (AUTO.MCP)
 
 USAGE:
+    fid mcp [--server PROFILE] [--print-profile]    Serve the workspace over stdio (default core)
     fid mcp --help    Print this help
 ";
 
@@ -103,17 +104,11 @@ fn main() -> ExitCode {
                 fid_cli::ctrl::run(&rest, &env, &mut stdout, &mut stderr).into()
             }
             "mcp" => {
-                if rest.is_empty() || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
+                if matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
                     print!("{MCP_HELP}");
                     ExitCode::SUCCESS
                 } else {
-                    let msg = format!("unknown mcp option `{}`", rest[0]);
-                    if rest.iter().any(|a| a == "--json") {
-                        emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &msg, None))
-                    } else {
-                        eprintln!("error: {msg}");
-                        Fx::Usage.into()
-                    }
+                    mcp(&rest)
                 }
             }
             other => {
@@ -131,6 +126,45 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// The workspace profile is resolved against the registry used by the authenticated MCP
+/// port. External index files belong to the standalone server, never this attached host.
+fn mcp(args: &[String]) -> ExitCode {
+    let usage = |message: &str| {
+        if args.iter().any(|a| a == "--json") {
+            emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, message, None))
+        } else {
+            eprintln!("error: {message}");
+            Fx::Usage.into()
+        }
+    };
+    let options = match fid_mcp::profiles::parse_server_args(args) {
+        Ok(options) if options.profiles_index.is_none() => options,
+        Ok(_) => return usage("this host requires its workspace profile index"),
+        Err(e) => return usage(&e.to_string()),
+    };
+    let host = match InProcessHost::for_process(fid_bus_api::PortKind::Mcp) {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Fx::Internal.into();
+        }
+    };
+    let mut session = match host.into_mcp(options.server.as_deref()) {
+        Ok(session) => session,
+        Err(e) => return usage(&e.to_string()),
+    };
+    if options.print_profile {
+        let profile = session.profile();
+        println!("profile={} served={} front_door={}", profile.name, profile.served.len(), profile.front_door.len());
+        return ExitCode::SUCCESS;
+    }
+    if let Err(e) = session.serve_stdio_live(std::io::stdin(), std::io::stdout().lock(), Duration::from_millis(5)) {
+        eprintln!("error: {e}");
+        return Fx::Internal.into();
+    }
+    ExitCode::SUCCESS
 }
 
 /// The deadline of one command. A call in this process has answered when it returns, so this only

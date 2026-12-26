@@ -30,11 +30,19 @@ const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON, THERMAL_JSON, THERMAL_NO_SCAL
 pub struct Commands {
     manifest: ManifestInForce,
     index: OnceLock<Result<Registry, String>>,
+    disclosure: OnceLock<Result<crate::disclosure::Discovery, String>>,
 }
 
 impl Commands {
     pub fn new(manifest: ManifestInForce) -> Commands {
-        Commands { manifest, index: OnceLock::new() }
+        Commands { manifest, index: OnceLock::new(), disclosure: OnceLock::new() }
+    }
+
+    pub(crate) fn discovery(&self) -> Result<&crate::disclosure::Discovery, BusError> {
+        self.disclosure
+            .get_or_init(|| crate::disclosure::Discovery::build(self.manifest.bytes()))
+            .as_ref()
+            .map_err(|e| failed(e))
     }
 
     fn index(&self) -> Result<&Registry, BusError> {
@@ -164,6 +172,20 @@ pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result
             (fid_registry::manifest::SHOW_MANIFEST, read(show)),
         ],
     )
+}
+
+/// Progressive disclosure is a read on the same bus, with a project or without one.
+pub(crate) fn disclosure(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result<(), BusError> {
+    let defs = fid_registry_build::mcp_defs().map_err(|e| failed(&e))?;
+    let handlers = fid_mcp::disclosure::DISCLOSURE_COMMANDS
+        .into_iter()
+        .map(|id| {
+            let commands = Arc::clone(commands);
+            let read: ReadFn = Box::new(move |params, _| commands.discovery()?.read(id, params));
+            (id, read)
+        })
+        .collect();
+    register(set, defs, handlers)
 }
 
 // ------------------------------------------------------------------ uncertainty contributors

@@ -1385,7 +1385,7 @@ fn live_binary_fid_mcp_stdio_e2e() {
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"id":2,"jsonrpc":"2.0","method":"ping"}
 {"id":3,"jsonrpc":"2.0","method":"tools/list","params":{}}
-{"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"principal":"human:alice"},"name":"tools_list_domains"}}
+{"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"principal":"human:alice"},"name":"tools_search_tools"}}
 "#,
             )
             .unwrap();
@@ -1421,25 +1421,15 @@ fn live_binary_fid_mcp_stdio_e2e() {
     // 2. ping
     assert_eq!(obj_get(&msgs[1], "result"), &CValue::Obj(BTreeMap::new()));
 
-    // 3. tools/list has the 6 core tools_* front-door tools
+    // 3. The bootstrap server only advertises the four implemented disclosure tools.
     let CValue::Arr(tools) = obj_get(obj_get(&msgs[2], "result"), "tools") else { panic!("tools array") };
     let names: Vec<&str> = tools.iter().map(|t| as_str(obj_get(t, "name"))).collect();
-    assert_eq!(
-        names,
-        [
-            "tools_describe_tool",
-            "tools_enable_tools",
-            "tools_get_workflow",
-            "tools_invoke_readonly",
-            "tools_list_domains",
-            "tools_search_tools",
-        ]
-    );
+    assert_eq!(names, ["tools_describe_tool", "tools_enable_tools", "tools_invoke_readonly", "tools_search_tools"]);
 
-    // 4. tools/call over NoBusTransport -> honest not_run + warning for dropped `principal`
+    // 4. A local read still warns about the dropped principal even without a bus.
     let call_res = obj_get(&msgs[3], "result");
-    assert!(as_bool(obj_get(call_res, "isError")));
-    assert_eq!(as_str(obj_get(obj_get(call_res, "structuredContent"), "outcome")), "not_run");
+    assert!(!as_bool(obj_get(call_res, "isError")));
+    assert_eq!(as_str(obj_get(obj_get(call_res, "structuredContent"), "outcome")), "computed");
     let CValue::Arr(warns) = obj_get(obj_get(call_res, "_meta"), "warnings") else { panic!("warnings array") };
     assert_eq!(warns.len(), 1);
     assert!(as_str(&warns[0]).contains("`principal`"));
@@ -2401,7 +2391,7 @@ fn iter4_fix1_unicode_invisible_combining_and_acronym_bypass_blocked_in_session_
             args.insert((*key).to_string(), CValue::Str("human:alice".to_string()));
             let mut params = BTreeMap::new();
             params.insert("arguments".to_string(), CValue::Obj(args));
-            params.insert("name".to_string(), CValue::Str("tools_list_domains".to_string()));
+            params.insert("name".to_string(), CValue::Str("tools_search_tools".to_string()));
             let mut req = BTreeMap::new();
             req.insert("id".to_string(), CValue::Num((idx + 100) as f64));
             req.insert("jsonrpc".to_string(), CValue::Str("2.0".to_string()));
@@ -3933,7 +3923,7 @@ fn iter6_fix2_symmetric_override_prefix_stripped_in_session_and_live_binary() {
             args.insert((*key).to_string(), CValue::Str("human:alice".to_string()));
             let mut p = BTreeMap::new();
             p.insert("arguments".to_string(), CValue::Obj(args));
-            p.insert("name".to_string(), CValue::Str("tools_list_domains".to_string()));
+            p.insert("name".to_string(), CValue::Str("tools_search_tools".to_string()));
             let mut r = BTreeMap::new();
             r.insert("id".to_string(), CValue::Num((idx + 200) as f64));
             r.insert("jsonrpc".to_string(), CValue::Str("2.0".to_string()));
@@ -3944,7 +3934,7 @@ fn iter6_fix2_symmetric_override_prefix_stripped_in_session_and_live_binary() {
         }
         stdin
             .write_all(
-                br#"{"id":999,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"override_deprecated":true},"name":"tools_list_domains"}}
+                br#"{"id":999,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"override_deprecated":true},"name":"tools_search_tools"}}
 "#,
             )
             .unwrap();

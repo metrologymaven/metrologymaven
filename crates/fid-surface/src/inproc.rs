@@ -183,7 +183,17 @@ fn failed_envelope(command: &CommandId, e: &ApiError) -> Envelope {
     if e.code() == HIDDEN_COMMAND {
         return hidden_as_unknown_major(command);
     }
-    failed_body(id, e.code(), e.reason(), e.stage(), e.detail())
+    let mut env = failed_body(id, e.code(), e.reason(), e.stage(), e.detail());
+    // Domain failures carried by the closed bus error catalogue. Only a disclosure
+    // handler may issue them, never the resolver, validator or session.
+    if let (ApiStage::Handler, Some(error)) = (e.stage(), &mut env.error) {
+        match (id, e.code(), e.reason()) {
+            ("tools.enable_tools@1", "precondition", "capability_missing") => error.code = ErrorCode::NoMcpSession,
+            ("tools.search_tools@1", "validation", "bad_token") => error.code = ErrorCode::BadCursor,
+            _ => {}
+        }
+    }
+    env
 }
 
 fn failed_body(id: &str, code: &str, reason: &str, stage: ApiStage, message: &str) -> Envelope {

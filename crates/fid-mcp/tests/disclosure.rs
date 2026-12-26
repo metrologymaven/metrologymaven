@@ -609,41 +609,15 @@ fn registry_projection_profiles_and_taint_schema_proof() {
     .expect("all 4 disclosure defs must pass full CommandTable::build (including lifecycle & schemas)");
     assert!(bus_table.compile_errors().is_empty(), "{:?}", bus_table.compile_errors());
 
-    // Add tools.list_domains@1 and tools.get_workflow@1 so CORE_PROFILE_TOML resolves cleanly.
-    let mut all_defs = parsed_defs.clone();
-    all_defs.push(make_def(
-        "tools.list_domains",
-        "List domains",
-        "List domains.",
-        "R0",
-        "exposed",
-        &["cli", "mcp", "python"],
-        false,
-        &[],
-        json(r#"{"properties":{},"type":"object"}"#),
-        json(r#"{"type":"object"}"#),
-    ));
-    all_defs.push(make_def(
-        "tools.get_workflow",
-        "Get workflow",
-        "Get workflow.",
-        "R0",
-        "exposed",
-        &["cli", "mcp", "python"],
-        false,
-        &[],
-        json(r#"{"properties":{},"type":"object"}"#),
-        json(r#"{"type":"object"}"#),
-    ));
-    let manifest_bytes = manifest_of(&all_defs);
+    let manifest_bytes = manifest_of(&parsed_defs);
     let proj = project(&manifest_bytes).expect("fid_surface::project succeeds");
     let emitted = emit(&proj).expect("fid_mcp::emit succeeds");
-    assert_eq!(emitted.tools.len(), 6);
+    assert_eq!(emitted.tools.len(), 4);
 
     let core_spec = parse_profile_bytes("core.toml", CORE_PROFILE_TOML.as_bytes()).expect("embedded core.toml valid");
     let index = resolve_profiles(&proj, &[core_spec]).expect("CORE_PROFILE_TOML resolves against real disclosure defs");
     let core = index.select(None).unwrap();
-    assert_eq!(core.front_door.len(), 6);
+    assert_eq!(core.front_door.len(), 4);
 
     // Verify tools_describe_tool output is NEVER corrupted by taint_envelope (nested input_schema / output_schema)!
     let (_p, catalog, idx) = build_disclosure_bundle();
@@ -731,25 +705,34 @@ fn core_reg_val_export_and_workspace_describe_tool_self_validation() {
         .expect("standalone export_with(&geo_frame) must succeed");
     assert_eq!(geo_exported.definitions.len(), 4);
 
-    // 2. Full workspace (`fid_registry_build::SOURCES`) + 4 AUTO.MCP.DISC commands against
-    //    `workspace_catalogue()`: CORE.REG.VAL validate_with + manifest export_with.
+    // 2. The unmodified workspace SOURCES must already include all four declarations.
     let ws_cat = fid_registry_build::workspace_catalogue().expect("workspace_catalogue");
-    let mut merged_decls = fid_registry_build::declarations(&fid_registry_build::SOURCES).expect("workspace SOURCES");
+    let merged_decls = fid_registry_build::declarations(&fid_registry_build::SOURCES).expect("workspace SOURCES");
     let ws_count = merged_decls.len();
     assert!(ws_count >= 100, "expected full workspace SOURCES catalog, got {ws_count}");
-    merged_decls.extend(disc_decls);
+    for decl in disc_decls {
+        assert!(merged_decls.contains(&decl), "missing disclosure declaration: {decl:?}");
+    }
 
     let merged_errors = fid_registry::validate::validate_with(&merged_decls, &Limits::default(), &ws_cat);
     assert!(merged_errors.is_empty(), "workspace + disclosure validate_with failed: {merged_errors:?}");
     let ws_exported = fid_registry::manifest::export_with(&merged_decls, &ws_cat)
         .expect("workspace + disclosure export_with(&workspace_catalogue) must succeed");
-    assert_eq!(ws_exported.definitions.len(), ws_count + 4);
+    assert_eq!(ws_exported.definitions.len(), ws_count);
 
     // 3. Project the exported canonical manifest and verify EVERY resulting McpTool::to_value()
     //    self-validates against `tools.describe_tool@1`'s compiled `result_schema` and remains
     //    untainted with balanced text delimiters under `taint_envelope`.
     let proj = project(&ws_exported.bytes).expect("fid_surface::project on exported workspace + disclosure manifest");
-    let emitted = emit(&proj).expect("fid_mcp::emit on workspace + disclosure projection");
+    for id in fid_mcp::disclosure::DISCLOSURE_COMMANDS {
+        let command = proj.commands.iter().find(|c| c.command_id.as_str() == id).expect("workspace projection");
+        let name = id.strip_prefix("tools.").unwrap().strip_suffix("@1").unwrap();
+        assert_eq!(command.py_module, "fiducial.tools");
+        assert_eq!(command.py_name, name);
+        assert!(command.exposure.iter().any(|s| s == "python"));
+        assert_eq!(command.params.iter().any(|p| p.name == "server"), id != CMD_ENABLE_TOOLS);
+    }
+    let emitted = emit(&proj).expect("fid_mcp::emit on workspace disclosure projection");
     assert!(emitted.tools.len() >= 100, "expected >= 100 emitted MCP tools, got {}", emitted.tools.len());
 
     let describe_def = &disc_defs[0];
@@ -2194,9 +2177,9 @@ fn live_binary_fid_mcp_disclosure_stdio_e2e() {
     let msgs = parse_jsonl(&output.stdout);
     assert_eq!(msgs.len(), 8, "expected 8 responses (no extra list_changed for already-enabled front-door tool)");
 
-    // id 2: tools/list has all 6 front-door tools.
+    // id 2: tools/list has all four front-door tools.
     let CValue::Arr(tools) = obj_get(obj_get(&msgs[1], "result"), "tools") else { panic!("tools") };
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 4);
 
     // id 3: tools_search_tools { keyword: "enable" } finds tools.enable_tools@1 with enabled: true.
     let s_sc = obj_get(obj_get(&msgs[2], "result"), "structuredContent");

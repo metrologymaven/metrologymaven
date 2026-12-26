@@ -670,6 +670,24 @@ impl<'a> StandaloneDisclosure<'a> {
         no_mcp_session_envelope()
     }
 
+    /// Validate a standalone dispatcher call without borrowing a transport. Composition
+    /// can then issue the read on the original port, after the bus releases the outer call.
+    pub fn prepare_readonly(&self, args: &CValue) -> Result<(&CatalogEntry, CValue), Box<Envelope>> {
+        let (target, inner_args) = match resolve_invoke_readonly(self.catalog, self.profile, args) {
+            ReadonlyTarget::Allowed { entry, inner_args } => (entry, inner_args),
+            ReadonlyTarget::Rejected(env) => return Err(env),
+        };
+        if is_disclosure_command(target.tool.command.as_str())
+            && matches!(&inner_args, CValue::Obj(map) if map.contains_key("server"))
+        {
+            return Err(Box::new(validation_err(CMD_INVOKE_READONLY, "nested tools cannot switch server profiles")));
+        }
+        let (cleaned_args, _) = strip_override_args_for_schema(&inner_args, Some(target.effective_params_schema()));
+        admit(RootsPrincipalKind::Agent, &target.projection, &cleaned_args)
+            .map_err(|err| Box::new(err.to_envelope(target.tool.command.as_str())))?;
+        Ok((target, cleaned_args))
+    }
+
     /// Runs `tools.invoke_readonly@1` outside an MCP session through the same visibility gate,
     /// R0/R1 check, schema-aware override sanitizer, raw-path `admit` gate, bus adapter, post-call
     /// invariant audit check, and C6 tainting as MCP (`REQ-AUTO.MCP.DISC-005`, `-006`, `-009`).
@@ -680,17 +698,10 @@ impl<'a> StandaloneDisclosure<'a> {
         bus: &mut dyn McpBus,
         audit: &mut dyn AuditSink,
     ) -> Envelope {
-        let (target, inner_args) = match resolve_invoke_readonly(self.catalog, self.profile, args) {
-            ReadonlyTarget::Allowed { entry, inner_args } => (entry, inner_args),
-            ReadonlyTarget::Rejected(env) => return *env,
+        let (target, cleaned_args) = match self.prepare_readonly(args) {
+            Ok(target) => target,
+            Err(env) => return *env,
         };
-
-        let (cleaned_args, _warnings) =
-            strip_override_args_for_schema(&inner_args, Some(target.effective_params_schema()));
-
-        if let Err(root_err) = admit(RootsPrincipalKind::Agent, &target.projection, &cleaned_args) {
-            return root_err.to_envelope(target.tool.command.as_str());
-        }
 
         match target.tool.command.as_str() {
             CMD_SEARCH_TOOLS => return self.search_tools(&cleaned_args),
@@ -800,6 +811,7 @@ fn search_tools_def() -> CValue {
         (
             "properties",
             obj([
+                ("server", obj([("type", s("string"))])),
                 ("cursor", obj([("type", strs(&["string", "null"]))])),
                 ("domain", obj([("type", strs(&["string", "null"]))])),
                 ("keyword", obj([("type", strs(&["string", "null"])), ("x-untrusted", CValue::Bool(true))])),
@@ -850,7 +862,7 @@ fn search_tools_def() -> CValue {
 fn describe_tool_def() -> CValue {
     let params_schema = obj([
         ("additionalProperties", CValue::Bool(false)),
-        ("properties", obj([("command", obj([("type", s("string"))]))])),
+        ("properties", obj([("command", obj([("type", s("string"))])), ("server", obj([("type", s("string"))]))])),
         ("required", strs(&["command"])),
         ("type", s("object")),
     ]);
@@ -928,7 +940,11 @@ fn invoke_readonly_def() -> CValue {
         ("additionalProperties", CValue::Bool(false)),
         (
             "properties",
-            obj([("args", obj([("type", strs(&["object", "null"]))])), ("command", obj([("type", s("string"))]))]),
+            obj([
+                ("args", obj([("type", strs(&["object", "null"]))])),
+                ("command", obj([("type", s("string"))])),
+                ("server", obj([("type", s("string"))])),
+            ]),
         ),
         ("required", strs(&["command"])),
         ("type", s("object")),

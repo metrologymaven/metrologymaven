@@ -26,9 +26,6 @@ use std::io::{self, Read as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// Extra front-door placeholder commands retained alongside the 4 real `AUTO.MCP.DISC` definitions.
-const EXTRA_EMBEDDED_COMMANDS: &str = r#"[{"algorithms":[],"definition_digest":"sha256:d1863a6511be1dbcd648d935bea786f89d619d3a2902dcaec9453159161fc9bf","description":"Fetch a named metrology workflow guide.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.get_workflow","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Get workflow","undo":"not_undoable","web":"available"},{"algorithms":[],"definition_digest":"sha256:3462a29140fe42b5fc701861685a4aac41554039a84b00f14cbf7d43b564bd90","description":"List command domains served by this profile.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.list_domains","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"List domains","undo":"not_undoable","web":"available"}]"#;
-
 /// Live poll interval for pumping active job updates while stdin is idle.
 const LIVE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
@@ -70,23 +67,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
 }
 
 fn build_embedded_bundle() -> Result<(Projection, SessionCatalog), String> {
-    let mut cmds = manifest_command_values();
-    let extras = fid_canon::parse(EXTRA_EMBEDDED_COMMANDS.as_bytes())
-        .map_err(|e| format!("embedded_manifest: invalid extras JSON ({})", e.code()))?;
-    if let CValue::Arr(extra_items) = extras {
-        cmds.extend(extra_items);
-    }
-    fn command_id_str(v: &CValue) -> &str {
-        match v {
-            CValue::Obj(o) => match o.get("id") {
-                Some(CValue::Str(s)) => s.as_str(),
-                _ => "",
-            },
-            _ => "",
-        }
-    }
-    cmds.sort_by(|a, b| command_id_str(a).as_bytes().cmp(command_id_str(b).as_bytes()));
-
+    let cmds = manifest_command_values();
     let mut manifest = BTreeMap::new();
     manifest.insert("commands".to_string(), CValue::Arr(cmds));
     manifest.insert("format".to_string(), CValue::Num(1.0));

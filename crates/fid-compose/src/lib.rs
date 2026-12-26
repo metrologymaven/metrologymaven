@@ -24,6 +24,7 @@
 
 mod cli;
 mod compose;
+mod disclosure;
 mod host;
 pub mod inspection;
 mod interop;

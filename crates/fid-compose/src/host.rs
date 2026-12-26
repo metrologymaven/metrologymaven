@@ -529,6 +529,30 @@ impl InProcessHost {
         HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project }
     }
 
+    /// Serve the selected profile from the very manifest this host runs. MCP
+    /// connections are agent-only and never fall back to a CLI or Python port.
+    pub fn into_mcp(
+        self,
+        server: Option<&str>,
+    ) -> Result<fid_mcp::session::Session<HostTransport, fid_surface::jobs::InstantClock, SystemKeySource>, HostError>
+    {
+        if self.kind != PortKind::Mcp {
+            return Err(HostError::Internal("an MCP session requires an MCP port".to_owned()));
+        }
+        let discovery = self.composition.free_parts().commands.discovery().map_err(|e| HostError::bus(&e))?;
+        let profile = discovery.profiles.select(server).map_err(|e| HostError::Internal(e.to_string()))?.clone();
+        let catalog = discovery.catalog.clone();
+        fid_mcp::session::Session::new(
+            profile,
+            catalog,
+            self.into_transport(),
+            fid_surface::jobs::InstantClock::new(),
+            SystemKeySource::new(),
+            fid_mcp::session::SessionConfig::default(),
+        )
+        .map_err(|e| HostError::Internal(e.to_string()))
+    }
+
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
@@ -624,7 +648,12 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        self.port.call(call)
+        let reply = self.port.call(call);
+        if call.command.as_str() == fid_mcp::disclosure::CMD_INVOKE_READONLY {
+            crate::disclosure::finish_read(&self.composition, &mut self.port, reply, &self.unavailable)
+        } else {
+            reply
+        }
     }
 }
 
@@ -690,6 +719,16 @@ impl HostTransport {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+}
+
+impl fid_mcp::session::McpTransport for HostTransport {
+    fn principal_kind(&self) -> PrincipalKind {
+        HostTransport::principal_kind(self)
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.transport.is_closed()
     }
 }
 

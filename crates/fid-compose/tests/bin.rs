@@ -140,3 +140,65 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
         assert!(err.message.starts_with("no_project_selected"), "{args:?} {err:?}");
     }
 }
+
+#[test]
+fn disclosure_ac7_generated_cli_runs_against_the_workspace_profile() {
+    let enable = fid(&["tools", "enable-tools", "--commands", "demo.set_offset@1", "--json"], b"");
+    failed_with(&enable, ErrorCode::NoMcpSession, 4);
+    let query = fid(&["tools", "search-tools", "--keyword", "offset", "--json"], b"");
+    assert_eq!(query.code, 0, "{} {}", query.stderr, query.stdout);
+    assert_eq!(one_envelope(&query.stdout).outcome, Outcome::Computed);
+
+    let query = fid(&["tools", "search-tools", "--keyword", "list_elements", "--server", "core", "--json"], b"");
+    assert_eq!(query.code, 0, "{} {}", query.stderr, query.stdout);
+    assert!(query.stdout.contains("project.list_elements@1"), "{}", query.stdout);
+    let describe =
+        fid(&["tools", "describe-tool", "--command", "tools.search_tools@1", "--server", "core", "--json"], b"");
+    assert_eq!(describe.code, 0, "{} {}", describe.stderr, describe.stdout);
+    assert!(describe.stdout.contains("tools_search_tools"));
+    assert!(!describe.stdout.contains("\"server\""), "MCP tools cannot switch active profiles");
+    let delegated = fid(
+        &[
+            "tools",
+            "invoke-readonly",
+            "--command",
+            "tools.search_tools@1",
+            "--args",
+            r#"{"keyword":"list_elements"}"#,
+            "--json",
+        ],
+        b"",
+    );
+    assert_eq!(delegated.code, 0, "{} {}", delegated.stderr, delegated.stdout);
+    assert_eq!(one_envelope(&delegated.stdout).result, Some(one_envelope(&query.stdout).to_value()));
+
+    let unknown = fid(&["tools", "search-tools", "--server", "nosuch", "--json"], b"");
+    failed_with(&unknown, ErrorCode::ValidationError, 4);
+}
+
+#[test]
+fn disclosure_mcp_lists_and_enables_a_real_workspace_tool() {
+    let wire = br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{},"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"keyword":"list_elements"},"name":"tools_search_tools"}}
+{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"commands":["project.list_elements@1"]},"name":"tools_enable_tools"}}
+{"id":4,"jsonrpc":"2.0","method":"tools/list"}
+{"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"command":"project.create_part@1"},"name":"tools_invoke_readonly"}}
+{"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"project_list_elements"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"command":"project.list_elements@1"},"name":"tools_invoke_readonly"}}
+"#;
+    let answer = fid(&["mcp", "--server", "core"], wire);
+    assert_eq!(answer.code, 0, "{} {}", answer.stderr, answer.stdout);
+    let frames = answer.stdout.lines().collect::<Vec<_>>();
+    assert_eq!(frames.len(), 8, "{frames:#?}");
+    assert!(frames[1].contains("project.list_elements@1"));
+    assert!(frames[2].contains("project_list_elements"));
+    assert!(frames[3].contains("notifications/tools/list_changed"));
+    assert!(frames[4].contains("project_list_elements"));
+    assert!(frames[5].contains("policy_refused") && frames[5].contains("project_create_part"));
+    // No project is open. Both routes reach the actual project's no-project
+    // handler and return its refusal, with no simulated result or write.
+    for frame in &frames[6..] {
+        assert!(frame.contains("project.list_elements@1") && frame.contains("precondition_failed"), "{frame}");
+    }
+}
