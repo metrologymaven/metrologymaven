@@ -501,7 +501,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 6)
+        self.assertGreaterEqual(len(wb_scripts), 7)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -584,6 +584,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.profile_inspect", "params": {"profile": "regulated", "tenant_preset": "two_stage_qa"}},
             {"op": "workbench.uuid_derive", "params": {"namespace": "qif_project", "part_number": "MM-AERO-401", "revision": "Rev-C"}},
             {"op": "workbench.vocab_lint", "params": {"preset": "mixed_audit"}},
+            {"op": "workbench.msa_grr", "params": {"preset": "capable_cmm_bore"}},
+            {"op": "workbench.msa_linearity", "params": {"preset": "linear_grade0_cmm"}},
+            {"op": "workbench.thermal_comp", "params": {"part_material": "aluminum_6061", "scale_material": "zerodur", "length_mm": 250, "t_part_c": 24.0, "t_scale_c": 22.0}},
+            {"op": "workbench.cmm_mpe", "params": {"preset": "bridge_cmm_pass"}},
+            {"op": "workbench.tol_stackup", "params": {"preset": "gearbox_shaft_endplay", "seed": 2026}},
         ]
         native_digests = []
         for req in wb_requests:
@@ -652,7 +657,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         self.assertIn("Workbench WASM D0 parity", nproc.stdout)
 
     def test_ac9_benchmarks_quickstart_and_workbench_ux_contracts(self) -> None:
-        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 28-tab UX maps."""
+        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 33-tab UX maps."""
         proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
                               capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -707,7 +712,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
 
-        # Verify Workbench 28-tab discipline category map & CLI snippet coverage via Node.
+        # Verify Workbench 33-tab discipline category map & CLI snippet coverage via Node.
         node = shutil.which("node")
         if node is None:
             if REQUIRE_WASM:
@@ -720,6 +725,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
             "primitives", "filter", "construct", "align", "nurbs",
             "kernel", "qif", "replay", "units", "fai",
             "dsse", "chain", "profile", "uuid", "vocab",
+            "msa", "bias", "thermal", "cmm10360", "stackup",
         ]
         ux_js = r"""
 const path = require("path");
@@ -761,7 +767,7 @@ console.log(JSON.stringify(all));
             parsed = json.loads(res.stdout.decode("utf-8"))
             self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
             executed += 1
-        self.assertGreaterEqual(executed, 28, f"expected >= 28 executable fid-guide-wasm snippets, ran {executed}")
+        self.assertGreaterEqual(executed, 33, f"expected >= 33 executable fid-guide-wasm snippets, ran {executed}")
 
 
 if __name__ == "__main__":

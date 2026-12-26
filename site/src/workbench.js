@@ -379,6 +379,7 @@
     { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs"] },
     { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units"] },
     { id: "trust", label: "Crypto & Governance", tabs: ["dsse", "chain", "profile", "uuid", "vocab"] },
+    { id: "msa", label: "Shop-Floor MSA & Cal", tabs: ["msa", "bias", "thermal", "cmm10360", "stackup"] },
   ];
 
   const TAB_CLI_SNIPPETS = {
@@ -410,6 +411,11 @@
     profile: `echo '{"op":"workbench.profile_inspect","params":{"profile":"regulated","tenant_preset":"two_stage_qa"}}' | cargo run -q -p fid-guide-wasm`,
     uuid: `echo '{"op":"workbench.uuid_derive","params":{"namespace":"qif_project","part_number":"MM-AERO-401","revision":"Rev-C"}}' | cargo run -q -p fid-guide-wasm`,
     vocab: `echo '{"op":"workbench.vocab_lint","params":{"preset":"clean_fai_report"}}' | cargo run -q -p fid-guide-wasm`,
+    msa: `echo '{"op":"workbench.msa_grr","params":{"preset":"capable_cmm_bore"}}' | cargo run -q -p fid-guide-wasm`,
+    bias: `echo '{"op":"workbench.msa_linearity","params":{"preset":"linear_grade0_cmm"}}' | cargo run -q -p fid-guide-wasm`,
+    thermal: `echo '{"op":"workbench.thermal_comp","params":{"part_material":"aluminum_6061","scale_material":"zerodur","length_mm":250,"t_part_c":24.0,"t_scale_c":22.0}}' | cargo run -q -p fid-guide-wasm`,
+    cmm10360: `echo '{"op":"workbench.cmm_mpe","params":{"preset":"bridge_cmm_pass"}}' | cargo run -q -p fid-guide-wasm`,
+    stackup: `echo '{"op":"workbench.tol_stackup","params":{"preset":"gearbox_shaft_endplay","seed":2026}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;

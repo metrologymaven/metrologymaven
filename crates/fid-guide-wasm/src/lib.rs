@@ -97,6 +97,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.profile_inspect" => workbench::trust_ops::profile_inspect(params),
         "workbench.uuid_derive" => workbench::trust_ops::uuid_derive(params),
         "workbench.vocab_lint" => workbench::trust_ops::vocab_lint(params),
+        "workbench.msa_grr" => workbench::msa_cal_ops::msa_grr(params),
+        "workbench.msa_linearity" => workbench::msa_cal_ops::msa_linearity(params),
+        "workbench.thermal_comp" => workbench::msa_cal_ops::thermal_comp(params),
+        "workbench.cmm_mpe" => workbench::msa_cal_ops::cmm_mpe(params),
+        "workbench.tol_stackup" => workbench::msa_cal_ops::tol_stackup(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 

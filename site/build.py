@@ -289,12 +289,12 @@ def home(d):
 {fcf("⌖", "OPEN SOURCE", "DIMENSIONAL METROLOGY")}
 <h1>Open-source inspection software for scanners, CMMs and laser trackers</h1>
 <p class="lead">Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It is free to use, local-first, and every result can be re-checked by anyone. People and AI agents drive it through the same typed commands.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (28 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (33 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
 {notice(d)}
 </section>
 <section class="sheet" aria-labelledby="live-h">
-{fcf("▶", "LIVE IN BROWSER", "28 RUST WASM TOOLS", "ZERO UPLOAD")}
-<h2 id="live-h">Run 28 real Rust metrology tools right now — nothing leaves your browser</h2>
+{fcf("▶", "LIVE IN BROWSER", "33 RUST WASM TOOLS", "ZERO UPLOAD")}
+<h2 id="live-h">Run 33 real Rust metrology tools right now — nothing leaves your browser</h2>
 <p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> executes 27 Metrology Maven pure-Rust workspace crates compiled to WebAssembly directly in your browser RAM, with bit-identical D0 CLI parity.</p>
 <div class="grid">
 <a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">Inspection, Reports &amp; Batch FAI · 4 tools</span><h3>Part Inspection, AS9102 FAI &amp; Verifier</h3><p>3-2-1 datum inspection, 50-balloon AS9102/PPAP multi-page PDF + ZIP packs, exact minimum-zone form + SPC, and zero-upload tamper verification.</p><span class="pill ok">Live WASM</span></a>
@@ -808,6 +808,11 @@ def workbench_page(d):
 <div class="card"><h3>26. Regulated Governance Profiles</h3><p>Instantiate built-in <code>lean</code>, <code>regulated</code> and <code>assistive_only</code> profiles with tenant parameter overrides and fail-closed policy checks via <code>fid-profile</code>.</p></div>
 <div class="card"><h3>27. QIF UUIDv5 / QPId Generator</h3><p>Derive reproducible RFC 9562 UUIDv5 document and feature QPIds and inspect arbitrary UUID strings via <code>fid-uuid</code>.</p></div>
 <div class="card"><h3>28. Metrology Claim &amp; Vocabulary Audit</h3><p>Lint inspection reports and SOP prose for unqualified regulated claim wording and preferred metrology terminology via <code>fid-vocab</code>.</p></div>
+<div class="card"><h3>29. Gage R&amp;R (MSA)</h3><p>Run crossed Parts &times; Operators &times; Trials Gage R&amp;R via Two-Way ANOVA and X-bar/R constants (<code>fid-stats::spc::constants</code>) with %Tolerance, %SV, ndc and variance CSV export.</p></div>
+<div class="card"><h3>30. Gage Bias &amp; Linearity</h3><p>Fit OLS bias-vs-reference regression across Grade 0 gauge blocks with Student-t 95% confidence bands and repeatability analysis.</p></div>
+<div class="card"><h3>31. ISO 1 Thermal Expansion</h3><p>Compute ISO 1 (20 °C) workpiece-vs-scale differential thermal expansion and exact GUM partial derivatives via <code>fid-kunc::contrib::thermal</code> across 16–28 °C.</p></div>
+<div class="card"><h3>32. CMM ISO 10360-2 E0,MPE</h3><p>Verify 35-point CMM length errors across 7 spatial orientations against <code>E0,MPE = A + L/K</code> with <code>fid-kdec</code> guard-band zones and CSV export.</p></div>
+<div class="card"><h3>33. 1D Tolerance Stack-Up</h3><p>Compare Worst-Case, analytical RSS and 5,000-trial deterministic Philox4x32-10 Monte Carlo stack-ups via <code>fid-kunc</code> and <code>fid-stats::histogram</code>.</p></div>
 </div>
 </div>
 </section>
@@ -816,13 +821,13 @@ def workbench_page(d):
 <h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
 <p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
 <pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.dsse_verify","params":{{"preset":"ed25519_valid"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.chain_audit","params":{{"attack":"modify_entry"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.fai_export","params":{{"preset":"aerospace_manifold_16"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+echo '{{"op":"workbench.msa_grr","params":{{"preset":"capable_cmm_bore"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.cmm_mpe","params":{{"preset":"bridge_cmm_pass"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.tol_stackup","params":{{"preset":"gearbox_shaft_endplay","seed":2026}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
 <p class="muted">Backed by pure-Rust crates: <code>fid-kernel</code>, <code>fid-kci</code>, <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-trust-canon</code>, <code>fid-pkg</code>, <code>fid-sign-core</code>, <code>fid-chain</code>, <code>fid-profile</code>, <code>fid-uuid</code>, <code>fid-vocab</code>, <code>fid-vreplay</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Explore more: <a href="/quickstart/">CLI &amp; MCP Quickstart →</a> · <a href="/benchmarks/">North Star Benchmarks →</a> · <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 batch FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, ASME/ISO GD&T, MMC bonus & bolt patterns, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, outlier filtering, constructions, alignment lab, NURBS freeform profiles, kernel registry, QIF 3.0 XML security audit, REP-1 replay diff, KNP-1 rounding & ISO 286 fits, DSSE v1.0 signatures, journal hash-chain audit, governance profiles, RFC 9562 UUIDv5, claim & vocabulary audit, minimum-zone form, SPC and package verification.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n')
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 33 live Rust WASM tools covering 3D inspection, AS9102 FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, GD&T & MMC, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, alignment, NURBS, kernel registry, QIF 3.0 XML security, REP-1 replay, DSSE v1.0 signatures, hash-chain audit, governance profiles, RFC 9562 UUIDv5, vocab lint, Gage R&R MSA, bias & linearity, ISO 1 thermal expansion, CMM ISO 10360-2 MPE, and 1D Philox tolerance stack-up.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n')
 
 
 PILLAR_META = [
@@ -1039,7 +1044,7 @@ def quickstart_page(d):
 {fcf("▶", "QUICKSTART", "CLI + MCP", "ZERO LOCK-IN")}
 <h1>CLI, Verifier &amp; MCP Quickstart</h1>
 <p class="lead">Run Metrology Maven locally from the command line, verify Result Packages offline with zero network access, pipe deterministic JSON through the kernel, or inspect the typed MCP profile surface.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Open Live Workbench (28 tools)</a><a class="btn" href="/benchmarks/">View North Star Benchmarks</a><a class="btn" href="{REPO}">Clone on GitHub</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Open Live Workbench (33 tools)</a><a class="btn" href="/benchmarks/">View North Star Benchmarks</a><a class="btn" href="{REPO}">Clone on GitHub</a></div>
 </section>
 <section class="sheet" aria-labelledby="qs-build-h">
 {fcf("1", "BUILD", "RUST WORKSPACE")}
