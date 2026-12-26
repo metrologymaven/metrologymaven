@@ -798,6 +798,116 @@ console.log(JSON.stringify(all));
             if m:
                 self.assertIn(m.group(1), valid_tabs, f"Chapter {t['slug']} links to unknown tab #{m.group(1)}")
 
+    def test_ac10_wave13_public_trust_and_glossary_pages(self) -> None:
+        """Verifies Wave 13 zero-JS public pages: /crates/, /formats/, /trust/, /mcp/, /glossary/."""
+        proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        new_routes = ("crates", "formats", "trust", "mcp", "glossary")
+        sitemap_xml = (DIST / "sitemap.xml").read_text(encoding="utf-8")
+        for route in new_routes:
+            self.assertIn(f"https://metrologymaven.io/{route}/", sitemap_xml, f"/{route}/ missing from sitemap.xml")
+            p = DIST / route / "index.html"
+            self.assertTrue(p.exists(), f"missing built Wave 13 page /{route}/index.html")
+            raw_html = p.read_text(encoding="utf-8")
+            self.assertLess(len(raw_html.encode("utf-8")), 500_000, f"/{route}/ exceeds 500 KB budget")
+            self.assertIsNone(re.search(r"<script\b", raw_html, re.I), f"/{route}/ must have zero <script> tags")
+            self.assertIsNone(re.search(r"<style\b", raw_html, re.I), f"/{route}/ must have zero <style> tags")
+            for tm in re.finditer(_TAG, raw_html):
+                self.assertIsNone(
+                    re.search(r"(?<![\w-])style\s*=", tm.group(2), re.I),
+                    f"/{route}/ has inline style= on <{tm.group(1)}>",
+                )
+            self.assertNotIn("`", re.sub(r"<pre>.*?</pre>", "", raw_html, flags=re.S),
+                             f"/{route}/ leaked raw markdown backticks outside <pre>")
+            plain = html.unescape(re.sub(r"<[^>]+>", " ", raw_html))
+            self.assertEqual(_check_vocab_hygiene(plain, f"site/dist/{route}/index.html", self.incumbents), [])
+
+        # Verify zero third-party loads across full rebuilt dist/.
+        self.assertEqual(_third_party_loads(DIST), [])
+
+        # Verify /crates/ lists every live workspace crate (crates/* + vendor/fid-clarabel/crate) with zero unmapped.
+        expected_manifests = list((ROOT / "crates").glob("*/Cargo.toml"))
+        clarabel_manifest = ROOT / "vendor" / "fid-clarabel" / "crate" / "Cargo.toml"
+        if clarabel_manifest.is_file():
+            expected_manifests.append(clarabel_manifest)
+        crates_html = (DIST / "crates" / "index.html").read_text(encoding="utf-8")
+        crate_links = re.findall(r'/tree/main/(?:crates|vendor)/[^"]+">([^<]+)</a>', crates_html)
+        self.assertEqual(len(crate_links), len(expected_manifests),
+                         f"expected {len(expected_manifests)} workspace crates, found {len(crate_links)}")
+        self.assertNotIn(">unmapped<", crates_html, "/crates/ has unmapped crates outside layers.toml")
+        for must_crate in ("fid-num", "fid-fit", "fid-clarabel", "fid-rep", "fid-verify", "fid-mcp", "fid-guide-wasm", "fid-northstar"):
+            self.assertIn(must_crate, crate_links, f"/crates/ missing {must_crate}")
+
+        # Verify /formats/, /trust/, /mcp/ carry exact CONSTITUTION & repo references.
+        formats_html = (DIST / "formats" / "index.html").read_text(encoding="utf-8")
+        for tok in ("QIF 3.0", "ISO 23952:2020", "STEP AP242", "PDF 1.7", "IO.QIF", "IO.CAD", "fid-io-cad-export"):
+            self.assertIn(tok, formats_html, f"/formats/ missing {tok}")
+
+        trust_html = (DIST / "trust" / "index.html").read_text(encoding="utf-8")
+        for tok in ("KNP-1", "DSSE v1.0", "Ed25519", "D0 / D1 / D2 / D3 / N", "Principle <code>C2</code>",
+                    "H1", "H2", "H3", "lean", "regulated", "assistive_only", "TRUST.VERIFY"):
+            self.assertIn(tok, trust_html, f"/trust/ missing {tok}")
+
+        mcp_html = (DIST / "mcp" / "index.html").read_text(encoding="utf-8")
+        for tok in ("--server core --print-profile", "McpBus", "M1, S1, A0", "motion_tool_forbidden",
+                    "AUTO.MCP", "AGENT.BOARD", "AGENT.HARNESS", "AGENT.LOCAL", "AGENT.REDTEAM"):
+            self.assertIn(tok, mcp_html, f"/mcp/ missing {tok}")
+
+        # Verify the JSON CLI examples on /mcp/ actually execute cleanly against fid-guide-wasm.
+        if not NATIVE_BIN.exists():
+            subprocess.run(["cargo", "build", "-q", "-p", "fid-guide-wasm"], cwd=ROOT, check=True)
+        for cmd in re.findall(r"echo '(\{[^']+\})' \| cargo run -q -p fid-guide-wasm", html.unescape(mcp_html)):
+            res = subprocess.run([str(NATIVE_BIN)], input=cmd.encode("utf-8"), capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, f"/mcp/ CLI example failed: {res.stdout.decode('utf-8', 'replace')}")
+            self.assertTrue(json.loads(res.stdout.decode("utf-8")).get("ok"), f"/mcp/ CLI example returned ok!=true")
+
+        # Verify /glossary/ links strictly to real Workbench tabs and real Field Guide chapters.
+        site_str = str(ROOT / "site")
+        if site_str not in sys.path:
+            sys.path.insert(0, site_str)
+        import pages_public  # noqa: E402
+        glossary_html = (DIST / "glossary" / "index.html").read_text(encoding="utf-8")
+        self.assertGreaterEqual(len(pages_public.GLOSSARY_TERMS), 35)
+        self.assertNotIn("Default Mapping Table", glossary_html)
+        self.assertIn("Dialect Mapping Table (DMT)", glossary_html)
+        valid_slugs = {t["slug"] for t in self.topics}
+
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required for Wave 13 glossary tab & worker CSP checks (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; Wave 13 glossary tab & worker CSP checks SKIPPED")
+
+        tab_proc = subprocess.run(
+            [node, "-e", 'const { TAB_CATEGORIES } = require("./site/src/workbench.js"); '
+             'const s = []; for (const c of TAB_CATEGORIES) if (c.tabs) s.push(...c.tabs); '
+             'console.log(JSON.stringify(s));'],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        valid_tabs = set(json.loads(tab_proc.stdout))
+        seen_ids: set[str] = set()
+        for item in pages_public.GLOSSARY_TERMS:
+            self.assertNotIn(item["id"], seen_ids, f"duplicate glossary id {item['id']}")
+            seen_ids.add(item["id"])
+            self.assertIn(f'id="{item["id"]}"', glossary_html)
+            if item["guide_slug"] is not None:
+                self.assertIn(item["guide_slug"], valid_slugs, f"glossary {item['id']} invalid guide_slug")
+            if item["workbench_tab"] is not None:
+                self.assertIn(item["workbench_tab"], valid_tabs, f"glossary {item['id']} invalid workbench_tab")
+
+        # Verify worker.js enforces strict script-src 'none' on all 5 new routes.
+        strict_paths = [f"/{r}/" for r in new_routes]
+        wproc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"),
+                                json.dumps(strict_paths)], capture_output=True, text=True, check=False)
+        self.assertEqual(wproc.returncode, 0, wproc.stdout + wproc.stderr)
+        got = json.loads(wproc.stdout)
+        strict = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'none'; "
+                  "frame-ancestors 'none'; base-uri 'none'")
+        for p in strict_paths:
+            self.assertEqual(got[p]["csp"], strict, p)
+
 
 if __name__ == "__main__":
     unittest.main()
