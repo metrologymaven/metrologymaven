@@ -170,9 +170,9 @@ class FieldGuideTest(unittest.TestCase):
             if REQUIRE_WASM:
                 self.fail("node is required to run site/worker.js (FID_GUIDE_REQUIRE_WASM=1)")
             self.skipTest("node not found; worker CSP check SKIPPED")
-        guide = ["/guide", "/guide/", "/guide/fits/", "/guide/decisions/", "/guide/fid-guide-wasm.wasm"]
+        guide = ["/guide", "/guide/", "/guide/workbench/", "/guide/fits/", "/guide/decisions/", "/guide/fid-guide-wasm.wasm"]
         other = ["/", "/status/", "/guide-x/", "/guidebook", "/Guide/", "/guide.", "/%67uide/", "/guide%2f",
-                 "/guide-lab.js", "/apps/report/", "/404"]
+                 "/guide-lab.js", "/workbench.js", "/apps/report/", "/404"]
         proc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"), json.dumps(guide + other)],
                               capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -476,6 +476,144 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
         raw = STAGED_WASM.read_bytes()
         leaks = sorted({m.group(0).decode("latin-1") for rx in HOME_PATH_RES for m in rx.finditer(raw)})
         self.assertEqual(leaks, [], f"staged {STAGED_WASM.relative_to(ROOT)} embeds user-home paths: {leaks}")
+
+    def test_ac8_live_workbench_csp_vocab_and_wasm_parity(self) -> None:
+        """Verifies /guide/workbench/ static page, strict CSP, vocab hygiene, and native-vs-WASM D0 parity."""
+        wb_html_path = DIST / "guide" / "workbench" / "index.html"
+        if not wb_html_path.exists():
+            proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(wb_html_path.exists(), "missing site/dist/guide/workbench/index.html")
+        wb_html = wb_html_path.read_text(encoding="utf-8")
+        self.assertLess(len(wb_html.encode("utf-8")), 500_000)
+
+        # Only the same-origin workbench.js script tag is permitted.
+        for m in re.finditer(r"<script\b([^>]*)>", wb_html, re.I):
+            attrs = m.group(1)
+            self.assertIn('src="../../workbench.js"', attrs, f"disallowed script tag on workbench page: <script{attrs}>")
+
+        js_src = (ROOT / "site" / "src" / "workbench.js").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"\.style\.", js_src), "workbench.js must not write inline styles")
+        init = js_src[js_src.index("async function initWorkbench()"):]
+        order = [init.index(k) for k in ("verifyWasmDigest(", "WebAssembly.compile(", "runKernelWasm(compiled",
+                                         "wasmModule = compiled")]
+        self.assertEqual(order, sorted(order), "initWorkbench must verify the digest, compile, probe, then go live")
+
+        # Vocab hygiene on workbench.js string & template literals plus rendered workbench HTML prose.
+        js_strings = " ".join(
+            re.findall(r'"([^"\\]{4,})"', js_src) + re.findall(r"`([^`\\]{4,})`", js_src)
+        )
+        self.assertEqual(_check_vocab_hygiene(js_strings, "site/src/workbench.js", self.incumbents), [])
+        wb_text = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", wb_html, flags=re.S | re.I))
+        self.assertEqual(_check_vocab_hygiene(wb_text, "site/dist/guide/workbench/index.html", self.incumbents), [])
+
+        self._require_wasm_or_skip("AC-8 Live Workbench WASM parity")
+        if not NATIVE_BIN.exists():
+            subprocess.run(["cargo", "build", "-q", "-p", "fid-guide-wasm"], cwd=ROOT, check=True)
+        expected_sha = "sha256:" + hashlib.sha256(STAGED_WASM.read_bytes()).hexdigest()
+        self.assertIn(expected_sha, wb_html)
+
+        # Run native Rust binary on canonical requests for all workbench operations.
+        wb_requests = [
+            {"op": "workbench.inspect_part", "params": {"preset": "manifold_pass"}},
+            {"op": "workbench.scan_compare", "params": {"preset": "stepped_block", "metric": "point_to_plane"}},
+            {
+                "op": "workbench.form_fit",
+                "params": {
+                    "feature": "circle2d",
+                    "unit": "mm",
+                    "tolerance": 0.050,
+                    "expanded_u": 0.004,
+                    "points": [
+                        [10.018, 0.0], [9.659, 2.588], [8.660, 5.0], [7.071, 7.071],
+                        [5.0, 8.660], [2.588, 9.659], [0.0, 10.010], [-2.588, 9.659],
+                        [-5.0, 8.660], [-7.071, 7.071], [-8.660, 5.0], [-9.659, 2.588],
+                        [-10.015, 0.0], [-9.659, -2.588], [-8.660, -5.0], [-7.071, -7.071],
+                        [-5.0, -8.660], [-2.588, -9.659], [0.0, -10.005], [2.588, -9.659],
+                        [5.0, -8.660], [7.071, -7.071], [8.660, -5.0], [9.659, -2.588],
+                    ],
+                },
+            },
+            {
+                "op": "workbench.spc_analyze",
+                "params": {
+                    "unit": "mm",
+                    "lsl": 19.980,
+                    "usl": 20.020,
+                    "rule_set": "nelson",
+                    "values": [
+                        20.001, 19.999, 20.002, 19.998, 20.000, 20.001, 19.999, 20.000, 19.998, 20.001,
+                        19.999, 20.000, 19.997, 19.999, 20.001, 20.003, 20.005, 20.007, 20.009, 20.012,
+                    ],
+                },
+            },
+        ]
+        native_digests = []
+        for req in wb_requests:
+            proc = subprocess.run([str(NATIVE_BIN)], input=json.dumps(req).encode("utf-8"),
+                                  capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout.decode("utf-8", "replace"))
+            resp = json.loads(proc.stdout.decode("utf-8"))
+            self.assertTrue(resp["ok"])
+            native_digests.append(resp["result_digest"])
+
+        wb_js_check = r"""
+const fs = require("fs");
+const path = require("path");
+const { runKernelWasm, verifyWasmDigest, tamperMemberInZip, bytesToBase64, base64ToBytes } =
+  require(path.resolve("site/src/workbench.js"));
+const wasmBytes = fs.readFileSync(path.resolve("site/dist/guide/fid-guide-wasm.wasm"));
+const wasmMod = new WebAssembly.Module(wasmBytes);
+const requests = JSON.parse(process.argv[1]);
+const expectedDigests = JSON.parse(process.argv[2]);
+
+let inspectRes = null;
+for (let i = 0; i < requests.length; i++) {
+  const out = runKernelWasm(wasmMod, requests[i]);
+  if (out.exitCode !== 0 || !out.response || !out.response.ok) {
+    throw new Error(`WASM workbench op ${requests[i].op} failed: ${out.raw}`);
+  }
+  if (out.response.result_digest !== expectedDigests[i]) {
+    throw new Error(`Native vs WASM D0 digest mismatch on ${requests[i].op}: ${out.response.result_digest} != ${expectedDigests[i]}`);
+  }
+  if (requests[i].op === "workbench.inspect_part") inspectRes = out.response.result;
+}
+// Verify unmodified Result Package passes and 1-byte tamper in results/form3.csv is caught as pkg.digest_mismatch!
+const vOk = runKernelWasm(wasmMod, {
+  op: "workbench.verify_package",
+  params: { package_zip_base64: inspectRes.package_zip_base64 },
+});
+if (vOk.exitCode !== 0 || !vOk.response.ok || !vOk.response.result.verified) {
+  throw new Error("Expected unmodified package to verify: " + vOk.raw);
+}
+const origBytes = base64ToBytes(inspectRes.package_zip_base64);
+const badCsv = Buffer.from(inspectRes.form3_csv.replace("conforms", "tampered"), "utf8");
+const tamperedZip = tamperMemberInZip(origBytes, "results/form3.csv", new Uint8Array(badCsv));
+const vBad = runKernelWasm(wasmMod, {
+  op: "workbench.verify_package",
+  params: { package_zip_base64: bytesToBase64(tamperedZip) },
+});
+if (vBad.exitCode !== 0 || !vBad.response.ok || vBad.response.result.verified !== false) {
+  throw new Error("Expected tampered package to fail verification: " + vBad.raw);
+}
+if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
+  throw new Error("Expected pkg.digest_mismatch on tampered CSV, got: " + vBad.response.result.error_code);
+}
+(async () => {
+  const page = fs.readFileSync(path.resolve("site/dist/guide/workbench/index.html"), "utf8");
+  const m = page.match(/data-wasm-sha256="(sha256:[0-9a-f]{64})"/);
+  if (!m) throw new Error("workbench page missing data-wasm-sha256");
+  await verifyWasmDigest(wasmBytes, m[1]);
+  console.log("Workbench WASM D0 parity + PDF/ZIP + 1-byte tamper detection verified");
+})().catch((e) => { console.error(e.message); process.exit(1); });
+"""
+        nproc = subprocess.run(
+            ["node", "-e", wb_js_check, json.dumps(wb_requests), json.dumps(native_digests)],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(nproc.returncode, 0, nproc.stdout + nproc.stderr)
+        self.assertIn("Workbench WASM D0 parity", nproc.stdout)
 
 
 if __name__ == "__main__":
