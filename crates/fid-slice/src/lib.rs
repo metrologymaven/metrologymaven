@@ -302,12 +302,8 @@ pub struct SliceOutput {
 
 /// Executes the full Vertical Slice 0 pipeline end-to-end and verifies the generated Result Package.
 pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
-    let mut journal = Vec::with_capacity(5);
-
-    // Step 1: Hash and record imported points (canonical JSON, streamed directly).
+    // Step 1: Canonicalise imported points up front (validates finiteness before fitting).
     let job_bytes = stream_job_json(job)?;
-    let points_digest = to_fid_digest(&job_bytes)?;
-    append_journal(&mut journal, "import.measured_points@1", points_digest)?;
 
     // Step 2: Build 3-2-1 Datum Reference Frame via certified tangential planes (fid-gps + fid-fit).
     let sim_alg = AlgId::parse(DATUM_SIM_ALG).map_err(|e| SliceError::new("slice.drf", e.to_string()))?;
@@ -323,8 +319,6 @@ pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
     let drf_origin = drf.origin();
     let drf_axes = drf.axes();
     let drf_bytes = stream_drf_json(drf_origin, drf_axes)?;
-    let drf_digest = to_fid_digest(&drf_bytes)?;
-    append_journal(&mut journal, "gdt.build_drf@1", drf_digest)?;
 
     // Step 3: Fit Datum A least-squares plane (fid-fit::ls_lin) and Bore cylinder (fid-fit::ls_cyl).
     let ls_params = FitParams::new(Method::LeastSquares);
@@ -344,8 +338,6 @@ pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
         _ => return Err(SliceError::new("slice.fit", "expected fitted cylinder")),
     };
     let cyl_bytes = stream_cyl_fit_json(bore_p, bore_d, bore_r, cyl_fit.result.stats.rms)?;
-    let bore_fit_digest = to_fid_digest(&cyl_bytes)?;
-    append_journal(&mut journal, "fit.ls_cylinder@1", bore_fit_digest)?;
 
     // Step 4: Evaluate 4 GD&T / dimensional characteristics with closed-form ZoneShape & fmt.length@1.
     let rule_id = RuleId::parse(DECISION_RULE_ID).map_err(|e| SliceError::new("slice.rule", e.to_string()))?;
@@ -450,24 +442,35 @@ pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
 
     let characteristics = vec![ch1, ch2, ch3, ch4];
     let records_json = stream_records_json(job, &characteristics)?;
-    let records_digest = to_fid_digest(&records_json)?;
-    append_journal(&mut journal, "gdt.evaluate_characteristics@1", records_digest)?;
 
-    // Step 5: Generate AS9102 Form 3 starter CSV and canonical journal/profile/kernel artifacts.
+    // Step 5: Generate AS9102 Form 3 starter CSV and batch-hash all 7 independent artifacts.
     let form3_csv = render_form3_csv(job, &characteristics);
-    let csv_digest = to_fid_digest(form3_csv.as_bytes())?;
+    let profile_bytes = stream_profile_json(job);
+    let kernel_bytes = stream_kernel_json();
+    let mut batch_raw = [[0u8; 32]; 7];
+    digest_batch(
+        &[&job_bytes, &records_json, form3_csv.as_bytes(), &drf_bytes, &cyl_bytes, &profile_bytes, &kernel_bytes],
+        &mut batch_raw,
+    );
+    let points_digest = Digest::from_bytes(batch_raw[0]);
+    let records_digest = Digest::from_bytes(batch_raw[1]);
+    let csv_digest = Digest::from_bytes(batch_raw[2]);
+    let drf_digest = Digest::from_bytes(batch_raw[3]);
+    let bore_fit_digest = Digest::from_bytes(batch_raw[4]);
+    let profile_digest = Digest::from_bytes(batch_raw[5]);
+    let kernel_manifest_digest = Digest::from_bytes(batch_raw[6]);
+
+    let mut journal = Vec::with_capacity(5);
+    append_journal(&mut journal, "import.measured_points@1", points_digest)?;
+    append_journal(&mut journal, "gdt.build_drf@1", drf_digest)?;
+    append_journal(&mut journal, "fit.ls_cylinder@1", bore_fit_digest)?;
+    append_journal(&mut journal, "gdt.evaluate_characteristics@1", records_digest)?;
     append_journal(&mut journal, "report.export_form3_csv@1", csv_digest)?;
 
     let journal_head =
         journal.last().map(|e| e.entry_hash).ok_or_else(|| SliceError::new("slice.internal", "journal is empty"))?;
 
     let journal_bytes = stream_journal_json(&journal)?;
-    let profile_bytes = stream_profile_json(job);
-    let kernel_bytes = stream_kernel_json();
-    let mut pk_raw = [[0u8; 32]; 2];
-    digest_batch(&[&profile_bytes, &kernel_bytes], &mut pk_raw);
-    let profile_digest = Digest::from_bytes(pk_raw[0]);
-    let kernel_manifest_digest = Digest::from_bytes(pk_raw[1]);
 
     // Step 6: Build deterministic ZIP Result Package via fid-pkg and verify it fail-closed.
     let pkg_input = PackageInput {

@@ -23,7 +23,7 @@ use crate::theme::{
     Args, Catalog, CatalogEntry, LanguageTag, LocalizedText, MotionPolicy, PanelTransition, ThemeTokens, UiNumber,
     UiText,
 };
-use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{project, Envelope, Outcome, Projection, SurfaceProjection};
 use fid_types::{CommandId, CommandName, Digest, SideEffect};
 use std::cmp::Ordering;
@@ -1050,12 +1050,13 @@ impl PaletteIndex {
     ) -> Result<Self, PaletteError> {
         let root = parse_with_limits(manifest_bytes, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)
             .map_err(|e| PaletteError::ManifestInvalid(format!("canonical JSON parse: {e}")))?;
-        let CValue::Obj(top) = root else {
+        let CValue::Obj(mut top) = root else {
             return Err(PaletteError::ManifestInvalid("manifest root must be an object".to_string()));
         };
-        let Some(CValue::Arr(raw_commands)) = top.get("commands") else {
+        let Some(CValue::Arr(raw_commands)) = top.remove("commands") else {
             return Err(PaletteError::ManifestInvalid("manifest missing commands array".to_string()));
         };
+        drop(top);
         if raw_commands.len() > MAX_MANIFEST_COMMANDS {
             return Err(PaletteError::TooManyCommands { count: raw_commands.len(), limit: MAX_MANIFEST_COMMANDS });
         }
@@ -1074,7 +1075,7 @@ impl PaletteIndex {
 
         let mut seen_ids = BTreeSet::new();
         let mut parsed_defs = Vec::with_capacity(raw_commands.len());
-        for (idx, raw) in raw_commands.iter().enumerate() {
+        for (idx, raw) in raw_commands.into_iter().enumerate() {
             let def = parse_manifest_command(idx, raw, &surf_by_id)?;
             if !seen_ids.insert(def.command.clone()) {
                 return Err(PaletteError::ManifestInvalid(format!(
@@ -1086,6 +1087,38 @@ impl PaletteIndex {
         }
 
         Self::from_commands(projection.manifest_digest, parsed_defs, scope)
+    }
+
+    /// Builds a [`PaletteIndex`] across all namespaces using a caller-supplied verified
+    /// [`Projection`], failing closed if `manifest_bytes` exceeds [`MAX_MANIFEST_BYTES`] or does
+    /// not match `projection.manifest_digest`. Avoids redundant re-projection when a caller
+    /// already holds the verified [`Projection`].
+    pub fn from_manifest_with_projection_all_namespaces(
+        manifest_bytes: &[u8],
+        projection: &Projection,
+    ) -> Result<Self, PaletteError> {
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(PaletteError::ManifestInvalid(format!(
+                "manifest {} bytes exceeds {} byte limit",
+                manifest_bytes.len(),
+                MAX_MANIFEST_BYTES
+            )));
+        }
+        let actual_digest = Digest::from_bytes(digest_bytes(manifest_bytes).0);
+        if actual_digest != projection.manifest_digest {
+            return Err(PaletteError::ManifestInvalid(format!(
+                "manifest digest {actual_digest} does not match projection digest {}",
+                projection.manifest_digest
+            )));
+        }
+        let mut namespaces = BTreeSet::new();
+        for sp in &projection.commands {
+            if let Some((ns, _)) = sp.command_id.name().split_once('.') {
+                namespaces.insert(ns.to_string());
+            }
+        }
+        let scope = PaletteScope::for_namespaces(namespaces);
+        Self::from_manifest_bytes_projected(manifest_bytes, projection, &scope)
     }
 
     /// Convenience loader that validates canonical `CORE.REG.MAN` `manifest_bytes` and retains
@@ -1101,14 +1134,7 @@ impl PaletteIndex {
         }
         let projection =
             project(manifest_bytes).map_err(|e| PaletteError::ManifestInvalid(format!("surface projection: {e}")))?;
-        let mut namespaces = BTreeSet::new();
-        for sp in &projection.commands {
-            if let Some((ns, _)) = sp.command_id.name().split_once('.') {
-                namespaces.insert(ns.to_string());
-            }
-        }
-        let scope = PaletteScope::for_namespaces(namespaces);
-        Self::from_manifest_bytes_projected(manifest_bytes, &projection, &scope)
+        Self::from_manifest_with_projection_all_namespaces(manifest_bytes, &projection)
     }
 
     /// Builds a [`PaletteIndex`] from pre-parsed [`PaletteCommandDef`] records, enforcing
@@ -1189,11 +1215,11 @@ impl PaletteIndex {
 
 fn parse_manifest_command(
     idx: usize,
-    raw: &CValue,
+    raw: CValue,
     surf_by_id: &BTreeMap<CommandId, &SurfaceProjection>,
 ) -> Result<PaletteCommandDef, PaletteError> {
     let at = |m: &str| PaletteError::ManifestInvalid(format!("commands[{idx}]: {m}"));
-    let CValue::Obj(obj) = raw else {
+    let CValue::Obj(mut obj) = raw else {
         return Err(at("command entry must be an object"));
     };
     let Some(CValue::Str(name)) = obj.get("id") else {
@@ -1245,14 +1271,14 @@ fn parse_manifest_command(
 
     let preconditions = parse_preconditions(idx, obj.get("preconditions"))?;
 
-    let Some(params_schema) = obj.get("params_schema") else {
+    let Some(params_schema) = obj.remove("params_schema") else {
         return Err(at("missing params_schema"));
     };
     if !matches!(params_schema, CValue::Obj(_) | CValue::Bool(_)) {
         return Err(at("params_schema must be an object or boolean"));
     }
-    let (required_params, requires_form) = extract_required_params(params_schema)?;
-    let (x_ui_title_id, synonyms) = extract_x_ui_metadata(params_schema);
+    let (required_params, requires_form) = extract_required_params(&params_schema)?;
+    let (x_ui_title_id, synonyms) = extract_x_ui_metadata(&params_schema);
 
     let title_id = match x_ui_title_id {
         Some(id) => id,
@@ -1274,7 +1300,7 @@ fn parse_manifest_command(
         lifecycle_state,
         replaced_by,
         preconditions,
-        params_schema: params_schema.clone(),
+        params_schema,
         required_params,
         requires_form,
         synonyms,

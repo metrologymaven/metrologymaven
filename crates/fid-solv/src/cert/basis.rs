@@ -907,6 +907,50 @@ impl Int {
     }
 }
 
+/// Exact comparison of `a * b` against `c * d` without heap allocation when both products fit
+/// within `MID_STACK_LIMBS` (`<= 832` bits), falling back to full arbitrary-precision `Int::times`.
+#[inline]
+fn cmp_products(a: &Int, b: &Int, c: &Int, d: &Int) -> Ordering {
+    let ab_zero = a.is_zero() || b.is_zero();
+    let cd_zero = c.is_zero() || d.is_zero();
+    if ab_zero && cd_zero {
+        return Ordering::Equal;
+    }
+    let ab_neg = !ab_zero && (a.neg != b.neg);
+    let cd_neg = !cd_zero && (c.neg != d.neg);
+    if ab_zero {
+        return if cd_neg { Ordering::Greater } else { Ordering::Less };
+    }
+    if cd_zero {
+        return if ab_neg { Ordering::Less } else { Ordering::Greater };
+    }
+    if ab_neg != cd_neg {
+        return if ab_neg { Ordering::Less } else { Ordering::Greater };
+    }
+    let a_s = a.mag.as_slice();
+    let b_s = b.mag.as_slice();
+    let c_s = c.mag.as_slice();
+    let d_s = d.mag.as_slice();
+    let mag_ord = if a_s.len() == 1 && b_s.len() == 1 && c_s.len() == 1 && d_s.len() == 1 {
+        let p1 = u128::from(a_s.first().copied().unwrap_or(0)) * u128::from(b_s.first().copied().unwrap_or(0));
+        let p2 = u128::from(c_s.first().copied().unwrap_or(0)) * u128::from(d_s.first().copied().unwrap_or(0));
+        p1.cmp(&p2)
+    } else if a_s.len() + b_s.len() <= MID_STACK_LIMBS && c_s.len() + d_s.len() <= MID_STACK_LIMBS {
+        let mut p1 = [0_u64; MID_STACK_LIMBS];
+        let mut p2 = [0_u64; MID_STACK_LIMBS];
+        let l1 = mul_into(a_s, b_s, &mut p1);
+        let l2 = mul_into(c_s, d_s, &mut p2);
+        cmp_mag(p1.get(..l1).unwrap_or(&[]), p2.get(..l2).unwrap_or(&[]))
+    } else {
+        return a.times(b).compare(&c.times(d));
+    };
+    if ab_neg {
+        mag_ord.reverse()
+    } else {
+        mag_ord
+    }
+}
+
 /// A finite `x` as `(negative, significand, exponent)` with `|x| = significand * 2^exponent`.
 #[inline]
 fn decompose(x: f64) -> (bool, u64, i32) {
@@ -1851,7 +1895,7 @@ fn reduce_flat_bigint(rows_flat: &[f64], m: usize, q: &[f64]) -> Option<Vec<usiz
                     let ord = if ri.is_zero() && rb.is_zero() {
                         Ordering::Equal
                     } else {
-                        let mut o = ri.times(abs_).compare(&rb.times(ais));
+                        let mut o = cmp_products(ri, abs_, rb, ais);
                         if !ais.is_zero() && !abs_.is_zero() && (ais.neg != abs_.neg) {
                             o = o.reverse();
                         }
@@ -1991,6 +2035,30 @@ mod tests {
             assert_eq!(z.div_exact(&y), Some(x.clone()), "{k}");
             assert_eq!(z.plus(&int(1)).div_exact(&y), None, "{k}");
             x = z.plus(&int(k as i64));
+        }
+    }
+
+    #[test]
+    fn cmp_products_matches_times_compare_across_all_paths() {
+        let vals = [
+            Int::zero(),
+            int(1),
+            int(-1),
+            Int::from_parts(false, u64::MAX, 0),
+            Int::from_parts(true, u64::MAX, 0),
+            Int::from_parts(false, 0xdead_beef_1234_5678, 192),
+            Int::from_parts(true, 0xdead_beef_1234_5679, 192),
+            Int::from_parts(false, 0x1234_5678_9abc_def1, 448),
+            Int::from_parts(true, 0x1234_5678_9abc_def1, 448),
+        ];
+        for a in &vals {
+            for b in &vals {
+                for c in &vals {
+                    for d in &vals {
+                        assert_eq!(cmp_products(a, b, c, d), a.times(b).compare(&c.times(d)));
+                    }
+                }
+            }
         }
     }
 

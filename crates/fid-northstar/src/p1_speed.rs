@@ -165,106 +165,113 @@ pub fn run_p1_speed() -> Result<Vec<RawMetric>, NorthStarError> {
     });
 
     // 3. Large-scale PlaneLs throughput on 100,000 tilted 3D points.
-    let n_plane = 100_000usize;
-    let (plane_pts, true_normal) = synth_tilted_plane(n_plane, 0x51A0_0001);
-    let view = PointsView::new(&plane_pts, None)
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("plane PointsView failed: {e}")))?;
     let params = FitParams::new(Method::LeastSquares);
+    let plane_metric = {
+        let n_plane = 100_000usize;
+        let (plane_pts, true_normal) = synth_tilted_plane(n_plane, 0x51A0_0001);
+        let view = PointsView::new(&plane_pts, None)
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("plane PointsView failed: {e}")))?;
 
-    let mut plane_secs = Vec::with_capacity(3);
-    let mut plane_err_rad = 0.0f64;
-    for _ in 0..3 {
-        let t0 = Instant::now();
-        let res = PlaneLs
-            .fit(&view, &params, None)
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("PlaneLs failed: {e}")))?;
-        plane_secs.push(t0.elapsed().as_secs_f64());
+        let mut plane_secs = Vec::with_capacity(3);
+        let mut plane_err_rad = 0.0f64;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let res = PlaneLs
+                .fit(&view, &params, None)
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("PlaneLs failed: {e}")))?;
+            plane_secs.push(t0.elapsed().as_secs_f64());
 
-        match res.feature {
-            FittedFeature::Plane { p, n } => {
-                if !p.iter().all(|v| v.is_finite()) {
-                    return Err(NorthStarError::new("NS-ANTI-GAME", "PlaneLs returned non-finite point"));
+            match res.feature {
+                FittedFeature::Plane { p, n } => {
+                    if !p.iter().all(|v| v.is_finite()) {
+                        return Err(NorthStarError::new("NS-ANTI-GAME", "PlaneLs returned non-finite point"));
+                    }
+                    plane_err_rad = verified_axis_angle_rad(n, true_normal, "PlaneLs normal")?;
+                    let origin_dist = ((PLANE_ORIGIN_M[0] - p[0]) * n[0]
+                        + (PLANE_ORIGIN_M[1] - p[1]) * n[1]
+                        + (PLANE_ORIGIN_M[2] - p[2]) * n[2])
+                        .abs();
+                    if !origin_dist.is_finite() || plane_err_rad > 1e-11 || origin_dist > 1e-11 {
+                        return Err(NorthStarError::new(
+                            "NS-ANTI-GAME",
+                            format!("PlaneLs oracle failed: angle={plane_err_rad:.3e} rad, dist={origin_dist:.3e} m"),
+                        ));
+                    }
                 }
-                plane_err_rad = verified_axis_angle_rad(n, true_normal, "PlaneLs normal")?;
-                let origin_dist = ((PLANE_ORIGIN_M[0] - p[0]) * n[0]
-                    + (PLANE_ORIGIN_M[1] - p[1]) * n[1]
-                    + (PLANE_ORIGIN_M[2] - p[2]) * n[2])
-                    .abs();
-                if !origin_dist.is_finite() || plane_err_rad > 1e-11 || origin_dist > 1e-11 {
-                    return Err(NorthStarError::new(
-                        "NS-ANTI-GAME",
-                        format!("PlaneLs oracle failed: angle={plane_err_rad:.3e} rad, dist={origin_dist:.3e} m"),
-                    ));
+                _ => {
+                    return Err(NorthStarError::new("NS-ANTI-GAME", "PlaneLs returned non-plane feature"));
                 }
-            }
-            _ => {
-                return Err(NorthStarError::new("NS-ANTI-GAME", "PlaneLs returned non-plane feature"));
             }
         }
-    }
-    let plane_med_s = median(&mut plane_secs).max(1e-9);
-    let plane_mpts_s = (n_plane as f64 / 1_000_000.0) / plane_med_s;
-    let plane_digest = digest_bytes(format!("plane:{n_plane}:{plane_err_rad:.15e}").as_bytes()).to_string();
-    metrics.push(RawMetric {
-        id: "p1.fit.plane_100k_mpts_s".to_owned(),
-        value: round2(plane_mpts_s),
-        unit: "Mpts/s".to_owned(),
-        digest: plane_digest,
-        detail: format!("{n_plane} pts in {:.2} ms; normal err {:.2e} rad", plane_med_s * 1000.0, plane_err_rad),
-    });
+        let plane_med_s = median(&mut plane_secs).max(1e-9);
+        let plane_mpts_s = (n_plane as f64 / 1_000_000.0) / plane_med_s;
+        let plane_digest = digest_bytes(format!("plane:{n_plane}:{plane_err_rad:.15e}").as_bytes()).to_string();
+        RawMetric {
+            id: "p1.fit.plane_100k_mpts_s".to_owned(),
+            value: round2(plane_mpts_s),
+            unit: "Mpts/s".to_owned(),
+            digest: plane_digest,
+            detail: format!("{n_plane} pts in {:.2} ms; normal err {:.2e} rad", plane_med_s * 1000.0, plane_err_rad),
+        }
+    };
+    metrics.push(plane_metric);
 
     // 4. Multi-start CylinderLs throughput on 2,000 tilted bore points.
-    let n_cyl = 2_000usize;
-    let true_r = 0.0125_f64;
-    let (cyl_pts, true_axis) = synth_tilted_cylinder(n_cyl, true_r, 0xC710_0002);
-    let cyl_view = PointsView::new(&cyl_pts, None)
-        .map_err(|e| NorthStarError::new("NS-ORACLE", format!("cylinder PointsView failed: {e}")))?;
-    let mut cyl_secs = Vec::with_capacity(3);
-    let mut cyl_r_err = 0.0f64;
-    let mut cyl_axis_err = 0.0f64;
-    for _ in 0..3 {
-        let t0 = Instant::now();
-        let fit = fit_cylinder(&cyl_view, &params, Some(42))
-            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("fit_cylinder failed: {e}")))?;
-        cyl_secs.push(t0.elapsed().as_secs_f64());
+    let cyl_metric = {
+        let n_cyl = 2_000usize;
+        let true_r = 0.0125_f64;
+        let (cyl_pts, true_axis) = synth_tilted_cylinder(n_cyl, true_r, 0xC710_0002);
+        let cyl_view = PointsView::new(&cyl_pts, None)
+            .map_err(|e| NorthStarError::new("NS-ORACLE", format!("cylinder PointsView failed: {e}")))?;
+        let mut cyl_secs = Vec::with_capacity(3);
+        let mut cyl_r_err = 0.0f64;
+        let mut cyl_axis_err = 0.0f64;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let fit = fit_cylinder(&cyl_view, &params, Some(42))
+                .map_err(|e| NorthStarError::new("NS-ORACLE", format!("fit_cylinder failed: {e}")))?;
+            cyl_secs.push(t0.elapsed().as_secs_f64());
 
-        match fit.result.feature {
-            FittedFeature::Cylinder { p, d, r } => {
-                if !p.iter().all(|v| v.is_finite()) || !r.is_finite() {
-                    return Err(NorthStarError::new("NS-ANTI-GAME", "fit_cylinder returned non-finite parameters"));
+            match fit.result.feature {
+                FittedFeature::Cylinder { p, d, r } => {
+                    if !p.iter().all(|v| v.is_finite()) || !r.is_finite() {
+                        return Err(NorthStarError::new("NS-ANTI-GAME", "fit_cylinder returned non-finite parameters"));
+                    }
+                    cyl_r_err = (r - true_r).abs();
+                    cyl_axis_err = verified_axis_angle_rad(d, true_axis, "fit_cylinder axis")?;
+                    let axis_offset = point_to_line_distance(CYL_ORIGIN_M, p, d);
+                    if !axis_offset.is_finite() || cyl_r_err > 1e-9 || cyl_axis_err > 1e-9 || axis_offset > 1e-9 {
+                        return Err(NorthStarError::new(
+                            "NS-ANTI-GAME",
+                            format!(
+                                "fit_cylinder oracle error r={cyl_r_err:.3e} m axis={cyl_axis_err:.3e} rad offset={axis_offset:.3e} m"
+                            ),
+                        ));
+                    }
                 }
-                cyl_r_err = (r - true_r).abs();
-                cyl_axis_err = verified_axis_angle_rad(d, true_axis, "fit_cylinder axis")?;
-                let axis_offset = point_to_line_distance(CYL_ORIGIN_M, p, d);
-                if !axis_offset.is_finite() || cyl_r_err > 1e-9 || cyl_axis_err > 1e-9 || axis_offset > 1e-9 {
-                    return Err(NorthStarError::new(
-                        "NS-ANTI-GAME",
-                        format!(
-                            "fit_cylinder oracle error r={cyl_r_err:.3e} m axis={cyl_axis_err:.3e} rad offset={axis_offset:.3e} m"
-                        ),
-                    ));
+                _ => {
+                    return Err(NorthStarError::new("NS-ANTI-GAME", "fit_cylinder returned non-cylinder feature"));
                 }
-            }
-            _ => {
-                return Err(NorthStarError::new("NS-ANTI-GAME", "fit_cylinder returned non-cylinder feature"));
             }
         }
-    }
-    let cyl_med_s = median(&mut cyl_secs).max(1e-9);
-    let cyl_kpts_s = (n_cyl as f64 / 1_000.0) / cyl_med_s;
-    let cyl_digest = digest_bytes(format!("cyl:{n_cyl}:{cyl_r_err:.15e}:{cyl_axis_err:.15e}").as_bytes()).to_string();
-    metrics.push(RawMetric {
-        id: "p1.fit.cylinder_2k_kpts_s".to_owned(),
-        value: round4(cyl_kpts_s),
-        unit: "kpts/s".to_owned(),
-        digest: cyl_digest,
-        detail: format!(
-            "{n_cyl} pts in {:.2} ms; r_err={:.2e} m, axis_err={:.2e} rad",
-            cyl_med_s * 1000.0,
-            cyl_r_err,
-            cyl_axis_err
-        ),
-    });
+        let cyl_med_s = median(&mut cyl_secs).max(1e-9);
+        let cyl_kpts_s = (n_cyl as f64 / 1_000.0) / cyl_med_s;
+        let cyl_digest =
+            digest_bytes(format!("cyl:{n_cyl}:{cyl_r_err:.15e}:{cyl_axis_err:.15e}").as_bytes()).to_string();
+        RawMetric {
+            id: "p1.fit.cylinder_2k_kpts_s".to_owned(),
+            value: round4(cyl_kpts_s),
+            unit: "kpts/s".to_owned(),
+            digest: cyl_digest,
+            detail: format!(
+                "{n_cyl} pts in {:.2} ms; r_err={:.2e} m, axis_err={:.2e} rad",
+                cyl_med_s * 1000.0,
+                cyl_r_err,
+                cyl_axis_err
+            ),
+        }
+    };
+    metrics.push(cyl_metric);
 
     // 5. `fid-align-solve` PointToPlane SE(3) ICP best-fit over 600 gauge-block points.
     metrics.push(run_p1_align_icp_600()?);
