@@ -29,6 +29,7 @@ class TestCiScope(unittest.TestCase):
             "fid-geo-nurbs": Path("crates/fid-geo-nurbs"),
             "fid-xtask": Path("crates/fid-xtask"),
             "fid-val": Path("crates/fid-val"),
+            "fid-guide-wasm": Path("crates/fid-guide-wasm"),
         }
         self.fwd_deps = {
             "fid-num": {"fid-types"},
@@ -41,6 +42,7 @@ class TestCiScope(unittest.TestCase):
             "fid-geo-nurbs": {"fid-num"},
             "fid-xtask": {"fid-types"},
             "fid-val": {"fid-io-dmis", "fid-types"},
+            "fid-guide-wasm": {"fid-types"},
         }
         self.rev_deps = {
             "fid-types": {
@@ -52,6 +54,7 @@ class TestCiScope(unittest.TestCase):
                 "fid-io-dmis",
                 "fid-overlay",
                 "fid-xtask",
+                "fid-guide-wasm",
             },
             "fid-num": {"fid-kernel-wasm", "fid-geo-nurbs"},
             "fid-wasm-check": {"fid-xart"},
@@ -170,6 +173,150 @@ checksum = "aaa"
         self.assertEqual(ci_scope.external_deps_diff(base, head_ws_only), set())
         head_ext_bump = base.replace('version = "1.0.0"', 'version = "1.0.1"')
         self.assertEqual(ci_scope.external_deps_diff(base, head_ext_bump), {"serde"})
+
+    def test_site_guide_and_test_guide_only_pr_skips_rust_workflows(self) -> None:
+        out = self._run(
+            "pull_request",
+            [
+                "site/build.py",
+                "site/src/workbench.js",
+                "guide/topics/alignment.json",
+                "tools/tests/test_guide.py",
+            ],
+        )
+        self.assertEqual(out["rust"], "false")
+        self.assertEqual(out["mode"], "skip")
+        self.assertEqual(out["affected_count"], "0")
+        self.assertEqual(out["wasm_crates"], "NONE")
+        self.assertEqual(out["run_wasm32"], "false")
+        self.assertEqual(out["run_msrv"], "false")
+        self.assertEqual(out["run_deny"], "false")
+        self.assertEqual(out["run_xart"], "false")
+        self.assertEqual(out["run_kernel_repro"], "false")
+
+    def test_guide_wasm_pr_with_workspace_lock_and_test_guide_uses_affected_mode(self) -> None:
+        out = self._run(
+            "pull_request",
+            [
+                "crates/fid-guide-wasm/Cargo.toml",
+                "crates/fid-guide-wasm/src/lib.rs",
+                "Cargo.lock",
+                "site/build.py",
+                "tools/tests/test_guide.py",
+            ],
+            ext=set(),
+        )
+        self.assertEqual(out["rust"], "true")
+        self.assertEqual(out["mode"], "affected")
+        self.assertEqual(out["crates"], "-p fid-guide-wasm")
+        self.assertEqual(out["affected_count"], "1")
+        self.assertEqual(out["wasm_crates"], "NONE")
+        self.assertEqual(out["run_deny"], "true")
+        self.assertEqual(out["run_wasm32"], "false")
+        self.assertEqual(out["run_xart"], "false")
+        self.assertEqual(out["run_kernel_repro"], "false")
+
+    def test_other_tools_paths_still_fail_closed_to_full_mode(self) -> None:
+        for path in (
+            "tools/ci_scope.py",
+            "tools/tests/test_ci_tools.py",
+            "tools/scope.py",
+            "tools/tests/test_guide_extra.py",
+            "guide_extra/topics.json",
+        ):
+            out = self._run("pull_request", [path, "tools/tests/test_guide.py"])
+            self.assertEqual(out["mode"], "full", path)
+            self.assertEqual(out["rust"], "true", path)
+            self.assertEqual(out["wasm_crates"], "ALL", path)
+
+    def test_push_and_merge_group_on_guide_paths_still_run_full(self) -> None:
+        for ev in ("push", "merge_group", "workflow_dispatch"):
+            out = self._run(
+                ev,
+                ["guide/topics/alignment.json", "tools/tests/test_guide.py"],
+            )
+            self.assertEqual(out["mode"], "full", ev)
+            self.assertEqual(out["rust"], "true", ev)
+            self.assertEqual(out["wasm_crates"], "ALL", ev)
+            self.assertEqual(out["run_kernel_repro"], "true", ev)
+            self.assertEqual(out["run_xart"], "true", ev)
+
+    def test_non_canonical_and_traversal_paths_fail_closed_solo_and_mixed(self) -> None:
+        payloads = (
+            "guide/../crates/fid-num/src/lib.rs",
+            "guide/topics/../../Cargo.toml",
+            "guide/..",
+            "guide/./../crates/fid-num/src/lib.rs",
+            "guide/foo\\..\\..\\Cargo.toml",
+            "guide/topics/a.json\nCargo.toml",
+            "guide/topics/a.json\rCargo.toml",
+            "guide/topics/a.json\x00.rs",
+            "guide/topics/a.json\x7f.rs",
+            "guide/topics/a.json\tCargo.toml",
+            "guide/",
+            "guide/.",
+            "guide/./topics/a.json",
+            "guide//topics/a.json",
+            "/guide/topics/a.json",
+            "",
+            "site/../crates/fid-num/src/lib.rs",
+            "spec/../Cargo.toml",
+        )
+        all_count = str(len(self.crate_dirs))
+        for path in payloads:
+            self.assertFalse(ci_scope.is_non_rust_path(path), repr(path))
+
+            solo = self._run("pull_request", [path])
+            self.assertEqual(solo["mode"], "full", repr(path))
+            self.assertEqual(solo["rust"], "true", repr(path))
+            self.assertEqual(solo["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(solo["crates"], "", repr(path))
+            self.assertEqual(solo["affected_count"], all_count, repr(path))
+
+            mixed = self._run("pull_request", [path, "crates/fid-guide-wasm/src/lib.rs"])
+            self.assertEqual(mixed["mode"], "full", repr(path))
+            self.assertEqual(mixed["rust"], "true", repr(path))
+            self.assertEqual(mixed["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(mixed["crates"], "", repr(path))
+            self.assertEqual(mixed["affected_count"], all_count, repr(path))
+
+    def test_guide_and_test_guide_near_miss_paths_fail_closed(self) -> None:
+        near_misses = (
+            "guide",
+            "guide-extra/a.json",
+            "guides/a.json",
+            "tools/tests/test_guide.py.bak",
+            "tools/tests/test_guide2.py",
+            "tools/tests/test_guide.pyc",
+            "./tools/tests/test_guide.py",
+            "tools/tests/../ci_scope.py",
+            "tools/tests/./test_guide.py",
+            "tools//tests/test_guide.py",
+            "tools/tests/test_guide.py/",
+            "tools/tests/test_guide.py/extra",
+            "tools\\tests\\test_guide.py",
+            "GUIDE/topics/a.json",
+            "TOOLS/TESTS/TEST_GUIDE.PY",
+        )
+        all_count = str(len(self.crate_dirs))
+        for path in near_misses:
+            self.assertFalse(ci_scope.is_non_rust_path(path), repr(path))
+
+            solo = self._run("pull_request", [path])
+            self.assertEqual(solo["mode"], "full", repr(path))
+            self.assertEqual(solo["rust"], "true", repr(path))
+            self.assertEqual(solo["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(solo["affected_count"], all_count, repr(path))
+
+            mixed = self._run("pull_request", [path, "crates/fid-guide-wasm/src/lib.rs"])
+            self.assertEqual(mixed["mode"], "full", repr(path))
+            self.assertEqual(mixed["rust"], "true", repr(path))
+            self.assertEqual(mixed["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(mixed["affected_count"], all_count, repr(path))
+
+        # Legitimate canonical paths with dots inside a filename segment remain non-Rust.
+        for valid in ("site/.nojekyll", "guide/topics/a..b.json", "tools/tests/test_guide.py"):
+            self.assertTrue(ci_scope.is_non_rust_path(valid), repr(valid))
 
 
 class TestFixtureAndWasmRunners(unittest.TestCase):
