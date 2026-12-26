@@ -241,9 +241,10 @@ fn created_by_comes_from_the_principal() {
 #[test]
 fn command_definitions() {
     let defs = container_defs().unwrap();
-    // The crate's full list is the container commands, then the stage commands, then the tree commands.
+    // The full list begins with the container commands and ends with template discovery.
     let all: Vec<String> = command_defs().unwrap().iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 17);
+    assert_eq!(all.last().map(String::as_str), Some("project.list_templates@1"));
     assert!(all.iter().zip(&defs).all(|(a, d)| *a == format!("{}@{}", d.id, d.major)));
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
     assert_eq!(
@@ -292,7 +293,7 @@ fn handlers_register_on_the_bus() {
     // `register` registers every handler of the crate.
     let mut all = HandlerSet::new();
     register(&mut all, NAMESPACE, &source).unwrap();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 17);
     for d in command_defs().unwrap() {
         assert!(all.get(&format!("{}@{}", d.id, d.major)).is_ok(), "{}", d.id);
     }

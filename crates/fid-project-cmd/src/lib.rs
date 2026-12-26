@@ -18,6 +18,7 @@
 //! - [`stage`]: the five stage commands (spec nodes `CORE.PRJ.STAGE.MODEL` and
 //!   `CORE.PRJ.STAGE.SWITCH`, bus half); [`stage_switch`]: the store adapters of the value reads.
 //! - [`value`]: `project.show_value@1`, the value of an element in a stage (`CORE.PRJ.TREE.VALUE`).
+//! - [`template_pkg`]: `project.list_templates@1`, package discovery in approved import roots (`CORE.PRJ.TPL.PKG`).
 //! - [`command_defs`] lists every command of this crate and [`register`] registers their handlers.
 //!
 //! [`container_defs`] and [`register_containers`] cover the four container commands only.
@@ -169,17 +170,27 @@ impl Handler for CreateHandler {
     }
 }
 
-/// Registers every handler of this crate: the four container commands
-/// ([`register_containers`]), the five stage commands ([`stage::register`]), the four tree
-/// group commands ([`tree_cmds::register`]), the two tree query commands
-/// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
-/// `set` is `internal/invariant_violated`.
+/// Registers every handler with no approved import roots. Hosts with a file policy
+/// supply their roots through [`register_with_roots`].
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
+    let roots: Arc<dyn template_pkg::RootsSource> = Arc::new(template_pkg::StaticRoots::default());
+    register_with_roots(set, namespace, source, &roots)
+}
+
+/// Registers every handler in [`command_defs`], using the host's roots for template discovery.
+/// A handler already in `set` is `internal/invariant_violated`.
+pub fn register_with_roots(
+    set: &mut HandlerSet,
+    namespace: Uuid,
+    source: &SharedSource,
+    roots: &Arc<dyn template_pkg::RootsSource>,
+) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
     query::register(set, namespace)?;
-    value::register(set, namespace)
+    value::register(set, namespace)?;
+    template_pkg::register_template_pkg(set, roots)
 }
 
 /// Registers the four container create handlers only, each with its definition from
@@ -233,13 +244,15 @@ const IMPORTED: &str = "Imported ID, kept unchanged; omit it to get a new UUIDv7
 /// Every command definition of this crate: the four container commands in
 /// [`ContainerKind::ALL`] order, the five stage commands ([`stage::command_defs`]), the four
 /// tree group commands ([`tree_cmds::command_defs`]), the two tree query commands
-/// ([`query::command_defs`]) and the value query ([`value::command_defs`]).
+/// ([`query::command_defs`]), the value query ([`value::command_defs`]) and template
+/// discovery ([`template_pkg::command_defs`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
     defs.extend(value::command_defs()?);
+    defs.extend(template_pkg::command_defs()?);
     Ok(defs)
 }
 
