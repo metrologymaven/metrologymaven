@@ -43,17 +43,34 @@ pub(crate) fn preview(id: &str, params: &CValue) -> bool {
         && matches!(params, CValue::Obj(fields) if fields.get("preview") == Some(&CValue::Bool(true)))
 }
 
+/// Stage CAS bytes for a report producer. Append the returned body as the
+/// single save_report event on commit, retaining the returned address as an
+/// entry blob reference. Only a committed event makes the mapping visible.
+pub fn stage_resolution(cas: &BlobStore, bytes: &[u8], save: &SaveReportEvent) -> Result<(CValue, Digest), GenError> {
+    let report = ResolvedReport::from_cas_bytes(bytes)?;
+    if report.digest != save.resolved_digest || report.provenance.head != save.head {
+        return Err(GenError::StoreInvalid("resolved content or head mismatch"));
+    }
+    let address =
+        cas.put_bytes(bytes, PutOpts { durable: true }).map_err(|_| GenError::StoreInvalid("store resolved report"))?;
+    let mut value = save.to_value();
+    if let (fid_store::cas::Address::Object(_), CValue::Obj(fields)) = (&address, &mut value) {
+        fields.insert("chunk_manifest".into(), CValue::Str(address.digest().as_str().to_owned()));
+    }
+    Ok((value, address.digest()))
+}
+
 /// The stock host uses content from the open project only. Report IDs
 /// resolve against saves on the active history, never a different branch.
 struct ProjectReports<'a> {
     cas: &'a BlobStore,
     project: Uuid,
-    state: &'a dyn StateView,
+    events: &'a [(fid_canon::Digest, Arc<Event>)],
 }
 
 impl ReportResolver for ProjectReports<'_> {
     fn latest_saved(&self, report: &ReportId) -> Result<Option<Digest>, GenError> {
-        for (_, event) in self.state.project_events().iter().rev() {
+        for (_, event) in self.events.iter().rev() {
             if event.type_id().as_str() == SAVE_REPORT {
                 let saved = SaveReportEvent::from_value(event.body())?;
                 if saved.project != self.project {
@@ -68,8 +85,28 @@ impl ReportResolver for ProjectReports<'_> {
     }
 
     fn by_digest(&self, digest: &Digest) -> Result<Option<ResolvedReport>, GenError> {
-        match self.cas.read_object(digest, MAX_RESOLVED_BYTES as u64) {
-            Ok(bytes) => ResolvedReport::from_cas_bytes(&bytes).map(Some),
+        let mut address = *digest;
+        for (_, event) in self.events.iter().rev() {
+            if event.type_id().as_str() != SAVE_REPORT {
+                continue;
+            }
+            let (saved, manifest) = SaveReportEvent::from_stored_value(event.body())?;
+            if saved.project != self.project {
+                return Err(GenError::StoreInvalid("different project"));
+            }
+            if saved.resolved_digest == *digest {
+                address = manifest.unwrap_or(*digest);
+                break;
+            }
+        }
+        match self.cas.read_object(&address, MAX_RESOLVED_BYTES as u64) {
+            Ok(bytes) => {
+                let report = ResolvedReport::from_cas_bytes(&bytes)?;
+                if report.digest != *digest {
+                    return Err(GenError::StoreInvalid("resolved digest mismatch"));
+                }
+                Ok(Some(report))
+            }
             Err(CasError::NotFound(_)) => Ok(None),
             Err(_) => Err(GenError::StoreInvalid("unreadable resolved report")),
         }
@@ -137,7 +174,7 @@ fn run(
     let missing = || BusError::Precondition(PreconditionReason::False, Detail::new("no project report store"));
     let dir = host.project_root.as_ref().ok_or_else(missing)?;
     let cas = BlobStore::open_existing(&dir.join(fid_store::layout::BLOBS_DIR)).map_err(|_| missing())?;
-    let project = ProjectReports { cas: &cas, state: view, project: host.namespace };
+    let project = ProjectReports { cas: &cas, events: view.project_events(), project: host.namespace };
     let snapshot = host.sheets.as_ref().map(|source| source(host.namespace, view, ctx)).transpose()?;
     let approved;
     let (reports, local): (&dyn ReportResolver, _) = match &snapshot {
@@ -175,6 +212,53 @@ mod tests {
     use super::*;
     use fid_io_reg::{Principal, RootAccess, RootSet};
     use std::fs;
+
+    #[test]
+    fn saved_chunked_reports_resolve_by_content_never_by_manifest() {
+        let dir = std::env::temp_dir().join(format!("sheet-bus-chunked-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let cas = BlobStore::open(&dir.join("objects")).unwrap();
+        let seed = ResolvedReport::from_canonical_bytes(include_bytes!(
+            "../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json"
+        ))
+        .unwrap();
+        let project = seed.pages[0].id;
+        let warnings = (0..288)
+            .map(|i| fid_report::bind::GenWarning {
+                block_id: seed.pages[0].blocks[0].id,
+                code: format!("warning_{i}"),
+                detail: Some("x".repeat(32768)),
+            })
+            .collect();
+        let report = ResolvedReport::finalize(seed.provenance, seed.pages, warnings).unwrap();
+        let save = SaveReportEvent {
+            project,
+            report: ReportId::new(project).unwrap(),
+            resolved_digest: report.digest,
+            head: report.provenance.head,
+        };
+        let data = report.to_content_canonical_bytes().unwrap();
+        assert!(data.len() as u64 > fid_store::cas::CHUNK_SIZE);
+        let (body, address) = stage_resolution(&cas, &data, &save).unwrap();
+        assert_ne!(address, report.digest);
+        assert_eq!(SaveReportEvent::from_value(&body).unwrap(), save);
+        let events =
+            [(fid_canon::Digest([3; 32]), Arc::new(Event::new(EventType::new(SAVE_REPORT).unwrap(), body.clone())))];
+        let resolver = ProjectReports { project, cas: &cas, events: &events };
+        assert_eq!(resolver.latest_saved(&save.report).unwrap(), Some(report.digest));
+        let loaded = resolver.by_digest(&report.digest).unwrap().unwrap();
+        assert_eq!(loaded.to_content_canonical_bytes().unwrap(), data);
+        assert!(resolver.by_digest(&address).is_err());
+        let CValue::Obj(mut wrong) = body else { panic!("expected save body") };
+        wrong.insert("resolved_digest".into(), CValue::Str(seed.digest.as_str().to_owned()));
+        let forged = [(
+            fid_canon::Digest([3; 32]),
+            Arc::new(Event::new(EventType::new(SAVE_REPORT).unwrap(), CValue::Obj(wrong))),
+        )];
+        let resolver = ProjectReports { project, cas: &cas, events: &forged };
+        assert!(resolver.by_digest(&seed.digest).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn late_collision_returns_a_durable_failure_record_with_placed_names() {
