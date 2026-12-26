@@ -115,6 +115,8 @@ fn every_case_gives_its_verdict() {
         "evid-missing-member",
         "threat-no-review",
         "cra-draft",
+        "cra-other-schema",
+        "cra-without-a-schema",
         "publication",
         "publication-with-test-certificates",
         "internal-packages-are-published-nowhere",
