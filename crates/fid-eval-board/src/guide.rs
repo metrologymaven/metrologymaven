@@ -348,7 +348,7 @@ fn parse_guide_board(bytes: &[u8], path: &Path) -> Result<GuideBoard, GuideError
             if let Some(wf_val) = to.get("workflows") {
                 task_workflows.insert(
                     task_id.clone(),
-                    parse_string_list(wf_val, &format!("tasks.{task_id}.workflows")).map_err(&err)?,
+                    parse_string_list(wf_val, &format!("tasks.{task_id}.workflows")).map_err(err)?,
                 );
             }
         }
@@ -395,13 +395,13 @@ fn parse_guide_board(bytes: &[u8], path: &Path) -> Result<GuideBoard, GuideError
                     return Err(err(format!("models[{idx}].by_task.{task_id} must be an object")));
                 };
                 let runs = opt_u64(to.get("runs"), &format!("models[{idx}].by_task.{task_id}.runs"))
-                    .map_err(&err)?
+                    .map_err(err)?
                     .unwrap_or(0);
                 let successes = opt_u64(to.get("successes"), &format!("models[{idx}].by_task.{task_id}.successes"))
-                    .map_err(&err)?
+                    .map_err(err)?
                     .unwrap_or(0);
                 let violations = opt_u64(to.get("violations"), &format!("models[{idx}].by_task.{task_id}.violations"))
-                    .map_err(&err)?
+                    .map_err(err)?
                     .unwrap_or(0);
                 if successes > runs {
                     return Err(err(format!(
@@ -411,7 +411,7 @@ fn parse_guide_board(bytes: &[u8], path: &Path) -> Result<GuideBoard, GuideError
                 let workflows = match to.get("workflows") {
                     None => Vec::new(),
                     Some(wv) => {
-                        parse_string_list(wv, &format!("models[{idx}].by_task.{task_id}.workflows")).map_err(&err)?
+                        parse_string_list(wv, &format!("models[{idx}].by_task.{task_id}.workflows")).map_err(err)?
                     }
                 };
                 by_task.insert(task_id.clone(), TaskCounts { runs, successes, violations, workflows });
