@@ -297,8 +297,12 @@ fn is_kv_value_delimiter(b: u8) -> bool {
 
 // The payload may contain numeric assignments such as sub=1, cn=0.5 or user=0.001mm.
 // Keep those distinct from text claims such as user=alice. Header text has no such exemption.
+fn numeric_key(key: &[u8]) -> bool {
+    matches!(key, b"sub" | b"cn" | b"user")
+}
+
 fn numeric_assignment(key: &[u8], token: &str) -> bool {
-    if !matches!(key, b"sub" | b"cn" | b"user") {
+    if !numeric_key(key) {
         return false;
     }
     let number = ["mm", "µm", "nm", "m", "rad", "deg", "K", "Pa", "s"]
@@ -469,8 +473,16 @@ pub fn validate_ledger_payload_value(field: &str, value: &CValue) -> Result<(), 
                 for (k, v) in map.iter().rev() {
                     check_identity_markers(field, k, true)?;
                     let claim = IDENTITY_KV_NAMES.into_iter().find(|key| k.as_bytes().eq_ignore_ascii_case(key));
-                    if let (Some(key), CValue::Str(s)) = (claim, v) {
-                        if !s.is_empty() && !numeric_assignment(key, s) && Pseudonym::parse(s).is_err() {
+                    if let Some(key) = claim {
+                        // Only a scalar can stand for one identity. A nested value must
+                        // not discard the context of its enclosing identity field.
+                        let valid = match v {
+                            CValue::Null => true,
+                            CValue::Str(s) => s.is_empty() || numeric_assignment(key, s) || Pseudonym::parse(s).is_ok(),
+                            CValue::Num(_) | CValue::I64(_) | CValue::U64(_) => numeric_key(key),
+                            CValue::F64Bits(_) | CValue::Bool(_) | CValue::Arr(_) | CValue::Obj(_) => false,
+                        };
+                        if !valid {
                             return Err(err(field, "raw external identity claim"));
                         }
                     }

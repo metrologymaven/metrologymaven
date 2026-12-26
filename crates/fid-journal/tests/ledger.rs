@@ -1740,6 +1740,17 @@ fn payload_args_result_raw_identity_rejected() {
     let base_draft_json = base_fixture_draft_obj();
 
     let bad_values = [
+        ("numeric_uid", CValue::Obj(BTreeMap::from([("UID".into(), CValue::Num(1234.0))]))),
+        ("integer_uid", CValue::Obj(BTreeMap::from([("uid".into(), CValue::U64(1234))]))),
+        ("signed_uid", CValue::Obj(BTreeMap::from([("uid".into(), CValue::I64(1234))]))),
+        ("array_user", CValue::Obj(BTreeMap::from([("user".into(), CValue::Arr(vec![CValue::Str("alice".into())]))]))),
+        (
+            "map_user",
+            CValue::Obj(BTreeMap::from([(
+                "user".into(),
+                CValue::Obj(BTreeMap::from([("name".into(), CValue::Str("alice".into()))])),
+            )])),
+        ),
         ("identity_claim", CValue::Str("lookup user=alice".into())),
         ("identity_claim_in_url", CValue::Str("https://records.example.org/?UID=1234".into())),
         ("claim_in_key", CValue::Obj(BTreeMap::from([("sub=alice".into(), CValue::Null)]))),
@@ -1809,6 +1820,7 @@ fn payload_args_result_raw_identity_rejected() {
         ("formula".into(), CValue::Str("user=0.001mm".into())),
         ("user".into(), CValue::Str(ok_draft.principal_pseudonym.to_wire())),
         ("cn".into(), CValue::Str("0.5".into())),
+        ("sub".into(), CValue::Num(1.0)),
         ("tag".into(), CValue::Str("build@2026.12".into())),
     ]));
     ledger.append(LedgerAppendRequest::new(ok_draft.clone())).unwrap();
@@ -1819,6 +1831,18 @@ fn payload_args_result_raw_identity_rejected() {
     let mut os = fid_journal::OsSalts;
     let built = build_ledger(&ok_draft, 1, GENESIS_PREV, &mut os).unwrap();
     for (field_name, field_enum, forged_val) in [
+        ("args", LedgerField::Args, CValue::Obj(BTreeMap::from([("uid".into(), CValue::Num(1234.0))]))),
+        ("result", LedgerField::Result, CValue::Obj(BTreeMap::from([("uid".into(), CValue::Num(1234.0))]))),
+        (
+            "args",
+            LedgerField::Args,
+            CValue::Obj(BTreeMap::from([("user".into(), CValue::Arr(vec![CValue::Str("alice".into())]))])),
+        ),
+        (
+            "result",
+            LedgerField::Result,
+            CValue::Obj(BTreeMap::from([("user".into(), CValue::Arr(vec![CValue::Str("alice".into())]))])),
+        ),
         (
             "args",
             LedgerField::Args,
