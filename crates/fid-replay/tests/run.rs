@@ -1270,7 +1270,10 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
         let draft = EntryDraft {
             stream: "record".to_string(),
             branch: "main".to_string(),
-            logical_parent: if seq == 1 { None } else { Some(prev) },
+            logical_parent: match &body {
+                DraftBody::HeadMove(m) => Some(m.to),
+                _ => None,
+            },
             time: EntryTime { utc: format!("2026-12-14T12:00:{seq:02}Z"), mono_ns: seq, sync: "synced".to_string() },
             principal: PrincipalDraft {
                 kind: PrincipalKind::Human,
@@ -1323,11 +1326,15 @@ fn w_class_filtering_replays_w1_w2_w3_and_skips_r0_r1_and_non_command_entries() 
     let e3 = mk_cmd(3, e2.header.hash, SideEffect::R0);
     let e4 = mk_cmd(4, e3.header.hash, SideEffect::W2);
     let e5 = mk_cmd(5, e4.header.hash, SideEffect::R1);
-    let e6 = mk_non_cmd(6, e5.header.hash, DraftBody::HeadMove(HeadMove { from: e4.header.hash, to: e2.header.hash }));
+    let e6 = mk_non_cmd(6, e5.header.hash, DraftBody::HeadMove(HeadMove { from: e5.header.hash, to: e2.header.hash }));
     let e7 = mk_cmd(7, e6.header.hash, SideEffect::W3);
     let e8 = mk_cmd(8, e7.header.hash, SideEffect::X1);
 
     let entries = vec![e1, e2, e3, e4, e5, e6, e7, e8];
+    let mut tree = UndoTree::new();
+    for entry in &entries {
+        tree.apply(&UndoEntry::from_header(&entry.header, |_, _| true)).unwrap();
+    }
     let source = MemSpanSource::new(entries.clone());
     let rec_span = span_to_recorded_span(&entries).unwrap();
     let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
@@ -3321,6 +3328,62 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
     let r_upg = run_mem(all.clone(), "main", 4, 6);
     assert_eq!(r_upg.steps.iter().map(|s| s.seq).collect::<Vec<_>>(), vec![4, 6]);
 
+    // Session, upgrade and previous move aliases can all name the same logical state.
+    let session = build_synthetic_entry_with_body(
+        3,
+        e2.header.hash,
+        "main",
+        Some(e2.header.hash),
+        kernel,
+        DraftBody::SessionHeader(SessionInfo { session_id: "session".into(), app_version: "1.0.0".into() }),
+    );
+    let second = build_synthetic_entry_with_body(
+        4,
+        session.header.hash,
+        "main",
+        Some(session.header.hash),
+        kernel,
+        mk_cmd_body(4, "k2", "v2"),
+    );
+    let upgrade = build_synthetic_entry_with_body(
+        5,
+        second.header.hash,
+        "main",
+        Some(second.header.hash),
+        kernel,
+        DraftBody::PrincipalUpgrade(UpgradeDraft {
+            session_id: "session".into(),
+            method: ConfirmMethod::OsPresence,
+            identity: CValue::Str("supervisor@lab".into()),
+            confirmed_at: "2026-12-14T11:00:05Z".into(),
+        }),
+    );
+    let moved = |seq, prev, from, to, parent| {
+        build_synthetic_entry_with_body(seq, prev, "main", parent, kernel, DraftBody::HeadMove(HeadMove { from, to }))
+    };
+    let undo = moved(6, upgrade.header.hash, upgrade.header.hash, session.header.hash, Some(e2.header.hash));
+    let redo = moved(7, undo.header.hash, undo.header.hash, upgrade.header.hash, Some(second.header.hash));
+    let back = moved(8, redo.header.hash, second.header.hash, undo.header.hash, None);
+    let sibling = build_synthetic_entry_with_body(
+        9,
+        back.header.hash,
+        "main",
+        Some(undo.header.hash),
+        kernel,
+        mk_cmd_body(9, "k3", "v3"),
+    );
+    let aliases = vec![e1.clone(), e2.clone(), session, second, upgrade, undo, redo, back, sibling];
+    let mut alias_tree = UndoTree::new();
+    for entry in &aliases {
+        alias_tree.apply(&UndoEntry::from_header(&entry.header, |_, _| true)).unwrap();
+    }
+    let mut expected = DemoKvState::default();
+    expected.apply(&make_event("k1", "v1")).unwrap();
+    assert_eq!(run_mem(aliases.clone(), "main", 1, 6).final_state_digest, expected.digest());
+    assert_eq!(run_mem(aliases.clone(), "main", 1, 7).final_state_digest, r_full.steps[1].state_digest);
+    expected.apply(&make_event("k3", "v3")).unwrap();
+    assert_eq!(run_mem(aliases, "main", 1, 9).final_state_digest, expected.digest());
+
     // Forked branch `agent/fork/1` starting with SessionHeader -> Cmd(lp = parent branch head h2) -> Cmd(lp = h_f4).
     let f3 = build_synthetic_entry_with_body(
         3,
@@ -3383,6 +3446,7 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
             matches!(&res, Err(RunError::SpanInvalid(msg)) if msg.contains(expected_substr)),
             "expected SpanInvalid containing {expected_substr:?}, got {res:?}"
         );
+        assert!(sink.is_empty(), "reject malformed logical links before any dispatch");
     };
 
     // 1. Self-loop `lp == hdr.hash` explicitly rejected.
@@ -3432,6 +3496,22 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
         mk_cmd_body(4, "c", "3"),
     );
     check_raw_invalid(vec![c1.clone(), s3.clone(), c4.clone()], 1, 4, "logical_parent");
+    let a = c1.header.hash;
+    let b = c2.header.hash;
+    let unknown = fid_canon::Digest([0x11; 32]);
+    for (from, to, parent, reason) in [
+        (unknown, a, a, "head_move from"),
+        (a, a, a, "head_move from"),
+        (b, a, b, "logical_parent"),
+        (b, unknown, unknown, "head_move to"),
+    ] {
+        let bad = moved(3, b, from, to, Some(parent));
+        check_raw_invalid(vec![c1.clone(), c2.clone(), bad], 1, 3, reason);
+    }
+    let valid = moved(3, b, b, a, Some(a));
+    let stale =
+        build_synthetic_entry_with_body(4, valid.header.hash, "main", Some(b), kernel, mk_cmd_body(4, "bad", "stale"));
+    check_raw_invalid(vec![c1.clone(), c2, valid, stale], 1, 4, "logical_parent");
     assert!(matches!(
         MemSpanSource::new(vec![c1, s3, c4]).entries(&Span::new("main", 1, 4).unwrap()),
         Err(RunError::SpanInvalid(_))
@@ -3526,15 +3606,10 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
     expected.apply(&make_event("k4", "v4")).unwrap();
     assert_eq!(run_intact.final_state_digest, expected.digest(), "undo must remove k2 before k4");
 
-    let missing_target = build_synthetic_entry_with_body(
-        3,
-        e2.header.hash,
-        "main",
-        Some(e2.header.hash),
-        kernel,
-        DraftBody::HeadMove(HeadMove { from: e2.header.hash, to: fid_canon::Digest([0x11; 32]) }),
-    );
-    let unavailable = vec![e1.clone(), e2.clone(), missing_target];
+    // A valid move to a detached command must fail, never reuse the state of the later command.
+    let mut detached = e1.clone();
+    detached.payload = None;
+    let unavailable = vec![detached, e2.clone(), e3.clone()];
     let recorded = span_to_recorded_span(&unavailable).unwrap();
     let observations = ObservationSource::new(&recorded, &blobs);
     let failed = replay_span(

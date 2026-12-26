@@ -77,7 +77,65 @@ fn validate_decisions(label: &str, decisions: &[String], max_decisions: usize) -
     Ok(())
 }
 
-fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLimits) -> Result<(), RunError> {
+/// Logical history of the selected branch, independent of the physical stream's prev chain.
+/// Like fid_journal::undo::UndoTree, metadata and moves stand for a state, never a new one.
+#[derive(Default)]
+struct LogicalHistory {
+    head: Option<fid_canon::Digest>,
+    initial: Option<fid_canon::Digest>,
+    states: BTreeMap<[u8; 32], Option<fid_canon::Digest>>,
+}
+
+impl LogicalHistory {
+    fn resolve(&self, hash: fid_canon::Digest) -> Option<fid_canon::Digest> {
+        self.states.get(&hash.0).copied().flatten()
+    }
+
+    fn apply(&mut self, hdr: &EntryHeader, partial: bool) -> Result<(), RunError> {
+        let invalid = |why: &str| RunError::SpanInvalid(format!("entry {}: {why}", hdr.seq));
+        match &hdr.body {
+            HeaderBody::HeadMove(m) => {
+                if self.head.is_none() || self.resolve(m.from) != self.head {
+                    return Err(invalid("head_move from does not resolve to the current branch head"));
+                }
+                let target = self.resolve(m.to).ok_or_else(|| invalid("head_move to names no prior state"))?;
+                if hdr.logical_parent.is_some_and(|p| self.resolve(p) != Some(target)) {
+                    return Err(invalid("head_move logical_parent disagrees with to"));
+                }
+                self.head = Some(target);
+            }
+            HeaderBody::Command(_) | HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) => {
+                if let Some(parent) = hdr.logical_parent {
+                    // A sub-span or fork can start with metadata before its first explicit
+                    // parent identifies the supplied initial state outside the branch slice.
+                    if partial && self.head.is_none() {
+                        if let std::collections::btree_map::Entry::Vacant(slot) = self.states.entry(parent.0) {
+                            self.initial = Some(parent);
+                            self.head = Some(parent);
+                            slot.insert(self.head);
+                        }
+                    }
+                    if self.states.get(&parent.0) != Some(&self.head) {
+                        return Err(invalid("logical_parent does not resolve to the current branch head"));
+                    }
+                }
+                if matches!(hdr.body, HeaderBody::Command(_)) {
+                    self.head = Some(hdr.hash);
+                }
+            }
+        }
+        if self.states.insert(hdr.hash.0, self.head).is_some() {
+            return Err(invalid("duplicate entry hash or forward logical_parent reference"));
+        }
+        Ok(())
+    }
+}
+
+fn validate_span_entries(
+    span: &Span,
+    entries: &[ReplayEntry],
+    limits: &ReplayLimits,
+) -> Result<LogicalHistory, RunError> {
     span.validate()?;
     limits.validate()?;
     if entries.len() > limits.max_steps {
@@ -90,9 +148,7 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
     let started_at_genesis = entries.first().is_some_and(|e| e.header.seq == FIRST_SEQ);
     let mut expected_stream: Option<&str> = None;
     let mut last: Option<(u64, fid_canon::Digest)> = None;
-    let mut last_state: Option<fid_canon::Digest> = None;
-    let mut seen_hashes: BTreeSet<[u8; 32]> = BTreeSet::new();
-    let mut saw_head_move = false;
+    let mut logical = LogicalHistory::default();
 
     for entry in entries {
         let hdr = &entry.header;
@@ -146,17 +202,6 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
         validate_header_value(&hdr.to_value())
             .map_err(|e| RunError::SpanInvalid(format!("entry {}: header schema invalid: {e}", hdr.seq)))?;
 
-        if let HeaderBody::HeadMove(hm) = &hdr.body {
-            if hm.to == hdr.hash {
-                return Err(RunError::SpanInvalid(format!(
-                    "entry {}: head_move target {} must not reference the entry itself",
-                    hdr.seq, hm.to
-                )));
-            }
-            saw_head_move = true;
-            seen_hashes.insert(hm.to.0);
-        }
-
         if let Some((prev_seq, prev_hash)) = last {
             if hdr.seq <= prev_seq {
                 return Err(RunError::SpanInvalid(format!(
@@ -177,29 +222,9 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
                     hdr.seq, hdr.prev, prev_seq
                 )));
             }
-            if let Some(lp) = hdr.logical_parent {
-                let lp_ok = if saw_head_move {
-                    seen_hashes.contains(&lp.0)
-                } else if let Some(last_st) = last_state {
-                    lp == last_st || lp == prev_hash
-                } else if started_at_genesis {
-                    seen_hashes.contains(&lp.0)
-                } else {
-                    // Sub-span or forked branch before its first logical-state entry:
-                    // `lp` may legitimately point to a prior state before `span.from_seq`
-                    // or on a parent branch (physical `prev` chain is verified by
-                    // `StoreSpanSource` / `MemSpanSource`).
-                    true
-                };
-                if !lp_ok {
-                    return Err(RunError::SpanInvalid(format!(
-                        "entry {}: logical_parent {lp} does not link to prior branch state (prev_seq={prev_seq})",
-                        hdr.seq
-                    )));
-                }
-            }
         }
 
+        logical.apply(hdr, !started_at_genesis)?;
         if let HeaderBody::Command(cmd) = &hdr.body {
             let name = CommandName::parse(&cmd.id).map_err(|e| {
                 RunError::SpanInvalid(format!("entry {}: invalid command name {:?}: {e}", hdr.seq, cmd.id))
@@ -213,13 +238,9 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
             &entry.recorded_decisions,
             limits.max_decisions_per_step,
         )?;
-        seen_hashes.insert(hdr.hash.0);
-        if matches!(hdr.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
-            last_state = Some(hdr.hash);
-        }
         last = Some((hdr.seq, hdr.hash));
     }
-    Ok(())
+    Ok(logical)
 }
 
 fn verify_recorded_payload(header: &EntryHeader, payload: &EntryPayload) -> Result<CValue, String> {
@@ -553,30 +574,28 @@ struct UndoState {
 /// Keep snapshots only for heads that the span will revisit. Never continue from the
 /// pre-undo state if the target is unavailable, failed to commit or exceeded the budget.
 struct UndoTargets {
+    targets: BTreeMap<[u8; 32], fid_canon::Digest>,
     states: BTreeMap<[u8; 32], Option<UndoState>>,
     remaining: usize,
 }
 
 impl UndoTargets {
-    fn new(entries: &[ReplayEntry], initial: &impl DocState) -> Self {
-        let states = entries
+    fn new(entries: &[ReplayEntry], logical: &LogicalHistory, initial: &impl DocState) -> Self {
+        // Aliases share the snapshot of the command they represent. In particular,
+        // metadata after an uncommitted step must never conceal a missing snapshot.
+        let targets: BTreeMap<_, _> = entries
             .iter()
             .filter_map(|e| match &e.header.body {
-                HeaderBody::HeadMove(m) => Some((m.to.0, None)),
+                HeaderBody::HeadMove(m) => logical.resolve(m.to).map(|state| (m.to.0, state)),
                 _ => None,
             })
             .collect();
-        let mut targets = Self { states, remaining: 64 * 1024 * 1024 };
-        if let Some(first) = entries.first() {
-            if let HeaderBody::HeadMove(m) = &first.header.body {
-                targets.remember(m.from, initial);
-            } else if let Some(parent) = first.header.logical_parent {
-                targets.remember(parent, initial);
-            } else if first.header.seq == FIRST_SEQ {
-                targets.remember(GENESIS_PREV, initial);
-            }
+        let states = targets.values().map(|state| (state.0, None)).collect();
+        let mut undo = Self { targets, states, remaining: 64 * 1024 * 1024 };
+        if let Some(parent) = logical.initial {
+            undo.remember(parent, initial);
         }
-        targets
+        undo
     }
 
     fn remember(&mut self, hash: fid_canon::Digest, state: &impl DocState) {
@@ -592,7 +611,8 @@ impl UndoTargets {
     fn restore<S: DocState>(&self, seq: u64, target: fid_canon::Digest) -> Result<S, RunError> {
         let failed =
             |detail: &str| RunError::StateApplyFailed { seq, detail: format!("head_move target {target}: {detail}") };
-        let Some(Some(UndoState { bytes, digest })) = self.states.get(&target.0) else {
+        let snapshot = self.targets.get(&target.0).and_then(|state| self.states.get(&state.0));
+        let Some(Some(UndoState { bytes, digest })) = snapshot else {
             return Err(failed("scratch snapshot unavailable"));
         };
         let state = S::decode(bytes, S::format_version()).map_err(|err| failed(&err.to_string()))?;
@@ -663,10 +683,10 @@ where
         span.validate()?;
         config.limits.validate()?;
         let entries = source.entries(&span)?;
-        validate_span_entries(&span, &entries, &config.limits)?;
+        let logical = validate_span_entries(&span, &entries, &config.limits)?;
         Ok(Self {
             span,
-            undo: UndoTargets::new(&entries, &initial_state),
+            undo: UndoTargets::new(&entries, &logical, &initial_state),
             entries,
             index: 0,
             scratch: initial_state,
@@ -771,7 +791,6 @@ where
                         return Err(err);
                     }
                 }
-                self.undo.remember(entry.header.hash, &self.scratch);
             }
             self.skipped_entries = self.skipped_entries.saturating_add(1);
             self.index += 1;
