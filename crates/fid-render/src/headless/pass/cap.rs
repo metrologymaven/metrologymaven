@@ -4,19 +4,15 @@ use super::*;
 
 pub(super) fn render(
     ctx: &mut PassContext<'_>,
-    module: &g::ShaderModule,
+    cache: &mut PassCache,
     cap: &[super::super::upload::Batch],
 ) -> Result<(), String> {
     let d = ctx.device;
     let t = ctx.targets;
     let uploads = cap.iter().map(|batch| Upload::new(d, batch)).collect::<Result<Vec<_>, _>>()?;
-    let stencil = transparency::texture(ctx, g::TextureFormat::Depth24PlusStencil8);
-    let coverage = transparency::texture(ctx, g::TextureFormat::R8Unorm);
-    let colour = output(g::TextureFormat::R8Unorm, None);
-    let parity = [false, true].map(|pts| pipeline(d, module, pts, "parity", std::slice::from_ref(&colour)));
-    let fill = [false, true].map(|pts| pipeline(d, module, pts, "coverage", std::slice::from_ref(&colour)));
-    let surface = [false, true]
-        .map(|pts| pipeline(d, module, pts, "cap", &[output(t.colour_format(), None), output(ID_FORMAT, None)]));
+    let stencil = cache.stencil(ctx);
+    let coverage = cache.coverage(ctx);
+    let (parity, fill, surface) = cache.cap_pipelines(d, t.colour_format());
     let mut rp = ctx.encoder.begin_render_pass(&g::RenderPassDescriptor {
         label: Some("cap odd crossing stencil"),
         color_attachments: &[transparency::clear(&coverage, g::Color::TRANSPARENT)],
