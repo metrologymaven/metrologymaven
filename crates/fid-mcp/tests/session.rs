@@ -1421,10 +1421,20 @@ fn live_binary_fid_mcp_stdio_e2e() {
     // 2. ping
     assert_eq!(obj_get(&msgs[1], "result"), &CValue::Obj(BTreeMap::new()));
 
-    // 3. tools/list has the 4 core tools_* front-door tools
+    // 3. tools/list has the 6 core tools_* front-door tools
     let CValue::Arr(tools) = obj_get(obj_get(&msgs[2], "result"), "tools") else { panic!("tools array") };
     let names: Vec<&str> = tools.iter().map(|t| as_str(obj_get(t, "name"))).collect();
-    assert_eq!(names, ["tools_describe_tool", "tools_get_workflow", "tools_list_domains", "tools_search_tools"]);
+    assert_eq!(
+        names,
+        [
+            "tools_describe_tool",
+            "tools_enable_tools",
+            "tools_get_workflow",
+            "tools_invoke_readonly",
+            "tools_list_domains",
+            "tools_search_tools",
+        ]
+    );
 
     // 4. tools/call over NoBusTransport -> honest not_run + warning for dropped `principal`
     let call_res = obj_get(&msgs[3], "result");
