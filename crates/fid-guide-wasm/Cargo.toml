@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 fid-align-solve = { path = "../fid-align-solve" }
 fid-canon = { path = "../fid-canon" }
+fid-chain = { path = "../fid-chain" }
 fid-construct = { path = "../fid-construct" }
 fid-filter = { path = "../fid-filter" }
 fid-fit = { path = "../fid-fit" }
@@ -31,14 +32,19 @@ fid-kernel = { path = "../fid-kernel" }
 fid-kunc = { path = "../fid-kunc" }
 fid-num = { path = "../fid-num" }
 fid-pkg = { path = "../fid-pkg" }
+fid-profile = { path = "../fid-profile" }
 fid-report-pdf = { path = "../fid-report-pdf" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-edge = { path = "../fid-scan-edge" }
 fid-scan-mesh = { path = "../fid-scan-mesh" }
 fid-scan-poly = { path = "../fid-scan-poly" }
 fid-scan-sect = { path = "../fid-scan-sect" }
+fid-sign-core = { path = "../fid-sign-core" }
 fid-stats = { path = "../fid-stats" }
+fid-trust-canon = { path = "../fid-trust-canon" }
 fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+fid-vocab = { path = "../fid-vocab" }
 fid-vreplay = { path = "../fid-vreplay" }
 
 [lints]

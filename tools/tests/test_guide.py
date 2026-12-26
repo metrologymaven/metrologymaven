@@ -407,7 +407,7 @@ class FieldGuideTest(unittest.TestCase):
         js_check = r"""
 const fs = require("fs");
 const path = require("path");
-const { runKernelWasm, verifyWasmDigest } = require(path.resolve("site/src/guide-lab.js"));
+const { runKernelWasm, topUpWasmPool, verifyWasmDigest } = require(path.resolve("site/src/guide-lab.js"));
 const canon = (v) => Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
   : v && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canon(v[k])).join(",") + "}"
   : JSON.stringify(v);
@@ -451,8 +451,14 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
   throw new Error("Single-doc canon.digest failed: " + single.raw);
 }
 // guide-lab.js accepts the staged module only under the digest the page carries, and refuses
-// any other digest before compiling.
+// any other digest before compiling; also exercise the async WASI instance pool path.
 (async () => {
+  const ready = await topUpWasmPool(wasmMod, 2);
+  if (ready < 2) throw new Error("topUpWasmPool did not populate 2 instances: " + ready);
+  const pooledOut = runKernelWasm(wasmMod, { op: "canon.digest", params: { json_a: '{"b":1,"a":2}' } });
+  if (pooledOut.exitCode !== 0 || !pooledOut.response.ok || pooledOut.response.result_digest !== single.response.result_digest) {
+    throw new Error("Pooled runKernelWasm diverged from sync run: " + pooledOut.raw);
+  }
   const page = fs.readFileSync(path.resolve("site/dist/guide/fits/index.html"), "utf8");
   const m = page.match(/data-wasm-sha256="(sha256:[0-9a-f]{64})"/);
   if (!m) throw new Error("fits page carries no data-wasm-sha256");
@@ -460,7 +466,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
   let refused = false;
   try { await verifyWasmDigest(wasmBytes, "sha256:" + "0".repeat(64)); } catch (e) { refused = true; }
   if (!refused) throw new Error("verifyWasmDigest accepted a wrong digest");
-  console.log(`WASM bit-exact verified ${count} presets + UI round-trip + single-doc canon + digest gate`);
+  console.log(`WASM bit-exact verified ${count} presets + UI round-trip + single-doc canon + async pool + digest gate`);
 })().catch((e) => { console.error(e.message); process.exit(1); });
 """
         nproc = subprocess.run(["node", "-e", js_check], cwd=ROOT, capture_output=True, text=True, check=False)
@@ -495,7 +501,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 5)
+        self.assertGreaterEqual(len(wb_scripts), 6)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -573,6 +579,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.replay_compare", "params": {"determinism": "D1", "same_manifest": False, "same_platform_class": False, "delta_nm": 0.4}},
             {"op": "workbench.num_convert", "params": {"mode": "length", "value": 25.00004, "decimals": 3, "lower_limit": 24.98, "upper_limit": 25.0, "nominal_mm": 25.0, "fit_code": "H7/g6"}},
             {"op": "workbench.fai_export", "params": {"preset": "aerospace_manifold_16", "rule": "iso_guard_band"}},
+            {"op": "workbench.dsse_verify", "params": {"preset": "ed25519_valid"}},
+            {"op": "workbench.chain_audit", "params": {"attack": "clean"}},
+            {"op": "workbench.profile_inspect", "params": {"profile": "regulated", "tenant_preset": "two_stage_qa"}},
+            {"op": "workbench.uuid_derive", "params": {"namespace": "qif_project", "part_number": "MM-AERO-401", "revision": "Rev-C"}},
+            {"op": "workbench.vocab_lint", "params": {"preset": "mixed_audit"}},
         ]
         native_digests = []
         for req in wb_requests:
@@ -641,7 +652,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         self.assertIn("Workbench WASM D0 parity", nproc.stdout)
 
     def test_ac9_benchmarks_quickstart_and_workbench_ux_contracts(self) -> None:
-        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 23-tab UX maps."""
+        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 28-tab UX maps."""
         proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
                               capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -696,7 +707,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
 
-        # Verify Workbench 23-tab discipline category map & CLI snippet coverage via Node.
+        # Verify Workbench 28-tab discipline category map & CLI snippet coverage via Node.
         node = shutil.which("node")
         if node is None:
             if REQUIRE_WASM:
@@ -708,6 +719,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
             "dmt", "fcf", "pattern", "unc", "risk",
             "primitives", "filter", "construct", "align", "nurbs",
             "kernel", "qif", "replay", "units", "fai",
+            "dsse", "chain", "profile", "uuid", "vocab",
         ]
         ux_js = r"""
 const path = require("path");
@@ -749,7 +761,7 @@ console.log(JSON.stringify(all));
             parsed = json.loads(res.stdout.decode("utf-8"))
             self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
             executed += 1
-        self.assertGreaterEqual(executed, 23, f"expected >= 23 executable fid-guide-wasm snippets, ran {executed}")
+        self.assertGreaterEqual(executed, 28, f"expected >= 28 executable fid-guide-wasm snippets, ran {executed}")
 
 
 if __name__ == "__main__":
