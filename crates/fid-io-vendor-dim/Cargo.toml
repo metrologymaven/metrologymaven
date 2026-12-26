@@ -1,0 +1,22 @@
+[package]
+name = "fid-io-vendor-dim"
+description = "Metrology Maven clean-room dimensional CMM, scanner, and interchange decoders (D-068): Leica PTS/PTX, DXF, VDA-FS, DMIS output, PC-DMIS generic export and CALYPSO tables, bounded reads, and D0 canonical digests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Length units with exact ratios (`LengthUnit`), as `fid-io-reg::prov` resolves and converts them. Layer kernel.
+fid-geo-frame = { path = "../fid-geo-frame" }
+# Safe-read harness (IO.REG.LIMITS): Budget, IoError, Position, UntrustedText.
+fid-io-reg = { path = "../fid-io-reg" }
+# Single-source in-house SHA-256 for D0 canonical ingest digests (D-062, D-068).
+fid-kci = { path = "../fid-kci" }
+# Shared `sha256:` digest type (AGENTS.md rule 14).
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true
