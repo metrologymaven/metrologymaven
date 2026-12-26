@@ -174,3 +174,224 @@ fn mesh_target_closest_matches_brute_force_and_batch_matches_across_threads() {
         assert!((h.distance - (0.05 - z_exp)).abs() <= 1e-14, "directional distance mismatch");
     }
 }
+
+fn wavy_grid_mesh(nx: usize, ny: usize) -> (Mesh, PrimitiveBvh) {
+    let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
+    let mut tris = Vec::with_capacity(nx * ny * 2 + 2);
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let x = (i as f64 / nx as f64) * 0.1 - 0.05;
+            let y = (j as f64 / ny as f64) * 0.1 - 0.05;
+            let z = 0.008 * (x * 40.0).sin() * (y * 35.0).cos() + 0.02 * x;
+            verts.push([x, y, z]);
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = (j * (nx + 1) + i) as u64;
+            let b = a + 1;
+            let c = a + (nx + 1) as u64;
+            let d = c + 1;
+            tris.push([a, b, d]);
+            tris.push([a, d, c]);
+        }
+    }
+    // Append one needle/sliver and one collinear degenerate triangle to exercise fallback paths.
+    let base = verts.len() as u64;
+    verts.push([0.06, 0.0, 0.0]);
+    verts.push([0.08, 0.0, 0.0]);
+    verts.push([0.07, 1e-9, 0.0]);
+    verts.push([0.09, 0.0, 0.0]);
+    tris.push([base, base + 1, base + 2]);
+    tris.push([base, base + 1, base + 3]);
+
+    let mesh = Mesh::from_points(FrameRef::from_bytes([9; 16]), &verts, &tris).unwrap();
+    let payload: Vec<u64> = (0..tris.len() as u64).collect();
+    let bvh = PrimitiveBvh::build(&mesh, &payload, 1).unwrap();
+    (mesh, bvh)
+}
+
+fn assert_proj_bit_exact(got: &fid_geo_dist::MeshProjection, exp: &fid_geo_dist::MeshProjection, ctx: &str) {
+    match (got, exp) {
+        (fid_geo_dist::MeshProjection::NoHit, fid_geo_dist::MeshProjection::NoHit) => {}
+        (fid_geo_dist::MeshProjection::Hit(a), fid_geo_dist::MeshProjection::Hit(b)) => {
+            assert_eq!(a.tri, b.tri, "{ctx}: tri mismatch");
+            assert_eq!(a.feature, b.feature, "{ctx}: feature mismatch");
+            assert_eq!(a.dist2.to_bits(), b.dist2.to_bits(), "{ctx}: dist2 bits mismatch");
+            assert_eq!(a.dist.to_bits(), b.dist.to_bits(), "{ctx}: dist bits mismatch");
+            for k in 0..3 {
+                assert_eq!(a.foot[k].to_bits(), b.foot[k].to_bits(), "{ctx}: foot[{k}] bits mismatch");
+            }
+        }
+        _ => panic!("{ctx}: hit/no-hit mismatch: got={got:?}, exp={exp:?}"),
+    }
+}
+
+#[test]
+fn mesh_accel_small_and_large_match_brute_bit_exact_with_hints_subset_and_batch() {
+    use fid_geo_dist::{DistError, MeshAccel, MeshProjection};
+
+    // Test BOTH small mesh (14 tris -> SmallBoxes SoA path) and large wavy mesh (202 tris -> BVH path).
+    let (m_small, b_small) = curved_closed_prism();
+    let (m_large, b_large) = wavy_grid_mesh(10, 10);
+
+    for (label, mesh, bvh) in [("small_prism", &m_small, &b_small), ("large_wavy", &m_large, &b_large)] {
+        let mt = MeshTarget::new(mesh, bvh).unwrap();
+        let accel = MeshAccel::new(mt).unwrap();
+        let nt = mesh.triangle_count();
+        let mut rng = Rng(0xACC3_1000 ^ nt);
+
+        let mut pts = Vec::with_capacity(240);
+        // Include near-surface, far, edge/vertex, and near-sliver queries.
+        for _ in 0..200 {
+            pts.push([rng.signed() * 0.09, rng.signed() * 0.08, rng.signed() * 0.04]);
+        }
+        for i in 0..20 {
+            let t = i as f64 / 20.0;
+            pts.push([0.06 + 0.03 * t, (i as f64 - 10.0) * 1e-4, 0.001 * (i as f64 - 10.0)]);
+        }
+        // Include exact mesh vertices and triangle centroids (exact ties & deep interiors).
+        for t in 0..20.min(nt) {
+            let [ia, ib, ic] = mesh.triangle(t).unwrap();
+            let a = mesh.vertex(ia).unwrap();
+            let b = mesh.vertex(ib).unwrap();
+            let c = mesh.vertex(ic).unwrap();
+            pts.push([(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0 + 1e-4]);
+        }
+
+        let sub_ids: Vec<u64> = (0..nt).step_by(2).collect();
+        let subset = TriangleSubset::new(&sub_ids, nt).unwrap();
+
+        let queries = [
+            ("unbounded", MeshQuery::default()),
+            ("max_dist", MeshQuery { max_distance: Some(0.015), subset: None }),
+            ("subset", MeshQuery { max_distance: None, subset: Some(&subset) }),
+            ("subset_max_dist", MeshQuery { max_distance: Some(0.02), subset: Some(&subset) }),
+        ];
+
+        for (qname, q) in &queries {
+            let mut expected = Vec::with_capacity(pts.len());
+            let mut hint_ids = Vec::with_capacity(pts.len());
+            let mut hint_valid = Vec::with_capacity(pts.len());
+
+            for (i, &p) in pts.iter().enumerate() {
+                let brute = mt.closest_brute(p, q).unwrap();
+                let bvh_res = mt.closest(p, q).unwrap();
+                let acc_none = accel.closest(p, q).unwrap();
+                assert_proj_bit_exact(&bvh_res, &brute, &format!("{label}/{qname}/mt[{i}]"));
+                assert_proj_bit_exact(&acc_none, &brute, &format!("{label}/{qname}/accel[{i}]"));
+
+                // Test correct hint, wrong hint, out-of-range hint, and subset-excluded hint.
+                let true_tri = match brute {
+                    MeshProjection::Hit(h) => h.tri,
+                    MeshProjection::NoHit => 0,
+                };
+                for h in [Some(true_tri), Some((true_tri + 1) % nt), Some(nt + 5), Some(1)] {
+                    let acc_h = accel.closest_hint(p, q, h).unwrap();
+                    assert_proj_bit_exact(&acc_h, &brute, &format!("{label}/{qname}/hint={h:?}[{i}]"));
+                }
+
+                hint_ids.push(if i % 3 == 0 { true_tri } else { (true_tri + 3) % nt });
+                hint_valid.push(i % 4 != 3);
+                expected.push(brute);
+            }
+
+            // Hoisted visit_closest_batch must match bit-for-bit both without and with hints.
+            for hints in [None, Some((hint_ids.as_slice(), hint_valid.as_slice()))] {
+                let mut seen = 0usize;
+                let res = accel.visit_closest_batch(&pts, q, hints, |i, proj| -> Result<(), ()> {
+                    assert_eq!(i, seen);
+                    assert_proj_bit_exact(&proj, &expected[i], &format!("{label}/{qname}/batch[{i}]"));
+                    seen += 1;
+                    Ok(())
+                });
+                assert_eq!(res, Ok(Ok(())));
+                assert_eq!(seen, pts.len());
+            }
+        }
+
+        // Batch validation must report exact offending index upfront before invoking callback.
+        let bad_nan = [[0.0, 0.0, 0.0], [0.0, f64::NAN, 0.0], [0.0, 0.0, 0.0]];
+        let mut called = 0usize;
+        let err_nan = accel.visit_closest_batch(&bad_nan, &MeshQuery::default(), None, |_, _| -> Result<(), ()> {
+            called += 1;
+            Ok(())
+        });
+        assert_eq!(err_nan, Err((1, DistError::NonFiniteQuery)));
+        assert_eq!(called, 0);
+
+        let bad_range = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1e100, 0.0, 0.0]];
+        let err_range = accel.visit_closest_batch(&bad_range, &MeshQuery::default(), None, |_, _| -> Result<(), ()> {
+            called += 1;
+            Ok(())
+        });
+        assert_eq!(err_range, Err((2, DistError::QueryOutOfRange)));
+        assert_eq!(called, 0);
+    }
+}
+
+#[test]
+fn mesh_accel_high_offset_near_gate_slivers_match_brute_bit_exact() {
+    use fid_geo_dist::MeshAccel;
+
+    // Build tilted slivers right above DEGENERACY_GATE = 2^-40 (sin(angle) ~ 1.2 * 2^-20)
+    // at a large coordinate offset (1000 m) alongside well-shaped partner triangles.
+    // Exercises TriPlanes slab [plane_lo, plane_hi] soundness on adversarial slivers.
+    let off = [1000.0, -750.0, 500.0];
+    let h = 1.25 * 2.0_f64.powi(-20);
+    let verts = vec![
+        // Sliver 0 (just above DEGENERACY_GATE, tilted across all 3 axes)
+        [off[0], off[1], off[2]],
+        [off[0] + 1.0, off[1] + 0.7, off[2] - 0.4],
+        [off[0] + 0.5, off[1] + 0.35 + h, off[2] - 0.2 + 0.6 * h],
+        // Sliver 1 (tiny edge at high offset, also near gate)
+        [off[0] + 0.1, off[1] + 0.2, off[2] + 0.3],
+        [off[0] + 0.1 + 1e-3, off[1] + 0.2 + 7e-4, off[2] + 0.3 - 4e-4],
+        [off[0] + 0.1 + 5e-4, off[1] + 0.2 + 3.5e-4 + 2e-3 * h, off[2] + 0.3 - 2e-4 + 1e-3 * h],
+        // Well-shaped nearby partner triangle creating a tight initial bound
+        [off[0] + 0.5, off[1] + 0.35, off[2] - 0.2 + 1e-6],
+        [off[0] + 0.6, off[1] + 0.35, off[2] - 0.2 + 1e-6],
+        [off[0] + 0.5, off[1] + 0.45, off[2] - 0.2 + 1e-6],
+    ];
+    let tris = vec![[0, 1, 2], [3, 4, 5], [6, 7, 8]];
+    let mesh = Mesh::from_points(FrameRef::from_bytes([11; 16]), &verts, &tris).unwrap();
+    let payload: Vec<u64> = (0..tris.len() as u64).collect();
+    let bvh = PrimitiveBvh::build(&mesh, &payload, 1).unwrap();
+    let mt = MeshTarget::new(&mesh, &bvh).unwrap();
+    let accel = MeshAccel::new(mt).unwrap();
+
+    let mut pts = Vec::new();
+    // Exact points on the slivers (barycentric combinations) and tiny normal offsets.
+    for tri in &tris {
+        let a = verts[tri[0] as usize];
+        let b = verts[tri[1] as usize];
+        let c = verts[tri[2] as usize];
+        for (wa, wb, wc) in [
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.5, 0.5, 0.0),
+            (0.33, 0.33, 0.34),
+            (0.01, 0.98, 0.01),
+            (0.98, 0.01, 0.01),
+        ] {
+            let q = [
+                wa * a[0] + wb * b[0] + wc * c[0],
+                wa * a[1] + wb * b[1] + wc * c[1],
+                wa * a[2] + wb * b[2] + wc * c[2],
+            ];
+            pts.push(q);
+            pts.push([q[0], q[1], q[2] + 1e-9]);
+            pts.push([q[0], q[1] - 1e-8, q[2] - 1e-8]);
+        }
+    }
+    let q_all = MeshQuery::default();
+    for (i, &p) in pts.iter().enumerate() {
+        let brute = mt.closest_brute(p, &q_all).unwrap();
+        let acc = accel.closest(p, &q_all).unwrap();
+        assert_proj_bit_exact(&acc, &brute, &format!("sliver_offset[{i}]"));
+        // Also test with partner triangle 2 as hint (tight initial bound before testing slivers 0 & 1).
+        let acc_h = accel.closest_hint(p, &q_all, Some(2)).unwrap();
+        assert_proj_bit_exact(&acc_h, &brute, &format!("sliver_offset_hint2[{i}]"));
+    }
+}

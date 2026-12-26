@@ -553,23 +553,87 @@ impl<'m> MeshTarget<'m> {
     /// The closest point on the mesh, searched through the hierarchy with pruning.
     pub fn closest(&self, p: [f64; 3], q: &MeshQuery<'_, '_>) -> Result<MeshProjection, DistError> {
         let (limit2, subset) = self.prepare(&p, q)?;
+        let initial_bound = limit2.unwrap_or(f64::INFINITY);
+        let tri_boxes = self.bvh.triangle_boxes();
+        let verts = self.mesh.vertices();
+        let (vx, vy, vz) = (verts.x.as_slice(), verts.y.as_slice(), verts.z.as_slice());
         let mut best: Option<(TriangleFoot, u64)> = None;
         let mut fail: Option<DistError> = None;
         self.bvh
-            .ordered_visit(p, |leaf| {
-                let lb = leaf.lower_bound_sq();
-                if limit2.is_some_and(|l2| lb > l2) || best.is_some_and(|(r, _)| lb > r.dist2) {
-                    return ControlFlow::Break(());
-                }
-                for t in leaf.triangles() {
-                    if subset.is_some_and(|s| !s.contains(t)) {
-                        continue;
-                    }
-                    match corners(self.mesh, t) {
-                        Ok([a, b, c]) => consider(&mut best, closest_unchecked(&p, &a, &b, &c), t),
-                        Err(e) => {
-                            fail = Some(e);
+            .nearest_visit(p, initial_bound, |tris, bound| {
+                // Every triangle's clamped foot lies in its BVH box (checked in MeshTarget::new),
+                // so by monotonicity of IEEE-754 arithmetic `foot.dist2 >= box_dist2_sq(p, tb)`.
+                // Pruning strictly `d2b > *bound` therefore never drops a winner or a tie.
+                if tris.len() <= 8 {
+                    let mut cands = [(0u32, 0.0f64); 8];
+                    let mut nc = 0usize;
+                    for &t_raw in tris {
+                        let t = u64::from(t_raw);
+                        if subset.is_some_and(|s| !s.contains(t)) {
+                            continue;
+                        }
+                        let Some(tb) = tri_boxes.get(t_raw as usize) else {
+                            fail = Some(DistError::Inconsistent);
                             return ControlFlow::Break(());
+                        };
+                        let d2b = PrimitiveBvh::box_dist2_sq(&p, tb);
+                        if d2b > *bound {
+                            continue;
+                        }
+                        // Insertion sort by ascending `d2b` (at most 8 entries) so the closest
+                        // triangle tightens `*bound` before distant triangles are evaluated.
+                        let mut pos = nc;
+                        while pos > 0 && cands[pos - 1].1 > d2b {
+                            cands[pos] = cands[pos - 1];
+                            pos -= 1;
+                        }
+                        cands[pos] = (t_raw, d2b);
+                        nc += 1;
+                    }
+                    for &(t_raw, d2b) in cands.iter().take(nc) {
+                        if d2b > *bound {
+                            break;
+                        }
+                        let t = u64::from(t_raw);
+                        match corners_fast(self.mesh, vx, vy, vz, t) {
+                            Ok([a, b, c]) => {
+                                let foot = closest_unchecked(&p, &a, &b, &c);
+                                consider(&mut best, foot, t);
+                                if foot.dist2 < *bound {
+                                    *bound = foot.dist2;
+                                }
+                            }
+                            Err(e) => {
+                                fail = Some(e);
+                                return ControlFlow::Break(());
+                            }
+                        }
+                    }
+                } else {
+                    for &t_raw in tris {
+                        let t = u64::from(t_raw);
+                        if subset.is_some_and(|s| !s.contains(t)) {
+                            continue;
+                        }
+                        let Some(tb) = tri_boxes.get(t_raw as usize) else {
+                            fail = Some(DistError::Inconsistent);
+                            return ControlFlow::Break(());
+                        };
+                        if PrimitiveBvh::box_dist2_sq(&p, tb) > *bound {
+                            continue;
+                        }
+                        match corners_fast(self.mesh, vx, vy, vz, t) {
+                            Ok([a, b, c]) => {
+                                let foot = closest_unchecked(&p, &a, &b, &c);
+                                consider(&mut best, foot, t);
+                                if foot.dist2 < *bound {
+                                    *bound = foot.dist2;
+                                }
+                            }
+                            Err(e) => {
+                                fail = Some(e);
+                                return ControlFlow::Break(());
+                            }
                         }
                     }
                 }
@@ -619,6 +683,759 @@ impl<'m> MeshTarget<'m> {
     }
 }
 
+/// Precomputed per-triangle geometry packet for repeated closest-point queries.
+/// Stores the exact intermediate values of [`closest_unchecked`] so queries are bit-identical
+/// to [`MeshTarget::closest_brute`].
+#[derive(Debug, Clone, Copy)]
+struct PreTri {
+    a: V3,
+    b: V3,
+    c: V3,
+    ab: V3,
+    ac: V3,
+    bc: V3,
+    n: V3,
+    lo: V3,
+    hi: V3,
+    /// Minimum strictly-positive `va, vb, vc` threshold (`1e-3 * |n|^2`) for the proven bit-exact
+    /// interior fast path (`f64::INFINITY` on slivers/degenerate triangles, disabling the fast path).
+    interior_eps: f64,
+    /// Maximum `|p - a|^2` (`100 * max_edge^2`) for which the interior fast path is mathematically
+    /// guaranteed immune to floating-point boundary sign flips (> 5,000x margin).
+    max_ap_sq: f64,
+    degenerate: bool,
+}
+
+/// Separate conservative halfspace pruning planes (edge outward halfspaces + face plane),
+/// kept out of [`PreTri`] so `closest_pre` stays compact in L1d.
+#[derive(Debug, Clone, Copy)]
+struct TriPlanes {
+    /// Unit outward in-plane edge normals (`e0: a-b`, `e1: b-c`, `e2: c-a`).
+    edge_u: [V3; 3],
+    /// Maximum projection `max(u_k . a, u_k . b, u_k . c)` for each outward edge halfspace.
+    edge_d: [f64; 3],
+    /// Unit face normal and min/max corner projections `[plane_lo, plane_hi]` for sound slab
+    /// rejection even on near-gate slivers at large coordinate offsets.
+    unit_n: V3,
+    plane_lo: f64,
+    plane_hi: f64,
+    /// Upper bound on `|corner_x| + |corner_y| + |corner_z|` for conservative rounding margin.
+    scale: f64,
+    valid: bool,
+}
+
+#[inline]
+fn try_unit_v3(v: V3) -> Option<V3> {
+    let n2 = dot(&v, &v);
+    if !(1e-240..=1e240).contains(&n2) {
+        return None;
+    }
+    let inv = 1.0 / fid_num::f::sqrt(n2).ok()?;
+    if !inv.is_finite() {
+        return None;
+    }
+    Some([v[0] * inv, v[1] * inv, v[2] * inv])
+}
+
+#[inline]
+fn min3_f64(x: f64, y: f64, z: f64) -> f64 {
+    let m = if y < x { y } else { x };
+    if z < m {
+        z
+    } else {
+        m
+    }
+}
+
+#[inline]
+fn max3_f64(x: f64, y: f64, z: f64) -> f64 {
+    let m = if y > x { y } else { x };
+    if z > m {
+        z
+    } else {
+        m
+    }
+}
+
+impl PreTri {
+    #[inline]
+    fn from_corners(a: V3, b: V3, c: V3) -> (PreTri, TriPlanes) {
+        let ab = sub(&b, &a);
+        let ac = sub(&c, &a);
+        let bc = sub(&c, &b);
+        let n = cross(&ab, &ac);
+        let nn = dot(&n, &n);
+        let gs = gate_scale(&ab, &ac, &bc);
+        let degenerate = nn <= DEGENERACY_GATE * gs;
+        let max_e2 = max3_f64(dot(&ab, &ab), dot(&ac, &ac), dot(&bc, &bc));
+        // Only enable the interior fast path on well-shaped triangles (`sin^2(min_angle) > 0.01`,
+        // i.e. every angle > 5.7 deg) and normal finite scales.
+        let (interior_eps, max_ap_sq) =
+            if !degenerate && nn > 1e-2 * gs && (1e-200..=1e200).contains(&nn) && max_e2 <= 1e200 {
+                (1e-3 * nn, 100.0 * max_e2)
+            } else {
+                (f64::INFINITY, 0.0)
+            };
+        let mut lo = a;
+        let mut hi = a;
+        for k in 0..3 {
+            for v in [b[k], c[k]] {
+                if v < lo[k] {
+                    lo[k] = v;
+                }
+                if v > hi[k] {
+                    hi[k] = v;
+                }
+            }
+        }
+        let scale = max3_f64(
+            a[0].abs() + a[1].abs() + a[2].abs(),
+            b[0].abs() + b[1].abs() + b[2].abs(),
+            c[0].abs() + c[1].abs() + c[2].abs(),
+        );
+        let mut planes = TriPlanes {
+            edge_u: [[0.0; 3]; 3],
+            edge_d: [0.0; 3],
+            unit_n: [0.0; 3],
+            plane_lo: 0.0,
+            plane_hi: 0.0,
+            scale,
+            valid: false,
+        };
+        if !degenerate && scale.is_finite() && scale <= 1e120 {
+            if let (Some(un), Some(u0), Some(u1), Some(u2)) =
+                (try_unit_v3(n), try_unit_v3(cross(&ab, &n)), try_unit_v3(cross(&bc, &n)), try_unit_v3(cross(&n, &ac)))
+            {
+                let pa = dot(&un, &a);
+                let pb = dot(&un, &b);
+                let pc = dot(&un, &c);
+                let p_lo = min3_f64(pa, pb, pc);
+                let p_hi = max3_f64(pa, pb, pc);
+                let d0 = max3_f64(dot(&u0, &a), dot(&u0, &b), dot(&u0, &c));
+                let d1 = max3_f64(dot(&u1, &a), dot(&u1, &b), dot(&u1, &c));
+                let d2 = max3_f64(dot(&u2, &a), dot(&u2, &b), dot(&u2, &c));
+                if p_lo.is_finite() && p_hi.is_finite() && d0.is_finite() && d1.is_finite() && d2.is_finite() {
+                    planes.unit_n = un;
+                    planes.plane_lo = p_lo;
+                    planes.plane_hi = p_hi;
+                    planes.edge_u = [u0, u1, u2];
+                    planes.edge_d = [d0, d1, d2];
+                    planes.valid = true;
+                }
+            }
+        }
+        (PreTri { a, b, c, ab, ac, bc, n, lo, hi, interior_eps, max_ap_sq, degenerate }, planes)
+    }
+}
+
+/// Conservative Cauchy-Schwarz lower bound over the 3 outward edge halfspaces (checked first
+/// to reject coplanar partner triangles immediately) and the triangle slab `[plane_lo, plane_hi]`.
+/// Returns `true` only when `dist2(p, tri) > bound` is mathematically guaranteed with > 10^5 ULPs
+/// of safety margin for any triangle shape (including near-gate slivers).
+#[inline(always)]
+fn can_prune_halfspaces(p: &V3, pl: &TriPlanes, bound: f64) -> bool {
+    if !pl.valid {
+        return false;
+    }
+    let p_abs = (p[0].abs() + p[1].abs()) + p[2].abs();
+    if p_abs > 1e120 {
+        return false;
+    }
+    let eps = 1e-10 * (pl.scale + p_abs);
+    let g0 = dot(&pl.edge_u[0], p) - pl.edge_d[0];
+    if g0 > eps {
+        let gs = (g0 - eps) * 0.999;
+        if gs * gs > bound {
+            return true;
+        }
+    }
+    let g1 = dot(&pl.edge_u[1], p) - pl.edge_d[1];
+    if g1 > eps {
+        let gs = (g1 - eps) * 0.999;
+        if gs * gs > bound {
+            return true;
+        }
+    }
+    let g2 = dot(&pl.edge_u[2], p) - pl.edge_d[2];
+    if g2 > eps {
+        let gs = (g2 - eps) * 0.999;
+        if gs * gs > bound {
+            return true;
+        }
+    }
+    let pn = dot(&pl.unit_n, p);
+    let dp = if pn > pl.plane_hi {
+        pn - pl.plane_hi
+    } else if pn < pl.plane_lo {
+        pl.plane_lo - pn
+    } else {
+        0.0
+    };
+    if dp > eps {
+        let hs = (dp - eps) * 0.999;
+        if hs * hs > bound {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline(always)]
+fn finish_pre(p: &V3, lo: &V3, hi: &V3, foot: V3, feature: Feature) -> TriangleFoot {
+    let mut f = foot;
+    if f[0] < lo[0] {
+        f[0] = lo[0];
+    } else if f[0] > hi[0] {
+        f[0] = hi[0];
+    }
+    if f[1] < lo[1] {
+        f[1] = lo[1];
+    } else if f[1] > hi[1] {
+        f[1] = hi[1];
+    }
+    if f[2] < lo[2] {
+        f[2] = lo[2];
+    } else if f[2] > hi[2] {
+        f[2] = hi[2];
+    }
+    let dp = sub(p, &f);
+    TriangleFoot { foot: f, dist2: dot(&dp, &dp), feature }
+}
+
+#[cold]
+#[inline(never)]
+fn segments_pre(p: &V3, tri: &PreTri) -> TriangleFoot {
+    let edges: [(&V3, &V3, u8, u8); 3] = [(&tri.a, &tri.b, 0, 1), (&tri.b, &tri.c, 1, 2), (&tri.c, &tri.a, 2, 0)];
+    let mut best: Option<TriangleFoot> = None;
+    for (k, (s, e, is, ie)) in edges.into_iter().enumerate() {
+        let ev = sub(e, s);
+        let tn = dot(&ev, &sub(p, s));
+        let (foot, feature) = if tn <= 0.0 {
+            (*s, Feature::Vertex(is))
+        } else {
+            let ee = dot(&ev, &ev);
+            if tn >= ee {
+                (*e, Feature::Vertex(ie))
+            } else {
+                (axpy(s, tn / ee, &ev), Feature::Edge(k as u8))
+            }
+        };
+        let r = finish_pre(p, &tri.lo, &tri.hi, foot, feature);
+        let better = match best {
+            None => true,
+            Some(q) => r.dist2 < q.dist2 || (r.dist2 == q.dist2 && r.feature.code() < q.feature.code()),
+        };
+        if better {
+            best = Some(r);
+        }
+    }
+    best.unwrap_or(TriangleFoot {
+        foot: tri.a,
+        dist2: dot(&sub(p, &tri.a), &sub(p, &tri.a)),
+        feature: Feature::Vertex(0),
+    })
+}
+
+#[inline(never)]
+fn closest_pre_full(p: &V3, tri: &PreTri) -> TriangleFoot {
+    if tri.degenerate {
+        return segments_pre(p, tri);
+    }
+    let e = Edges { ab: tri.ab, ac: tri.ac, bc: tri.bc, n: tri.n };
+    match voronoi(p, &tri.a, &tri.b, &tri.c, &e) {
+        Some((foot, feature)) => finish_pre(p, &tri.lo, &tri.hi, foot, feature),
+        None => segments_pre(p, tri),
+    }
+}
+
+/// Bit-exact closest point on a precomputed triangle. Tests the interior barycentric triple
+/// products `(vc, vb, va)` first when the triangle is well-shaped and `|p - a|^2 <= max_ap_sq`,
+/// skipping `d1..d6` and `cp` while executing the exact pinned interior foot formula; falls back
+/// to [`closest_pre_full`] on any boundary/edge/vertex/sliver/far query.
+#[inline]
+fn closest_pre(p: &V3, tri: &PreTri) -> TriangleFoot {
+    let eps = tri.interior_eps;
+    if eps.is_finite() {
+        let ap = sub(p, &tri.a);
+        if dot(&ap, &ap) <= tri.max_ap_sq {
+            let vc = dot(&tri.n, &cross(&tri.ab, &ap));
+            if vc > eps {
+                let vb = dot(&tri.n, &cross(&ap, &tri.ac));
+                if vb > eps {
+                    let bp = sub(p, &tri.b);
+                    let va = dot(&tri.n, &cross(&tri.bc, &bp));
+                    if va > eps {
+                        let den = (va + vb) + vc;
+                        let v = vb / den;
+                        let w = vc / den;
+                        let foot = [
+                            (tri.a[0] + tri.ab[0] * v) + tri.ac[0] * w,
+                            (tri.a[1] + tri.ab[1] * v) + tri.ac[1] * w,
+                            (tri.a[2] + tri.ab[2] * v) + tri.ac[2] * w,
+                        ];
+                        return finish_pre(p, &tri.lo, &tri.hi, foot, Feature::Interior);
+                    }
+                }
+            }
+        }
+    }
+    closest_pre_full(p, tri)
+}
+
+/// Branchless bit-exact squared distance from `p` to AABB `[lo, hi]` (KNP-1).
+#[inline(always)]
+fn box_d2(p: &V3, lo: &V3, hi: &V3) -> f64 {
+    let ax = lo[0] - p[0];
+    let bx = p[0] - hi[0];
+    let gx = if ax > 0.0 {
+        ax
+    } else if bx > 0.0 {
+        bx
+    } else {
+        0.0
+    };
+    let ay = lo[1] - p[1];
+    let by = p[1] - hi[1];
+    let gy = if ay > 0.0 {
+        ay
+    } else if by > 0.0 {
+        by
+    } else {
+        0.0
+    };
+    let az = lo[2] - p[2];
+    let bz = p[2] - hi[2];
+    let gz = if az > 0.0 {
+        az
+    } else if bz > 0.0 {
+        bz
+    } else {
+        0.0
+    };
+    (gx * gx + gy * gy) + gz * gz
+}
+
+/// SoA AABB cache for small meshes (`<= 32` triangles) enabling 4-wide branchless SSE2/AVX
+/// squared box-distance evaluation with zero AoS gather overhead.
+#[derive(Debug, Clone, Copy)]
+struct SmallBoxes {
+    lo_x: [f64; 32],
+    lo_y: [f64; 32],
+    lo_z: [f64; 32],
+    hi_x: [f64; 32],
+    hi_y: [f64; 32],
+    hi_z: [f64; 32],
+}
+
+impl SmallBoxes {
+    fn from_boxes(boxes: &[(V3, V3)]) -> SmallBoxes {
+        // Unused tail slots sit at +INFINITY/+INFINITY so `box_d2` produces +INFINITY and is skipped.
+        let mut sb = SmallBoxes {
+            lo_x: [f64::INFINITY; 32],
+            lo_y: [f64::INFINITY; 32],
+            lo_z: [f64::INFINITY; 32],
+            hi_x: [f64::INFINITY; 32],
+            hi_y: [f64::INFINITY; 32],
+            hi_z: [f64::INFINITY; 32],
+        };
+        for (i, &(lo, hi)) in boxes.iter().enumerate().take(32) {
+            sb.lo_x[i] = lo[0];
+            sb.lo_y[i] = lo[1];
+            sb.lo_z[i] = lo[2];
+            sb.hi_x[i] = hi[0];
+            sb.hi_y[i] = hi[1];
+            sb.hi_z[i] = hi[2];
+        }
+        sb
+    }
+
+    #[inline(always)]
+    fn dist2_4(&self, p: &V3, base: usize) -> [f64; 4] {
+        let mut out = [0.0_f64; 4];
+        let (px, py, pz) = (p[0], p[1], p[2]);
+        for (k, slot) in out.iter_mut().enumerate() {
+            let idx = base + k;
+            let ax = self.lo_x[idx] - px;
+            let bx = px - self.hi_x[idx];
+            let gx = if ax > 0.0 {
+                ax
+            } else if bx > 0.0 {
+                bx
+            } else {
+                0.0
+            };
+            let ay = self.lo_y[idx] - py;
+            let by = py - self.hi_y[idx];
+            let gy = if ay > 0.0 {
+                ay
+            } else if by > 0.0 {
+                by
+            } else {
+                0.0
+            };
+            let az = self.lo_z[idx] - pz;
+            let bz = pz - self.hi_z[idx];
+            let gz = if az > 0.0 {
+                az
+            } else if bz > 0.0 {
+                bz
+            } else {
+                0.0
+            };
+            *slot = (gx * gx + gy * gy) + gz * gz;
+        }
+        out
+    }
+}
+
+/// Precomputed triangle-packet accelerator over a validated [`MeshTarget`] for repeated queries
+/// (e.g. ICP iterations). Results are bit-identical to [`MeshTarget::closest`] and
+/// [`MeshTarget::closest_brute`].
+#[derive(Debug, Clone)]
+pub struct MeshAccel<'m> {
+    target: MeshTarget<'m>,
+    /// Compact triangle AABBs `(lo, hi)` (48 B each) kept separate from `PreTri` for L1 scanning.
+    boxes: Vec<(V3, V3)>,
+    /// SoA AABB layout for small meshes (`<= 32` triangles).
+    small_boxes: Option<SmallBoxes>,
+    tris: Vec<PreTri>,
+    /// Separate conservative halfspace planes touched only after `box_d2 <= bound`.
+    planes: Vec<TriPlanes>,
+}
+
+impl<'m> MeshAccel<'m> {
+    /// Builds precomputed per-triangle edge, normal, halfspace, and clamp packets for `target`.
+    pub fn new(target: MeshTarget<'m>) -> Result<MeshAccel<'m>, DistError> {
+        let n = usize::try_from(target.mesh.triangle_count()).map_err(|_| DistError::Inconsistent)?;
+        let mut boxes = Vec::new();
+        let b_bytes = (n as u64).saturating_mul(core::mem::size_of::<(V3, V3)>() as u64);
+        boxes.try_reserve_exact(n).map_err(|_| DistError::Bvh(BvhError::AllocationFailed { bytes: b_bytes }))?;
+        let mut tris = Vec::new();
+        let bytes = (n as u64).saturating_mul(core::mem::size_of::<PreTri>() as u64);
+        tris.try_reserve_exact(n).map_err(|_| DistError::Bvh(BvhError::AllocationFailed { bytes }))?;
+        let mut planes = Vec::new();
+        let p_bytes = (n as u64).saturating_mul(core::mem::size_of::<TriPlanes>() as u64);
+        planes.try_reserve_exact(n).map_err(|_| DistError::Bvh(BvhError::AllocationFailed { bytes: p_bytes }))?;
+        let verts = target.mesh.vertices();
+        let (vx, vy, vz) = (verts.x.as_slice(), verts.y.as_slice(), verts.z.as_slice());
+        for t in 0..target.mesh.triangle_count() {
+            let [a, b, c] = corners_fast(target.mesh, vx, vy, vz, t)?;
+            let (pre, pl) = PreTri::from_corners(a, b, c);
+            boxes.push((pre.lo, pre.hi));
+            tris.push(pre);
+            planes.push(pl);
+        }
+        let small_boxes = (n <= 32).then(|| SmallBoxes::from_boxes(&boxes));
+        Ok(MeshAccel { target, boxes, small_boxes, tris, planes })
+    }
+
+    /// The underlying validated [`MeshTarget`].
+    pub fn target(&self) -> MeshTarget<'m> {
+        self.target
+    }
+
+    /// The closest point on the mesh, bit-identical to [`MeshTarget::closest`].
+    #[inline]
+    pub fn closest(&self, p: [f64; 3], q: &MeshQuery<'_, '_>) -> Result<MeshProjection, DistError> {
+        self.closest_hint(p, q, None)
+    }
+
+    /// The closest point on the mesh using an optional temporal-coherence hint triangle (e.g. the
+    /// winner from the previous ICP iteration) to tighten the search bound immediately. The result
+    /// is bit-identical to [`MeshTarget::closest`] and [`MeshTarget::closest_brute`] regardless of
+    /// `hint`.
+    pub fn closest_hint(
+        &self,
+        p: [f64; 3],
+        q: &MeshQuery<'_, '_>,
+        hint: Option<u64>,
+    ) -> Result<MeshProjection, DistError> {
+        let (limit2, subset) = self.target.prepare(&p, q)?;
+        let nt = self.boxes.len();
+        if nt == 0 {
+            return Ok(MeshProjection::NoHit);
+        }
+        if let Some(sb) = &self.small_boxes {
+            if subset.is_none() {
+                return self.closest_small_unchecked(&p, sb, limit2, hint);
+            }
+        }
+        self.closest_bvh_unchecked(p, limit2, subset, hint)
+    }
+
+    /// Hoisted batch closest-point search over `points` with optional per-point hint triangles.
+    /// Validates `q` and every query point once upfront (returning `Err((index, DistError))` on the
+    /// first invalid point or option), then delivers each bit-identical [`MeshProjection`] to
+    /// `on_point`. Stops immediately on the first `DistError` or callback `Err`.
+    pub fn visit_closest_batch<E>(
+        &self,
+        points: &[[f64; 3]],
+        q: &MeshQuery<'_, '_>,
+        hints: Option<(&[u64], &[bool])>,
+        mut on_point: impl FnMut(usize, MeshProjection) -> Result<(), E>,
+    ) -> Result<Result<(), E>, (usize, DistError)> {
+        let limit2 = match q.max_distance {
+            None => None,
+            Some(d) if d.is_finite() && d >= 0.0 => Some(d * d),
+            Some(_) => return Err((0, DistError::InvalidMaxDistance)),
+        };
+        if let Some(s) = q.subset {
+            if s.triangle_count != self.target.mesh.triangle_count() {
+                return Err((0, DistError::SubsetMismatch));
+            }
+        }
+        for (i, p) in points.iter().enumerate() {
+            if let Err(e) = check_query(p) {
+                return Err((i, e));
+            }
+        }
+        let nt = self.boxes.len();
+        let valid_hints = hints.filter(|(e, v)| e.len() == points.len() && v.len() == points.len());
+        if nt == 0 {
+            for i in 0..points.len() {
+                if let Err(e) = on_point(i, MeshProjection::NoHit) {
+                    return Ok(Err(e));
+                }
+            }
+            return Ok(Ok(()));
+        }
+        if let Some(sb) = &self.small_boxes {
+            if q.subset.is_none() {
+                for (i, p) in points.iter().enumerate() {
+                    let hint = valid_hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
+                    let proj = self.closest_small_unchecked(p, sb, limit2, hint).map_err(|e| (i, e))?;
+                    if let Err(e) = on_point(i, proj) {
+                        return Ok(Err(e));
+                    }
+                }
+                return Ok(Ok(()));
+            }
+        }
+        for (i, p) in points.iter().enumerate() {
+            let hint = valid_hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
+            let proj = self.closest_bvh_unchecked(*p, limit2, q.subset, hint).map_err(|e| (i, e))?;
+            if let Err(e) = on_point(i, proj) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    #[inline(never)]
+    fn closest_small_unchecked(
+        &self,
+        p: &V3,
+        sb: &SmallBoxes,
+        limit2: Option<f64>,
+        hint: Option<u64>,
+    ) -> Result<MeshProjection, DistError> {
+        let nt = self.boxes.len();
+        let mut bound = limit2.unwrap_or(f64::INFINITY);
+        let n4 = (nt + 3) & !3;
+        if let Some(ht_u64) = hint {
+            if let Ok(ht) = usize::try_from(ht_u64) {
+                if ht < nt {
+                    let foot_h = closest_pre(p, &self.tris[ht]);
+                    let mut best = Some((foot_h, ht_u64));
+                    if foot_h.dist2 < bound {
+                        bound = foot_h.dist2;
+                    }
+                    let mut base = 0usize;
+                    while base < n4 {
+                        let d4 = sb.dist2_4(p, base);
+                        // Fast 4-wide skip: when all 4 boxes exceed `bound`, zero scalar branches!
+                        if d4[0] <= bound || d4[1] <= bound || d4[2] <= bound || d4[3] <= bound {
+                            for (k, &d2) in d4.iter().enumerate() {
+                                let t = base + k;
+                                if t >= nt || t == ht || d2 > bound || can_prune_halfspaces(p, &self.planes[t], bound) {
+                                    continue;
+                                }
+                                let foot = closest_pre(p, &self.tris[t]);
+                                consider(&mut best, foot, t as u64);
+                                if foot.dist2 < bound {
+                                    bound = foot.dist2;
+                                }
+                            }
+                        }
+                        base += 4;
+                    }
+                    return conclude(best, limit2);
+                }
+            }
+        }
+
+        let mut d2s = [0.0f64; 32];
+        let mut min_t = 0usize;
+        let mut min_d2 = f64::INFINITY;
+        let mut base = 0usize;
+        while base < n4 {
+            let d4 = sb.dist2_4(p, base);
+            for (k, &d2) in d4.iter().enumerate() {
+                let t = base + k;
+                if t < nt {
+                    d2s[t] = d2;
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                        min_t = t;
+                    }
+                }
+            }
+            base += 4;
+        }
+        if min_d2 > bound {
+            return Ok(MeshProjection::NoHit);
+        }
+        let foot0 = closest_pre(p, &self.tris[min_t]);
+        let mut best = Some((foot0, min_t as u64));
+        if foot0.dist2 < bound {
+            bound = foot0.dist2;
+        }
+        for (t, &d2) in d2s.iter().enumerate().take(nt) {
+            if t == min_t || d2 > bound || can_prune_halfspaces(p, &self.planes[t], bound) {
+                continue;
+            }
+            let foot = closest_pre(p, &self.tris[t]);
+            consider(&mut best, foot, t as u64);
+            if foot.dist2 < bound {
+                bound = foot.dist2;
+            }
+        }
+        conclude(best, limit2)
+    }
+
+    #[inline(never)]
+    fn closest_bvh_unchecked(
+        &self,
+        p: [f64; 3],
+        limit2: Option<f64>,
+        subset: Option<&TriangleSubset<'_>>,
+        hint: Option<u64>,
+    ) -> Result<MeshProjection, DistError> {
+        let mut bound = limit2.unwrap_or(f64::INFINITY);
+        let mut best: Option<(TriangleFoot, u64)> = None;
+        let nt = self.boxes.len();
+        let mut seeded: Option<usize> = None;
+        if let Some(ht_u64) = hint {
+            if let Ok(ht) = usize::try_from(ht_u64) {
+                if ht < nt && subset.map_or(true, |s| s.contains(ht_u64)) {
+                    let foot_h = closest_pre(&p, &self.tris[ht]);
+                    best = Some((foot_h, ht_u64));
+                    if foot_h.dist2 < bound {
+                        bound = foot_h.dist2;
+                    }
+                    seeded = Some(ht);
+                }
+            }
+        }
+
+        let mut fail: Option<DistError> = None;
+        self.target
+            .bvh
+            .nearest_visit(p, bound, |tris, bnd| {
+                if tris.len() <= 8 {
+                    let mut cands = [(0u32, 0.0f64); 8];
+                    let mut nc = 0usize;
+                    let mut min_k = 0usize;
+                    let mut min_d2 = f64::INFINITY;
+                    for &t_raw in tris {
+                        let t_idx = t_raw as usize;
+                        if seeded == Some(t_idx) {
+                            continue;
+                        }
+                        let t = u64::from(t_raw);
+                        if subset.is_some_and(|s| !s.contains(t)) {
+                            continue;
+                        }
+                        let Some((lo, hi)) = self.boxes.get(t_idx) else {
+                            fail = Some(DistError::Inconsistent);
+                            return ControlFlow::Break(());
+                        };
+                        let d2b = box_d2(&p, lo, hi);
+                        if d2b > *bnd {
+                            continue;
+                        }
+                        if d2b < min_d2 {
+                            min_d2 = d2b;
+                            min_k = nc;
+                        }
+                        cands[nc] = (t_raw, d2b);
+                        nc += 1;
+                    }
+                    if nc == 0 {
+                        return ControlFlow::Continue(());
+                    }
+                    let (t0, _) = cands[min_k];
+                    let t0_idx = t0 as usize;
+                    let (Some(pre0), Some(pl0)) = (self.tris.get(t0_idx), self.planes.get(t0_idx)) else {
+                        fail = Some(DistError::Inconsistent);
+                        return ControlFlow::Break(());
+                    };
+                    if !can_prune_halfspaces(&p, pl0, *bnd) {
+                        let foot0 = closest_pre(&p, pre0);
+                        consider(&mut best, foot0, u64::from(t0));
+                        if foot0.dist2 < *bnd {
+                            *bnd = foot0.dist2;
+                        }
+                    }
+                    for (k, &(t_raw, d2b)) in cands.iter().take(nc).enumerate() {
+                        if k == min_k || d2b > *bnd {
+                            continue;
+                        }
+                        let t_idx = t_raw as usize;
+                        let (Some(pre), Some(pl)) = (self.tris.get(t_idx), self.planes.get(t_idx)) else {
+                            fail = Some(DistError::Inconsistent);
+                            return ControlFlow::Break(());
+                        };
+                        if can_prune_halfspaces(&p, pl, *bnd) {
+                            continue;
+                        }
+                        let foot = closest_pre(&p, pre);
+                        consider(&mut best, foot, u64::from(t_raw));
+                        if foot.dist2 < *bnd {
+                            *bnd = foot.dist2;
+                        }
+                    }
+                } else {
+                    for &t_raw in tris {
+                        let t_idx = t_raw as usize;
+                        if seeded == Some(t_idx) {
+                            continue;
+                        }
+                        let t = u64::from(t_raw);
+                        if subset.is_some_and(|s| !s.contains(t)) {
+                            continue;
+                        }
+                        let Some((lo, hi)) = self.boxes.get(t_idx) else {
+                            fail = Some(DistError::Inconsistent);
+                            return ControlFlow::Break(());
+                        };
+                        if box_d2(&p, lo, hi) > *bnd {
+                            continue;
+                        }
+                        let (Some(pre), Some(pl)) = (self.tris.get(t_idx), self.planes.get(t_idx)) else {
+                            fail = Some(DistError::Inconsistent);
+                            return ControlFlow::Break(());
+                        };
+                        if can_prune_halfspaces(&p, pl, *bnd) {
+                            continue;
+                        }
+                        let foot = closest_pre(&p, pre);
+                        consider(&mut best, foot, t);
+                        if foot.dist2 < *bnd {
+                            *bnd = foot.dist2;
+                        }
+                    }
+                }
+                ControlFlow::Continue(())
+            })
+            .map_err(DistError::Bvh)?;
+        if let Some(e) = fail {
+            return Err(e);
+        }
+        conclude(best, limit2)
+    }
+}
+
 /// One-shot form of [`MeshTarget::new`] followed by [`MeshTarget::closest`]. The check is
 /// `O(triangles)`; for many queries build a [`MeshTarget`] once.
 pub fn closest_on_mesh(
@@ -628,6 +1445,32 @@ pub fn closest_on_mesh(
     q: &MeshQuery<'_, '_>,
 ) -> Result<MeshProjection, DistError> {
     MeshTarget::new(mesh, bvh)?.closest(p, q)
+}
+
+#[inline]
+fn corners_fast(mesh: &Mesh, vx: &[f64], vy: &[f64], vz: &[f64], t: u64) -> Result<[V3; 3], DistError> {
+    let [v0, v1, v2] = mesh.triangle(t).ok_or(DistError::Inconsistent)?;
+    let (i0, i1, i2) = (
+        usize::try_from(v0).map_err(|_| DistError::Inconsistent)?,
+        usize::try_from(v1).map_err(|_| DistError::Inconsistent)?,
+        usize::try_from(v2).map_err(|_| DistError::Inconsistent)?,
+    );
+    let a = [
+        *vx.get(i0).ok_or(DistError::Inconsistent)?,
+        *vy.get(i0).ok_or(DistError::Inconsistent)?,
+        *vz.get(i0).ok_or(DistError::Inconsistent)?,
+    ];
+    let b = [
+        *vx.get(i1).ok_or(DistError::Inconsistent)?,
+        *vy.get(i1).ok_or(DistError::Inconsistent)?,
+        *vz.get(i1).ok_or(DistError::Inconsistent)?,
+    ];
+    let c = [
+        *vx.get(i2).ok_or(DistError::Inconsistent)?,
+        *vy.get(i2).ok_or(DistError::Inconsistent)?,
+        *vz.get(i2).ok_or(DistError::Inconsistent)?,
+    ];
+    Ok([a, b, c])
 }
 
 pub(crate) fn corners(mesh: &Mesh, t: u64) -> Result<[V3; 3], DistError> {
