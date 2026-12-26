@@ -25,7 +25,8 @@ fn certified_univariate_statistics_and_numacc4_input_resolution() {
         let n: usize = tokens.next().unwrap().parse().unwrap();
         let mu: f64 = tokens.next().unwrap().parse().unwrap();
         let s: f64 = tokens.next().unwrap().parse().unwrap();
-        let xs: Vec<f64> = tokens.by_ref().take(n).map(|t| t.parse().unwrap()).collect();
+        let observations: Vec<_> = tokens.by_ref().take(n).collect();
+        let xs: Vec<f64> = observations.iter().map(|t| t.parse().unwrap()).collect();
         let actual = summary(&xs).unwrap();
         assert_eq!(actual.n, n as u64, "{name}");
         assert!(((number(actual.mean) - mu) / mu).abs() <= threshold, "{name} mean");
@@ -37,18 +38,15 @@ fn certified_univariate_statistics_and_numacc4_input_resolution() {
             let half_range = (10_000_000.3_f64 - 10_000_000.1) / 2.0;
             assert!(sd.to_bits().abs_diff(half_range.to_bits()) <= 1);
             assert!(((sd - s) / s).abs() <= 5.59e-9);
-            let centred: Vec<_> = xs
-                .iter()
-                .map(|x| {
-                    if *x == mu {
-                        0.0
-                    } else if *x < mu {
-                        -0.1
-                    } else {
-                        0.1
-                    }
-                })
-                .collect();
+            // Subtract the first observation in integer tenths before conversion.
+            // No input is inferred from the certificate or its position relative to the mean.
+            let tenths = |token: &str| {
+                let (whole, fraction) = token.split_once('.').unwrap();
+                assert_eq!(fraction.len(), 1);
+                whole.parse::<i32>().unwrap() * 10 + fraction.parse::<i32>().unwrap()
+            };
+            let origin = tenths(observations[0]);
+            let centred: Vec<_> = observations.iter().map(|x| f64::from(tenths(x) - origin) / 10.0).collect();
             let centred_sd = number(summary(&centred).unwrap().std_dev);
             assert!(((centred_sd - s) / s).abs() <= threshold);
         } else {

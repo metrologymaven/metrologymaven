@@ -29,5 +29,7 @@ Parsing the endpoints as binary64 makes half their difference
 0.10000000055879354. Its relative error against the decimal certificate
 0.1 is about 5.59e-9 before the kernel can recover any precision.
 The test checks this specific result within one ULP, records the missed
-tolerance, and separately checks the exact decimal differences around
-the centre at the proposed tolerance. The command never alters the inputs.
+tolerance, and separately checks the proposed tolerance on decimal
+differences. It subtracts the first observation from each original token in
+integer tenths before conversion to binary64. This reference check uses no
+certified value to construct the sample. The command never alters the inputs.
