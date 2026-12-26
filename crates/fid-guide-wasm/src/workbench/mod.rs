@@ -7,6 +7,8 @@
 
 pub mod form_spc;
 pub mod inspect;
+pub mod mesh_io;
+pub mod mesh_scan;
 pub mod scan;
 pub mod verify;
 

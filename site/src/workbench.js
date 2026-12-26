@@ -1023,25 +1023,27 @@
       const scale = Math.min(w, h) / (span * 1.45);
       const P = (pt) => cam.project(pt, center, scale, w, h);
 
-      // Painter-sort translucent CAD triangles
+      // Painter-sort translucent CAD triangles (skip fill pass on very dense custom meshes to keep 60fps orbit).
       const projV = cad.vertices_mm.map(P);
-      const sortedTris = cad.triangles.map((t) => {
-        const d = (projV[t[0]][2] + projV[t[1]][2] + projV[t[2]][2]) / 3;
-        return { t, d };
-      }).sort((a, b) => a.d - b.d);
+      if (cad.triangles.length <= 1600) {
+        const sortedTris = cad.triangles.map((t) => {
+          const d = (projV[t[0]][2] + projV[t[1]][2] + projV[t[2]][2]) / 3;
+          return { t, d };
+        }).sort((a, b) => a.d - b.d);
 
-      ctx.fillStyle = theme.sheet;
-      ctx.globalAlpha = 0.55;
-      for (const { t } of sortedTris) {
-        const a = projV[t[0]], b = projV[t[1]], c = projV[t[2]];
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.closePath();
-        ctx.fill();
+        ctx.fillStyle = theme.sheet;
+        ctx.globalAlpha = 0.55;
+        for (const { t } of sortedTris) {
+          const a = projV[t[0]], b = projV[t[1]], c = projV[t[2]];
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.closePath();
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1.0;
       }
-      ctx.globalAlpha = 1.0;
 
       // Crisp CAD wireframe edges
       ctx.strokeStyle = theme.ink;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.15;
       for (const [a, b] of cad.edges) {
         const pa = projV[a], pb = projV[b];
         ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
@@ -1104,6 +1106,56 @@
 
     const stage = el("div", { className: "wb-stage" }, [camBar, canvas, stageFoot]);
 
+    // Custom local .stl/.obj CAD + .xyz/.csv scan file uploads (zero upload, 100% browser RAM).
+    let customCadB64 = null;
+    let customCadName = null;
+    let customCadUnit = "mm";
+    let customScanPts = null;
+    let customScanName = null;
+    const uploadNote = el("p", { className: "muted", textContent: "Optional: load your own watertight .stl/.obj CAD mesh (<= 512 KiB) and/or .xyz/.csv scan cloud locally." });
+
+    const cadFileInp = el("input", { type: "file", accept: ".stl,.obj", className: "wb-file-input", "aria-label": "Load local STL or OBJ CAD mesh" });
+    cadFileInp.addEventListener("change", async () => {
+      const f = cadFileInp.files && cadFileInp.files[0];
+      if (!f) return;
+      if (f.size > 512 * 1024) {
+        renderKV(kpiWrap, [["CAD Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
+        return;
+      }
+      customCadB64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
+      customCadName = f.name;
+      uploadNote.textContent = `Loaded local CAD: ${f.name} (${(f.size / 1024).toFixed(1)} KiB)${customScanName ? " + scan: " + customScanName : " (synthetic misaligned scan auto-sampled)"}`;
+      renderBar();
+      runScan();
+    });
+
+    const scanFileInp = el("input", { type: "file", accept: ".xyz,.csv,.txt,.asc", className: "wb-file-input", "aria-label": "Load local XYZ or CSV scan cloud" });
+    scanFileInp.addEventListener("change", async () => {
+      const f = scanFileInp.files && scanFileInp.files[0];
+      if (!f) return;
+      if (f.size > 512 * 1024) {
+        renderKV(kpiWrap, [["Scan Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
+        return;
+      }
+      const txt = await f.text();
+      const pts = parseNumericTable(txt, 3).slice(0, 600);
+      if (pts.length < 12) {
+        renderKV(kpiWrap, [["Scan Upload", "Need at least 12 valid numeric X Y Z rows.", "bad"]]);
+        return;
+      }
+      customScanPts = pts;
+      customScanName = `${f.name} (${pts.length} pts)`;
+      uploadNote.textContent = `${customCadName ? "CAD: " + customCadName + " + " : ""}Loaded local scan: ${customScanName}`;
+      runScan();
+    });
+
+    const cadUnitSel = el("select", { className: "lab-select", "aria-label": "CAD and scan units" }, [
+      el("option", { value: "mm", textContent: "mm" }),
+      el("option", { value: "in", textContent: "in" }),
+      el("option", { value: "m", textContent: "m" }),
+    ]);
+    cadUnitSel.addEventListener("change", () => { customCadUnit = cadUnitSel.value; if (customCadB64 || customScanPts) runScan(); });
+
     // Controls
     const ctrl = el("div", { className: "wb-controls-box" });
     const metricSel = el("select", { className: "lab-select", "aria-label": "ICP metric" }, [
@@ -1134,12 +1186,35 @@
       refs[sp.key] = { inp, vs, unit: sp.unit };
       sGrid.appendChild(el("div", { className: "wb-field" }, [el("label", {}, [el("span", { textContent: sp.label }), vs]), inp]));
     }
+    const uploadDrawer = el("details", { className: "wb-drawer" }, [
+      el("summary", { textContent: "Load your own .stl / .obj CAD & .xyz / .csv scan (zero upload)" }),
+      uploadNote,
+      el("div", { className: "wb-actions" }, [
+        el("button", { type: "button", className: "wb-btn", textContent: "Choose .stl / .obj CAD", onclick: () => cadFileInp.click() }),
+        el("button", { type: "button", className: "wb-btn", textContent: "Choose .xyz / .csv Scan", onclick: () => scanFileInp.click() }),
+        el("label", { className: "lab-slider" }, ["Units:", cadUnitSel]),
+        el("button", {
+          type: "button",
+          className: "wb-mini-btn",
+          textContent: "Clear Custom Files",
+          onclick: () => {
+            customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null;
+            cadFileInp.value = ""; scanFileInp.value = "";
+            uploadNote.textContent = "Cleared — back to built-in CAD preset.";
+            renderBar(); runScan();
+          },
+        }),
+      ]),
+      cadFileInp,
+      scanFileInp,
+    ]);
     ctrl.append(
       el("div", { className: "lab-controls" }, [
         el("label", { className: "lab-slider" }, ["Metric:", metricSel]),
         el("label", { className: "lab-check" }, [lockZChk, "Lock Z translation (DofLocks::Tz)"]),
       ]),
-      sGrid
+      sGrid,
+      uploadDrawer
     );
 
     const charts = el("div", { className: "wb-charts" }, [convSvgWrap, histSvgWrap]);
@@ -1159,11 +1234,17 @@
         bar.appendChild(
           el("button", {
             type: "button",
-            className: "lab-btn" + (cur.id === p.id ? " active" : ""),
+            className: "lab-btn" + (!customCadB64 && cur.id === p.id ? " active" : ""),
             textContent: p.label,
-            onclick: () => { cur = Object.assign({}, p); syncSliders(); renderBar(); runScan(); },
+            onclick: () => {
+              customCadB64 = null; customCadName = null; cadFileInp.value = "";
+              cur = Object.assign({}, p); syncSliders(); renderBar(); runScan();
+            },
           })
         );
+      }
+      if (customCadName) {
+        bar.appendChild(el("span", { className: "pill ok", textContent: "Custom CAD: " + customCadName }));
       }
     }
 
@@ -1218,19 +1299,26 @@
     }
 
     function runScan() {
-      const res = callKernel({
-        op: "workbench.scan_compare",
-        params: {
-          preset: cur.id,
-          metric,
-          lock_z: lockZ,
-          tx_mm: cur.tx,
-          ty_mm: cur.ty,
-          tz_mm: cur.tz,
-          rz_deg: cur.rz,
-          tol_um: cur.tol,
-        },
-      });
+      const scanParams = {
+        preset: cur.id,
+        metric,
+        lock_z: lockZ,
+        tx_mm: cur.tx,
+        ty_mm: cur.ty,
+        tz_mm: cur.tz,
+        rz_deg: cur.rz,
+        tol_um: cur.tol,
+      };
+      if (customCadB64) {
+        scanParams.cad_mesh_base64 = customCadB64;
+        scanParams.cad_unit = customCadUnit;
+        scanParams.cad_file_name = customCadName || "uploaded.stl";
+      }
+      if (customScanPts) {
+        scanParams.scan_points = customScanPts;
+        scanParams.unit = customCadUnit;
+      }
+      const res = callKernel({ op: "workbench.scan_compare", params: scanParams });
       if (!res.ok) {
         renderKV(kpiWrap, [["Scan Error", res.error, "bad"]]);
         return;
@@ -1838,7 +1926,31 @@
     return { run: runVerify };
   }
 
-  // ---------------------------------------------------------------- Bootstrap
+  // ---------------------------------------------------------------- Plugin Tab Registry & Bootstrap
+  const pluginTabs = [];
+  let lateMountFn = null;
+  if (typeof window !== "undefined") {
+    window.MMWorkbench = {
+      registerTab(spec) {
+        if (!spec || !spec.id || !spec.label || typeof spec.mount !== "function") return;
+        if (pluginTabs.some((t) => t.id === spec.id)) return;
+        pluginTabs.push(spec);
+        if (typeof lateMountFn === "function") lateMountFn(spec);
+      },
+      el,
+      sel,
+      callKernel,
+      renderKV,
+      fmt,
+      OrbitCanvas,
+      triggerDownload,
+      bytesToBase64,
+      base64ToBytes,
+      getThemeColors,
+      parseNumericTable,
+    };
+  }
+
   async function initWorkbench() {
     const root = document.getElementById("workbench-root");
     if (!root) return;
@@ -1879,17 +1991,18 @@
     }
 
     root.textContent = "";
-    const tabsMeta = [
-      { id: "inspect", label: "1. Part Inspection & Reports" },
-      { id: "scan", label: "2. 3D Scan-to-CAD + ICP" },
-      { id: "form", label: "3. Form, Fit & SPC" },
-      { id: "verify", label: "4. Package Verifier" },
-    ];
+    const tabsMeta = [];
     const tabBar = el("div", { className: "wb-tabs", role: "tablist", "aria-label": "Metrology Workbench tools" });
     const panels = {};
     const tabBtns = {};
+    const ctrls = {};
+    const ran = {};
 
-    for (const tm of tabsMeta) {
+    root.appendChild(tabBar);
+
+    function addTabDom(tm) {
+      if (panels[tm.id]) return panels[tm.id];
+      tabsMeta.push(tm);
       const p = el("section", { className: "wb-panel", id: "wb-panel-" + tm.id, role: "tabpanel", "aria-labelledby": "wb-tab-" + tm.id });
       p.hidden = true;
       panels[tm.id] = p;
@@ -1898,34 +2011,61 @@
         className: "wb-tab",
         id: "wb-tab-" + tm.id,
         role: "tab",
+        tabindex: "-1",
         "aria-selected": "false",
         "aria-controls": "wb-panel-" + tm.id,
         textContent: tm.label,
         onclick: () => activate(tm.id),
       });
+      b.addEventListener("keydown", (ev) => {
+        const idx = tabsMeta.findIndex((t) => t.id === tm.id);
+        let next = null;
+        if (ev.key === "ArrowRight") next = (idx + 1) % tabsMeta.length;
+        else if (ev.key === "ArrowLeft") next = (idx - 1 + tabsMeta.length) % tabsMeta.length;
+        else if (ev.key === "Home") next = 0;
+        else if (ev.key === "End") next = tabsMeta.length - 1;
+        if (next != null) {
+          ev.preventDefault();
+          const id = tabsMeta[next].id;
+          tabBtns[id].focus();
+          activate(id);
+        }
+      });
       tabBtns[tm.id] = b;
       tabBar.appendChild(b);
+      root.appendChild(p);
+      return p;
     }
-
-    root.append(tabBar, panels.inspect, panels.scan, panels.form, panels.verify);
-
-    let inspectCtrl = null;
-    let scanCtrl = null;
-    let formCtrl = null;
-    let verifyCtrl = null;
-    const ran = { inspect: false, scan: false, form: false, verify: false };
 
     function ensureSamplePackage(forceFresh) {
       if (!sharedState.originalZipBytes || forceFresh) {
-        inspectCtrl.run();
+        ctrls.inspect.run();
         ran.inspect = true;
       }
     }
 
-    inspectCtrl = mountInspectTab(panels.inspect, () => activate("verify", true));
-    scanCtrl = mountScanTab(panels.scan);
-    formCtrl = mountFormSpcTab(panels.form);
-    verifyCtrl = mountVerifyTab(panels.verify, ensureSamplePackage);
+    for (const coreSpec of [
+      { id: "inspect", label: "1. Part Inspection & Reports", mount: (p) => mountInspectTab(p, () => activate("verify", true)) },
+      { id: "scan", label: "2. 3D Scan-to-CAD + ICP", mount: (p) => mountScanTab(p) },
+      { id: "form", label: "3. Form, Fit & SPC", mount: (p) => mountFormSpcTab(p) },
+      { id: "verify", label: "4. Package Verifier", mount: (p) => mountVerifyTab(p, ensureSamplePackage) },
+    ]) {
+      const p = addTabDom({ id: coreSpec.id, label: coreSpec.label });
+      ctrls[coreSpec.id] = coreSpec.mount(p);
+    }
+
+    function mountPlugin(pt) {
+      if (ctrls[pt.id]) return;
+      const p = addTabDom({ id: pt.id, label: pt.label });
+      ctrls[pt.id] = pt.mount(p, { activate, sharedState });
+    }
+
+    for (const pt of pluginTabs) mountPlugin(pt);
+    lateMountFn = (pt) => {
+      mountPlugin(pt);
+      const curHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+      if (curHash === pt.id) activate(pt.id, true);
+    };
 
     function activate(id, forceRun) {
       const target = tabsMeta.some((t) => t.id === id) ? id : "inspect";
@@ -1933,23 +2073,22 @@
         const on = tm.id === target;
         panels[tm.id].hidden = !on;
         tabBtns[tm.id].setAttribute("aria-selected", on ? "true" : "false");
+        tabBtns[tm.id].setAttribute("tabindex", on ? "0" : "-1");
       }
+      const ctrl = ctrls[target];
+      if (!ctrl) return;
       if (!ran[target] || forceRun) {
         ran[target] = true;
-        if (target === "inspect") inspectCtrl.run();
-        else if (target === "scan") scanCtrl.run();
-        else if (target === "form") formCtrl.run();
-        else if (target === "verify") verifyCtrl.run();
-      } else {
-        if (target === "inspect") inspectCtrl.renderCanvas();
-        if (target === "scan") scanCtrl.renderCanvas();
+        if (typeof ctrl.run === "function") ctrl.run();
+      } else if (typeof ctrl.renderCanvas === "function") {
+        ctrl.renderCanvas();
       }
     }
 
     const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
     if (hash === "spc") {
       activate("form", false);
-      formCtrl.setSubMode("spc");
+      ctrls.form.setSubMode("spc");
     } else if (tabsMeta.some((t) => t.id === hash)) {
       activate(hash, true);
     } else {
@@ -1958,10 +2097,11 @@
   }
 
   if (typeof document !== "undefined") {
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", initWorkbench);
-    } else {
+    // Wait for DOMContentLoaded (which fires strictly after all <script defer> plugin modules execute).
+    if (document.readyState === "complete") {
       initWorkbench();
+    } else {
+      document.addEventListener("DOMContentLoaded", initWorkbench, { once: true });
     }
   }
 })();
