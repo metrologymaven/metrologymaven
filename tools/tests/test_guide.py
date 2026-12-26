@@ -501,7 +501,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 9)
+        self.assertGreaterEqual(len(wb_scripts), 10)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -510,6 +510,10 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                 re.findall(r'"([^"\\]{4,})"', src_txt) + re.findall(r"`([^`\\]{4,})`", src_txt)
             )
             self.assertEqual(_check_vocab_hygiene(js_strings, f"site/src/{js_path.name}", self.incumbents), [])
+
+        css_dist = (DIST / "style.css").read_text(encoding="utf-8")
+        for tname in ("light", "dark", "hc", "floor"):
+            self.assertIn(f':root[data-theme="{tname}"]', css_dist, f"missing data-theme={tname} block in style.css")
 
         js_src = (ROOT / "site" / "src" / "workbench.js").read_text(encoding="utf-8")
         init = js_src[js_src.index("async function initWorkbench()"):]

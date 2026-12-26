@@ -499,17 +499,17 @@
 
   function getThemeColors() {
     const cs = getComputedStyle(document.documentElement);
-    const read = (k, fb) => (cs.getPropertyValue(k) || "").trim() || fb;
+    const read = (k, fb) => (cs.getPropertyValue("--s-" + k) || cs.getPropertyValue("--" + k) || "").trim() || fb;
     return {
-      paper: read("--paper", "#f4f6f8"),
-      sheet: read("--sheet", "#ffffff"),
-      ink: read("--ink", "#15202b"),
-      ink2: read("--ink-2", "#4a5866"),
-      rule: read("--rule", "#cfd7df"),
-      ruby: read("--ruby", "#b5132e"),
-      steel: read("--steel", "#2f5f8a"),
-      ok: read("--ok", "#246c43"),
-      warn: read("--warn", "#9a5a08"),
+      paper: read("paper", "#f4f6f8"),
+      sheet: read("sheet", "#ffffff"),
+      ink: read("ink", "#15202b"),
+      ink2: read("ink-2", "#4a5866"),
+      rule: read("rule", "#cfd7df"),
+      ruby: read("ruby", "#b5132e"),
+      steel: read("steel", "#2f5f8a"),
+      ok: read("ok", "#246c43"),
+      warn: read("warn", "#9a5a08"),
     };
   }
 
@@ -553,6 +553,13 @@
   }
 
   // ---------------------------------------------------------------- Interactive 3D Orbit Canvas
+  const orbitInstances = new Set();
+  function rerenderCanvases() {
+    for (const o of orbitInstances) {
+      if (o && typeof o.render === "function") o.render();
+    }
+  }
+
   class OrbitCanvas {
     constructor(canvas, drawSceneFn) {
       this.canvas = canvas;
@@ -563,6 +570,7 @@
       this.dragging = false;
       this.lastX = 0;
       this.lastY = 0;
+      orbitInstances.add(this);
 
       canvas.addEventListener("pointerdown", (ev) => {
         this.dragging = true;
@@ -659,18 +667,37 @@
     isTampered: false,
   };
 
-  function callKernel(req) {
+  const kernelListeners = [];
+  let currentTabIdRef = "inspect";
+
+  function notifyKernelListeners(entry) {
+    for (const fn of kernelListeners) {
+      try { fn(entry); } catch (_) { /* keep kernel call path fault-isolated */ }
+    }
+  }
+
+  function callKernel(req, meta) {
     if (!wasmModule) {
       return { ok: false, error: "WASM kernel is still loading", ms: 0 };
     }
     const t0 = performance.now();
     const out = runKernelWasm(wasmModule, req);
     const ms = performance.now() - t0;
+    let res;
     if (out.exitCode !== 0 || !out.response || !out.response.ok) {
       const msg = (out.response && out.response.message) || out.raw || "kernel error";
-      return { ok: false, error: msg, code: out.response && out.response.code, ms };
+      res = { ok: false, error: msg, code: out.response && out.response.code, ms, raw: out.raw };
+    } else {
+      res = { ok: true, result: out.response.result, digest: out.response.result_digest, ms, raw: out.raw };
     }
-    return { ok: true, result: out.response.result, digest: out.response.result_digest, ms };
+    notifyKernelListeners({
+      tabId: (meta && meta.tabId) || currentTabIdRef,
+      source: (meta && meta.source) || "tab",
+      req,
+      out: res,
+      ts: Date.now(),
+    });
+    return res;
   }
 
   function renderKV(container, items) {
@@ -2064,7 +2091,9 @@
 
   // ---------------------------------------------------------------- Plugin Tab Registry & Bootstrap
   const pluginTabs = [];
+  const platformUxHooks = [];
   let lateMountFn = null;
+  let platformUxCtx = null;
   if (typeof window !== "undefined") {
     window.MMWorkbench = {
       registerTab(spec) {
@@ -2073,6 +2102,17 @@
         pluginTabs.push(spec);
         if (typeof lateMountFn === "function") lateMountFn(spec);
       },
+      registerPlatformUx(fn) {
+        if (typeof fn !== "function") return;
+        platformUxHooks.push(fn);
+        if (platformUxCtx) {
+          try { fn(platformUxCtx); } catch (_) { /* keep platform UX hook fault-isolated */ }
+        }
+      },
+      onKernelCall(fn) {
+        if (typeof fn === "function") kernelListeners.push(fn);
+      },
+      rerenderCanvases,
       el,
       sel,
       callKernel,
@@ -2299,8 +2339,14 @@
 
     function ensureSamplePackage(forceFresh) {
       if (!sharedState.originalZipBytes || forceFresh) {
-        ctrls.inspect.run();
-        ran.inspect = true;
+        const prevTab = currentTabIdRef;
+        currentTabIdRef = "inspect";
+        try {
+          ctrls.inspect.run();
+          ran.inspect = true;
+        } finally {
+          currentTabIdRef = prevTab;
+        }
       }
     }
 
@@ -2340,6 +2386,8 @@
       }
     };
 
+    const activateListeners = [];
+
     function activate(id, forceRun, opts) {
       const options = opts || {};
       const target = tabsMeta.some((t) => t.id === id) ? id : "inspect";
@@ -2347,6 +2395,7 @@
         applyCategory("all", false);
       }
       activeTabId = target;
+      currentTabIdRef = target;
       activeHash = options.hashOverride || (target === "form" && formSubMode === "spc" ? "spc" : target);
       for (const tm of tabsMeta) {
         const on = tm.id === target;
@@ -2358,6 +2407,9 @@
       if (options.syncHash !== false) {
         syncUrlHash(activeHash);
       }
+      for (const fn of activateListeners) {
+        try { fn(target, activeHash); } catch (_) { /* keep tab activation fault-isolated */ }
+      }
       const ctrl = ctrls[target];
       if (!ctrl) return;
       if (!ran[target] || forceRun) {
@@ -2366,6 +2418,26 @@
       } else if (typeof ctrl.renderCanvas === "function") {
         ctrl.renderCanvas();
       }
+    }
+
+    platformUxCtx = {
+      root,
+      catBar,
+      tabBar,
+      panelsHost,
+      toolBar,
+      getTabsMeta: () => tabsMeta.slice(),
+      getCategories: () => TAB_CATEGORIES.slice(),
+      getCliSnippet: (id) => (id === "spc" ? SPC_CLI_SNIPPET : (TAB_CLI_SNIPPETS[id] || "")),
+      getActiveTabId: () => activeTabId,
+      getActiveHash: () => activeHash,
+      activate,
+      applyCategory,
+      rerenderCanvases,
+      onActivate: (fn) => { if (typeof fn === "function") activateListeners.push(fn); },
+    };
+    for (const hook of platformUxHooks) {
+      try { hook(platformUxCtx); } catch (_) { /* keep platform UX hook fault-isolated */ }
     }
 
     window.addEventListener("hashchange", () => {

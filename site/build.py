@@ -82,9 +82,9 @@ NAV = [("/", "Home"), ("/guide/workbench/", "Workbench"), ("/benchmarks/", "Benc
        ("/contribute/", "Contribute"), ("/company/", "Company")]
 
 LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="4" fill="currentColor"/>'
-        '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--sheet)" stroke-width="2"/>'
-        '<path d="M16 3v7M16 22v7M3 16h7M22 16h7" stroke="var(--sheet)" stroke-width="2"/>'
-        '<circle cx="16" cy="16" r="3.2" fill="var(--ruby)"/></svg>')
+        '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--s-sheet)" stroke-width="2"/>'
+        '<path d="M16 3v7M16 22v7M3 16h7M22 16h7" stroke="var(--s-sheet)" stroke-width="2"/>'
+        '<circle cx="16" cy="16" r="3.2" fill="var(--s-ruby)"/></svg>')
 
 BENCHMARKS_SCOREBOARD = ROOT / "benchmarks" / "scoreboard.json"
 
@@ -837,7 +837,7 @@ echo '{{"op":"workbench.cmm_sampling","params":{{"preset":"trilobe_under_sampled
 <p class="muted">Backed by 32 pure-Rust crates: <code>fid-kernel</code>, <code>fid-kci</code>, <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-geo-sel</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-trust-canon</code>, <code>fid-pkg</code>, <code>fid-sign-core</code>, <code>fid-chain</code>, <code>fid-profile</code>, <code>fid-uuid</code>, <code>fid-vocab</code>, <code>fid-vreplay</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-scan-cloud</code>, <code>fid-align-solve</code>, <code>fid-io-cad-export</code>, <code>fid-solv</code>, <code>fid-hal-idl</code>, <code>fid-stats</code>. Explore more: <a href="/quickstart/">CLI &amp; MCP Quickstart →</a> · <a href="/benchmarks/">North Star Benchmarks →</a> · <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
     return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 43 live Rust WASM tools across 32 workspace crates and 8 disciplines covering 3D inspection, AS9102 FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, multi-scan global registration, 3D selection algebra, DXF cross-sections, bounded CAD export, GD&T & MMC, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, alignment, NURBS, NLLS multi-start solvers, Device HAL IDL, kernel registry, QIF 3.0 XML security, REP-1 replay, DSSE v1.0 signatures, hash-chain audit, governance profiles, RFC 9562 UUIDv5, vocab lint, Gage R&R MSA, bias & linearity, ISO 1 thermal expansion, CMM ISO 10360-2 MPE, 1D Philox stack-up, 3-wire threads, ISO 16610-21 roughness, tapers & sine bars, non-normal Weibull Cpk, and CMM Nyquist sampling.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n<script src="/workbench-calc.js" defer></script>\n')
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-ux.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n<script src="/workbench-calc.js" defer></script>\n')
 
 
 PILLAR_META = [
@@ -1121,21 +1121,51 @@ def not_found(d):
 # ---------------------------------------------------------------- build
 
 def stylesheet(path: Path) -> str:
-    """Share the light and dark colour source with the accessibility gate."""
+    """Share all four colour themes (light, dark, hc, floor) with the accessibility gate."""
     themes = json.loads((SITE / "style-tokens.json").read_text(encoding="utf-8"))["themes"]
+    base_keys = sorted(k for k in themes["dark"].keys())
+    required_themes = ("light", "dark", "hc", "floor")
+    for tname in required_themes:
+        if tname not in themes:
+            raise ValueError(f"Missing required theme `{tname}` in style-tokens.json")
+        for key in base_keys:
+            if key not in themes[tname]:
+                raise ValueError(f"Theme `{tname}` missing token `{key}`")
+            pal_key = f"t-{tname}-{key}"
+            if themes["light"].get(pal_key) != themes[tname][key]:
+                raise ValueError(f"Palette token light.{pal_key} does not match {tname}.{key}")
 
-    def theme(name):
+    def theme_block(selector, mapping):
         props = []
-        for key, value in sorted(themes[name].items()):
+        for key, value in sorted(mapping.items()):
             if not re.fullmatch(r"[a-z][a-z0-9-]*", key) or not re.fullmatch(r"#[a-fA-F0-9]{3}(?:[a-fA-F0-9]{3})?", value):
-                raise ValueError(f"Invalid colour token {name}.{key}")
+                raise ValueError(f"Invalid colour token {selector}.{key}")
             props.append(f"--{key}:{value};")
-        return ":root{" + "".join(props) + "}"
+        return f"{selector}{{" + "".join(props) + "}"
 
-    if themes["light"].keys() != themes["dark"].keys():
-        raise ValueError("Light and dark themes require the same colour tokens")
-    return (theme("light") + "\n@media (prefers-color-scheme:dark){" + theme("dark") + "}\n"
-            + path.read_text(encoding="utf-8"))
+    # Root tokens + prefers-color-scheme:dark match fid-outreach qa a11y rules A12/A13.
+    # Semantic --s-* aliases allow instant runtime switching via [data-theme="light"|"dark"|"hc"|"floor"]
+    # with zero literal colours in CSS while qa a11y validates contrast across all 4 themes.
+    sem_default = ":root{" + "".join(f"--s-{k}:var(--{k});" for k in base_keys) + "}"
+    overrides = []
+    for tname, scheme in (("light", "light"), ("dark", "dark"), ("hc", "dark"), ("floor", "light")):
+        props = "".join(f"--s-{k}:var(--t-{tname}-{k});" for k in base_keys)
+        overrides.append(f':root[data-theme="{tname}"]{{color-scheme:{scheme};{props}}}')
+
+    key_pat = re.compile(r"var\(--(" + "|".join(re.escape(k) for k in sorted(base_keys, key=len, reverse=True)) + r")\)")
+    body_css = key_pat.sub(lambda m: f"var(--s-{m.group(1)})", path.read_text(encoding="utf-8"))
+
+    return (
+        theme_block(":root", themes["light"])
+        + "\n@media (prefers-color-scheme:dark){"
+        + theme_block(":root", themes["dark"])
+        + "}\n"
+        + sem_default
+        + "\n"
+        + "\n".join(overrides)
+        + "\n"
+        + body_css
+    )
 
 
 def main() -> int:
