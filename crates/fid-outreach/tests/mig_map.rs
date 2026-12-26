@@ -1,6 +1,7 @@
 //! OUTR.CONTENT.MIG.MAP. The expected table and drift case are hand written.
 //! Input digests in the header are SHA-256 over the original UTF-8 bytes.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -41,6 +42,8 @@ impl Guide {
     fn cli(&self, mode: &str, trace: &Path) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fid-outreach"));
         let data = sample("basic");
+        let local = self.0.join("seeds");
+        let seeds = if local.is_dir() { local } else { data.join("seeds") };
         cmd.current_dir(&self.0)
             .args(["mig-map", mode, "--trace"])
             .arg(trace)
@@ -50,11 +53,11 @@ impl Guide {
             cmd.arg("--guide")
                 .arg(self.guide())
                 .arg("--inventory")
-                .arg(data.join("seeds/demo.md"))
+                .arg(seeds.join("demo.md"))
                 .arg("--oos")
-                .arg(data.join("seeds/out-of-scope.md"));
+                .arg(seeds.join("out-of-scope.md"));
         } else {
-            cmd.args(["--root", "guides", "--seeds"]).arg(data.join("seeds")).arg("--json");
+            cmd.args(["--root", "guides", "--seeds"]).arg(seeds).arg("--json");
         }
         cmd
     }
@@ -138,6 +141,65 @@ fn unknown_inventory_is_scoped_to_seeds_and_findings_keep_file_order() -> TestRe
     assert!(raw.contains("inventory_unknown") && raw.contains("table_drift"), "{raw}");
     assert!(raw.find("a.md").ok_or("missing a.md")? < raw.find("guide.md").ok_or("missing guide.md")?);
     assert!(!raw.contains("notes.md"));
+    Ok(())
+}
+
+#[test]
+fn shared_front_matter_skips_tutorials_and_checks_migrations_with_lists() -> TestResult {
+    let g = Guide::new("basic")?;
+    let fields = "tags:\n  - basics\n  - setup\nprerequisites:\n  release: v1.0.0";
+    fs::write(g.0.join("guides/tutorial.md"), format!("---\nkind: tutorial\n{fields}\n---\n"))?;
+    fs::write(g.0.join("guides/plain.md"), "# Notes\n")?;
+    let doc = fs::read_to_string(g.guide())?.replace("kind: migration", &format!("kind: 'migration'\n{fields}"));
+    fs::write(g.guide(), &doc)?;
+    let raw = String::from_utf8(g.run("check", 1)?.stdout)?;
+    assert!(raw.contains("table_drift") && !raw.contains("tutorial.md"), "{raw}");
+    g.run("gen", 0)?;
+    g.run("check", 0)?;
+    for invalid in [doc.replace("inventory:", "inventory: other.md\ninventory:"), doc.replace("\n---\n", "\n")] {
+        fs::write(g.guide(), &invalid)?;
+        g.run("check", 2)?;
+        g.run("gen", 2)?;
+        assert_eq!(g.bytes()?, invalid.as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_inventory_limits_apply_across_guides_before_reporting() -> TestResult {
+    let g = Guide::new("basic")?;
+    let before = g.bytes()?;
+    fs::copy(g.guide(), g.0.join("guides/second.md"))?;
+    let seeds = g.0.join("seeds");
+    fs::create_dir(&seeds)?;
+    for (rows, width, patterns, reason) in [
+        (5_001, 5, 0, "too many findings"),
+        (4_500, 230, 0, "findings exceed size limit"),
+        // All rows are excluded, so the limit must apply even without missing seeds.
+        (2_500, 5, 4_096, "inventory work limit"),
+    ] {
+        let mut inventory = String::new();
+        for i in 0..rows {
+            writeln!(inventory, "| TEST.{i:0width$} | Step |")?;
+        }
+        fs::write(seeds.join("demo.md"), inventory)?;
+        fs::write(seeds.join("out-of-scope.md"), "| * | excluded |\n".repeat(patterns))?;
+        let output = g.run("check", 2)?;
+        let raw = String::from_utf8(output.stdout)?;
+        assert!(raw.len() < 1024 && raw.contains("InputParse") && raw.contains(reason), "{raw}");
+        assert!(!raw.contains("\"findings\""));
+        assert_eq!(g.bytes()?, before);
+    }
+    // A single oversized generation must fail before replacing the marked region.
+    let mut inventory = String::new();
+    for i in 0..10_001 {
+        writeln!(inventory, "| TEST.{i} | Step |")?;
+    }
+    fs::write(seeds.join("demo.md"), inventory)?;
+    fs::write(seeds.join("out-of-scope.md"), "")?;
+    let output = g.run("gen", 2)?;
+    assert!(String::from_utf8(output.stderr)?.contains("too many findings"));
+    assert_eq!(g.bytes()?, before);
     Ok(())
 }
 

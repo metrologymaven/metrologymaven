@@ -1,6 +1,6 @@
 //! Input contracts for parity trace, coverage and seed tables.
 
-use super::{invalid, io, Result};
+use super::{invalid, io, Result, Run};
 use fid_canon::{digest_bytes, parse, CValue};
 use fid_types::CommandId;
 use std::collections::BTreeMap;
@@ -241,9 +241,9 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
-    pub fn read(path: &Path, name: &str, exclude: &[String]) -> Result<Self> {
+    pub fn read(path: &Path, name: &str, run: &mut Run) -> Result<Self> {
         let mut inventory = Rows::new();
-        for line in rows(&io::read(path)?) {
+        for line in rows(&run.read(path)?) {
             let cells = columns(path, line)?;
             let [id, workflow, ..] = cells.as_slice() else { return Err(invalid(path, "invalid inventory row")) };
             let id = id.trim_matches('`');
@@ -253,6 +253,8 @@ impl Inventory {
             if !id_valid(id) || workflow.is_empty() || workflow.chars().any(char::is_control) {
                 return Err(invalid(path, "invalid inventory cells"));
             }
+            // Even rows later excluded require parsing and pattern matching.
+            run.rows_left = run.rows_left.checked_sub(1).ok_or_else(|| invalid(path, "inventory work limit"))?;
             // Inventory names are display text. Do not let them inject links or HTML.
             let label = workflow
                 .replace('&', "&amp;")
@@ -267,7 +269,7 @@ impl Inventory {
         if inventory.is_empty() {
             return Err(invalid(path, "missing inventory rows"));
         }
-        inventory.retain(|id, _| !exclude.iter().any(|p| matches(p, id)));
+        inventory.retain(|id, _| !run.exclusions.iter().any(|p| matches(p, id)));
         Ok(Self { name: name.to_owned(), rows: inventory })
     }
 }
