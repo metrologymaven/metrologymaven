@@ -5,6 +5,7 @@ pub mod font;
 #[cfg(test)]
 pub mod font_check;
 pub mod ovr;
+mod schema;
 pub mod set;
 #[cfg(not(test))]
 mod font_check {

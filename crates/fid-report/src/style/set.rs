@@ -1,5 +1,6 @@
 //! Typed style edits. Only presentation state crosses this boundary.
 use super::font::{FontError, FontRef};
+use super::schema::{centipoints, OUTCOMES, ROLES};
 use crate::doc::{Report, TemplateRef};
 use crate::tmpl::{
     format::TemplateId,
@@ -97,25 +98,8 @@ fn colour(s: &str) -> bool {
 fn label(v: &str) -> bool {
     !v.trim().is_empty() && v.len() <= 256 && !v.chars().any(fid_types::text::is_forbidden_char)
 }
-const ROLES: [&str; 8] =
-    ["title", "heading", "body", "table_header", "table_body", "footnote", "balloon_number", "characteristic_id"];
-const OUTCOMES: [&str; 4] = ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"];
 pub fn points(t: &str) -> Result<u32, Error> {
-    let t = t.strip_suffix("pt").ok_or_else(|| invalid("size"))?;
-    let (whole, frac) = t.split_once('.').unwrap_or((t, ""));
-    if whole.is_empty()
-        || whole.len() > 2
-        || frac.len() > 2
-        || t.ends_with('.')
-        || !whole.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid("size"));
-    }
-    let n = format!("{whole}{frac:0<2}").parse::<u32>().map_err(|_| invalid("size"))?;
-    if !(600..=7200).contains(&n) {
-        return Err(invalid("size"));
-    }
-    Ok(n)
+    centipoints(t).ok_or_else(|| invalid("size"))
 }
 impl StyleSet {
     pub fn validate(&self) -> Result<(), Error> {

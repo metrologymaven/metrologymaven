@@ -1,14 +1,19 @@
-//! Validate the existing project-owned PDF font assets. No font parsing.
+//! Validate the bundled PDF fonts and embed the resolved print style. No font parsing.
 use serde_json::Value;
-use std::{env, error::Error, fs, path::PathBuf};
+use std::{env, error::Error, fs, io::Read, path::PathBuf};
 #[path = "src/style/font_check.rs"]
 mod font_check;
+#[path = "src/style/import.rs"]
+mod import;
+#[path = "src/style/schema.rs"]
+mod schema;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing output directory")?);
     let allow = "../../house-rules/spdx-allowlist.toml";
     let manifest = "bundled-fonts.json";
     let ux = "../../design/report/style.json";
-    for p in [allow, manifest, "style-provisional.json", "../../design/report", "src/style/font_check.rs"] {
+    for p in [allow, manifest, "style-provisional.json", "../../design", "src/style"] {
         println!("cargo:rerun-if-changed={p}")
     }
     let toml = fs::read_to_string(allow)?.parse::<toml::Value>()?;
@@ -49,13 +54,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let provisional = !std::path::Path::new(ux).try_exists()?;
-    let raw = fs::read(if provisional { "style-provisional.json" } else { ux })?;
-    let mut style: Value = serde_json::from_slice(&raw)?;
+    let file = fs::File::open(if provisional { "style-provisional.json" } else { ux })?;
+    let mut raw = Vec::new();
+    const MAX_STYLE: u64 = 1024 * 1024;
+    file.take(MAX_STYLE + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_STYLE {
+        return Err("oversized print style".into());
+    }
+    // Pin the UX artifact itself, before adapting its fields to the saved report format.
+    let canonical = fid_canon::canonicalize(&raw)?;
+    let mut style: Value = serde_json::from_slice(&canonical)?;
     if style["format"] != "report-style@1" {
         return Err("unknown print style schema".into());
     }
+    if !provisional {
+        let package = fid_design_pkg::Package::load(std::path::Path::new("../../design"))?;
+        import::resolve(&mut style, &package, &keys)?;
+    }
     style["provisional"] = Value::Bool(provisional);
-    let canonical = fid_canon::canonicalize(&raw)?;
     style["digest"] = Value::String(fid_canon::digest_bytes(&canonical).to_string());
     fs::write(out.join("report-style.json"), serde_json::to_vec(&style)?)?;
     Ok(())

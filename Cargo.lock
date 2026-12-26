@@ -2937,6 +2937,7 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-chart-series",
+ "fid-design-pkg",
  "fid-gdt",
  "fid-io-draw",
  "fid-io-reg",

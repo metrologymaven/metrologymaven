@@ -11,6 +11,8 @@ repository.workspace = true
 serde_json = "1"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 fid-canon = { path = "../fid-canon" }
+# Resolve UX.REPORT's tokens on the host, before embedding the default style.
+fid-design-pkg = { path = "../fid-design-pkg" }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

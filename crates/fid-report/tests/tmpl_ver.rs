@@ -1058,6 +1058,53 @@ fn mutated_files_never_panic() {
 }
 
 #[test]
+fn default_report_style_tracks_the_published_source() {
+    use fid_report::style::{
+        defaults, font,
+        set::{points, StyleSet},
+    };
+
+    let style = defaults::built_in().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let published = root.join("../../design/report/style.json");
+    let provisional = !published.try_exists().unwrap();
+    let file = if provisional { root.join("style-provisional.json") } else { published };
+    let canonical = fid_canon::canonicalize(&std::fs::read(file).unwrap()).unwrap();
+    let source: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    assert_eq!(style.provisional, provisional);
+    assert_eq!(style.format, source["format"]);
+    assert_eq!(style.digest.as_str(), fid_canon::digest_bytes(&canonical).to_string());
+    assert_eq!(StyleSet::decode(&style.encode().unwrap()).unwrap(), style);
+    for role in style.roles.values() {
+        assert!(font::resolve(&role.font, None).is_ok());
+    }
+    if provisional {
+        assert_eq!(style.roles["body"].size, source["roles"]["body"]["size"]);
+        return;
+    }
+
+    let print: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("../../design/tokens/print.tokens.json")).unwrap()).unwrap();
+    for (id, role) in &style.roles {
+        let design = &source["roles"][id.replace('_', ".")];
+        let size = &print["print"]["size"][id.replace('_', "-")]["$value"];
+        assert_eq!(role.size, points(size.as_str().unwrap()).unwrap(), "{id}");
+        assert_eq!(role.colour, design["colour"]);
+    }
+    assert_eq!(style.roles["heading"].font.style, "Bold");
+    assert_eq!(style.roles["body"].font.style, "Regular");
+    assert_eq!(style.roles["characteristic_id"].font.family, "Maven Report Mono");
+    assert_eq!(style.table.rule, source["table"]["rule_colour"]);
+    assert_eq!(style.table.header_fill, source["table"]["header_fill"]);
+    assert!(style.table.zebra);
+    for (id, outcome) in &style.outcomes {
+        let key = id.to_ascii_lowercase().replace('_', "-");
+        assert_eq!(outcome.colour, source["outcomes"][id]["fill"]);
+        assert_eq!(outcome.symbol, print["print"]["glyph"][key]["$value"]);
+    }
+}
+
+#[test]
 fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
     use fid_report::{
         doc::Untrusted,
@@ -1089,7 +1136,7 @@ fn style_version_and_sparse_overrides_replay_without_changing_payloads() {
     let initial = Styles::for_report(&w.backend, &report).unwrap();
     assert_eq!(commands::command_defs().unwrap().len(), 5);
     assert_eq!(initial.show_style(), &defaults::built_in().unwrap());
-    assert!(initial.show_style().provisional);
+    assert_eq!(initial.show_style().name, "default");
     let mut styles = initial.clone();
     let bad = Patch::Symbol("NONCONFORMS".into(), String::new());
     assert!(styles.set_style(vec![bad.clone()]).is_err());
