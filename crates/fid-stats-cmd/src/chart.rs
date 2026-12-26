@@ -164,7 +164,7 @@ fn trend_point(entry: &Reading, index: usize, order: OrderKey) -> Result<Point, 
     let label = match order {
         OrderKey::PartSequence => entry.key.0.to_string(),
         OrderKey::RunTime => format!("UTC {} ms", entry.key.0),
-        OrderKey::Stage => entry.stage.clone().ok_or_else(|| ChartSeriesError::Invalid {
+        OrderKey::Stage => entry.stage_name.clone().ok_or_else(|| ChartSeriesError::Invalid {
             field: format!("points[{index}].x_label"),
             reason: InvalidReason::Missing,
         })?,
@@ -277,9 +277,12 @@ pub fn build_chart(
 
 /// Use the contract's own wire writer, including bit strings for all f64s.
 pub(crate) fn series_json(series: &ChartSeries) -> Result<CValue, ChartSeriesError> {
-    let bytes = fid_chart_series::to_canonical_bytes(series)?;
+    parse_series_value(&fid_chart_series::to_canonical_bytes(series)?)
+}
+
+pub(crate) fn parse_series_value(bytes: &[u8]) -> Result<CValue, ChartSeriesError> {
     fid_canon::parse_with_budget(
-        &bytes,
+        bytes,
         fid_chart_series::MAX_SERIES_BYTES,
         fid_chart_series::MAX_DEPTH,
         fid_chart_series::MAX_ELEMENTS,

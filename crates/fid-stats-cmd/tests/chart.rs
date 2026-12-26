@@ -18,7 +18,7 @@ const ID: &str = "019b0000-0000-7000-8000-000000000001";
 fn three_parts() -> (StatsSession, Snapshot) {
     let mut source = Snapshot::default();
     source.project.heads.insert("P".into(), Digest::from_bytes([7; 32]));
-    source.stages.insert("Finish".into());
+    source.stages.insert("stage-7".into());
     for row in include_str!("../../../fixtures/rpt/stats/three_part_run/values.csv").lines().skip(1) {
         let cells: Vec<_> = row.split(',').collect();
         let &[record, run, sequence, id, value, outcome] = cells.as_slice() else { panic!("bad fixture") };
@@ -39,7 +39,8 @@ fn three_parts() -> (StatsSession, Snapshot) {
         let mut c = Candidate::new(id, Reading::new(record, "P", run, value.parse().unwrap(), "length", "mm"));
         c.part_sequence = Some(sequence.parse().unwrap());
         c.run_time = c.part_sequence.map(|i| 1000 - i);
-        c.stage = Some("Finish".into());
+        c.stage = Some("stage-7".into());
+        c.stage_name = Some("Finish".into());
         c.stage_position = Some(1);
         // AC-1 gives this record a different journal decision than the
         // summary fixture. It is deliberately inside the limits.
@@ -95,6 +96,7 @@ fn ac1_ac6_decision_markers_and_canonical_series_match_on_both_surfaces() {
 fn ac2_override_re_materialises_with_key_specific_labels_and_leaves_original_intact() {
     let (mut session, source) = three_parts();
     let original = session.read(&source, ID).unwrap();
+    assert_eq!(original.chars[0].entries[0].stage.as_deref(), Some("stage-7"));
     let mut ordered = |order| {
         let args = ["build-chart", "--dataset", ID, "--char", "C3", "--kind", "trend", "--order", order, "--json"];
         let wire = session.invoke_cli(&source, &args, None).unwrap();
@@ -110,6 +112,18 @@ fn ac2_override_re_materialises_with_key_specific_labels_and_leaves_original_int
     let after = session.read(&source, ID).unwrap();
     assert_eq!(after.order, OrderKey::PartSequence);
     assert_eq!(after.digest, original.digest);
+}
+
+#[test]
+fn stage_id_is_not_a_substitute_for_missing_display_metadata() {
+    let (mut session, mut source) = three_parts();
+    for candidate in &mut source.project.records {
+        candidate.stage_name = None;
+    }
+    let args = ["build-chart", "--dataset", ID, "--char", "C3", "--kind", "trend", "--order", "stage", "--json"];
+    let error = session.invoke_cli(&source, &args, None).unwrap_err();
+    assert_eq!(error.code, "report.chart_series_invalid");
+    assert!(error.detail.contains("x_label"));
 }
 
 #[test]

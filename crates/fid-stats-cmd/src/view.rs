@@ -1,8 +1,8 @@
 //! RPT.STATS.DASH.OPEN. The definition contains no results. A single materialisation
 //! feeds every tile, including those using a different display order.
 use crate::analysis::{compute_capability, compute_summary, Within};
-use crate::chart::{build_chart, series_json, ChartKind};
-use crate::control::{build_control_chart, control_value};
+use crate::chart::{build_chart, parse_series_value, ChartKind};
+use crate::control::{build_control_chart, violation_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
 use crate::dashboard_format::{count, extremum, number, ref_line};
 use crate::dataset::{Column, ExclusionReason, Materialised, Snapshot};
@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 const SHORT: &str = "INSUFFICIENT_DATA";
+const TOO_LARGE: &str = "stats.dashboard_too_large";
 type TileResult<T> = Result<T, &'static str>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,14 +131,78 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
     }))
 }
 
-fn lines(series: &ChartSeries, unit: &str, labels: &mut Vec<CValue>) -> TileResult<()> {
-    if series.status == SeriesStatus::InsufficientData {
-        return Err(SHORT);
+// A tile can contain one series per column and two panels per control
+// chart. The per-series wire limits alone do not bound that product. Share
+// one allowance across all tiles, including work discarded on a tile error.
+struct Budget {
+    points: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn charge(&mut self, bytes: usize) -> TileResult<()> {
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(TOO_LARGE)?;
+        Ok(())
     }
-    for line in &series.ref_lines {
-        labels.push(ref_line(line.value, unit)?);
+
+    fn value(&mut self, item: &CValue) -> TileResult<()> {
+        self.charge(fid_canon::to_canonical_bytes(item).map_err(|e| e.code())?.len())
     }
-    Ok(())
+
+    fn push(&mut self, array: &mut Vec<CValue>, item: CValue) -> TileResult<()> {
+        self.charge(usize::from(!array.is_empty()))?;
+        self.value(&item)?;
+        array.push(item);
+        Ok(())
+    }
+}
+
+fn tile_value(tile: &Tile, body: CValue, labels: Vec<CValue>) -> CValue {
+    obj([
+        ("title", text(tile.title.as_str())),
+        ("kind", text(tile.kind())),
+        ("body", body),
+        ("ref_line_text", CValue::Arr(labels)),
+    ])
+}
+
+#[derive(Default)]
+struct TileData {
+    rows: Vec<CValue>,
+    charts: Vec<CValue>,
+    characteristics: Vec<CValue>,
+    violations: Vec<CValue>,
+    labels: Vec<CValue>,
+}
+
+impl TileData {
+    fn series(&mut self, budget: &mut Budget, series: &ChartSeries, column: &Column) -> TileResult<()> {
+        if series.status == SeriesStatus::InsufficientData {
+            return Err(SHORT);
+        }
+        budget.points = budget.points.checked_sub(series.points.len()).ok_or(TOO_LARGE)?;
+        for line in &series.ref_lines {
+            budget.push(&mut self.labels, ref_line(line.value, &column.unit)?)?;
+        }
+        budget.push(&mut self.characteristics, text(&column.characteristic))?;
+        let bytes = fid_chart_series::to_canonical_bytes(series).map_err(|e| e.code())?;
+        budget.charge(usize::from(!self.charts.is_empty()))?;
+        budget.charge(bytes.len())?;
+        self.charts.push(parse_series_value(&bytes).map_err(|e| e.code())?);
+        Ok(())
+    }
+
+    fn into_value(self, tile: &Tile) -> CValue {
+        let body = match tile.params {
+            TileParams::Trend { .. } | TileParams::Histogram { .. } | TileParams::ControlChart { .. } => obj([
+                ("charts", CValue::Arr(self.charts)),
+                ("characteristics", CValue::Arr(self.characteristics)),
+                ("violations", CValue::Arr(self.violations)),
+            ]),
+            _ => obj([("table", CValue::Arr(self.rows))]),
+        };
+        tile_value(tile, body, self.labels)
+    }
 }
 
 fn evaluate(
@@ -145,37 +210,37 @@ fn evaluate(
     dashboard: &Dashboard,
     data: &Materialised,
     tile: &Tile,
-) -> TileResult<(CValue, Vec<CValue>)> {
+    budget: &mut Budget,
+) -> TileResult<TileData> {
     let selected = select(data, tile)?;
     let data = selected.as_ref();
     if data.chars.is_empty() {
         return Err(SHORT);
     }
-    let mut rows = Vec::new();
-    let mut charts = Vec::new();
-    let mut characteristics = Vec::new();
-    let mut violations = Vec::new();
-    let mut labels = Vec::new();
+    let mut result = TileData::default();
     match &tile.params {
         TileParams::SummaryTable => {
             for (s, column) in compute_summary(data).map_err(|e| e.code())?.into_iter().zip(&data.chars) {
                 let v = s.values;
-                rows.push(row(
-                    s.characteristic,
-                    obj([
-                        ("n", count(v.n)?),
-                        ("mean", stat(v.mean, s.unit)?),
-                        ("min", observed(v.min, column)?),
-                        ("max", observed(v.max, column)?),
-                        ("range", stat(v.range, s.unit)?),
-                        ("std_dev", stat(v.std_dev, s.unit)?),
-                    ]),
-                ));
+                budget.push(
+                    &mut result.rows,
+                    row(
+                        s.characteristic,
+                        obj([
+                            ("n", count(v.n)?),
+                            ("mean", stat(v.mean, s.unit)?),
+                            ("min", observed(v.min, column)?),
+                            ("max", observed(v.max, column)?),
+                            ("range", stat(v.range, s.unit)?),
+                            ("std_dev", stat(v.std_dev, s.unit)?),
+                        ]),
+                    ),
+                )?;
             }
         }
         TileParams::OutcomeCounts => {
             for c in &data.chars {
-                rows.push(outcomes(c)?);
+                budget.push(&mut result.rows, outcomes(c)?)?;
             }
         }
         TileParams::CapabilityTable { subgroup, estimator, min_n } => {
@@ -184,15 +249,18 @@ fn evaluate(
             for r in indices {
                 let overall = r.overall.ok_or("NO_TOLERANCE")?;
                 let Within::Pair(within) = r.within else { return Err("NO_TOLERANCE") };
-                rows.push(row(
-                    r.characteristic,
-                    obj([
-                        ("cp", index(within.potential)?),
-                        ("cpk", index(within.centred)?),
-                        ("pp", index(overall.potential)?),
-                        ("ppk", index(overall.centred)?),
-                    ]),
-                ));
+                budget.push(
+                    &mut result.rows,
+                    row(
+                        r.characteristic,
+                        obj([
+                            ("cp", index(within.potential)?),
+                            ("cpk", index(within.centred)?),
+                            ("pp", index(overall.potential)?),
+                            ("ppk", index(overall.centred)?),
+                        ]),
+                    ),
+                )?;
             }
         }
         TileParams::Trend { .. } | TileParams::Histogram { .. } => {
@@ -201,10 +269,11 @@ fn evaluate(
                 _ => (ChartKind::Trend, None),
             };
             for c in &data.chars {
+                if kind == ChartKind::Trend && c.entries.len() > budget.points {
+                    return Err(TOO_LARGE);
+                }
                 let series = build_chart(data, &c.characteristic, kind, rule).map_err(|e| e.code())?;
-                lines(&series, &c.unit, &mut labels)?;
-                charts.push(series_json(&series).map_err(|e| e.code())?);
-                characteristics.push(text(&c.characteristic));
+                result.series(budget, &series, c)?;
             }
         }
         TileParams::ControlChart { chart, subgroup, rules } => {
@@ -216,59 +285,65 @@ fn evaluate(
                     subgrouping: *subgroup,
                     min_subgroups: None,
                 };
-                let result = build_control_chart(session, data, &request, Some(rules), false).map_err(|e| e.code())?;
-                lines(&result.location, &c.unit, &mut labels)?;
-                lines(&result.dispersion, &c.unit, &mut labels)?;
-                let CValue::Obj(mut fields) = control_value(&result).map_err(|e| e.code())? else {
-                    return Err("stats.chart_invalid");
-                };
-                for key in ["location", "dispersion"] {
-                    charts.push(fields.remove(key).ok_or("stats.chart_invalid")?);
-                    characteristics.push(text(&c.characteristic));
-                }
-                if let Some(CValue::Arr(alerts)) = fields.remove("violations") {
-                    for alert in alerts {
-                        let CValue::Obj(mut item) = alert else { return Err("stats.chart_invalid") };
-                        item.insert("characteristic".into(), text(&c.characteristic));
-                        violations.push(CValue::Obj(item));
-                    }
+                let chart = build_control_chart(session, data, &request, Some(rules), false).map_err(|e| e.code())?;
+                result.series(budget, &chart.location, c)?;
+                result.series(budget, &chart.dispersion, c)?;
+                for (kind, v) in &chart.violations {
+                    let CValue::Obj(mut item) = violation_value(*kind, v) else { return Err("stats.chart_invalid") };
+                    item.insert("characteristic".into(), text(&c.characteristic));
+                    budget.push(&mut result.violations, CValue::Obj(item))?;
                 }
             }
         }
     }
-    let body = if charts.is_empty() {
-        obj([("table", CValue::Arr(rows))])
-    } else {
-        obj([
-            ("charts", CValue::Arr(charts)),
-            ("characteristics", CValue::Arr(characteristics)),
-            ("violations", CValue::Arr(violations)),
-        ])
-    };
-    Ok((body, labels))
+    Ok(result)
 }
 
-/// Missing dashboard and data-set errors apply to the whole request. Once a
-/// snapshot exists, an unsuccessful tile carries only its status, never a
+fn render(
+    session: &StatsSession,
+    dashboard: &Dashboard,
+    data: &Materialised,
+    mut budget: Budget,
+) -> Result<DashboardView, DispatchError> {
+    let mut view = DashboardView {
+        dashboard: dashboard.id.clone(),
+        def_digest: dashboard.digest()?,
+        dataset_digest: data.digest,
+        tiles: Vec::new(),
+    };
+    let error = |code| DispatchError { code, detail: code.into() };
+    // Charge the empty containers once. Each addition above charges its own
+    // canonical bytes and any separating comma before retaining the value.
+    budget.value(&view.clone().into_json()).map_err(error)?;
+    for tile in &dashboard.tiles {
+        budget.charge(usize::from(!view.tiles.is_empty())).map_err(error)?;
+        let item = match evaluate(session, dashboard, data, tile, &mut budget) {
+            Ok(result) => {
+                budget.value(&TileData::default().into_value(tile)).map_err(error)?;
+                result.into_value(tile)
+            }
+            Err(TOO_LARGE) => return Err(error(TOO_LARGE)),
+            Err(reason) => {
+                let status = if reason == "stats.insufficient_data" { SHORT } else { reason };
+                let item = tile_value(tile, obj([("status", text(status))]), vec![]);
+                budget.value(&item).map_err(error)?;
+                item
+            }
+        };
+        view.tiles.push(item);
+    }
+    Ok(view)
+}
+
+/// Missing definitions, data-set errors and aggregate resource limits apply
+/// to the whole request. A failed tile carries only its status, never a
 /// partial table, a numeric placeholder or labels from discarded series.
 pub fn open_dashboard(session: &StatsSession, source: &Snapshot, id: &str) -> Result<DashboardView, DispatchError> {
     let dashboard = session.dashboards.get(id)?;
     let data = session.read(source, &dashboard.dataset)?;
-    let tiles = dashboard
-        .tiles
-        .iter()
-        .map(|tile| {
-            let (body, refs) = evaluate(session, dashboard, &data, tile).unwrap_or_else(|reason| {
-                let status = if reason == "stats.insufficient_data" { SHORT } else { reason };
-                (obj([("status", text(status))]), vec![])
-            });
-            obj([
-                ("title", text(tile.title.as_str())),
-                ("kind", text(tile.kind())),
-                ("body", body),
-                ("ref_line_text", CValue::Arr(refs)),
-            ])
-        })
-        .collect();
-    Ok(DashboardView { dashboard: id.into(), def_digest: dashboard.digest()?, dataset_digest: data.digest, tiles })
+    let budget = Budget { points: fid_chart_series::MAX_POINTS, bytes: fid_canon::MAX_INPUT_BYTES };
+    render(session, dashboard, &data, budget)
 }
+
+#[cfg(test)]
+mod tests;

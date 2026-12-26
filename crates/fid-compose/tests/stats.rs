@@ -214,8 +214,20 @@ fn dashboard_and_control_charts_reopen_with_frozen_lines_and_new_points() {
     let (reopened, changed) = control(200.);
     assert_eq!(lines, reopened);
     assert_ne!(original, changed);
-    let trend = obj(&[("dataset", dataset.clone()), ("char", s("width")), ("kind", s("trend"))]);
-    run(&base, "stats.build_chart@1", trend);
+    let trend = obj(&[("dataset", dataset.clone()), ("char", s("width")), ("kind", s("trend")), ("order", s("stage"))]);
+    let reply = call_with(&base, "stats.build_chart@1", trend, 0., |book| {
+        book.stages.insert("stage-1".into());
+        for candidate in &mut book.project.records {
+            candidate.stage = Some("stage-1".into());
+            candidate.stage_name = Some("Finishing".into());
+            candidate.stage_position = Some(1);
+        }
+    });
+    assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
+    let Some(V::Obj(chart)) = reply.result else { panic!() };
+    let V::Arr(points) = &chart["points"] else { panic!() };
+    assert_eq!(points.len(), 24);
+    assert!(points.iter().all(|p| text_at(p, &["x_label"]).as_deref() == Some("Finishing")));
     let tile = obj(&[("title", s("Summary")), ("kind", s("SUMMARY_TABLE")), ("params", obj(&[]))]);
     let definition = obj(&[("name", s("Incoming")), ("dataset", dataset), ("tiles", V::Arr(vec![tile]))]);
     let count = journal_headers(&project).len();

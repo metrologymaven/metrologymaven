@@ -315,23 +315,21 @@ pub fn control_json(
     control_value(&chart)
 }
 
-pub(crate) fn control_value(chart: &ControlChart) -> Result<CValue, ControlError> {
-    let violations = chart
-        .violations
-        .iter()
-        .map(|(kind, v)| {
-            obj([
-                ("series", text(kind.as_str())),
-                ("index", CValue::Num(f64::from(v.index))),
-                ("from", CValue::Num(f64::from(v.from))),
-                ("to", CValue::Num(f64::from(v.to))),
-                ("set_id", text(&v.set_id)),
-                ("set_version", CValue::Num(f64::from(v.set_version))),
-                ("rule_id", text(&v.rule_id)),
-                ("review", text(v.review.as_str())),
-            ])
-        })
-        .collect();
+pub(crate) fn violation_value(kind: SeriesKind, v: &RuleViolation) -> CValue {
+    obj([
+        ("series", text(kind.as_str())),
+        ("index", CValue::Num(f64::from(v.index))),
+        ("from", CValue::Num(f64::from(v.from))),
+        ("to", CValue::Num(f64::from(v.to))),
+        ("set_id", text(&v.set_id)),
+        ("set_version", CValue::Num(f64::from(v.set_version))),
+        ("rule_id", text(&v.rule_id)),
+        ("review", text(v.review.as_str())),
+    ])
+}
+
+fn control_value(chart: &ControlChart) -> Result<CValue, ControlError> {
+    let violations = chart.violations.iter().map(|(kind, v)| violation_value(*kind, v)).collect();
     Ok(obj([
         ("location", series_json(&chart.location)?),
         ("dispersion", series_json(&chart.dispersion)?),

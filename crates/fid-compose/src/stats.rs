@@ -61,7 +61,8 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
     let mut rows = records::rows(tree, view)?;
     let project = project.to_string();
     for (position, stage) in tree.live_stages().into_iter().enumerate() {
-        let run = tree.stage(&stage).map_or(stage, |s| s.run()).to_string();
+        let metadata = tree.stage(&stage);
+        let run = metadata.map_or(stage, |s| s.run()).to_string();
         book.stages.insert(stage.to_string());
         book.runs.insert(run.clone());
         for row in rows.remove(&stage).into_iter().flatten() {
@@ -82,6 +83,7 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
             candidate.value = value;
             candidate.outcome = row.get(Field::Status).ok_or_else(|| bad("stats.dataset_invalid"))?.into();
             candidate.stage = Some(stage.to_string());
+            candidate.stage_name = metadata.map(|s| s.label().as_untrusted_str().to_owned());
             candidate.stage_position = i64::try_from(position).ok();
             book.project.records.push(candidate);
         }

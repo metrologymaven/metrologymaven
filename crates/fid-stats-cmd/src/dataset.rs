@@ -58,8 +58,9 @@ pub struct Reading {
     pub piece: PieceId,
     /// (primary, tiebreak). UTC ticks are signed integers, never locale strings.
     pub key: OrderValue,
-    /// Display metadata and alternate keys from the same pinned observation.
+    /// Stage identity and display metadata from the same pinned observation.
     pub stage: Option<String>,
+    pub stage_name: Option<String>,
     pub(crate) stage_position: Option<i64>,
     pub(crate) run_time: Option<i64>,
     pub(crate) part_sequence: Option<i64>,
@@ -76,6 +77,7 @@ impl Reading {
             piece: (project.into(), run.into()),
             key: (0, 0),
             stage: None,
+            stage_name: None,
             stage_position: None,
             run_time: None,
             part_sequence: None,
@@ -100,7 +102,10 @@ pub struct Candidate {
     pub outcome: String,
     pub voided: bool,
     pub catalog_status: Option<CatalogStatus>,
+    /// Filter by this stable ID, never by a mutable display name.
     pub stage: Option<String>,
+    /// Display name supplied by the authenticated project or catalog snapshot.
+    pub stage_name: Option<String>,
     pub stage_position: Option<i64>,
     pub run_time: Option<i64>,
     pub part_sequence: Option<i64>,
@@ -128,6 +133,7 @@ impl Candidate {
             voided: false,
             catalog_status: None,
             stage: entry.stage,
+            stage_name: entry.stage_name,
             stage_position: entry.stage_position,
             run_time: entry.run_time,
             part_sequence: entry.part_sequence,
@@ -476,6 +482,7 @@ impl Snapshot {
                 piece: c.piece,
                 key: c.order_key.ok_or(DataError::InvalidSource("order"))?,
                 stage: c.stage,
+                stage_name: c.stage_name,
                 stage_position: c.stage_position,
                 run_time: c.run_time,
                 part_sequence: c.part_sequence,
