@@ -276,16 +276,23 @@ impl DeviationField {
         let mut vals: Vec<f64> = Vec::new();
         vals.try_reserve_exact(st.valid as usize)
             .map_err(|_| FieldError::AllocationFailed { needed: st.valid.saturating_mul(8) })?;
-        vals.extend(self.valid_indexes().filter_map(|i| self.values.get(i).copied()));
         let overflow = |_| FieldError::NonFinite { index: None };
-        let Some((&first, rest)) = vals.split_first() else {
+        let mut bounds: Option<(f64, f64)> = None;
+        for (&s, &v) in self.status.iter().zip(&self.values) {
+            if s == DevStatus::Valid {
+                vals.push(v);
+                bounds = Some(match bounds {
+                    None => (v, v),
+                    Some((lo, hi)) => (
+                        fid_num::f::total_min(lo, v).map_err(overflow)?,
+                        fid_num::f::total_max(hi, v).map_err(overflow)?,
+                    ),
+                });
+            }
+        }
+        let Some((lo, hi)) = bounds else {
             return Ok(st);
         };
-        let (mut lo, mut hi) = (first, first);
-        for &v in rest {
-            lo = fid_num::f::total_min(lo, v).map_err(overflow)?;
-            hi = fid_num::f::total_max(hi, v).map_err(overflow)?;
-        }
         st.min = Some(lo);
         st.max = Some(hi);
         st.mean = Some(fid_num::red::mean(&vals).map_err(overflow)?);
@@ -299,10 +306,10 @@ impl DeviationField {
 }
 
 fn write_layout(prov: &[u8], status: &[DevStatus], values: &[f64], mut sink: impl FnMut(&[u8])) {
-    let mut head = Vec::with_capacity(LAYOUT_TAG.len() + 1 + 8);
-    head.extend_from_slice(&LAYOUT_TAG);
-    head.push(LAYOUT_VERSION);
-    head.extend_from_slice(&(prov.len() as u64).to_le_bytes());
+    let mut head = [0u8; 15];
+    head[..6].copy_from_slice(&LAYOUT_TAG);
+    head[6] = LAYOUT_VERSION;
+    head[7..15].copy_from_slice(&(prov.len() as u64).to_le_bytes());
     sink(&head);
     sink(prov);
     sink(&(status.len() as u64).to_le_bytes());
@@ -326,8 +333,7 @@ fn layout_digest(prov: &[u8], status: &[DevStatus], values: &[f64]) -> Digest {
 }
 
 /// The only way to create a [`DeviationField`]: one `set` per point index in any order,
-/// then `finish`. Crate-private; the CPU deviation path ([`crate::dev`]'s
-/// `deviation_batch`) hands it out.
+/// then `finish`. Crate-private; the CPU deviation path ([`crate::dev`]) hands it out.
 #[derive(Debug)]
 pub(crate) struct FieldBuilder {
     provenance: FieldProvenance,
@@ -343,6 +349,39 @@ impl FieldBuilder {
         self.provenance_json = self.provenance.wire(Some(rule))?;
         Ok(())
     }
+
+    /// Single-pass builder for a complete index-ordered result slice (skips allocating and
+    /// scanning the per-point `seen` bitmap while enforcing identical finiteness and `-0.0 -> +0.0`
+    /// normalization).
+    pub(crate) fn build_complete(
+        results: &[DevResult],
+        provenance: FieldProvenance,
+        actual_rule: Option<&str>,
+    ) -> Result<DeviationField, FieldError> {
+        let provenance_json = provenance.wire(actual_rule)?;
+        let n = results.len();
+        let needed = (n as u64).saturating_mul(9);
+        let fail = |_| FieldError::AllocationFailed { needed };
+        let mut values: Vec<f64> = Vec::new();
+        values.try_reserve_exact(n).map_err(fail)?;
+        let mut status: Vec<DevStatus> = Vec::new();
+        status.try_reserve_exact(n).map_err(fail)?;
+        for (index, &result) in results.iter().enumerate() {
+            let (st, val) = match result {
+                DevResult::Valid(v) if !v.is_finite() => {
+                    return Err(FieldError::NonFinite { index: Some(index as u64) })
+                }
+                DevResult::Valid(v) => (DevStatus::Valid, if v == 0.0 { 0.0 } else { v }),
+                DevResult::NoMatch(_) => (DevStatus::NoMatch, 0.0),
+                DevResult::Excluded => (DevStatus::Excluded, 0.0),
+            };
+            status.push(st);
+            values.push(val);
+        }
+        let digest = layout_digest(&provenance_json, &status, &values);
+        Ok(DeviationField { values, status, provenance, provenance_json, digest })
+    }
+
     /// A builder for `n` points. Fails `scan.cmp.invalid_parameter` on a bad provenance
     /// and `scan.cmp.allocation_failed` if the three columns (10 bytes per point) cannot be
     /// allocated.

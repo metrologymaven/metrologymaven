@@ -329,10 +329,14 @@ impl OrientedCloudTarget {
         self.normals.get(k).copied()
     }
 
+    #[inline]
+    pub(crate) fn points(&self) -> &PointBuffer {
+        &self.points
+    }
+
     /// The nearest valid point to `p` by `(dist2, original index)`; `p` must be checked.
     pub(crate) fn nearest(&self, p: V3) -> Result<Nearest, PointIndexError> {
-        let hits = self.tree.knn(&self.points, p, 1)?;
-        let first = hits.first().ok_or(PointIndexError::Inconsistent)?;
+        let first = self.tree.nearest(&self.points, p)?.ok_or(PointIndexError::Inconsistent)?;
         let k = usize::try_from(first.index).map_err(|_| PointIndexError::Inconsistent)?;
         let (Some(point), Some(&normal), Some(&original)) =
             (self.points.point(first.index), self.normals.get(k), self.original.get(k))

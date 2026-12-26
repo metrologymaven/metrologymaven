@@ -17,6 +17,7 @@
 
 pub mod budget;
 pub mod bvh;
+pub mod bvh4;
 pub mod kdtree;
 
 pub use budget::{
@@ -27,6 +28,7 @@ pub use bvh::{
     bvh_build_bytes, BvhError, BvhNode, LeafVisit, NearestBox, PrimitiveBvh, QueryField, COORD_LIMIT, LEAF_SIZE,
     MAX_TRIANGLES, ROUNDOFF_MARGIN, UNDERFLOW_MARGIN,
 };
+pub use bvh4::{Bvh4, Bvh4Node};
 pub use kdtree::{
     dist2, leaf_depth, overhead_bytes, Neighbour, PointIndex, PointIndexError, PointTree, BUCKET, MAX_K, MAX_POINTS,
 };

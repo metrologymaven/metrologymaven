@@ -48,9 +48,22 @@ impl OrientedCloud {
         let index = PointTree::build(&points, 1).map_err(|_| CloudError::Index)?;
         Ok(Self { frame: cloud.frame(), points, normals, index })
     }
-    pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<DevResult, PointError> {
-        let hits = self.index.knn(&self.points, *p, 1).map_err(|_| PointError::Inconsistent)?;
-        let hit = hits.first().ok_or(PointError::Inconsistent)?;
+    pub(super) fn compare(
+        &self,
+        p: &V3,
+        normal: Option<&V3>,
+        params: &DevParams,
+        angle: AngleGate,
+    ) -> Result<DevResult, PointError> {
+        let hit = self
+            .index
+            .nearest(&self.points, *p)
+            .map_err(|_| PointError::Inconsistent)?
+            .ok_or(PointError::Inconsistent)?;
+        let max_d2 = params.max_distance * params.max_distance;
+        if max_d2.is_finite() && max_d2 >= f64::MIN_POSITIVE * 4.0 && hit.dist2 > max_d2 * (1.0 + 4.0 * f64::EPSILON) {
+            return Ok(DevResult::NoMatch(NoMatchReason::BeyondDistance));
+        }
         let distance = fid_num::f::sqrt(hit.dist2).map_err(|_| PointError::NonFinite)?;
         if distance > params.max_distance {
             return Ok(DevResult::NoMatch(NoMatchReason::BeyondDistance));
@@ -58,7 +71,7 @@ impl OrientedCloud {
         let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
         let n = *self.normals.get(hit.index as usize).ok_or(PointError::Inconsistent)?;
         let foot = Foot { point: q, distance, side: Side::Normal(n) };
-        at_foot(p, normal, &foot, params, || {
+        at_foot(p, normal, &foot, params, angle, || {
             Ok(if dot(&sub(p, &q), &n) < 0. { SignStatus::Inside } else { SignStatus::Outside })
         })
     }
@@ -89,6 +102,7 @@ pub fn surface(
     if prov.nominal_kind != nominal.kind() || prov.algorithm_id.to_string() != params.method.algorithm() {
         return Err(DevError::InvalidParameter { name: "provenance" });
     }
+    let angle = AngleGate::new(params.max_angle).map_err(|error| DevError::of_point(0, error))?;
     let mut builder =
         FieldBuilder::new(usize::try_from(actual.source.len()).map_err(|_| DevError::WorkerFailed)?, prov)
             .map_err(DevError::Field)?;
@@ -105,8 +119,8 @@ pub fn surface(
         if n == 0 || n != b.x.len() || n != b.y.len() || n != b.z.len() {
             return Err(err);
         }
-        let mut selected = Vec::new();
-        let mut positions = Vec::new();
+        let mut selected = Vec::with_capacity(n);
+        let mut positions = Vec::with_capacity(n);
         for (k, &i) in b.original_index.iter().enumerate() {
             if next != i || i >= actual.source.len() {
                 return Err(err);
@@ -135,7 +149,7 @@ pub fn surface(
         }
         let results = evaluate_batch(positions.len(), config, cancel, |i| {
             let (point, n) = positions.get(i).ok_or(PointError::Inconsistent)?;
-            evaluate(point, n.as_ref(), &nominal, &params)
+            evaluate(point, n.as_ref(), &nominal, &params, angle)
         })?;
         for (i, r) in selected.into_iter().zip(results) {
             builder.set(i, r).map_err(DevError::Field)?;

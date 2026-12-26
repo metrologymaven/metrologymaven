@@ -210,15 +210,26 @@ pub fn overlap_fraction_with(
         ));
     }
 
+    let d2 = d * d;
+    let use_d2_fast = d2.is_finite() && d2 >= f64::MIN_POSITIVE * 4.0;
+    let d2_lo = d2 * (1.0 - 4.0 * EPS);
+    let d2_hi = d2 * (1.0 + 4.0 * EPS);
+
     let count_range = |from: u64, to: u64| -> RangeCount {
         let mut within = 0u64;
         for pos in from..to {
             let i = sample.index(pos).ok_or((pos, RegError::Inconsistent))?;
             let (_, y) = image(moving, &xf, i).map_err(|e| (pos, e))?;
             let near = target.nearest(y).map_err(|e| (pos, RegError::Index(e)))?;
-            let dist = fid_num::f::sqrt(near.dist2).map_err(|_| (pos, RegError::Inconsistent))?;
-            if dist <= d {
+            if use_d2_fast && near.dist2 <= d2_lo {
                 within += 1;
+            } else if use_d2_fast && near.dist2 > d2_hi {
+                // Guaranteed sqrt(near.dist2) > d.
+            } else {
+                let dist = fid_num::f::sqrt(near.dist2).map_err(|_| (pos, RegError::Inconsistent))?;
+                if dist <= d {
+                    within += 1;
+                }
             }
         }
         Ok(within)

@@ -325,10 +325,12 @@ struct Frame {
     start: usize,
     count: usize,
     gap: [f64; 3],
+    lb: f64,
 }
 
-const EMPTY_FRAME: Frame = Frame { node: 0, depth: 0, start: 0, count: 0, gap: [0.0; 3] };
+const EMPTY_FRAME: Frame = Frame { node: 0, depth: 0, start: 0, count: 0, gap: [0.0; 3], lb: 0.0 };
 
+#[inline]
 fn bound(g: &[f64; 3]) -> f64 {
     (g[0] * g[0] + g[1] * g[1]) + g[2] * g[2]
 }
@@ -362,7 +364,10 @@ impl PointTree {
         if n64 > MAX_POINTS {
             return Err(PointIndexError::TooManyPoints { count: n64 });
         }
-        let cols: [&[f64]; 3] = [&points.x, &points.y, &points.z];
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
+        let cols: [&[f64]; 3] = [xs, ys, zs];
         for i in 0..n {
             for (axis, col) in cols.iter().enumerate() {
                 let x = col.get(i).copied().ok_or(PointIndexError::Inconsistent)?;
@@ -392,22 +397,25 @@ impl PointTree {
             let d = (i + 1).ilog2();
             let (s, c) = node_range(n, d, i + 1 - (1usize << d));
             let slice = perm.get_mut(s..s + c).ok_or(PointIndexError::Inconsistent)?;
-            let first = *slice.first().ok_or(PointIndexError::Inconsistent)? as usize;
-            let mut lo = [0.0f64; 3];
-            let mut hi = [0.0f64; 3];
-            for k in 0..3 {
-                let v = cols[k].get(first).copied().ok_or(PointIndexError::Inconsistent)?;
-                lo[k] = v;
-                hi[k] = v;
+            let (&first_u32, rest) = slice.split_first().ok_or(PointIndexError::Inconsistent)?;
+            let first = first_u32 as usize;
+            let mut lx = *xs.get(first).ok_or(PointIndexError::Inconsistent)?;
+            let mut ly = *ys.get(first).ok_or(PointIndexError::Inconsistent)?;
+            let mut lz = *zs.get(first).ok_or(PointIndexError::Inconsistent)?;
+            let (mut hx, mut hy, mut hz) = (lx, ly, lz);
+            for &p in rest {
+                let idx = p as usize;
+                let vx = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let vy = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let vz = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                lx = total_min(lx, vx);
+                hx = total_max(hx, vx);
+                ly = total_min(ly, vy);
+                hy = total_max(hy, vy);
+                lz = total_min(lz, vz);
+                hz = total_max(hz, vz);
             }
-            for &p in slice.iter() {
-                for k in 0..3 {
-                    let v = cols[k].get(p as usize).copied().ok_or(PointIndexError::Inconsistent)?;
-                    lo[k] = total_min(lo[k], v);
-                    hi[k] = total_max(hi[k], v);
-                }
-            }
-            let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            let ext = [hx - lx, hy - ly, hz - lz];
             let mut axis = 0usize;
             for k in 1..3 {
                 if ext[k] > ext[axis] {
@@ -512,10 +520,7 @@ impl PointTree {
         Ok(())
     }
 
-    fn point(points: &PointBuffer, p: u32) -> Result<[f64; 3], PointIndexError> {
-        points.point(u64::from(p)).ok_or(PointIndexError::Inconsistent)
-    }
-
+    #[inline]
     fn node(&self, i: usize) -> Result<(f64, usize), PointIndexError> {
         let s = *self.splits.get(i).ok_or(PointIndexError::Inconsistent)?;
         let a = *self.axes.get(i).ok_or(PointIndexError::Inconsistent)? as usize;
@@ -525,69 +530,187 @@ impl PointTree {
         Ok((s, a))
     }
 
-    /// Depth-first traversal shared by the three queries. `prune(lower bound)` says whether a
-    /// subtree can be skipped; `leaf(points)` consumes a leaf's indexes. For box queries
-    /// `boxq` restricts the descent by exact comparisons with the split values instead.
-    fn traverse(
-        &self,
-        q: &[f64; 3],
-        boxq: Option<(&[f64; 3], &[f64; 3])>,
-        prune: &dyn Fn(f64) -> bool,
-        leaf: &mut dyn FnMut(&[u32]) -> Result<(), PointIndexError>,
-    ) -> Result<(), PointIndexError> {
+    /// Monomorphized distance-bounded depth-first traversal with direct near-child descent and
+    /// eager far-child pruning (`lb > *bound_sq`, strict so ties are never skipped).
+    #[inline]
+    fn traverse_dist<L>(&self, q: &[f64; 3], bound_sq: &mut f64, mut leaf: L) -> Result<(), PointIndexError>
+    where
+        L: FnMut(&[u32], &mut f64) -> Result<(), PointIndexError>,
+    {
         let mut stack = [EMPTY_FRAME; STACK];
-        stack[0] = Frame { node: 0, depth: 0, start: 0, count: self.perm.len(), gap: [0.0; 3] };
-        let mut sp = 1usize;
-        while sp > 0 {
-            sp -= 1;
-            let f = *stack.get(sp).ok_or(PointIndexError::Inconsistent)?;
-            if boxq.is_none() && prune(bound(&f.gap)) {
+        let mut sp = 0usize;
+        let mut cur = Frame { node: 0, depth: 0, start: 0, count: self.perm.len(), gap: [0.0; 3], lb: 0.0 };
+        loop {
+            if cur.depth == self.depth {
+                let pts = self.perm.get(cur.start..cur.start + cur.count).ok_or(PointIndexError::Inconsistent)?;
+                leaf(pts, bound_sq)?;
+                loop {
+                    if sp == 0 {
+                        return Ok(());
+                    }
+                    sp -= 1;
+                    let next = *stack.get(sp).ok_or(PointIndexError::Inconsistent)?;
+                    if next.lb <= *bound_sq {
+                        cur = next;
+                        break;
+                    }
+                }
                 continue;
             }
-            if f.depth == self.depth {
-                let pts = self.perm.get(f.start..f.start + f.count).ok_or(PointIndexError::Inconsistent)?;
-                leaf(pts)?;
-                continue;
-            }
-            let (s, a) = self.node(f.node)?;
-            let h = f.count / 2;
-            let left = Frame { node: 2 * f.node + 1, depth: f.depth + 1, start: f.start, count: h, gap: f.gap };
-            let right =
-                Frame { node: 2 * f.node + 2, depth: f.depth + 1, start: f.start + h, count: f.count - h, gap: f.gap };
-            let (near, far, far_gap) = if let Some((lo, hi)) = boxq {
-                // Exact: left points are <= s and right points >= s on axis a.
-                let (go_left, go_right) = (lo[a] <= s, hi[a] >= s);
-                let mut pushed = [None, None];
-                if go_right {
-                    pushed[0] = Some(right);
-                }
-                if go_left {
-                    pushed[1] = Some(left);
-                }
-                for fr in pushed.into_iter().flatten() {
-                    let slot = stack.get_mut(sp).ok_or(PointIndexError::Inconsistent)?;
-                    *slot = fr;
-                    sp += 1;
-                }
-                continue;
-            } else if q[a] < s {
+            let (s, a) = self.node(cur.node)?;
+            let h = cur.count / 2;
+            let left = Frame {
+                node: 2 * cur.node + 1,
+                depth: cur.depth + 1,
+                start: cur.start,
+                count: h,
+                gap: cur.gap,
+                lb: cur.lb,
+            };
+            let right = Frame {
+                node: 2 * cur.node + 2,
+                depth: cur.depth + 1,
+                start: cur.start + h,
+                count: cur.count - h,
+                gap: cur.gap,
+                lb: cur.lb,
+            };
+            let (near, mut far, far_gap) = if q[a] < s {
                 // Far = right: every right point has p_a >= s > q_a.
                 (left, right, s - q[a])
             } else {
                 // Far = left: every left point has p_a <= s <= q_a.
                 (right, left, q[a] - s)
             };
-            let mut far = far;
             if far_gap > far.gap[a] {
                 far.gap[a] = far_gap;
+                far.lb = bound(&far.gap);
             }
-            for fr in [far, near] {
+            if far.lb <= *bound_sq {
                 let slot = stack.get_mut(sp).ok_or(PointIndexError::Inconsistent)?;
-                *slot = fr;
+                *slot = far;
                 sp += 1;
             }
+            cur = near;
         }
-        Ok(())
+    }
+
+    /// Monomorphized exact box traversal restricting descent by split comparisons.
+    #[inline]
+    fn traverse_box<L>(&self, lo: &[f64; 3], hi: &[f64; 3], mut leaf: L) -> Result<(), PointIndexError>
+    where
+        L: FnMut(&[u32]) -> Result<(), PointIndexError>,
+    {
+        let mut stack = [EMPTY_FRAME; STACK];
+        let mut sp = 0usize;
+        let mut cur = Frame { node: 0, depth: 0, start: 0, count: self.perm.len(), gap: [0.0; 3], lb: 0.0 };
+        loop {
+            if cur.depth == self.depth {
+                let pts = self.perm.get(cur.start..cur.start + cur.count).ok_or(PointIndexError::Inconsistent)?;
+                leaf(pts)?;
+                if sp == 0 {
+                    return Ok(());
+                }
+                sp -= 1;
+                cur = *stack.get(sp).ok_or(PointIndexError::Inconsistent)?;
+                continue;
+            }
+            let (s, a) = self.node(cur.node)?;
+            let h = cur.count / 2;
+            let go_left = lo[a] <= s;
+            let go_right = hi[a] >= s;
+            match (go_left, go_right) {
+                (true, true) => {
+                    let slot = stack.get_mut(sp).ok_or(PointIndexError::Inconsistent)?;
+                    *slot = Frame {
+                        node: 2 * cur.node + 2,
+                        depth: cur.depth + 1,
+                        start: cur.start + h,
+                        count: cur.count - h,
+                        gap: [0.0; 3],
+                        lb: 0.0,
+                    };
+                    sp += 1;
+                    cur = Frame {
+                        node: 2 * cur.node + 1,
+                        depth: cur.depth + 1,
+                        start: cur.start,
+                        count: h,
+                        gap: [0.0; 3],
+                        lb: 0.0,
+                    };
+                }
+                (true, false) => {
+                    cur = Frame {
+                        node: 2 * cur.node + 1,
+                        depth: cur.depth + 1,
+                        start: cur.start,
+                        count: h,
+                        gap: [0.0; 3],
+                        lb: 0.0,
+                    };
+                }
+                (false, true) => {
+                    cur = Frame {
+                        node: 2 * cur.node + 2,
+                        depth: cur.depth + 1,
+                        start: cur.start + h,
+                        count: cur.count - h,
+                        gap: [0.0; 3],
+                        lb: 0.0,
+                    };
+                }
+                (false, false) => {
+                    if sp == 0 {
+                        return Ok(());
+                    }
+                    sp -= 1;
+                    cur = *stack.get(sp).ok_or(PointIndexError::Inconsistent)?;
+                }
+            }
+        }
+    }
+
+    fn nearest_unchecked(&self, points: &PointBuffer, q: [f64; 3]) -> Result<Option<Neighbour>, PointIndexError> {
+        if self.perm.is_empty() {
+            return Ok(None);
+        }
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
+        let mut best: Option<(f64, u32)> = None;
+        let mut bound_sq = f64::INFINITY;
+        self.traverse_dist(&q, &mut bound_sq, |pts, bnd| {
+            for &p in pts {
+                let idx = p as usize;
+                let px = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let py = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let pz = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let d = dist2([px, py, pz], q);
+                let better = match best {
+                    None => true,
+                    Some((bd, bi)) => match d.total_cmp(&bd) {
+                        Ordering::Less => true,
+                        Ordering::Equal => p < bi,
+                        Ordering::Greater => false,
+                    },
+                };
+                if better {
+                    best = Some((d, p));
+                    *bnd = d;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(best.map(|(d, i)| Neighbour { index: u64::from(i), dist2: d }))
+    }
+
+    /// The single point in `points` nearest to `q` by `(dist2, index)` (`None` when the tree is
+    /// empty), with zero heap allocations. Bit-identical to `knn(points, q, 1)?.first().copied()`.
+    pub fn nearest(&self, points: &PointBuffer, q: [f64; 3]) -> Result<Option<Neighbour>, PointIndexError> {
+        self.check_points(points)?;
+        check_query(&q)?;
+        self.nearest_unchecked(points, q)
     }
 
     /// The `min(k, n)` points in `points` nearest to `q` by `(dist2, index)`, ascending
@@ -598,28 +721,51 @@ impl PointTree {
         if k == 0 || k > MAX_K {
             return Err(PointIndexError::BadK { k: u64::try_from(k).unwrap_or(u64::MAX) });
         }
+        if k == 1 {
+            let mut out: Vec<Neighbour> = Vec::new();
+            if let Some(hit) = self.nearest_unchecked(points, q)? {
+                reserve_exact(&mut out, 1)?;
+                out.push(hit);
+            }
+            return Ok(out);
+        }
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
         let mut heap: BinaryHeap<Key> = BinaryHeap::new();
-        heap.try_reserve_exact(k + 1)
-            .map_err(|_| PointIndexError::AllocationFailed { bytes: bytes_of::<Key>(k + 1) })?;
-        // The current k-th key, shared with the pruning test.
-        let worst = core::cell::Cell::new(None::<f64>);
-        let prune = |lb: f64| worst.get().is_some_and(|w| lb > w);
-        let mut leaf = |pts: &[u32]| -> Result<(), PointIndexError> {
+        heap.try_reserve_exact(k).map_err(|_| PointIndexError::AllocationFailed { bytes: bytes_of::<Key>(k) })?;
+        let mut bound_sq = f64::INFINITY;
+        self.traverse_dist(&q, &mut bound_sq, |pts, bnd| {
             for &p in pts {
-                let key = Key(dist2(Self::point(points, p)?, q), p);
+                let idx = p as usize;
+                let px = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let py = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let pz = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let key = Key(dist2([px, py, pz], q), p);
                 if heap.len() < k {
                     heap.push(key);
-                } else if heap.peek().is_some_and(|top| key < *top) {
-                    heap.push(key);
-                    heap.pop();
-                }
-                if heap.len() == k {
-                    worst.set(heap.peek().map(|t| t.0));
+                    if heap.len() == k {
+                        if let Some(top) = heap.peek() {
+                            *bnd = top.0;
+                        }
+                    }
+                } else {
+                    let replaced = match heap.peek_mut() {
+                        Some(mut top) if key < *top => {
+                            *top = key;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if replaced {
+                        if let Some(new_top) = heap.peek() {
+                            *bnd = new_top.0;
+                        }
+                    }
                 }
             }
             Ok(())
-        };
-        self.traverse(&q, None, &prune, &mut leaf)?;
+        })?;
         let mut out: Vec<Neighbour> = Vec::new();
         reserve_exact(&mut out, heap.len())?;
         out.extend(heap.into_sorted_vec().into_iter().map(|Key(d, i)| Neighbour { index: u64::from(i), dist2: d }));
@@ -633,19 +779,25 @@ impl PointTree {
         if !r.is_finite() || r < 0.0 || r > COORD_LIMIT {
             return Err(PointIndexError::BadRadius);
         }
-        let r2 = r * r;
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
+        let mut r2 = r * r;
         let mut out: Vec<Neighbour> = Vec::new();
-        let prune = |lb: f64| lb > r2;
-        let mut leaf = |pts: &[u32]| -> Result<(), PointIndexError> {
+        self.traverse_dist(&q, &mut r2, |pts, bnd| {
+            let limit = *bnd;
             for &p in pts {
-                let d = dist2(Self::point(points, p)?, q);
-                if d <= r2 {
+                let idx = p as usize;
+                let px = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let py = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let pz = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let d = dist2([px, py, pz], q);
+                if d <= limit {
                     push(&mut out, Neighbour { index: u64::from(p), dist2: d })?;
                 }
             }
             Ok(())
-        };
-        self.traverse(&q, None, &prune, &mut leaf)?;
+        })?;
         out.sort_unstable_by(|a, b| a.dist2.total_cmp(&b.dist2).then(a.index.cmp(&b.index)));
         Ok(out)
     }
@@ -654,18 +806,23 @@ impl PointTree {
     /// index.
     pub fn in_box(&self, points: &PointBuffer, b: &Aabb) -> Result<Vec<u64>, PointIndexError> {
         self.check_points(points)?;
+        let xs = points.x.as_slice();
+        let ys = points.y.as_slice();
+        let zs = points.z.as_slice();
         let (lo, hi) = (b.min(), b.max());
         let mut out: Vec<u64> = Vec::new();
-        let mut leaf = |pts: &[u32]| -> Result<(), PointIndexError> {
+        self.traverse_box(&lo, &hi, |pts| {
             for &p in pts {
-                let x = Self::point(points, p)?;
-                if (0..3).all(|k| lo[k] <= x[k] && x[k] <= hi[k]) {
+                let idx = p as usize;
+                let x = *xs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let y = *ys.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                let z = *zs.get(idx).ok_or(PointIndexError::Inconsistent)?;
+                if lo[0] <= x && x <= hi[0] && lo[1] <= y && y <= hi[1] && lo[2] <= z && z <= hi[2] {
                     push(&mut out, u64::from(p))?;
                 }
             }
             Ok(())
-        };
-        self.traverse(&[0.0; 3], Some((&lo, &hi)), &|_| false, &mut leaf)?;
+        })?;
         out.sort_unstable();
         Ok(out)
     }
@@ -752,6 +909,12 @@ impl<'a> PointIndex<'a> {
     }
 
     // ------------------------------------------------------------------ queries
+
+    /// The single point nearest to `q` by `(dist2, index)` (`None` when the index is empty), with
+    /// zero heap allocations. Bit-identical to `knn(q, 1)?.first().copied()`.
+    pub fn nearest(&self, q: [f64; 3]) -> Result<Option<Neighbour>, PointIndexError> {
+        self.tree.nearest(self.points, q)
+    }
 
     /// The `min(k, n)` points nearest to `q` by `(dist2, index)`, ascending
     /// (REQ-GEO.INDEX.KDTREE-001, -002). `k` must be in `1..=1024`.

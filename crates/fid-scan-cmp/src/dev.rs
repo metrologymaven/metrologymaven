@@ -389,6 +389,37 @@ fn signed(d: f64, off: &V3, normal: &V3, status: SignStatus) -> DevResult {
     }
 }
 
+/// Precomputed cosine cutoff for normal-angle filtering.
+///
+/// Outside `[cos_max - GUARD, cos_max + GUARD]` (`GUARD = 1e-12`, > 1000x larger than
+/// `fid_num::f::cos`/`acos` rounding), monotonicity of `acos` on `[-1, 1]` decides the angle
+/// gate without evaluating `acos`; inside the guard band we fall back to exact `fid_num::f::acos`.
+#[derive(Clone, Copy)]
+pub(super) struct AngleGate {
+    max_angle: f64,
+    cos_max: f64,
+}
+
+impl AngleGate {
+    const GUARD: f64 = 1e-12;
+
+    pub(super) fn new(max_angle: f64) -> Result<Self, PointError> {
+        let cos_max = fid_num::f::cos(max_angle).map_err(|_| PointError::Inconsistent)?;
+        Ok(Self { max_angle, cos_max })
+    }
+
+    #[inline]
+    fn exceeds(self, cos_val: f64) -> Result<bool, PointError> {
+        if cos_val > self.cos_max + Self::GUARD {
+            return Ok(false);
+        }
+        if cos_val < self.cos_max - Self::GUARD {
+            return Ok(true);
+        }
+        Ok(fid_num::f::acos(cos_val).map_err(|_| PointError::Inconsistent)? > self.max_angle)
+    }
+}
+
 /// The result at a foot. `sign` gives the GEO.DIST.SIGN status; only method `shortest` asks
 /// for it, and only where the nominal has a side.
 fn at_foot(
@@ -396,6 +427,7 @@ fn at_foot(
     normal: Option<&V3>,
     foot: &Foot,
     params: &DevParams,
+    angle: AngleGate,
     sign: impl FnOnce() -> Result<SignStatus, PointError>,
 ) -> Result<DevResult, PointError> {
     let (n_f, border) = match &foot.side {
@@ -410,7 +442,7 @@ fn at_foot(
         // The type of the point set allows a small error of the length, the angle must not.
         let n = unit(n).ok_or(PointError::Inconsistent)?;
         let c = fid_num::f::total_clamp(dot(&n, n_f), -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
-        if fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? > params.max_angle {
+        if angle.exceeds(c)? {
             return Ok(DevResult::NoMatch(NoMatchReason::Angle));
         }
     }
@@ -427,10 +459,11 @@ fn evaluate(
     normal: Option<&V3>,
     nominal: &NominalRef<'_, '_>,
     params: &DevParams,
+    angle: AngleGate,
 ) -> Result<DevResult, PointError> {
     let beyond = DevResult::NoMatch(NoMatchReason::BeyondDistance);
     let result = match nominal {
-        NominalRef::OrientedCloud(c) => c.compare(p, normal, params)?,
+        NominalRef::OrientedCloud(c) => c.compare(p, normal, params, angle)?,
         NominalRef::Mesh(t) | NominalRef::ActualMesh(t) => {
             let query = MeshQuery { max_distance: Some(params.max_distance), subset: None };
             let hit = match t.target().closest(*p, &query).map_err(PointError::Dist)? {
@@ -447,7 +480,7 @@ fn evaluate(
                 side = Side::Normal(*n);
             }
             let foot = Foot { point: hit.foot, distance: hit.dist, side };
-            at_foot(p, normal, &foot, params, || match boundary_sign {
+            at_foot(p, normal, &foot, params, angle, || match boundary_sign {
                 Some(sign) => Ok(sign),
                 None => t.signed(*p, &hit).map(|s| s.status).map_err(PointError::Sign),
             })?
@@ -457,7 +490,7 @@ fn evaluate(
             let Some((_, hit)) = c.closest(*p, &opts).map_err(PointError::Body)? else { return Ok(beyond) };
             let (side, list) = cad_side(c, &hit)?;
             let foot = Foot { point: hit.foot, distance: hit.distance, side };
-            at_foot(p, normal, &foot, params, || {
+            at_foot(p, normal, &foot, params, angle, || {
                 cad_sign(*p, hit.foot, FOOT_ERROR_M, &list).map(|s| s.status).map_err(PointError::Sign)
             })?
         }
@@ -497,51 +530,11 @@ pub fn deviation(
     if normal.is_some_and(|n| !is_unit_normal(n)) {
         return Err(DevError::InvalidNormal);
     }
-    evaluate(&point, normal.as_ref(), &nominal, params).map_err(|error| DevError::of_point(0, error))
+    let angle = AngleGate::new(params.max_angle).map_err(|error| DevError::of_point(0, error))?;
+    evaluate(&point, normal.as_ref(), &nominal, params, angle).map_err(|error| DevError::of_point(0, error))
 }
 
 // ------------------------------------------------------------------ batch
-
-/// The batch form: one result per point of `points`, in index order, in a [`FieldBuilder`].
-pub(crate) fn deviation_batch(
-    points: &PointSet,
-    nominal: NominalRef<'_, '_>,
-    provenance: FieldProvenance,
-    config: &BatchConfig,
-    cancel: &AtomicBool,
-) -> Result<FieldBuilder, DevError> {
-    require_same_frame_ref(points.frame(), nominal.frame()).map_err(DevError::FrameMismatch)?;
-    provenance.validate().map_err(DevError::Field)?;
-    let params = DevParams::of(&provenance);
-    params.check()?;
-    if provenance.nominal_kind != nominal.kind() {
-        return Err(DevError::InvalidParameter { name: "nominal_kind" });
-    }
-    if provenance.algorithm_id.to_string() != params.method.algorithm() {
-        return Err(DevError::InvalidParameter { name: "algorithm_id" });
-    }
-    let n = usize::try_from(points.len()).map_err(|_| DevError::InvalidParameter { name: "points" })?;
-    for i in 0..points.len() {
-        match points.point(i) {
-            Some(p) if in_range(&p) => {}
-            Some(_) => return Err(DevError::QueryOutOfRange { index: i }),
-            None => return Err(DevError::WorkerFailed),
-        }
-    }
-    let each = |i: usize| -> Result<DevResult, PointError> {
-        let p = points.point(i as u64).ok_or(PointError::Inconsistent)?;
-        evaluate(&p, points.attributes().normal_at(i as u64).as_ref(), &nominal, &params)
-    };
-    let results = evaluate_batch(n, config, cancel, each)?;
-    let mut builder = FieldBuilder::new(n, provenance).map_err(DevError::Field)?;
-    if let Some(rule) = nominal.sign_rule() {
-        builder.actual(rule).map_err(DevError::Field)?;
-    }
-    for (i, r) in results.into_iter().enumerate() {
-        builder.set(i, r).map_err(DevError::Field)?;
-    }
-    Ok(builder)
-}
 
 /// The deviation field of `points` against `nominal`, computed on the CPU with the method,
 /// distance and angle of `provenance`. The points' own normals, when the set has them, are
@@ -561,7 +554,40 @@ pub fn deviation_field(
     config: &BatchConfig,
     cancel: &AtomicBool,
 ) -> Result<DeviationField, DevError> {
-    deviation_batch(points, nominal, provenance, config, cancel)?.finish().map_err(DevError::Field)
+    require_same_frame_ref(points.frame(), nominal.frame()).map_err(DevError::FrameMismatch)?;
+    provenance.validate().map_err(DevError::Field)?;
+    let params = DevParams::of(&provenance);
+    params.check()?;
+    if provenance.nominal_kind != nominal.kind() {
+        return Err(DevError::InvalidParameter { name: "nominal_kind" });
+    }
+    if provenance.algorithm_id.to_string() != params.method.algorithm() {
+        return Err(DevError::InvalidParameter { name: "algorithm_id" });
+    }
+    let n = usize::try_from(points.len()).map_err(|_| DevError::InvalidParameter { name: "points" })?;
+    let (xs, ys, zs) = (points.x(), points.y(), points.z());
+    for i in 0..n {
+        let p = [
+            *xs.get(i).ok_or(DevError::WorkerFailed)?,
+            *ys.get(i).ok_or(DevError::WorkerFailed)?,
+            *zs.get(i).ok_or(DevError::WorkerFailed)?,
+        ];
+        if !in_range(&p) {
+            return Err(DevError::QueryOutOfRange { index: i as u64 });
+        }
+    }
+    let angle = AngleGate::new(params.max_angle).map_err(|error| DevError::of_point(0, error))?;
+    let attrs = points.attributes();
+    let each = |i: usize| -> Result<DevResult, PointError> {
+        let p = [
+            *xs.get(i).ok_or(PointError::Inconsistent)?,
+            *ys.get(i).ok_or(PointError::Inconsistent)?,
+            *zs.get(i).ok_or(PointError::Inconsistent)?,
+        ];
+        evaluate(&p, attrs.normal_at(i as u64).as_ref(), &nominal, &params, angle)
+    };
+    let results = evaluate_batch(n, config, cancel, each)?;
+    FieldBuilder::build_complete(&results, provenance, nominal.sign_rule()).map_err(DevError::Field)
 }
 
 fn evaluate_batch(
@@ -635,5 +661,21 @@ mod tests {
             let u = unit(&[3.0 * k, 0.0, 4.0 * k]).unwrap_or_default();
             assert!((u[0] - 0.6).abs() <= 1e-15 && u[1] == 0.0 && (u[2] - 0.8).abs() <= 1e-15, "{u:?}");
         }
+    }
+
+    #[test]
+    fn angle_gate_matches_exact_acos_at_boundaries() -> Result<(), PointError> {
+        for max_angle in [0.0, 1e-9, 0.25, 0.5, 1.0, PI / 2.0, 2.5, PI - 1e-9, PI] {
+            let gate = AngleGate::new(max_angle)?;
+            let cos_max = fid_num::f::cos(max_angle).map_err(|_| PointError::Inconsistent)?;
+            let offsets = [-2.0, -1e-6, -2e-12, -1e-12, -1e-14, -1e-15, 0.0, 1e-15, 1e-14, 1e-12, 2e-12, 1e-6, 2.0];
+            for off in offsets {
+                let c = fid_num::f::total_clamp(cos_max + off, -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
+                let expected = fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? > max_angle;
+                let got = gate.exceeds(c)?;
+                assert_eq!(got, expected, "max_angle={max_angle} cos={c} off={off}");
+            }
+        }
+        Ok(())
     }
 }

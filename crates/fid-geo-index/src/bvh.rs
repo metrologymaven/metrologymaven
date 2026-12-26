@@ -362,7 +362,8 @@ pub fn bvh_build_bytes(n: u64) -> Option<u64> {
 
 // ------------------------------------------------------------------ helpers
 
-fn total_min(a: f64, b: f64) -> f64 {
+#[inline]
+pub(crate) fn total_min(a: f64, b: f64) -> f64 {
     if b.total_cmp(&a) == Ordering::Less {
         b
     } else {
@@ -370,7 +371,8 @@ fn total_min(a: f64, b: f64) -> f64 {
     }
 }
 
-fn total_max(a: f64, b: f64) -> f64 {
+#[inline]
+pub(crate) fn total_max(a: f64, b: f64) -> f64 {
     if b.total_cmp(&a) == Ordering::Greater {
         b
     } else {
@@ -379,6 +381,7 @@ fn total_max(a: f64, b: f64) -> f64 {
 }
 
 /// Numeric order of non-NaN values (`-0.0 == +0.0`).
+#[inline]
 fn num_cmp(a: f64, b: f64) -> Ordering {
     if a < b {
         Ordering::Less
@@ -389,11 +392,11 @@ fn num_cmp(a: f64, b: f64) -> Ordering {
     }
 }
 
-fn bytes_of<T>(n: usize) -> u64 {
+pub(crate) fn bytes_of<T>(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(u64::try_from(core::mem::size_of::<T>()).unwrap_or(u64::MAX))
 }
 
-fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<(), BvhError> {
+pub(crate) fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<(), BvhError> {
     v.try_reserve_exact(n).map_err(|_| BvhError::AllocationFailed { bytes: bytes_of::<T>(n) })
 }
 
@@ -403,7 +406,15 @@ fn push<T>(v: &mut Vec<T>, x: T) -> Result<(), BvhError> {
     Ok(())
 }
 
-fn check_value(x: f64, field: QueryField) -> Result<(), BvhError> {
+/// Fallible append with amortized geometric growth (for variable-length query outputs).
+#[inline]
+pub(crate) fn push_grow<T>(v: &mut Vec<T>, x: T) -> Result<(), BvhError> {
+    v.try_reserve(1).map_err(|_| BvhError::AllocationFailed { bytes: bytes_of::<T>(v.len().saturating_add(1)) })?;
+    v.push(x);
+    Ok(())
+}
+
+pub(crate) fn check_value(x: f64, field: QueryField) -> Result<(), BvhError> {
     if !x.is_finite() {
         return Err(BvhError::NonFiniteQuery { field });
     }
@@ -413,12 +424,12 @@ fn check_value(x: f64, field: QueryField) -> Result<(), BvhError> {
     Ok(())
 }
 
-fn check_point(p: &[f64; 3], field: QueryField) -> Result<(), BvhError> {
+pub(crate) fn check_point(p: &[f64; 3], field: QueryField) -> Result<(), BvhError> {
     p.iter().try_for_each(|&x| check_value(x, field))
 }
 
 #[inline]
-fn gap(c: f64, lo: f64, hi: f64) -> f64 {
+pub(crate) fn gap(c: f64, lo: f64, hi: f64) -> f64 {
     if c < lo {
         lo - c
     } else if c > hi {
@@ -430,7 +441,7 @@ fn gap(c: f64, lo: f64, hi: f64) -> f64 {
 
 /// The pinned squared distance from `c` to a box: `(gx*gx + gy*gy) + gz*gz`.
 #[inline]
-fn dist2(c: &[f64; 3], b: &Aabb) -> f64 {
+pub(crate) fn dist2(c: &[f64; 3], b: &Aabb) -> f64 {
     let (lo, hi) = (b.min(), b.max());
     let gx = gap(c[0], lo[0], hi[0]);
     let gy = gap(c[1], lo[1], hi[1]);
@@ -439,7 +450,7 @@ fn dist2(c: &[f64; 3], b: &Aabb) -> f64 {
 }
 
 #[inline]
-fn lower_bound(d2: f64) -> f64 {
+pub(crate) fn lower_bound(d2: f64) -> f64 {
     let lb = d2 * (1.0 - ROUNDOFF_MARGIN) - UNDERFLOW_MARGIN;
     if lb <= 0.0 {
         0.0
@@ -448,7 +459,8 @@ fn lower_bound(d2: f64) -> f64 {
     }
 }
 
-fn widen_up(t: f64) -> f64 {
+#[inline]
+pub(crate) fn widen_up(t: f64) -> f64 {
     if t.is_finite() {
         t + (t.abs() * ROUNDOFF_MARGIN + UNDERFLOW_MARGIN)
     } else {
@@ -456,7 +468,8 @@ fn widen_up(t: f64) -> f64 {
     }
 }
 
-fn widen_down(t: f64) -> f64 {
+#[inline]
+pub(crate) fn widen_down(t: f64) -> f64 {
     if t.is_finite() {
         t - (t.abs() * ROUNDOFF_MARGIN + UNDERFLOW_MARGIN)
     } else {
@@ -464,27 +477,28 @@ fn widen_down(t: f64) -> f64 {
     }
 }
 
-fn box_hits(b: &Aabb, qmin: &[f64; 3], qmax: &[f64; 3]) -> bool {
+#[inline]
+pub(crate) fn box_hits(b: &Aabb, qmin: &[f64; 3], qmax: &[f64; 3]) -> bool {
     let (lo, hi) = (b.min(), b.max());
-    (0..3).all(|k| lo[k] <= qmax[k] && qmin[k] <= hi[k])
+    lo[0] <= qmax[0] && qmin[0] <= hi[0] && lo[1] <= qmax[1] && qmin[1] <= hi[1] && lo[2] <= qmax[2] && qmin[2] <= hi[2]
 }
 
 #[derive(Clone, Copy)]
-struct Ray {
-    o: [f64; 3],
-    d: [f64; 3],
-    t_min: f64,
-    t_max: f64,
+pub(crate) struct Ray {
+    pub(crate) o: [f64; 3],
+    pub(crate) d: [f64; 3],
+    pub(crate) t_min: f64,
+    pub(crate) t_max: f64,
 }
 
-fn ray_hits(b: &Aabb, r: &Ray) -> bool {
-    let (lo, hi) = (b.min(), b.max());
+#[inline]
+pub(crate) fn ray_hits_bounds(lo: &[f64; 3], hi: &[f64; 3], r: &Ray) -> bool {
     let mut a = r.t_min;
     let mut z = r.t_max;
     for k in 0..3 {
         let (o, d) = (r.o[k], r.d[k]);
         if d == 0.0 {
-            if !(lo[k]..=hi[k]).contains(&o) {
+            if !(lo[k] <= o && o <= hi[k]) {
                 return false;
             }
             continue;
@@ -494,12 +508,18 @@ fn ray_hits(b: &Aabb, r: &Ray) -> bool {
         let (near, far) = if ta <= tb { (ta, tb) } else { (tb, ta) };
         a = total_max(a, widen_down(near));
         z = total_min(z, widen_up(far));
+        if a > z {
+            return false;
+        }
     }
     a <= z
 }
 
-/// Leaf callback of the best-first traversal: (node index, lower bound, leaf triangles).
-type LeafFn<'a> = dyn FnMut(u32, f64, &[u32]) -> ControlFlow<()> + 'a;
+#[inline]
+pub(crate) fn ray_hits(b: &Aabb, r: &Ray) -> bool {
+    let (lo, hi) = (b.min(), b.max());
+    ray_hits_bounds(&lo, &hi, r)
+}
 
 /// Heap key: totalOrder on the lower bound, then node index.
 #[derive(Clone, Copy)]
@@ -620,15 +640,22 @@ impl PrimitiveBvh {
         let mut i = 0;
         while let Some(&(s, e)) = ranges.get(i) {
             let slice = prim_order.get_mut(s..e).ok_or(BvhError::Inconsistent)?;
-            let mut aabb: Option<Aabb> = None;
-            for &p in slice.iter() {
+            let (&first_p, rest) = slice.split_first().ok_or(BvhError::Inconsistent)?;
+            let first_b = boxes.get(first_p as usize).ok_or(BvhError::Inconsistent)?;
+            let mut lo = first_b.min();
+            let mut hi = first_b.max();
+            for &p in rest {
                 let b = boxes.get(p as usize).ok_or(BvhError::Inconsistent)?;
-                aabb = Some(match aabb {
-                    None => *b,
-                    Some(acc) => acc.union(b),
-                });
+                let blo = b.min();
+                let bhi = b.max();
+                lo[0] = total_min(lo[0], blo[0]);
+                lo[1] = total_min(lo[1], blo[1]);
+                lo[2] = total_min(lo[2], blo[2]);
+                hi[0] = total_max(hi[0], bhi[0]);
+                hi[1] = total_max(hi[1], bhi[1]);
+                hi[2] = total_max(hi[2], bhi[2]);
             }
-            let aabb = aabb.ok_or(BvhError::Inconsistent)?;
+            let aabb = Aabb::new(lo, hi).map_err(|_| BvhError::Inconsistent)?;
             let count = e - s;
             if count <= LEAF_SIZE {
                 slice.sort_unstable();
@@ -853,6 +880,11 @@ impl PrimitiveBvh {
         &self.boxes
     }
 
+    #[inline]
+    pub(crate) fn prim_ids(&self) -> &[u64] {
+        &self.prim_ids
+    }
+
     /// The pinned squared distance `d2` from `p` to `aabb` (`0.0` inside).
     #[inline]
     pub fn box_dist2_sq(p: &[f64; 3], aabb: &Aabb) -> f64 {
@@ -895,16 +927,15 @@ impl PrimitiveBvh {
         // Any binary tree with `<= 31` nodes has at most 15 internal nodes (max depth <= 15,
         // at most 16 live stack entries even if maximally skewed after deserialization).
         if self.nodes.len() <= 31 {
-            self.nearest_visit_stack::<16, F>(p, root_lb, bound_sq, visitor)
+            self.nearest_visit_stack::<16, F>(p, bound_sq, visitor)
         } else {
-            self.nearest_visit_stack::<STACK, F>(p, root_lb, bound_sq, visitor)
+            self.nearest_visit_stack::<STACK, F>(p, bound_sq, visitor)
         }
     }
 
     fn nearest_visit_stack<const N: usize, F>(
         &self,
         p: &[f64; 3],
-        root_lb: f64,
         mut bound_sq: f64,
         mut visitor: F,
     ) -> Result<(), BvhError>
@@ -912,15 +943,10 @@ impl PrimitiveBvh {
         F: FnMut(&[u32], &mut f64) -> ControlFlow<()>,
     {
         let mut stack: [(u32, f64); N] = [(0, 0.0); N];
-        stack[0] = (0, root_lb);
-        let mut sp = 1usize;
-        while sp > 0 {
-            sp -= 1;
-            let (i, lb) = *stack.get(sp).ok_or(BvhError::Inconsistent)?;
-            if lb > bound_sq {
-                continue;
-            }
-            let node = self.nodes.get(i as usize).ok_or(BvhError::Inconsistent)?;
+        let mut sp = 0usize;
+        let mut cur = 0u32;
+        loop {
+            let node = self.nodes.get(cur as usize).ok_or(BvhError::Inconsistent)?;
             if node.is_leaf() {
                 let s = node.left_or_first as usize;
                 let tris = self.prim_order.get(s..s + usize::from(node.count)).ok_or(BvhError::Inconsistent)?;
@@ -934,36 +960,45 @@ impl PrimitiveBvh {
                 let right = self.nodes.get(r_idx as usize).ok_or(BvhError::Inconsistent)?;
                 let lb_l = lower_bound(dist2(p, &left.aabb));
                 let lb_r = lower_bound(dist2(p, &right.aabb));
-                let prune_l = lb_l > bound_sq;
-                let prune_r = lb_r > bound_sq;
-                match (!prune_l, !prune_r) {
+                let go_l = lb_l <= bound_sq;
+                let go_r = lb_r <= bound_sq;
+                match (go_l, go_r) {
                     (true, true) => {
-                        let slots = stack.get_mut(sp..sp + 2).ok_or(BvhError::Inconsistent)?;
-                        // Push farther child first so nearer child is popped next.
+                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
+                        // Push farther child and descend directly into nearer child.
                         if lb_l <= lb_r {
-                            slots[0] = (r_idx, lb_r);
-                            slots[1] = (l_idx, lb_l);
+                            *slot = (r_idx, lb_r);
+                            cur = l_idx;
                         } else {
-                            slots[0] = (l_idx, lb_l);
-                            slots[1] = (r_idx, lb_r);
+                            *slot = (l_idx, lb_l);
+                            cur = r_idx;
                         }
-                        sp += 2;
+                        sp += 1;
+                        continue;
                     }
                     (true, false) => {
-                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
-                        *slot = (l_idx, lb_l);
-                        sp += 1;
+                        cur = l_idx;
+                        continue;
                     }
                     (false, true) => {
-                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
-                        *slot = (r_idx, lb_r);
-                        sp += 1;
+                        cur = r_idx;
+                        continue;
                     }
                     (false, false) => {}
                 }
             }
+            loop {
+                if sp == 0 {
+                    return Ok(());
+                }
+                sp -= 1;
+                let (next, lb) = *stack.get(sp).ok_or(BvhError::Inconsistent)?;
+                if lb <= bound_sq {
+                    cur = next;
+                    break;
+                }
+            }
         }
-        Ok(())
     }
 
     /// Visits the leaves in ascending order of (lower bound of the squared distance from `p`
@@ -973,10 +1008,13 @@ impl PrimitiveBvh {
         F: FnMut(LeafVisit<'_>) -> ControlFlow<()>,
     {
         check_point(&p, QueryField::Point)?;
-        self.visit(&p, &mut |node, lower_bound_sq, triangles| visitor(LeafVisit { node, lower_bound_sq, triangles }))
+        self.visit(&p, |node, lower_bound_sq, triangles| visitor(LeafVisit { node, lower_bound_sq, triangles }))
     }
 
-    fn visit(&self, p: &[f64; 3], f: &mut LeafFn<'_>) -> Result<(), BvhError> {
+    fn visit<F>(&self, p: &[f64; 3], mut f: F) -> Result<(), BvhError>
+    where
+        F: FnMut(u32, f64, &[u32]) -> ControlFlow<()>,
+    {
         let root = self.nodes.first().ok_or(BvhError::Inconsistent)?;
         let mut heap: BinaryHeap<Reverse<Key>> = BinaryHeap::new();
         heap.try_reserve(STACK).map_err(|_| BvhError::AllocationFailed { bytes: bytes_of::<Key>(STACK) })?;
@@ -1002,31 +1040,56 @@ impl PrimitiveBvh {
 
     /// Depth-first traversal with a fixed stack; returns the passing triangles, ascending.
     fn collect(&self, test: impl Fn(&Aabb) -> bool) -> Result<Vec<u64>, BvhError> {
-        let mut stack = [0u32; STACK];
-        let mut sp = 1usize;
+        let root = self.nodes.first().ok_or(BvhError::Inconsistent)?;
         let mut out: Vec<u64> = Vec::new();
-        while sp > 0 {
-            sp -= 1;
-            let i = *stack.get(sp).ok_or(BvhError::Inconsistent)?;
-            let node = self.nodes.get(i as usize).ok_or(BvhError::Inconsistent)?;
-            if !test(&node.aabb) {
-                continue;
-            }
+        if !test(&root.aabb) {
+            return Ok(out);
+        }
+        let mut stack = [0u32; STACK];
+        let mut sp = 0usize;
+        let mut cur = 0u32;
+        loop {
+            let node = self.nodes.get(cur as usize).ok_or(BvhError::Inconsistent)?;
             if node.is_leaf() {
                 let s = node.left_or_first as usize;
                 let tris = self.prim_order.get(s..s + usize::from(node.count)).ok_or(BvhError::Inconsistent)?;
                 for &t in tris {
                     let b = self.boxes.get(t as usize).ok_or(BvhError::Inconsistent)?;
                     if test(b) {
-                        push(&mut out, u64::from(t))?;
+                        push_grow(&mut out, u64::from(t))?;
                     }
                 }
             } else {
-                let slots = stack.get_mut(sp..sp + 2).ok_or(BvhError::Inconsistent)?;
-                slots[0] = node.left_or_first.wrapping_add(1);
-                slots[1] = node.left_or_first;
-                sp += 2;
+                let l_idx = node.left_or_first;
+                let r_idx = l_idx.wrapping_add(1);
+                let left = self.nodes.get(l_idx as usize).ok_or(BvhError::Inconsistent)?;
+                let right = self.nodes.get(r_idx as usize).ok_or(BvhError::Inconsistent)?;
+                let go_l = test(&left.aabb);
+                let go_r = test(&right.aabb);
+                match (go_l, go_r) {
+                    (true, true) => {
+                        let slot = stack.get_mut(sp).ok_or(BvhError::Inconsistent)?;
+                        *slot = r_idx;
+                        sp += 1;
+                        cur = l_idx;
+                        continue;
+                    }
+                    (true, false) => {
+                        cur = l_idx;
+                        continue;
+                    }
+                    (false, true) => {
+                        cur = r_idx;
+                        continue;
+                    }
+                    (false, false) => {}
+                }
             }
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            cur = *stack.get(sp).ok_or(BvhError::Inconsistent)?;
         }
         out.sort_unstable();
         Ok(out)
