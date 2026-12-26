@@ -289,12 +289,12 @@ def home(d):
 {fcf("⌖", "OPEN SOURCE", "DIMENSIONAL METROLOGY")}
 <h1>Open-source inspection software for scanners, CMMs and laser trackers</h1>
 <p class="lead">Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It is free to use, local-first, and every result can be re-checked by anyone. People and AI agents drive it through the same typed commands.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (38 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (43 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
 {notice(d)}
 </section>
 <section class="sheet" aria-labelledby="live-h">
-{fcf("▶", "LIVE IN BROWSER", "38 RUST WASM TOOLS", "ZERO UPLOAD")}
-<h2 id="live-h">Run 38 real Rust metrology tools right now — nothing leaves your browser</h2>
+{fcf("▶", "LIVE IN BROWSER", "43 RUST WASM TOOLS", "ZERO UPLOAD")}
+<h2 id="live-h">Run 43 real Rust metrology tools right now — nothing leaves your browser</h2>
 <p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> executes 32 Metrology Maven pure-Rust workspace crates compiled to WebAssembly directly in your browser RAM, with bit-identical D0 CLI parity.</p>
 <div class="grid">
 <a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">Inspection, Reports &amp; Batch FAI · 4 tools</span><h3>Part Inspection, AS9102 FAI &amp; Verifier</h3><p>3-2-1 datum inspection, 50-balloon AS9102/PPAP multi-page PDF + ZIP packs, exact minimum-zone form + SPC, and zero-upload tamper verification.</p><span class="pill ok">Live WASM</span></a>
@@ -818,6 +818,11 @@ def workbench_page(d):
 <div class="card"><h3>36. Bounded CAD Export Planner</h3><p>Resolve multi-frame rigid transforms, bound unbounded planes/cylinders/cones and export CAD R12 <code>.dxf</code> with fail-closed apex and BiDi name checks via <code>fid-io-cad-export</code>.</p></div>
 <div class="card"><h3>37. Deterministic NLLS &amp; Multi-Start Lab</h3><p>Compare Levenberg-Marquardt vs Gauss-Newton nonlinear least squares across Philox-seeded starts with global agreement and local-optimum detection via <code>fid-solv</code>.</p></div>
 <div class="card"><h3>38. Device HAL IDL &amp; Health FSM</h3><p>Decode raw encoder counts to bit-exact SI quantities, negotiate capabilities, check acyclic kinematic FrameGraphs and test closed <code>SAFETY_STOPPED</code> health transitions via <code>fid-hal-idl</code>.</p></div>
+<div class="card"><h3>39. 3-Wire Thread Pitch Diameter</h3><p>Compute ISO 965 / ASME B1.1 external thread pitch diameter from 3-wire readings with best-wire bounds and multi-start Vogel lead-angle helix correction via <code>fid-num</code>.</p></div>
+<div class="card"><h3>40. Surface Roughness &amp; ISO 16610-21 Filter</h3><p>Separate waviness and 1D roughness via discrete ISO 16610-21 Gaussian L-filtering and evaluate <code>Ra, Rq, Rz, Rt, Rsk, Rku</code> plus the Abbott-Firestone Bearing Area Curve.</p></div>
+<div class="card"><h3>41. Taper Over-Two-Balls &amp; Sine Bar</h3><p>Check ISO 7/24, Morse and Jacobs tapers over two gauge balls and compute sine-bar gauge-block stacks with GUM <code>sec(alpha)</code> angular uncertainty propagation.</p></div>
+<div class="card"><h3>42. Non-Normal GD&amp;T Capability</h3><p>Compare naive Normal <code>Cpk</code> against ISO 22514-2 percentile and 2-parameter Weibull MLE capability on unilateral skewed GD&amp;T readings via <code>fid-stats::histogram</code>.</p></div>
+<div class="card"><h3>43. CMM Sampling, Nyquist &amp; Stylus Dilation</h3><p>Expose Nyquist lobing blind spots and 2D morphological stylus valley bridging on lobed bores using <code>fid-fit</code> LSQ and Minimum-Zone roundness solvers.</p></div>
 </div>
 </div>
 </section>
@@ -826,13 +831,13 @@ def workbench_page(d):
 <h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
 <p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
 <pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.cloud_register","params":{{"preset":"three_view_connected"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.cad_export_plan","params":{{"preset":"datum_frame_assembly","margin_mm":2.5}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.solver_bench","params":{{"benchmark":"circle_ls_eccentric","method":"lm","starts":6,"seed":2026}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+echo '{{"op":"workbench.thread_3wire","params":{{"preset":"m10x1_5_6g"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.surface_roughness","params":{{"preset":"honed_plateau_bore"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.cmm_sampling","params":{{"preset":"trilobe_under_sampled"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
 <p class="muted">Backed by 32 pure-Rust crates: <code>fid-kernel</code>, <code>fid-kci</code>, <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-geo-sel</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-trust-canon</code>, <code>fid-pkg</code>, <code>fid-sign-core</code>, <code>fid-chain</code>, <code>fid-profile</code>, <code>fid-uuid</code>, <code>fid-vocab</code>, <code>fid-vreplay</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-scan-cloud</code>, <code>fid-align-solve</code>, <code>fid-io-cad-export</code>, <code>fid-solv</code>, <code>fid-hal-idl</code>, <code>fid-stats</code>. Explore more: <a href="/quickstart/">CLI &amp; MCP Quickstart →</a> · <a href="/benchmarks/">North Star Benchmarks →</a> · <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 38 live Rust WASM tools across 32 workspace crates covering 3D inspection, AS9102 FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, multi-scan global registration, 3D selection algebra, DXF cross-sections, bounded CAD export, GD&T & MMC, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, alignment, NURBS, NLLS multi-start solvers, Device HAL IDL, kernel registry, QIF 3.0 XML security, REP-1 replay, DSSE v1.0 signatures, hash-chain audit, governance profiles, RFC 9562 UUIDv5, vocab lint, Gage R&R MSA, bias & linearity, ISO 1 thermal expansion, CMM ISO 10360-2 MPE, and 1D Philox tolerance stack-up.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n')
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 43 live Rust WASM tools across 32 workspace crates and 8 disciplines covering 3D inspection, AS9102 FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, multi-scan global registration, 3D selection algebra, DXF cross-sections, bounded CAD export, GD&T & MMC, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, alignment, NURBS, NLLS multi-start solvers, Device HAL IDL, kernel registry, QIF 3.0 XML security, REP-1 replay, DSSE v1.0 signatures, hash-chain audit, governance profiles, RFC 9562 UUIDv5, vocab lint, Gage R&R MSA, bias & linearity, ISO 1 thermal expansion, CMM ISO 10360-2 MPE, 1D Philox stack-up, 3-wire threads, ISO 16610-21 roughness, tapers & sine bars, non-normal Weibull Cpk, and CMM Nyquist sampling.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n<script src="/workbench-calc.js" defer></script>\n')
 
 
 PILLAR_META = [
@@ -1049,7 +1054,7 @@ def quickstart_page(d):
 {fcf("▶", "QUICKSTART", "CLI + MCP", "ZERO LOCK-IN")}
 <h1>CLI, Verifier &amp; MCP Quickstart</h1>
 <p class="lead">Run Metrology Maven locally from the command line, verify Result Packages offline with zero network access, pipe deterministic JSON through the kernel, or inspect the typed MCP profile surface.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Open Live Workbench (38 tools)</a><a class="btn" href="/benchmarks/">View North Star Benchmarks</a><a class="btn" href="{REPO}">Clone on GitHub</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Open Live Workbench (43 tools)</a><a class="btn" href="/benchmarks/">View North Star Benchmarks</a><a class="btn" href="{REPO}">Clone on GitHub</a></div>
 </section>
 <section class="sheet" aria-labelledby="qs-build-h">
 {fcf("1", "BUILD", "RUST WORKSPACE")}

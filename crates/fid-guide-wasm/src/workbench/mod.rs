@@ -6,6 +6,7 @@
 //! deterministic `D0` outputs across native CLI and `wasm32-wasip1`.
 
 pub mod adv3d_ops;
+pub mod calc_ops;
 pub mod dev_ops;
 pub mod form_spc;
 pub mod gdt_unc;
