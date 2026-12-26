@@ -92,8 +92,9 @@ fn validate_size([w, h]: [u32; 2], limit: u32) -> Result<(), HeadlessError> {
 pub struct Renderer {
     pub(crate) graph: FrameGraph,
     edge_cache: EdgeCache,
-    targets: Option<FrameTargets>,
+    pub(crate) targets: Option<FrameTargets>,
     pass_cache: std::rc::Rc<std::cell::RefCell<pass::PassCache>>,
+    pub(crate) point_cache: std::rc::Rc<std::cell::RefCell<crate::lod::raster::gpu::PointPassCache>>,
     pub(crate) tier: CapabilityTier,
 }
 impl Renderer {
@@ -110,6 +111,7 @@ impl Renderer {
             edge_cache: EdgeCache::default(),
             targets: None,
             pass_cache: std::rc::Rc::new(std::cell::RefCell::new(pass::PassCache::default())),
+            point_cache: std::rc::Rc::new(std::cell::RefCell::new(crate::lod::raster::gpu::PointPassCache::default())),
             tier,
         })
     }

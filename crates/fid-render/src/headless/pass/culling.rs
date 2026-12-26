@@ -7,12 +7,25 @@ use std::{cell::RefCell, rc::Rc};
 pub(in crate::headless) type Visibility = Rc<RefCell<Vec<(g::Buffer, Vec<u32>)>>>;
 
 #[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
-struct Cluster {
-    sphere: [f32; 4],
-    cone: [f32; 4],
-    draw: [u32; 4],
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(super) struct Cluster {
+    pub(super) sphere: [f32; 4],
+    pub(super) cone: [f32; 4],
+    pub(super) draw: [u32; 4],
 }
+
+pub(super) fn build_clusters(vertices: &[GpuVertex]) -> std::sync::Arc<[Cluster]> {
+    let n = vertices.len() / 3;
+    let groups = n.div_ceil(128);
+    let mut out = Vec::with_capacity(groups);
+    for k in 0..groups {
+        let start = k * n / groups * 3;
+        let end = (k + 1) * n / groups * 3;
+        out.push(bound(&vertices[start..end], start));
+    }
+    out.into()
+}
+
 fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
     let position = |v: &GpuVertex| [v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64];
     let len = vertices.len() as f64;
@@ -118,14 +131,8 @@ pub(super) fn record(
         if !surface.indirect(upload) {
             continue;
         }
-        let n = b.vertices.len() / 3;
-        let groups = n.div_ceil(128);
-        let clusters: Vec<_> = (0..groups)
-            .map(|k| {
-                let start = k * n / groups * 3;
-                bound(&b.vertices[start..(k + 1) * n / groups * 3], start)
-            })
-            .collect();
+        let clusters = cache.clusters_for(b.cluster_key, &b.vertices);
+        let groups = clusters.len();
         let bounds = d.create_buffer_init(&g::util::BufferInitDescriptor {
             label: Some("bounds"),
             contents: bytemuck::cast_slice(&clusters),
@@ -157,9 +164,7 @@ pub(super) fn record(
         });
         upload.bind(&mut rp, d, pipelines);
         rp.set_index_buffer(index_buf.slice(..), g::IndexFormat::Uint32);
-        for k in 0..groups {
-            rp.draw_indexed_indirect(&draws, k as u64 * 20);
-        }
+        rp.multi_draw_indexed_indirect(&draws, 0, groups as u32);
         drop(rp);
         surface.visibility.borrow_mut().push((hits, clusters.iter().map(|c| c.draw[1] / 3).collect()));
     }
@@ -217,5 +222,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pass_cache_clusters_reuse_invalidation_and_bounded_eviction() {
+        let mut cache = PassCache::default();
+        let verts_a = tri_verts(200, 1.0);
+        let verts_b = tri_verts(200, 4.0);
+        let d_a = Digest::from_bytes([1u8; 32]);
+        let d_b = Digest::from_bytes([2u8; 32]);
+
+        let first = cache.clusters_for(Some((d_a, false, 0)), &verts_a);
+        let hit = cache.clusters_for(Some((d_a, false, 0)), &verts_a);
+        assert!(std::sync::Arc::ptr_eq(&first, &hit), "expected Arc cache hit on identical key");
+        assert_eq!(first.len(), 2);
+
+        // Changing control flag, batch ordinal, or digest must miss and build fresh clusters.
+        let diff_ctrl = cache.clusters_for(Some((d_a, true, 0)), &verts_a);
+        assert!(!std::sync::Arc::ptr_eq(&first, &diff_ctrl));
+        let diff_ord = cache.clusters_for(Some((d_a, false, 1)), &verts_a);
+        assert!(!std::sync::Arc::ptr_eq(&first, &diff_ord));
+        let diff_digest = cache.clusters_for(Some((d_b, false, 0)), &verts_b);
+        assert!(!std::sync::Arc::ptr_eq(&first, &diff_digest));
+        assert!(diff_digest[0].cone[3] >= 1.0);
+
+        // Unkeyed batches bypass cache safely without error.
+        let unkeyed = cache.clusters_for(None, &verts_a);
+        assert_eq!(&*unkeyed, &*first);
+
+        // Bounded eviction at 64 entries prevents unbounded growth.
+        for i in 0u32..80 {
+            let mut bytes = [0u8; 32];
+            bytes[..4].copy_from_slice(&i.to_le_bytes());
+            let _ = cache.clusters_for(Some((Digest::from_bytes(bytes), false, 0)), &verts_a);
+        }
+        assert!(cache.meshlet_clusters.len() <= 64);
     }
 }

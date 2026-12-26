@@ -40,6 +40,7 @@ pub(super) struct PassCache {
     hiz: Option<g::Buffer>,
     kbuf: Option<(u8, g::Buffer, g::Buffer)>,
     indirect_index: Option<(u32, g::Buffer)>,
+    meshlet_clusters: std::collections::BTreeMap<(Digest, bool, u32), std::sync::Arc<[culling::Cluster]>>,
 }
 
 impl PassCache {
@@ -301,6 +302,25 @@ impl PassCache {
         });
         self.indirect_index = Some((min_len, buf.clone()));
         buf
+    }
+
+    fn clusters_for(
+        &mut self,
+        key: Option<(Digest, bool, u32)>,
+        vertices: &[GpuVertex],
+    ) -> std::sync::Arc<[culling::Cluster]> {
+        let Some(k) = key else {
+            return culling::build_clusters(vertices);
+        };
+        if let Some(cached) = self.meshlet_clusters.get(&k) {
+            return std::sync::Arc::clone(cached);
+        }
+        if self.meshlet_clusters.len() >= 64 {
+            self.meshlet_clusters.pop_first();
+        }
+        let built = culling::build_clusters(vertices);
+        self.meshlet_clusters.insert(k, std::sync::Arc::clone(&built));
+        built
     }
 }
 
