@@ -109,6 +109,10 @@ impl StatsSession {
                 return Err(mismatch());
             }
             let accepted = match command {
+                crate::dashboard::SAVE_DASHBOARD => {
+                    let dashboard = Dashboard::parse(p.get("dashboard").ok_or_else(mismatch)?)?;
+                    session.dashboards.save(dashboard, &session.definitions, id()?, actor)?
+                }
                 "stats.save_dataset@1" => {
                     let def = DataSetDef::parse(p.get("def").ok_or_else(mismatch)?)?;
                     session.definitions.save_checked(def, None, id()?, actor)?
@@ -156,6 +160,10 @@ impl StatsSession {
         let mut snapshot = CValue::Null;
         let mut outputs = Vec::new();
         match command {
+            crate::dashboard::SAVE_DASHBOARD => {
+                let event = self.dashboards.journal().last().ok_or_else(mismatch)?;
+                outputs.push(output(&event.dashboard.id, event.def_digest.as_str()));
+            }
             FREEZE_LIMITS | UNFREEZE_LIMITS => {
                 let event = self.frozen.journal().last().ok_or_else(mismatch)?;
                 if event.command() != command {

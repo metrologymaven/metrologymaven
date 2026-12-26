@@ -192,3 +192,50 @@ fn saved_queries_use_the_pinned_catalog_and_carry_provenance() {
     assert_eq!(text_at(&result, &["catalog_snapshot"]).as_deref(), Some("revision-1"));
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn dashboard_and_control_charts_reopen_with_frozen_lines_and_new_points() {
+    let base = temp_dir("stats-dashboard");
+    let project = new_project(&base);
+    let dataset = save(&base, obj(&[("runs", s("all"))]));
+    let limits = obj(&[("dataset", dataset.clone()), ("char", s("width")), ("chart", s("imr"))]);
+    let frozen = run(&base, "stats.freeze_limits@1", limits.clone());
+    let frozen_id = text_at(&frozen, &["id"]);
+    let control = |delta| {
+        let reply = call(&base, "stats.build_control_chart@1", limits.clone(), delta);
+        assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
+        let data = reply.result.unwrap();
+        assert_eq!(text_at(&data, &["location", "provenance", "frozen_limits"]), frozen_id);
+        let V::Obj(chart) = data else { panic!() };
+        let V::Obj(series) = &chart["location"] else { panic!() };
+        (series["ref_lines"].clone(), series["points"].clone())
+    };
+    let (lines, original) = control(0.);
+    let (reopened, changed) = control(200.);
+    assert_eq!(lines, reopened);
+    assert_ne!(original, changed);
+    let trend = obj(&[("dataset", dataset.clone()), ("char", s("width")), ("kind", s("trend"))]);
+    run(&base, "stats.build_chart@1", trend);
+    let tile = obj(&[("title", s("Summary")), ("kind", s("SUMMARY_TABLE")), ("params", obj(&[]))]);
+    let definition = obj(&[("name", s("Incoming")), ("dataset", dataset), ("tiles", V::Arr(vec![tile]))]);
+    let count = journal_headers(&project).len();
+    let saved = run(&base, "stats.save_dashboard@1", obj(&[("dashboard", definition)]));
+    let id = text_at(&saved, &["id"]).unwrap();
+    let V::Obj(list) = run(&base, "stats.list_dashboard@1", obj(&[])) else { panic!() };
+    let V::Arr(rows) = &list["dashboards"] else { panic!() };
+    assert_eq!(text_at(&rows[0], &["id"]).as_deref(), Some(id.as_str()));
+    let open = |delta| {
+        let reply = call(&base, "stats.open_dashboard@1", obj(&[("dashboard", s(&id))]), delta);
+        assert_eq!(reply.outcome, Outcome::Computed, "{reply:?}");
+        let result = reply.result.unwrap();
+        assert_eq!(text_at(&result, &["def_digest"]), text_at(&saved, &["def_digest"]));
+        let V::Obj(view) = result else { panic!() };
+        view["tiles"].clone()
+    };
+    assert_ne!(open(0.), open(200.));
+    assert_eq!(journal_headers(&project).len(), count + 1);
+    run(&base, "journal.undo@1", obj(&[]));
+    let remaining = run(&base, "stats.list_dashboard@1", obj(&[]));
+    assert_eq!(remaining, obj(&[("dashboards", V::Arr(vec![]))]));
+    std::fs::remove_dir_all(base).unwrap();
+}

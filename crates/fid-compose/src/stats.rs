@@ -92,7 +92,10 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
 impl Adapter {
     fn source(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Snapshot, BusError> {
         // Registry-only and deactivation commands do not need a live source.
-        if matches!(self.command.as_str(), "stats.list_dataset@1" | "stats.unfreeze_limits@1") {
+        if matches!(
+            self.command.as_str(),
+            "stats.list_dataset@1" | "stats.unfreeze_limits@1" | "stats.save_dashboard@1" | "stats.list_dashboard@1"
+        ) {
             return Ok(Snapshot::default());
         }
         let head = Digest::from_bytes(view.head().0);
@@ -113,6 +116,7 @@ impl Adapter {
         let create = match self.command.as_str() {
             "stats.freeze_limits@1" => true,
             "stats.save_dataset@1" => !has_id(params, "def"),
+            "stats.save_dashboard@1" => !has_id(params, "dashboard"),
             _ => false,
         };
         if !create {
