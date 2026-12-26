@@ -46,7 +46,10 @@ pub(super) fn place(
     let body = section.body(&super::Margins::default());
     let sheet = Rect { x: 0, y: 0, width: section.setup.width * UM, height: section.setup.height * UM };
     shaper.block.clone_from(&block.id);
-    shaper.count(block.id.len().saturating_add(std::mem::size_of::<LaidBox>()))?;
+    // Charge the same box overhead on wasm32 and native targets, including
+    // both collection headers, the rectangle, clip flag and alignment.
+    const FRAME_COST: usize = 96;
+    shaper.count(block.id.len().saturating_add(FRAME_COST))?;
     let rect = Rect { x: body.x + relative.x, y: body.y + relative.y, ..relative };
     let mut inner = Flow::endless(rect);
     match chrome {
