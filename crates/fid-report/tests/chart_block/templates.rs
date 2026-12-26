@@ -69,7 +69,9 @@ fn repeated_provider_series_stop_at_one_budget_across_template_pages() {
     }
     // A later minor's unknown fields are preserved and must count as well.
     const MIB: usize = 1024 * 1024;
-    let mut wire = fid_canon::parse(example!("trend_minor9")).unwrap();
+    let mut wire =
+        fid_canon::parse(include_bytes!("../../../../fixtures/rpt/stats/chart_series/v1_examples/trend_minor9.json"))
+            .unwrap();
     fields_mut(&mut wire).insert("extension".into(), CValue::Str("x".repeat(MIB)));
     let series = ProvidedSeries::from_bytes(&to_canonical_bytes(&wire).unwrap(), Default::default()).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
