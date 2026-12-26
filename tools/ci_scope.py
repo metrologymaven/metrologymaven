@@ -56,6 +56,12 @@ NON_RUST_FILES = frozenset(
         # Run unconditionally on every PR with FID_GUIDE_REQUIRE_WASM=1 by required
         # workflow site.yml; all other tools/** paths remain in FULL_MODE_PREFIXES.
         "tools/tests/test_guide.py",
+        # Generated scoreboard outputs consumed solely by site/build.py and
+        # tools/tests/test_guide.py, gated unconditionally by required workflow
+        # site.yml. benchmarks/baseline.json and benchmarks/targets.toml remain
+        # strictly fail-closed because fid-northstar tests read them.
+        "benchmarks/SCOREBOARD.md",
+        "benchmarks/scoreboard.json",
     }
 )
 
@@ -566,42 +572,60 @@ def compute_scope(
 
 
 def git_changed_files(base: str, head: str, root: Path = ROOT) -> list[str] | None:
-    if not base or base == ZERO_SHA:
+    if not base or base == ZERO_SHA or not head or head == ZERO_SHA:
         return None
-    chk = subprocess.run(
-        ["git", "cat-file", "-e", f"{base}^{{commit}}"],
-        cwd=root,
-        capture_output=True,
-    )
-    if chk.returncode != 0:
+    if base.startswith("-") or head.startswith("-"):
         return None
+    for rev in (base, head):
+        chk = subprocess.run(
+            ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
+            cwd=root,
+            capture_output=True,
+        )
+        if chk.returncode != 0:
+            return None
     proc = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...{head}"],
+        ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}", "--"],
         cwd=root,
         capture_output=True,
-        text=True,
     )
     if proc.returncode != 0:
         # Fallback to two-dot diff when merge-base is unavailable (shallow clone).
         proc = subprocess.run(
-            ["git", "diff", "--name-only", base, head],
+            ["git", "diff", "--no-renames", "--name-only", "-z", base, head, "--"],
             cwd=root,
             capture_output=True,
-            text=True,
         )
         if proc.returncode != 0:
             return None
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if not proc.stdout:
+        return []
+    if not proc.stdout.endswith(b"\x00"):
+        return None
+    try:
+        decoded = proc.stdout[:-1].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    paths = decoded.split("\x00")
+    if any(not p for p in paths):
+        return None
+    return paths
 
 
 def git_show(rev: str, path: str, root: Path = ROOT) -> str | None:
+    if not rev or rev == ZERO_SHA or rev.startswith("-"):
+        return None
     proc = subprocess.run(
         ["git", "show", f"{rev}:{path}"],
         cwd=root,
         capture_output=True,
-        text=True,
     )
-    return proc.stdout if proc.returncode == 0 else None
+    if proc.returncode != 0:
+        return None
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
