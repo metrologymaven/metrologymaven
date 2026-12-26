@@ -105,21 +105,21 @@ fn align() -> Result<CommandDef, DefError> {
 }
 
 fn group() -> Result<CommandDef, DefError> {
-    let action = |name, required, forbidden| {
-        obj([
-            ("required", strings(&[required])),
-            ("properties", obj([("action", obj([("const", text(name))])), (forbidden, CValue::Bool(false))])),
-        ])
+    let action = |name, required| {
+        obj([("required", strings(&[required])), ("properties", obj([("action", obj([("const", text(name))]))]))])
     };
     let params = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
         ("required", strings(&["action", "report"])),
+        // Each action requires exactly one of blocks and group in addition to
+        // the two common fields. Keep both options renderable in the palette.
+        ("maxProperties", num(3)),
         (
             "properties",
             obj([("report", id()), ("action", choice(&["group", "ungroup"])), ("blocks", blocks(2)), ("group", id())]),
         ),
-        ("oneOf", CValue::Arr(vec![action("group", "blocks", "group"), action("ungroup", "group", "blocks")])),
+        ("oneOf", CValue::Arr(vec![action("group", "blocks"), action("ungroup", "group")])),
     ]);
     let group_id = obj([("type", strings(&["string", "null"])), ("pattern", text(ID_PATTERN))]);
     def(
