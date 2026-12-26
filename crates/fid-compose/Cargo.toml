@@ -26,6 +26,7 @@ fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
 base64 = "0.23"
 fid-accept = { path = "../fid-accept" }
+fid-agent = { path = "../fid-agent" }
 fid-align = { path = "../fid-align" }
 fid-catalog = { path = "../fid-catalog" }
 fid-construct = { path = "../fid-construct" }
