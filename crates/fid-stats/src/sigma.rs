@@ -61,5 +61,27 @@ fn pooled_sd(stats: &SubgroupStats) -> Result<f64, StatsError> {
     let numerator = red::sum(&terms).map_err(|_| StatsError::NonFiniteResult)?;
     terms.fill(weight);
     let denominator = red::sum(&terms).map_err(|_| StatsError::NonFiniteResult)?;
-    f::sqrt(numerator / denominator).map_err(|_| StatsError::NonFiniteResult)
+    let variance = numerator / denominator;
+    if variance < f64::MIN_POSITIVE {
+        // Preserve the weighted reduction when the variance underflows.
+        // A constant group still contributes its full weight to the divisor.
+        let mut scale = 0.0;
+        for &sd in &stats.sds {
+            scale = f::total_max(scale, sd).map_err(|_| StatsError::NonFiniteResult)?;
+        }
+        if scale == 0.0 {
+            return Ok(0.0);
+        }
+        for (term, &sd) in terms.iter_mut().zip(&stats.sds) {
+            let x = sd / scale;
+            *term = weight * (x * x);
+        }
+        let scaled = red::sum(&terms).map_err(|_| StatsError::NonFiniteResult)?;
+        let result = scale * f::sqrt(scaled / denominator).map_err(|_| StatsError::NonFiniteResult)?;
+        if result == 0.0 {
+            return Err(StatsError::NonFiniteResult);
+        }
+        return Ok(result);
+    }
+    f::sqrt(variance).map_err(|_| StatsError::NonFiniteResult)
 }

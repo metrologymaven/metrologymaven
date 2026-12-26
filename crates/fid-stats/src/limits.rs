@@ -227,7 +227,24 @@ pub fn subgroup_stats(values: &[f64], groups: &Subgrouping) -> Result<SubgroupSt
             *x -= centre;
         }
         let ss = red::sum_sq(&sample).map_err(|_| StatsError::NonFiniteResult)?;
-        let sd = f::sqrt(ss / f64::from(n - 1)).map_err(|_| StatsError::NonFiniteResult)?;
+        let divisor = f64::from(n - 1);
+        let variance = ss / divisor;
+        let sd = if variance < f64::MIN_POSITIVE && high > low {
+            // Squaring may erase a representable spread. The range scales the
+            // residuals into [-1, 1] and keeps at least one at magnitude >= 1/2.
+            let range = high - low;
+            for x in &mut sample {
+                *x /= range;
+            }
+            let scaled = red::sum_sq(&sample).map_err(|_| StatsError::NonFiniteResult)?;
+            let result = range * f::sqrt(scaled / divisor).map_err(|_| StatsError::NonFiniteResult)?;
+            if result == 0.0 || !result.is_finite() {
+                return Err(StatsError::NonFiniteResult);
+            }
+            result
+        } else {
+            f::sqrt(variance).map_err(|_| StatsError::NonFiniteResult)?
+        };
         means.push(centre);
         ranges.push(high - low);
         sds.push(sd);

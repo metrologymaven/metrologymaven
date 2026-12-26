@@ -93,6 +93,16 @@ fn a_single_observation_has_no_moving_range_but_two_identical_values_have_zero_s
 }
 
 #[test]
+fn tiny_representable_spreads_survive_squaring_and_pooling() {
+    for d in [1e-200, 1e-160] {
+        let groups = stats(&[-d, 0., d, 0., 0., 0.], SubgroupMode::FixedSize(3));
+        assert_eq!(groups.sds(), &[d, 0.]);
+        let pooled = estimate(&groups, "pooled_sd@1").unwrap();
+        assert_eq!(pooled.sigma, d * sqrt(0.5).unwrap());
+    }
+}
+
+#[test]
 fn pooled_variance_applies_weights_before_reducing() {
     // For [0, 0, 0, 2d] the sample SD is d. The first weighted term
     // 3 * 80_000_001^2 rounds up by one. Cancelling the common weight
