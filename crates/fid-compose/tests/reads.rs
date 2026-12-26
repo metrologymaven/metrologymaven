@@ -257,10 +257,16 @@ fn disclosure_python_routes_real_reads_and_never_dispatches_writes() {
     let (code, message) = error_of(write);
     assert_eq!(code, ErrorCode::PolicyRefused);
     assert!(message.contains("project_create_part"));
-    let enable = run("tools.enable_tools@1", r#"{"commands":["project.list_elements@1"]}"#);
-    assert_eq!(error_of(enable).0, ErrorCode::NoMcpSession);
-    let bad = run("tools.search_tools@1", r#"{"cursor":"malformed"}"#);
-    assert_eq!(error_of(bad).0, ErrorCode::BadCursor);
+    for (command, args, code) in [
+        ("tools.enable_tools@1", r#"{"commands":["project.list_elements@1"]}"#, ErrorCode::NoMcpSession),
+        ("tools.search_tools@1", r#"{"cursor":"malformed"}"#, ErrorCode::BadCursor),
+    ] {
+        let direct = run(command, args);
+        let params = format!(r#"{{"command":"{command}","args":{args}}}"#);
+        let delegated = computed(run("tools.invoke_readonly@1", &params));
+        assert_eq!(delegated, direct.to_value());
+        assert_eq!(error_of(direct).0, code);
+    }
     drop(t);
     assert!(journal_headers(&dir).is_empty());
 }

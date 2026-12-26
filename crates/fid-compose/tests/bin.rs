@@ -145,6 +145,17 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
 fn disclosure_ac7_generated_cli_runs_against_the_workspace_profile() {
     let enable = fid(&["tools", "enable-tools", "--commands", "demo.set_offset@1", "--json"], b"");
     failed_with(&enable, ErrorCode::NoMcpSession, 4);
+    let bad = fid(&["tools", "search-tools", "--cursor", "bad", "--json"], b"");
+    failed_with(&bad, ErrorCode::BadCursor, 4);
+    for (direct, command, args) in [
+        (&enable, "tools.enable_tools@1", r#"{"commands":["demo.set_offset@1"]}"#),
+        (&bad, "tools.search_tools@1", r#"{"cursor":"bad"}"#),
+    ] {
+        let delegated = fid(&["tools", "invoke-readonly", "--command", command, "--args", args, "--json"], b"");
+        let outer = one_envelope(&delegated.stdout);
+        assert_eq!(outer.outcome, Outcome::Computed, "{outer:?}");
+        assert_eq!(outer.result, Some(one_envelope(&direct.stdout).to_value()));
+    }
     let query = fid(&["tools", "search-tools", "--keyword", "offset", "--json"], b"");
     assert_eq!(query.code, 0, "{} {}", query.stderr, query.stdout);
     assert_eq!(one_envelope(&query.stdout).outcome, Outcome::Computed);

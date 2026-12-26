@@ -125,14 +125,11 @@ pub(crate) fn finish_read(
     }
     let target = BusCall { command, params, dry_run: false };
     let response = port.call(&target);
-    if !matches!(response, ApiReply::Computed { .. }) {
-        return match response {
-            ApiReply::Failed(_) => response,
-            _ => refuse(),
-        };
+    if !matches!(response, ApiReply::Computed { .. } | ApiReply::Failed(_)) {
+        return refuse();
     }
-    // The tracker correlates the outer request by command ID. Preserve the
-    // target's own complete envelope as the dispatcher result.
+    // The tracker correlates the outer request by command ID. Map failures
+    // under the target ID too, so its domain-specific error codes survive.
     let envelope = envelope_for(&target.command, &response);
     ApiReply::Computed { result: Some(envelope.to_value()) }
 }
