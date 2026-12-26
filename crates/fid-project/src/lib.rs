@@ -7,6 +7,7 @@ pub mod meta;
 pub mod query;
 pub mod stage;
 pub mod stage_switch;
+pub mod template_pkg;
 pub mod tree;
 pub mod tree_cmds;
 
@@ -36,6 +37,13 @@ pub use stage::{
 pub use stage_switch::{
     set_active_stage, value_digest, MemoryValueCache, ReadStats, StageContext, ValueCache, ValueError, ValueStore,
     ACTIVE_STAGE_SET, SET_ACTIVE_STAGE,
+};
+pub use template_pkg::{
+    blob_filename, sort_summaries, truncate_summary_error, validate_rfc3339_utc, ElementDef, GroupDef, LoadLimits,
+    MemoryPackageSource, PackageEntry, PackageEntryKind, PackageListing, PackageSource, Template, TemplateError,
+    TemplateManifest, TemplateStatus, TemplateSummary, LIST_TEMPLATES, MANIFEST_FILE, MAX_BLOBS, MAX_BLOB_BYTES,
+    MAX_ELEMENTS, MAX_GROUPS, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH, MAX_MANIFEST_ELEMENTS, MAX_PACKAGE_ENTRIES,
+    MAX_SETTINGS, MAX_SUMMARY_ERROR_CHARS, STREAM_BUF_BYTES, TEMPLATE_SCHEMA_VERSION, UNNAMED_ENTRY_LABEL,
 };
 pub use tree::{
     group_list_id, tree_index_id, DomainTranslate, Element, ElementName, ElementState, ElementTypeDef,

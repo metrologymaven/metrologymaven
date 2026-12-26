@@ -13,6 +13,8 @@
 mod ryu;
 mod sha256;
 
+pub use sha256::Sha256Hasher;
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
