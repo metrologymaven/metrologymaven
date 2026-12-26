@@ -39,19 +39,29 @@ fn marker(value: &CValue) -> bool {
 }
 
 fn metadata_field(key: &str) -> bool {
-    matches!(
+    // Treat extensions (including OS-specific installer fields) as product
+    // metadata by default. Plan rows are checked separately in validate.
+    !matches!(
         key,
-        "metadata"
-            | "package_metadata"
-            | "branding"
-            | "name"
-            | "product"
-            | "product_name"
-            | "icon"
-            | "colours"
-            | "description"
-            | "display_name"
-            | "installer_ui"
+        "artefacts"
+            | "status"
+            | "reason"
+            | "reasons"
+            | "error"
+            | "errors"
+            | "message"
+            | "messages"
+            | "diagnostic"
+            | "diagnostics"
+            | "warning"
+            | "warnings"
+            | "notes"
+            | "log"
+            | "logs"
+            | "stdout"
+            | "stderr"
+            | "evidence"
+            | "build_evidence"
     )
 }
 
@@ -216,16 +226,36 @@ fn evidence(dir: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, S
     Ok(results)
 }
 
+// Invalidate the previous verdict before reading input, without following a
+// link at either output directory or removing unrelated package files.
+fn clear_verdict(out: &Path, packages: &Path) -> Result<(), String> {
+    for dir in [out, packages] {
+        match fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() && !linked(&m) => {}
+            Ok(_) => return Err("invalid package output directory".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    crate::qual::input::remove_files(packages, &["gate.json"])
+}
+
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let opts = flags(args, &["--plan", "--results", "--branding", "--channel", "--out"])?;
-    let doc = json(&read(Path::new(required(&opts, "--plan")?), MAX_PLAN)?)?;
+    let plan_file = Path::new(required(&opts, "--plan")?);
+    let branding_file = Path::new(required(&opts, "--branding")?);
+    let results_dir = Path::new(required(&opts, "--results")?);
+    let channel = Channel::parse(required(&opts, "--channel")?).ok_or("invalid release channel")?;
+    let out = Path::new(required(&opts, "--out")?);
+    let packages = out.join("packages");
+    clear_verdict(out, &packages)?;
+    let doc = json(&read(plan_file, MAX_PLAN)?)?;
     let mut plan = validate(&doc)?;
     if plan.expected.is_empty() {
         return Err("cannot release an empty package plan".into());
     }
-    let channel = Channel::parse(required(&opts, "--channel")?).ok_or("invalid release channel")?;
-    plan.internal |= branding(Path::new(required(&opts, "--branding")?))?;
-    let results = evidence(Path::new(required(&opts, "--results")?), &mut plan)?;
+    plan.internal |= branding(branding_file)?;
+    let results = evidence(results_dir, &mut plan)?;
     let mut blocked = Vec::new();
     let mut notes = Vec::new();
     for (key, (tier, _)) in &plan.expected {
@@ -248,10 +278,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         ("blocked".into(), super::strings(&blocked)),
         ("notes".into(), super::strings(&notes)),
     ]));
-    let out = Path::new(required(&opts, "--out")?);
     if out.exists() && linked(&fs::symlink_metadata(out).map_err(|e| e.to_string())?) {
         return Err("refusing linked output root".into());
     }
-    write(&out.join("packages"), "gate.json", &report)?;
+    write(&packages, "gate.json", &report)?;
     Ok(pass)
 }

@@ -172,6 +172,30 @@ fn ac4_placeholder_branding_and_package_metadata_gate_public_channels() -> TestR
 }
 
 #[test]
+fn top_level_metadata_and_installer_extensions_gate_public_channels() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let path = results.join("windows-x86_64-report.json");
+    let build = fs::read_to_string(&path)?;
+    for field in [
+        r#""homepage":"https://example.org/{{FAMILY_NAME}}""#,
+        r#""licence":"PLACEHOLDER product licence""#,
+        r#""installer_strings":[{"welcome":"Install {{FAMILY_NAME}}"}]"#,
+    ] {
+        fs::write(&path, build.replacen('{', &format!("{{{field},"), 1))?;
+        for channel in ["stable", "lts", "beta"] {
+            let run = gate(&work.0, &results, channel, "branding.toml")?;
+            let blocked: &[&str] = if channel == "beta" { &[] } else { &["placeholder_name"] };
+            verdict(&work.0, run, true, blocked, &[])?;
+        }
+    }
+    let evidence = r#"{"diagnostics":["placeholder test"],"log":"{{FAMILY_NAME}}","evidence":{"placeholder":true},"#;
+    fs::write(path, build.replacen('{', evidence, 1))?;
+    let run = gate(&work.0, &results, "stable", "branding.toml")?;
+    verdict(&work.0, run, false, &[], &[])
+}
+
+#[test]
 fn ac5_standalone_verifier_rejects_both_cli_and_app_binaries() -> TestResult {
     let work = Scratch::new()?;
     let valid = fs::read_to_string(basic("expected-plan.json"))?;
@@ -321,10 +345,30 @@ fn duplicate_and_truncated_build_evidence_are_input_errors() -> TestResult {
     let work = Scratch::new()?;
     let results = work.builds()?;
     for invalid in [fs::read(basic("results/windows-x86_64-fid.json"))?, b"{".to_vec()] {
+        let run = gate(&work.0, &results, "stable", "branding.toml")?;
+        verdict(&work.0, run, false, &[], &[])?;
+        let sibling = work.0.join("packages/other.json");
+        fs::write(&sibling, b"keep")?;
         fs::write(results.join("another.json"), invalid)?;
         let run = gate(&work.0, &results, "stable", "branding.toml")?;
         diagnostic(&run, 2, "INPUT-PARSE");
         assert!(!work.0.join("packages/gate.json").exists());
+        assert_eq!(fs::read(sibling)?, b"keep");
+        fs::remove_file(results.join("another.json"))?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn gate_cleanup_does_not_follow_a_linked_package_directory() -> TestResult {
+    let work = Scratch::new()?;
+    let other = Scratch::new()?;
+    let file = other.0.join("gate.json");
+    fs::write(&file, b"keep")?;
+    std::os::unix::fs::symlink(&other.0, work.0.join("packages"))?;
+    let run = gate(&work.0, &basic("results"), "stable", "branding.toml")?;
+    diagnostic(&run, 2, "INPUT-PARSE");
+    assert_eq!(fs::read(file)?, b"keep");
     Ok(())
 }
