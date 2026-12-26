@@ -102,6 +102,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.thermal_comp" => workbench::msa_cal_ops::thermal_comp(params),
         "workbench.cmm_mpe" => workbench::msa_cal_ops::cmm_mpe(params),
         "workbench.tol_stackup" => workbench::msa_cal_ops::tol_stackup(params),
+        "workbench.cloud_register" => workbench::adv3d_ops::cloud_register(params),
+        "workbench.cloud_select" => workbench::adv3d_ops::cloud_select(params),
+        "workbench.cad_export_plan" => workbench::adv3d_ops::cad_export_plan(params),
+        "workbench.solver_bench" => workbench::adv3d_ops::solver_bench(params),
+        "workbench.hal_encode" => workbench::adv3d_ops::hal_encode(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 

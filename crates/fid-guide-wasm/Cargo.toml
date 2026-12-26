@@ -24,8 +24,11 @@ fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-geo-sel = { path = "../fid-geo-sel" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
+fid-hal-idl = { path = "../fid-hal-idl" }
+fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-kci = { path = "../fid-kci" }
 fid-kdec = { path = "../fid-kdec" }
 fid-kernel = { path = "../fid-kernel" }
@@ -34,12 +37,14 @@ fid-num = { path = "../fid-num" }
 fid-pkg = { path = "../fid-pkg" }
 fid-profile = { path = "../fid-profile" }
 fid-report-pdf = { path = "../fid-report-pdf" }
+fid-scan-cloud = { path = "../fid-scan-cloud" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-edge = { path = "../fid-scan-edge" }
 fid-scan-mesh = { path = "../fid-scan-mesh" }
 fid-scan-poly = { path = "../fid-scan-poly" }
 fid-scan-sect = { path = "../fid-scan-sect" }
 fid-sign-core = { path = "../fid-sign-core" }
+fid-solv = { path = "../fid-solv" }
 fid-stats = { path = "../fid-stats" }
 fid-trust-canon = { path = "../fid-trust-canon" }
 fid-types = { path = "../fid-types" }

@@ -374,10 +374,10 @@
   const TAB_CATEGORIES = [
     { id: "all", label: "All Tools", tabs: null },
     { id: "inspect", label: "Inspection & FAI", tabs: ["inspect", "form", "verify", "fai"] },
-    { id: "scan3d", label: "3D Scan & Mesh", tabs: ["scan", "mesh", "section", "edge", "poly"] },
+    { id: "scan3d", label: "3D Scan & Mesh", tabs: ["scan", "mesh", "section", "edge", "poly", "multireg", "select"] },
     { id: "gdt", label: "GD&T & Uncertainty", tabs: ["dmt", "fcf", "pattern", "unc", "risk"] },
-    { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs"] },
-    { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units"] },
+    { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs", "cadexport"] },
+    { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units", "solv", "hal"] },
     { id: "trust", label: "Crypto & Governance", tabs: ["dsse", "chain", "profile", "uuid", "vocab"] },
     { id: "msa", label: "Shop-Floor MSA & Cal", tabs: ["msa", "bias", "thermal", "cmm10360", "stackup"] },
   ];
@@ -416,6 +416,11 @@
     thermal: `echo '{"op":"workbench.thermal_comp","params":{"part_material":"aluminum_6061","scale_material":"zerodur","length_mm":250,"t_part_c":24.0,"t_scale_c":22.0}}' | cargo run -q -p fid-guide-wasm`,
     cmm10360: `echo '{"op":"workbench.cmm_mpe","params":{"preset":"bridge_cmm_pass"}}' | cargo run -q -p fid-guide-wasm`,
     stackup: `echo '{"op":"workbench.tol_stackup","params":{"preset":"gearbox_shaft_endplay","seed":2026}}' | cargo run -q -p fid-guide-wasm`,
+    multireg: `echo '{"op":"workbench.cloud_register","params":{"preset":"three_view_connected"}}' | cargo run -q -p fid-guide-wasm`,
+    select: `echo '{"op":"workbench.cloud_select","params":{"operation":"intersection","box_half_mm":28,"normal_cone_deg":35}}' | cargo run -q -p fid-guide-wasm`,
+    cadexport: `echo '{"op":"workbench.cad_export_plan","params":{"preset":"datum_frame_assembly","margin_mm":2.5}}' | cargo run -q -p fid-guide-wasm`,
+    solv: `echo '{"op":"workbench.solver_bench","params":{"benchmark":"circle_ls_eccentric","method":"lm","starts":6,"seed":2026}}' | cargo run -q -p fid-guide-wasm`,
+    hal: `echo '{"op":"workbench.hal_encode","params":{"scenario":"cmm_full_session","raw_counts":250018,"scale":1e-7,"unit":"m"}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
