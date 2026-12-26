@@ -1459,6 +1459,21 @@ pub fn generate(
     ResolvedReport::finalize(provenance, pages, warnings)
 }
 
+/// Enforce the shared content limit as each page is built. A small template
+/// may refer to the same large provider series many times. Each copy, with
+/// its labels and any extension fields, occupies space in the final report.
+/// Finalization also checks the envelope, provenance and warnings.
+struct PayloadBudget(usize);
+
+impl PayloadBudget {
+    fn charge(&mut self, payload: &CValue) -> Result<(), GenError> {
+        let bytes =
+            to_canonical_bytes(payload).map_err(|_| GenError::StoreInvalid("resolved content not canonical"))?;
+        self.0 = self.0.checked_sub(bytes.len()).ok_or(GenError::LimitExceeded("resolved_report_too_large"))?;
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_from_report_pages(
     report: &Report,
@@ -1475,6 +1490,7 @@ fn generate_from_report_pages(
     warnings: &mut Vec<GenWarning>,
     observed_kernel_version: &mut Option<String>,
 ) -> Result<Vec<ResolvedPage>, GenError> {
+    let mut budget = PayloadBudget(MAX_RESOLVED_BYTES);
     let mut out_pages = Vec::with_capacity(report.pages().len());
     for page in report.pages() {
         let mut out_blocks = Vec::with_capacity(page.blocks().len());
@@ -1495,6 +1511,7 @@ fn generate_from_report_pages(
                 warnings,
                 observed_kernel_version,
             )?;
+            budget.charge(&resolved_payload)?;
             out_blocks.push(GeneratedBlock {
                 id: block.id().uuid(),
                 kind: block.kind().clone(),
@@ -1707,6 +1724,7 @@ fn generate_from_template(
         bucket.push(idx);
     }
 
+    let mut budget = PayloadBudget(MAX_RESOLVED_BYTES);
     let mut pages = Vec::with_capacity(page_order.len());
     for pid in page_order {
         let indices = page_buckets.get(&pid).map(Vec::as_slice).unwrap_or(&[]);
@@ -1767,6 +1785,7 @@ fn generate_from_template(
                             }
                         }
                     };
+                    budget.charge(&payload)?;
                     out_blocks.push(GeneratedBlock {
                         id: eb.id,
                         kind: kind.clone(),
@@ -1788,6 +1807,7 @@ fn generate_from_template(
                         ("columns", CValue::Arr(cols)),
                         ("schema", CValue::Str("resolved_column_group@1".to_string())),
                     ]);
+                    budget.charge(&payload)?;
                     out_blocks.push(GeneratedBlock {
                         id: eb.id,
                         kind: kind.clone(),
@@ -1831,6 +1851,7 @@ fn generate_from_template(
                         warnings,
                         observed_kernel_version,
                     )?;
+                    budget.charge(&table_payload)?;
                     out_blocks.push(GeneratedBlock {
                         id: table_block_id,
                         kind: kind.clone(),

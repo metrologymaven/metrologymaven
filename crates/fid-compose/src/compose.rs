@@ -93,6 +93,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.remove_page@1",
     "report.save_report@1",
     "report.save_template@1",
+    fid_report::doc::SET_CHART_BLOCK,
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",

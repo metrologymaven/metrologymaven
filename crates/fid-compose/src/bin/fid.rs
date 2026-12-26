@@ -90,6 +90,9 @@ fn main() -> ExitCode {
             if let Some(cmd) = tree.find(&domain, &verb) {
                 if let Some(maj) = cmd.major(major) {
                     print!("{}", tree.render_command_help(cmd, maj));
+                    if maj.command_id.as_str() == fid_report::doc::SET_CHART_BLOCK {
+                        println!("    --type KIND is an alias for --chart-type. Omitted titles and labels are empty. The legend defaults to false.");
+                    }
                     if maj.command_id.as_str() == "stats.save_dataset@1" {
                         println!("    --name NAME (--runs all|IDS [--stages IDS] | --query ID) --order ORDER [--chars IDS] [--id ID] (replaces --def)");
                     }
@@ -123,6 +126,9 @@ fn main() -> ExitCode {
             }
         },
         ResolveOutcome::Invoke { command_id, json, .. } => {
+            if command_id.as_str() == fid_report::doc::SET_CHART_BLOCK {
+                prepare_chart_args(&mut args);
+            }
             if let Err(error) = fid_stats_cmd::dispatch::prepare_dataset_args(command_id.as_str(), &mut args) {
                 return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &error.detail, None));
             }
@@ -181,6 +187,45 @@ fn mcp(args: &[String]) -> ExitCode {
         return Fx::Internal.into();
     }
     ExitCode::SUCCESS
+}
+
+/// Normalize the chart shorthand only after resolving its command. Leave
+/// explicit parameter documents in charge of their own presentation fields.
+fn prepare_chart_args(args: &mut Vec<String>) {
+    let mut defaults = BTreeMap::from([("--title", ""), ("--x-label", ""), ("--y-label", ""), ("--legend", "false")]);
+    let mut params = false;
+    let mut iter = args.iter_mut();
+    while let Some(token) = iter.next() {
+        let (key, inline) = token.split_once('=').map_or((token.as_str(), None), |(k, v)| (k, Some(v)));
+        if !matches!(
+            key,
+            "--report"
+                | "--block"
+                | "--series"
+                | "--chart-type"
+                | "--type"
+                | "--title"
+                | "--x-label"
+                | "--y-label"
+                | "--legend"
+                | "--params"
+                | "--project"
+                | "--major"
+        ) {
+            continue;
+        }
+        defaults.remove(key);
+        params |= key == "--params";
+        if inline.is_none() && iter.next().is_none() {
+            return; // preserve a missing-value error from the generated parser
+        }
+        if key == "--type" {
+            *token = inline.map_or_else(|| "--chart-type".into(), |v| format!("--chart-type={v}"));
+        }
+    }
+    if !params {
+        args.extend(defaults.into_iter().map(|(flag, value)| format!("{flag}={value}")));
+    }
 }
 
 /// CLI-only shorthand. Open one approved import, then let the normal
@@ -355,6 +400,51 @@ fn canon_json(input: &[u8]) -> ExitCode {
         }
     };
     emit(true, &env)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod chart_tests {
+    use super::*;
+    use fid_cli::dispatch::{prepare, Prepared};
+    use fid_report::blocks::chart::SetChartBlockParams;
+
+    #[test]
+    fn workspace_chart_alias_defaults_and_explicit_values() {
+        let tree = workspace_tree().unwrap();
+        let parse = |options: &[&str]| {
+            let mut argv: Vec<_> = [
+                "report",
+                "set-chart-block",
+                "--report",
+                "019a9ec0-6401-7000-8000-000000000002",
+                "--block",
+                "019a9ec0-6402-7000-8000-000000000003",
+                "--series",
+                "S",
+                "--json",
+            ]
+            .iter()
+            .chain(options)
+            .map(|s| s.to_string())
+            .collect();
+            prepare_chart_args(&mut argv);
+            let mut args = Args { stdin: &mut std::io::empty(), handles: &mut CliInputs };
+            let checked = prepare(&tree, PrincipalKind::Script, &argv, &mut args, &PreSend);
+            let Prepared::Send { invocation, .. } = checked else { panic!("{checked:?}") };
+            assert_eq!(invocation.command_id.as_str(), fid_report::doc::SET_CHART_BLOCK);
+            SetChartBlockParams::from_value(&invocation.params).unwrap()
+        };
+        let trend = parse(&["--type", "trend", "--title", "Bore 1"]);
+        assert_eq!(trend.chart_type, "trend");
+        assert_eq!(trend.title, "Bore 1");
+        assert!(trend.x_label.is_empty() && trend.y_label.is_empty() && !trend.legend);
+        let histogram = parse(&["--type=histogram", "--legend=true", "--x-label", "Count"]);
+        assert_eq!(histogram.chart_type, "histogram");
+        assert!(histogram.legend);
+        assert_eq!(histogram.x_label, "Count");
+        assert_eq!(parse(&["--chart-type", "control", "--title", "--type"]).title, "--type");
+    }
 }
 
 #[cfg(test)]
