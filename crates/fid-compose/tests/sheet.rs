@@ -51,8 +51,17 @@ fn sheet_exports_commit_once_and_previews_and_failures_publish_nothing() {
 
     assert!(send(&mut project(&base, None), csv, params(false)).error.is_some());
     let open = || project(&base, Some(source.clone()));
-    let checked = send(&mut open(), csv, params(true));
+    let cas = fid_store::BlobStore::open_existing(&path.join(fid_store::layout::BLOBS_DIR)).unwrap();
+    let data = report.to_content_canonical_bytes().unwrap();
+    assert_eq!(cas.put_bytes(&data, fid_store::PutOpts::default()).unwrap().digest(), report.digest);
+    let checked = send(&mut project(&base, None), csv, params(true));
     assert_eq!(checked.outcome, Outcome::DryRun, "{checked:?}");
+    let Some(CValue::Obj(reply)) = &checked.result else { panic!("no preview") };
+    let CValue::Arr(events) = &reply["events"] else { panic!("no events") };
+    assert_eq!(events.len(), 1);
+    let event = fid_bus::handler::Event::from_value(events[0].clone()).unwrap();
+    let CValue::Obj(body) = event.body() else { panic!("no receipt") };
+    assert!(matches!(&body["files"], CValue::Arr(items) if items.len() == 3));
     assert!(!base.join("bracket-01.csv").exists());
     assert!(journal_headers(&path).is_empty());
 
@@ -71,7 +80,7 @@ fn sheet_exports_commit_once_and_previews_and_failures_publish_nothing() {
         ("root", text("root://work")),
         ("name", text("bracket.xlsx")),
     ]);
-    let saved = send(&mut open(), "report.export_spreadsheet@1", workbook);
+    let saved = send(&mut project(&base, None), "report.export_spreadsheet@1", workbook);
     assert_eq!(saved.outcome, Outcome::Committed, "{saved:?}");
     assert_eq!(journal_headers(&path).len(), 2);
     for name in ["bracket-01.csv", "bracket-02.csv", "bracket-meta.json", "bracket.xlsx"] {

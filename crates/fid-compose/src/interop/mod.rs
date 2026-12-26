@@ -111,6 +111,7 @@ pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> R
 
 pub(crate) struct Host {
     pub(crate) sheets: Option<crate::sheet::Source>,
+    pub(crate) project_root: Option<Arc<std::path::PathBuf>>,
     pub(crate) geometry: Arc<dyn fid_geo_cmd::geometry::bus::GeometryHost>,
     pub(crate) roots: Arc<Roots>,
     ids: fid_project_cmd::SharedSource,
@@ -148,6 +149,7 @@ pub(crate) fn register(
         let id = format!("{}@{}", def.id, def.major);
         let host = Host {
             sheets: parts.free.inspection.sheets.clone(),
+            project_root: parts.free.project_root.clone(),
             geometry: Arc::clone(&parts.geometry),
             roots: Arc::clone(&parts.free.roots),
             ids: Arc::clone(&parts.ids),

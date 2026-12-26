@@ -91,6 +91,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.create_report@1",
     "report.remove_block@1",
     "report.remove_page@1",
+    "report.save_report@1",
     "report.save_template@1",
     "NamedViewSaved",
     "NamedViewRenamed",

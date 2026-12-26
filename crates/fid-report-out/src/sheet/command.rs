@@ -283,10 +283,17 @@ pub fn stage(
     sink: &ExportSink<'_>,
     principal: Principal,
     dry: bool,
-) -> Result<(ExportResult, Option<PreparedSheet>), CommandError> {
+) -> Result<(ExportResult, CValue, Option<PreparedSheet>), CommandError> {
     let mut request = Request::parse(command, fields(params)?)?;
     request.dry_run |= dry;
-    request.stage(reports, sink, principal)
+    let renderer = match request.output {
+        Output::Csv(_) => csv::RENDERER,
+        Output::Spreadsheet { .. } => xlsx::RENDERER,
+    };
+    let overwrite = request.overwrite;
+    let (result, batch) = request.stage(reports, sink, principal)?;
+    let event = super::event(command, renderer, &result.report, overwrite, &result.files);
+    Ok((result, event, batch))
 }
 
 /// Until the append succeeds, dropping the closure removes every temporary file.
