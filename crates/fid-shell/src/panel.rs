@@ -591,6 +591,55 @@ impl PanelUi {
         });
     }
 
+    /// Emits a `P-NOCOLOR` locked status chip carrying icon (`glyph`), non-color `pattern`, and
+    /// localized text label (`REQ-VIZ.SHELL.TREE.ELTREE-004`, `VIZ.OVERLAY.STATUS`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn status_chip_with_pattern(
+        &mut self,
+        key: &str,
+        glyph: &str,
+        pattern: &str,
+        text: impl Into<UiLabel>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let clean_glyph = sanitize_untrusted_text(glyph);
+        let clean_pattern = sanitize_untrusted_text(pattern);
+        let combined = format!("{clean_glyph} {clean_text}");
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&combined),
+            (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Status,
+            label: combined,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("icon={clean_glyph}, pattern={clean_pattern}, status={clean_text}"),
+            fg,
+            bg,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            viewport_image: None,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                message_id: label_msg_id,
+                description: Some(format!("icon={clean_glyph}; pattern={clean_pattern}")),
+                role_override: Some(AxRole::StatusChip),
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
     /// Emits a keyboard-focusable action button optionally bound to a registry [`CommandId`],
     /// enforcing the active theme's minimum interactive target size (`REQ-002`).
     pub fn button(&mut self, key: &str, label: impl Into<UiLabel>, command: Option<CommandId>, state: &str) {
@@ -2053,6 +2102,131 @@ impl PanelUi {
         self.push_scope(key);
         self.with_container(container, body);
         self.pop_scope();
+    }
+
+    /// Emits a `TreeItem` container inside a [`Self::tree`], carrying `entity_id`, `selected`,
+    /// `expanded`, `read_only`, optional accessible `description`, and [`AxPositionMeta`], and
+    /// scoping child widgets (status chip, visibility eye, read-only badge, edit actions) under
+    /// `<panel_id>/<key>/...` (`REQ-VIZ.SHELL.TREE.ELTREE-004`..`-006`, `AC-4`, `AC-5`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_tree_item_container(
+        &mut self,
+        key: &str,
+        name: impl Into<UiLabel>,
+        selected: bool,
+        expanded: Option<bool>,
+        read_only: bool,
+        entity_id: &str,
+        description: Option<&str>,
+        position: Option<AxPositionMeta>,
+        state: &str,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let nominal = self.nominal_interactive_row_size(&clean_name);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        if let Some(exp) = expanded {
+            actions.insert(if exp { AxAction::Collapse } else { AxAction::Expand });
+        }
+        let fallback = if selected { "selected" } else { "unselected" };
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::TreeItem,
+            label: clean_name,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: non_empty_state(state, fallback),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            viewport_image: None,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                message_id: label_msg_id,
+                selected: Some(selected),
+                expanded,
+                read_only,
+                entity_id: Some(sanitize_untrusted_text(entity_id)),
+                description: clean_description,
+                position,
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        };
+        self.push_scope(key);
+        self.with_container(container, body);
+        self.pop_scope();
+    }
+
+    /// Emits a registry-bound action button carrying `command`, optional `entity_id`, explicit
+    /// `enabled` flag (`disabled = !enabled`), and optional `description` (used for read-only
+    /// disable reasons in `REQ-VIZ.SHELL.TREE.ELTREE-005` / `AC-4`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_action_button(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        command: CommandId,
+        entity_id: Option<&str>,
+        enabled: bool,
+        description: Option<&str>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        state: &str,
+    ) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let nominal = self.nominal_interactive_row_size(&clean);
+        let (logical_size, physical_size) = if enabled {
+            self.scale_ctx.enforce_interactive_size(nominal)
+        } else {
+            self.scale_ctx.scale_non_interactive_size(nominal)
+        };
+        let mut actions = BTreeSet::new();
+        if enabled {
+            actions.insert(AxAction::Click);
+            actions.insert(AxAction::Focus);
+        }
+        let fallback = if enabled { "enabled" } else { "disabled" };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean,
+            interactive: enabled,
+            keyboard_focusable: enabled,
+            state_summary: non_empty_state(state, fallback),
+            fg: if enabled { fg } else { UiStyleToken::TextMuted },
+            bg,
+            border: Some(if enabled { UiStyleToken::BorderStrong } else { UiStyleToken::BorderSubtle }),
+            decimal_column: None,
+            is_viewport_slot: false,
+            viewport_image: None,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command: Some(command),
+                entity_id: entity_id.map(sanitize_untrusted_text),
+                description: clean_description,
+                message_id: label_msg_id,
+                disabled: !enabled,
+                role_override: Some(AxRole::Button),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
     }
 
     /// Finalizes and returns the root [`UiNode`] display list.

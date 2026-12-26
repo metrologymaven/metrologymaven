@@ -666,6 +666,7 @@ const PANEL_UI_LABEL_METHODS: &[(&str, usize)] = &[
     ("heading", 1),
     ("text", 1),
     ("status_chip", 2),
+    ("status_chip_with_pattern", 3),
     ("button", 1),
     ("button_sized", 1),
     ("viewport_slot", 1),
@@ -680,6 +681,7 @@ const PANEL_UI_LABEL_METHODS: &[(&str, usize)] = &[
     ("table_cell_styled", 1),
     ("ax_action", 1),
     ("ax_action_disabled", 1),
+    ("ax_action_button", 1),
     ("ax_button_described", 1),
     ("ax_value_of_record", 1),
     ("ax_value_of_record_group", 1),
@@ -701,6 +703,7 @@ const PANEL_UI_LABEL_METHODS: &[(&str, usize)] = &[
     ("ax_list_item_described", 1),
     ("ax_live_status", 1),
     ("ax_tree_item", 1),
+    ("ax_tree_item_container", 1),
     ("ax_table_row", 1),
 ];
 
