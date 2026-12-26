@@ -766,6 +766,11 @@ def workbench_page(d):
 <div class="card"><h3>11. Bolt Patterns (PLTZF/FRTZF)</h3><p>Evaluate multi-hole bolt circles and grids for Datum-Locked PLTZF vs floating SE(2) best-fit FRTZF with per-hole MMC bonus and Form 3 CSV export.</p></div>
 <div class="card"><h3>12. GUM vs Monte Carlo</h3><p>Propagate thermal + CMM uncertainty via linear GUM LPU and 4,000-trial seeded Philox Monte Carlo with JCGM 101 validation (<code>fid-kunc</code>).</p></div>
 <div class="card"><h3>13. ISO 14253-1 Risk Lab</h3><p>Compare Simple Acceptance, ISO 14253-1 and ILAC G8 guard bands across global PFA/PFR risk and operating characteristic curves (<code>fid-kdec</code>).</p></div>
+<div class="card"><h3>14. 8-Primitive Fitting Studio</h3><p>Fit 3D lines, planes, 2D/3D circles, spheres, cylinders, cones and ellipses with Gaussian LSQ plus exact MZ, MIC and MCC solvers (<code>fid-fit</code>).</p></div>
+<div class="card"><h3>15. Outlier Filtering &amp; Disclosure</h3><p>Compare N-Sigma, Robust MAD and Rousseeuw-Croux Qn outlier filters with canonical <code>ExclusionRecord</code> impact disclosures (<code>fid-filter</code>).</p></div>
+<div class="card"><h3>16. Geometric Constructions</h3><p>Evaluate intersections, mid-planes, projections and relations with fail-closed singularity detection and canonical digests (<code>fid-construct</code>).</p></div>
+<div class="card"><h3>17. Multi-Method Alignment Lab</h3><p>Compare Classic 3-2-1, Kabsch rigid point-pairs and iterative RPS locked-vector alignment on a 6-pad datum fixture (<code>fid-align-solve</code>).</p></div>
+<div class="card"><h3>18. NURBS Freeform Profile</h3><p>Evaluate B-spline and rational NURBS profiles with exact curvature combs and global Bézier branch-and-bound closest-point inversion (<code>fid-geo-nurbs</code>).</p></div>
 </div>
 </div>
 </section>
@@ -774,13 +779,13 @@ def workbench_page(d):
 <h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
 <p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
 <pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.mesh_inspect","params":{{"preset":"defective_bracket"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.unc_budget","params":{{"preset":"cmm_aluminum","temp_dist":"arcsine"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.decision_risk","params":{{"guard_r":1.0}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
+echo '{{"op":"workbench.primitive_fit","params":{{"primitive":"cone"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.filter_points","params":{{"feature":"circle2","spike_count":4}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.nurbs_eval","params":{{"preset":"airfoil_suction"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, ASME/ISO GD&T, MMC bonus & bolt patterns, GUM+MCM uncertainty, ISO 14253-1 risk, minimum-zone form, SPC and package verification.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n')
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, ASME/ISO GD&T, MMC bonus & bolt patterns, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, outlier filtering, constructions, alignment lab, NURBS freeform profiles, minimum-zone form, SPC and package verification.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n')
 
 
 def not_found(d):

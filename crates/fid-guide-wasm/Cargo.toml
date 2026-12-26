@@ -15,11 +15,14 @@ path = "src/main.rs"
 [dependencies]
 fid-align-solve = { path = "../fid-align-solve" }
 fid-canon = { path = "../fid-canon" }
+fid-construct = { path = "../fid-construct" }
+fid-filter = { path = "../fid-filter" }
 fid-fit = { path = "../fid-fit" }
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 fid-kci = { path = "../fid-kci" }
