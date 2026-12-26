@@ -29,6 +29,7 @@ disallowed-methods = [
     { path = "fid_num::red::dot", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_num::red::mean", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_num::red::norm2", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_num::red::reduce_tree", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_num::red::sum", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_num::red::sum_sq", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_num::rng::Cursor::uniform_f64", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
