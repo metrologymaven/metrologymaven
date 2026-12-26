@@ -326,6 +326,7 @@ impl PassCache {
 
 pub(super) struct Surface {
     pub draw: Draw,
+    pub(crate) wgpu_backend: g::Backend,
     pub quality: Quality,
     pub tier: CapabilityTier,
     pub visibility: culling::Visibility,

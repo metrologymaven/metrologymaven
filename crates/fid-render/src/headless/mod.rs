@@ -154,6 +154,7 @@ impl Renderer {
             outputs: FRAME_TARGETS.to_vec(),
             run: Box::new(pass::Surface {
                 draw,
+                wgpu_backend: self.graph.adapter_info().backend,
                 quality,
                 tier: self.tier,
                 visibility: visibility.clone(),

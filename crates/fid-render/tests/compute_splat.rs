@@ -5,13 +5,13 @@
 
 use fid_render::{
     frame::tier::PointRasterPath as Path,
-    headless::Renderer,
+    headless::{Options, Renderer},
     lod::{attr::*, raster::*},
 };
 use fid_render_oracle::{fixtures::ortho, raster};
 use fid_uuid::Uuid;
 use fid_view_state::{
-    draw::{Scene, Sprite},
+    draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex},
     state::{ClipPlane, Projection},
 };
 
@@ -306,4 +306,61 @@ fn gpu_compute_resolve_and_renderer_point_cache_parity_when_adapter_present() {
             }
         }
     }
+}
+
+#[test]
+fn gpu_multi_cluster_indirect_mesh_renders_and_caches_when_adapter_present() {
+    let Ok(mut renderer) = Renderer::new(true) else {
+        return;
+    };
+    // 13 x 10 quads = 260 triangles -> 3 meshlet clusters (groups = 3 > 1),
+    // exercising both the indirect dispatch path (and DX12 per-cluster fallback)
+    // and PassCache meshlet cluster reuse across frames.
+    let cols = 13usize;
+    let rows = 10usize;
+    let mut vertices = Vec::with_capacity((cols + 1) * (rows + 1));
+    for r in 0..=rows {
+        let y = -1.0 + 2.0 * (r as f64) / (rows as f64);
+        for c in 0..=cols {
+            let x = -1.0 + 2.0 * (c as f64) / (cols as f64);
+            vertices.push(Vertex::at([x, y, 0.0], [0.0, 0.0, 1.0]));
+        }
+    }
+    let mut triangles = Vec::with_capacity(cols * rows * 2);
+    let stride = (cols + 1) as u32;
+    let mut sub_id = 0u32;
+    for r in 0..rows as u32 {
+        for c in 0..cols as u32 {
+            let a = r * stride + c;
+            let b = a + 1;
+            let d = (r + 1) * stride + c;
+            let e = d + 1;
+            triangles.push(Triangle { id: [41, sub_id], corners: [a, b, e], colour: [0.3, 0.6, 0.85] });
+            sub_id += 1;
+            triangles.push(Triangle { id: [41, sub_id], corners: [a, e, d], colour: [0.3, 0.6, 0.85] });
+            sub_id += 1;
+        }
+    }
+    assert_eq!(triangles.len(), 260);
+    let scene = Scene {
+        meshes: vec![Mesh {
+            entity: Uuid::from_u128(41),
+            vertices,
+            triangles,
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        }],
+        points: vec![],
+    };
+    let view = ortho(96, 96);
+    let opts = Options { force_software: true, ..Options::default() };
+
+    let first = renderer.render(&scene, &view, [96, 96], opts).unwrap();
+    let second = renderer.render(&scene, &view, [96, 96], opts).unwrap();
+    assert_eq!(first.stats.tri_total, 260);
+    assert!(first.stats.tri_displayed > 0, "expected visible multi-cluster triangles");
+    assert!(first.ids.iter().any(|&[rid, _]| rid == 41), "expected entity 41 in rendered ID buffer");
+    assert_eq!(second.ids, first.ids, "cached 2nd frame IDs diverged");
+    assert_eq!(second.rgba, first.rgba, "cached 2nd frame RGBA diverged");
 }

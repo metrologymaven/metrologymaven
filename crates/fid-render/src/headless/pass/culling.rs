@@ -85,6 +85,19 @@ fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
     }
 }
 
+/// Returns whether indirect cluster draws may be submitted via
+/// `RenderPass::multi_draw_indexed_indirect`.
+///
+/// Work around an upstream `wgpu-core 27.0.3` D3D12 indirect-validation stride bug:
+/// `indirect_validation/draw.rs` allocates 32-byte entries on `Backend::Dx12`
+/// (20-byte `DrawIndexedIndirectArgs` + 12-byte D3D12 special constants), while
+/// `command/render.rs::multi_draw_indirect` asserts 20-byte spacing whenever
+/// `count > 1`, panicking on both hardware DX12 and Windows WARP
+/// (`Backend::Software` backed by `wgpu::Backend::Dx12`).
+pub(super) fn use_multi_draw_indexed_indirect(backend: g::Backend, groups: usize) -> bool {
+    groups > 1 && backend != g::Backend::Dx12
+}
+
 pub(super) fn record(
     ctx: &mut PassContext<'_>,
     surface: &Surface,
@@ -164,7 +177,13 @@ pub(super) fn record(
         });
         upload.bind(&mut rp, d, pipelines);
         rp.set_index_buffer(index_buf.slice(..), g::IndexFormat::Uint32);
-        rp.multi_draw_indexed_indirect(&draws, 0, groups as u32);
+        if use_multi_draw_indexed_indirect(surface.wgpu_backend, groups) {
+            rp.multi_draw_indexed_indirect(&draws, 0, groups as u32);
+        } else {
+            for k in 0..groups {
+                rp.draw_indexed_indirect(&draws, k as u64 * 20);
+            }
+        }
         drop(rp);
         surface.visibility.borrow_mut().push((hits, clusters.iter().map(|c| c.draw[1] / 3).collect()));
     }
@@ -257,5 +276,21 @@ mod tests {
             let _ = cache.clusters_for(Some((Digest::from_bytes(bytes), false, 0)), &verts_a);
         }
         assert!(cache.meshlet_clusters.len() <= 64);
+    }
+
+    #[test]
+    fn use_multi_draw_indexed_indirect_excludes_dx12_and_trivial_counts() {
+        for groups in [0usize, 1, 2, 16] {
+            assert!(
+                !use_multi_draw_indexed_indirect(g::Backend::Dx12, groups),
+                "DX12 (hardware and Windows WARP) must fall back to per-cluster draw_indexed_indirect"
+            );
+        }
+        for backend in [g::Backend::Vulkan, g::Backend::Metal, g::Backend::Gl, g::Backend::BrowserWebGpu] {
+            assert!(!use_multi_draw_indexed_indirect(backend, 0));
+            assert!(!use_multi_draw_indexed_indirect(backend, 1));
+            assert!(use_multi_draw_indexed_indirect(backend, 2));
+            assert!(use_multi_draw_indexed_indirect(backend, 16));
+        }
     }
 }
