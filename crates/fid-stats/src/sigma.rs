@@ -72,6 +72,10 @@ fn pooled_sd(stats: &SubgroupStats) -> Result<f64, StatsError> {
         if scale == 0.0 {
             return Ok(0.0);
         }
+        // Changing only the exponent avoids rounding both the division
+        // and the subsequent rescaling. Subnormals use the smallest normal.
+        let exponent = scale.to_bits() & 0x7ff0_0000_0000_0000;
+        let scale = if exponent == 0 { f64::MIN_POSITIVE } else { f64::from_bits(exponent) };
         for (term, &sd) in terms.iter_mut().zip(&stats.sds) {
             let x = sd / scale;
             *term = weight * (x * x);

@@ -94,11 +94,17 @@ fn a_single_observation_has_no_moving_range_but_two_identical_values_have_zero_s
 
 #[test]
 fn tiny_representable_spreads_survive_squaring_and_pooling() {
-    for d in [1e-200, 1e-160] {
-        let groups = stats(&[-d, 0., d, 0., 0., 0.], SubgroupMode::FixedSize(3));
-        assert_eq!(groups.sds(), &[d, 0.]);
+    // Independently rounded from 100-digit decimal arithmetic on the exact
+    // binary64 inputs: sqrt((a^2 + b^2) / 2). SIGMA AC-3 permits one ULP.
+    for (a, b, expected) in [
+        (1e-200, 0., 0x1661_51f6_8876_f410),
+        (1e-160, 0., 0x1eaf_cfe7_6481_c4b2),
+        (8.7e-199, 7e-199, 0x16ce_3834_2fc6_dfad),
+    ] {
+        let groups = stats(&[-a, 0., a, -b, 0., b], SubgroupMode::FixedSize(3));
+        assert_eq!(groups.sds(), &[a, b]);
         let pooled = estimate(&groups, "pooled_sd@1").unwrap();
-        assert_eq!(pooled.sigma, d * sqrt(0.5).unwrap());
+        assert!(pooled.sigma.to_bits().abs_diff(expected) <= 1);
     }
 }
 
