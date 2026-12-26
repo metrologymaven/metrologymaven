@@ -73,8 +73,15 @@ details ul{margin:8px 0 4px}
 code{font-family:var(--mono);font-size:.92em;background:var(--paper);border:1px solid var(--rule);padding:0 4px}
 pre{font-family:var(--mono);font-size:13.5px;background:var(--paper);border:1px solid var(--rule);padding:12px;overflow-x:auto;margin:0}
 footer.foot{border-top:1.5px solid var(--ink);background:var(--sheet);font-size:14px;color:var(--ink-2)}
-footer.foot .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between;padding-block:18px}
+footer.foot .wrap{display:flex;flex-direction:column;gap:16px;padding-block:22px}
+.foot-cols{display:grid;gap:16px 24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+.foot-col{display:flex;flex-direction:column;gap:6px}
+.foot-h{font:700 12px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink);margin:0}
+.foot-links{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.foot-base{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between;border-top:1px solid var(--rule);padding-top:14px;font-size:13px}
 footer.foot a{color:var(--ink-2)}
+.foot-links a{text-decoration:none}
+.foot-links a:hover,.foot-base a:hover{color:var(--ruby);text-decoration:underline}
 .lab{display:flex;flex-direction:column;gap:14px}
 .lab-bar,.lab-controls,.tier-filter{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .lab-btn{font:600 13px var(--sans);padding:7px 11px;border:1.5px solid var(--ink);background:var(--sheet);color:var(--ink);cursor:pointer}

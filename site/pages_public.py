@@ -846,3 +846,229 @@ def glossary_page(d: dict, h: dict):
 </section>
 {"".join(sections)}"""
     return page("/glossary/", "Metrology Glossary", f"Clean-room glossary of {len(GLOSSARY_TERMS)} dimensional metrology, GD&T, uncertainty, MSA, calibration, and cryptographic provenance terms linked to live WASM tools.", body, d)
+
+
+WORKBENCH_DIRECTORY = [
+    ("Inspection & FAI", [
+        ("inspect", "1. Part Inspection & PDF/ZIP Reports"),
+        ("form", "3. Minimum-Zone Form & SPC"),
+        ("verify", "4. Zero-Upload Package Verifier"),
+        ("fai", "23. AS9102 / PPAP 50-Balloon FAI Pack"),
+    ]),
+    ("3D Scan & Mesh", [
+        ("scan", "2. 3D Scan-to-CAD + SE(3) ICP"),
+        ("mesh", "5. STL / OBJ Mesh Audit"),
+        ("section", "6. 3D Cross-Section Slicer + DXF"),
+        ("edge", "7. Trim-Edge & Burr Lab (D-028)"),
+        ("poly", "8. Point-Cloud → Mesh Polygonizer"),
+        ("multireg", "34. Multi-Scan Global Registration"),
+        ("select", "35. 3D Point-Cloud Selection Algebra"),
+    ]),
+    ("GD&T & Uncertainty", [
+        ("dmt", "9. ASME vs ISO GD&T Dialect (DMT)"),
+        ("fcf", "10. FCF & MMC Bonus"),
+        ("pattern", "11. Bolt Patterns (PLTZF / FRTZF)"),
+        ("unc", "12. GUM vs Philox Monte Carlo"),
+        ("risk", "13. ISO 14253-1 Decision Risk Lab"),
+    ]),
+    ("Geometry & Alignment", [
+        ("primitives", "14. 8-Primitive Fitting Studio"),
+        ("filter", "15. Outlier Filtering & Disclosure"),
+        ("construct", "16. Geometric Constructions"),
+        ("align", "17. 3-2-1 / Kabsch / RPS Alignment Lab"),
+        ("nurbs", "18. NURBS Freeform Profile"),
+        ("cadexport", "36. Bounded CAD Export Planner"),
+    ]),
+    ("Kernel, QIF & Replay", [
+        ("kernel", "19. Kernel Registry & KCI Console"),
+        ("qif", "20. QIF 3.0 XML Security Audit"),
+        ("replay", "21. REP-1 Replay Equivalence Diff"),
+        ("units", "22. KNP-1 Rounding & ISO 286 Fits"),
+        ("solv", "37. Deterministic NLLS & Multi-Start Lab"),
+        ("hal", "38. Device HAL IDL & Health FSM"),
+    ]),
+    ("Crypto & Governance", [
+        ("dsse", "24. DSSE v1.0 Cryptographic Signatures"),
+        ("chain", "25. Journal Hash-Chain Auditor"),
+        ("profile", "26. Regulated Governance Profiles"),
+        ("uuid", "27. QIF UUIDv5 / QPId Generator"),
+        ("vocab", "28. Metrology Claim & Vocabulary Audit"),
+    ]),
+    ("Shop-Floor MSA & Cal", [
+        ("msa", "29. Gage R&R (Two-Way ANOVA & X-bar/R)"),
+        ("bias", "30. Gage Bias & Linearity"),
+        ("thermal", "31. ISO 1 Thermal Expansion (20 deg C)"),
+        ("cmm10360", "32. CMM ISO 10360-2 E0,MPE"),
+        ("stackup", "33. 1D Tolerance Stack-Up (WC / RSS / MC)"),
+    ]),
+    ("Precision Calculators", [
+        ("thread", "39. 3-Wire Thread Pitch Diameter & Vogel"),
+        ("surface", "40. Surface Roughness & ISO 16610-21 Filter"),
+        ("taper", "41. Taper Over-Two-Balls & Sine Bar"),
+        ("nonnormal", "42. Non-Normal GD&T Capability (Weibull)"),
+        ("sampling", "43. CMM Sampling, Nyquist & Stylus Dilation"),
+    ]),
+]
+
+
+def sitemap_page(d: dict, h: dict):
+    e, fcf, page = h["e"], h["fcf"], h["page"]
+    ws = d["workspace_crates"]
+    apps = h["APPS"]
+    topics = d["topics"]
+    wb_count = sum(len(tabs) for _, tabs in WORKBENCH_DIRECTORY)
+
+    page_groups = [
+        ("Core & Getting Started", [
+            ("/", "Home", "Open-source dimensional metrology overview, live WASM highlights, and project numbers."),
+            ("/guide/workbench/", f"Live Workbench ({wb_count} Tools)", "Zero-upload browser WASM workspace with 43 tools, Ctrl+K palette, 4 themes, JSON runner, diff, and session history."),
+            ("/quickstart/", "CLI & MCP Quickstart", "Build core binaries, run fid-slice, verify packages offline, and call the D0 JSON kernel."),
+            ("/benchmarks/", "North Star Benchmarks (D-056)", "Zero-human Floors vs Moonshots scoreboard with sub-picometre analytical oracles."),
+        ]),
+        ("Four Apps on One Core", [
+            ("/apps/", "App Family Overview", "Four focused metrology apps sharing one deterministic math kernel and QIF-native data model."),
+        ] + [
+            (f"/apps/{a['slug']}/", f"Metrology Maven {a['name']} ({a['phase']})", a["workflow"])
+            for a in apps
+        ]),
+        ("Architecture, Formats, Trust & Reference", [
+            ("/how-it-works/", "How It Works", "Spec tree workflow, five-layer architecture, and H1/H2/H3 runtime controls."),
+            ("/crates/", f"Crate Atlas ({ws['total']} Crates)", f"Auto-generated map of all {ws['total']} workspace crates across {len(ws['ordered_layers'])} ordered layers and {ws['wasm_total_count']} browser WASM crates."),
+            ("/formats/", "Open Formats Matrix", "12 open metrology, CAD, mesh, point-cloud, report, and package formats plus live IO.* progress."),
+            ("/trust/", "Trust & Provenance", "D0/D1/D2/D3/N determinism, Principle C2, KNP-1, DSSE v1.0, hash-chained journal, and H1/H2/H3 gates."),
+            ("/mcp/", "AI Agents & MCP Guide", "Shared CLI/MCP command registry, 11 side-effect classes, never-projected M1/S1/A0 rules, and AUTO/AGENT progress."),
+            ("/glossary/", f"Metrology Glossary ({len(GLOSSARY_TERMS)} Terms)", "Clean-room dimensional metrology definitions cross-linked to live WASM tools and Field Guide chapters."),
+        ]),
+        ("Project Governance & Directory", [
+            ("/guide/", f"Executable Field Guide ({len(topics)} Chapters)", "Interactive kernel labs and the 0.1 nm to 100 m Dimensional Metrology Field Map (D-054)."),
+            ("/status/", "Live Project Status", "Generated domain-by-domain spec tree, workflow inventory coverage, and open decisions."),
+            ("/roadmap/", "Phase Roadmap", "Phase sequence from P0 foundations through P4 calibration labs and ecosystem."),
+            ("/contribute/", "Contribute", "Self-service guide for building Rust leaves, expanding spec nodes, and adding fixtures."),
+            ("/company/", "Company & Open-Core Boundary", "MIT/Apache-2.0 open core vs commercial products boundary (D-036, D-053)."),
+            ("/sitemap/", "Site Directory", "Human-readable map of every static page, Field Guide chapter, and Workbench tool."),
+        ]),
+    ]
+
+    pg_cards = []
+    for gtitle, entries in page_groups:
+        lis = "".join(
+            f'<li><a href="{e(u)}"><b>{e(t)}</b></a> — <span class="muted">{e(desc)}</span></li>'
+            for u, t, desc in entries
+        )
+        pg_cards.append(f'<div class="card"><h3>{e(gtitle)}</h3><ul class="clean">{lis}</ul></div>')
+
+    ch_rows = "".join(
+        f'<tr><td class="n">{t["order"]:02d}</td><td><a href="/guide/{e(t["slug"])}/"><b>{e(t["title"])}</b></a></td>'
+        f'<td class="mono">{e(t["phase"])}</td><td class="mono"><small>{e(", ".join(t.get("crates", [])) or "spec tree")}</small></td></tr>'
+        for t in topics
+    )
+
+    wb_cards = []
+    for cat_name, tabs in WORKBENCH_DIRECTORY:
+        lis = "".join(
+            f'<li><a href="/guide/workbench/#{e(tid)}">{e(lbl)}</a> <span class="mono muted">#{e(tid)}</span></li>'
+            for tid, lbl in tabs
+        )
+        wb_cards.append(f'<div class="card"><span class="tag">{len(tabs)} tools</span><h3>{e(cat_name)}</h3><ul class="clean">{lis}</ul></div>')
+
+    total_pages = sum(len(entries) for _, entries in page_groups) + len(topics) + 1  # +1 for /404
+    body = f"""
+<section class="hero">
+{fcf("§", "SITEMAP", f"{total_pages} PAGES", f"{wb_count} LIVE TOOLS")}
+<h1>Site Directory &amp; Full Index</h1>
+<p class="lead">Every public page, Executable Field Guide chapter, and Live Browser Workbench tool in one zero-JavaScript directory. Machine-readable endpoints: <a href="/sitemap.xml"><code>sitemap.xml</code></a> · <a href="/search-index.json"><code>search-index.json</code></a>.</p>
+<div class="stats">
+<div class="stat"><b>{total_pages}</b><small>built HTML pages</small></div>
+<div class="stat"><b>{wb_count}</b><small>live browser WASM tools</small></div>
+<div class="stat"><b>{len(topics)}</b><small>Executable Field Guide chapters</small></div>
+<div class="stat"><b>{len(GLOSSARY_TERMS)}</b><small>clean-room glossary terms</small></div>
+</div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (Ctrl+K searches everything) →</a><a class="btn" href="/crates/">Crate Atlas</a><a class="btn" href="/glossary/">Glossary</a></div>
+</section>
+<section class="sheet" aria-labelledby="sm-pages-h">
+{fcf("1", "PUBLIC PAGES", "ZERO JS OUTSIDE /GUIDE/")}
+<h2 id="sm-pages-h">All site sections &amp; reference pages</h2>
+<div class="two">{"".join(pg_cards)}</div>
+</section>
+<section class="sheet" aria-labelledby="sm-guide-h">
+{fcf("2", "FIELD GUIDE", f"{len(topics)} CHAPTERS")}
+<h2 id="sm-guide-h">All {len(topics)} Executable Field Guide chapters</h2>
+<div class="tbl"><table><thead><tr><th>#</th><th>Chapter</th><th>Phase</th><th>Backed By Crates</th></tr></thead><tbody>{ch_rows}</tbody></table></div>
+</section>
+<section class="sheet" aria-labelledby="sm-wb-h">
+{fcf("3", "LIVE WORKBENCH", f"{wb_count} TOOLS · 8 DISCIPLINES")}
+<h2 id="sm-wb-h">All {wb_count} Live Browser Workbench tools</h2>
+<div class="grid">{"".join(wb_cards)}</div>
+<p class="muted">Zero JavaScript on this page (<code>script-src 'none'</code>). Press <code>Ctrl+K</code> or <code>/</code> inside the <a href="/guide/workbench/">Live Workbench</a> to jump across all {wb_count} tools, {len(topics)} chapters, {len(GLOSSARY_TERMS)} glossary terms, and public pages.</p>
+</section>"""
+    return page("/sitemap/", "Site Directory", f"Complete directory of all {total_pages} pages, {len(topics)} Executable Field Guide chapters, and {wb_count} Live Browser Workbench tools on Metrology Maven.", body, d)
+
+
+def build_search_index(d: dict, apps: list[dict]) -> dict:
+    """Build deterministic prefix-agnostic search-index/v1 JSON for Ctrl+K cross-site search.
+
+    Every `url` is relative to site root (no leading `/`) so clients under any mount prefix
+    (`/` or `/mirror/site/`) can join it with the directory of `data-search-index`.
+    """
+    ws = d["workspace_crates"]
+    items: list[dict] = [
+        {"title": "Home — Metrology Maven", "url": "./", "kind": "Page",
+         "keywords": "home open source dimensional metrology overview wasm quickstart benchmarks"},
+        {"title": "North Star Benchmarks (D-056)", "url": "benchmarks/", "kind": "Page",
+         "keywords": "benchmarks scoreboard floors moonshots fid-northstar oracles performance contrast wcag"},
+        {"title": "CLI, Verifier & MCP Quickstart", "url": "quickstart/", "kind": "Page",
+         "keywords": "quickstart cli install build fid-slice fid-verify fid-guide-wasm fid-mcp commands"},
+        {"title": "Executable Metrology Field Guide", "url": "guide/", "kind": "Page",
+         "keywords": "field guide chapters interactive wasm labs field map d-054"},
+        {"title": "App Family (Report, Inspect, Probe, Network)", "url": "apps/", "kind": "Page",
+         "keywords": "apps report inspect probe network shared core"},
+        {"title": "How Metrology Maven Is Built", "url": "how-it-works/", "kind": "Page",
+         "keywords": "architecture spec tree five layers runtime safety provenance d-052"},
+        {"title": f"Workspace Crate & Layer Atlas ({ws['total']} Crates)", "url": "crates/", "kind": "Page",
+         "keywords": "crates layers.toml rust workspace dependencies fid-clarabel wasm closure atlas"},
+        {"title": "Open Formats & Interoperability Matrix", "url": "formats/", "kind": "Page",
+         "keywords": "formats qif 3.0 step ap242 iges stl obj e57 las dmis dxf r12 as9102 pdf 1.7 zip io"},
+        {"title": "Trust, Determinism & Provenance", "url": "trust/", "kind": "Page",
+         "keywords": "trust provenance determinism d0 d1 d2 d3 knp-1 dsse hash chain h1 h2 h3 fid-verify fid-profile"},
+        {"title": "AI Agent & MCP Automation Guide", "url": "mcp/", "kind": "Page",
+         "keywords": "mcp ai agents side effect classes r0 r1 i1 w1 w2 w3 x1 d1 m1 s1 a0 motion_tool_forbidden mcpbus"},
+        {"title": f"Dimensional Metrology Glossary ({len(GLOSSARY_TERMS)} Terms)", "url": "glossary/", "kind": "Page",
+         "keywords": "glossary definitions terms gdt uncertainty msa calibration standards"},
+        {"title": "Live Project Status", "url": "status/", "kind": "Page",
+         "keywords": "status domains spec leaves built open decisions coverage"},
+        {"title": "Phase Roadmap (P0–P4)", "url": "roadmap/", "kind": "Page",
+         "keywords": "roadmap phases p0 p1a p1b p2 p3 p4 launch-1 milestone"},
+        {"title": "Contribute to Metrology Maven", "url": "contribute/", "kind": "Page",
+         "keywords": "contribute pull requests rust leaves spec nodes fixtures dco"},
+        {"title": "Company & Open-Core Boundary (D-053)", "url": "company/", "kind": "Page",
+         "keywords": "company open core mit apache commercial boundary d-036 d-053"},
+        {"title": "Site Directory & Full Sitemap", "url": "sitemap/", "kind": "Page",
+         "keywords": "sitemap directory all pages chapters tools index"},
+    ]
+    for a in apps:
+        items.append({
+            "title": f"Metrology Maven {a['name']} ({a['phase']})",
+            "url": f"apps/{a['slug']}/",
+            "kind": "App",
+            "keywords": f"app {a['slug']} {a['phase']} {a['workflow']} {' '.join(a['domains'])}".lower(),
+        })
+    for t in d["topics"]:
+        items.append({
+            "title": f"Ch. {t['order']:02d}: {t['title']}",
+            "url": f"guide/{t['slug']}/",
+            "kind": "Field Guide",
+            "keywords": f"chapter {t['slug']} {t['phase']} {t['subtitle']} {' '.join(t.get('crates', []))}".lower(),
+        })
+    for g in sorted(GLOSSARY_TERMS, key=lambda x: x["term"].upper()):
+        items.append({
+            "title": g["term"],
+            "url": f"glossary/#{g['id']}",
+            "kind": "Glossary",
+            "keywords": f"glossary {g['id']} {g['category']} {g['standard_ref']} {g['workbench_tab'] or ''}".lower(),
+        })
+    return {
+        "schema": "search-index/v1",
+        "site_revision": d["rev"],
+        "items": items,
+    }
+

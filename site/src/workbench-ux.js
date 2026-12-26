@@ -5,10 +5,77 @@
  * 4. Pin Snapshot & Side-by-Side Diff Comparator (live field-by-field numeric delta)
  * 5. RAM-Local Session History & Replay Tray (last 25 calls, zero persistence/upload)
  * 6. "?" Keyboard Shortcuts Dialog
- * Strict CSP (`style-src 'self'`, zero inline style writes, zero third-party URLs).
+ * Strict CSP (style-src 'self', zero inline style writes, zero third-party URLs).
  */
 (function () {
   "use strict";
+
+  /**
+   * Checks that url is a strictly same-origin relative URL with no ASCII/C1 control chars,
+   * whitespace, backslashes, or non-http(s) scheme under both Node and WHATWG URL parsing.
+   */
+  function isSafeRelativeUrl(url) {
+    if (typeof url !== "string" || url.length === 0) return false;
+    if (url !== url.trim()) return false;
+    if (/[\u0000-\u0020\u007f-\u009f\\]/.test(url)) return false;
+    if (url.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(url)) return false;
+    if (!/^(?:\.\.?\/)*[A-Za-z0-9._~/?#&=%+-]+$|^(?:\.\.?\/)+$/.test(url)) return false;
+    const withoutRel = url.replace(/^(?:\.\.?\/)+/, "");
+    if ((withoutRel !== url && withoutRel.startsWith("/")) || /^[a-z][a-z0-9+.-]*:/i.test(withoutRel)) return false;
+    if (typeof window !== "undefined" && window.location && window.location.href) {
+      try {
+        const resolved = new URL(url, window.location.href);
+        if (resolved.origin !== window.location.origin) return false;
+        if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return false;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Resolves a prefix-agnostic site-root relative entry from search-index.json (e.g. "crates/"
+   * or "glossary/#dsse-envelope") against the directory prefix of searchIdxUrl (e.g. "../../"
+   * on /guide/workbench/), so navigation works identically under / and /mirror/site/ and can
+   * never escape the mount prefix via literal or percent-encoded dot segments.
+   */
+  function resolveSearchEntryUrl(rawUrl, searchIdxUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.length === 0) return null;
+    if (rawUrl !== rawUrl.trim()) return null;
+    if (/[\u0000-\u0020\u007f-\u009f\\]/.test(rawUrl)) return null;
+    if (rawUrl.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(rawUrl)) return null;
+    const clean = rawUrl.replace(/^(?:\.\/)+/, "");
+    if (clean.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(clean)) return null;
+    const pathOnly = clean.split(/[?#]/, 1)[0];
+    if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(pathOnly)) return null;
+    let basePrefix = "";
+    if (typeof searchIdxUrl === "string" && searchIdxUrl.length > 0) {
+      if (!isSafeRelativeUrl(searchIdxUrl)) return null;
+      const idxPath = searchIdxUrl.split(/[?#]/, 1)[0];
+      const slash = idxPath.lastIndexOf("/");
+      basePrefix = slash >= 0 ? idxPath.slice(0, slash + 1) : "";
+    }
+    const joined = (basePrefix + clean) || "./";
+    if (!isSafeRelativeUrl(joined)) return null;
+    if (typeof window !== "undefined" && window.location && window.location.href) {
+      try {
+        const baseDir = new URL(basePrefix || "./", window.location.href);
+        const resolved = new URL(joined, window.location.href);
+        const prefixPath = baseDir.pathname.endsWith("/") ? baseDir.pathname : (baseDir.pathname + "/");
+        if (resolved.origin !== baseDir.origin) return null;
+        if (!resolved.pathname.startsWith(prefixPath)) return null;
+      } catch (_) {
+        return null;
+      }
+    }
+    return { url: joined, displayUrl: "/" + clean };
+  }
+
+  if (typeof module === "object" && module.exports) {
+    module.exports = { isSafeRelativeUrl, resolveSearchEntryUrl };
+  }
 
   const wb = typeof window !== "undefined" ? window.MMWorkbench : null;
   if (!wb || typeof wb.registerPlatformUx !== "function") return;
@@ -121,28 +188,6 @@
     return a === b ? "same" : "changed";
   }
 
-  /**
-   * Validates that `url` is a strictly same-origin relative URL with no ASCII control chars,
-   * leading/trailing whitespace, backslashes, or non-http(s) scheme under WHATWG URL parsing.
-   */
-  function isSafeRelativeUrl(url) {
-    if (typeof url !== "string" || url.length === 0) return false;
-    if (url !== url.trim()) return false;
-    if (/[\u0000-\u001f\u007f\\]/.test(url)) return false;
-    if (url.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(url)) return false;
-    if (typeof window !== "undefined" && window.location && window.location.href) {
-      try {
-        const resolved = new URL(url, window.location.href);
-        if (resolved.origin !== window.location.origin) return false;
-        if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return false;
-        return true;
-      } catch (_) {
-        return false;
-      }
-    }
-    return /^(?:\.{0,2}\/)?[A-Za-z0-9._~/?#&=%+-]+$/.test(url);
-  }
-
   function snapshotJson(obj) {
     try {
       return JSON.stringify(obj, null, 2);
@@ -173,19 +218,42 @@
     let activeModal = null;
     let savedFocus = null;
 
-    wb.setExtraSearchEntries = function setExtraSearchEntries(entries) {
+    const searchIdxUrl = ctx.root.getAttribute("data-search-index") || "";
+
+    function applyExtraSearchEntries(entries, allowRootRelative) {
       if (!Array.isArray(entries)) return;
-      extraSearchEntries = entries.filter((e) => e && typeof e.title === "string" && isSafeRelativeUrl(e.url));
+      const out = [];
+      for (const e of entries) {
+        if (!e || typeof e.title !== "string") continue;
+        if (allowRootRelative && typeof e.url === "string" && e.url.startsWith("/")) {
+          if (isSafeRelativeUrl(e.url)) {
+            out.push({ title: e.title, url: e.url, displayUrl: e.displayUrl || e.url, kind: e.kind, keywords: e.keywords });
+          }
+          continue;
+        }
+        const res = resolveSearchEntryUrl(e.url, searchIdxUrl);
+        if (res) {
+          out.push({ title: e.title, url: res.url, displayUrl: e.displayUrl || res.displayUrl, kind: e.kind, keywords: e.keywords });
+        }
+      }
+      extraSearchEntries = out;
+      if (activeModal === "cmdk") renderCmdkList();
+    }
+
+    wb.setExtraSearchEntries = function setExtraSearchEntries(entries, opts) {
+      const allowRoot = opts && typeof opts.allowRootRelative === "boolean"
+        ? opts.allowRootRelative
+        : !(searchIdxUrl && !searchIdxUrl.startsWith("/"));
+      applyExtraSearchEntries(entries, allowRoot);
     };
 
     // Optional same-origin search-index.json preload (enabled when site/build.py stamps data-search-index).
-    const searchIdxUrl = ctx.root.getAttribute("data-search-index");
     if (searchIdxUrl && isSafeRelativeUrl(searchIdxUrl) && typeof fetch === "function") {
       fetch(searchIdxUrl)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data && Array.isArray(data.items)) {
-            wb.setExtraSearchEntries(data.items);
+            applyExtraSearchEntries(data.items, false);
           }
         })
         .catch(() => { /* optional progressive enhancement */ });
@@ -208,7 +276,7 @@
       type: "button",
       className: "wb-mini-btn",
       id: "wb-open-cmdk",
-      textContent: "Search Tools (Ctrl+K)",
+      textContent: "Search Site & Tools (Ctrl+K)",
       onclick: () => openCmdk(),
     });
 
@@ -646,16 +714,16 @@
       type: "search",
       id: "wb-cmdk-input",
       className: "wb-cmdk-input",
-      placeholder: "Jump to any of 43 Workbench tools, ops, or disciplines (e.g. thread, icp, dsse, msa)...",
+      placeholder: "Search 43 Workbench tools, 10 Field Guide chapters, 38 glossary terms, or site pages...",
       autocomplete: "off",
       role: "combobox",
       "aria-autocomplete": "list",
       "aria-expanded": "true",
       "aria-controls": "wb-cmdk-list",
-      "aria-label": "Search Workbench tools and site pages",
+      "aria-label": "Search Workbench tools, Field Guide chapters, glossary terms, and site pages",
     });
-    const cmdkList = el("ul", { className: "wb-cmdk-list", id: "wb-cmdk-list", role: "listbox", "aria-label": "Matching tools" });
-    const cmdkEmpty = el("p", { className: "muted", id: "wb-cmdk-empty", textContent: "No matching Workbench tools found." });
+    const cmdkList = el("ul", { className: "wb-cmdk-list", id: "wb-cmdk-list", role: "listbox", "aria-label": "Matching tools and site pages" });
+    const cmdkEmpty = el("p", { className: "muted", id: "wb-cmdk-empty", textContent: "No matching tools, chapters, or pages found." });
     cmdkEmpty.hidden = true;
     const cmdkCount = el("span", { className: "wb-cat-lbl", id: "wb-cmdk-count", textContent: "" });
     let cmdkResults = [];
@@ -675,12 +743,13 @@
         });
       }
       for (const ex of extraSearchEntries) {
+        const shown = ex.displayUrl || ex.url;
         items.push({
           kind: "url",
           url: ex.url,
           title: ex.title,
-          meta: (ex.kind || "Page") + " \u00b7 " + ex.url,
-          haystack: (ex.title + " " + (ex.keywords || "") + " " + (ex.kind || "") + " " + ex.url).toLowerCase(),
+          meta: (ex.kind || "Page") + " \u00b7 " + shown,
+          haystack: (ex.title + " " + (ex.keywords || "") + " " + (ex.kind || "") + " " + shown).toLowerCase(),
         });
       }
       return items;
@@ -779,7 +848,7 @@
 
     const cmdkDialog = el("div", { className: "wb-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-cmdk-title" }, [
       el("div", { className: "wb-drawer-head" }, [
-        el("strong", { id: "wb-cmdk-title", textContent: "Command Palette (43 Workbench Tools)" }),
+        el("strong", { id: "wb-cmdk-title", textContent: "Command Palette (43 Tools + Site Index)" }),
         el("div", { className: "wb-util-group" }, [
           cmdkCount,
           el("button", {
@@ -807,7 +876,7 @@
     helpWrap.hidden = true;
     const helpCloseBtn = el("button", { type: "button", className: "wb-mini-btn", id: "wb-help-close", textContent: "Close (Esc)", onclick: () => closeModals() });
     const shortcuts = [
-      ["Ctrl+K / Cmd+K or /", "Open Command Palette to search all 43 tools & ops"],
+      ["Ctrl+K / Cmd+K or /", "Open Command Palette to search 43 tools, Field Guide chapters, glossary & pages"],
       ["?", "Show this keyboard shortcuts legend"],
       ["ArrowLeft / ArrowRight", "Switch between visible discipline tabs (when tab focused)"],
       ["Home / End", "Jump to first or last visible tab (when tab focused)"],
