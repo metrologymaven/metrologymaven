@@ -171,8 +171,8 @@ class FieldGuideTest(unittest.TestCase):
                 self.fail("node is required to run site/worker.js (FID_GUIDE_REQUIRE_WASM=1)")
             self.skipTest("node not found; worker CSP check SKIPPED")
         guide = ["/guide", "/guide/", "/guide/workbench/", "/guide/fits/", "/guide/decisions/", "/guide/fid-guide-wasm.wasm"]
-        other = ["/", "/status/", "/guide-x/", "/guidebook", "/Guide/", "/guide.", "/%67uide/", "/guide%2f",
-                 "/guide-lab.js", "/workbench.js", "/apps/report/", "/404"]
+        other = ["/", "/benchmarks/", "/quickstart/", "/status/", "/guide-x/", "/guidebook", "/Guide/", "/guide.",
+                 "/%67uide/", "/guide%2f", "/guide-lab.js", "/workbench.js", "/apps/report/", "/404"]
         proc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"), json.dumps(guide + other)],
                               capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -639,6 +639,117 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         )
         self.assertEqual(nproc.returncode, 0, nproc.stdout + nproc.stderr)
         self.assertIn("Workbench WASM D0 parity", nproc.stdout)
+
+    def test_ac9_benchmarks_quickstart_and_workbench_ux_contracts(self) -> None:
+        """Verifies static zero-JS /benchmarks/ and /quickstart/, homepage hygiene, scoreboard parity, and 23-tab UX maps."""
+        proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        bench_path = DIST / "benchmarks" / "index.html"
+        qs_path = DIST / "quickstart" / "index.html"
+        home_path = DIST / "index.html"
+
+        for rel, p in (("benchmarks/index.html", bench_path), ("quickstart/index.html", qs_path), ("index.html", home_path)):
+            self.assertTrue(p.exists(), f"missing built page {rel}")
+            raw_html = p.read_text(encoding="utf-8")
+            self.assertLess(len(raw_html.encode("utf-8")), 500_000, f"{rel} exceeds 500 KB budget")
+            # Outside /guide/, worker.js enforces script-src 'none' and style-src 'self'.
+            self.assertIsNone(re.search(r"<script\b", raw_html, re.I), f"{rel} must contain zero <script> tags")
+            self.assertIsNone(re.search(r"<style\b", raw_html, re.I), f"{rel} must contain zero <style> tags")
+            for tm in re.finditer(_TAG, raw_html):
+                self.assertIsNone(
+                    re.search(r"(?<![\w-])style\s*=", tm.group(2), re.I),
+                    f"{rel} has inline style= on <{tm.group(1)}>",
+                )
+            plain = html.unescape(re.sub(r"<[^>]+>", " ", raw_html))
+            self.assertEqual(_check_vocab_hygiene(plain, f"site/dist/{rel}", self.incumbents), [])
+
+        # Verify /benchmarks/ matches live benchmarks/scoreboard.json counts, metric IDs, and real D-056 link.
+        sb_path = ROOT / "benchmarks" / "scoreboard.json"
+        self.assertTrue(sb_path.exists(), "missing benchmarks/scoreboard.json")
+        sb = json.loads(sb_path.read_text(encoding="utf-8"))
+        bench_html = bench_path.read_text(encoding="utf-8")
+        total = len(sb["metrics"])
+        self.assertIn(f"{sb['floors_met']}/{total}", bench_html)
+        self.assertIn(f"{sb['moonshots_met']}/{total}", bench_html)
+        self.assertIn("decisions/D-056-north-star-zero-human-benchmarks.md", bench_html)
+        for m in sb["metrics"]:
+            self.assertIn(m["id"], bench_html, f"/benchmarks/ missing metric ID {m['id']}")
+
+        # Verify /quickstart/ links cleanly into Workbench, Benchmarks, and exact CLI binaries/filenames.
+        qs_html = qs_path.read_text(encoding="utf-8")
+        for token in (
+            "fid-slice",
+            "result-package.zip",
+            "fid-verify",
+            "--trust-root",
+            "fid-guide-wasm",
+            "fid-mcp",
+            "--print-profile",
+            "fid-northstar",
+            "--remap-path-prefix=$HOME=/~",
+            "guide/workbench/#verify",
+        ):
+            self.assertIn(token, qs_html, f"/quickstart/ missing expected reference `{token}`")
+
+        # Verify zero third-party loads across the full rebuilt dist/.
+        self.assertEqual(_third_party_loads(DIST), [])
+
+        # Verify Workbench 23-tab discipline category map & CLI snippet coverage via Node.
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required for Workbench UX contract test (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; Workbench UX contract check SKIPPED")
+        expected_tabs = [
+            "inspect", "scan", "form", "verify",
+            "mesh", "section", "edge", "poly",
+            "dmt", "fcf", "pattern", "unc", "risk",
+            "primitives", "filter", "construct", "align", "nurbs",
+            "kernel", "qif", "replay", "units", "fai",
+        ]
+        ux_js = r"""
+const path = require("path");
+const { TAB_CATEGORIES, TAB_CLI_SNIPPETS, SPC_CLI_SNIPPET } = require(path.resolve("site/src/workbench.js"));
+const expected = JSON.parse(process.argv[1]);
+const seen = [];
+for (const c of TAB_CATEGORIES) {
+  if (c.tabs === null) continue;
+  for (const t of c.tabs) seen.push(t);
+}
+if (seen.length !== expected.length || new Set(seen).size !== expected.length) {
+  throw new Error(`Category tab partition mismatch: got ${seen.length} (${new Set(seen).size} unique), expected ${expected.length}`);
+}
+for (const t of expected) {
+  if (!seen.includes(t)) throw new Error(`Tab missing from TAB_CATEGORIES: ${t}`);
+  if (typeof TAB_CLI_SNIPPETS[t] !== "string" || TAB_CLI_SNIPPETS[t].length < 10) {
+    throw new Error(`Tab missing CLI snippet: ${t}`);
+  }
+}
+const all = Object.assign({}, TAB_CLI_SNIPPETS, { spc: SPC_CLI_SNIPPET });
+console.log(JSON.stringify(all));
+"""
+        nproc = subprocess.run([node, "-e", ux_js, json.dumps(expected_tabs)], cwd=ROOT,
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(nproc.returncode, 0, nproc.stdout + nproc.stderr)
+        snippets = json.loads(nproc.stdout)
+
+        # Every `fid-guide-wasm` JSON CLI snippet shown in the Workbench toolbar must actually succeed natively!
+        if not NATIVE_BIN.exists():
+            subprocess.run(["cargo", "build", "-q", "-p", "fid-guide-wasm"], cwd=ROOT, check=True)
+        executed = 0
+        for tab_id, cmd in snippets.items():
+            m = re.match(r"^echo '(\{.*\})' \| cargo run -q -p fid-guide-wasm$", cmd)
+            if not m:
+                continue
+            payload = m.group(1).encode("utf-8")
+            res = subprocess.run([str(NATIVE_BIN)], input=payload, capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, f"CLI snippet for #{tab_id} failed: {res.stdout.decode('utf-8', 'replace')}")
+            parsed = json.loads(res.stdout.decode("utf-8"))
+            self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
+            executed += 1
+        self.assertGreaterEqual(executed, 23, f"expected >= 23 executable fid-guide-wasm snippets, ran {executed}")
 
 
 if __name__ == "__main__":
