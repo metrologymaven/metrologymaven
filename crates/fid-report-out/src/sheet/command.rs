@@ -210,33 +210,83 @@ impl Request {
     }
 
     fn run(self, env: &mut SheetEnv<'_>) -> Result<ExportResult, CommandError> {
-        let report = self.resolved.read(env.reports)?;
+        let (result, plan) = self.stage(env.reports, &env.sink, env.principal)?;
+        if let Some(plan) = plan {
+            publish(env.journal, plan.event(), || plan.place())?;
+        }
+        Ok(result)
+    }
+
+    fn stage(
+        self,
+        reports: &dyn ReportResolver,
+        sink: &ExportSink<'_>,
+        principal: Principal,
+    ) -> Result<(ExportResult, Option<PreparedSheet>), CommandError> {
+        let report = self.resolved.read(reports)?;
         let root = self.root.to_string();
         let overwrite = self.overwrite;
-        let files = match self.output {
+        let (files, plan) = match self.output {
             Output::Csv(base) => {
                 let req = csv::CsvRequest { report: &report, root: &root, base: base.as_str(), overwrite, si: false };
                 if self.dry_run {
-                    csv::check(&req, &env.sink, env.principal)?
+                    (csv::check(&req, sink, principal)?, None)
                 } else {
-                    let staged = csv::prepare(&req, &env.sink, env.principal)?;
-                    publish(env.journal, staged.event(), || staged.place())?
+                    let staged = csv::prepare(&req, sink, principal)?;
+                    (staged.receipts(), Some(PreparedSheet::Csv(staged)))
                 }
             }
             Output::Spreadsheet { name, units } => {
                 let si = units == UnitOverrideMode::Si;
                 let req = xlsx::XlsxRequest { report: &report, root: &root, name: name.as_str(), overwrite, si };
-                let receipt = if self.dry_run {
-                    xlsx::check(&req, &env.sink, env.principal)?
+                if self.dry_run {
+                    (vec![xlsx::check(&req, sink, principal)?], None)
                 } else {
-                    let staged = xlsx::prepare(&req, &env.sink, env.principal)?;
-                    publish(env.journal, staged.event(), || staged.place())?
-                };
-                vec![receipt]
+                    let staged = xlsx::prepare(&req, sink, principal)?;
+                    (vec![staged.receipt().clone()], Some(PreparedSheet::Workbook(Box::new(staged))))
+                }
             }
         };
-        Ok(ExportResult { report: report.digest, dry_run: self.dry_run, files })
+        Ok((ExportResult { report: report.digest, dry_run: self.dry_run, files }, plan))
     }
+}
+
+/// The bus holds the entire batch until the corresponding journal entry
+/// commits. Dropping the plan discards all unpublished files.
+pub enum PreparedSheet {
+    Csv(csv::PreparedCsv),
+    Workbook(Box<xlsx::PreparedXlsx>),
+}
+
+impl PreparedSheet {
+    pub fn event(&self) -> CValue {
+        match self {
+            Self::Csv(batch) => batch.event(),
+            Self::Workbook(book) => book.event(),
+        }
+    }
+
+    pub fn place(self) -> Result<(), SheetExportError> {
+        match self {
+            Self::Csv(batch) => batch.place().map(|_| ()),
+            Self::Workbook(book) => book.place().map(|_| ()),
+        }
+    }
+}
+
+/// Prepare the same validated request as the direct command. A bus dry run
+/// overrides the preview flag and never acquires a writable file.
+pub fn stage(
+    command: &str,
+    params: &[u8],
+    reports: &dyn ReportResolver,
+    sink: &ExportSink<'_>,
+    principal: Principal,
+    dry: bool,
+) -> Result<(ExportResult, Option<PreparedSheet>), CommandError> {
+    let mut request = Request::parse(command, fields(params)?)?;
+    request.dry_run |= dry;
+    request.stage(reports, sink, principal)
 }
 
 /// Until the append succeeds, dropping the closure removes every temporary file.

@@ -36,6 +36,8 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 #[derive(Default)]
 pub struct Inputs {
+    /// Project and caller scoped report resolutions for sheet exports.
+    pub sheets: Option<crate::sheet::Source>,
     pub alignments: workspace::Workspace,
     pub measurements: rps_run::Sources,
     pub forms: ppap::Snapshot,

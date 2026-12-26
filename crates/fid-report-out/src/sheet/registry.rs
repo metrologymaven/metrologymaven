@@ -42,6 +42,7 @@ fn params(workbook: bool) -> CValue {
         ("type", text("string")),
         ("pattern", text(ROOT)),
         ("path_like", CValue::Bool(true)),
+        ("x-extensions", if workbook { strings(&["xlsx"]) } else { strings(&["csv", "json"]) }),
         ("description", text("Local export root handle, without a file name or subdirectory.")),
     ]);
     let resolved =
