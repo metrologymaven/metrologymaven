@@ -28,7 +28,7 @@ use fid_bus::{
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
 use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
 use fid_registry::{CommandDef, DefError};
-use fid_report::{doc, style, tmpl::ver};
+use fid_report::{blocks::chart, doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
 pub use results::CatalogHost;
@@ -42,6 +42,8 @@ pub struct Inputs {
     pub measurements: rps_run::Sources,
     pub forms: ppap::Snapshot,
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
+    /// Series definitions at the host's inspection head, by project namespace.
+    pub chart_series: BTreeMap<Uuid, BTreeMap<chart::SeriesRef, chart::ChartType>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
     /// Trusted project and saved-query sources. The loader sees the pinned
@@ -190,6 +192,7 @@ pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusEr
 }
 pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, doc::command_defs(), reports::dispatch)?;
+    register(s, p, chart::command_defs(), reports::dispatch)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }
