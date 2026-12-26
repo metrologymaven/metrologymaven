@@ -1,5 +1,5 @@
 /* Metrology Maven Live Workbench — Wave 11 Power-User Platform UX:
- * 1. Ctrl+K / "/" Instant Command Palette (all 43 tools + optional site search index)
+ * 1. Ctrl+K / "/" Instant Command Palette (all 44 tools + optional site search index)
  * 2. 4-Theme Token Switcher (Auto / Light / Dark / HC / Floor via [data-theme])
  * 3. Raw JSON Kernel Runner Drawer (edit, execute in live WASM, download canonical JSON)
  * 4. Pin Snapshot & Side-by-Side Diff Comparator (live field-by-field numeric delta)
@@ -714,7 +714,7 @@
       type: "search",
       id: "wb-cmdk-input",
       className: "wb-cmdk-input",
-      placeholder: "Search 43 Workbench tools, 10 Field Guide chapters, 38 glossary terms, or site pages...",
+      placeholder: "Search 44 Workbench tools, 10 Field Guide chapters, 38 glossary terms, or site pages...",
       autocomplete: "off",
       role: "combobox",
       "aria-autocomplete": "list",
@@ -848,7 +848,7 @@
 
     const cmdkDialog = el("div", { className: "wb-modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "wb-cmdk-title" }, [
       el("div", { className: "wb-drawer-head" }, [
-        el("strong", { id: "wb-cmdk-title", textContent: "Command Palette (43 Tools + Site Index)" }),
+        el("strong", { id: "wb-cmdk-title", textContent: "Command Palette (44 Tools + Site Index)" }),
         el("div", { className: "wb-util-group" }, [
           cmdkCount,
           el("button", {
@@ -876,7 +876,7 @@
     helpWrap.hidden = true;
     const helpCloseBtn = el("button", { type: "button", className: "wb-mini-btn", id: "wb-help-close", textContent: "Close (Esc)", onclick: () => closeModals() });
     const shortcuts = [
-      ["Ctrl+K / Cmd+K or /", "Open Command Palette to search 43 tools, Field Guide chapters, glossary & pages"],
+      ["Ctrl+K / Cmd+K or /", "Open Command Palette to search 44 tools, Field Guide chapters, glossary & pages"],
       ["?", "Show this keyboard shortcuts legend"],
       ["ArrowLeft / ArrowRight", "Switch between visible discipline tabs (when tab focused)"],
       ["Home / End", "Jump to first or last visible tab (when tab focused)"],

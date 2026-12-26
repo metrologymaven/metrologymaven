@@ -730,7 +730,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
 
-        # Verify Workbench 43-tab discipline category map & CLI snippet coverage via Node.
+        # Verify Workbench 44-tab discipline category map & CLI snippet coverage via Node.
         node = shutil.which("node")
         if node is None:
             if REQUIRE_WASM:
@@ -746,6 +746,7 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
             "msa", "bias", "thermal", "cmm10360", "stackup",
             "multireg", "select", "cadexport", "solv", "hal",
             "thread", "surface", "taper", "nonnormal", "sampling",
+            "webgpu3d",
         ]
         ux_js = r"""
 const path = require("path");
@@ -787,7 +788,7 @@ console.log(JSON.stringify(all));
             parsed = json.loads(res.stdout.decode("utf-8"))
             self.assertTrue(parsed.get("ok"), f"CLI snippet for #{tab_id} returned ok!=true: {parsed}")
             executed += 1
-        self.assertGreaterEqual(executed, 43, f"expected >= 43 executable fid-guide-wasm snippets, ran {executed}")
+        self.assertGreaterEqual(executed, 44, f"expected >= 44 executable fid-guide-wasm snippets, ran {executed}")
 
         # Verify every Field Guide chapter page deep-links to a real Workbench tab ID.
         valid_tabs = set(snippets.keys())
@@ -950,7 +951,7 @@ console.log(JSON.stringify(all));
 
         self.assertEqual(_third_party_loads(DIST), [])
 
-        # Verify /sitemap/ page count parity and 43-tab/8-discipline WORKBENCH_DIRECTORY parity with site/src/workbench.js.
+        # Verify /sitemap/ page count parity and 44-tab/8-discipline WORKBENCH_DIRECTORY parity with site/src/workbench.js.
         sm_html = (DIST / "sitemap" / "index.html").read_text(encoding="utf-8")
         self.assertIn("search-index.json", sm_html)
         self.assertIn("sitemap.xml", sm_html)
@@ -961,8 +962,8 @@ console.log(JSON.stringify(all));
         import pages_public  # noqa: E402
         dir_groups = [{"label": lbl, "tabs": [tid for tid, _ in tabs]} for lbl, tabs in pages_public.WORKBENCH_DIRECTORY]
         dir_tabs = [tid for g in dir_groups for tid in g["tabs"]]
-        self.assertEqual(len(dir_tabs), 43)
-        self.assertEqual(len(set(dir_tabs)), 43)
+        self.assertEqual(len(dir_tabs), 44)
+        self.assertEqual(len(set(dir_tabs)), 44)
 
         # Verify homepage shows all 8 disciplines, live crate counts, and zero stale "32" crate count.
         home_html = (DIST / "index.html").read_text(encoding="utf-8")
@@ -1074,6 +1075,92 @@ console.log("Wave 14 Node + mirror-browser checks ok");
                   "frame-ancestors 'none'; base-uri 'none'")
         for p in strict_paths:
             self.assertEqual(got[p]["csp"], strict, p)
+
+    def test_ac12_wave3_webgpu_viewport_and_wasm_worker(self) -> None:
+        """Verifies D-069 WebGPU 3D Studio + same-origin /guide/ WASI Web Worker CSP & D0 parity."""
+        proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # 1. Worker script MUST be staged strictly under /guide/ (never at root site/dist/).
+        worker_dist = DIST / "guide" / "workbench-wasm-worker.js"
+        self.assertTrue(worker_dist.is_file(), "missing site/dist/guide/workbench-wasm-worker.js")
+        self.assertFalse((DIST / "workbench-wasm-worker.js").exists(),
+                         "workbench-wasm-worker.js must NOT be copied to root site/dist/")
+        manifest = json.loads((DIST / "build-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("guide/workbench-wasm-worker.js", manifest["files"])
+        self.assertNotIn("workbench-wasm-worker.js", manifest["files"])
+
+        # 2. /guide/workbench/ must wire relative data-worker-url, runtime pill, and workbench-webgpu.js.
+        wb_html = (DIST / "guide" / "workbench" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-worker-url="../../guide/workbench-wasm-worker.js"', wb_html)
+        self.assertIn('id="wb-runtime-pill"', wb_html)
+        self.assertIn('src="../../workbench-webgpu.js"', wb_html)
+
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required for Wave 3 WebGPU/Worker checks (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; Wave 3 WebGPU/Worker checks SKIPPED")
+
+        # 3. site/worker.js CSP: relaxed only under /guide/workbench-wasm-worker.js, strict at root.
+        paths = ["/guide/workbench-wasm-worker.js", "/workbench-wasm-worker.js"]
+        wproc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"),
+                                json.dumps(paths)], capture_output=True, text=True, check=False)
+        self.assertEqual(wproc.returncode, 0, wproc.stdout + wproc.stderr)
+        got = json.loads(wproc.stdout)
+        guide_csp = ("default-src 'self'; img-src 'self' data:; style-src 'self'; "
+                     "script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; base-uri 'none'")
+        strict_csp = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'none'; "
+                      "frame-ancestors 'none'; base-uri 'none'")
+        self.assertEqual(got["/guide/workbench-wasm-worker.js"]["csp"], guide_csp)
+        self.assertEqual(got["/workbench-wasm-worker.js"]["csp"], strict_csp)
+
+        # 4. Node unit checks for workbench-webgpu.js + bit-exact D0 parity of workbench-wasm-worker.js.
+        wasm_path = DIST / "guide" / "fid-guide-wasm.wasm"
+        check_js = r"""
+const assert = require("assert");
+const fs = require("fs");
+const wb = require("./site/src/workbench.js");
+const workerMod = require("./site/src/workbench-wasm-worker.js");
+const gpuMod = require("./site/src/workbench-webgpu.js");
+
+assert(gpuMod.POINT_WGSL.includes("var corners = array<vec2<f32>, 6>"), "POINT_WGSL needs var corners");
+assert(gpuMod.MESH_WGSL.includes("@fragment fn fs"), "MESH_WGSL missing fs");
+assert(gpuMod.LINE_WGSL.includes("@vertex fn vs"), "LINE_WGSL missing vs");
+
+const cam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: 64, target: [0, 0, 0] };
+const cu = gpuMod.buildCameraUniforms(cam, 800, 600, 100.0, 3.2);
+assert.strictEqual(cu.buf.length, 32);
+assert(cu.mvp[14] > 0, "reversed-Z near plane must be > 0");
+for (const preset of ["bore_cloud", "freeform_saddle", "multi_datum"]) {
+  const s1 = gpuMod.buildSceneGeometry(preset, 4000, {});
+  const s2 = gpuMod.buildSceneGeometry(preset, 4000, {});
+  assert(s1.pointCount > 0 && s1.points.length === s1.pointCount * 6);
+  assert.strictEqual(s1.points[0], s2.points[0]);
+}
+
+(async () => {
+  const probe = await gpuMod.probeWebGpu();
+  assert.strictEqual(probe.backend, "canvas2d");
+  const wasmFile = process.argv[1];
+  if (wasmFile && fs.existsSync(wasmFile)) {
+    const mod = await WebAssembly.compile(fs.readFileSync(wasmFile));
+    const req = { op: "workbench.inspect_part", params: { preset: "manifold_pass" } };
+    const mainOut = wb.runKernelWasm(mod, req);
+    await workerMod.topUpPool(mod, 2);
+    const wrkOut = await workerMod.runKernelInWorker(mod, req);
+    assert.strictEqual(mainOut.exitCode, 0);
+    assert.strictEqual(wrkOut.exitCode, 0);
+    assert.strictEqual(wrkOut.raw, mainOut.raw);
+    assert.strictEqual(wrkOut.response.result_digest, mainOut.response.result_digest);
+  }
+  console.log("Wave 3 WebGPU + Worker D0 checks ok");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        cproc = subprocess.run([node, "-e", check_js, str(wasm_path) if wasm_path.exists() else ""],
+                               cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(cproc.returncode, 0, cproc.stdout + cproc.stderr)
 
 
 if __name__ == "__main__":

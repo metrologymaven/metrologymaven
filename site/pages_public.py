@@ -776,7 +776,7 @@ def mcp_page(d: dict, h: dict):
 <pre><code># Print the embedded core MCP profile and its served/front-door command counts
 cargo run -q -p fid-mcp -- --server core --print-profile
 
-# Call any of the 44 Workbench operations across 43 tools as deterministic stdin/stdout JSON
+# Call any of the 44 Workbench operations across 44 tools as deterministic stdin/stdout JSON
 echo '{{"op":"workbench.kernel_eval","params":{{"algorithm":"fit.cylinder.ls@1.0.0","form_um":14.0,"seed":2026}}}}' | cargo run -q -p fid-guide-wasm
 
 # Inspect governance profile policy ceilings and forbidden overrides
@@ -842,7 +842,7 @@ def glossary_page(d: dict, h: dict):
 {fcf("A-Z", "GLOSSARY", f"{len(GLOSSARY_TERMS)} TERMS", "CLEAN ROOM")}
 <h1>Dimensional Metrology Glossary</h1>
 <p class="lead">Clean-room definitions of {len(GLOSSARY_TERMS)} core dimensional metrology, GD&amp;T, statistical quality, calibration, and cryptographic provenance terms—each linked directly to live browser WASM tools and Field Guide chapters.</p>
-<p class="muted">Jump to section: {jump_links} · <a href="/guide/workbench/">Open Live Workbench (43 Tools) →</a> · <a href="/guide/">Executable Field Guide (10 Chapters) →</a></p>
+<p class="muted">Jump to section: {jump_links} · <a href="/guide/workbench/">Open Live Workbench (44 Tools) →</a> · <a href="/guide/">Executable Field Guide (10 Chapters) →</a></p>
 </section>
 {"".join(sections)}"""
     return page("/glossary/", "Metrology Glossary", f"Clean-room glossary of {len(GLOSSARY_TERMS)} dimensional metrology, GD&T, uncertainty, MSA, calibration, and cryptographic provenance terms linked to live WASM tools.", body, d)
@@ -863,6 +863,7 @@ WORKBENCH_DIRECTORY = [
         ("poly", "8. Point-Cloud → Mesh Polygonizer"),
         ("multireg", "34. Multi-Scan Global Registration"),
         ("select", "35. 3D Point-Cloud Selection Algebra"),
+        ("webgpu3d", "44. WebGPU 3D Studio & Off-Thread Inspector"),
     ]),
     ("GD&T & Uncertainty", [
         ("dmt", "9. ASME vs ISO GD&T Dialect (DMT)"),
@@ -921,7 +922,7 @@ def sitemap_page(d: dict, h: dict):
     page_groups = [
         ("Core & Getting Started", [
             ("/", "Home", "Open-source dimensional metrology overview, live WASM highlights, and project numbers."),
-            ("/guide/workbench/", f"Live Workbench ({wb_count} Tools)", "Zero-upload browser WASM workspace with 43 tools, Ctrl+K palette, 4 themes, JSON runner, diff, and session history."),
+            ("/guide/workbench/", f"Live Workbench ({wb_count} Tools)", f"Zero-upload browser WASM workspace with {wb_count} tools (including native WebGPU 3D Studio + off-thread Web Worker), Ctrl+K palette, 4 themes, JSON runner, diff, and session history."),
             ("/quickstart/", "CLI & MCP Quickstart", "Build core binaries, run fid-slice, verify packages offline, and call the D0 JSON kernel."),
             ("/benchmarks/", "North Star Benchmarks (D-056)", "Zero-human Floors vs Moonshots scoreboard with sub-picometre analytical oracles."),
         ]),

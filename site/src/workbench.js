@@ -374,7 +374,7 @@
   const TAB_CATEGORIES = [
     { id: "all", label: "All Tools", tabs: null },
     { id: "inspect", label: "Inspection & FAI", tabs: ["inspect", "form", "verify", "fai"] },
-    { id: "scan3d", label: "3D Scan & Mesh", tabs: ["scan", "mesh", "section", "edge", "poly", "multireg", "select"] },
+    { id: "scan3d", label: "3D Scan & Mesh", tabs: ["scan", "mesh", "section", "edge", "poly", "multireg", "select", "webgpu3d"] },
     { id: "gdt", label: "GD&T & Uncertainty", tabs: ["dmt", "fcf", "pattern", "unc", "risk"] },
     { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs", "cadexport"] },
     { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units", "solv", "hal"] },
@@ -427,6 +427,7 @@
     taper: `echo '{"op":"workbench.taper_sine","params":{"preset":"iso_7_24_cat40"}}' | cargo run -q -p fid-guide-wasm`,
     nonnormal: `echo '{"op":"workbench.cap_nonnormal","params":{"preset":"unilateral_true_pos"}}' | cargo run -q -p fid-guide-wasm`,
     sampling: `echo '{"op":"workbench.cmm_sampling","params":{"preset":"trilobe_under_sampled"}}' | cargo run -q -p fid-guide-wasm`,
+    webgpu3d: `echo '{"op":"workbench.inspect_part","params":{"preset":"manifold_pass"}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
@@ -554,6 +555,9 @@
 
   // ---------------------------------------------------------------- Interactive 3D Orbit Canvas
   const orbitInstances = new Set();
+  function registerCanvasInstance(inst) {
+    if (inst && typeof inst.render === "function") orbitInstances.add(inst);
+  }
   function rerenderCanvases() {
     for (const o of orbitInstances) {
       if (o && typeof o.render === "function") o.render();
@@ -698,6 +702,175 @@
       ts: Date.now(),
     });
     return res;
+  }
+
+  // ---------------------------------------------------------------- Off-Thread WASM Worker & GPU Status (D-069)
+  const runtimeCaps = {
+    gpuBackend: "pending",
+    gpuAdapter: "Probing…",
+    workerMode: "Pending",
+    workerReady: false,
+  };
+  let wasmWorker = null;
+  let workerReadyPromise = null;
+  let workerCallSeq = 0;
+  const workerPending = new Map();
+
+  function updateRuntimePill() {
+    if (typeof document === "undefined") return;
+    const pill = document.getElementById("wb-runtime-pill");
+    if (!pill) return;
+    const gpuTxt = runtimeCaps.gpuBackend === "webgpu"
+      ? "3D: WebGPU"
+      : (runtimeCaps.gpuBackend === "canvas2d" ? "3D: Canvas2D" : "3D: Probing…");
+    const wrkTxt = "Worker: " + runtimeCaps.workerMode;
+    pill.textContent = gpuTxt + " \u00b7 " + wrkTxt;
+    pill.className = (runtimeCaps.gpuBackend === "webgpu" || runtimeCaps.workerReady) ? "pill ok" : "pill spec";
+  }
+
+  function getRuntimeCaps() {
+    return Object.assign({}, runtimeCaps);
+  }
+
+  function setGpuStatus(info) {
+    if (!info || typeof info !== "object") return;
+    runtimeCaps.gpuBackend = info.backend || (info.supported ? "webgpu" : "canvas2d");
+    runtimeCaps.gpuAdapter = String(info.adapterName || runtimeCaps.gpuBackend);
+    updateRuntimePill();
+  }
+
+  function isSafeWorkerPath(u) {
+    if (typeof u !== "string" || !u || u !== u.trim()) return false;
+    if (/[\u0000-\u0020\u007f-\u009f\\]/.test(u)) return false;
+    if (u.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(u)) return false;
+    return true;
+  }
+
+  function disableWasmWorker(reason) {
+    runtimeCaps.workerReady = false;
+    runtimeCaps.workerMode = reason || "Main thread";
+    if (wasmWorker) {
+      try { wasmWorker.terminate(); } catch (_) { /* ignore */ }
+      wasmWorker = null;
+    }
+    for (const [, pending] of workerPending) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error(runtimeCaps.workerMode));
+    }
+    workerPending.clear();
+    updateRuntimePill();
+  }
+
+  function initWasmWorker(workerUrl, compiled) {
+    if (typeof Worker === "undefined" || !isSafeWorkerPath(workerUrl) || !compiled) {
+      runtimeCaps.workerReady = false;
+      runtimeCaps.workerMode = "Main thread";
+      updateRuntimePill();
+      return Promise.resolve(false);
+    }
+    runtimeCaps.workerMode = "Warming up…";
+    updateRuntimePill();
+    workerReadyPromise = new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      const initTimer = setTimeout(() => {
+        if (!runtimeCaps.workerReady) {
+          disableWasmWorker("Main thread (worker timeout)");
+          done(false);
+        }
+      }, 4000);
+      try {
+        const w = new Worker(workerUrl);
+        wasmWorker = w;
+        w.onmessage = (ev) => {
+          const msg = ev && ev.data;
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type === "ready") {
+            clearTimeout(initTimer);
+            runtimeCaps.workerReady = true;
+            runtimeCaps.workerMode = "Off-thread (" + (msg.pool || 1) + " pool)";
+            updateRuntimePill();
+            done(true);
+            return;
+          }
+          if (msg.type === "init_error") {
+            clearTimeout(initTimer);
+            disableWasmWorker("Main thread");
+            done(false);
+            return;
+          }
+          if (msg.type === "result") {
+            const p = workerPending.get(msg.id);
+            if (!p) return;
+            workerPending.delete(msg.id);
+            clearTimeout(p.timer);
+            p.resolve(msg);
+          }
+        };
+        w.onerror = () => {
+          clearTimeout(initTimer);
+          disableWasmWorker("Main thread");
+          done(false);
+        };
+        w.postMessage({ type: "init", wasmModule: compiled });
+      } catch (_) {
+        clearTimeout(initTimer);
+        disableWasmWorker("Main thread");
+        done(false);
+      }
+    });
+    return workerReadyPromise;
+  }
+
+  async function callKernelAsync(req, meta) {
+    if (!wasmModule) {
+      return { ok: false, error: "WASM kernel is still loading", ms: 0, viaWorker: false };
+    }
+    if (!runtimeCaps.workerReady && workerReadyPromise) {
+      await Promise.race([
+        workerReadyPromise,
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+    }
+    if (wasmWorker && runtimeCaps.workerReady) {
+      const id = ++workerCallSeq;
+      const t0 = performance.now();
+      try {
+        const out = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            workerPending.delete(id);
+            disableWasmWorker("Main thread (worker timeout)");
+            reject(new Error("worker_timeout"));
+          }, 15000);
+          workerPending.set(id, { resolve, reject, timer });
+          wasmWorker.postMessage({ type: "call", id, req });
+        });
+        const ms = typeof out.ms === "number" ? out.ms : (performance.now() - t0);
+        let res;
+        if (out.exitCode !== 0 || !out.response || !out.response.ok) {
+          const msg = (out.response && out.response.message) || out.raw || "kernel error";
+          res = { ok: false, error: msg, code: out.response && out.response.code, ms, raw: out.raw, viaWorker: true };
+        } else {
+          res = { ok: true, result: out.response.result, digest: out.response.result_digest, ms, raw: out.raw, viaWorker: true };
+        }
+        notifyKernelListeners({
+          tabId: (meta && meta.tabId) || currentTabIdRef,
+          source: (meta && meta.source) || "tab",
+          req,
+          out: res,
+          ts: Date.now(),
+        });
+        return res;
+      } catch (_) {
+        // Fall through cleanly to synchronous main-thread WASI pool.
+      }
+    }
+    return Object.assign({ viaWorker: false }, callKernel(req, meta));
   }
 
   function renderKV(container, items) {
@@ -2112,10 +2285,14 @@
       onKernelCall(fn) {
         if (typeof fn === "function") kernelListeners.push(fn);
       },
+      registerCanvasInstance,
       rerenderCanvases,
       el,
       sel,
       callKernel,
+      callKernelAsync,
+      getRuntimeCaps,
+      setGpuStatus,
       renderKV,
       fmt,
       OrbitCanvas,
@@ -2133,6 +2310,7 @@
     const statusPill = document.getElementById("wb-wasm-status");
     const wasmUrl = root.getAttribute("data-wasm-url");
     const expectedSha = root.getAttribute("data-wasm-sha256");
+    const workerUrl = root.getAttribute("data-worker-url");
 
     if (!wasmUrl || !expectedSha || typeof WebAssembly === "undefined") {
       if (statusPill) {
@@ -2155,6 +2333,7 @@
       }
       wasmModule = compiled;
       wasmSha256 = expectedSha;
+      initWasmWorker(workerUrl, compiled);
       if (statusPill) {
         statusPill.className = "pill ok";
         statusPill.textContent = `Live Rust WASM kernel ready (${(bytes.byteLength / 1024).toFixed(0)} KB \u00b7 ${expectedSha.slice(0, 19)}\u2026 \u00b7 0 B uploaded)`;
