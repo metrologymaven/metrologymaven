@@ -1,7 +1,7 @@
 //! Subsampling chooses indices before projecting all original attributes.
 use super::*;
 use fid_geo_index::dist2;
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::cmp::Ordering;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Target {
@@ -36,29 +36,60 @@ impl PartialOrd for Cell {
     }
 }
 
-fn grid(c: &PointCloud, ids: &[u64], origin: V3, s: f64) -> Result<Vec<u64>> {
+/// Flat sort-and-deduplicate voxel grid subsampling bit-identical to `BTreeMap<Cell, (f64, u64)>`
+/// while reusing caller-owned buffers with zero per-cell tree allocations.
+fn grid_into(
+    c: &PointCloud,
+    ids: &[u64],
+    origin: V3,
+    s: f64,
+    scratch: &mut Vec<(Cell, f64, u64)>,
+    out: &mut Vec<u64>,
+) -> Result<()> {
     if s <= 0. || !s.is_finite() {
         return Err(BAD);
     }
-    let mut cells = BTreeMap::new();
+    let (xs, ys, zs) = (c.x(), c.y(), c.z());
+    scratch.clear();
+    scratch.reserve(ids.len());
     for &i in ids {
-        let p = c.point(i).ok_or(BAD)?;
-        let coord: V3 = std::array::from_fn(|k| (p[k] - origin[k]) / s);
-        if coord.iter().any(|x| !x.is_finite() || *x >= 9_007_199_254_740_992.) {
+        let idx = usize::try_from(i).map_err(|_| BAD)?;
+        let p = [*xs.get(idx).ok_or(BAD)?, *ys.get(idx).ok_or(BAD)?, *zs.get(idx).ok_or(BAD)?];
+        let cx = (p[0] - origin[0]) / s;
+        let cy = (p[1] - origin[1]) / s;
+        let cz = (p[2] - origin[2]) / s;
+        if !(cx.is_finite()
+            && cy.is_finite()
+            && cz.is_finite()
+            && cx < 9_007_199_254_740_992.
+            && cy < 9_007_199_254_740_992.
+            && cz < 9_007_199_254_740_992.)
+        {
             return Err(BAD);
         }
-        let cell = Cell(coord.map(|x| x as u64));
-        let centre = std::array::from_fn(|k| origin[k] + (cell.0[k] as f64 + 0.5) * s);
+        let cell = Cell([cx as u64, cy as u64, cz as u64]);
+        let centre = [
+            origin[0] + (cell.0[0] as f64 + 0.5) * s,
+            origin[1] + (cell.0[1] as f64 + 0.5) * s,
+            origin[2] + (cell.0[2] as f64 + 0.5) * s,
+        ];
         let d = dist2(p, centre);
         if !d.is_finite() {
             return Err(BAD);
         }
-        let slot = cells.entry(cell).or_insert((d, i));
-        if d.total_cmp(&slot.0).is_lt() {
-            *slot = (d, i);
+        scratch.push((cell, d, i));
+    }
+    // Ascending Cell order, then smallest squared distance, then smallest original index on ties.
+    scratch.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    out.clear();
+    let mut prev: Option<Cell> = None;
+    for &(cell, _, i) in scratch.iter() {
+        if prev != Some(cell) {
+            prev = Some(cell);
+            out.push(i);
         }
     }
-    Ok(cells.into_values().map(|(_, i)| i).collect())
+    Ok(())
 }
 
 pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&[bool]>) -> Result<Filtered> {
@@ -68,23 +99,31 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
     let ids = selection(c, mask)?;
     let aabb = c.aabb().map_err(|_| BAD)?;
     let origin = aabb.min();
-    let count = |n: u64| n.min(ids.len() as u64) as usize;
+    let ids_len_u64 = ids.len() as u64;
+    let count = |n: u64| if n < ids_len_u64 { n as usize } else { ids.len() };
     let kept = match method {
-        Method::Grid { spacing } => grid(c, &ids, origin, spacing)?,
+        Method::Grid { spacing } => {
+            let mut scratch = Vec::new();
+            let mut out = Vec::new();
+            grid_into(c, &ids, origin, spacing, &mut scratch, &mut out)?;
+            out
+        }
         Method::Count { target } => {
             let n = count(target);
             let mut choice = ids.clone();
             if n > 0 && n < ids.len() {
                 let mut high = (0..3).map(|k| aabb.max()[k] - origin[k]).max_by(f64::total_cmp).ok_or(BAD)?;
                 let mut low = 0.;
+                let mut scratch = Vec::with_capacity(ids.len());
+                let mut trial = Vec::with_capacity(ids.len());
                 for _ in 0..48 {
                     let mid = low + (high - low) * 0.5;
                     if mid == 0. {
                         continue;
                     }
-                    let trial = grid(c, &ids, origin, mid)?;
+                    grid_into(c, &ids, origin, mid, &mut scratch, &mut trial)?;
                     if trial.len() >= n {
-                        choice = trial;
+                        core::mem::swap(&mut choice, &mut trial);
                         low = mid;
                     } else {
                         high = mid;
@@ -93,7 +132,8 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
                 // Coincident points can prevent any positive spacing attaining n.
                 // Keep every distinct representative and fill remaining slots by index.
                 if low == 0. && high > 0. {
-                    let mut unique = grid(c, &ids, origin, high)?;
+                    let mut unique = Vec::new();
+                    grid_into(c, &ids, origin, high, &mut scratch, &mut unique)?;
                     let mut taken = vec![false; c.len() as usize];
                     for &i in &unique {
                         taken[i as usize] = true;
@@ -111,10 +151,19 @@ pub fn subsample(c: &PointCloud, q: &dyn Queries, method: Method, mask: Option<&
                 Target::Fraction(f) if f > 0. && f <= 1. => ((ids.len() as f64 * f) + 0.5) as usize,
                 _ => return Err(BAD),
             };
-            let mut chosen = ids.clone();
-            chosen.sort_unstable_by_key(|i| (fid_num::rng::block(seed, 0, *i), *i));
-            chosen.truncate(n);
-            chosen
+            if n == 0 {
+                Vec::new()
+            } else if n >= ids.len() {
+                ids.clone()
+            } else {
+                // Evaluate Philox4x32-10 once per point (N calls instead of O(N log N)), then
+                // partition the exact n smallest keys in O(N); `filtered` emits indices in order.
+                let mut keyed: Vec<([u32; 4], u64)> =
+                    ids.iter().map(|&i| (fid_num::rng::block(seed, 0, i), i)).collect();
+                keyed.select_nth_unstable(n);
+                keyed.truncate(n);
+                keyed.into_iter().map(|(_, i)| i).collect()
+            }
         }
         Method::Curvature { min_spacing, max_spacing, k } => {
             if min_spacing <= 0. || min_spacing > max_spacing || !min_spacing.is_finite() || !max_spacing.is_finite() {
