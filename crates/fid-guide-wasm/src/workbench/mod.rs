@@ -5,6 +5,7 @@
 //! Pure safe Rust (`#![forbid(unsafe_code)]`), zero panics, zero third-party network/OS calls,
 //! deterministic `D0` outputs across native CLI and `wasm32-wasip1`.
 
+pub mod dev_ops;
 pub mod form_spc;
 pub mod gdt_unc;
 pub mod geom_ops;
@@ -13,6 +14,7 @@ pub mod mesh_io;
 pub mod mesh_scan;
 pub mod scan;
 pub mod verify;
+pub mod xml_audit;
 
 use crate::LabError;
 

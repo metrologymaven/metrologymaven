@@ -495,7 +495,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 4)
+        self.assertGreaterEqual(len(wb_scripts), 5)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -568,6 +568,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.construct_geom", "params": {"kind": "plane_plane_int", "angle_deg": 60.0, "offset_mm": 18.0}},
             {"op": "workbench.align_methods", "params": {"shift_mm": 14.0, "rot_deg": 8.5, "pad_wear_um": 35.0}},
             {"op": "workbench.nurbs_eval", "params": {"preset": "airfoil_suction", "profile_tol_mm": 0.12, "bump_um": 42.0}},
+            {"op": "workbench.kernel_eval", "params": {"algorithm": "fit.cylinder.ls@1.0.0", "form_um": 14.0, "seed": 2026}},
+            {"op": "workbench.qif_check", "params": {"preset": "qif3_bearing_fai"}},
+            {"op": "workbench.replay_compare", "params": {"determinism": "D1", "same_manifest": False, "same_platform_class": False, "delta_nm": 0.4}},
+            {"op": "workbench.num_convert", "params": {"mode": "length", "value": 25.00004, "decimals": 3, "lower_limit": 24.98, "upper_limit": 25.0, "nominal_mm": 25.0, "fit_code": "H7/g6"}},
+            {"op": "workbench.fai_export", "params": {"preset": "aerospace_manifold_16", "rule": "iso_guard_band"}},
         ]
         native_digests = []
         for req in wb_requests:

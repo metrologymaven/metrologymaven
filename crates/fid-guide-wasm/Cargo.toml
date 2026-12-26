@@ -27,6 +27,7 @@ fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 fid-kci = { path = "../fid-kci" }
 fid-kdec = { path = "../fid-kdec" }
+fid-kernel = { path = "../fid-kernel" }
 fid-kunc = { path = "../fid-kunc" }
 fid-num = { path = "../fid-num" }
 fid-pkg = { path = "../fid-pkg" }
@@ -38,6 +39,7 @@ fid-scan-poly = { path = "../fid-scan-poly" }
 fid-scan-sect = { path = "../fid-scan-sect" }
 fid-stats = { path = "../fid-stats" }
 fid-types = { path = "../fid-types" }
+fid-vreplay = { path = "../fid-vreplay" }
 
 [lints]
 workspace = true
