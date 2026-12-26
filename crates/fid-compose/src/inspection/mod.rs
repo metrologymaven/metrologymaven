@@ -28,9 +28,14 @@ use fid_bus::{
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
 use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
 use fid_registry::{CommandDef, DefError};
-use fid_report::{blocks::chart, doc, style, tmpl::ver};
+use fid_report::{
+    blocks::{chart, view},
+    doc, style,
+    tmpl::ver,
+};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
+pub use reports::CaptureIndex;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -44,6 +49,8 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     /// Series definitions at the host's inspection head, by project namespace.
     pub chart_series: BTreeMap<Uuid, BTreeMap<chart::SeriesRef, chart::ChartType>>,
+    /// Trusted view and snapshot references for one open project head.
+    pub captures: Option<CaptureIndex>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
     /// Trusted project and saved-query sources. The loader sees the pinned
@@ -122,6 +129,7 @@ struct Adapter {
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
+    project_root: Option<Arc<std::path::PathBuf>>,
     catalog_path: Option<std::path::PathBuf>,
     execute: Execute,
 }
@@ -174,6 +182,7 @@ fn register(
                 namespace: p.namespace,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
+                project_root: p.free.project_root.clone(),
                 catalog_path: p.free.catalog_path.clone(),
                 execute,
             }),
@@ -193,6 +202,7 @@ pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusEr
 pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, doc::command_defs(), reports::dispatch)?;
     register(s, p, chart::command_defs(), reports::dispatch)?;
+    register(s, p, view::command_defs(), reports::dispatch)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }

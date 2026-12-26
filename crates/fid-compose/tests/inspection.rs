@@ -95,6 +95,81 @@ fn chart_edits_check_project_definitions_and_replay_without_them() {
     std::fs::remove_dir_all(base).unwrap();
 }
 #[test]
+fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index() {
+    use fid_compose::inspection::CaptureIndex;
+    use fid_report::blocks::view::{store::ManifestLinks, ViewPayload};
+    use fid_store::cas::{BlobStore, PutOpts};
+    use fid_types::Digest;
+    fn parse_manifest(raw: &[u8]) -> Option<ManifestLinks> {
+        let data = fid_canon::parse(raw).ok()?;
+        Some(ManifestLinks {
+            project: Uuid::parse(&text_at(&data, &["project"])?).ok()?,
+            view: Uuid::parse(&text_at(&data, &["view"])?).ok()?,
+            image_digest: Digest::parse(&text_at(&data, &["image_digest"])?).ok()?,
+            view_digest: Digest::parse(&text_at(&data, &["view_digest"])?).ok()?,
+        })
+    }
+    let base = temp_dir("view-block");
+    let (project, report, page) = create_report(&base);
+    let fixture = fid_canon::parse(include_bytes!("../../../fixtures/rpt/model/bracket_views/V1.json")).unwrap();
+    let field = |key| text_at(&fixture, &[key]).unwrap();
+    let id = Uuid::parse(&field("view")).unwrap();
+    let initial = fid_report::bind::view_block_payload(id, None).unwrap().value().clone();
+    let added = run(
+        &base,
+        "report.add_block@1",
+        obj(&[("report", report.clone()), ("page", page), ("kind", s("view")), ("payload", initial.clone())]),
+    );
+    let headers = || common::journal_headers(&base.join("p"));
+    let before = headers();
+    let cas = BlobStore::open_existing(&base.join("p").join(fid_store::layout::BLOBS_DIR)).unwrap();
+    let put = |bytes: &[u8]| cas.put(bytes, PutOpts::default()).unwrap();
+    let state = put(field("view_json").as_bytes());
+    let hex = field("png_hex");
+    let png: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let image = put(&png);
+    let manifest = put(field("manifest_json").replace(&field("project"), &project.to_string()).as_bytes());
+    let index = CaptureIndex {
+        project,
+        head: fid_journal::verify_header_value(before.last().unwrap()).unwrap(),
+        views: [(id, state.digest())].into(),
+        captures: [((id, state.digest(), image.digest()), manifest.digest())].into(),
+        addresses: [state, image, manifest].into_iter().map(|a| (a.digest(), a)).collect(),
+        parse_manifest,
+    };
+    let set = |captures| {
+        call(
+            &base,
+            Inputs { captures: Some(captures), ..Inputs::default() },
+            "report.set_view_block@1",
+            obj(&[
+                ("report", report.clone()),
+                ("block", s(&text_at(&added, &["block_id"]).unwrap())),
+                ("view", s(&id.to_string())),
+                ("snapshot", s(image.digest().as_str())),
+                ("caption", s("Bracket")),
+            ]),
+        )
+    };
+    let mut stale = index.clone();
+    stale.head = fid_journal::GENESIS_PREV;
+    assert_ne!(set(stale).outcome, Outcome::Committed);
+    let mut corrupt = index.clone();
+    corrupt.addresses.insert(image.digest(), state);
+    assert_ne!(set(corrupt).outcome, Outcome::Committed);
+    assert_eq!(headers(), before);
+    let edited = set(index);
+    assert_eq!(edited.outcome, Outcome::Committed, "{edited:?}");
+    assert_eq!(headers().len(), before.len() + 1);
+    let pinned = ViewPayload::from_value(&first_payload(&base, &report)).unwrap();
+    assert_eq!(pinned.view_digest, state.digest());
+    assert_eq!(pinned.manifest_digest, manifest.digest());
+    assert_eq!(pinned.snapshot_digest, image.digest());
+    run(&base, "journal.undo@1", obj(&[]));
+    assert_eq!(first_payload(&base, &report), initial);
+    std::fs::remove_dir_all(base).unwrap();
+}
+#[test]
 fn active_report_style_survives_reopen_and_undo() {
     let base = temp_dir("styles");
     let id = Store::create(&base.join("p")).unwrap().location().uuid().to_owned();

@@ -51,7 +51,7 @@ pub struct ViewPayload {
 impl ViewPayload {
     /// Any pin requires the full, closed schema. A damaged pinned payload
     /// cannot silently fall back to the old reference-only resolution.
-    pub(crate) fn is_pinned(value: &CValue) -> bool {
+    pub fn is_pinned(value: &CValue) -> bool {
         matches!(value, CValue::Obj(o) if ["view_digest", "snapshot_digest", "manifest_digest"].iter().any(|k| o.contains_key(*k)))
     }
 

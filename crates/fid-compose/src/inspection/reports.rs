@@ -8,6 +8,47 @@ use fid_report::{
     style::ovr::Styles,
 };
 use fid_report_forms::layout::LayoutError;
+use fid_store::cas::{Address, BlobStore};
+use fid_types::Digest;
+use view::{
+    store::{ManifestLinks, ProjectViews},
+    ViewArtifacts,
+};
+
+/// Index supplied by the host's VIZ reader. The adapter resolves addresses
+/// against the open project's store and verifies the linked bytes on use.
+#[derive(Clone)]
+pub struct CaptureIndex {
+    pub project: Uuid,
+    pub head: fid_canon::Digest,
+    pub views: BTreeMap<Uuid, Digest>,
+    pub captures: BTreeMap<(Uuid, Digest, Digest), Digest>,
+    pub addresses: BTreeMap<Digest, Address>,
+    pub parse_manifest: fn(&[u8]) -> Option<ManifestLinks>,
+}
+fn with_views<T>(
+    a: &Adapter,
+    state: &dyn StateView,
+    check: impl FnOnce(&ProjectViews<'_>) -> Result<T, BusError>,
+) -> Result<T, BusError> {
+    let missing = || bad("report.view_not_found");
+    let index = a
+        .inputs
+        .captures
+        .as_ref()
+        .filter(|index| index.project == a.namespace && index.head == state.head())
+        .ok_or_else(missing)?;
+    let root = a.project_root.as_ref().ok_or_else(missing)?;
+    let cas = BlobStore::open_existing(&root.join(fid_store::layout::BLOBS_DIR)).map_err(|_| missing())?;
+    check(&ProjectViews {
+        cas: &cas,
+        project: a.namespace,
+        parse_manifest: &index.parse_manifest,
+        views: &index.views,
+        captures: &index.captures,
+        addresses: &index.addresses,
+    })
+}
 
 struct Book {
     kinds: doc::KindRegistry,
@@ -29,6 +70,7 @@ impl Book {
         kinds.register(Box::new(FooterBlockKind)).map_err(invalid)?;
         kinds.register(Box::new(TableBlockKind)).map_err(invalid)?;
         kinds.register(Box::new(chart::ChartBlockKind)).map_err(invalid)?;
+        kinds.register(Box::new(view::ViewBlockKind)).map_err(invalid)?;
         Ok(Self {
             kinds,
             builtins: ver::BuiltinRegistry::with_starters().map_err(invalid)?,
@@ -45,7 +87,7 @@ impl Book {
             return Err(bad("report block event mismatch"));
         }
         let block = match edit.op() {
-            doc::Op::SetChartBlock { block, .. } => *block,
+            doc::Op::SetChartBlock { block, .. } | doc::Op::SetViewBlock { block, .. } => *block,
             _ => return Err(bad("unexpected report block event")),
         };
         let id = edit.report();
@@ -59,12 +101,21 @@ impl Book {
         self.active = Some(id);
         Ok(obj([("block_id", V::Str(block.uuid().to_string())), ("report_digest", V::Str(digest.as_str().into()))]))
     }
-    fn set_block(&mut self, a: &Adapter, args: &V) -> Reply {
+    fn set_block(&mut self, a: &Adapter, state: &dyn StateView, args: &V) -> Reply {
         let cmd = a.command.as_str();
         let start = self.backend.journal().len();
-        let series = a.inputs.chart_series.get(&a.namespace).ok_or_else(|| bad("report.series_unavailable"))?;
-        let mut ctx = chart::ChartCmdCtx { backend: &mut self.backend, kinds: &self.kinds, series };
-        let result = chart::execute_set_chart_block(&mut ctx, args).map_err(|e| bad(e.code()))?;
+        let result = match cmd {
+            doc::SET_CHART_BLOCK => {
+                let series = a.inputs.chart_series.get(&a.namespace).ok_or_else(|| bad("report.series_unavailable"))?;
+                let mut ctx = chart::ChartCmdCtx { backend: &mut self.backend, kinds: &self.kinds, series };
+                chart::execute_set_chart_block(&mut ctx, args).map_err(|e| bad(e.code()))?
+            }
+            doc::SET_VIEW_BLOCK => with_views(a, state, |artifacts| {
+                let mut ctx = view::ViewCmdCtx { backend: &mut self.backend, kinds: &self.kinds, artifacts };
+                view::execute_set_view_block(&mut ctx, args).map_err(|e| bad(e.code()))
+            })?,
+            _ => return Err(bad("unknown report block command")),
+        };
         let Some([ver::JournalEntry::Report(edit)]) = self.backend.journal().get(start..) else {
             return Err(bad("expected one report block event"));
         };
@@ -73,7 +124,7 @@ impl Book {
     }
     fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
         let result = match cmd {
-            doc::SET_CHART_BLOCK => return self.replay_block(cmd, params),
+            doc::SET_CHART_BLOCK | doc::SET_VIEW_BLOCK => return self.replay_block(cmd, params),
             doc::CREATE_REPORT
             | doc::ADD_PAGE
             | doc::ADD_BLOCK
@@ -131,8 +182,8 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
     }
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
-    if cmd == doc::SET_CHART_BLOCK {
-        return book.set_block(a, args);
+    if matches!(cmd, doc::SET_CHART_BLOCK | doc::SET_VIEW_BLOCK) {
+        return book.set_block(a, view, args);
     }
     // The generic add command must not bypass the definition catalogue.
     if cmd == doc::ADD_BLOCK && text(args, "kind") == Some(chart::CHART_KIND_ID) {
@@ -145,6 +196,21 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
             .ok_or_else(|| bad("report.series_unavailable"))?;
         if *actual != payload.chart_type {
             return Err(bad("report.chart_type_mismatch"));
+        }
+    }
+    if cmd == doc::ADD_BLOCK && text(args, "kind") == Some(view::VIEW_KIND_ID) {
+        // A reference-only view can be pinned later. Never accept caller-
+        // supplied state or manifest digests without verifying the capture.
+        let raw = field(args, "payload")?;
+        if view::ViewPayload::is_pinned(raw) {
+            let pin = view::ViewPayload::from_value(raw).map_err(invalid)?;
+            with_views(a, view, |artifacts| {
+                if artifacts.verify(&pin.view_id, &pin.snapshot_digest) != Some((pin.view_digest, pin.manifest_digest))
+                {
+                    return Err(bad("report.view_not_found"));
+                }
+                Ok(())
+            })?;
         }
     }
     let result = book.apply(cmd, args, &mut ids)?;
