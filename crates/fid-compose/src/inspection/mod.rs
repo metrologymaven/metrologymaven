@@ -35,7 +35,7 @@ use fid_report::{
     style,
     tmpl::ver,
 };
-use fid_report_forms::{layout::FormNumericFormatter, ppap};
+use fid_report_forms::{layout::FormNumericFormatter, ppap, rows};
 pub use kernel::GeometryInputs;
 pub use reports::{CaptureIndex, CaptureLoader};
 pub use results::CatalogHost;
@@ -48,6 +48,9 @@ pub struct Inputs {
     pub alignments: workspace::Workspace,
     pub measurements: rps_run::Sources,
     pub forms: ppap::Snapshot,
+    /// Approved FAI projections keyed by project namespace. Each source must
+    /// resolve records, balloons, and run membership at the pinned head.
+    pub fai: BTreeMap<Uuid, Arc<dyn rows::FaiSource + Send + Sync>>,
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     /// Series definitions at the host's inspection head, by project namespace.
     pub chart_series: BTreeMap<Uuid, BTreeMap<chart::SeriesRef, chart::ChartType>>,
@@ -214,7 +217,8 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
-    register(s, p, ppap::command_defs(), reports::form)
+    register(s, p, ppap::command_defs(), reports::form)?;
+    register(s, p, rows::command_defs(), reports::fai)
 }
 fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
     let mut ws = a.inputs.alignments.clone();

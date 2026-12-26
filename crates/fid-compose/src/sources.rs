@@ -301,7 +301,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.enter_reading@1", "no handler in fid-report"),
     ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
-    ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),
     ("report.list_reading@1", "no handler in fid-report"),
