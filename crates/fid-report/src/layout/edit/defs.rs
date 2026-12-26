@@ -40,6 +40,14 @@ fn blocks(min: usize) -> CValue {
     ])
 }
 
+fn selection(min: usize) -> CValue {
+    let mut input = blocks(min);
+    if let CValue::Obj(fields) = &mut input {
+        fields.insert("x-ui".into(), obj([("cli_array", text("csv"))]));
+    }
+    input
+}
+
 fn choice(variants: &[&str]) -> CValue {
     obj([("type", text("string")), ("enum", strings(variants))])
 }
@@ -98,7 +106,7 @@ fn align() -> Result<CommandDef, DefError> {
          Returns frames by block ID in units of 0.01 mm.",
         object(
             &["blocks", "mode", "report"],
-            [("report", id()), ("blocks", blocks(1)), ("mode", mode), ("reference", reference)],
+            [("report", id()), ("blocks", selection(1)), ("mode", mode), ("reference", reference)],
         ),
         object(&["frames"], [("frames", frames)]),
     )
@@ -117,7 +125,12 @@ fn group() -> Result<CommandDef, DefError> {
         ("maxProperties", num(3)),
         (
             "properties",
-            obj([("report", id()), ("action", choice(&["group", "ungroup"])), ("blocks", blocks(2)), ("group", id())]),
+            obj([
+                ("report", id()),
+                ("action", choice(&["group", "ungroup"])),
+                ("blocks", selection(2)),
+                ("group", id()),
+            ]),
         ),
         ("oneOf", CValue::Arr(vec![action("group", "blocks"), action("ungroup", "group")])),
     ]);

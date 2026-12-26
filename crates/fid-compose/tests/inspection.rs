@@ -209,6 +209,36 @@ fn views_verify_project_cas_and_reopen_the_pinned_edit_without_a_capture_index()
     std::fs::remove_dir_all(base).unwrap();
 }
 #[test]
+fn workspace_cli_parses_layout_block_selections() {
+    use fid_cli::{
+        args::{Args, HandleReader},
+        dispatch::{prepare, Prepared},
+        gate::PreSend,
+    };
+    use fid_surface::roots::PrincipalKind;
+    struct NoFiles;
+    impl HandleReader for NoFiles {
+        fn open(&mut self, _: &str) -> Result<Box<dyn std::io::Read + '_>, String> {
+            Err("no files".into())
+        }
+    }
+    let tree = fid_compose::workspace_tree().unwrap();
+    let report = "01932ce1-0a01-7000-8000-00000000000a";
+    let a = "01932ce1-0a01-7000-8000-00000000000b";
+    let b = "01932ce1-0a01-7000-8000-00000000000c";
+    for (verb, option, value) in [("align-block-layout", "--mode", "left"), ("group-block-layout", "--action", "group")]
+    {
+        let list = format!("{a},{b}");
+        let argv = ["report", verb, "--report", report, "--blocks", &list, option, value, "--json"].map(str::to_owned);
+        let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+        let checked = prepare(&tree, PrincipalKind::Script, &argv, &mut args, &PreSend);
+        let Prepared::Send { invocation, .. } = checked else { panic!("{checked:?}") };
+        let V::Obj(fields) = invocation.params else { panic!() };
+        assert_eq!(fields["blocks"], V::Arr(vec![s(a), s(b)]));
+    }
+}
+
+#[test]
 fn layout_edits_replay_snapped_frames_groups_breaks_and_page_moves() {
     use fid_report::{
         blocks::text::{RunBlockKind, RunBlockPayload},
