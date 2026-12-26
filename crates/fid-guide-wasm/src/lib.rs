@@ -77,6 +77,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.section_slice" => workbench::mesh_scan::section_slice(params),
         "workbench.edge_analyze" => workbench::mesh_scan::edge_analyze(params),
         "workbench.cloud_mesh" => workbench::mesh_scan::cloud_mesh(params),
+        "workbench.dmt_compare" => workbench::gdt_unc::dmt_compare(params),
+        "workbench.gdt_fcf" => workbench::gdt_unc::gdt_fcf(params),
+        "workbench.pattern_eval" => workbench::gdt_unc::pattern_eval(params),
+        "workbench.unc_budget" => workbench::gdt_unc::unc_budget(params),
+        "workbench.decision_risk" => workbench::gdt_unc::decision_risk(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 

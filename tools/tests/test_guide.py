@@ -495,7 +495,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 2)
+        self.assertGreaterEqual(len(wb_scripts), 3)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -558,6 +558,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.section_slice", "params": {"preset": "flange_ring", "mode": "parallel", "axis": "z", "count": 4}},
             {"op": "workbench.edge_analyze", "params": {"profile": "machined_burr", "burr_mm": 0.18, "theta_deg": 30}},
             {"op": "workbench.cloud_mesh", "params": {"preset": "wing_panel", "smoothing": True}},
+            {"op": "workbench.dmt_compare", "params": {"callout": "size_envelope"}},
+            {"op": "workbench.gdt_fcf", "params": {"feature_kind": "hole", "modifier": "MMC", "actual_dia_mm": 10.06, "dx_mm": 0.055, "dy_mm": -0.042}},
+            {"op": "workbench.pattern_eval", "params": {"preset": "bolt_circle_6", "modifier": "MMC"}},
+            {"op": "workbench.unc_budget", "params": {"preset": "cmm_aluminum", "temp_dist": "arcsine", "seed": 2026}},
+            {"op": "workbench.decision_risk", "params": {"guard_r": 1.0}},
         ]
         native_digests = []
         for req in wb_requests:
