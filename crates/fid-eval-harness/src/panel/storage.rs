@@ -187,10 +187,26 @@ pub(super) fn load(root: &Path) -> Result<Vec<Run>, Error> {
 }
 
 pub(super) fn record(root: &Path, vote: &Verdict) -> Result<(), Error> {
+    record_with_budget(root, vote, MAX_ARCHIVE_BYTES)
+}
+
+fn record_with_budget(root: &Path, vote: &Verdict, mut budget: usize) -> Result<(), Error> {
     let mut bytes = vote.to_json()?;
-    let mut budget = MAX_ARCHIVE_BYTES;
-    let (_, dir) = discover(root, &mut budget)?.remove(&vote.run_id).ok_or(Error("unknown_run"))?;
+    let mut archive = discover(root, &mut budget)?;
+    let (_, dir) = archive.remove(&vote.run_id).ok_or(Error("unknown_run"))?;
+    // Lock our destination before sizing any other panel and hold it through
+    // sync. A competing writer must then see our new size or fail with
+    // panel_busy on this file. Nonblocking locks avoid cross-run deadlocks.
     let mut file = panel(&dir, true)?.ok_or(IO)?;
+    for (_, other) in archive.values() {
+        if let Some(sibling) = panel(other, false)? {
+            let size = usize::try_from(sibling.metadata().map_err(|_| IO)?.len()).map_err(|_| LIMIT)?;
+            if size > MAX_PANEL_BYTES {
+                return Err(LIMIT);
+            }
+            budget = budget.checked_sub(size).ok_or(LIMIT)?;
+        }
+    }
     let previous = read(&file, MAX_PANEL_BYTES, &mut budget)?;
     if parse(&previous, &vote.run_id)?.iter().any(|v| v.reviewer == vote.reviewer) {
         return Err(DUPLICATE);
@@ -234,6 +250,27 @@ mod tests {
 
     fn vote() -> Verdict {
         Verdict::from_json(br#"{"run_id":"a","reviewer":"r1","verdict":"adopt","reason":"other","note":null,"seconds":1,"date":"2026-12-14"}"#).unwrap()
+    }
+
+    #[test]
+    fn appends_share_the_archive_budget_across_runs_and_respect_other_writers() {
+        let archive = ArchiveDir::new();
+        let other = archive.0.join("other");
+        let run_b = include_bytes!("../../../../fixtures/agent/harness/panel/b/run-record.json");
+        let panel_b = include_bytes!("../../../../fixtures/agent/harness/panel/b/panel.jsonl");
+        fs::create_dir(&other).unwrap();
+        fs::write(archive.0.join(RECORD), RUN).unwrap();
+        fs::write(other.join(RECORD), run_b).unwrap();
+        fs::write(other.join(PANEL), panel_b).unwrap();
+        let limit = RUN.len() + run_b.len() + panel_b.len() + vote().to_json().unwrap().len() + 1;
+        let locked = panel(&other, true).unwrap().unwrap();
+        assert_eq!(record_with_budget(&archive.0, &vote(), limit), Err(Error("panel_busy")));
+        drop(locked);
+        assert_eq!(record_with_budget(&archive.0, &vote(), limit - 1), Err(LIMIT));
+        assert!(fs::read(archive.0.join(PANEL)).unwrap().is_empty());
+        record_with_budget(&archive.0, &vote(), limit).unwrap();
+        assert_eq!(load(&archive.0).unwrap()[0].votes.len(), 1);
+        assert_eq!(fs::read(other.join(PANEL)).unwrap(), panel_b);
     }
 
     #[test]
