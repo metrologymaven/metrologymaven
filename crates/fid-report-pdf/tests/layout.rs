@@ -935,6 +935,104 @@ fn every_group_of_stages_names_its_rows() {
     }
 }
 
+#[test]
+fn count_limited_stage_groups_repeat_the_requested_identifiers_in_order() {
+    let settings = r#""max_columns_per_group":"2","repeat_columns":["nominal","char_id"],"#;
+    let rows = by_stage(5, &["Bore"], |_, s| format!("42.{s}"), settings);
+    let input = report(&[&[block("t", "table", &rows)]]);
+    // All five stages fit side by side on this sheet.
+    let setup = Setup { default: PageSetup { width: 60_000, ..Default::default() }, ..Default::default() };
+    let layout = laid(&input, &setup).unwrap();
+    sound(&layout, &setup.default);
+    assert_eq!(layout.pages.len(), 1);
+    let words = shown(&layout.pages[0]);
+    let groups: Vec<_> = words.split(|word| word == "Nominal").skip(1).collect();
+    assert_eq!(groups.len(), 3);
+    for (i, group) in groups.iter().enumerate() {
+        assert_eq!(group[0], "Characteristic");
+        assert_eq!(group[1], "Result");
+        assert!(group.iter().any(|word| word == "Bore"));
+        assert!(group.iter().any(|word| word == "12.000 mm"));
+        for s in 0..5 {
+            assert_eq!(group.iter().any(|word| word == &format!("Stage {}", s + 1)), s / 2 == i);
+            assert_eq!(group.iter().any(|word| word == &format!("42.{s} mm [a]")), s / 2 == i);
+        }
+    }
+    let legend = block(
+        "c",
+        "table",
+        r#"{"schema":"resolved_column_group@1","column_offset":"2","columns":[{"kind":"stage","id":"s2"}]}"#,
+    );
+    assert_eq!(shown(&lay(&report(&[&[legend]])).pages[0]), ["Column", "Kind", "ID", "3", "stage", "s2"]);
+}
+
+#[test]
+fn explicit_plain_column_repetition_keeps_other_cells_once() {
+    let rows = table("t", &["A", "B", "C", "D"], &[vec!["a".into(), "b".into(), "c".into(), "d".into()]]);
+    let rows = rows.replace(r#""header":"#, r#""max_columns_per_group":"1","repeat_columns":["B","A"],"header":"#);
+    let layout = lay(&report(&[&[rows]]));
+    assert_eq!(shown(&layout.pages[0]), ["B", "A", "C", "b", "a", "c", "B", "A", "D", "b", "a", "d"]);
+}
+
+#[test]
+fn a_continuation_repeats_the_identifying_text_and_only_the_requested_titles() {
+    let cells: Vec<_> = (0..150).map(|i| vec![format!("R{i}")]).collect();
+    for count in ["0", "1", "8"] {
+        let settings = format!(r#""repeat_header_rows":"{count}","continuation_block":"title","header":"#);
+        let rows = table("t", &["Part"], &cells).replace(r#""header":"#, &settings);
+        let layout = lay(&report(&[&[words("title", "Inspection"), rows]]));
+        assert!(layout.pages.len() > 1);
+        let mut seen = Vec::new();
+        for (i, page) in layout.pages.iter().enumerate() {
+            let words = shown(page);
+            assert_eq!(words[0], "Inspection");
+            assert_eq!(words[1] == "Part", i == 0 || count != "0");
+            seen.extend(words.into_iter().filter(|word| word.starts_with('R')));
+        }
+        assert_eq!(seen, cells.iter().flatten().cloned().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_break_between_column_groups_repeats_the_identifier() {
+    let settings = r#""max_columns_per_group":"1","continuation_block":"title","repeat_header_rows":"0","#;
+    let rows = by_stage(3, &["Bore"], |_, s| format!("42.{s}"), settings);
+    let input = report(&[&[words("title", "Inspection"), block("t", "table", &rows)]]);
+    let setup = Setup { default: PageSetup { height: 9_000, ..Default::default() }, ..Default::default() };
+    let layout = laid(&input, &setup).unwrap();
+    sound(&layout, &setup.default);
+    assert_eq!(layout.pages.len(), 3);
+    for (i, page) in layout.pages.iter().enumerate() {
+        let texts = shown(page);
+        assert_eq!(texts[0], "Inspection");
+        assert!(texts.contains(&format!("Stage {}", i + 1)));
+    }
+}
+
+#[test]
+fn table_options_are_bounded_and_must_resolve_on_the_same_page() {
+    for bad in [
+        r#""max_columns_per_group":"0""#,
+        r#""max_columns_per_group":"02""#,
+        r#""max_columns_per_group":"65""#,
+        r#""repeat_columns":["Part","Part"]"#,
+        r#""repeat_columns":["Missing"]"#,
+        r#""repeat_header_rows":"9""#,
+        r#""continuation_block":"id""#,
+        r#""continuation_block":"t""#,
+    ] {
+        let rows = table("t", &["Part"], &[]).replace(r#""header":"#, &format!(r#"{bad},"header":"#));
+        let input = report(&[&[words("id", "other page")], &[rows]]);
+        assert!(
+            matches!(
+                laid(&input, &Setup::default()),
+                Err(LayoutError::UnsupportedBlock { block, .. }) if block == "t"
+            ),
+            "{bad}"
+        );
+    }
+}
+
 /// Names that look the same, or like nothing, have their ID with them.
 #[test]
 fn names_that_look_the_same_have_their_id() {

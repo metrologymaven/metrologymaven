@@ -51,7 +51,7 @@ pub(super) fn place(
     let mut inner = Flow::endless(rect);
     match chrome {
         Some((n, total)) => inner.chrome(block, n, total, shaper)?,
-        None => inner.block(std::slice::from_ref(block), shaper)?,
+        None => inner.block(std::slice::from_ref(block), None, shaper)?,
     }
     let bottom = rect.y + rect.height;
     let right = rect.x + rect.width;

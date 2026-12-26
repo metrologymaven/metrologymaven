@@ -52,6 +52,11 @@ pub trait ReportBackend {
     fn project(&self) -> Uuid;
     /// The stored report, if any.
     fn load(&self, id: &ReportId) -> Result<Option<StoredReport>, ReportError>;
+    /// A snapshot of the report's designer placements for generation. Document-only
+    /// stores have no frames. The frame data is separate from the document digest.
+    fn designer_frames(&self, _id: &ReportId) -> Result<Option<crate::layout::frame::ReportFrames>, ReportError> {
+        Ok(None)
+    }
     /// Stores `stored` under `id` and appends `event` to the journal, both or neither.
     fn commit(&mut self, id: &ReportId, stored: StoredReport, event: ReportEvent) -> Result<(), ReportError>;
 }

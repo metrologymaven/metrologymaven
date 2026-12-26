@@ -75,6 +75,10 @@ impl ReportBackend for MemoryProject {
         self.docs.load(id)
     }
 
+    fn designer_frames(&self, id: &ReportId) -> Result<Option<ReportFrames>, ReportError> {
+        Ok(self.frames(id).cloned())
+    }
+
     fn commit(&mut self, id: &ReportId, stored: StoredReport, event: ReportEvent) -> Result<(), ReportError> {
         let value = event.to_value();
         self.docs.commit(id, stored, event)?;

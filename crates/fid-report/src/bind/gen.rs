@@ -17,7 +17,7 @@
 
 use super::error::BindError;
 use super::expand::{
-    expand, CharacteristicItem, ExpandError, ExpandedBlock, ItemKind, ProjectModel, QueryProvider, Role,
+    expand_with_slots, CharacteristicItem, ExpandError, ExpandedBlock, ItemKind, ProjectModel, QueryProvider, Role,
 };
 use super::journal::{AtHead, HeadLookup, JournalReads, Lookup, LookupFault, Outcome as RecordOutcome};
 use super::model::{Binding, JournalHead, QuantityUnit, Ref, ValueBinding};
@@ -43,7 +43,11 @@ use crate::fmt::{
     LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, SiValue, UnitOverride, ValueKind, ValueRecord,
     ValueText,
 };
-use crate::tmpl::format::{parse_template, serialise as serialise_template, Template, TemplateId};
+use crate::layout::frame::ReportFrames;
+use crate::tmpl::format::{
+    parse_template, serialise as serialise_template, SlotKind, Template, TemplateBlock, TemplateId,
+};
+use crate::tmpl::slot::{ColumnRule, RepetitionRule};
 use crate::tmpl::starter::{lookup_label as starter_lookup_label, resolve_starter_name};
 use crate::tmpl::ver::{BuiltinRegistry, ObjectRead};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
@@ -295,6 +299,14 @@ pub struct BlockFrame {
 }
 
 impl BlockFrame {
+    /// The designer and the resolved report both use hundredths of a millimetre.
+    /// Expand the two dimension names without changing the units.
+    fn for_block(frames: Option<&ReportFrames>, id: BlockId) -> Result<Option<Self>, GenError> {
+        let Some(f) = frames.and_then(|frames| frames.get(&id)) else { return Ok(None) };
+        f.check().map_err(|_| GenError::StoreInvalid("invalid designer frame"))?;
+        Ok(Some(Self { x: f.x.to_string(), y: f.y.to_string(), width: f.w.to_string(), height: f.h.to_string() }))
+    }
+
     pub fn to_value(&self) -> CValue {
         obj([
             ("height", CValue::Str(self.height.clone())),
@@ -1380,6 +1392,20 @@ pub fn generate(
     kinds: &KindRegistry,
     resolvers: &ResolverRegistry,
 ) -> Result<ResolvedReport, GenError> {
+    generate_with_frames(source, None, ctx, model, journal, kinds, resolvers)
+}
+
+/// Generate from a document and its separately stored designer placements. The
+/// placements are resolved by source block ID before the content digest is computed.
+pub fn generate_with_frames(
+    source: GenSource<'_>,
+    frames: Option<&ReportFrames>,
+    ctx: &GenContext<'_>,
+    model: &dyn ProjectModel,
+    journal: &dyn JournalReads,
+    kinds: &KindRegistry,
+    resolvers: &ResolverRegistry,
+) -> Result<ResolvedReport, GenError> {
     let seq = journal.head_seq(&ctx.head).ok_or_else(|| GenError::NotFound(ctx.head.digest().as_str().to_string()))?;
     let lookup = HeadLookup::new(journal, ctx.project, &ctx.head)?;
     let rule_catalog = RuleCatalog::builtin().map_err(|_| GenError::StoreInvalid("rule catalog"))?;
@@ -1412,6 +1438,7 @@ pub fn generate(
             let pages = generate_from_template(
                 template,
                 None,
+                frames,
                 &resolve_ctx,
                 &fmt_ctx,
                 ctx,
@@ -1440,6 +1467,7 @@ pub fn generate(
                     let pages = generate_from_template(
                         tmpl,
                         Some(report.id()),
+                        frames,
                         &resolve_ctx,
                         &fmt_ctx,
                         ctx,
@@ -1458,6 +1486,7 @@ pub fn generate(
                 } else {
                     let pages = generate_from_report_pages(
                         report,
+                        frames,
                         &resolve_ctx,
                         &fmt_ctx,
                         ctx,
@@ -1476,6 +1505,7 @@ pub fn generate(
             } else {
                 let pages = generate_from_report_pages(
                     report,
+                    frames,
                     &resolve_ctx,
                     &fmt_ctx,
                     ctx,
@@ -1529,6 +1559,7 @@ impl PayloadBudget {
 #[allow(clippy::too_many_arguments)]
 fn generate_from_report_pages(
     report: &Report,
+    frames: Option<&ReportFrames>,
     resolve_ctx: &ResolveContext<'_>,
     fmt_ctx: &FmtContext<'_>,
     ctx: &GenContext<'_>,
@@ -1568,7 +1599,7 @@ fn generate_from_report_pages(
                 id: block.id().uuid(),
                 kind: block.kind().clone(),
                 kind_version: block.kind_version(),
-                frame: None,
+                frame: BlockFrame::for_block(frames, block.id())?,
                 payload: resolved_payload,
             });
         }
@@ -1734,6 +1765,7 @@ fn generated_payload(
 fn generate_from_template(
     template: &Template,
     report_id: Option<ReportId>,
+    frames: Option<&ReportFrames>,
     resolve_ctx: &ResolveContext<'_>,
     fmt_ctx: &FmtContext<'_>,
     ctx: &GenContext<'_>,
@@ -1748,9 +1780,8 @@ fn generate_from_template(
     warnings: &mut Vec<GenWarning>,
     observed_kernel_version: &mut Option<String>,
 ) -> Result<Vec<ResolvedPage>, GenError> {
-    let expanded = expand(template, resolve_ctx, model, journal, ctx.query_provider)?;
-    // Map template block ID -> (kind, kind_version, payload value) for fast O(log N) lookup.
-    let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
+    let (expanded, slots) = expand_with_slots(template, resolve_ctx, model, journal, ctx.query_provider)?;
+    let mut tmpl_blocks = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
             if b.kind.as_str() == CHART_KIND_ID
@@ -1760,7 +1791,7 @@ fn generate_from_template(
                     .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
                 crate::doc::model::check_block(kinds, &b.kind, b.kind_version, &payload)?;
             }
-            tmpl_blocks.insert(b.id, (&b.kind, b.kind_version, b.payload.value()));
+            tmpl_blocks.insert(b.id, b);
         }
     }
     // Index ProjectModel characteristics for fast O(log N) lookup on 500x3 performance fixtures.
@@ -1784,12 +1815,15 @@ fn generate_from_template(
         let indices = page_buckets.get(&pid).map(Vec::as_slice).unwrap_or(&[]);
         let mut out_blocks = Vec::new();
         let mut pos = 0usize;
+        let mut stage_rule = None;
+        let mut column_offset = 0;
         while pos < indices.len() {
             let eb = &expanded[indices[pos]];
-            let (kind, kind_version, src_payload) = tmpl_blocks
+            let source = tmpl_blocks
                 .get(&eb.source_block)
                 .copied()
                 .ok_or(GenError::StoreInvalid("expanded source block missing"))?;
+            let (kind, kind_version, src_payload) = (&source.kind, source.kind_version, source.payload.value());
             // Table and column expansion would otherwise silently replace a chart
             // with a synthetic table payload, skipping the series provider.
             if kind.as_str() == CHART_KIND_ID && !matches!(eb.role, Role::Copy) {
@@ -1798,8 +1832,12 @@ fn generate_from_template(
             if kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(src_payload) && !matches!(eb.role, Role::Copy) {
                 return Err(GenError::BadParams("view_slot_requires_copy"));
             }
+            // A page copy and a column group have derived UUIDs. The designer
+            // placement still belongs to the block that authored the slot.
+            let frame = BlockFrame::for_block(frames, eb.source_block)?;
             match eb.role {
                 Role::Copy => {
+                    stage_rule = None;
                     let payload = match kind.as_str() {
                         "text" | "header" | "footer" => resolve_starter_or_text_payload(
                             eb.id,
@@ -1843,36 +1881,51 @@ fn generate_from_template(
                         }
                     };
                     budget.charge(&payload)?;
-                    out_blocks.push(GeneratedBlock {
-                        id: eb.id,
-                        kind: kind.clone(),
-                        kind_version,
-                        frame: None,
-                        payload,
-                    });
+                    out_blocks.push(GeneratedBlock { id: eb.id, kind: kind.clone(), kind_version, frame, payload });
                     pos += 1;
                 }
                 Role::ColumnGroup => {
-                    let cols: Vec<CValue> = eb
-                        .columns
+                    // A stage slot describes the immediately following row table on
+                    // this page. The column blocks themselves list the IDs vertically.
+                    stage_rule = slots.get(&eb.source_block).and_then(|slot| match (slot.kind(), slot.repeat()) {
+                        (SlotKind::Stages, RepetitionRule::Column(rule)) => Some(rule),
+                        _ => None,
+                    });
+                    let chunk = &indices[pos..];
+                    // One fixed frame belongs to the whole legend. Painting every
+                    // expanded group at the same position would obscure prior IDs.
+                    let count = if frame.is_some() {
+                        chunk.iter().take_while(|&&i| expanded[i].source_block == eb.source_block).count()
+                    } else {
+                        1
+                    };
+                    let cols: Vec<CValue> = chunk
                         .iter()
+                        .take(count)
+                        .flat_map(|&i| &expanded[i].columns)
                         .map(|c| {
                             obj([("id", CValue::Str(c.id.clone())), ("kind", CValue::Str(c.kind.as_str().to_string()))])
                         })
                         .collect();
-                    let payload = obj([
+                    let next_offset = column_offset + cols.len();
+                    let mut payload = obj([
                         ("columns", CValue::Arr(cols)),
                         ("schema", CValue::Str("resolved_column_group@1".to_string())),
                     ]);
+                    table_settings(&mut payload, source, eb, None)?;
+                    if let CValue::Obj(fields) = &mut payload {
+                        if column_offset > 0 {
+                            fields.insert("column_offset".into(), CValue::Str(column_offset.to_string()));
+                        }
+                    }
+                    pos += count;
+                    column_offset = if indices.get(pos).is_some_and(|&i| expanded[i].source_block == eb.source_block) {
+                        next_offset
+                    } else {
+                        0
+                    };
                     budget.charge(&payload)?;
-                    out_blocks.push(GeneratedBlock {
-                        id: eb.id,
-                        kind: kind.clone(),
-                        kind_version,
-                        frame: None,
-                        payload,
-                    });
-                    pos += 1;
+                    out_blocks.push(GeneratedBlock { id: eb.id, kind: kind.clone(), kind_version, frame, payload });
                 }
                 Role::Table => {
                     // Collect all immediately following Role::Row entries belonging to this source_block.
@@ -1890,7 +1943,7 @@ fn generate_from_template(
                             break;
                         }
                     }
-                    let table_payload = resolve_expanded_table(
+                    let mut table_payload = resolve_expanded_table(
                         table_block_id,
                         source_block,
                         src_payload,
@@ -1908,12 +1961,13 @@ fn generate_from_template(
                         warnings,
                         observed_kernel_version,
                     )?;
+                    table_settings(&mut table_payload, source, eb, stage_rule.take())?;
                     budget.charge(&table_payload)?;
                     out_blocks.push(GeneratedBlock {
                         id: table_block_id,
                         kind: kind.clone(),
                         kind_version,
-                        frame: None,
+                        frame,
                         payload: table_payload,
                     });
                 }
@@ -1926,6 +1980,42 @@ fn generate_from_template(
         pages.push(ResolvedPage { id: pid, blocks: out_blocks });
     }
     Ok(pages)
+}
+
+/// Add only settings that affect the display. Older resolved_table@1 documents
+/// have one title row, automatic grouping and no extra continuation block.
+fn table_settings(
+    payload: &mut CValue,
+    source: &TemplateBlock,
+    expanded: &ExpandedBlock,
+    column_rule: Option<&ColumnRule>,
+) -> Result<(), GenError> {
+    let CValue::Obj(fields) = payload else { return Err(GenError::StoreInvalid("generated table")) };
+    if source.repeat_header_rows() != 1 {
+        fields.insert("repeat_header_rows".into(), CValue::Str(source.repeat_header_rows().to_string()));
+    }
+    if let Some(target) = source.continuation_block() {
+        let id = expanded
+            .page_item
+            .as_ref()
+            .map_or(target.uuid(), |item| fid_project::uuid_v5(&target.uuid(), item.id.as_bytes()));
+        fields.insert("continuation_block".into(), CValue::Str(id.to_string()));
+    }
+    if let Some(rule) = column_rule {
+        let max = rule.max_columns_per_group();
+        let split = expanded.columns.len() > usize::from(max);
+        if split {
+            fields.insert("max_columns_per_group".into(), CValue::Str(max.to_string()));
+        }
+        if let Some(keys) = rule.repeat_columns() {
+            // The existing stage table already repeats these two identifiers.
+            if split || keys.iter().map(|k| k.as_str()).ne(["char_id", "nominal"]) {
+                let names = keys.iter().map(|k| CValue::Str(k.as_str().into())).collect();
+                fields.insert("repeat_columns".into(), CValue::Arr(names));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2479,8 +2569,10 @@ pub fn generate_report(
                 })
                 .map(|b| parse_template(&b.bytes).map_err(|_| GenError::StoreInvalid("builtin template invalid")))
                 .transpose()?;
-            generate(
+            let frames = env.backend.designer_frames(&rid)?;
+            generate_with_frames(
                 GenSource::Report { report: &report, template: parsed_tmpl.as_ref() },
+                frames.as_ref(),
                 &gctx,
                 env.model,
                 env.journal,

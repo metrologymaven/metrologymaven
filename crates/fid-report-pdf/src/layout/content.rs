@@ -47,8 +47,9 @@ impl Shown {
 /// A table whose rows all have as many cells as it has titles.
 pub(super) struct Table {
     pub titles: Vec<Shown>,
-    /// How many columns, from the first, stand in front of every group of columns.
-    pub repeated: usize,
+    /// Source column indices in display order at the start of each group.
+    pub repeated: Vec<usize>,
+    pub settings: Settings,
     /// How many of them say what a row is about. A page that starts within a group of rows shows them again.
     pub named: usize,
     /// Rows that stay on one page if they fit on one, each with its cells.
@@ -56,6 +57,58 @@ pub(super) struct Table {
     pub notes: Vec<String>,
     /// The keys of the columns that the template asks for and the report does not have.
     pub absent: Vec<String>,
+}
+
+/// Resolved tables have one row of titles. A positive repeat count is
+/// therefore capped at one, without treating a measurement as a title.
+pub(super) struct Settings {
+    pub repeat_titles: bool,
+    pub continuation: Option<String>,
+    pub max_columns: usize,
+}
+
+fn count(payload: &Object, key: &str, default: usize, min: usize, max: usize) -> Result<usize, Refusal> {
+    if !payload.contains_key(key) {
+        return Ok(default);
+    }
+    let raw = text(payload, key)?;
+    let n = raw.parse::<usize>().map_err(|_| "invalid table count")?;
+    if !(min..=max).contains(&n) || raw != n.to_string() {
+        return Err("invalid table count");
+    }
+    Ok(n)
+}
+
+fn settings(payload: &Object) -> Result<Settings, Refusal> {
+    let continuation = match payload.get("continuation_block") {
+        None | Some(CValue::Null) => None,
+        Some(CValue::Str(id)) if !id.is_empty() => Some(id.clone()),
+        _ => return Err("invalid continuation block"),
+    };
+    Ok(Settings {
+        repeat_titles: count(payload, "repeat_header_rows", 1, 0, 8)? > 0,
+        continuation,
+        max_columns: count(payload, "max_columns_per_group", usize::MAX, 1, 64)?,
+    })
+}
+
+fn repeat_columns(payload: &Object) -> Result<Vec<&str>, Refusal> {
+    if matches!(payload.get("repeat_columns"), None | Some(CValue::Null)) {
+        return Ok(Vec::new());
+    }
+    let columns = list(payload, "repeat_columns")?;
+    if !(1..=64).contains(&columns.len()) {
+        return Err("invalid repeated column count");
+    }
+    let mut keys = Vec::new();
+    for key in columns {
+        let CValue::Str(key) = key else { return Err("invalid repeated column") };
+        if key.is_empty() || keys.contains(&key.as_str()) {
+            return Err("invalid repeated column");
+        }
+        keys.push(key.as_str());
+    }
+    Ok(keys)
 }
 
 /// The signs of the labels, in the order in which they are first used.
@@ -139,13 +192,22 @@ fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
 /// The columns that the tables after it have, such as the stages in their order.
 fn column_group(payload: &Object) -> Result<Table, Refusal> {
     let mut groups = Vec::new();
+    let offset = count(payload, "column_offset", 0, 0, 100_000)?;
     for (i, column) in list(payload, "columns")?.iter().enumerate() {
         let column = object(column)?;
-        let number = Shown::whole(&(i + 1).to_string());
+        let number = Shown::whole(&(offset + i + 1).to_string());
         groups.push(vec![vec![number, Shown::name(text(column, "kind")?), Shown::name(text(column, "id")?)]]);
     }
     let titles = ["Column", "Kind", "ID"].map(Shown::whole).into();
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], absent: vec![] })
+    Ok(Table {
+        titles,
+        repeated: vec![0],
+        settings: settings(payload)?,
+        named: 1,
+        groups,
+        notes: vec![],
+        absent: vec![],
+    })
 }
 
 /// The results of a stage, one below the other.
@@ -199,7 +261,26 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         *named.entry(text(row, "name")?).or_default() += 1;
     }
     let columns = columns(payload)?;
-    let ids = columns.iter().any(|(key, _)| *key == "id");
+    let keys = repeat_columns(payload)?;
+    let ids = keys.contains(&"id") || columns.iter().any(|(key, _)| *key == "id");
+    // A stage table combines name and ID, and nominal and limits. Respect the
+    // requested order first, then retain the identifiers required on every group.
+    let mut repeated = Vec::new();
+    for key in keys {
+        let index = match key {
+            "char_id" | "name" | "id" => 0,
+            "nominal" | "limits" | "lower_limit" | "upper_limit" => 1,
+            _ => return Err("unknown repeated stage identifier"),
+        };
+        if !repeated.contains(&index) {
+            repeated.push(index);
+        }
+    }
+    for index in 0..3 {
+        if !repeated.contains(&index) {
+            repeated.push(index);
+        }
+    }
     let limits = rows.is_empty() || rows.iter().any(|row| row.contains_key("limits"));
     let is_absent = |key: &str| ABSENT.contains(&key) || (!limits && LIMITS.contains(&key));
     let absent: Vec<_> = columns.into_iter().filter(|(key, _)| is_absent(key)).collect();
@@ -251,7 +332,7 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     let mut notes = notes.texts;
     notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
     let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
-    Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
+    Ok(Table { titles, repeated, settings: settings(payload)?, named: 2, groups, notes, absent })
 }
 
 /// The value `key` with `word` in front, or nothing if there is none.
@@ -299,7 +380,19 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
         }
         groups.push(vec![cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?]);
     }
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: notes.texts, absent: vec![] })
+    let mut repeated = Vec::new();
+    for key in repeat_columns(payload)? {
+        let mut matches = titles.iter().enumerate().filter(|(_, title)| title.text == key);
+        let Some((number, _)) = matches.next() else { return Err("unknown repeated column") };
+        if matches.next().is_some() {
+            return Err("ambiguous repeated column");
+        }
+        repeated.push(number);
+    }
+    if repeated.is_empty() && !titles.is_empty() {
+        repeated.push(0);
+    }
+    Ok(Table { titles, repeated, settings: settings(payload)?, named: 1, groups, notes: notes.texts, absent: vec![] })
 }
 
 /// A cell with its `kind`.

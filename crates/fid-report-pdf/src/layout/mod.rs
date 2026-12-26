@@ -4,8 +4,8 @@
 //! every ruled line in it. The PDF writer and the designer's preview draw that list, so they cannot
 //! disagree. All numbers are integers in micrometres from the top left corner of the page.
 //!
-//! Nothing is left out: a table breaks between its rows, and a text or a row that is higher than a page
-//! goes on on the next one. A value is never broken within its digits. What cannot be shown is refused.
+//! In flow, a table breaks between its rows and a text or row higher than a page continues on the next
+//! one. Designer frames keep their exact dimensions and warn about overflow. Values never break within digits.
 //!
 //! The report is read from its canonical JSON (`ResolvedReport::to_value`), because the crate that makes
 //! it needs a database and this one also runs on wasm32.
@@ -254,6 +254,12 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
             return Err(LayoutError::TooManyPages);
         }
         let mut flow = Flow::new(body, MAX_PAGES - pages.len());
+        let identifiers: BTreeMap<_, _> = section
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.content, Content::Text { .. }))
+            .map(|b| (b.id.as_str(), b))
+            .collect();
         for i in 0..section.blocks.len() {
             let block = &section.blocks[i];
             if let Some(relative) = block.frame {
@@ -264,7 +270,19 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
                     first.push(placed);
                 }
             } else {
-                flow.block(&section.blocks[i..], &mut shaper)?;
+                let continuation = match &block.content {
+                    Content::Table(table) => table.settings.continuation.as_deref(),
+                    Content::Text { .. } => None,
+                };
+                let identifier = continuation
+                    .map(|id| {
+                        identifiers.get(id).copied().ok_or_else(|| LayoutError::UnsupportedBlock {
+                            block: block.id.clone(),
+                            reason: "continuation must identify a text block on the same page",
+                        })
+                    })
+                    .transpose()?;
+                flow.block(&section.blocks[i..], identifier, &mut shaper)?;
             }
         }
         for Block { id, content, .. } in &section.blocks {
@@ -463,7 +481,7 @@ impl Flow {
     }
 
     /// Lays out the first of these blocks.
-    fn block(&mut self, blocks: &[Block], shaper: &mut Shaper) -> Result<(), LayoutError> {
+    fn block(&mut self, blocks: &[Block], identifier: Option<&Block>, shaper: &mut Shaper) -> Result<(), LayoutError> {
         let Some(Block { id, content, .. }) = blocks.first() else { return Ok(()) };
         self.gap();
         if matches!(content, Content::Text { heading: true, .. }) {
@@ -495,7 +513,7 @@ impl Flow {
                     if i > 0 {
                         self.gap();
                     }
-                    self.columns(id, table, columns, shaper)?;
+                    self.columns(id, table, columns, i > 0, identifier, shaper)?;
                 }
                 self.show_foot();
                 (self.foot, self.stay) = (None, false);
@@ -581,8 +599,37 @@ impl Flow {
         }
     }
 
+    /// Repeat only text. A table referring to another table cannot recursively
+    /// start pagination, and a tall identifier cannot consume its own page.
+    fn identify(&mut self, block: &Block, reserve: i64, shaper: &mut Shaper) -> Result<(), LayoutError> {
+        let Content::Text { parts, heading, notes } = &block.content else {
+            return Err(shaper.refused("invalid continuation block"));
+        };
+        let style = if *heading { &HEADING } else { &BODY };
+        let table = std::mem::replace(&mut shaper.block, block.id.clone());
+        let (text, whole) = fill(parts, 0, 0);
+        let lines = shaper.wrap(&text, &whole, style, self.body.width)?;
+        let notes = self.notes(notes, shaper)?;
+        shaper.block = table;
+        if lines.len() as i64 * style.line + notes.len() as i64 * SMALL.line + GAP + reserve > self.room() {
+            return Err(shaper.refused("continuation block leaves no room for a row"));
+        }
+        self.lines(&block.id, lines, style)?;
+        self.lines(&block.id, notes, &SMALL)?;
+        self.gap();
+        Ok(())
+    }
+
     /// Lays out these columns of all rows.
-    fn columns(&mut self, id: &str, table: &Table, columns: &[Column], shaper: &mut Shaper) -> Result<(), LayoutError> {
+    fn columns(
+        &mut self,
+        id: &str,
+        table: &Table,
+        columns: &[Column],
+        next_group: bool,
+        identifier: Option<&Block>,
+        shaper: &mut Shaper,
+    ) -> Result<(), LayoutError> {
         let titles = cells(&table.titles, columns, &TITLE, shaper)?;
         let header = row_height(&titles) + RULE;
         // Every page has room for the header and for at least one line.
@@ -590,11 +637,12 @@ impl Flow {
         if page < header + ROW + RULE {
             return Err(shaper.refused("a header higher than the page"));
         }
-        let fresh = page - header - RULE;
+        let mut fresh = page - header - RULE;
         // What every page repeats.
-        let foot = self.foot.iter().flat_map(|foot| &foot.lines);
-        let repeated = titles.iter().flatten().chain(foot).flatten().map(|run| run.text.len()).sum();
+        let foot_bytes: usize = self.foot.iter().flat_map(|foot| &foot.lines).flatten().map(|run| run.text.len()).sum();
+        let title_bytes: usize = titles.iter().flatten().flatten().map(|run| run.text.len()).sum();
         let mut open = false;
+        let mut started = false;
         for group in &table.groups {
             let rows = group.iter().map(|row| cells(row, columns, &CELL, shaper)).collect::<Result<Vec<_>, _>>()?;
             let height: i64 = rows.iter().map(row_height).sum();
@@ -611,9 +659,23 @@ impl Flow {
                 while from < count {
                     let within = !open && (r > 0 || from > 0);
                     if !open {
-                        shaper.count(repeated)?;
-                        self.row(id, columns, &all_lines(&titles), &TITLE);
-                        self.rule(id, columns);
+                        let show_titles = !started || table.settings.repeat_titles;
+                        // A page break between groups also continues the table.
+                        // The first titles of a new group always name its columns.
+                        if started || (next_group && self.at_top()) {
+                            let reserve = RULE + if show_titles { header } else { 0 };
+                            if let Some(block) = identifier {
+                                self.identify(block, reserve + ROW, shaper)?;
+                            }
+                            fresh = self.room() - reserve;
+                        }
+                        shaper.count(foot_bytes)?;
+                        if show_titles {
+                            shaper.count(title_bytes)?;
+                            self.row(id, columns, &all_lines(&titles), &TITLE);
+                            self.rule(id, columns);
+                        }
+                        started = true;
                         open = true;
                     }
                     let fits = (self.room() - 2 * PAD.1 - RULE) / CELL.line;
@@ -645,6 +707,11 @@ impl Flow {
         if table.groups.is_empty() {
             if !self.at_top() && self.room() < header {
                 self.next_page()?;
+                if next_group {
+                    if let Some(block) = identifier {
+                        self.identify(block, header, shaper)?;
+                    }
+                }
             }
             self.row(id, columns, &all_lines(&titles), &TITLE);
             self.rule(id, columns);
@@ -745,18 +812,28 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
         }
         columns.push(widths);
     }
-    let (repeated, others) = columns.split_at(table.repeated.min(columns.len()));
-    let mut others = others.iter().copied().peekable();
+    let repeated: Vec<_> = table.repeated.iter().filter_map(|&n| columns.get(n).copied()).collect();
+    columns.retain(|c| !table.repeated.contains(&c.number));
     let mut groups = Vec::new();
-    while groups.is_empty() || others.peek().is_some() {
-        let mut group = repeated.to_vec();
-        group.extend(others.next());
-        let mut used: i64 = group.iter().map(|c| c.good).sum();
-        while let Some(c) = others.next_if(|c| used + c.good <= room) {
-            used += c.good;
-            group.push(c);
+    let fitted =
+        |group: &[Widths]| fit(group, room).ok_or_else(|| shaper.refused("columns that are too wide for the page"));
+    if columns.is_empty() {
+        groups.push(fitted(&repeated)?);
+    }
+    // Width can subdivide a slot's group, but it must never pull columns
+    // from the next group into the remaining space.
+    for chunk in columns.chunks(table.settings.max_columns.max(1)) {
+        let mut others = chunk.iter().copied().peekable();
+        while let Some(first) = others.next() {
+            let mut group = repeated.clone();
+            group.push(first);
+            let mut used: i64 = group.iter().map(|c| c.good).sum();
+            while let Some(c) = others.next_if(|c| used + c.good <= room) {
+                used += c.good;
+                group.push(c);
+            }
+            groups.push(fitted(&group)?);
         }
-        groups.push(fit(&group, room).ok_or_else(|| shaper.refused("columns that are too wide for the page"))?);
     }
     Ok(groups)
 }
