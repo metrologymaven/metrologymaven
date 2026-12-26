@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -30,6 +32,7 @@ class TestCiScope(unittest.TestCase):
             "fid-xtask": Path("crates/fid-xtask"),
             "fid-val": Path("crates/fid-val"),
             "fid-guide-wasm": Path("crates/fid-guide-wasm"),
+            "fid-render": Path("crates/fid-render"),
         }
         self.fwd_deps = {
             "fid-num": {"fid-types"},
@@ -43,6 +46,7 @@ class TestCiScope(unittest.TestCase):
             "fid-xtask": {"fid-types"},
             "fid-val": {"fid-io-dmis", "fid-types"},
             "fid-guide-wasm": {"fid-types"},
+            "fid-render": {"fid-types"},
         }
         self.rev_deps = {
             "fid-types": {
@@ -55,6 +59,7 @@ class TestCiScope(unittest.TestCase):
                 "fid-overlay",
                 "fid-xtask",
                 "fid-guide-wasm",
+                "fid-render",
             },
             "fid-num": {"fid-kernel-wasm", "fid-geo-nurbs"},
             "fid-wasm-check": {"fid-xart"},
@@ -318,17 +323,368 @@ checksum = "aaa"
         for valid in ("site/.nojekyll", "guide/topics/a..b.json", "tools/tests/test_guide.py"):
             self.assertTrue(ci_scope.is_non_rust_path(valid), repr(valid))
 
+    def test_benchmarks_scoreboard_only_pr_skips_rust_workflows(self) -> None:
+        for files in (
+            ["benchmarks/SCOREBOARD.md"],
+            ["benchmarks/scoreboard.json"],
+            ["benchmarks/SCOREBOARD.md", "benchmarks/scoreboard.json"],
+        ):
+            out = self._run("pull_request", files)
+            self.assertEqual(out["rust"], "false", repr(files))
+            self.assertEqual(out["mode"], "skip", repr(files))
+            self.assertEqual(out["affected_count"], "0", repr(files))
+            self.assertEqual(out["wasm_crates"], "NONE", repr(files))
+            self.assertEqual(out["run_wasm32"], "false", repr(files))
+            self.assertEqual(out["run_msrv"], "false", repr(files))
+            self.assertEqual(out["run_deny"], "false", repr(files))
+            self.assertEqual(out["run_xart"], "false", repr(files))
+            self.assertEqual(out["run_kernel_repro"], "false", repr(files))
+
+    def test_benchmarks_scoreboard_with_render_crate_uses_affected_mode(self) -> None:
+        out = self._run(
+            "pull_request",
+            [
+                "benchmarks/SCOREBOARD.md",
+                "benchmarks/scoreboard.json",
+                "crates/fid-render/src/lib.rs",
+            ],
+        )
+        self.assertEqual(out["rust"], "true")
+        self.assertEqual(out["mode"], "affected")
+        self.assertEqual(out["crates"], "-p fid-render")
+        self.assertEqual(out["affected_count"], "1")
+        self.assertEqual(out["wasm_crates"], "NONE")
+        self.assertEqual(out["run_wasm32"], "false")
+        self.assertEqual(out["run_deny"], "false")
+        self.assertEqual(out["run_xart"], "false")
+        self.assertEqual(out["run_kernel_repro"], "false")
+
+    def test_benchmarks_non_scoreboard_files_fail_closed_to_full_mode(self) -> None:
+        fail_closed_paths = (
+            "benchmarks/baseline.json",
+            "benchmarks/targets.toml",
+            "benchmarks/other.json",
+            "benchmarks",
+            "benchmarks/",
+            "benchmarks/SCOREBOARD.md.bak",
+            "benchmarks/scoreboard.json.bak",
+            "benchmarks/scoreboard.md",
+            "benchmarks/SCOREBOARD.JSON",
+            "BENCHMARKS/SCOREBOARD.md",
+            "benchmarks/SCOREBOARD.md/",
+            "benchmarks/scoreboard.json/extra",
+        )
+        all_count = str(len(self.crate_dirs))
+        for path in fail_closed_paths:
+            self.assertFalse(ci_scope.is_non_rust_path(path), repr(path))
+
+            for files in (
+                [path],
+                [path, "benchmarks/SCOREBOARD.md", "benchmarks/scoreboard.json"],
+                [path, "crates/fid-render/src/lib.rs"],
+            ):
+                out = self._run("pull_request", files)
+                self.assertEqual(out["mode"], "full", repr(files))
+                self.assertEqual(out["rust"], "true", repr(files))
+                self.assertEqual(out["wasm_crates"], "ALL", repr(files))
+                self.assertEqual(out["crates"], "", repr(files))
+                self.assertEqual(out["affected_count"], all_count, repr(files))
+
+    def test_benchmarks_traversal_and_non_canonical_paths_fail_closed(self) -> None:
+        payloads = (
+            "benchmarks/../Cargo.toml",
+            "benchmarks/./SCOREBOARD.md",
+            "benchmarks//scoreboard.json",
+            "./benchmarks/scoreboard.json",
+            "./benchmarks/SCOREBOARD.md",
+            "benchmarks\\SCOREBOARD.md",
+            "benchmarks\\scoreboard.json",
+            "/benchmarks/SCOREBOARD.md",
+            "/benchmarks/scoreboard.json",
+            "benchmarks/..",
+            "benchmarks/.",
+            "benchmarks/SCOREBOARD.md\nCargo.toml",
+            "benchmarks/scoreboard.json\x00.rs",
+        )
+        all_count = str(len(self.crate_dirs))
+        for path in payloads:
+            self.assertFalse(ci_scope.is_non_rust_path(path), repr(path))
+
+            solo = self._run("pull_request", [path])
+            self.assertEqual(solo["mode"], "full", repr(path))
+            self.assertEqual(solo["rust"], "true", repr(path))
+            self.assertEqual(solo["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(solo["crates"], "", repr(path))
+            self.assertEqual(solo["affected_count"], all_count, repr(path))
+
+            mixed = self._run("pull_request", [path, "crates/fid-render/src/lib.rs"])
+            self.assertEqual(mixed["mode"], "full", repr(path))
+            self.assertEqual(mixed["rust"], "true", repr(path))
+            self.assertEqual(mixed["wasm_crates"], "ALL", repr(path))
+            self.assertEqual(mixed["crates"], "", repr(path))
+            self.assertEqual(mixed["affected_count"], all_count, repr(path))
+
+        for valid in ("benchmarks/SCOREBOARD.md", "benchmarks/scoreboard.json"):
+            self.assertTrue(ci_scope.is_non_rust_path(valid), repr(valid))
+
+    def test_push_and_merge_group_on_benchmarks_scoreboard_still_run_full(self) -> None:
+        for ev in ("push", "merge_group", "workflow_dispatch"):
+            for files in (
+                ["benchmarks/SCOREBOARD.md"],
+                ["benchmarks/SCOREBOARD.md", "benchmarks/scoreboard.json"],
+            ):
+                out = self._run(ev, files)
+                self.assertEqual(out["mode"], "full", (ev, files))
+                self.assertEqual(out["rust"], "true", (ev, files))
+                self.assertEqual(out["wasm_crates"], "ALL", (ev, files))
+                self.assertEqual(out["run_kernel_repro"], "true", (ev, files))
+                self.assertEqual(out["run_xart"], "true", (ev, files))
+
+    @staticmethod
+    def _git(repo: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            input=input_bytes,
+            capture_output=True,
+            check=True,
+        )
+        return proc.stdout
+
+    def _init_temp_repo(self, repo: Path) -> str:
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.email", "ci-test@example.invalid")
+        self._git(repo, "config", "user.name", "CI Test")
+        self._git(repo, "config", "commit.gpgsign", "false")
+        self._git(repo, "config", "core.autocrlf", "false")
+        (repo / "benchmarks").mkdir()
+        (repo / "benchmarks" / "baseline.json").write_text(
+            '{"schema":1,"floors":{}}\n', encoding="utf-8", newline="\n"
+        )
+        (repo / "benchmarks" / "SCOREBOARD.md").write_text("# Scoreboard\n", encoding="utf-8", newline="\n")
+        (repo / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8", newline="\n")
+        (repo / "crates" / "fid-render" / "src").mkdir(parents=True)
+        (repo / "crates" / "fid-render" / "src" / "lib.rs").write_text(
+            "pub fn render() {}\n", encoding="utf-8", newline="\n"
+        )
+        self._git(repo, "add", ".")
+        self._git(repo, "commit", "-q", "-m", "base")
+        return self._git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+
+    def _commit_with_index_paths(
+        self,
+        repo: Path,
+        parent: str | None,
+        additions: list[tuple[bytes, bytes]],
+        message: str,
+    ) -> str:
+        """Create a real git commit containing arbitrary raw path bytes (cross-platform, NTFS-safe)."""
+        if parent is not None:
+            self._git(repo, "read-tree", parent)
+        else:
+            self._git(repo, "read-tree", "--empty")
+        for raw_path, content in additions:
+            blob = self._git(repo, "hash-object", "-w", "--stdin", input_bytes=content).decode("ascii").strip()
+            entry = f"100644 blob {blob}\t".encode("ascii") + raw_path + b"\n"
+            self._git(repo, "update-index", "--index-info", input_bytes=entry)
+        tree = self._git(repo, "write-tree").decode("ascii").strip()
+        cmd = ["commit-tree", tree]
+        if parent is not None:
+            cmd.extend(["-p", parent])
+        cmd.extend(["-m", message])
+        return self._git(repo, *cmd).decode("ascii").strip()
+
+    def test_git_changed_files_genuine_scoreboard_edit_skips_rust(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            base = self._init_temp_repo(repo)
+            (repo / "benchmarks" / "SCOREBOARD.md").write_text(
+                "# Scoreboard updated\n", encoding="utf-8", newline="\n"
+            )
+            self._git(repo, "add", "benchmarks/SCOREBOARD.md")
+            self._git(repo, "commit", "-q", "-m", "update scoreboard")
+            head = self._git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+
+            files = ci_scope.git_changed_files(base, head, root=repo)
+            self.assertEqual(files, ["benchmarks/SCOREBOARD.md"])
+            out = self._run("pull_request", files)
+            self.assertEqual(out["mode"], "skip")
+            self.assertEqual(out["rust"], "false")
+            self.assertEqual(out["affected_count"], "0")
+            self.assertEqual(out["wasm_crates"], "NONE")
+
+            # Empty diff (identical trees) returns [] and skips.
+            self._git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+            empty_head = self._git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+            self.assertEqual(ci_scope.git_changed_files(head, empty_head, root=repo), [])
+
+    def test_git_changed_files_whitespace_paths_fail_closed(self) -> None:
+        all_count = str(len(self.crate_dirs))
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            base = self._init_temp_repo(repo)
+
+            cases = [
+                ("benchmarks/SCOREBOARD.md ", [(b"benchmarks/SCOREBOARD.md ", b"sneaky\n")]),
+                ("benchmarks/scoreboard.json ", [(b"benchmarks/scoreboard.json ", b"{}\n")]),
+                (" benchmarks/SCOREBOARD.md", [(b" benchmarks/SCOREBOARD.md", b"sneaky\n")]),
+                ("benchmarks/SCOREBOARD.md\\t", [(b"benchmarks/SCOREBOARD.md\t", b"sneaky\n")]),
+                ("benchmarks/SCOREBOARD.md\\u00a0", [("benchmarks/SCOREBOARD.md\u00a0".encode("utf-8"), b"sneaky\n")]),
+                (" ", [(b" ", b"space-only\n")]),
+                (
+                    "trailing-space + fid-render",
+                    [
+                        (b"benchmarks/SCOREBOARD.md ", b"sneaky\n"),
+                        (b"crates/fid-render/src/lib.rs", b"pub fn render() { /* edited */ }\n"),
+                    ],
+                ),
+            ]
+            for label, additions in cases:
+                head = self._commit_with_index_paths(repo, base, additions, f"case: {label}")
+                files = ci_scope.git_changed_files(base, head, root=repo)
+                expected_paths = sorted(p.decode("utf-8") for p, _ in additions)
+                self.assertEqual(files, expected_paths, label)
+
+                out = self._run("pull_request", files)
+                self.assertEqual(out["mode"], "full", label)
+                self.assertEqual(out["rust"], "true", label)
+                self.assertEqual(out["crates"], "", label)
+                self.assertEqual(out["wasm_crates"], "ALL", label)
+                self.assertEqual(out["affected_count"], all_count, label)
+
+    def test_git_changed_files_renames_emit_both_paths_and_fail_closed(self) -> None:
+        all_count = str(len(self.crate_dirs))
+        rename_cases = [
+            ("benchmarks/baseline.json", "benchmarks/scoreboard.json", False),
+            ("benchmarks/baseline.json", "site/baseline.json", False),
+            ("Cargo.toml", "site/Cargo.toml", True),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            base = self._init_temp_repo(repo)
+
+            for diff_renames_cfg in (None, "true", "copies"):
+                if diff_renames_cfg is not None:
+                    self._git(repo, "config", "diff.renames", diff_renames_cfg)
+                for src, dst, is_cargo_toml in rename_cases:
+                    self._git(repo, "checkout", "-q", "-f", base)
+                    self._git(repo, "clean", "-q", "-fdx")
+                    (repo / dst).parent.mkdir(parents=True, exist_ok=True)
+                    self._git(repo, "mv", src, dst)
+                    self._git(repo, "commit", "-q", "-m", f"mv {src} -> {dst}")
+                    head = self._git(repo, "rev-parse", "HEAD").decode("ascii").strip()
+
+                    files = ci_scope.git_changed_files(base, head, root=repo)
+                    cfg_label = diff_renames_cfg or "default"
+                    label = f"diff.renames={cfg_label} {src} -> {dst}"
+                    self.assertEqual(files, sorted([src, dst]), label)
+
+                    out = self._run("pull_request", files)
+                    self.assertEqual(out["mode"], "full", label)
+                    self.assertEqual(out["rust"], "true", label)
+                    self.assertEqual(out["crates"], "", label)
+                    self.assertEqual(out["wasm_crates"], "ALL", label)
+                    self.assertEqual(out["affected_count"], all_count, label)
+                    if is_cargo_toml:
+                        self.assertEqual(out["run_deny"], "true", label)
+                        self.assertEqual(out["run_kernel_repro"], "true", label)
+                        self.assertEqual(out["run_xart"], "true", label)
+
+    def test_git_changed_files_two_dot_fallback_and_non_utf8_fail_closed(self) -> None:
+        all_count = str(len(self.crate_dirs))
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            base = self._init_temp_repo(repo)
+
+            # Unrelated orphan root commit forces three-dot diff failure -> two-dot fallback.
+            orphan_rename = self._commit_with_index_paths(
+                repo,
+                None,
+                [
+                    (b"benchmarks/scoreboard.json", b'{"schema":1,"floors":{}}\n'),
+                    (b"benchmarks/SCOREBOARD.md", b"# Scoreboard\n"),
+                    (b"Cargo.toml", b'[workspace]\nmembers = []\n'),
+                    (b"crates/fid-render/src/lib.rs", b"pub fn render() {}\n"),
+                ],
+                "orphan rename",
+            )
+            files_rename = ci_scope.git_changed_files(base, orphan_rename, root=repo)
+            self.assertEqual(files_rename, ["benchmarks/baseline.json", "benchmarks/scoreboard.json"])
+            out_rename = self._run("pull_request", files_rename)
+            self.assertEqual(out_rename["mode"], "full")
+            self.assertEqual(out_rename["rust"], "true")
+
+            orphan_space = self._commit_with_index_paths(
+                repo,
+                None,
+                [
+                    (b"benchmarks/baseline.json", b'{"schema":1,"floors":{}}\n'),
+                    (b"benchmarks/SCOREBOARD.md", b"# Scoreboard\n"),
+                    (b"benchmarks/SCOREBOARD.md ", b"sneaky\n"),
+                    (b"Cargo.toml", b'[workspace]\nmembers = []\n'),
+                    (b"crates/fid-render/src/lib.rs", b"pub fn render() {}\n"),
+                ],
+                "orphan trailing space",
+            )
+            files_space = ci_scope.git_changed_files(base, orphan_space, root=repo)
+            self.assertEqual(files_space, ["benchmarks/SCOREBOARD.md "])
+            out_space = self._run("pull_request", files_space)
+            self.assertEqual(out_space["mode"], "full")
+            self.assertEqual(out_space["rust"], "true")
+
+            # Non-UTF-8 path bytes fail closed to None -> full_scope().
+            bad_utf8 = self._commit_with_index_paths(
+                repo,
+                base,
+                [(b"benchmarks/SCOREBOARD.md\xff", b"bad utf8\n")],
+                "non-utf8 path",
+            )
+            self.assertIsNone(ci_scope.git_changed_files(base, bad_utf8, root=repo))
+            out_bad = self._run("pull_request", None)
+            self.assertEqual(out_bad["mode"], "full")
+            self.assertEqual(out_bad["rust"], "true")
+            self.assertEqual(out_bad["run_kernel_repro"], "true")
+            self.assertEqual(out_bad["run_xart"], "true")
+            self.assertEqual(out_bad["affected_count"], all_count)
+
+            # Invalid / flag-like refs fail closed to None.
+            for bad_base, bad_head in (
+                ("", base),
+                (ci_scope.ZERO_SHA, base),
+                (base, ""),
+                (base, ci_scope.ZERO_SHA),
+                ("-p", base),
+                (base, "--all"),
+                ("deadbeef" * 5, base),
+            ):
+                self.assertIsNone(ci_scope.git_changed_files(bad_base, bad_head, root=repo), (bad_base, bad_head))
+
+            # git_show returns None on invalid/flag-like refs or non-UTF-8 blob bytes so external_deps_diff fails closed.
+            for bad_rev in ("", ci_scope.ZERO_SHA, "-p", "--all"):
+                self.assertIsNone(ci_scope.git_show(bad_rev, "Cargo.toml", root=repo), repr(bad_rev))
+            bad_lock = self._commit_with_index_paths(repo, base, [(b"Cargo.lock", b"\xff\xfe")], "bad lock")
+            self.assertIsNone(ci_scope.git_show(bad_lock, "Cargo.lock", root=repo))
+            self.assertEqual(ci_scope.external_deps_diff(ci_scope.git_show(bad_lock, "Cargo.lock", root=repo), ""), {"*"})
+            self.assertEqual(ci_scope.git_show(base, "Cargo.toml", root=repo), "[workspace]\nmembers = []\n")
+
+    def test_git_changed_files_malformed_nul_stream_fails_closed(self) -> None:
+        ok = subprocess.CompletedProcess(args=["git"], returncode=0, stdout=b"", stderr=b"")
+        for bad_stdout in (b"benchmarks/SCOREBOARD.md", b"\x00", b"benchmarks/SCOREBOARD.md\x00\x00"):
+            diff_proc = subprocess.CompletedProcess(args=["git"], returncode=0, stdout=bad_stdout, stderr=b"")
+            with mock.patch.object(ci_scope.subprocess, "run", side_effect=[ok, ok, diff_proc]):
+                self.assertIsNone(ci_scope.git_changed_files("aaaa", "bbbb"), repr(bad_stdout))
+
 
 class TestFixtureAndWasmRunners(unittest.TestCase):
     def test_fixture_list_sort_and_uniqueness_validation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "checks.txt"
-            p.write_text("# comment\npython a.py\npython b.py\n", encoding="utf-8")
+            p.write_text("# comment\npython a.py\npython b.py\n", encoding="utf-8", newline="\n")
             self.assertEqual(run_fixture_checks.parse_and_validate_list(p), ["python a.py", "python b.py"])
-            p.write_text("python b.py\npython a.py\n", encoding="utf-8")
+            p.write_text("python b.py\npython a.py\n", encoding="utf-8", newline="\n")
             with self.assertRaises(ValueError):
                 run_fixture_checks.parse_and_validate_list(p)
-            p.write_text("python a.py\npython a.py\n", encoding="utf-8")
+            p.write_text("python a.py\npython a.py\n", encoding="utf-8", newline="\n")
             with self.assertRaises(ValueError):
                 run_fixture_checks.parse_and_validate_list(p)
 
