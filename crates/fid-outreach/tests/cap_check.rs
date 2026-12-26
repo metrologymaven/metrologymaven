@@ -174,6 +174,26 @@ fn html_only_scans_real_attributes_and_keeps_the_attribute_line() -> TestResult 
 }
 
 #[test]
+fn svg_titles_do_not_swallow_later_claims_or_change_html_title_scanning() -> TestResult {
+    let work = Scratch::new()?;
+    let html = r#"<title><span data-cap="XX.YY.98"></span></title>
+<svg><title/></svg><span data-cap="XX.YY.99">Claim</span>
+<svg><title>Icon</title><foreignObject><title><i data-cap="XX.YY.98"></i></title></foreignObject></svg>
+<span data-cap="XX.YY.97">Next claim</span>"#;
+    fs::write(work.0.join("pages/claims.html"), html)?;
+    let result = check(&work.0, &fixture("html/parity.json")).output()?;
+    report(
+        &result,
+        "v0.1.0",
+        &[
+            ("pages/claims.html", 2, "XX.YY.99", "unknown_capability"),
+            ("pages/claims.html", 4, "XX.YY.97", "unknown_capability"),
+        ],
+    );
+    Ok(())
+}
+
+#[test]
 fn invalid_inputs_do_not_replace_an_existing_report() -> TestResult {
     let work = Scratch::new()?;
     let target = work.0.join("report.json");
