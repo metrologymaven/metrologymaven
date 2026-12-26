@@ -20,8 +20,16 @@ struct File {
     outcomes: BTreeMap<String, Outcome>,
 }
 pub fn built_in() -> Result<StyleSet, Error> {
-    let f: File = serde_json::from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/report-style.json")))
-        .map_err(|_| invalid("artifact"))?;
+    load(include_bytes!(concat!(env!("OUT_DIR"), "/report-style.json")))
+}
+
+/// The implicit starting style of journal edits written before UX.REPORT.STYLE.
+pub fn legacy_provisional() -> Result<StyleSet, Error> {
+    load(include_bytes!(concat!(env!("OUT_DIR"), "/report-style-legacy.json")))
+}
+
+fn load(bytes: &[u8]) -> Result<StyleSet, Error> {
+    let f: File = serde_json::from_slice(bytes).map_err(|_| invalid("artifact"))?;
     let mut roles = BTreeMap::new();
     for (id, r) in f.roles {
         roles.insert(

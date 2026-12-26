@@ -53,8 +53,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("cargo:rustc-env=REPORT_FONT_{i}_{key}={v}");
         }
     }
-    let provisional = !std::path::Path::new(ux).try_exists()?;
-    let file = fs::File::open(if provisional { "style-provisional.json" } else { ux })?;
+    // Pre-UX journal entries implicitly used this style. Keep it available
+    // for exact replay even when the published default has superseded it.
+    let legacy = embed("style-provisional.json", true, &keys)?;
+    fs::write(out.join("report-style-legacy.json"), &legacy)?;
+    let current = if std::path::Path::new(ux).try_exists()? { embed(ux, false, &keys)? } else { legacy };
+    fs::write(out.join("report-style.json"), current)?;
+    Ok(())
+}
+
+fn embed(
+    path: &str,
+    provisional: bool,
+    keys: &std::collections::BTreeSet<(String, String)>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let file = fs::File::open(path)?;
     let mut raw = Vec::new();
     const MAX_STYLE: u64 = 1024 * 1024;
     file.take(MAX_STYLE + 1).read_to_end(&mut raw)?;
@@ -69,10 +82,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if !provisional {
         let package = fid_design_pkg::Package::load(std::path::Path::new("../../design"))?;
-        import::resolve(&mut style, &package, &keys)?;
+        import::resolve(&mut style, &package, keys)?;
     }
     style["provisional"] = Value::Bool(provisional);
     style["digest"] = Value::String(fid_canon::digest_bytes(&canonical).to_string());
-    fs::write(out.join("report-style.json"), serde_json::to_vec(&style)?)?;
-    Ok(())
+    Ok(serde_json::to_vec(&style)?)
 }

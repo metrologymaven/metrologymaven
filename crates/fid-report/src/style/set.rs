@@ -200,12 +200,18 @@ pub fn inherited(backend: &dyn ver::TemplateBackend, r: &Report) -> Result<Style
     super::defaults::built_in()
 }
 pub fn from_template(backend: &dyn TemplateBackend, reference: TemplateRef) -> Result<StyleSet, Error> {
+    saved_style(backend, reference)?.map_or_else(super::defaults::built_in, Ok)
+}
+
+/// Return only a style pinned by the template version. A caller replaying
+/// a journal must supply the default from the time of the original edit.
+pub fn saved_style(backend: &dyn TemplateBackend, reference: TemplateRef) -> Result<Option<StyleSet>, Error> {
     for event in backend.template_events().map_err(|_| Error::NotFound)? {
         if let TemplateEvent::Save { template, source: SaveSource::Style { data } } = event {
             if template == reference {
-                return StyleSet::decode(&data);
+                return StyleSet::decode(&data).map(Some);
             }
         }
     }
-    super::defaults::built_in()
+    Ok(None)
 }
