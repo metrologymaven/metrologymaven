@@ -1422,7 +1422,7 @@ impl Core<'_> {
 
     /// Checks done before queueing: stream, blob list, and optional idempotency record.
     pub(crate) fn precheck(&self, body: &PendingBody) -> Result<(), JournalError> {
-        let (blobs, idem) = match body {
+        let blobs = match body {
             PendingBody::Record { req, idem } => {
                 if self.stream == ACCESS_LEDGER_STREAM {
                     return Err(JournalError::Schema(
@@ -1444,7 +1444,7 @@ impl Core<'_> {
                     }
                     check_idempotency_write(idem)?;
                 }
-                (req.blobs.as_slice(), idem.as_ref())
+                req.blobs.as_slice()
             }
             PendingBody::Ledger(req) => {
                 if self.stream != ACCESS_LEDGER_STREAM {
@@ -1453,10 +1453,9 @@ impl Core<'_> {
                         ACCESS_LEDGER_STREAM, self.stream
                     )));
                 }
-                (req.blobs.as_slice(), None)
+                req.blobs.as_slice()
             }
         };
-        let _ = idem;
         if blobs.len() > MAX_BLOBS {
             return Err(JournalError::InputLimit(format!("{} referenced blobs, at most {MAX_BLOBS}", blobs.len())));
         }

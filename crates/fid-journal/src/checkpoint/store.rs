@@ -25,8 +25,9 @@
 //!   the stream's entries, which must equal the tail's sequence (`chain_invalid`
 //!   otherwise); the time from the journal's clock ([`super::format_time`]); then one
 //!   transaction inserting `(stream, entry_hash, body)` into `checkpoints`, where `body` is
-//!   the canonical bytes. The ledger head is the caller's (`CORE.JRN.STREAM.LEDGER`), checked
-//!   only for form. A failed COMMIT is `append_failed` and does not poison the journal: a
+//!   the canonical bytes. An attached provider supplies the ledger head. Without one,
+//!   the caller supplies the head, checked only for form. A failed COMMIT is
+//!   `append_failed` and does not poison the journal: a
 //!   checkpoint row is not part of the chain.
 //! - **Poison.** While the journal is poisoned (an append COMMIT with unknown outcome), the
 //!   head, checkpoint and verify calls refuse, like `tail`.
@@ -188,20 +189,12 @@ impl Journal {
     /// includes it in the checkpoint (`CORE.JRN.STREAM.LEDGER` REQ-005). Fails closed if the
     /// attached ledger is poisoned or corrupt.
     pub fn checkpoint(&self, reason: Reason) -> Result<Checkpoint, JournalError> {
-        self.check_poison()?;
-        let _gate = guard(&self.gate);
-        self.check_poison()?;
-        let ledger = if self.stream == crate::ledger::ACCESS_LEDGER_STREAM {
-            None
-        } else if let Some(provider) = self.attached_ledger_provider() {
-            provider.ledger_head()?
-        } else {
-            None
-        };
-        self.checkpoint_locked(reason, ledger)
+        self.checkpoint_with_ledger(reason, None)
     }
 
-    /// [`Journal::checkpoint`] holding the Access Ledger's head too (REQ-002).
+    /// [`Journal::checkpoint`] with an optional caller-supplied head (REQ-002).
+    /// When a provider is attached, its verified head is authoritative. An explicit
+    /// head must agree with it and `None` requests automatic anchoring.
     pub fn checkpoint_with_ledger(
         &self,
         reason: Reason,
@@ -210,10 +203,20 @@ impl Journal {
         self.check_poison()?;
         let _gate = guard(&self.gate);
         self.check_poison()?;
-        self.checkpoint_locked(reason, ledger)
-    }
-
-    fn checkpoint_locked(&self, reason: Reason, ledger: Option<LedgerHead>) -> Result<Checkpoint, JournalError> {
+        let ledger = if self.stream == crate::ledger::ACCESS_LEDGER_STREAM {
+            if ledger.is_some() {
+                return Err(JournalError::Schema("an Access Ledger cannot anchor itself".into()));
+            }
+            None
+        } else if let Some(provider) = self.attached_ledger_provider() {
+            let current = provider.ledger_head()?;
+            if ledger.is_some() && ledger != current {
+                return Err(JournalError::Schema("ledger head differs from attached provider".into()));
+            }
+            current
+        } else {
+            ledger
+        };
         let tail =
             read_tail(&self.store, &self.stream)?.ok_or_else(|| JournalError::EmptyStream(self.stream.clone()))?;
         let count: i64 = self

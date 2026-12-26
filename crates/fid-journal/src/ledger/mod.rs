@@ -426,7 +426,7 @@ impl LedgerDecision {
             "allowed" => Ok(LedgerDecision::Allowed),
             "denied" => Ok(LedgerDecision::Denied),
             "request_filed" => Ok(LedgerDecision::RequestFiled),
-            other => Err(LedgerError::Schema(format!("decision: unknown value {other:?}"))),
+            _ => Err(LedgerError::Schema("decision: unknown value".into())),
         }
     }
 }
@@ -482,7 +482,7 @@ impl LedgerField {
             "reason" => Ok(LedgerField::Reason),
             "args" => Ok(LedgerField::Args),
             "result" => Ok(LedgerField::Result),
-            other => Err(LedgerError::Schema(format!("ledger_field: unknown value {other:?}"))),
+            _ => Err(LedgerError::Schema("ledger_field: unknown value".into())),
         }
     }
 }

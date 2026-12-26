@@ -18,7 +18,7 @@ use crate::entry::{
 use core::net::{Ipv4Addr, Ipv6Addr};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_types::text::is_forbidden_char;
-use fid_types::{CommandName, Untrusted};
+use fid_types::{CommandId, Untrusted};
 use std::collections::BTreeMap;
 
 type Obj = BTreeMap<String, CValue>;
@@ -295,7 +295,27 @@ fn is_kv_value_delimiter(b: u8) -> bool {
     )
 }
 
-fn has_identity_kv_claim(s: &str) -> bool {
+// The payload may contain numeric assignments such as sub=1, cn=0.5 or user=0.001mm.
+// Keep those distinct from text claims such as user=alice. Header text has no such exemption.
+fn numeric_assignment(key: &[u8], token: &str) -> bool {
+    if !matches!(key, b"sub" | b"cn" | b"user") {
+        return false;
+    }
+    let number = ["mm", "µm", "nm", "m", "rad", "deg", "K", "Pa", "s"]
+        .iter()
+        .find_map(|suffix| token.strip_suffix(*suffix))
+        .unwrap_or(token);
+    number.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+fn payload_assignment(key: &[u8], value: &[u8]) -> bool {
+    let Some(bytes) = value.split(|&b| is_kv_value_delimiter(b)).next() else {
+        return false;
+    };
+    std::str::from_utf8(bytes).is_ok_and(|token| numeric_assignment(key, token) || Pseudonym::parse(token).is_ok())
+}
+
+fn has_identity_kv_claim(s: &str, payload: bool) -> bool {
     let bytes = s.as_bytes();
     for i in 0..bytes.len() {
         let boundary = i == 0 || bytes.get(i - 1).is_some_and(|&prev| !prev.is_ascii_alphanumeric());
@@ -321,6 +341,9 @@ fn has_identity_kv_claim(s: &str) -> bool {
                 k = k.saturating_add(1);
             }
             if let Some(&next) = tail.get(k) {
+                if payload && tail.get(k..).is_some_and(|v| payload_assignment(key, v)) {
+                    continue;
+                }
                 if !is_kv_value_delimiter(next) {
                     return true;
                 }
@@ -340,33 +363,18 @@ fn has_identity_kv_claim(s: &str) -> bool {
 /// Rejects any string appearing to contain a raw external identity
 /// (`REQ-CORE.JRN.STREAM.LEDGER-006`, `AC-4`).
 pub(crate) fn reject_raw_identity(at: &str, value: &str) -> Result<(), LedgerError> {
-    let why = if has_identity_scheme(value) {
-        Some("identity URI scheme")
-    } else if has_url_userinfo(value) {
-        Some("URL userinfo")
-    } else if has_email_address(value) {
-        Some("e-mail address")
-    } else if has_identity_kv_claim(value) {
-        Some("identity claim")
-    } else {
-        None
-    };
-    if let Some(kind) = why {
-        return Err(err(at, &format!("must not contain a raw external identity ({kind})")));
-    }
-    Ok(())
+    check_identity_markers(at, value, false)
 }
 
-/// High-precision raw external identity scan for arbitrary `args`/`result` JSON payload strings
-/// and object keys (intentionally omits KV claims like `sub=`/`cn=` to avoid false positives on
-/// metrology formulas).
-pub(crate) fn reject_raw_identity_payload(at: &str, value: &str) -> Result<(), LedgerError> {
+fn check_identity_markers(at: &str, value: &str, payload: bool) -> Result<(), LedgerError> {
     let why = if has_identity_scheme(value) {
         Some("identity URI scheme")
     } else if has_url_userinfo(value) {
         Some("URL userinfo")
     } else if has_email_address(value) {
         Some("e-mail address")
+    } else if has_identity_kv_claim(value, payload) {
+        Some("identity claim")
     } else {
         None
     };
@@ -425,7 +433,7 @@ pub(crate) fn value_depth_within(value: &CValue, max_depth: usize) -> bool {
 /// - every floating-point number is finite (rejecting `NaN` / infinity with
 ///   [`LedgerError::NonFiniteNumber`]), and
 /// - every string leaf and object key is free of high-precision raw external identity markers
-///   (e-mail addresses, identity URI schemes, and URL userinfo; `REQ-CORE.JRN.STREAM.LEDGER-006`).
+///   (e-mail addresses, identity URI schemes, URL userinfo and identity claims, REQ-006).
 pub fn validate_ledger_payload_value(field: &str, value: &CValue) -> Result<(), LedgerError> {
     let mut stack: Vec<(usize, &CValue)> = Vec::new();
     stack.push((0, value));
@@ -438,7 +446,7 @@ pub fn validate_ledger_payload_value(field: &str, value: &CValue) -> Result<(), 
                 }
             }
             CValue::Str(s) => {
-                reject_raw_identity_payload(field, s)?;
+                check_identity_markers(field, s, true)?;
             }
             CValue::Arr(items) => {
                 let Some(next_depth) = depth.checked_add(1) else {
@@ -459,7 +467,13 @@ pub fn validate_ledger_payload_value(field: &str, value: &CValue) -> Result<(), 
                     return Err(err(field, &format!("nesting depth exceeds limit of {MAX_LEDGER_VALUE_DEPTH}")));
                 }
                 for (k, v) in map.iter().rev() {
-                    reject_raw_identity_payload(field, k)?;
+                    check_identity_markers(field, k, true)?;
+                    let claim = IDENTITY_KV_NAMES.into_iter().find(|key| k.as_bytes().eq_ignore_ascii_case(key));
+                    if let (Some(key), CValue::Str(s)) = (claim, v) {
+                        if !s.is_empty() && !numeric_assignment(key, s) && Pseudonym::parse(s).is_err() {
+                            return Err(err(field, "raw external identity claim"));
+                        }
+                    }
                     stack.push((next_depth, v));
                 }
             }
@@ -570,19 +584,11 @@ pub(crate) fn validate_tool(at: &str, value: &str) -> Result<(), LedgerError> {
 }
 
 pub(crate) fn is_command_ref(s: &str) -> bool {
-    if s.len() > MAX_COMMAND_REF_BYTES {
+    if s.len() > MAX_COMMAND_REF_BYTES || !CommandId::is_valid(s) {
         return false;
     }
-    let Some((name, major)) = s.split_once('@') else {
-        return false;
-    };
-    if !CommandName::is_valid(name) {
-        return false;
-    }
-    if major.is_empty() || major.len() > 5 || !major.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    major == "0" || !major.starts_with('0')
+    // The ledger's wire schema additionally forbids leading zeroes in multi-digit majors.
+    s.split_once('@').is_some_and(|(_, major)| major == "0" || !major.starts_with('0'))
 }
 
 pub(crate) fn validate_command_ref(at: &str, value: &str) -> Result<(), LedgerError> {
@@ -624,7 +630,7 @@ fn fields(o: &Obj, at: &str, required: &[&str], optional: &[&str]) -> Result<(),
     }
     for k in o.keys() {
         if !required.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
-            return Err(err(at, &format!("unknown field {k}")));
+            return Err(err(at, "unknown field"));
         }
     }
     Ok(())
@@ -737,15 +743,18 @@ fn parse_client(o: &Obj, at: &str) -> Result<Untrusted<SelfAsserted>, LedgerErro
     let here = format!("{at}.client");
     let c = obj(get(o, "client", at)?, &here)?;
     shaped(c, &here, &LEDGER_CLIENT_SHAPE)?;
-    let client_name =
-        c.get("client_name").map(|v| as_str(v, &format!("{here}.client_name")).map(str::to_string)).transpose()?;
-    let client_version = c
-        .get("client_version")
-        .map(|v| as_str(v, &format!("{here}.client_version")).map(str::to_string))
-        .transpose()?;
-    let model_name =
-        c.get("model_name").map(|v| as_str(v, &format!("{here}.model_name")).map(str::to_string)).transpose()?;
-    SelfAsserted::try_new_with_version(client_name, client_version, model_name)
+    let read = |key: &str| -> Result<Option<String>, LedgerError> {
+        let Some(value) = c.get(key) else { return Ok(None) };
+        let path = format!("{here}.{key}");
+        let text = as_str(value, &path)?;
+        validate_client_field(&path, text)?;
+        Ok(Some(text.to_string()))
+    };
+    Ok(Untrusted::new(SelfAsserted {
+        client_name: read("client_name")?,
+        client_version: read("client_version")?,
+        model_name: read("model_name")?,
+    }))
 }
 
 fn parse_egress(o: &Obj, at: &str) -> Result<Option<EgressRecord>, LedgerError> {
@@ -762,11 +771,11 @@ fn parse_egress(o: &Obj, at: &str) -> Result<Option<EgressRecord>, LedgerError> 
 }
 
 fn parse_principal_kind(s: &str, at: &str) -> Result<PrincipalKind, LedgerError> {
-    PrincipalKind::parse(s).map_err(|_| err(at, &format!("unknown principal kind {s:?}")))
+    PrincipalKind::parse(s).map_err(|_| err(at, "unknown principal kind"))
 }
 
 fn parse_ai_assistance(s: &str, at: &str) -> Result<AiAssistance, LedgerError> {
-    AiAssistance::parse(s).map_err(|_| err(at, &format!("unknown ai_assistance {s:?}")))
+    AiAssistance::parse(s).map_err(|_| err(at, "unknown ai_assistance"))
 }
 
 // ------------------------------------------------------------------ ledger entry validation

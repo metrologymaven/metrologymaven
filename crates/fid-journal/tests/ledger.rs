@@ -472,11 +472,25 @@ fn ac3_record_checkpoint_anchors_ledger_head() {
     let stored = record.last_checkpoint().unwrap().unwrap();
     assert_eq!(stored.checkpoint.ledger, Some(expected_head));
 
+    // Explicit checkpoint callers cannot suppress or replace the attached head.
+    for supplied in [None, Some(expected_head)] {
+        let cp = record.checkpoint_with_ledger(Reason::Signature, supplied).unwrap();
+        assert_eq!(cp.ledger, Some(expected_head));
+    }
+    let before = record.last_checkpoint().unwrap();
+    let stale = LedgerHead { seq: 19, ..expected_head };
+    assert_eq!(record.checkpoint_with_ledger(Reason::Close, Some(stale)).unwrap_err().code(), "schema");
+    assert_eq!(record.last_checkpoint().unwrap(), before);
+
     // Access Ledger checkpoint never self-anchors.
     let self_cp = ledger.journal().checkpoint(Reason::Close).unwrap();
     assert_eq!(self_cp.stream, ACCESS_LEDGER_STREAM);
     assert_eq!(self_cp.seq, 20);
     assert_eq!(self_cp.ledger, None);
+    assert_eq!(
+        ledger.journal().checkpoint_with_ledger(Reason::Close, Some(expected_head)).unwrap_err().code(),
+        "schema"
+    );
 
     // Detaching stops anchoring.
     record.attach_ledger(None);
@@ -1252,6 +1266,9 @@ fn poisoned_ledger_causes_checkpoint_to_fail_closed() {
     // Attached Record Journal checkpoint MUST fail closed (never silently omit `ledger`!).
     let cp_err = record.checkpoint(Reason::Close).unwrap_err();
     assert_eq!(cp_err.code(), "append_failed");
+    for supplied in [None, Some(LedgerHead { seq: 1, head: GENESIS_PREV })] {
+        assert_eq!(record.checkpoint_with_ledger(Reason::Close, supplied).unwrap_err().code(), "append_failed");
+    }
     assert!(record.last_checkpoint().unwrap().is_none());
 }
 
@@ -1687,6 +1704,34 @@ fn verifier_catches_forged_payload_reason() {
 }
 
 #[test]
+fn rejected_input_is_not_echoed_into_schema_errors() {
+    let identity = "operator@example.org";
+    for field in ["principal_kind", "ai_assistance", "decision", identity] {
+        let mut draft = base_fixture_draft_obj();
+        draft.insert(field.into(), CValue::Str(identity.into()));
+        let err = LedgerDraft::from_value(&CValue::Obj(draft)).unwrap_err();
+        assert_eq!(err.code(), "schema");
+        assert!(!err.to_string().contains(identity));
+    }
+}
+
+#[test]
+fn ledger_command_references_require_canonical_major_versions() {
+    for (command, valid) in [
+        ("journal.list_entries@0", true),
+        ("journal.list_entries@99999", true),
+        ("journal.list_entries@01", false),
+        ("journal.list_entries@100000", false),
+        ("journal.list_entries@", false),
+        ("journal.list_entries@1@1", false),
+    ] {
+        let mut draft = base_fixture_draft_obj();
+        draft.insert("inner_command".into(), CValue::Str(command.into()));
+        assert_eq!(LedgerDraft::from_value(&CValue::Obj(draft)).is_ok(), valid, "{command}");
+    }
+}
+
+#[test]
 fn payload_args_result_raw_identity_rejected() {
     let dir = TempDir::new("payload-id");
     let (loc, lock) = ProjectLocation::create(dir.path()).unwrap();
@@ -1695,6 +1740,10 @@ fn payload_args_result_raw_identity_rejected() {
     let base_draft_json = base_fixture_draft_obj();
 
     let bad_values = [
+        ("identity_claim", CValue::Str("lookup user=alice".into())),
+        ("identity_claim_in_url", CValue::Str("https://records.example.org/?UID=1234".into())),
+        ("claim_in_key", CValue::Obj(BTreeMap::from([("sub=alice".into(), CValue::Null)]))),
+        ("claim_in_object", CValue::Obj(BTreeMap::from([("User".into(), CValue::Str("alice".into()))]))),
         ("email_leaf", CValue::Obj(BTreeMap::from([("email".into(), CValue::Str("alice@example.com".into()))]))),
         ("quoted_email_leaf", CValue::Obj(BTreeMap::from([("v".into(), CValue::Str("\"alice\"@example.com".into()))]))),
         ("ip_email_leaf", CValue::Obj(BTreeMap::from([("v".into(), CValue::Str("alice@[192.0.2.1]".into()))]))),
@@ -1758,6 +1807,8 @@ fn payload_args_result_raw_identity_rejected() {
     ]));
     ok_draft.result = CValue::Obj(BTreeMap::from([
         ("formula".into(), CValue::Str("user=0.001mm".into())),
+        ("user".into(), CValue::Str(ok_draft.principal_pseudonym.to_wire())),
+        ("cn".into(), CValue::Str("0.5".into())),
         ("tag".into(), CValue::Str("build@2026.12".into())),
     ]));
     ledger.append(LedgerAppendRequest::new(ok_draft.clone())).unwrap();
