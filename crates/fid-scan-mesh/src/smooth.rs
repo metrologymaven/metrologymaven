@@ -1,7 +1,6 @@
 //! Jacobi Taubin smoothing, one-ring PCA spike projection, and connected debris removal.
 use crate::{edit::*, MeshOpError, MeshOpOutput, VerifiedMeshView};
 use fid_num::la::{sym_eig, Mat};
-use std::collections::BTreeSet;
 
 #[derive(Default, Debug)]
 pub struct Report {
@@ -12,10 +11,17 @@ pub struct Report {
     pub triangles_removed: u64,
 }
 
-fn mean(pts: &[V], ns: &BTreeSet<usize>) -> V {
-    scale(ns.iter().fold([0.; 3], |s, &j| add(s, pts[j])), 1. / ns.len() as f64)
+fn mean(pts: &[V], ns: &[usize]) -> V {
+    let mut s = [0.0; 3];
+    for &j in ns {
+        let p = pts[j];
+        s[0] += p[0];
+        s[1] += p[1];
+        s[2] += p[2];
+    }
+    scale(s, 1. / ns.len() as f64)
 }
-fn plane(pts: &[V], ns: &BTreeSet<usize>, centre: V) -> Result<Option<V>> {
+fn plane(pts: &[V], ns: &[usize], centre: V) -> Result<Option<V>> {
     let mut cov = [[0.; 3]; 3];
     for &i in ns {
         let d = sub(pts[i], centre);
@@ -53,7 +59,7 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
     let mut plan = Plan::new(mesh)?;
     let n = plan.vertices.len();
     let mut report = Report::default();
-    let edges = edges(mesh);
+    let edges = edge_list(mesh);
     let selected = |i: usize| mask.is_none_or(|m| m.get(i) == Some(&true));
     let triangles = mesh.triangle_count() as usize;
     let expected = if matches!(params.action, Action::Noise { .. }) { triangles } else { n };
@@ -68,19 +74,22 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
             return Err(BAD);
         }
         let mut neighbours = vec![Vec::new(); triangles];
-        for ts in edges.values() {
-            for pair in ts.windows(2) {
-                neighbours[pair[0]].push(pair[1]);
-                neighbours[pair[1]].push(pair[0]);
+        for run in edges.chunk_by(|a, b| a.0 == b.0) {
+            for pair in run.windows(2) {
+                neighbours[pair[0].1].push(pair[1].1);
+                neighbours[pair[1].1].push(pair[0].1);
             }
         }
         let mut visited = vec![false; triangles];
+        let mut stack = Vec::new();
+        let mut component = Vec::new();
         for start in 0..triangles {
             if visited[start] {
                 continue;
             }
-            let mut stack = vec![start];
-            let mut component = Vec::new();
+            stack.clear();
+            component.clear();
+            stack.push(start);
             let mut total = 0.;
             while let Some(i) = stack.pop() {
                 if visited[i] {
@@ -98,21 +107,21 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
                 && (min_triangles.is_some_and(|x| (component.len() as u64) < x) || min_area.is_some_and(|a| total < a))
             {
                 report.components_removed += 1;
-                plan.deleted.extend(component);
+                plan.deleted.extend(component.iter().copied());
             }
         }
         report.triangles_removed = plan.deleted.len() as u64;
     } else {
         let mut boundary = vec![false; n];
-        for (e, ts) in edges {
-            if ts.len() != 2 {
-                for v in e {
-                    boundary[v as usize] = true;
-                }
+        for run in edges.chunk_by(|a, b| a.0 == b.0) {
+            if run.len() != 2 {
+                let e = run[0].0;
+                boundary[e[0] as usize] = true;
+                boundary[e[1] as usize] = true;
             }
         }
         let ring = adjacency(n, mesh.triangles())?;
-        let movable = |i: usize| selected(i) && !boundary[i] && ring[i].len() >= 3;
+        let movable = |i: usize| selected(i) && !boundary[i] && ring.neighbors(i).len() >= 3;
         let original = plan.vertices.clone();
         match params.action {
             Action::Smooth { max_displacement, iterations, lambda, mu } => {
@@ -122,17 +131,19 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
                 {
                     return Err(BAD);
                 }
+                let movable_ids: Vec<usize> = (0..n).filter(|&i| movable(i)).collect();
+                let mut cur = std::mem::take(&mut plan.vertices);
+                let mut next = original.clone();
                 for _ in 0..iterations {
                     for weight in [lambda, mu] {
-                        let prev = plan.vertices.clone();
-                        for i in 0..n {
-                            if movable(i) {
-                                let trial = add(prev[i], scale(sub(mean(&prev, &ring[i]), prev[i]), weight));
-                                plan.vertices[i] = bounded(original[i], trial, max_displacement)?;
-                            }
+                        for &i in &movable_ids {
+                            let trial = add(cur[i], scale(sub(mean(&cur, ring.neighbors(i)), cur[i]), weight));
+                            next[i] = bounded(original[i], trial, max_displacement)?;
                         }
+                        std::mem::swap(&mut cur, &mut next);
                     }
                 }
+                plan.vertices = cur;
             }
             Action::Spikes { threshold } => {
                 if !positive(threshold) {
@@ -142,8 +153,9 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
                     if !movable(i) {
                         continue;
                     }
-                    let m = mean(&original, &ring[i]);
-                    if let Some(v) = plane(&original, &ring[i], m)? {
+                    let ns = ring.neighbors(i);
+                    let m = mean(&original, ns);
+                    if let Some(v) = plane(&original, ns, m)? {
                         let d = dot(sub(original[i], m), v);
                         if d.abs() > threshold {
                             plan.vertices[i] = sub(original[i], scale(v, d));
@@ -163,7 +175,8 @@ pub fn run(input: VerifiedMeshView<'_>, params: &Params, mask: Option<&[bool]>) 
             }
             ss += d * d;
         }
-        report.rms_displacement = fid_num::f::sqrt(ss / n.max(1) as f64).map_err(|_| BAD)?;
+        let denom = if n > 1 { n } else { 1 };
+        report.rms_displacement = fid_num::f::sqrt(ss / denom as f64).map_err(|_| BAD)?;
     }
     Ok((publish(input, params, &plan)?, report))
 }

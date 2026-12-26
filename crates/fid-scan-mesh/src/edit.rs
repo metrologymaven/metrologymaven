@@ -47,15 +47,57 @@ pub(crate) fn sides([a, b, c]: Tri) -> [Tri; 3] {
 pub(crate) fn vertices(mesh: &Mesh) -> Result<Vec<V>> {
     (0..mesh.vertex_count()).map(|i| mesh.vertex(i).ok_or(BAD)).collect()
 }
-pub(crate) fn adjacency(n: usize, tris: impl Iterator<Item = Tri>) -> Result<Vec<BTreeSet<usize>>> {
-    let mut ring = vec![BTreeSet::new(); n];
+pub(crate) struct Adjacency {
+    offsets: Vec<usize>,
+    nbrs: Vec<usize>,
+}
+impl Adjacency {
+    #[inline]
+    pub(crate) fn neighbors(&self, i: usize) -> &[usize] {
+        let start = self.offsets[i];
+        let end = self.offsets[i + 1];
+        &self.nbrs[start..end]
+    }
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+}
+pub(crate) fn adjacency(n: usize, tris: impl Iterator<Item = Tri>) -> Result<Adjacency> {
+    let mut pairs = Vec::new();
     for t in tris {
         for [a, b, _] in sides(t) {
-            ring.get_mut(a as usize).ok_or(BAD)?.insert(b as usize);
-            ring.get_mut(b as usize).ok_or(BAD)?.insert(a as usize);
+            let a = a as usize;
+            let b = b as usize;
+            if a >= n || b >= n {
+                return Err(BAD);
+            }
+            pairs.push((a, b));
+            pairs.push((b, a));
         }
     }
-    Ok(ring)
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut offsets = vec![0usize; n + 1];
+    let mut nbrs = Vec::with_capacity(pairs.len());
+    for &(u, v) in &pairs {
+        offsets[u + 1] += 1;
+        nbrs.push(v);
+    }
+    for i in 0..n {
+        offsets[i + 1] += offsets[i];
+    }
+    Ok(Adjacency { offsets, nbrs })
+}
+pub(crate) fn edge_list(mesh: &Mesh) -> Vec<([u64; 2], usize)> {
+    let mut out = Vec::with_capacity((mesh.triangle_count() as usize).saturating_mul(3));
+    for (i, t) in mesh.triangles().enumerate() {
+        for [a, b, _] in sides(t) {
+            out.push((edge(a, b), i));
+        }
+    }
+    out.sort_unstable();
+    out
 }
 pub(crate) fn edges(mesh: &Mesh) -> BTreeMap<[u64; 2], Vec<usize>> {
     let mut map = BTreeMap::<_, Vec<_>>::new();

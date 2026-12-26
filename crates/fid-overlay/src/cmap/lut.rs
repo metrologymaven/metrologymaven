@@ -62,33 +62,35 @@ impl Lut {
     pub fn swatches(&self) -> &[Rgba] {
         &self.palette
     }
-    fn encode(&self, bin: u16) -> Result<Attributes> {
-        let mut hatch = false;
-        let index = if bin == NO_DATA {
-            self.count + 2
-        } else if usize::from(bin) > self.edges.len() {
-            return Err(Error::InvalidField);
-        } else if self.mode == Mode::Stepped {
-            bin
-        } else if bin == 0 {
-            hatch = true;
-            self.count
-        } else if usize::from(bin) == self.edges.len() {
-            hatch = true;
-            self.count + 1
-        }
-        // Continuous interior bins use a single data marker. The variation
-        // within this class is deliberately display-only.
-        else {
-            0
-        };
-        Ok(Attributes { bin: Some(index), hatch, ..Attributes::default() })
-    }
     fn pack(&self, binned: &Binned, positions: &[[f64; 3]]) -> Result<Chunk> {
         if binned.band_set_digest != self.bands || binned.field_digest != self.field {
             return Err(Error::Stale);
         }
-        let attrs = binned.bins.iter().map(|&bin| self.encode(bin)).collect::<Result<Vec<_>>>()?;
+        let edge_len = self.edges.len();
+        let is_stepped = self.mode == Mode::Stepped;
+        let count = self.count;
+        let mut attrs = Vec::with_capacity(binned.bins.len());
+        for &bin in &binned.bins {
+            let mut hatch = false;
+            let index = if bin == NO_DATA {
+                count + 2
+            } else if usize::from(bin) > edge_len {
+                return Err(Error::InvalidField);
+            } else if is_stepped {
+                bin
+            } else if bin == 0 {
+                hatch = true;
+                count
+            } else if usize::from(bin) == edge_len {
+                hatch = true;
+                count + 1
+            } else {
+                // Continuous interior bins use a single data marker. The variation
+                // within this class is deliberately display-only.
+                0
+            };
+            attrs.push(Attributes { bin: Some(index), hatch, ..Attributes::default() });
+        }
         Chunk::pack(positions, None, &attrs).map_err(|_| Error::InvalidPoint)
     }
     /// Stepped draws have no scalar argument or buffer.
@@ -108,20 +110,17 @@ impl Lut {
         if !low.is_finite() || !high.is_finite() || low >= high || values.len() != positions.len() {
             return Err(Error::InvalidField);
         }
-        let values = values
-            .iter()
-            .zip(&binned.bins)
-            .map(|(&v, &bin)| {
-                let x = v as f32;
-                if bin == NO_DATA {
-                    Ok(0.)
-                } else if x.is_finite() {
-                    Ok(x)
-                } else {
-                    Err(Error::InvalidField)
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok((chunk, Material::Continuous { palette: self.palette.clone(), range: [low, high], values }))
+        let mut out = Vec::with_capacity(values.len());
+        for (&v, &bin) in values.iter().zip(&binned.bins) {
+            let x = v as f32;
+            if bin == NO_DATA {
+                out.push(0.);
+            } else if x.is_finite() {
+                out.push(x);
+            } else {
+                return Err(Error::InvalidField);
+            }
+        }
+        Ok((chunk, Material::Continuous { palette: self.palette.clone(), range: [low, high], values: out }))
     }
 }

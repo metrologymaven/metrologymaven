@@ -506,16 +506,44 @@ const CONFORMS_SLOT: Slot = Slot::State(DisplayState::Conforms);
 const NEUTRAL: [DisplayState; 3] =
     [DisplayState::Indeterminate, DisplayState::NotDecidable, DisplayState::NotEvaluated];
 
+const fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => 0,
+    }
+}
+
+const fn parse_hex_const(s: &str) -> Rgb {
+    let b = s.as_bytes();
+    if b.len() != 7 || b[0] != b'#' {
+        return [0, 0, 0];
+    }
+    [
+        (hex_nibble(b[1]) << 4) | hex_nibble(b[2]),
+        (hex_nibble(b[3]) << 4) | hex_nibble(b[4]),
+        (hex_nibble(b[5]) << 4) | hex_nibble(b[6]),
+    ]
+}
+
+const LOCKED_RGB: [[Rgb; 8]; 4] = {
+    let mut out = [[[0u8; 3]; 8]; 4];
+    let mut t = 0;
+    while t < 4 {
+        let mut s = 0;
+        while s < 8 {
+            out[t][s] = parse_hex_const(LOCKED[t][s]);
+            s += 1;
+        }
+        t += 1;
+    }
+    out
+};
+
 impl Palette {
     /// The locked default.
-    pub fn locked() -> Palette {
-        let mut colours = [[[0u8; 3]; 8]; 4];
-        for (t, row) in LOCKED.iter().enumerate() {
-            for (s, hex) in row.iter().enumerate() {
-                colours[t][s] = parse_hex(hex).unwrap_or([0, 0, 0]);
-            }
-        }
-        Palette { colours }
+    pub const fn locked() -> Palette {
+        Palette { colours: LOCKED_RGB }
     }
 
     fn slot_index(slot: Slot) -> usize {
@@ -573,13 +601,13 @@ impl Palette {
             if c(CONFORMS_SLOT) != conforms {
                 return Some((CONFORMS_SLOT, theme));
             }
+            let nc = [c(Slot::State(DisplayState::Nonconforms)), c(Slot::State(DisplayState::Stale))];
             for slot in Slot::ALL.into_iter().skip(1) {
                 let x = c(slot);
                 if min_delta_e2000(x, conforms).0 < config.min_delta_e2000 {
                     return Some((slot, theme));
                 }
                 if let Slot::State(s) = slot {
-                    let nc = [c(Slot::State(DisplayState::Nonconforms)), c(Slot::State(DisplayState::Stale))];
                     if NEUTRAL.contains(&s)
                         && nc.iter().any(|y| min_delta_e2000(x, *y).0 < config.min_neutral_delta_e2000)
                     {
