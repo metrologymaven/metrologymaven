@@ -43,10 +43,11 @@
 use super::FaultHook;
 use super::{
     check_chain, check_stream_name, failed, guard, Append, AppendRequest, Clock, Core, EntryHash, IdempotencyRecord,
-    IdempotencyWrite, JournalError, Pending, SystemClock, Tail,
+    IdempotencyWrite, JournalError, Pending, PendingBody, SystemClock, Tail,
 };
 use crate::branch::Branches;
-use crate::checkpoint::BranchHead;
+use crate::checkpoint::{BranchHead, LedgerHead};
+use crate::ledger::{LedgerAppendRequest, ACCESS_LEDGER_STREAM};
 use crate::verify::{verify_store, ReadError, VerifyOptions, VerifyReport};
 use crate::Journal;
 use fid_canon::{CValue, Digest};
@@ -167,22 +168,27 @@ impl<'s> JournalRef<'s> {
     /// its hash once the COMMIT returned. `head_moved` if `expected_prev` is set and is not
     /// the tail hash.
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
-        self.append_inner(req, None)
+        self.append_inner(PendingBody::Record { req, idem: None })
     }
 
     /// Appends one entry and inserts its idempotency row in the same SQLite transaction
     /// ([`Journal::append_idempotent`]).
     pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
-        self.append_inner(req, Some(idem))
+        self.append_inner(PendingBody::Record { req, idem: Some(idem) })
     }
 
-    fn append_inner(&self, req: AppendRequest, idem: Option<IdempotencyWrite>) -> Result<EntryHash, JournalError> {
+    /// Appends one Access Ledger entry in its own transaction ([`Journal::append_ledger`]).
+    pub fn append_ledger(&self, req: LedgerAppendRequest) -> Result<EntryHash, JournalError> {
+        self.append_inner(PendingBody::Ledger(req))
+    }
+
+    fn append_inner(&self, body: PendingBody) -> Result<EntryHash, JournalError> {
         let core = self.core();
-        core.precheck(&req, idem.as_ref())?;
+        core.precheck(&body)?;
         let _gate = guard(&self.gate);
         core.check_poison()?;
         self.claim.verify_lock().map_err(claim_error)?;
-        let outcome = core.transaction(&[Pending { ticket: 0, req, idem }]);
+        let outcome = core.transaction(&[Pending { ticket: 0, body }]);
         if self.is_poisoned() {
             self.claim.poison();
         }
@@ -238,6 +244,16 @@ impl<'s> JournalRef<'s> {
     /// The current chain tail, verified; `None` for an empty chain ([`Journal::tail`]).
     pub fn tail(&self) -> Result<Option<Tail>, JournalError> {
         self.core().tail()
+    }
+
+    /// The verified Access Ledger `(seq, head)` when this lent journal is opened on
+    /// [`ACCESS_LEDGER_STREAM`]; `None` when empty or opened on another stream.
+    pub fn ledger_head(&self) -> Result<Option<LedgerHead>, JournalError> {
+        self.core().check_poison()?;
+        if self.stream == ACCESS_LEDGER_STREAM {
+            return Ok(self.tail()?.map(|t| LedgerHead { seq: t.seq, head: t.hash }));
+        }
+        Ok(None)
     }
 
     /// The head of `branch` under the head-cache rules of [`Journal::head`].
