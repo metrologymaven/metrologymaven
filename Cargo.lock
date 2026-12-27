@@ -1489,6 +1489,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-ct-voxel"
+version = "0.0.1"
+dependencies = [
+ "fid-fit",
+ "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-ctrl"
 version = "0.0.1"
 dependencies = [

@@ -1,0 +1,23 @@
+[package]
+name = "fid-ct-voxel"
+description = "Metrology Maven industrial X-Ray CT volumetric metrology kernel: deterministic voxel volumes, VDI/VDE 2630 ISO-50 & Otsu thresholding, tricubic Catmull-Rom & trilinear sub-voxel surface determination, watertight Kuhn 6-tetrahedra isosurface extraction, ray-cast wall thickness, and internal void/porosity cataloguing (KNP-1)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Kernel crate (KNP-1): zero third-party dependencies, zero unsafe, bit-exact D0 numerics
+# exclusively through fid-num, fid-kci, fid-geo-types, and fid-types.
+[dependencies]
+fid-geo-types = { path = "../fid-geo-types" }
+fid-kci = { path = "../fid-kci" }
+fid-num = { path = "../fid-num" }
+fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+# Test-only metrological certification against analytical SphereLs and CylinderLs oracles.
+fid-fit = { path = "../fid-fit" }
+
+[lints]
+workspace = true
