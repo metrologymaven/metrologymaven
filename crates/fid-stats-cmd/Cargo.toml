@@ -1,0 +1,17 @@
+[package]
+name = "fid-stats-cmd"
+description = "Metrology Maven statistical command adapter for control limits (RPT.STATS.SPC.LIM)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-registry = { path = "../fid-registry" }
+fid-stats = { path = "../fid-stats" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true
