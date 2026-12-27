@@ -91,7 +91,7 @@ fn mismatches(ids: &[fid_uuid::Uuid], impact: &ProposalImpact) -> Vec<ClaimMisma
 
 /// Verify and diff the project once. Attachments are then read from those same verified rows.
 pub fn show_brief(project: &ImpactProject<'_>, branch: &str, opts: &DiffOptions) -> Result<ShownBrief, ShowError> {
-    if !project.branches.get(branch).is_some_and(|b| b.owner() == fid_journal::branch::Owner::Agent) {
+    if project.branches.get(branch).is_none_or(|b| b.owner() != fid_journal::branch::Owner::Agent) {
         return Err(ShowError::UnknownBranch(crate::impact::truncate(branch)));
     }
     let impact = compute_impact(project, branch, opts)?;
