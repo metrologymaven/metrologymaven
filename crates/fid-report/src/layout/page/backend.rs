@@ -35,7 +35,7 @@ pub trait LayoutBackend: ReportBackend {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryProject {
     pub(crate) docs: MemoryBackend,
-    layouts: BTreeMap<ReportId, ReportLayout>,
+    pub(crate) layouts: BTreeMap<ReportId, ReportLayout>,
     pub(crate) frames: BTreeMap<ReportId, ReportFrames>,
     pub(crate) journal: Vec<CValue>,
 }

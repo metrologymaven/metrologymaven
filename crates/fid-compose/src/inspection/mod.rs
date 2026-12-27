@@ -30,7 +30,9 @@ use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySour
 use fid_registry::{CommandDef, DefError};
 use fid_report::{
     blocks::{chart, view},
-    doc, style,
+    doc,
+    layout::{edit, frame, page},
+    style,
     tmpl::ver,
 };
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
@@ -51,6 +53,8 @@ pub struct Inputs {
     pub chart_series: BTreeMap<Uuid, BTreeMap<chart::SeriesRef, chart::ChartType>>,
     /// The trusted VIZ reader resolves captures at each call's project head.
     pub captures: Option<Arc<CaptureLoader>>,
+    /// Resolved user setting, including any resolver error. None uses the declared default.
+    pub grid_pitch: Option<frame::PitchSetting>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
     /// Trusted project and saved-query sources. The loader sees the pinned
@@ -203,6 +207,9 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
     register(s, p, doc::command_defs(), reports::dispatch)?;
     register(s, p, chart::command_defs(), reports::dispatch)?;
     register(s, p, view::command_defs(), reports::dispatch)?;
+    register(s, p, page::command_defs(), reports::layout)?;
+    register(s, p, frame::command_defs(), reports::layout)?;
+    register(s, p, edit::command_defs(), reports::layout)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }

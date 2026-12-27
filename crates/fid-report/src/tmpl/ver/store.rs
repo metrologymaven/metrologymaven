@@ -15,6 +15,8 @@
 //!   built-ins, so a new release cannot invalidate it). Project versions are `<id>@<version>`,
 //!   numbered 1, 2, 3, ... per ID with no gap.
 
+mod layout;
+
 use super::error::VerError;
 use super::event::TemplateEvent;
 use crate::doc::{ReportBackend, ReportError, ReportEvent, ReportId, StoredReport, TemplateRef};
