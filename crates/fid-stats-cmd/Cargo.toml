@@ -9,7 +9,10 @@ repository.workspace = true
 
 [dependencies]
 fid-canon = { path = "../fid-canon" }
+fid-chart-series = { path = "../fid-chart-series" }
+fid-num = { path = "../fid-num" }
 fid-registry = { path = "../fid-registry" }
+fid-report = { path = "../fid-report" }
 fid-stats = { path = "../fid-stats" }
 fid-types = { path = "../fid-types" }
 fid-uuid = { path = "../fid-uuid" }

@@ -61,7 +61,8 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
     let mut rows = records::rows(tree, view)?;
     let project = project.to_string();
     for (position, stage) in tree.live_stages().into_iter().enumerate() {
-        let run = tree.stage(&stage).map_or(stage, |s| s.run()).to_string();
+        let metadata = tree.stage(&stage);
+        let run = metadata.map_or(stage, |s| s.run()).to_string();
         book.stages.insert(stage.to_string());
         book.runs.insert(run.clone());
         for row in rows.remove(&stage).into_iter().flatten() {
@@ -82,6 +83,7 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
             candidate.value = value;
             candidate.outcome = row.get(Field::Status).ok_or_else(|| bad("stats.dataset_invalid"))?.into();
             candidate.stage = Some(stage.to_string());
+            candidate.stage_name = metadata.map(|s| s.label().as_untrusted_str().to_owned());
             candidate.stage_position = i64::try_from(position).ok();
             book.project.records.push(candidate);
         }
@@ -92,7 +94,10 @@ fn imported(project: Uuid, view: &dyn StateView, tree: &Tree) -> Result<Snapshot
 impl Adapter {
     fn source(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Snapshot, BusError> {
         // Registry-only and deactivation commands do not need a live source.
-        if matches!(self.command.as_str(), "stats.list_dataset@1" | "stats.unfreeze_limits@1") {
+        if matches!(
+            self.command.as_str(),
+            "stats.list_dataset@1" | "stats.unfreeze_limits@1" | "stats.save_dashboard@1" | "stats.list_dashboard@1"
+        ) {
             return Ok(Snapshot::default());
         }
         let head = Digest::from_bytes(view.head().0);
@@ -113,6 +118,7 @@ impl Adapter {
         let create = match self.command.as_str() {
             "stats.freeze_limits@1" => true,
             "stats.save_dataset@1" => !has_id(params, "def"),
+            "stats.save_dashboard@1" => !has_id(params, "dashboard"),
             _ => false,
         };
         if !create {

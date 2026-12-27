@@ -1,0 +1,8 @@
+{
+  "name": "Cached values",
+  "dataset": "01932ce1-0a01-7000-8000-00000000000a",
+  "tiles": [
+    { "title": "Decisions", "kind": "OUTCOME_COUNTS", "params": {} },
+    { "title": "Summary", "kind": "SUMMARY_TABLE", "params": { "mean": 12.0 } }
+  ]
+}

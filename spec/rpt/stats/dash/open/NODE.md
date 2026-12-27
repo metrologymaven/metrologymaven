@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-stats-cmd]
+built_pr: 836
 satisfies: [REQ-RPT.STATS.DASH-002, REQ-RPT.STATS.DASH-003, REQ-RPT.STATS.DASH-004, REQ-RPT.STATS.DASH-005]
 covers: [PW.MSP.04]
 depends_on: [RPT.STATS.DASH.DEF, RPT.STATS.DSET.MAT, RPT.STATS.DESC, RPT.STATS.TREND.BUILD, RPT.STATS.SPC.CHART, RPT.STATS.CAP.CMD, RPT.MODEL.FMT]

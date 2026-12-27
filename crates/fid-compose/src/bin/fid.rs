@@ -93,6 +93,9 @@ fn main() -> ExitCode {
                     if maj.command_id.as_str() == "stats.save_dataset@1" {
                         println!("    --name NAME (--runs all|IDS [--stages IDS] | --query ID) --order ORDER [--chars IDS] [--id ID] (replaces --def)");
                     }
+                    if maj.command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD {
+                        println!("    --file root:import/dashboard.json (approved import, up to 1 MiB, replaces --dashboard)");
+                    }
                     return ExitCode::SUCCESS;
                 }
             }
@@ -122,6 +125,11 @@ fn main() -> ExitCode {
         ResolveOutcome::Invoke { command_id, json, .. } => {
             if let Err(error) = fid_stats_cmd::dispatch::prepare_dataset_args(command_id.as_str(), &mut args) {
                 return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &error.detail, None));
+            }
+            if command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD && args.iter().any(|a| a == "--file") {
+                if let Err(msg) = dashboard_file(&mut args, &fid_compose::roots_from_settings()) {
+                    return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, msg, None));
+                }
             }
             invoke(&full, version, &args)
         }
@@ -173,6 +181,42 @@ fn mcp(args: &[String]) -> ExitCode {
         return Fx::Internal.into();
     }
     ExitCode::SUCCESS
+}
+
+/// CLI-only shorthand. Open one approved import, then let the normal
+/// registry parser and bus validate its contents as --dashboard. A handle
+/// is never exposed as a stats API parameter or persisted in the journal.
+fn dashboard_file(args: &mut [String], roots: &fid_bus::policy::fs::Roots) -> Result<(), &'static str> {
+    use fid_stats_cmd::dispatch::MAX_REQUEST;
+
+    let usage = "use --file root:import/dashboard.json once, without --dashboard or --params";
+    let mut positions = args.iter().enumerate().filter(|(_, arg)| *arg == "--file");
+    let (i, _) = positions.next().ok_or(usage)?;
+    if positions.next().is_some()
+        || args.iter().any(|a| matches!(a.split('=').next(), Some("--dashboard" | "--params")))
+    {
+        return Err(usage);
+    }
+    let Some([flag, value]) = args.get_mut(i..=i + 1) else { return Err(usage) };
+    let handle = value.strip_prefix('@').unwrap_or(value.as_str());
+    let invalid = "expected a readable dashboard JSON file in an approved import root (maximum 1 MiB)";
+    let mut bytes = Vec::new();
+    fid_bus::policy::fs::open_json_input(roots, handle)
+        .map_err(|_| invalid)?
+        .take(MAX_REQUEST as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid)?;
+    // Reject non-object contents here, before they can be seen as argv
+    // (including a project selector or another global flag).
+    if !matches!(
+        fid_canon::parse_with_limits(&bytes, MAX_REQUEST, fid_cli::dispatch::MAX_OBJECT_DEPTH),
+        Ok(CValue::Obj(_))
+    ) {
+        return Err(invalid);
+    }
+    *value = String::from_utf8(bytes).map_err(|_| invalid)?;
+    *flag = "--dashboard".into();
+    Ok(())
 }
 
 /// The deadline of one command. A call in this process has answered when it returns, so this only
@@ -311,4 +355,35 @@ fn canon_json(input: &[u8]) -> ExitCode {
         }
     };
     emit(true, &env)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod dashboard_tests {
+    use super::*;
+    use fid_bus::policy::fs::Roots;
+    use std::path::Path;
+
+    #[test]
+    fn file_shorthand_opens_only_one_approved_import() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/stats/dashboard").canonicalize().unwrap();
+        let path = dir.to_string_lossy();
+        let root = CValue::Obj(BTreeMap::from([
+            ("id".into(), CValue::Str("data".into())),
+            ("kind".into(), CValue::Str("import".into())),
+            ("path".into(), CValue::Str(path.trim_start_matches(r"\\?\").into())),
+        ]));
+        let roots = Roots::from_value(&CValue::Arr(vec![root])).unwrap();
+        let file = "root:data/dashboard_basic.json";
+        let mut args = ["--file".into(), file.into()];
+        dashboard_file(&mut args, &roots).unwrap();
+        assert_eq!(args[0], "--dashboard");
+        let value = fid_canon::parse(args[1].as_bytes()).unwrap();
+        assert!(fid_stats_cmd::dashboard::Dashboard::parse(&value).is_ok());
+        for bad in ["dashboard_basic.json", "root:data/../dashboard_basic.json", "root:other/dashboard_basic.json"] {
+            assert!(dashboard_file(&mut ["--file".into(), bad.into()], &roots).is_err());
+        }
+        assert!(dashboard_file(&mut ["--file".into(), file.into(), "--params".into(), "-".into()], &roots).is_err());
+    }
 }
