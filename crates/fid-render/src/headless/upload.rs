@@ -29,6 +29,7 @@ pub(super) struct Batch {
     pub camera: Uniform,
     pub vertices: Vec<GpuVertex>,
     pub points: bool,
+    pub cluster_key: Option<(Digest, bool, u32)>,
 }
 pub(super) struct Draw {
     pub batches: Vec<Batch>,
@@ -117,6 +118,14 @@ pub(super) fn prepare(
         } else {
             &[]
         };
+        let mesh_digest = if alpha == 1.0 && mesh.triangles.len() >= 128 { Some(mesh.digest()) } else { None };
+        let mut batch_ord: Option<u32> = Some(0);
+        let mut next_key = || {
+            let d = mesh_digest?;
+            let ord = batch_ord?;
+            batch_ord = ord.checked_add(1);
+            Some((d, opts.absolute_f32_control, ord))
+        };
         let mut verts = Vec::with_capacity(mesh.triangles.len().saturating_mul(3).min(196_608));
         let mut current = centre;
         let mut groups = Vec::with_capacity(16);
@@ -181,6 +190,7 @@ pub(super) fn prepare(
                             camera: camera(view, size, current, opts.absolute_f32_control),
                             vertices: std::mem::take(&mut verts),
                             points: false,
+                            cluster_key: next_key(),
                         });
                     }
                     current = mid;
@@ -190,6 +200,7 @@ pub(super) fn prepare(
                         camera: camera(view, size, current, opts.absolute_f32_control),
                         vertices: std::mem::take(&mut verts),
                         points: false,
+                        cluster_key: next_key(),
                     });
                 }
                 if !opts.absolute_f32_control {
@@ -217,6 +228,7 @@ pub(super) fn prepare(
                 camera: camera(view, size, current, opts.absolute_f32_control),
                 vertices: verts,
                 points: false,
+                cluster_key: next_key(),
             });
         }
     }
@@ -246,6 +258,7 @@ pub(super) fn prepare(
                 camera: camera(view, size, chunk.origin, opts.absolute_f32_control),
                 vertices,
                 points: true,
+                cluster_key: None,
             });
         }
     }
@@ -274,7 +287,7 @@ fn order_translucent(batches: &mut Vec<Batch>) -> Result<(), HeadlessError> {
     for (_, i, j, step) in order {
         let b = &alpha[i];
         if previous != Some(i) {
-            ordered.push(Batch { points: b.points, camera: b.camera, vertices: vec![] });
+            ordered.push(Batch { points: b.points, camera: b.camera, vertices: vec![], cluster_key: None });
             previous = Some(i);
         }
         let chunk = b.vertices.get(j..j + step).ok_or(HeadlessError::InvalidGeometry)?;
@@ -320,7 +333,7 @@ fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw)
             if !vertices.is_empty() {
                 let mut c = camera(view, size, at, false);
                 c.planes[index] = [0., 0., 0., 1.];
-                batches.push(Batch { camera: c, vertices: std::mem::take(vertices), points: false });
+                batches.push(Batch { camera: c, vertices: std::mem::take(vertices), points: false, cluster_key: None });
             }
         };
         for [a, b] in segments {
