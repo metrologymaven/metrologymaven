@@ -1,0 +1,19 @@
+[package]
+name = "fid-surf"
+description = "Pure-Rust KNP-1 surface texture kernel (D-071): deterministic ISO 25178-2 areal and ISO 21920-2 / ISO 4287 profile height parameters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Kernel crate (KNP-1, D-071): zero third-party dependencies across normal, build, and dev graphs;
+# zero unsafe; bit-exact D0 numerics exclusively through fid-num, fid-kci, and fid-types.
+[dependencies]
+fid-kci = { path = "../fid-kci" }
+fid-num = { path = "../fid-num" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

@@ -1,9 +1,10 @@
 //! Content-signature and extension detection for surface & optical metrology formats (`D-068`).
 //!
 //! Signatures come from the documents named in the reader modules and in
-//! [`crate::undocumented`]. Three have no document behind them and are used only to say *which*
-//! format is refused `[unverified]`: `AliconaImaging`, `VK6_` / `VK7_`, and ZIP for `.vk6` /
-//! `.vk7` / `.plux` (the last seen in a published sample file).
+//! [`crate::undocumented`]. Four have no document behind them and are used only to say *which*
+//! format is refused `[unverified]`: `AliconaImaging`, `VK6_` / `VK7_`, ZIP for `.vk6` /
+//! `.vk7` / `.plux` (the last seen in a published sample file), and Park Systems PSIA private
+//! TIFF tag `50432` (`0x0E031301`).
 
 use crate::bcr;
 
@@ -52,6 +53,8 @@ pub enum SurfaceFormat {
     S3d,
     /// Olympus LEXT `.ols` / `.lext`.
     OlympusOls,
+    /// Park Systems PSIA `.tiff` AFM height map (`[unverified]`).
+    ParkPsiaTiff,
     /// Nanofocus `.nms` (closed; plugin only).
     OpticalVendorOther,
 }
@@ -81,6 +84,7 @@ impl SurfaceFormat {
             SurfaceFormat::Smd => "surface.smd",
             SurfaceFormat::S3d => "surface.s3d",
             SurfaceFormat::OlympusOls => "surface.olympus.ols",
+            SurfaceFormat::ParkPsiaTiff => "surface.park.psia.tiff",
             SurfaceFormat::OpticalVendorOther => "surface.optical.other",
         }
     }
@@ -91,7 +95,7 @@ impl SurfaceFormat {
     }
 
     /// True if the reader takes [`crate::DecodeOptions::lateral_pitch_m`]: always needed, except
-    /// for the two Zygo text formats, which need it only when they say that it is unknown.
+    /// for the two Zygo text formats, which need it only when they state a resolution of zero.
     pub const fn accepts_lateral_pitch(self) -> bool {
         matches!(
             self,
@@ -163,6 +167,7 @@ pub fn detect_surface_format(bytes: &[u8], filename: Option<&str>) -> Option<For
         .find(|(sig, _)| bytes.starts_with(sig))
         .map(|&(_, format)| format)
         .or_else(|| bcr::sniff(bytes))
+        .or_else(|| crate::psia::sniff(bytes))
         .or_else(|| {
             let found = CONTAINERS.iter().find(|(sig, e, _)| bytes.starts_with(sig) && ext.as_deref() == Some(*e));
             found.map(|&(_, _, format)| format)

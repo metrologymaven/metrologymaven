@@ -2266,8 +2266,11 @@ name = "fid-io-surface"
 version = "0.0.1"
 dependencies = [
  "crc32fast",
+ "fid-canon",
+ "fid-io-plugin",
  "fid-io-reg",
  "fid-kci",
+ "fid-surf",
  "fid-types",
  "fid-xml",
  "flate2",
@@ -3291,6 +3294,15 @@ dependencies = [
  "rustix",
  "sha2 0.10.9",
  "winx",
+]
+
+[[package]]
+name = "fid-surf"
+version = "0.0.1"
+dependencies = [
+ "fid-kci",
+ "fid-num",
+ "fid-types",
 ]
 
 [[package]]

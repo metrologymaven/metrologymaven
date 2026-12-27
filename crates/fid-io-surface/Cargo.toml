@@ -1,6 +1,6 @@
 [package]
 name = "fid-io-surface"
-description = "Metrology Maven clean-room surface texture and optical height-map decoders (D-068): ISO 25178-71 SDF, BCR-STM, format sniffing, bounded reads, and D0 canonical ingest digests"
+description = "Metrology Maven clean-room surface texture and optical height-map decoders (D-068, D-071): SDF, X3P, BCR, GWY, Zygo, SMD, Wyko, NanoScope, Park PSIA TIFF detection, fid-io-reg/plugin hooks, and fid-surf C1 delegation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,16 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# RFC 8785 CValue for fid-io-reg FormatDescriptor and fid-io-plugin PluginDescriptor schemas (model layer).
+fid-canon = { path = "../fid-canon" }
+# Sandboxed format-plugin ABI 1.0 contracts for closed/NDA surface containers (D-068, D-071; services layer).
+fid-io-plugin = { path = "../fid-io-plugin" }
 # Safe-read harness (IO.REG.LIMITS): Budget, IoError, Position, UntrustedText.
 fid-io-reg = { path = "../fid-io-reg" }
 # Single-source in-house SHA-256 for D0 canonical ingest digests (D-062, D-068).
 fid-kci = { path = "../fid-kci" }
+# KNP-1 surface texture kernel for D0 record-grade ISO 25178-2 / ISO 21920-2 delegation (D-071; kernel layer).
+fid-surf = { path = "../fid-surf" }
 # Shared `sha256:` digest type (AGENTS.md rule 14).
 fid-types = { path = "../fid-types" }
 # Hardened XML reader for `main.xml` of ISO 25178-72 files.
