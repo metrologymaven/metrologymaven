@@ -1,0 +1,21 @@
+[package]
+name = "fid-hal-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean-room MTConnect v2.x XML & OPC UA Part 6 shop-floor telemetry adapter with deterministic D0 replayable SHA-256 hash-chain logs and fid-pkg export"
+
+[lints]
+workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-hal-idl = { path = "../fid-hal-idl" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kci = { path = "../fid-kci" }
+fid-pkg = { path = "../fid-pkg" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+fid-xml = { path = "../fid-xml" }
