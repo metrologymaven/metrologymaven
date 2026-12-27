@@ -51,7 +51,7 @@ use crate::err::{check_finite_slice, NumError};
 pub const BLOCK: usize = 256;
 
 /// A Neumaier accumulator: running sum and compensation.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Pair {
     s: f64,
     c: f64,
@@ -652,4 +652,83 @@ pub fn mean(xs: &[f64]) -> Result<f64, NumError> {
     let s = finish_pair(OP, tree_slice(xs, 0, xs.len().div_ceil(BLOCK)))?;
     // Slice lengths of f64 never exceed 2^53, so the conversion is exact.
     Ok(s / xs.len() as f64)
+}
+
+/// Deterministic Neumaier accumulator of one [`BLOCK`]-aligned leaf or reduced subtree.
+///
+/// Parallel callers (outside the single-threaded kernel) compute one `BlockAcc` per contiguous
+/// [`BLOCK`]-element slice chunk across any thread schedule and combine them in block-index order
+/// via [`reduce_tree`], producing results bit-identical to [`sum`], [`dot`], or [`sum_sq`]
+/// regardless of thread count (`REQ-KRN.NUM.RED-001`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockAcc(Pair);
+
+/// Reduces one contiguous chunk (typically `<= BLOCK` elements) with Neumaier compensation,
+/// matching leaf step 2 of [`sum`].
+pub fn reduce_block_slice(block: &[f64]) -> Result<BlockAcc, NumError> {
+    const OP: &str = "red.block_slice";
+    if block.is_empty() {
+        return Err(NumError::EmptyInput { op: OP });
+    }
+    check_finite_slice(OP, block)?;
+    Ok(BlockAcc(block_sum_slice(block)))
+}
+
+/// Reduces one contiguous dot-product chunk (`a.len() == b.len()`) with Neumaier compensation,
+/// matching leaf step 2 of [`dot`].
+pub fn reduce_block_dot(a: &[f64], b: &[f64]) -> Result<BlockAcc, NumError> {
+    const OP: &str = "red.block_dot";
+    if a.len() != b.len() {
+        return Err(NumError::LengthMismatch { op: OP, a: a.len(), b: b.len() });
+    }
+    if a.is_empty() {
+        return Err(NumError::EmptyInput { op: OP });
+    }
+    check_finite_slice("red.block_dot.a", a)?;
+    check_finite_slice("red.block_dot.b", b)?;
+    Ok(BlockAcc(block_sum_checked(OP, &|i| a[i] * b[i], 0, a.len())?))
+}
+
+/// Reduces one contiguous sum-of-squares chunk with Neumaier compensation, matching leaf step 2
+/// of [`sum_sq`].
+pub fn reduce_block_sum_sq(block: &[f64]) -> Result<BlockAcc, NumError> {
+    const OP: &str = "red.block_sum_sq";
+    if block.is_empty() {
+        return Err(NumError::EmptyInput { op: OP });
+    }
+    check_finite_slice(OP, block)?;
+    Ok(BlockAcc(block_sum_checked(OP, &|i| block[i] * block[i], 0, block.len())?))
+}
+
+/// Combines two [`BlockAcc`] accumulators in left-to-right order using the pinned Neumaier tree
+/// combination rule (step 3 of `REQ-KRN.NUM.RED-001`).
+#[inline]
+pub fn combine_acc(left: BlockAcc, right: BlockAcc) -> BlockAcc {
+    BlockAcc(combine(left.0, right.0))
+}
+
+fn tree_blocks(blocks: &[BlockAcc]) -> Pair {
+    match blocks {
+        [] => Pair { s: 0.0, c: 0.0 },
+        [only] => only.0,
+        _ => {
+            let mid = blocks.len() / 2;
+            combine(tree_blocks(&blocks[..mid]), tree_blocks(&blocks[mid..]))
+        }
+    }
+}
+
+/// Reduces a slice of [`BLOCK`]-aligned [`BlockAcc`] leaves in the exact pinned recursive
+/// `floor(k / 2)` binary tree order (`REQ-KRN.NUM.RED-001`).
+///
+/// For any input split into `xs.chunks(BLOCK)`, computing `reduce_block_slice` / `reduce_block_dot`
+/// / `reduce_block_sum_sq` on each chunk (on 1 or N threads) and passing the resulting slice to
+/// `reduce_tree` is bit-identical to [`sum`] / [`dot`] / [`sum_sq`]. Returns `+0.0` when `blocks`
+/// is empty.
+pub fn reduce_tree(blocks: &[BlockAcc]) -> Result<f64, NumError> {
+    const OP: &str = "red.reduce_tree";
+    if blocks.is_empty() {
+        return Ok(0.0);
+    }
+    finish_pair(OP, tree_blocks(blocks))
 }

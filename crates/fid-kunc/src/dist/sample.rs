@@ -96,17 +96,32 @@ fn primary(seed: u64, stream: u64, index: u64) -> f64 {
 }
 
 /// Standard normal `k` of multivariate sample `index` (caller checked the limits).
+#[inline]
 pub(crate) fn mv_normal(seed: u64, stream: u64, index: u64, k: usize) -> Result<f64, DistError> {
     let w = rng::block(seed, stream | MV_STREAM_BIT, (index << MV_SHIFT) | k as u64);
     Ok(ppnd16(open_unit(w[1], w[0]))?)
 }
 
-/// Marsaglia-Tsang gamma variate of shape `alpha = nu / 2 > 1`, scale 1.
-fn gamma(seed: u64, stream: u64, index: u64, alpha: f64) -> Result<f64, DistError> {
-    let d = alpha - 1.0 / 3.0;
-    let c = 1.0 / f::sqrt(9.0 * d)?;
+/// Four consecutive standard normals `k0..k0+4` of multivariate sample `index` using 4-wide
+/// lockstep Philox4x32-10; bit-identical to four calls to [`mv_normal`].
+#[inline]
+pub(crate) fn mv_normal_4(seed: u64, stream: u64, index: u64, k0: usize) -> Result<[f64; 4], DistError> {
+    let ws = rng::block_4(seed, stream | MV_STREAM_BIT, (index << MV_SHIFT) | k0 as u64);
+    Ok([
+        ppnd16(open_unit(ws[0][1], ws[0][0]))?,
+        ppnd16(open_unit(ws[1][1], ws[1][0]))?,
+        ppnd16(open_unit(ws[2][1], ws[2][0]))?,
+        ppnd16(open_unit(ws[3][1], ws[3][0]))?,
+    ])
+}
+
+/// Marsaglia-Tsang gamma variate using precomputed `(d, c)`.
+#[inline]
+fn gamma_with_params(seed: u64, stream: u64, index: u64, d: f64, c: f64) -> Result<f64, DistError> {
+    let g_stream = stream | GAMMA_STREAM_BIT;
+    let base = index << GAMMA_SHIFT;
     for a in 0..GAMMA_ATTEMPTS {
-        let w = rng::block(seed, stream | GAMMA_STREAM_BIT, (index << GAMMA_SHIFT) | a);
+        let w = rng::block(seed, g_stream, base | a);
         let x = ppnd16(open_unit(w[1], w[0]))?;
         let ub = open_unit(w[3], w[2]);
         let t = 1.0 + c * x;
@@ -123,6 +138,13 @@ fn gamma(seed: u64, stream: u64, index: u64, alpha: f64) -> Result<f64, DistErro
         }
     }
     Err(DistError::SamplingExhausted { index })
+}
+
+/// Marsaglia-Tsang gamma variate of shape `alpha = nu / 2 > 1`, scale 1.
+fn gamma(seed: u64, stream: u64, index: u64, alpha: f64) -> Result<f64, DistError> {
+    let d = alpha - 1.0 / 3.0;
+    let c = 1.0 / f::sqrt(9.0 * d)?;
+    gamma_with_params(seed, stream, index, d, c)
 }
 
 /// One univariate sample (caller checked the address limits).
@@ -167,4 +189,148 @@ pub(crate) fn draw(p: &Params, seed: u64, stream: u64, index: u64) -> Result<f64
         }
     };
     Ok(fid_num::check_finite("unc.dist.sample", x)?)
+}
+
+/// Range sampler hoisting distribution constants once and drawing 4 consecutive Philox4x32-10
+/// blocks in lockstep; bit-identical to pushing `draw(p, seed, stream, i)` for `i in range`.
+pub(crate) fn draw_range(
+    p: &Params,
+    seed: u64,
+    stream: u64,
+    range: core::ops::Range<u64>,
+    out: &mut Vec<f64>,
+) -> Result<(), DistError> {
+    if range.start >= range.end {
+        return Ok(());
+    }
+    let mut i = range.start;
+    let end = range.end;
+    match *p {
+        Params::Normal { mu, sigma } => {
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for w in ws {
+                    let x = mu + sigma * ppnd16(open_unit(w[1], w[0]))?;
+                    out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                }
+                i += 4;
+            }
+            while i < end {
+                let x = mu + sigma * ppnd16(primary(seed, stream, i))?;
+                out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                i += 1;
+            }
+        }
+        Params::Rect { a, b } => {
+            let span = b - a;
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for w in ws {
+                    let x = a + span * open_unit(w[1], w[0]);
+                    out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                }
+                i += 4;
+            }
+            while i < end {
+                let x = a + span * primary(seed, stream, i);
+                out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                i += 1;
+            }
+        }
+        Params::Tri { a, b, c } => {
+            let w_span = b - a;
+            let ca = c - a;
+            let bc = b - c;
+            let fc = ca / w_span;
+            let mut eval = |u: f64| -> Result<(), DistError> {
+                let x = if u < fc { a + f::sqrt((u * w_span) * ca)? } else { b - f::sqrt(((1.0 - u) * w_span) * bc)? };
+                out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                Ok(())
+            };
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for w in ws {
+                    eval(open_unit(w[1], w[0]))?;
+                }
+                i += 4;
+            }
+            while i < end {
+                eval(primary(seed, stream, i))?;
+                i += 1;
+            }
+        }
+        Params::Arcsine { a, b } => {
+            let h = (b - a) * 0.5;
+            let m = a + h;
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for w in ws {
+                    let x = m - h * f::cos(core::f64::consts::PI * open_unit(w[1], w[0]))?;
+                    out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                }
+                i += 4;
+            }
+            while i < end {
+                let x = m - h * f::cos(core::f64::consts::PI * primary(seed, stream, i))?;
+                out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                i += 1;
+            }
+        }
+        Params::Trap { a, b, beta } => {
+            let h = (b - a) * 0.5;
+            let m = a + h;
+            let one_p_beta = 1.0 + beta;
+            let f1 = (1.0 - beta) / (2.0 * one_p_beta);
+            let one_m_f1 = 1.0 - f1;
+            let w_span = (1.0 - beta) * one_p_beta;
+            let mut eval = |u: f64| -> Result<(), DistError> {
+                let y = if u < f1 {
+                    -1.0 + f::sqrt((2.0 * u) * w_span)?
+                } else if u <= one_m_f1 {
+                    (u - 0.5) * one_p_beta
+                } else {
+                    1.0 - f::sqrt((2.0 * (1.0 - u)) * w_span)?
+                };
+                out.push(fid_num::check_finite("unc.dist.sample", m + h * y)?);
+                Ok(())
+            };
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for w in ws {
+                    eval(open_unit(w[1], w[0]))?;
+                }
+                i += 4;
+            }
+            while i < end {
+                eval(primary(seed, stream, i))?;
+                i += 1;
+            }
+        }
+        Params::ScaledT { mu, s, nu } => {
+            let alpha = nu * 0.5;
+            let d = alpha - 1.0 / 3.0;
+            let c = 1.0 / f::sqrt(9.0 * d)?;
+            while end - i >= 4 {
+                let ws = rng::block_4(seed, stream, i);
+                for (lane, w) in ws.into_iter().enumerate() {
+                    let idx = i + lane as u64;
+                    let z = ppnd16(open_unit(w[1], w[0]))?;
+                    let g = gamma_with_params(seed, stream, idx, d, c)?;
+                    let ww = (2.0 * g) / nu;
+                    let x = mu + s * (z / f::sqrt(ww)?);
+                    out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                }
+                i += 4;
+            }
+            while i < end {
+                let z = ppnd16(primary(seed, stream, i))?;
+                let g = gamma_with_params(seed, stream, i, d, c)?;
+                let ww = (2.0 * g) / nu;
+                let x = mu + s * (z / f::sqrt(ww)?);
+                out.push(fid_num::check_finite("unc.dist.sample", x)?);
+                i += 1;
+            }
+        }
+    }
+    Ok(())
 }

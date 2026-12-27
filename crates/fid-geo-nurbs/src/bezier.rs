@@ -15,34 +15,53 @@ pub(crate) const MAX_BINOM: usize = 3 * MAX_DEGREE;
 /// A homogeneous control point `(w x, w y, w z, w)`.
 pub(crate) type H = [f64; 4];
 
+const BINOM_LEN: usize = (MAX_BINOM + 1) * (MAX_BINOM + 2) / 2;
+
+const fn build_binom_flat() -> [f64; BINOM_LEN] {
+    let mut flat = [0.0; BINOM_LEN];
+    let mut n = 0usize;
+    while n <= MAX_BINOM {
+        let row = n * (n + 1) / 2;
+        flat[row] = 1.0;
+        flat[row + n] = 1.0;
+        if n >= 2 {
+            let prev = (n - 1) * n / 2;
+            let mut k = 1usize;
+            while k < n {
+                flat[row + k] = flat[prev + k - 1] + flat[prev + k];
+                k += 1;
+            }
+        }
+        n += 1;
+    }
+    flat
+}
+
+static BINOM_FLAT: [f64; BINOM_LEN] = build_binom_flat();
+
 /// Binomial coefficients `C(n, k)` for `n <= MAX_BINOM` by Pascal's rule in binary64 (exact up
 /// to `n = 56`, rounded above; the rounding is pinned, not a source of error bounds).
-pub(crate) struct Binom {
-    rows: Vec<Vec<f64>>,
-}
+///
+/// Backed by a compile-time static table so [`Binom::new`] performs zero heap allocations.
+#[derive(Clone, Copy)]
+pub(crate) struct Binom;
 
 impl Binom {
     pub(crate) fn new() -> Self {
-        let mut rows: Vec<Vec<f64>> = vec![vec![1.0]];
-        for n in 1..=MAX_BINOM {
-            let mut row = vec![1.0; n + 1];
-            if let Some(prev) = rows.last() {
-                for (k, x) in row.iter_mut().enumerate().take(n).skip(1) {
-                    if let (Some(a), Some(b)) = (prev.get(k - 1), prev.get(k)) {
-                        *x = a + b;
-                    }
-                }
-            }
-            rows.push(row);
-        }
-        Binom { rows }
+        Binom
     }
 
+    #[inline]
     fn c(&self, n: usize, k: usize) -> f64 {
-        self.rows.get(n).and_then(|r| r.get(k)).copied().unwrap_or(0.0)
+        if n <= MAX_BINOM && k <= n {
+            BINOM_FLAT[n * (n + 1) / 2 + k]
+        } else {
+            0.0
+        }
     }
 
     /// Product weight `(C(m, i) C(n, j)) / C(m + n, i + j)`.
+    #[inline]
     fn weight(&self, m: usize, n: usize, i: usize, j: usize) -> f64 {
         (self.c(m, i) * self.c(n, j)) / self.c(m + n, i + j)
     }
@@ -83,6 +102,12 @@ impl Arr {
         self.map2(b, |x, y| x + y)
     }
 
+    fn add_assign(&mut self, b: &Arr) {
+        for (x, &y) in self.a.iter_mut().zip(&b.a) {
+            *x += y;
+        }
+    }
+
     pub(crate) fn sub(&self, b: &Arr) -> Arr {
         self.map2(b, |x, y| x - y)
     }
@@ -117,22 +142,65 @@ impl Arr {
     /// ascending, accumulator starting at `0.0`, `wu = weight(m1, m2, i, k - i)`.
     pub(crate) fn prod(&self, b: &Arr, bn: &Binom) -> Arr {
         let (m1, n1, m2, n2) = (self.m, self.n, b.m, b.n);
-        let mut out = Arr::zeros(m1 + m2, n1 + n2);
-        for k in 0..=m1 + m2 {
+        let m_out = m1 + m2;
+        let n_out = n1 + n2;
+        let mut out = Arr::zeros(m_out, n_out);
+        let mut wu_buf = [0.0_f64; MAX_BINOM + 1];
+        let mut wv_buf = [0.0_f64; MAX_BINOM + 1];
+        let use_wu_buf = m1 <= MAX_BINOM;
+        let use_wv_buf = n1 <= MAX_BINOM;
+        let stride1 = n1 + 1;
+        let stride2 = n2 + 1;
+        let stride_out = n_out + 1;
+
+        for k in 0..=m_out {
             let i_lo = k.saturating_sub(m2);
             let i_hi = if m1 < k { m1 } else { k };
-            for l in 0..=n1 + n2 {
+            if use_wu_buf {
+                for (off, slot) in wu_buf[i_lo..=i_hi].iter_mut().enumerate() {
+                    let i = i_lo + off;
+                    *slot = bn.weight(m1, m2, i, k - i);
+                }
+            }
+            let out_row = k * stride_out;
+            for l in 0..=n_out {
                 let j_lo = l.saturating_sub(n2);
                 let j_hi = if n1 < l { n1 } else { l };
-                let mut acc = 0.0;
-                for i in i_lo..=i_hi {
-                    let wu = bn.weight(m1, m2, i, k - i);
-                    for j in j_lo..=j_hi {
-                        let wv = bn.weight(n1, n2, j, l - j);
-                        acc += ((wu * wv) * self.at(i, j)) * b.at(k - i, l - j);
+                if use_wv_buf {
+                    for (off, slot) in wv_buf[j_lo..=j_hi].iter_mut().enumerate() {
+                        let j = j_lo + off;
+                        *slot = bn.weight(n1, n2, j, l - j);
                     }
                 }
-                out.set(k, l, acc);
+                let mut acc = 0.0;
+                if use_wu_buf && use_wv_buf {
+                    for (ioff, &wu) in wu_buf[i_lo..=i_hi].iter().enumerate() {
+                        let i = i_lo + ioff;
+                        let a_row = i * stride1;
+                        let b_row = (k - i) * stride2;
+                        for (joff, &wv) in wv_buf[j_lo..=j_hi].iter().enumerate() {
+                            let j = j_lo + joff;
+                            let aij = self.a.get(a_row + j).copied().unwrap_or(0.0);
+                            let bij = b.a.get(b_row + (l - j)).copied().unwrap_or(0.0);
+                            acc += ((wu * wv) * aij) * bij;
+                        }
+                    }
+                } else {
+                    for i in i_lo..=i_hi {
+                        let wu = bn.weight(m1, m2, i, k - i);
+                        let a_row = i * stride1;
+                        let b_row = (k - i) * stride2;
+                        for j in j_lo..=j_hi {
+                            let wv = bn.weight(n1, n2, j, l - j);
+                            let aij = self.a.get(a_row + j).copied().unwrap_or(0.0);
+                            let bij = b.a.get(b_row + (l - j)).copied().unwrap_or(0.0);
+                            acc += ((wu * wv) * aij) * bij;
+                        }
+                    }
+                }
+                if let Some(slot) = out.a.get_mut(out_row + l) {
+                    *slot = acc;
+                }
             }
         }
         out
@@ -162,20 +230,33 @@ impl Arr {
         (left, right)
     }
 
-    /// De Casteljau subdivision at `t = 1/2`.
+    /// De Casteljau subdivision at `t = 1/2`, computed directly row-by-row without transposes.
     pub(crate) fn split_t(&self) -> (Arr, Arr) {
-        let (l, r) = self.transpose().split_s();
-        (l.transpose(), r.transpose())
-    }
-
-    fn transpose(&self) -> Arr {
-        let mut out = Arr::zeros(self.n, self.m);
-        for i in 0..=self.m {
-            for j in 0..=self.n {
-                out.set(j, i, self.at(i, j));
+        let (m, n) = (self.m, self.n);
+        let cols = n + 1;
+        let mut left = Arr::zeros(m, n);
+        let mut right = Arr::zeros(m, n);
+        let mut work_vec = if cols > MAX_BINOM + 1 { vec![0.0_f64; cols] } else { Vec::new() };
+        let mut work_stack = [0.0_f64; MAX_BINOM + 1];
+        for i in 0..=m {
+            let row_off = i * cols;
+            let work = if cols <= MAX_BINOM + 1 { &mut work_stack[..cols] } else { &mut work_vec[..cols] };
+            if let Some(src) = self.a.get(row_off..row_off + cols) {
+                work.copy_from_slice(src);
+            } else {
+                work.fill(0.0);
+            }
+            left.set(i, 0, work[0]);
+            right.set(i, n, work[n]);
+            for r in 1..=n {
+                for j in 0..=n - r {
+                    work[j] = (work[j] + work[j + 1]) * 0.5;
+                }
+                left.set(i, r, work[0]);
+                right.set(i, n - r, work[n - r]);
             }
         }
-        out
+        (left, right)
     }
 
     pub(crate) fn all_finite(&self) -> bool {
@@ -264,44 +345,43 @@ pub(crate) fn g_poly(net: &Net, q: [f64; 3], axis_t: bool, bn: &Binom) -> (Arr, 
         let r = Arr { m: a.m, n: a.n, a: a.a.iter().zip(&w.a).map(|(x, y)| x - qc * y).collect() };
         let rm = Arr { m: a.m, n: a.n, a: a.a.iter().zip(&w.a).map(|(x, y)| x.abs() + aq * y).collect() };
         let (p, pm) = (nn.prod(&r, bn), nm.prod(&rm, bn));
-        g = Some(match g {
-            None => (p, pm),
-            Some((g0, gm0)) => (g0.add(&p), gm0.add(&pm)),
-        });
+        match g.as_mut() {
+            None => g = Some((p, pm)),
+            Some((g0, gm0)) => {
+                g0.add_assign(&p);
+                gm0.add_assign(&pm);
+            }
+        }
     }
     g.unwrap_or_else(|| (Arr::zeros(0, 0), Arr::zeros(0, 0)))
 }
 
-/// De Casteljau evaluation of a 4-vector polygon at `s`: `(A, A', A'')` in `s` (Design item 6).
-/// `oms = 1 - s`, each level `oms * a + s * b`; `A' = (b1 - b0) * p` from level `p - 1`,
-/// `A'' = ((c0 - 2 c1) + c2) * (p (p - 1))` from level `p - 2` (zero for `p = 1` or `nd < 2`).
-pub(crate) fn casteljau(pts: &[H], s: f64, nd: usize) -> (H, H, H) {
-    let p = pts.len().saturating_sub(1);
+fn casteljau_in_place(c: &mut [H], s: f64, nd: usize) -> (H, H, H) {
+    let p = c.len().saturating_sub(1);
     let oms = 1.0 - s;
-    let mut c: Vec<H> = pts.to_vec();
     let z: H = [0.0; 4];
     let at = |c: &[H], i: usize| c.get(i).copied().unwrap_or(z);
     let mut keep1: [H; 2] = [z; 2];
     let mut keep2: [H; 3] = [z; 3];
     if p == 1 {
-        keep1 = [at(pts, 0), at(pts, 1)];
+        keep1 = [at(c, 0), at(c, 1)];
     }
     for r in 1..=p {
         if r + 1 == p {
-            keep2 = [at(&c, 0), at(&c, 1), at(&c, 2)];
+            keep2 = [at(c, 0), at(c, 1), at(c, 2)];
         }
         if r == p {
-            keep1 = [at(&c, 0), at(&c, 1)];
+            keep1 = [at(c, 0), at(c, 1)];
         }
         for i in 0..=p - r {
-            let (a, b) = (at(&c, i), at(&c, i + 1));
+            let (a, b) = (at(c, i), at(c, i + 1));
             if let Some(ci) = c.get_mut(i) {
                 *ci = [oms * a[0] + s * b[0], oms * a[1] + s * b[1], oms * a[2] + s * b[2], oms * a[3] + s * b[3]];
             }
         }
     }
     let pf = p as f64;
-    let a0 = at(&c, 0);
+    let a0 = at(c, 0);
     let d = |x: f64, y: f64| (y - x) * pf;
     let a1 = [
         d(keep1[0][0], keep1[1][0]),
@@ -319,14 +399,39 @@ pub(crate) fn casteljau(pts: &[H], s: f64, nd: usize) -> (H, H, H) {
     (a0, a1, a2)
 }
 
+/// De Casteljau evaluation of a 4-vector polygon at `s`: `(A, A', A'')` in `s` (Design item 6).
+/// `oms = 1 - s`, each level `oms * a + s * b`; `A' = (b1 - b0) * p` from level `p - 1`,
+/// `A'' = ((c0 - 2 c1) + c2) * (p (p - 1))` from level `p - 2` (zero for `p = 1` or `nd < 2`).
+#[cfg(test)]
+fn casteljau(pts: &[H], s: f64, nd: usize) -> (H, H, H) {
+    if pts.len() <= MAX_DEGREE + 1 {
+        let mut buf = [[0.0; 4]; MAX_DEGREE + 1];
+        let len = pts.len();
+        buf[..len].copy_from_slice(pts);
+        casteljau_in_place(&mut buf[..len], s, nd)
+    } else {
+        let mut c: Vec<H> = pts.to_vec();
+        casteljau_in_place(&mut c, s, nd)
+    }
+}
+
 fn quot(a: H, w0: f64) -> [f64; 3] {
     [a[0] / w0, a[1] / w0, a[2] / w0]
 }
 
 /// Position and derivatives in `s` of a one-column net (the quotient rule of GEO.NURBS.EVAL).
 pub(crate) fn bez1(net: &Net, s: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    let pts: Vec<H> = (0..=net.m()).map(|i| net.point(i, 0)).collect();
-    let (a0, a1, a2) = casteljau(&pts, s, 2);
+    let len = net.m() + 1;
+    let (a0, a1, a2) = if len <= MAX_DEGREE + 1 {
+        let mut buf = [[0.0; 4]; MAX_DEGREE + 1];
+        for (i, slot) in buf[..len].iter_mut().enumerate() {
+            *slot = net.point(i, 0);
+        }
+        casteljau_in_place(&mut buf[..len], s, 2)
+    } else {
+        let mut pts: Vec<H> = (0..len).map(|i| net.point(i, 0)).collect();
+        casteljau_in_place(&mut pts, s, 2)
+    };
     let (w0, w1, w2) = (a0[3], a1[3], a2[3]);
     let c0 = quot(a0, w0);
     let c1 = [(a1[0] - w1 * c0[0]) / w0, (a1[1] - w1 * c0[1]) / w0, (a1[2] - w1 * c0[2]) / w0];
@@ -336,8 +441,17 @@ pub(crate) fn bez1(net: &Net, s: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
 
 /// Position only of a one-column net.
 pub(crate) fn bez1_pos(net: &Net, s: f64) -> [f64; 3] {
-    let pts: Vec<H> = (0..=net.m()).map(|i| net.point(i, 0)).collect();
-    let (a0, _, _) = casteljau(&pts, s, 0);
+    let len = net.m() + 1;
+    let (a0, _, _) = if len <= MAX_DEGREE + 1 {
+        let mut buf = [[0.0; 4]; MAX_DEGREE + 1];
+        for (i, slot) in buf[..len].iter_mut().enumerate() {
+            *slot = net.point(i, 0);
+        }
+        casteljau_in_place(&mut buf[..len], s, 0)
+    } else {
+        let mut pts: Vec<H> = (0..len).map(|i| net.point(i, 0)).collect();
+        casteljau_in_place(&mut pts, s, 0)
+    };
     quot(a0, a0[3])
 }
 
@@ -348,19 +462,42 @@ pub(crate) type SDerivs = ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], [f6
 
 pub(crate) fn bez2(net: &Net, s: f64, t: f64) -> SDerivs {
     let (m, n) = (net.m(), net.n());
-    let mut t0 = Vec::with_capacity(m + 1);
-    let mut t1 = Vec::with_capacity(m + 1);
-    let mut t2 = Vec::with_capacity(m + 1);
-    for i in 0..=m {
-        let row: Vec<H> = (0..=n).map(|j| net.point(i, j)).collect();
-        let (a, b, c) = casteljau(&row, t, 2);
-        t0.push(a);
-        t1.push(b);
-        t2.push(c);
-    }
-    let (a00, a10, a20) = casteljau(&t0, s, 2);
-    let (a01, a11, _) = casteljau(&t1, s, 1);
-    let (a02, _, _) = casteljau(&t2, s, 0);
+    let (a00, a10, a20, a01, a11, a02) = if m <= MAX_DEGREE && n <= MAX_DEGREE {
+        let mlen = m + 1;
+        let nlen = n + 1;
+        let mut row = [[0.0; 4]; MAX_DEGREE + 1];
+        let mut t0 = [[0.0; 4]; MAX_DEGREE + 1];
+        let mut t1 = [[0.0; 4]; MAX_DEGREE + 1];
+        let mut t2 = [[0.0; 4]; MAX_DEGREE + 1];
+        for i in 0..mlen {
+            for (j, slot) in row[..nlen].iter_mut().enumerate() {
+                *slot = net.point(i, j);
+            }
+            let (a, b, c) = casteljau_in_place(&mut row[..nlen], t, 2);
+            t0[i] = a;
+            t1[i] = b;
+            t2[i] = c;
+        }
+        let (a00, a10, a20) = casteljau_in_place(&mut t0[..mlen], s, 2);
+        let (a01, a11, _) = casteljau_in_place(&mut t1[..mlen], s, 1);
+        let (a02, _, _) = casteljau_in_place(&mut t2[..mlen], s, 0);
+        (a00, a10, a20, a01, a11, a02)
+    } else {
+        let mut t0 = Vec::with_capacity(m + 1);
+        let mut t1 = Vec::with_capacity(m + 1);
+        let mut t2 = Vec::with_capacity(m + 1);
+        for i in 0..=m {
+            let mut row: Vec<H> = (0..=n).map(|j| net.point(i, j)).collect();
+            let (a, b, c) = casteljau_in_place(&mut row, t, 2);
+            t0.push(a);
+            t1.push(b);
+            t2.push(c);
+        }
+        let (a00, a10, a20) = casteljau_in_place(&mut t0, s, 2);
+        let (a01, a11, _) = casteljau_in_place(&mut t1, s, 1);
+        let (a02, _, _) = casteljau_in_place(&mut t2, s, 0);
+        (a00, a10, a20, a01, a11, a02)
+    };
     let w00 = a00[3];
     let s00 = quot(a00, w00);
     let (w10, w01) = (a10[3], a01[3]);
@@ -376,12 +513,26 @@ pub(crate) fn bez2(net: &Net, s: f64, t: f64) -> SDerivs {
 /// Position only of a tensor net.
 pub(crate) fn bez2_pos(net: &Net, s: f64, t: f64) -> [f64; 3] {
     let (m, n) = (net.m(), net.n());
-    let mut t0 = Vec::with_capacity(m + 1);
-    for i in 0..=m {
-        let row: Vec<H> = (0..=n).map(|j| net.point(i, j)).collect();
-        t0.push(casteljau(&row, t, 0).0);
-    }
-    let (a00, _, _) = casteljau(&t0, s, 0);
+    let a00 = if m <= MAX_DEGREE && n <= MAX_DEGREE {
+        let mlen = m + 1;
+        let nlen = n + 1;
+        let mut row = [[0.0; 4]; MAX_DEGREE + 1];
+        let mut t0 = [[0.0; 4]; MAX_DEGREE + 1];
+        for (i, t0_slot) in t0[..mlen].iter_mut().enumerate() {
+            for (j, slot) in row[..nlen].iter_mut().enumerate() {
+                *slot = net.point(i, j);
+            }
+            *t0_slot = casteljau_in_place(&mut row[..nlen], t, 0).0;
+        }
+        casteljau_in_place(&mut t0[..mlen], s, 0).0
+    } else {
+        let mut t0 = Vec::with_capacity(m + 1);
+        for i in 0..=m {
+            let mut row: Vec<H> = (0..=n).map(|j| net.point(i, j)).collect();
+            t0.push(casteljau_in_place(&mut row, t, 0).0);
+        }
+        casteljau_in_place(&mut t0, s, 0).0
+    };
     quot(a00, a00[3])
 }
 

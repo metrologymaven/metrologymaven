@@ -101,7 +101,9 @@ pub fn summarize(values: &[f64], p: f64, fx: f64) -> Result<McmSummary, McmError
     let mut xs: Vec<f64> = Vec::new();
     xs.try_reserve_exact(m_len).map_err(|_| McmError::Allocation)?;
     xs.extend_from_slice(values);
-    xs.sort_by(|a, b| a.total_cmp(b));
+    // `f64::total_cmp` is a strict total order on all 64-bit IEEE-754 bit patterns, so unstable
+    // sort produces bit-identical output to stable sort without an O(M) merge buffer.
+    xs.sort_unstable_by(|a, b| a.total_cmp(b));
 
     // Rule 3, in integers. Validation gives M (1 - p) >= 1, hence p M <= M - 1 and
     // q <= M - 1; the bound below is kept anyway so no index can leave the slice.
@@ -126,25 +128,26 @@ pub fn summarize(values: &[f64], p: f64, fx: f64) -> Result<McmSummary, McmError
         s += 1;
     }
 
+    // Extract interval endpoints before mutating `xs` in-place for deviations.
+    let sym_low = xs[sym_lo - 1];
+    let sym_high = xs[sym_hi - 1];
+    let shortest_low = xs[best_start];
+    let shortest_high = xs[best_start + width];
+
     // Rule 5.
     let mean = red::mean(&xs)?;
-    let mut dev: Vec<f64> = Vec::new();
-    dev.try_reserve_exact(m_len).map_err(|_| McmError::Allocation)?;
-    dev.extend(xs.iter().map(|&x| x - mean));
-    let u = red::norm2(&dev)? / f::sqrt(m - 1.0)?;
+    for x in &mut xs {
+        *x -= mean;
+    }
+    let u = red::norm2(&xs)? / f::sqrt(m - 1.0)?;
     let u = check_finite("mcm.interval.u", u)?;
     let mean_minus_fx = check_finite("mcm.interval.mean_minus_fx", mean - fx)?;
 
     Ok(McmSummary {
         mean,
         u,
-        sym: CoverageInterval { low: xs[sym_lo - 1], high: xs[sym_hi - 1], p, kind: IntervalKind::ProbSymmetric },
-        shortest: CoverageInterval {
-            low: xs[best_start],
-            high: xs[best_start + width],
-            p,
-            kind: IntervalKind::Shortest,
-        },
+        sym: CoverageInterval { low: sym_low, high: sym_high, p, kind: IntervalKind::ProbSymmetric },
+        shortest: CoverageInterval { low: shortest_low, high: shortest_high, p, kind: IntervalKind::Shortest },
         mean_minus_fx,
         m: m_len as u64,
         sym_ranks: (sym_lo as u64, sym_hi as u64),

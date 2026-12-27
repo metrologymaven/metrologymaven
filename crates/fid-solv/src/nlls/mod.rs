@@ -348,25 +348,21 @@ impl<P: NllsProblem + ?Sized> Run<'_, P> {
     /// Steps 1-3 (scaling, factor, rank and condition checks, gradient).
     fn assess(&mut self) -> Result<Assessment, SolverError> {
         let (m, n) = (self.m, self.n);
+        // Build column-major `self.js` directly while scaling each column of `self.jac`.
         for c in 0..n {
             self.colbuf.clear();
             self.colbuf.extend((0..m).map(|i| self.jac[i * n + c]));
             let dc = red::norm2(&self.colbuf).map_err(|e| self.err_num(e))?;
+            let scale = if dc == 0.0 { 1.0 } else { dc };
             if let Some(slot) = self.d.get_mut(c) {
-                *slot = if dc == 0.0 { 1.0 } else { dc };
+                *slot = scale;
+            }
+            let js_col = &mut self.js[c * m..(c + 1) * m];
+            for (dst, &src) in js_col.iter_mut().zip(&self.colbuf) {
+                *dst = src / scale;
             }
         }
-        for i in 0..m {
-            for c in 0..n {
-                self.js[i * n + c] = self.jac[i * n + c] / self.d[c];
-            }
-        }
-        // Column-major copy of Js and the right-hand side -r.
-        for c in 0..n {
-            for i in 0..m {
-                self.work[c * m + i] = self.js[i * n + c];
-            }
-        }
+        self.work[..m * n].copy_from_slice(&self.js);
         for (b, &ri) in self.rhs.iter_mut().zip(&self.r) {
             *b = -ri;
         }
@@ -376,12 +372,10 @@ impl<P: NllsProblem + ?Sized> Run<'_, P> {
         let rank = qr::rank(&factor, self.cfg.rank_tol);
         let cond = qr::cond(&factor).map_err(|e| self.err_num(e))?;
         self.fac = Some(factor);
-        // Gradient: scaled for the test, unscaled for the report.
+        // Gradient: scaled (contiguous column-major `js`) for the test, unscaled for the report.
         let mut gmax = 0.0_f64;
         for c in 0..n {
-            self.colbuf.clear();
-            self.colbuf.extend((0..m).map(|i| self.js[i * n + c]));
-            let g = red::dot(&self.colbuf, &self.r).map_err(|e| self.err_num(e))?;
+            let g = red::dot(&self.js[c * m..(c + 1) * m], &self.r).map_err(|e| self.err_num(e))?;
             if g.abs() > gmax {
                 gmax = g.abs();
             }
@@ -415,19 +409,15 @@ impl<P: NllsProblem + ?Sized> Run<'_, P> {
         let rows = m + n;
         let sl = f::sqrt(lambda).map_err(|e| self.err_num(e))?;
         for c in 0..n {
-            for i in 0..m {
-                self.work[c * rows + i] = self.js[i * n + c];
-            }
-            for i in 0..n {
-                self.work[c * rows + m + i] = if i == c { sl } else { 0.0 };
-            }
+            let dst = &mut self.work[c * rows..(c + 1) * rows];
+            dst[..m].copy_from_slice(&self.js[c * m..(c + 1) * m]);
+            dst[m..rows].fill(0.0);
+            dst[m + c] = sl;
         }
         for (b, &ri) in self.rhs.iter_mut().zip(&self.r) {
             *b = -ri;
         }
-        for x in &mut self.rhs[m..rows] {
-            *x = 0.0;
-        }
+        self.rhs[m..rows].fill(0.0);
         let ws = self.take_fac()?;
         let factor =
             qr::factor(&mut self.work, rows, n, &mut self.rhs, &mut self.v, ws).map_err(|e| self.err_num(e))?;
@@ -456,10 +446,13 @@ impl<P: NllsProblem + ?Sized> Run<'_, P> {
 
     /// `||z||` and the model reduction `pred` for damping `lambda`.
     fn predicted(&mut self, lambda: f64) -> Result<f64, SolverError> {
-        let n = self.n;
+        let (m, n) = (self.m, self.n);
         self.colbuf.clear();
-        for i in 0..self.m {
-            let v = red::dot(&self.js[i * n..(i + 1) * n], &self.z).map_err(|e| self.err_num(e))?;
+        for i in 0..m {
+            for c in 0..n {
+                self.nbuf[c] = self.js[c * m + i];
+            }
+            let v = red::dot(&self.nbuf, &self.z).map_err(|e| self.err_num(e))?;
             self.colbuf.push(v);
         }
         let jz = red::sum_sq(&self.colbuf).map_err(|e| self.err_num(e))?;
@@ -515,12 +508,10 @@ impl<P: NllsProblem + ?Sized> Run<'_, P> {
                 return self.finish(reason, cost, lambda);
             }
             if cost == 0.0 {
-                pending = Some(StopReason::ZeroResidual);
-                continue;
+                return self.finish(StopReason::ZeroResidual, cost, lambda);
             }
             if a.gmax <= self.cfg.tol_grad * a.rnorm {
-                pending = Some(StopReason::Gradient);
-                continue;
+                return self.finish(StopReason::Gradient, cost, lambda);
             }
             if self.diag.iterations >= self.cfg.max_iter {
                 return Err(SolverError::IterationLimit { last: self.diag });

@@ -67,6 +67,9 @@ pub(crate) fn basis(knots: &[f64], p: usize, s: usize, t: f64, order: usize) -> 
 }
 
 fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> BasisTable {
+    if p <= 5 {
+        return basis_window_small(u, p, t, order);
+    }
     let s = p;
     // Cox-de Boor triangle: lv[k][j] = N_{s-k+j,k}(t), k = 0..=p, j = 0..=k.
     let mut lv = [[0.0_f64; W]; W];
@@ -94,18 +97,55 @@ fn basis_window(u: &[f64], p: usize, t: f64, order: usize) -> BasisTable {
     out
 }
 
+/// Compact stack fast path for degrees `1..=5` (avoids zeroing a 26x26 table on cubic/quintic
+/// NURBS evaluations); executes the exact same operations in the exact same order.
+fn basis_window_small(u: &[f64], p: usize, t: f64, order: usize) -> BasisTable {
+    const S: usize = 6;
+    let s = p;
+    let mut lv = [[0.0_f64; S]; S];
+    lv[0][0] = 1.0;
+    for k in 1..=p {
+        let mut saved = 0.0_f64;
+        for r in 0..k {
+            let den = u[s + r + 1] - u[s + r + 1 - k];
+            let temp = lv[k - 1][r] / den;
+            lv[k][r] = saved + (u[s + r + 1] - t) * temp;
+            saved = (t - u[s + r + 1 - k]) * temp;
+        }
+        lv[k][k] = saved;
+    }
+    let mut out = [[0.0_f64; W]; MAX_ORDER + 1];
+    out[0][..=p].copy_from_slice(&lv[p][..=p]);
+    if order >= 1 {
+        lower_derivative_into(u, s, &lv[p - 1], p, &mut out[1]);
+    }
+    if order >= 2 {
+        let mut lower = [0.0_f64; S];
+        if p >= 2 {
+            lower_derivative_into(u, s, &lv[p - 2], p - 1, &mut lower);
+        }
+        lower_derivative_into(u, s, &lower, p, &mut out[2]);
+    }
+    out
+}
+
 /// One derivative step: given values `prev[m]` of the degree `k-1` functions `N_{s-k+1+m}`
-/// (`m < k`), returns for `j = 0..=k`
+/// (`m < k`), writes into `out[0..=k]`
 /// `k * (prev[j-1] / (u[s+j] - u[s+j-k]) - prev[j] / (u[s+j+1] - u[s+j+1-k]))`,
 /// an absent term being the literal `0.0`. Denominators are positive on a non-empty span.
-fn lower_derivative(u: &[f64], s: usize, prev: &[f64; W], k: usize) -> [f64; W] {
+#[inline]
+fn lower_derivative_into(u: &[f64], s: usize, prev: &[f64], k: usize, out: &mut [f64]) {
     let kf = k as f64;
-    let mut out = [0.0_f64; W];
     for (j, slot) in out.iter_mut().enumerate().take(k + 1) {
         let a = if j >= 1 { prev[j - 1] / (u[s + j] - u[s + j - k]) } else { 0.0 };
         let b = if j < k { prev[j] / (u[s + j + 1] - u[s + j + 1 - k]) } else { 0.0 };
         *slot = kf * (a - b);
     }
+}
+
+fn lower_derivative(u: &[f64], s: usize, prev: &[f64; W], k: usize) -> [f64; W] {
+    let mut out = [0.0_f64; W];
+    lower_derivative_into(u, s, prev, k, &mut out);
     out
 }
 

@@ -227,13 +227,45 @@ impl MvNormal {
     fn draw_into(&self, seed: u64, stream: u64, index: u64, z: &mut [f64], out: &mut [f64]) -> Result<(), DistError> {
         let n = self.dim();
         let r = self.factor.rank();
-        for (k, zk) in z.iter_mut().enumerate().take(r) {
-            *zk = sample::mv_normal(seed, stream, index, k)?;
+        let mut k = 0usize;
+        while r - k >= 4 {
+            let zs = sample::mv_normal_4(seed, stream, index, k)?;
+            z[k..k + 4].copy_from_slice(&zs);
+            k += 4;
+        }
+        while k < r {
+            z[k] = sample::mv_normal(seed, stream, index, k)?;
+            k += 1;
         }
         let l = self.factor.l().data();
         let perm = self.factor.perm();
+        let k_r = r.div_ceil(red::BLOCK);
+        const MAX_BLOCKS: usize = (1 << MV_SHIFT) / red::BLOCK;
+        let zero_acc = if k_r > 3 && k_r <= MAX_BLOCKS { Some(red::reduce_block_slice(&[0.0])?) } else { None };
         for (p, &o) in perm.iter().enumerate() {
-            let y = red::dot(&l[p * n..p * n + r], &z[..r])?;
+            // `L` from pivoted Cholesky is strictly lower-triangular (`L[p][k] == 0.0` for k > p).
+            // Preserve the exact `floor(k / 2)` binary tree topology of `red::dot` over all `k_r`
+            // blocks: `k_tri <= 2` or `k_tri == k_r` share the same parenthesization directly,
+            // while `3 <= k_tri < k_r` pads the trailing zero blocks via `reduce_tree`.
+            let row_start = p * n;
+            let tri_len = if p + 1 < r { p + 1 } else { r };
+            let k_tri = tri_len.div_ceil(red::BLOCK);
+            let mut y = if k_tri <= 2 || k_tri == k_r {
+                red::dot(&l[row_start..row_start + tri_len], &z[..tri_len])?
+            } else if let Some(zacc) = zero_acc {
+                let mut accs = [zacc; MAX_BLOCKS];
+                for (b, slot) in accs[..k_tri].iter_mut().enumerate() {
+                    let lo = b * red::BLOCK;
+                    let hi = if tri_len - lo < red::BLOCK { tri_len } else { lo + red::BLOCK };
+                    *slot = red::reduce_block_dot(&l[row_start + lo..row_start + hi], &z[lo..hi])?;
+                }
+                red::reduce_tree(&accs[..k_r])?
+            } else {
+                red::dot(&l[row_start..row_start + r], &z[..r])?
+            };
+            if y == 0.0 && tri_len < r {
+                y = red::dot(&l[row_start..row_start + r], &z[..r])?;
+            }
             out[o] = fid_num::check_finite("unc.dist.sample", self.mu[o] + self.sigma[o] * y)?;
         }
         Ok(())
