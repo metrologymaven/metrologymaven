@@ -115,7 +115,7 @@ impl Handler for Review {
             return Err(refused(ShowError::BadParams("branch".into())).into());
         };
         let branches = self.branches.branches()?;
-        if !branches.get(branch).is_some_and(|b| b.owner() == fid_journal::branch::Owner::Agent) {
+        if branches.get(branch).is_none_or(|b| b.owner() != fid_journal::branch::Owner::Agent) {
             return Err(refused(ShowError::UnknownBranch(branch.clone())).into());
         }
         let caller = ctx.principal();
