@@ -480,7 +480,7 @@ fn native_bus_checks_hidden_active_and_w3_against_current_scratch_and_rejects_ba
                 .unwrap();
         assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
         let streams =
-            Streams::new(Arc::new(ActivityLog::new(&dir.join("activity"), ActivityLogConfig::default(), manifests)));
+            Streams::new(Arc::new(ActivityLog::new(dir.join("activity"), ActivityLogConfig::default(), manifests)));
         let bus = NativeReplayBus::new(Arc::new(table), NativeHandlers, streams, manifests);
         let mut catalog = ReplayCatalog::new();
         for (major, state) in [(1, State::Hidden), (2, State::Active), (3, State::Active), (4, State::Active)] {
