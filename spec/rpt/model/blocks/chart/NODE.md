@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 838
 satisfies: [REQ-RPT.MODEL.BLOCKS-001, REQ-RPT.MODEL.BLOCKS-004, REQ-RPT.MODEL.BLOCKS-012]
 covers: [GOM.RPT.05, PCD.RPT.03, SA.RPT.02]
 depends_on: [RPT.MODEL.DOC, RPT.MODEL.BIND.RESOLVE, RPT.STATS.TREND]

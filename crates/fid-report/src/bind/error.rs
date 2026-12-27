@@ -38,6 +38,12 @@ pub enum BindError {
     /// `report.binding_field_not_value`: the binding's `field` is not one of the record's
     /// value fields (REQ-RPT.MODEL.BIND-010).
     BindingFieldNotValue { block: BlockId, binding: String },
+    /// No provider is installed for this chart type at generation.
+    SeriesUnavailable { block: BlockId },
+    /// The type of the referenced series differs from the requested chart type.
+    ChartTypeMismatch { block: BlockId },
+    /// Preserve the contract's stable unsupported/invalid codes.
+    ChartSeries(fid_chart_series::ChartSeriesError),
     /// `report.policy`: the caller may not write on this branch (agents write to their agent
     /// branch only; a person never writes on an agent branch).
     Policy(&'static str),
@@ -45,6 +51,12 @@ pub enum BindError {
     BadParams(&'static str),
     /// `report.store_invalid`: a stored binding, record or statement is malformed.
     StoreInvalid(&'static str),
+}
+
+impl From<fid_chart_series::ChartSeriesError> for BindError {
+    fn from(e: fid_chart_series::ChartSeriesError) -> Self {
+        Self::ChartSeries(e)
+    }
 }
 
 impl From<ReportError> for BindError {
@@ -65,6 +77,9 @@ impl BindError {
             BindError::NoResolver(_) => "report.no_resolver",
             BindError::BindingDigestMismatch { .. } => "report.binding_digest_mismatch",
             BindError::BindingFieldNotValue { .. } => "report.binding_field_not_value",
+            BindError::SeriesUnavailable { .. } => "report.series_unavailable",
+            BindError::ChartTypeMismatch { .. } => "report.chart_type_mismatch",
+            BindError::ChartSeries(e) => e.code(),
             BindError::Policy(_) => "report.policy",
             BindError::BadParams(_) => "report.bad_params",
             BindError::StoreInvalid(_) => "report.store_invalid",
@@ -97,10 +112,14 @@ impl BindError {
                 put("project", project.to_string());
             }
             BindError::NoResolver(k) => put("kind", k.as_str().to_string()),
+            BindError::ChartSeries(e) => put("reason", e.to_string()),
             BindError::BindingDigestMismatch { block, binding, digest } => {
                 put("block", block.uuid().to_string());
                 put("binding", binding.clone());
                 put("digest", (*digest).to_string());
+            }
+            BindError::SeriesUnavailable { block } | BindError::ChartTypeMismatch { block } => {
+                put("block", block.uuid().to_string());
             }
             BindError::BindingFieldNotValue { block, binding } => {
                 put("block", block.uuid().to_string());
@@ -127,8 +146,12 @@ impl fmt::Display for BindError {
                 write!(f, "{}: block {} project {project}", self.code(), block.uuid())
             }
             BindError::NoResolver(k) => write!(f, "{}: {}", self.code(), k.as_str()),
+            BindError::ChartSeries(e) => e.fmt(f),
             BindError::BindingDigestMismatch { block, binding, digest } => {
                 write!(f, "{}: block {} binding {binding} ({digest})", self.code(), block.uuid())
+            }
+            BindError::SeriesUnavailable { block } | BindError::ChartTypeMismatch { block } => {
+                write!(f, "{}: block {}", self.code(), block.uuid())
             }
             BindError::BindingFieldNotValue { block, binding } => {
                 write!(f, "{}: block {} binding {binding}", self.code(), block.uuid())

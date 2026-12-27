@@ -3,6 +3,7 @@
 use super::*;
 use fid_report::{
     blocks::{table::TableBlockKind, text::*},
+    doc::ReportBackend,
     fmt::ValueText,
     style::ovr::Styles,
 };
@@ -27,6 +28,7 @@ impl Book {
         kinds.register(Box::new(HeaderBlockKind)).map_err(invalid)?;
         kinds.register(Box::new(FooterBlockKind)).map_err(invalid)?;
         kinds.register(Box::new(TableBlockKind)).map_err(invalid)?;
+        kinds.register(Box::new(chart::ChartBlockKind)).map_err(invalid)?;
         Ok(Self {
             kinds,
             builtins: ver::BuiltinRegistry::with_starters().map_err(invalid)?,
@@ -35,8 +37,43 @@ impl Book {
             active: None,
         })
     }
+    // A set operation records the checked payload. Reopening the project must
+    // never consult today's providers to reconstruct a historical edit.
+    fn replay_block(&mut self, cmd: &str, raw: &V) -> Result<V, BusError> {
+        let edit = doc::ReportEvent::from_value(raw).map_err(invalid)?;
+        if edit.event_type() != cmd {
+            return Err(bad("report block event mismatch"));
+        }
+        let block = match edit.op() {
+            doc::Op::SetChartBlock { block, .. } => *block,
+            _ => return Err(bad("unexpected report block event")),
+        };
+        let id = edit.report();
+        let current =
+            self.backend.stored(&id).ok_or_else(|| bad("report not found"))?.open(&id, &self.kinds).map_err(invalid)?;
+        let next = edit.op().apply(Some(current), &self.kinds).map_err(invalid)?;
+        let stored = doc::StoredReport::of(&next).map_err(invalid)?;
+        let digest = stored.digest;
+        // commit checks the recomputed digest against the recorded event.
+        self.backend.commit(&id, stored, edit).map_err(invalid)?;
+        self.active = Some(id);
+        Ok(obj([("block_id", V::Str(block.uuid().to_string())), ("report_digest", V::Str(digest.as_str().into()))]))
+    }
+    fn set_block(&mut self, a: &Adapter, args: &V) -> Reply {
+        let cmd = a.command.as_str();
+        let start = self.backend.journal().len();
+        let series = a.inputs.chart_series.get(&a.namespace).ok_or_else(|| bad("report.series_unavailable"))?;
+        let mut ctx = chart::ChartCmdCtx { backend: &mut self.backend, kinds: &self.kinds, series };
+        let result = chart::execute_set_chart_block(&mut ctx, args).map_err(|e| bad(e.code()))?;
+        let Some([ver::JournalEntry::Report(edit)]) = self.backend.journal().get(start..) else {
+            return Err(bad("expected one report block event"));
+        };
+        let data = record(cmd, &edit.to_value(), &result, &[]);
+        Ok((vec![event(edit.event_type(), "report", data)?], result))
+    }
     fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
         let result = match cmd {
+            doc::SET_CHART_BLOCK => return self.replay_block(cmd, params),
             doc::CREATE_REPORT
             | doc::ADD_PAGE
             | doc::ADD_BLOCK
@@ -94,6 +131,22 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
     }
     let mut ids = Recording::new(SystemSource);
     let cmd = a.command.as_str();
+    if cmd == doc::SET_CHART_BLOCK {
+        return book.set_block(a, args);
+    }
+    // The generic add command must not bypass the definition catalogue.
+    if cmd == doc::ADD_BLOCK && text(args, "kind") == Some(chart::CHART_KIND_ID) {
+        let payload = chart::ChartPayload::from_value(field(args, "payload")?).map_err(|e| bad(e.code()))?;
+        let actual = a
+            .inputs
+            .chart_series
+            .get(&a.namespace)
+            .and_then(|defs| defs.get(&payload.series))
+            .ok_or_else(|| bad("report.series_unavailable"))?;
+        if *actual != payload.chart_type {
+            return Err(bad("report.chart_type_mismatch"));
+        }
+    }
     let result = book.apply(cmd, args, &mut ids)?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
         || matches!(field(args, "dry_run"), Ok(V::Bool(true)))

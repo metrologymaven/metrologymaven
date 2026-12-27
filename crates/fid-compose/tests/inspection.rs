@@ -6,6 +6,7 @@ use common::{obj, plain_host, roots, send, temp_dir, text_at, tracker};
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
 use fid_compose::{inspection::Inputs, Composition, InProcessHost, ProjectRef};
+use fid_project::Uuid;
 use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, Outcome};
 use std::path::Path;
@@ -28,6 +29,70 @@ fn run(base: &Path, cmd: &str, params: V) -> V {
     let env = call(base, Inputs::default(), cmd, params);
     assert!(matches!(env.outcome, Outcome::Committed | Outcome::Computed), "{cmd} {env:?}");
     env.result.unwrap_or(V::Null)
+}
+fn create_report(base: &Path) -> (Uuid, V, V) {
+    let project = Store::create(&base.join("p")).unwrap().location().uuid().to_owned();
+    let summary = run(base, "report.create_report@1", obj(&[("title", s("Part")), ("project", s(&project))]));
+    let report = s(&text_at(&summary, &["report_id"]).unwrap());
+    let V::Obj(summary) = summary else { panic!() };
+    let V::Arr(pages) = &summary["pages"] else { panic!() };
+    (Uuid::parse(&project).unwrap(), report, s(&text_at(&pages[0], &["page_id"]).unwrap()))
+}
+fn first_payload(base: &Path, report: &V) -> V {
+    let V::Obj(doc) = run(base, "report.show_report@1", obj(&[("report", report.clone())])) else { panic!() };
+    let V::Arr(pages) = &doc["pages"] else { panic!() };
+    let V::Obj(page) = &pages[0] else { panic!() };
+    let V::Arr(blocks) = &page["blocks"] else { panic!() };
+    let V::Obj(block) = &blocks[0] else { panic!() };
+    let V::Obj(payload) = &block["payload"] else { panic!() };
+    payload["value"].clone()
+}
+#[test]
+fn chart_edits_check_project_definitions_and_replay_without_them() {
+    use fid_report::blocks::chart::{ChartPayload, ChartType, SeriesRef};
+    let base = temp_dir("chart-block");
+    let (project, report, page) = create_report(&base);
+    let series = SeriesRef::new("S").unwrap();
+    let inputs = |namespace| {
+        let mut inputs = Inputs::default();
+        inputs.chart_series.entry(namespace).or_default().insert(series.clone(), ChartType::Trend);
+        inputs
+    };
+    let initial = ChartPayload::new(ChartType::Trend, series.clone(), "", "", "", false).unwrap().to_value();
+    let add = obj(&[("report", report.clone()), ("page", page), ("kind", s("chart")), ("payload", initial.clone())]);
+    let added = call(&base, inputs(project), "report.add_block@1", add);
+    assert_eq!(added.outcome, Outcome::Committed, "{added:?}");
+    let block = s(&text_at(&added.result.unwrap(), &["block_id"]).unwrap());
+    let set = |inputs, kind| {
+        call(
+            &base,
+            inputs,
+            "report.set_chart_block@1",
+            obj(&[
+                ("report", report.clone()),
+                ("block", block.clone()),
+                ("chart_type", s(kind)),
+                ("series", s("S")),
+                ("title", s("Bore")),
+                ("x_label", s("Part")),
+                ("y_label", s("Size")),
+                ("legend", V::Bool(true)),
+            ]),
+        )
+    };
+    let headers = || common::journal_headers(&base.join("p"));
+    let before = headers();
+    assert_ne!(set(inputs(Uuid::NIL), "trend").outcome, Outcome::Committed);
+    assert_ne!(set(inputs(project), "histogram").outcome, Outcome::Committed);
+    assert_eq!(headers(), before);
+    let edited = set(inputs(project), "trend");
+    assert_eq!(edited.outcome, Outcome::Committed, "{edited:?}");
+    assert_eq!(headers().len(), before.len() + 1);
+    let expected = ChartPayload::new(ChartType::Trend, series, "Bore", "Part", "Size", true).unwrap();
+    assert_eq!(first_payload(&base, &report), expected.to_value());
+    run(&base, "journal.undo@1", obj(&[]));
+    assert_eq!(first_payload(&base, &report), initial);
+    std::fs::remove_dir_all(base).unwrap();
 }
 #[test]
 fn active_report_style_survives_reopen_and_undo() {
@@ -87,7 +152,6 @@ fn constructions_resolve_only_authorised_geometry() {
 
 #[test]
 fn ppap_resolves_the_entry_position_after_intervening_project_writes() {
-    use fid_project::Uuid;
     use fid_report_forms::hdr::PartRevisionId;
     let base = temp_dir("form-reopen");
     common::new_project(&base);
