@@ -412,22 +412,28 @@ mod chart_tests {
     #[test]
     fn workspace_chart_alias_defaults_and_explicit_values() {
         let tree = workspace_tree().unwrap();
+        let command = tree
+            .domains
+            .values()
+            .flatten()
+            .find(|cmd| cmd.majors.iter().any(|m| m.command_id.as_str() == fid_report::doc::SET_CHART_BLOCK))
+            .unwrap();
         let parse = |options: &[&str]| {
-            let mut argv: Vec<_> = [
-                "report",
-                "set-chart-block",
-                "--report",
-                "019a9ec0-6401-7000-8000-000000000002",
-                "--block",
-                "019a9ec0-6402-7000-8000-000000000003",
-                "--series",
-                "S",
-                "--json",
-            ]
-            .iter()
-            .chain(options)
-            .map(|s| s.to_string())
-            .collect();
+            let mut argv = command.path[1..].to_vec();
+            argv.extend(
+                [
+                    "--report",
+                    "019a9ec0-6401-7000-8000-000000000002",
+                    "--block",
+                    "019a9ec0-6402-7000-8000-000000000003",
+                    "--series",
+                    "S",
+                    "--json",
+                ]
+                .iter()
+                .chain(options)
+                .map(|s| s.to_string()),
+            );
             prepare_chart_args(&mut argv);
             let mut args = Args { stdin: &mut std::io::empty(), handles: &mut CliInputs };
             let checked = prepare(&tree, PrincipalKind::Script, &argv, &mut args, &PreSend);
