@@ -4,6 +4,8 @@
 //! - 4-wide multi-buffer SIMD-auto-vectorizable batch hasher (`digest_batch` / `compress4`)
 //!   with LPT lane scheduling and scalar tail handoff.
 
+use std::fmt;
+
 #[derive(Clone, Copy)]
 #[repr(align(16))]
 struct W4([u32; 4]);
@@ -202,6 +204,99 @@ pub(crate) fn sha256_bytes(data: &[u8]) -> [u8; 32] {
         chunk.copy_from_slice(&state[i].to_be_bytes());
     }
     out
+}
+
+/// Incremental (streaming) FIPS 180-4 SHA-256 hasher for non-secret content digests (D-062).
+///
+/// Reuses the single-stream block compressor (`compress_v4`) with O(1) memory overhead.
+/// Intentionally does not implement `digest` traits and must never be used in keyed, MAC,
+/// or secret-bearing constructions.
+#[derive(Clone)]
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Sha256Hasher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sha256Hasher").field("total_len", &self.total_len).finish_non_exhaustive()
+    }
+}
+
+impl Sha256Hasher {
+    /// Creates a new incremental SHA-256 hasher initialized to the FIPS 180-4 IV.
+    pub fn new() -> Self {
+        Self { state: IV, buf: [0u8; 64], buf_len: 0, total_len: 0 }
+    }
+
+    /// Absorbs `data` into the running digest without allocating.
+    pub fn update(&mut self, mut data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            compress_v4(&mut self.state, &self.buf);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+
+        let full = data.len() & !63;
+        if full > 0 {
+            compress_v4(&mut self.state, &data[..full]);
+        }
+        let rem = &data[full..];
+        if !rem.is_empty() {
+            self.buf[..rem.len()].copy_from_slice(rem);
+            self.buf_len = rem.len();
+        }
+    }
+
+    /// Consumes the hasher, applies FIPS 180-4 padding, and returns the raw 32-byte digest.
+    pub fn finalize_bytes(mut self) -> [u8; 32] {
+        let rem_len = self.buf_len;
+        let bit_len = self.total_len.wrapping_mul(8).to_be_bytes();
+        if rem_len <= 55 {
+            let mut pad = [0u8; 64];
+            pad[..rem_len].copy_from_slice(&self.buf[..rem_len]);
+            pad[rem_len] = 0x80;
+            pad[56..64].copy_from_slice(&bit_len);
+            compress_v4(&mut self.state, &pad);
+        } else {
+            let mut pad = [0u8; 128];
+            pad[..rem_len].copy_from_slice(&self.buf[..rem_len]);
+            pad[rem_len] = 0x80;
+            pad[120..128].copy_from_slice(&bit_len);
+            compress_v4(&mut self.state, &pad);
+        }
+
+        let mut out = [0u8; 32];
+        for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+            chunk.copy_from_slice(&self.state[i].to_be_bytes());
+        }
+        out
+    }
+
+    /// Consumes the hasher and returns a formatted [`crate::Digest`].
+    pub fn finalize(self) -> crate::Digest {
+        crate::Digest(self.finalize_bytes())
+    }
 }
 
 /// Compresses one 64-byte block (already transposed into `w[0..16]`) across all 4 lanes in-place.
@@ -617,6 +712,75 @@ mod tests {
         digest_batch(&refs, &mut raw);
         for (i, m) in big.iter().enumerate() {
             assert_eq!(raw[i], ref_sha256(m), "large batch idx={i}");
+        }
+    }
+
+    /// D-062 rule 2 for the streaming hasher: every length 0..=260 and larger sizes across
+    /// all boundary chunk sizes, plus interleaved empty updates and FIPS 180-4 vectors.
+    #[test]
+    fn streaming_hasher_matches_sha2_across_all_lengths_and_chunk_sizes() {
+        let chunk_sizes = [1usize, 2, 3, 7, 13, 31, 63, 64, 65, 127, 128, 1024, 4096];
+
+        for len in 0..=260usize {
+            let msg: Vec<u8> = (0..len).map(|i| ((i * 131 + len * 17 + 7) & 0xff) as u8).collect();
+            let expected = ref_sha256(&msg);
+            for &chunk in &chunk_sizes {
+                let mut h = Sha256Hasher::new();
+                h.update(&[]);
+                for part in msg.chunks(chunk) {
+                    h.update(part);
+                    h.update(&[]);
+                }
+                assert_eq!(h.finalize_bytes(), expected, "len={len} chunk={chunk}");
+            }
+        }
+
+        for len in [511usize, 512, 513, 1024, 2442, 4096, 5329, 8193, 65536, 131073] {
+            let msg: Vec<u8> = (0..len).map(|i| ((i * 73 + 29) & 0xff) as u8).collect();
+            let expected = ref_sha256(&msg);
+            for &chunk in &[1usize, 7, 63, 64, 65, 1024, 4096] {
+                let mut h = Sha256Hasher::default();
+                for part in msg.chunks(chunk) {
+                    h.update(part);
+                }
+                assert_eq!(h.finalize().0, expected, "large len={len} chunk={chunk}");
+            }
+        }
+
+        // Uneven chunking hitting partial-buffer completion, aligned multi-block, and remainder.
+        let pattern_msg: Vec<u8> = (0..400usize).map(|i| ((i * 43 + 11) & 0xff) as u8).collect();
+        let mut h = Sha256Hasher::new();
+        let splits = [0usize, 1, 0, 62, 1, 64, 130, 5, 0, 137];
+        let mut off = 0usize;
+        for sz in splits {
+            h.update(&pattern_msg[off..off + sz]);
+            off += sz;
+        }
+        assert_eq!(off, pattern_msg.len());
+        let cloned = h.clone();
+        assert!(format!("{cloned:?}").contains("total_len: 400"));
+        assert_eq!(h.finalize_bytes(), ref_sha256(&pattern_msg));
+        assert_eq!(cloned.finalize_bytes(), ref_sha256(&pattern_msg));
+
+        // FIPS 180-4 standard test vectors.
+        let vectors: [(&[u8], &str); 4] = [
+            (b"", "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc", "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "sha256:248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+            (
+                b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+                "sha256:cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            ),
+        ];
+        for (input, expected) in vectors {
+            let mut h = Sha256Hasher::new();
+            for &b in input {
+                h.update(&[b]);
+            }
+            assert_eq!(h.finalize().to_string(), expected);
         }
     }
 }

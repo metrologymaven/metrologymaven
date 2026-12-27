@@ -149,11 +149,16 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
-/// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
-/// (`CORE.PRJ.STAGE.MODEL`, `.SWITCH`), the groups, moves, names and visibility of the element tree
-/// (`CORE.PRJ.TREE.GROUP`) and its two queries (`CORE.PRJ.TREE.QUERY`).
+/// Both buses discover template packages using the same host-approved import roots.
+fn template_roots(parts: &FreeParts) -> Arc<dyn fid_project_cmd::template_pkg::RootsSource> {
+    Arc::new(fid_project_cmd::template_pkg::StaticRoots((*parts.roots).clone()))
+}
+
+/// `fid-project-cmd`: the containers (`CORE.PRJ.CONT.HIER`), stages (`CORE.PRJ.STAGE.MODEL`,
+/// `.SWITCH`), tree edits and queries (`CORE.PRJ.TREE.GROUP`, `.QUERY`, `.VALUE`) and template
+/// discovery (`CORE.PRJ.TPL.PKG`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)
+    fid_project_cmd::register_with_roots(set, parts.namespace, &parts.ids, &template_roots(&parts.free))
 }
 
 /// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
@@ -218,7 +223,11 @@ pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
-    src("fid-project-cmd", project_cmd),
+    HandlerSource {
+        krate: "fid-project-cmd",
+        project: project_cmd,
+        free: Some(|set, parts| fid_project_cmd::template_pkg::register_template_pkg(set, &template_roots(parts))),
+    },
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),

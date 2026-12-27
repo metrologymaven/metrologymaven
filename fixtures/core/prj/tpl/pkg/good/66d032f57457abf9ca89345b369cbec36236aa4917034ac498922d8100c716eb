@@ -1,0 +1,4 @@
+fid-tpl-blob-v1
+kind=strategy.profile
+points=64
+filter=gaussian

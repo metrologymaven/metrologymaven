@@ -42,6 +42,55 @@ fn fid(host: InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
 
 const PART: &str = "0190a3b2-0000-7000-8000-0000000000aa";
 
+/// CORE.PRJ.TPL.PKG AC-3: the workspace CLI and MCP port see the host's approved roots,
+/// even before a project has been opened.
+#[test]
+fn template_discovery_on_both_buses() {
+    use fid_canon::CValue::{Arr, Obj, Str};
+    use std::{fs, path::Path};
+
+    let base = temp_dir("cli-templates");
+    let project = new_project(&base);
+    let imports = base.join("imports");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/core/prj/tpl/pkg");
+    for name in ["good", "bad_blob"] {
+        let dest = imports.join(name);
+        fs::create_dir_all(&dest).unwrap();
+        for file in fs::read_dir(fixtures.join(name)).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), dest.join(file.file_name())).unwrap();
+        }
+    }
+    let root = |id: &str, kind: &str, path: &Path| {
+        common::obj(&[("id", Str(id.into())), ("kind", Str(kind.into())), ("path", Str(path.to_str().unwrap().into()))])
+    };
+    let approved =
+        Roots::from_value(&Arr(vec![root("work", "export", &base), root("imports", "import", &imports)])).unwrap();
+    let session = |kind| host(plain_host(), kind, approved.clone());
+    let check = |env: Envelope| {
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        assert_eq!(env.journal_entry_hash, None);
+        let Some(Obj(result)) = env.result else { panic!("missing result") };
+        let Arr(templates) = &result["templates"] else { panic!("expected template list") };
+        let [bad, good] = templates.as_slice() else { panic!("{templates:?}") };
+        assert_eq!(text_at(bad, &["handle"]).as_deref(), Some("root:imports/bad_blob"));
+        assert_eq!(text_at(bad, &["status"]).as_deref(), Some("invalid"));
+        assert_eq!(text_at(good, &["handle"]).as_deref(), Some("root:imports/good"));
+        assert_eq!(text_at(good, &["status"]).as_deref(), Some("valid"));
+    };
+    for args in [
+        &["project", "list-templates"][..],
+        &["project", "list-templates", "--project", "root:work/p", "--root", "imports"],
+    ] {
+        let (exit, env) = fid(session(PortKind::Cli), args);
+        assert_eq!(exit, ExitCode::Success, "{env:?}");
+        check(env);
+    }
+    let mut mcp = common::tracker(session(PortKind::Mcp).into_transport());
+    check(common::send(&mut mcp, "project.list_templates@1", common::obj(&[])));
+    assert!(journal_headers(&project).is_empty());
+}
+
 /// AC-1: one command, one journal entry, and no lock afterwards. The second command, in another
 /// session, finds what the first one wrote. A dry run in between writes nothing.
 #[test]

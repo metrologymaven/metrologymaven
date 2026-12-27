@@ -17,6 +17,8 @@ determinism: D0
 cli: [fid project list-templates]
 mcp: [project_list_templates]
 journal: [project.list_templates@1]
+built_in: [fid-project, fid-project-cmd]
+built_pr: 824
 updated: 2026-11-17
 ---
 

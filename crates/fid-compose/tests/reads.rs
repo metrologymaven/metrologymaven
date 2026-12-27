@@ -14,11 +14,12 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 13] = [
+const READS: [&str; 14] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
+    "project.list_templates@1",
     "registry.describe_command@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
@@ -95,6 +96,7 @@ fn ac10_the_registry_lists_what_the_caller_may_know() {
     let known =
         ids(&computed(ask(PortKind::Mcp, "registry.list_commands@1", r#"{"include_hidden":true}"#)), "commands");
     assert!(known.len() > 50 && known.len() < listed.len(), "{}", known.len());
+    assert!(known.iter().any(|id| id == "project.list_templates"));
     assert!(!known.iter().any(|id| id == secret));
     let describe = |kind, id: &str| ask(kind, "registry.describe_command@1", &format!(r#"{{"id":"{id}"}}"#));
     let definition = computed(describe(PortKind::Cli, secret));
