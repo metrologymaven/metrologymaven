@@ -599,7 +599,9 @@ impl Reader for ObjReader {
                 value: sink.source().budget_mut().limits().alloc(),
                 at,
             })?;
-            raw.extend_from_slice(&scratch[..k]);
+            if let Some(chunk) = scratch.get(..k) {
+                raw.extend_from_slice(chunk);
+            }
         }
 
         let frame = FrameRef::from_bytes([0u8; 16]);
