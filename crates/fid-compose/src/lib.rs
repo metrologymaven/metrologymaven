@@ -34,6 +34,7 @@ mod quality_io;
 mod reads;
 pub mod scan;
 mod sources;
+mod stats;
 mod views;
 
 pub use cli::{workspace_tree, HostConnector};
@@ -51,4 +52,5 @@ pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
+pub use stats::StatsSource;
 pub use views::interactive::{DisplayFrame, Displays};

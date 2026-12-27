@@ -331,3 +331,36 @@ fn catalog_reads_every_transcription_from_the_committed_batch_without_the_csv() 
     assert_eq!(all.iter().filter(|v| text_at(v, &["stage"]).as_deref() == Some(stage.as_str())).count(), 2);
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn stats_uses_committed_transcriptions_and_preserves_missing_order() {
+    let base = start("stats-from-import");
+    source(&base, "io/res/csv/in/user_map.json", "map.json");
+    let csv = base.join("in/results.csv");
+    fs::write(&csv, "characteristic_id;actual;unit\nC01;0,0100;mm\n").unwrap();
+    let reply = send(
+        &mut project(&base),
+        "import.results_csv@1",
+        obj(&[
+            ("source", s("root:src/results.csv")),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("Caliper")),
+            ("source_version", s("1.5")),
+            ("create_missing", CValue::Bool(true)),
+        ]),
+    );
+    assert_eq!(reply.outcome, Outcome::Committed, "{reply:?}");
+    fs::remove_file(&csv).unwrap();
+    let def = obj(&[("name", s("Imported")), ("order", s("run-time")), ("source", obj(&[("runs", s("all"))]))]);
+    let read = send(&mut project(&base), "stats.compute_dataset@1", obj(&[("dataset", def)]));
+    assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
+    let Some(Obj(result)) = read.result else { panic!() };
+    let Arr(chars) = &result["chars"] else { panic!() };
+    let [Obj(c)] = chars.as_slice() else { panic!() };
+    assert_eq!(c["char"], s("C01"));
+    let Arr(excluded) = &c["excluded"] else { panic!() };
+    assert_eq!(excluded.len(), 1);
+    let reason = text_at(&excluded[0], &["reason"]).unwrap();
+    assert!(matches!(reason.as_str(), "NOT_DECIDABLE" | "MISSING_ORDER_KEY"));
+    fs::remove_dir_all(base).unwrap();
+}

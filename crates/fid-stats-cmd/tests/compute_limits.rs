@@ -141,7 +141,8 @@ fn nonfinite_observation_names_the_record_even_in_a_short_tail() {
 
 #[test]
 fn wrong_names_duplicates_invalid_sizes_and_unbounded_parameters_are_refused() {
-    assert_eq!(command_defs().unwrap().len(), 1);
+    let defs = command_defs().unwrap();
+    assert_eq!(defs.iter().filter(|d| d.id == "stats.compute_limits" && d.major == 1).count(), 1);
     assert_eq!(COMPUTE_LIMITS, "stats.compute_limits@1");
     assert_eq!(invoke_mcp(&Reader, "other", b"{}"), Err(CommandError::UnknownCommand));
     assert_eq!(mcp(&" ".repeat(MAX_PARAMS_BYTES + 1)), Err(CommandError::InputLimit));
