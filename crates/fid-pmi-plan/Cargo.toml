@@ -1,0 +1,23 @@
+[package]
+name = "fid-pmi-plan"
+description = "End-to-end STEP AP242 semantic PMI to datum hierarchy, GD&T/dimensional inspection plan, fid-program, and XSD-verified QIF 3.0 compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-io-pmi = { path = "../fid-io-pmi" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
+fid-program = { path = "../fid-program" }
+fid-project = { path = "../fid-project" }
+fid-qif = { path = "../fid-qif" }
+fid-qif-model = { path = "../fid-qif-model" }
+fid-types = { path = "../fid-types" }
+fid-xml = { path = "../fid-xml" }
+
+[lints]
+workspace = true

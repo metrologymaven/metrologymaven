@@ -224,8 +224,12 @@ fn decode(ir: &SchemaIr, name: &str, expected: &IrQName, v: &CValue, path: &str,
     if node.blob.is_none() && (ordered < sh.ordered_min || sh.ordered_max.is_some_and(|max| ordered > max)) {
         return Err(invalid(&pointer(path, "$el")));
     }
+    let mut seen_children = std::collections::BTreeSet::new();
     for c in sh.children.iter().filter(|c| !c.ordered) {
         let key = &c.name.local;
+        if !seen_children.insert(key.as_str()) {
+            continue;
+        }
         let p = pointer(path, key);
         let Some(value) = fields.get(key) else {
             if c.required && node.blob.is_none() {
