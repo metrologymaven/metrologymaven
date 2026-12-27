@@ -1,0 +1,19 @@
+[package]
+name = "fid-io-cad-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean-room bounded extended B-Rep/CAD readers (.x_t, .sat, .brep, .3dm, JT) and fid-io-plugin vendor container dispatch"
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-io-plugin = { path = "../fid-io-plugin" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kci = { path = "../fid-kci" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true
