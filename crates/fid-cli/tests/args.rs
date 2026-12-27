@@ -484,10 +484,30 @@ fn every_parameter_of_the_workspace_can_be_read() {
             "report.add_block@1 payload",
             "settings.set_admin_value@1 value",
             "settings.set_value@1 value",
+            "stats.compute_dataset@1 dataset",
             "view.set_viewports@1 layout",
             "view.set_viewports@1 sync"
         ]
     );
+}
+
+#[test]
+fn compute_dataset_preserves_a_saved_id_or_an_inline_definition() {
+    let tree = workspace_tree();
+    let mut files = OneFile("root:in/params.json", vec![]);
+    let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut files };
+    let mut attempt = |input: &str| {
+        let argv = ["stats", "compute-dataset", "--dataset", input, "--json"].map(str::to_owned);
+        prepare(&tree, PrincipalKind::Script, &argv, &mut parser, &PreSend)
+    };
+    for value in
+        [r#""00112233-4455-6677-8899-aabbccddeeff""#, r#"{"name":"Shaft","order":"run-time","source":{"runs":"all"}}"#]
+    {
+        let Prepared::Send { invocation, .. } = attempt(value) else { panic!("dataset refused: {value}") };
+        let CValue::Obj(params) = invocation.params else { panic!("missing parameters") };
+        assert_eq!(params.get("dataset"), Some(&parse(value.as_bytes()).unwrap()));
+    }
+    assert!(matches!(attempt("not-json"), Prepared::Refused { .. }));
 }
 
 #[test]

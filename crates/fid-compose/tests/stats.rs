@@ -154,6 +154,10 @@ fn validation_details_reach_the_surface_without_publishing_failed_requests() {
         message
     };
 
+    // A boolean parses as JSON at the CLI, but the command accepts only an ID or a definition.
+    let invalid = call(&base, "stats.compute_dataset@1", obj(&[("dataset", V::Bool(true))]), 0.);
+    assert!(invalid.error.is_some() && invalid.result.is_none(), "{invalid:?}");
+
     let source = obj(&[("runs", V::Arr(vec![s("missing\"lot")]))]);
     let definition = obj(&[("source", source), ("name", s("Bad selection")), ("order", s("run-time"))]);
     let message = failed(call(&base, "stats.save_dataset@1", obj(&[("def", definition)]), 0.));
