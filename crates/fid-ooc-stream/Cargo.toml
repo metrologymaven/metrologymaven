@@ -1,0 +1,26 @@
+[package]
+name = "fid-ooc-stream"
+description = "Out-of-core billion-point streaming bridge: bounded-RAM LAS & ASTM E57 streaming ingest into fid-geo-ooc ChunkWriter/BlobStore, display-only view-frustum LOD page streamer (fid-render::lod), and C1-isolated full-resolution ChunkedIndex queries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Viewer layer (layers.toml): depends strictly downward on num/kernel/model/services/viewer crates.
+# Zero external dependencies beyond existing workspace crates; zero unsafe.
+[dependencies]
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-ooc = { path = "../fid-geo-ooc" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-io-e57 = { path = "../fid-io-e57" }
+fid-io-las = { path = "../fid-io-las" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-render = { path = "../fid-render" }
+fid-store = { path = "../fid-store" }
+fid-view-state = { path = "../fid-view-state" }
+
+[lints]
+workspace = true
