@@ -92,6 +92,7 @@ pub(super) fn prepare(
     view: &ViewState,
     size: [u32; 2],
     opts: Options,
+    studio_ggx: bool,
     edges: &mut EdgeCache,
 ) -> Result<Draw, HeadlessError> {
     let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
@@ -113,6 +114,11 @@ pub(super) fn prepare(
             caps(mesh, view, size, id, &mut draw)?;
         }
         let mode = mesh.mode;
+        let shader_mode = match (mode, studio_ggx) {
+            (MeshDisplayMode::Shaded, true) => 9u32,
+            (MeshDisplayMode::ShadedEdges, true) => 10u32,
+            _ => mode as u32,
+        };
         let features = if matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine) {
             edges.features(mesh)?
         } else {
@@ -216,7 +222,7 @@ pub(super) fn prepare(
                         pos: vector(p[k], v.deviation_m as f32),
                         normal: vector(v.normal, mesh.exaggeration as f32),
                         rgb: tri_rgb,
-                        meta: [t.id[0], t.id[1], mode as u32, mask],
+                        meta: [t.id[0], t.id[1], shader_mode, mask],
                         coord,
                     });
                 }
@@ -420,18 +426,28 @@ mod tests {
             (MeshDisplayMode::ShadedEdges, 0b011),
         ] {
             let scene = Scene { meshes: vec![wedge(mode, 20.0, 0.8)], points: vec![] };
-            let draw = prepare(&scene, &view, [128, 128], opts, &mut cache).unwrap();
+            let draw = prepare(&scene, &view, [128, 128], opts, false, &mut cache).unwrap();
             assert_eq!(draw.stats.tri_displayed, 2);
             assert_eq!(draw.batches.len(), 1);
             assert_eq!(draw.batches[0].vertices.len(), 6);
+            assert_eq!(draw.batches[0].vertices[0].meta[2], mode as u32);
             assert_eq!(draw.batches[0].vertices[0].meta[3], expected_mask);
             assert_eq!(draw.caps.len(), 1);
             assert!(!draw.caps[0].is_empty());
+
+            // Studio GGX maps Shaded -> 9u and ShadedEdges -> 10u, leaving Wireframe -> 2u intact.
+            let draw_ggx = prepare(&scene, &view, [128, 128], opts, true, &mut cache).unwrap();
+            let expected_ggx_mode = match mode {
+                MeshDisplayMode::Shaded => 9u32,
+                MeshDisplayMode::ShadedEdges => 10u32,
+                other => other as u32,
+            };
+            assert_eq!(draw_ggx.batches[0].vertices[0].meta[2], expected_ggx_mode);
         }
 
         // Oversized triangle (> 2m extent) triggers subdivision while preserving barycentric sum == 1.
         let big = Scene { meshes: vec![wedge(MeshDisplayMode::Wireframe, 45.0, 4.0)], points: vec![] };
-        let draw_big = prepare(&big, &view, [128, 128], opts, &mut cache).unwrap();
+        let draw_big = prepare(&big, &view, [128, 128], opts, false, &mut cache).unwrap();
         let total_verts: usize = draw_big.batches.iter().map(|b| b.vertices.len()).sum();
         assert!(total_verts > 6, "expected subdivision for 4m mesh, got {total_verts} verts");
         for b in &draw_big.batches {
@@ -445,7 +461,7 @@ mod tests {
         // Translucent ordering sorts triangles ascending by (render_id, sub_id).
         view.transparency.push(TransparencyEntry { entity: Uuid::from_u128(42), alpha: 0.5 });
         let transp = Scene { meshes: vec![wedge(MeshDisplayMode::Shaded, 45.0, 0.8)], points: vec![] };
-        let draw_t = prepare(&transp, &view, [128, 128], opts, &mut cache).unwrap();
+        let draw_t = prepare(&transp, &view, [128, 128], opts, false, &mut cache).unwrap();
         assert!(draw_t.transparent);
         let subs: Vec<u32> =
             draw_t.batches.iter().flat_map(|b| b.vertices.chunks_exact(3).map(|c| c[0].meta[1])).collect();

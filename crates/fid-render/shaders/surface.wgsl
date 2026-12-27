@@ -44,6 +44,44 @@ fn visible(v: Varying) -> bool {
     }
     return true;
 }
+fn ggx_light(albedo: vec3f, n: vec3f, l: vec3f, radiance: vec3f) -> vec3f {
+    let v = vec3f(0., 0., 1.);
+    let ndotl = max(dot(n, l), 0.);
+    if ndotl <= 0. { return vec3f(0.); }
+    let ndotv = max(n.z, 0.001);
+    let h = normalize(v + l);
+    let ndoth = max(dot(n, h), 0.);
+    let vdoth = max(dot(v, h), 0.);
+    let metallic = 0.35;
+    let a = 0.0784; // roughness 0.28^2
+    let a2 = a * a;
+    let denom = ndoth * ndoth * (a2 - 1.) + 1.;
+    let d = a2 / (3.14159265 * denom * denom + 0.00001);
+    let gv = ndotl * sqrt(ndotv * ndotv * (1. - a2) + a2);
+    let gl = ndotv * sqrt(ndotl * ndotl * (1. - a2) + a2);
+    let vis = 0.5 / max(gv + gl, 0.0001);
+    let f0 = mix(vec3f(0.04), albedo, metallic);
+    let one_m = 1. - vdoth;
+    let one_m5 = one_m * one_m * one_m * one_m * one_m;
+    let f = f0 + (vec3f(1.) - f0) * one_m5;
+    let spec = d * vis * f;
+    let diff = (vec3f(1.) - f) * (1. - metallic) * albedo * 0.31830989;
+    let ca2 = 0.00038416; // clearcoat roughness 0.14^4
+    let cden = ndoth * ndoth * (ca2 - 1.) + 1.;
+    let cd = ca2 / (3.14159265 * cden * cden + 0.00001);
+    let cf = 0.04 + 0.96 * one_m5;
+    let coat = vec3f(0.045 * cd * cf);
+    return (diff + spec + coat) * radiance * ndotl;
+}
+fn studio_ggx(albedo: vec3f, n_in: vec3f) -> vec3f {
+    let n = select(n_in, -n_in, n_in.z < 0.);
+    let key = ggx_light(albedo, n, normalize(vec3f(0.45, 0.55, 0.70)), vec3f(2.40, 2.38, 2.34));
+    let rim = ggx_light(albedo, n, normalize(vec3f(-0.65, 0.35, 0.45)), vec3f(0.95, 1.05, 1.25));
+    let fill = ggx_light(albedo, n, normalize(vec3f(0.0, -0.60, 0.80)), vec3f(0.55, 0.58, 0.65));
+    let hemi = mix(vec3f(0.14, 0.15, 0.17), vec3f(0.28, 0.30, 0.33), 0.5 * n.y + 0.5) * albedo;
+    let hdr = hemi + key + rim + fill;
+    return hdr / (vec3f(1.) + hdr * 0.25);
+}
 fn shade(v: Varying) -> vec4f {
     let mode=v.info.z;
     let n=normalize(v.normal);
@@ -63,6 +101,8 @@ fn shade(v: Varying) -> vec4f {
         case 5u: {rgb=vec3f(mix(0.025,0.95,smoothstep(-0.15,0.15,sin(30.*n.x+10.*n.y))));}
         case 6u: {rgb=vec3f(curve,0.3,1.-curve);}
         case 8u: {rgb=select(vec3f(0.7,0.4,0.1),vec3f(0.25,0.12,0.04),(u32(v.pos.x)+u32(v.pos.y))%8u<2u);}
+        case 9u: {rgb=studio_ggx(rgb,n);}
+        case 10u: {rgb=mix(vec3f(0.02),studio_ggx(rgb,n),edge);}
         default: {}
     }
     return vec4f(rgb,v.rgb.a);

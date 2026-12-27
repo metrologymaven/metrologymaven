@@ -2,3 +2,4 @@
 pub mod clipr;
 pub mod mesh;
 pub mod oit;
+pub mod pbr;
