@@ -14,7 +14,7 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 9] = [
+const READS: [&str; 13] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
@@ -22,6 +22,10 @@ const READS: [&str; 9] = [
     "registry.describe_command@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
+    "tools.describe_tool@1",
+    "tools.enable_tools@1",
+    "tools.invoke_readonly@1",
+    "tools.search_tools@1",
     "unc.list_contributor@1",
     "unc.show_contributor@1",
 ];
@@ -206,6 +210,8 @@ fn ac10_the_same_with_a_project() {
     let asked = READS.map(|command| match command {
         "migrate.check_source@1" => (command, r#"{"format":"csv-points"}"#),
         "registry.describe_command@1" => (command, r#"{"id":"project.create_part"}"#),
+        "tools.describe_tool@1" | "tools.invoke_readonly@1" => (command, r#"{"command":"tools.search_tools@1"}"#),
+        "tools.enable_tools@1" => (command, r#"{"commands":["project.list_elements@1"]}"#),
         "unc.show_contributor@1" => (command, contributor.as_str()),
         _ => (command, "{}"),
     });
@@ -217,5 +223,50 @@ fn ac10_the_same_with_a_project() {
         assert_eq!((&with.outcome, &with.result), (&without.outcome, &without.result), "{command}");
         assert_eq!(with.error.map(|e| e.message), without.error.map(|e| e.message), "{command}");
     }
+    assert!(journal_headers(&dir).is_empty());
+}
+
+#[test]
+fn disclosure_python_routes_real_reads_and_never_dispatches_writes() {
+    let base = temp_dir("disclosure-python");
+    let dir = new_project(&base);
+    let mut open = host(plain_host(), PortKind::Python, roots("work", "export", &base));
+    open.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(open.into_transport());
+    let mut run = |id, params: &str| send(&mut t, id, json(params));
+
+    let search = computed(run("tools.search_tools@1", r#"{"domain":"project","server":"core"}"#));
+    assert!(rows(&search, "items").iter().any(|row| text(row, "command") == "project.list_elements@1"));
+    let description = computed(run("tools.describe_tool@1", r#"{"command":"project.list_elements@1"}"#));
+    assert_eq!(text(&description, "name"), "project_list_elements");
+    let direct = run("project.list_elements@1", "{}");
+    assert_eq!(direct.outcome, Outcome::Computed, "{direct:?}");
+    let delegated = computed(run("tools.invoke_readonly@1", r#"{"command":"project.list_elements@1","args":{}}"#));
+    assert_eq!(delegated, direct.to_value());
+    let bad = run("tools.invoke_readonly@1", r#"{"command":"tools.search_tools@1","args":{"server":"core"}}"#);
+    assert_eq!(error_of(bad).0, ErrorCode::ValidationError);
+    let recursive = run("tools.invoke_readonly@1", r#"{"command":"tools.invoke_readonly@1"}"#);
+    assert_eq!(error_of(recursive).0, ErrorCode::PolicyRefused);
+
+    let hidden = error_of(run("tools.describe_tool@1", r#"{"command":"sign.set_profile@1"}"#));
+    assert_eq!(hidden, (ErrorCode::NotFound, "command not found".into()));
+    assert_eq!(hidden, error_of(run("tools.describe_tool@1", r#"{"command":"demo.unknown@1"}"#)));
+    assert_eq!(hidden, error_of(run("tools.describe_tool@1", r#"{"command":"registry.list_commands@1"}"#)));
+    let write =
+        run("tools.invoke_readonly@1", r#"{"command":"project.create_part@1","args":{"label":"must not run"}}"#);
+    let (code, message) = error_of(write);
+    assert_eq!(code, ErrorCode::PolicyRefused);
+    assert!(message.contains("project_create_part"));
+    for (command, args, code) in [
+        ("tools.enable_tools@1", r#"{"commands":["project.list_elements@1"]}"#, ErrorCode::NoMcpSession),
+        ("tools.search_tools@1", r#"{"cursor":"malformed"}"#, ErrorCode::BadCursor),
+    ] {
+        let direct = run(command, args);
+        let params = format!(r#"{{"command":"{command}","args":{args}}}"#);
+        let delegated = computed(run("tools.invoke_readonly@1", &params));
+        assert_eq!(delegated, direct.to_value());
+        assert_eq!(error_of(direct).0, code);
+    }
+    drop(t);
     assert!(journal_headers(&dir).is_empty());
 }

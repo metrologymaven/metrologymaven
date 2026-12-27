@@ -17,6 +17,8 @@ determinism: D0
 cli: [fid tools search-tools, fid tools describe-tool, fid tools invoke-readonly, fid tools enable-tools]
 mcp: [tools_search_tools, tools_describe_tool, tools_invoke_readonly, tools_enable_tools]
 journal: [tools.search_tools@1, tools.describe_tool@1, tools.invoke_readonly@1, tools.enable_tools@1]
+built_in: [fid-mcp]
+built_pr: 818
 updated: 2026-11-17
 ---
 

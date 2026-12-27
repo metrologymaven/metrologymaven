@@ -63,6 +63,8 @@ fid-journal = { path = "../fid-journal", features = ["store"] }
 # The handlers of the branch commands. Layer engine.
 fid-journal-cmd = { path = "../fid-journal-cmd" }
 # The element tree, observation sources and UUIDs of the project state view.
+# Progressive disclosure handlers and session (AUTO.MCP.DISC).
+fid-mcp = { path = "../fid-mcp" }
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
 fid-project-cmd = { path = "../fid-project-cmd" }
@@ -91,8 +93,6 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
-# AC-15: what an agent is shown of the list of entries (AUTO.MCP.TAINT).
-fid-mcp = { path = "../fid-mcp" }
 
 [lints]
 workspace = true

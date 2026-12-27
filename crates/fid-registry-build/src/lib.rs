@@ -55,6 +55,12 @@ impl fmt::Debug for Source {
     }
 }
 
+/// Progressive disclosure (AUTO.MCP.DISC). The surface supplies canonical values without
+/// linking the registry. Composition uses the same conversion for its read handlers.
+pub fn mcp_defs() -> Result<Vec<CommandDef>, DefError> {
+    fid_mcp::disclosure::command_def_values().into_iter().map(CommandDef::from_value).collect()
+}
+
 fn dep_defs() -> Result<Vec<CommandDef>, DefError> {
     Ok(vec![fid_dep::command_def()?, fid_dep::set_command_def()?])
 }
@@ -153,7 +159,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 37] = [
+pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -185,6 +191,7 @@ pub const SOURCES: [Source; 37] = [
     Source { krate: "fid-io-res", defs: fid_io_res::exchange::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },
     Source { krate: "fid-journal", defs: journal_defs },
+    Source { krate: "fid-mcp", defs: mcp_defs },
     Source { krate: "fid-mig", defs: fid_mig::command_defs },
     Source { krate: "fid-ors", defs: fid_ors::command_defs },
     Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },

@@ -277,6 +277,11 @@ fn input_schema(sp: &SurfaceProjection) -> Result<CValue, McpError> {
     let mut props = BTreeMap::new();
     let mut required = Vec::new();
     for p in &sp.params {
+        // CLI and Python select a server per call. An MCP session is bound to
+        // its profile at startup and cannot select a different one through a tool.
+        if p.name == "server" && crate::disclosure::is_disclosure_command(sp.command_id.as_str()) {
+            continue;
+        }
         props.insert(p.name.clone(), param_schema(sp, p)?);
         if p.required {
             required.push(p.name.as_str());

@@ -2677,6 +2677,7 @@ dependencies = [
  "fid-io-res",
  "fid-jobs",
  "fid-journal",
+ "fid-mcp",
  "fid-mig",
  "fid-ors",
  "fid-pkg",

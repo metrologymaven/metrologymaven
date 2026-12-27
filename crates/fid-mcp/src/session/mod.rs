@@ -34,12 +34,18 @@ pub use sanitize::{
 };
 
 use crate::adapter::{nothing_ran, AgentSession, AuditSink, Severity, Violation, CHANNEL};
+use crate::disclosure::{
+    cmp_command_id, default_result_schema, describe_tool, not_found_envelope, parse_enable_commands,
+    resolve_invoke_readonly, resolve_visible_command, search_tools, tool_cap_reached_envelope, EnableResult,
+    ReadonlyTarget, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS,
+    MAX_ENABLED_BEYOND_FRONT_DOOR,
+};
 use crate::framing::{write_canonical_line, FrameLine, FrameWriteError, LineReader, MAX_MESSAGE_BYTES};
 use crate::profiles::ResolvedProfile;
 use crate::taint::{escape_delimiters, render_untrusted_text, taint_and_render, taint_envelope};
 use crate::text::first_forbidden;
 use crate::tools::{tool_for, McpError, McpTool, ToolKind};
-use fid_canon::{to_canonical_bytes, CValue};
+use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_surface::jobs::{
     classify, BusEvent, BusRequest, BusTransport, CancelState, CancelStatus, InvocationId, KeySource, MonotonicClock,
     ProgressSubscriber, ProgressUpdate, Reason, Report, SendError, State, Tracker, TrackerError, Verdict, MAX_WAIT,
@@ -180,6 +186,8 @@ pub enum SessionError {
     ToolNotInProfile { tool: String },
     /// Requested tool does not exist in the projected MCP catalog (or is forbidden on MCP).
     ToolNotInCatalog { tool: String },
+    /// Enabling the requested tools would exceed the session cap beyond the front door.
+    ToolCapReached { cap: usize, current: usize, requested: usize },
     /// Writing a canonical JSON-RPC line failed.
     FrameWrite(FrameWriteError),
     /// Reading from the session transport stream failed.
@@ -196,6 +204,7 @@ impl SessionError {
             SessionError::NonAgentTransport { .. } => "non_agent_transport",
             SessionError::ToolNotInProfile { .. } => "tool_not_in_profile",
             SessionError::ToolNotInCatalog { .. } => "tool_not_in_catalog",
+            SessionError::ToolCapReached { .. } => "tool_cap_reached",
             SessionError::FrameWrite(_) => "frame_write",
             SessionError::Io(_) => "io_error",
         }
@@ -216,6 +225,12 @@ impl fmt::Display for SessionError {
             }
             SessionError::ToolNotInCatalog { tool } => {
                 write!(f, "tool_not_in_catalog: tool `{tool}` is not in the MCP catalog")
+            }
+            SessionError::ToolCapReached { cap, current, requested } => {
+                write!(
+                    f,
+                    "tool_cap_reached: enabling {requested} tool(s) from {current} would exceed session cap of {cap} tools beyond the front door"
+                )
             }
             SessionError::FrameWrite(e) => write!(f, "frame_write: {e}"),
             SessionError::Io(detail) => write!(f, "io_error: {detail}"),
@@ -444,8 +459,16 @@ impl CatalogEntry {
 /// so M1, S1, A0, `Never`, non-`mcp`, and root-changing commands can never enter the catalog.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionCatalog {
-    by_name: BTreeMap<String, CatalogEntry>,
-    by_command: BTreeMap<CommandId, String>,
+    /// Entries ordered by `(command name bytes, numeric major)` (`AUTO.SURF.PROJ`).
+    entries: Vec<CatalogEntry>,
+    /// Pre-lowercased ASCII `"{command_id}\0{title}\0{description}"` parallel to `entries` for D0 search.
+    search_haystacks: Vec<String>,
+    /// Maximum byte length of any single searchable field (`command_id`, `title`, `description`).
+    max_search_field_len: usize,
+    /// SHA-256 digest of all catalog command IDs in canonical order (binds search cursors in O(1)).
+    commands_digest: [u8; 32],
+    by_name: BTreeMap<String, usize>,
+    by_command: BTreeMap<CommandId, usize>,
 }
 
 fn manifest_major(v: &CValue) -> Option<u32> {
@@ -462,8 +485,7 @@ fn manifest_major(v: &CValue) -> Option<u32> {
 impl SessionCatalog {
     /// Builds a catalog from `projection`, excluding all forbidden and root-config commands.
     pub fn from_projection(projection: &Projection) -> Result<Self, McpError> {
-        let mut by_name = BTreeMap::new();
-        let mut by_command = BTreeMap::new();
+        let mut entries = Vec::new();
         for sp in &projection.commands {
             if is_root_config(sp) {
                 continue;
@@ -471,21 +493,42 @@ impl SessionCatalog {
             let Some(tool) = tool_for(sp)? else {
                 continue;
             };
-            let name = tool.name.clone();
-            let cmd = tool.command.clone();
-            by_command.insert(cmd, name.clone());
-            by_name.insert(
-                name,
-                CatalogEntry {
-                    tool,
-                    projection: sp.clone(),
-                    params_schema: None,
-                    result_schema: None,
-                    long_running: sp.long_running,
-                },
-            );
+            entries.push(CatalogEntry {
+                tool,
+                projection: sp.clone(),
+                params_schema: None,
+                result_schema: None,
+                long_running: sp.long_running,
+            });
         }
-        Ok(Self { by_name, by_command })
+        entries.sort_by(|a, b| cmp_command_id(&a.tool.command, &b.tool.command));
+
+        let mut by_name = BTreeMap::new();
+        let mut by_command = BTreeMap::new();
+        let mut search_haystacks = Vec::with_capacity(entries.len());
+        let mut max_search_field_len = 0usize;
+        let mut digest_buf = Vec::with_capacity(entries.len().saturating_mul(24));
+        for (idx, entry) in entries.iter().enumerate() {
+            by_name.insert(entry.tool.name.clone(), idx);
+            by_command.insert(entry.tool.command.clone(), idx);
+            let cid = entry.projection.command_id.as_str();
+            digest_buf.extend_from_slice(&(cid.len() as u32).to_le_bytes());
+            digest_buf.extend_from_slice(cid.as_bytes());
+            let title = entry.projection.help.title.as_str();
+            let desc = entry.projection.help.description.as_str();
+            max_search_field_len = max_search_field_len.max(cid.len()).max(title.len()).max(desc.len());
+            let haystack_cap = cid.len().saturating_add(title.len()).saturating_add(desc.len()).saturating_add(2);
+            let mut haystack = String::with_capacity(haystack_cap);
+            haystack.push_str(cid);
+            haystack.push('\0');
+            haystack.push_str(title);
+            haystack.push('\0');
+            haystack.push_str(desc);
+            haystack.make_ascii_lowercase();
+            search_haystacks.push(haystack);
+        }
+        let commands_digest = digest_bytes(&digest_buf).0;
+        Ok(Self { entries, search_haystacks, max_search_field_len, commands_digest, by_name, by_command })
     }
 
     /// Builds a catalog from `projection` and binds each tool's full `params_schema` (for
@@ -511,7 +554,7 @@ impl SessionCatalog {
                 }
             }
         }
-        for entry in catalog.by_name.values_mut() {
+        for entry in &mut catalog.entries {
             let cmd_str = entry.tool.command.as_str();
             if let Some(schema) = params_by_cmd.get(cmd_str) {
                 entry.params_schema = Some(schema.clone());
@@ -525,10 +568,10 @@ impl SessionCatalog {
 
     /// Marks `command` as long-running in this catalog; returns `true` if the command was present.
     pub fn mark_long_running(&mut self, command: &CommandId) -> bool {
-        let Some(name) = self.by_command.get(command).cloned() else {
+        let Some(&idx) = self.by_command.get(command) else {
             return false;
         };
-        if let Some(entry) = self.by_name.get_mut(&name) {
+        if let Some(entry) = self.entries.get_mut(idx) {
             entry.long_running = true;
             return true;
         }
@@ -537,7 +580,10 @@ impl SessionCatalog {
 
     /// Registers or replaces the full `params_schema` for `tool_name`.
     pub fn with_params_schema(&mut self, tool_name: &str, params_schema: CValue) -> bool {
-        if let Some(entry) = self.by_name.get_mut(tool_name) {
+        let Some(&idx) = self.by_name.get(tool_name) else {
+            return false;
+        };
+        if let Some(entry) = self.entries.get_mut(idx) {
             entry.params_schema = Some(params_schema);
             true
         } else {
@@ -547,7 +593,10 @@ impl SessionCatalog {
 
     /// Registers or replaces the full `result_schema` for `tool_name`.
     pub fn with_result_schema(&mut self, tool_name: &str, result_schema: CValue) -> bool {
-        if let Some(entry) = self.by_name.get_mut(tool_name) {
+        let Some(&idx) = self.by_name.get(tool_name) else {
+            return false;
+        };
+        if let Some(entry) = self.entries.get_mut(idx) {
             entry.result_schema = Some(result_schema);
             true
         } else {
@@ -557,12 +606,37 @@ impl SessionCatalog {
 
     /// Looks up a catalog entry by derived MCP tool name.
     pub fn get(&self, tool_name: &str) -> Option<&CatalogEntry> {
-        self.by_name.get(tool_name)
+        self.by_name.get(tool_name).and_then(|&idx| self.entries.get(idx))
+    }
+
+    /// Looks up a catalog entry by canonical registry [`CommandId`].
+    pub fn get_by_command(&self, command: &CommandId) -> Option<&CatalogEntry> {
+        self.by_command.get(command).and_then(|&idx| self.entries.get(idx))
+    }
+
+    /// Returns all catalog entries in canonical `(command name bytes, numeric major)` order.
+    pub fn entries_by_command(&self) -> &[CatalogEntry] {
+        &self.entries
+    }
+
+    /// Pre-lowercased ASCII search haystacks parallel to [`SessionCatalog::entries_by_command`].
+    pub(crate) fn search_haystacks(&self) -> &[String] {
+        &self.search_haystacks
+    }
+
+    /// Longest single searchable field byte length across all entries in this catalog.
+    pub(crate) fn max_search_field_len(&self) -> usize {
+        self.max_search_field_len
+    }
+
+    /// SHA-256 digest of all catalog command IDs in canonical order.
+    pub(crate) fn commands_digest(&self) -> &[u8; 32] {
+        &self.commands_digest
     }
 
     /// Returns the derived MCP tool name for `command`, if projectable and permitted.
     pub fn tool_name_for_command(&self, command: &CommandId) -> Option<&str> {
-        self.by_command.get(command).map(String::as_str)
+        self.get_by_command(command).map(|e| e.tool.name.as_str())
     }
 
     /// Iterates tool names in canonical byte order.
@@ -572,12 +646,12 @@ impl SessionCatalog {
 
     /// Number of tools in this catalog.
     pub fn len(&self) -> usize {
-        self.by_name.len()
+        self.entries.len()
     }
 
     /// Whether the catalog is empty.
     pub fn is_empty(&self) -> bool {
-        self.by_name.is_empty()
+        self.entries.is_empty()
     }
 }
 
@@ -709,6 +783,7 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     id: Uuid,
     principal: AgentPrincipal,
     profile: ResolvedProfile,
+    front_door_tools: BTreeSet<String>,
     enabled_tools: BTreeSet<String>,
     branch: BranchRef,
     catalog: SessionCatalog,
@@ -778,6 +853,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 }
             }
         }
+        let front_door_tools = enabled_tools.clone();
 
         let tracker = Tracker::new(transport, clock.clone(), keys);
 
@@ -785,6 +861,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             id,
             principal,
             profile,
+            front_door_tools,
             enabled_tools,
             branch,
             catalog,
@@ -823,9 +900,19 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         &self.profile
     }
 
+    /// Front-door MCP tool names listed at session connection time (exempt from the 64-tool cap).
+    pub fn front_door_tools(&self) -> &BTreeSet<String> {
+        &self.front_door_tools
+    }
+
     /// Currently enabled MCP tool names (subset of `profile.served` ∩ `catalog`).
     pub fn enabled_tools(&self) -> &BTreeSet<String> {
         &self.enabled_tools
+    }
+
+    /// Number of dynamically enabled tools beyond [`Session::front_door_tools`].
+    pub fn enabled_beyond_front_door_count(&self) -> usize {
+        self.enabled_tools.iter().filter(|name| !self.front_door_tools.contains(*name)).count()
     }
 
     /// Immutable agent branch bound to this session.
@@ -888,8 +975,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     /// `notifications/tools/list_changed` notification if at least one new tool was enabled
     /// (composition seam for `AUTO.MCP.DISC`).
     ///
-    /// Atomic: if any name is missing from the catalog or outside `profile.served`, nothing is
-    /// modified and no notification is written.
+    /// Atomic: if any name is missing from the catalog, outside `profile.served`, or would exceed
+    /// [`MAX_ENABLED_BEYOND_FRONT_DOOR`] tools beyond the front door, nothing is modified and no
+    /// notification is written.
     pub fn enable_tools<W: Write>(&mut self, names: &[String], out: &mut W) -> Result<usize, SessionError> {
         for name in names {
             let Some(entry) = self.catalog.get(name) else {
@@ -898,6 +986,21 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             if !self.profile.served.contains(&entry.tool.command) {
                 return Err(SessionError::ToolNotInProfile { tool: name.clone() });
             }
+        }
+        let mut unique_new_beyond = BTreeSet::new();
+        for name in names {
+            if !self.enabled_tools.contains(name) && !self.front_door_tools.contains(name) {
+                unique_new_beyond.insert(name.as_str());
+            }
+        }
+        let current_beyond = self.enabled_beyond_front_door_count();
+        let requested_new = unique_new_beyond.len();
+        if current_beyond.saturating_add(requested_new) > MAX_ENABLED_BEYOND_FRONT_DOOR {
+            return Err(SessionError::ToolCapReached {
+                cap: MAX_ENABLED_BEYOND_FRONT_DOOR,
+                current: current_beyond,
+                requested: requested_new,
+            });
         }
         let mut added = 0usize;
         for name in names {
@@ -1347,6 +1450,13 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             return Ok(());
         };
 
+        // Step 1b (`AUTO.MCP.DISC`): `tools.invoke_readonly@1` must resolve its target command
+        // BEFORE sanitizing inner `args` so target-declared domain nouns (`branch`,
+        // `principal_kind`, etc.) are preserved identically to calling the named tool directly.
+        if entry.tool.command.as_str() == CMD_INVOKE_READONLY {
+            return self.handle_invoke_readonly_call(id, &entry, raw_args, progress_token, out);
+        }
+
         // Step 2 (REQ-AUTO.MCP.SESS-002 / AC-2): strip principal/role/approval/branch overrides,
         // preserving domain nouns explicitly declared in the command's parameter schema.
         let (cleaned_args, warnings) = strip_override_args_for_schema(&raw_args, Some(entry.effective_params_schema()));
@@ -1360,18 +1470,176 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             return Ok(());
         }
 
+        // Step 3b (`AUTO.MCP.DISC`): local progressive disclosure handlers.
+        if let Some(kind) = LocalDisclosure::for_command(entry.tool.command.as_str()) {
+            return self.handle_local_disclosure_call(&id, kind, &entry, &cleaned_args, &warnings, out);
+        }
+
         // Step 4: dispatch through AUTO.SURF.JOBS Tracker.
-        let is_long_running = (entry.long_running || self.config.long_running_commands.contains(&entry.tool.command))
-            && entry.tool.kind == ToolKind::Direct;
+        self.dispatch_bus_call(
+            LongRunningCall { id, tool_name: &tool_name, entry: &entry, cleaned_args, warnings, progress_token },
+            out,
+        )
+    }
+
+    fn dispatch_bus_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
+        let is_long_running = (call.entry.long_running
+            || self.config.long_running_commands.contains(&call.entry.tool.command))
+            && call.entry.tool.kind == ToolKind::Direct;
 
         if is_long_running {
-            self.run_long_running_call(
-                LongRunningCall { id, tool_name: &tool_name, entry: &entry, cleaned_args, warnings, progress_token },
-                out,
-            )
+            self.run_long_running_call(call, out)
         } else {
-            self.run_normal_call(&id, &tool_name, &entry, cleaned_args, warnings, out)
+            self.run_normal_call(&call.id, call.tool_name, call.entry, call.cleaned_args, call.warnings, out)
         }
+    }
+
+    fn handle_local_disclosure_call<W: Write>(
+        &mut self,
+        id: &RequestId,
+        kind: LocalDisclosure,
+        entry: &CatalogEntry,
+        cleaned_args: &CValue,
+        warnings: &[String],
+        out: &mut W,
+    ) -> Result<(), SessionError> {
+        let result_schema = effective_disclosure_result_schema(entry);
+        match kind {
+            LocalDisclosure::SearchTools => {
+                let env = search_tools(&self.catalog, &self.profile, Some(&self.enabled_tools), cleaned_args);
+                let result = format_call_tool_result(&env, result_schema.as_ref(), warnings);
+                let resp = ok_response(id, result);
+                write_canonical_line(out, &resp)?;
+                Ok(())
+            }
+            LocalDisclosure::DescribeTool => {
+                let env = describe_tool(&self.catalog, &self.profile, cleaned_args);
+                let result = format_call_tool_result(&env, result_schema.as_ref(), warnings);
+                let resp = ok_response(id, result);
+                write_canonical_line(out, &resp)?;
+                Ok(())
+            }
+            LocalDisclosure::EnableTools => {
+                self.handle_enable_tools_call(id, result_schema.as_ref(), cleaned_args, warnings, out)
+            }
+        }
+    }
+
+    fn handle_enable_tools_call<W: Write>(
+        &mut self,
+        id: &RequestId,
+        result_schema: Option<&CValue>,
+        cleaned_args: &CValue,
+        warnings: &[String],
+        out: &mut W,
+    ) -> Result<(), SessionError> {
+        let raw_commands = match parse_enable_commands(cleaned_args) {
+            Ok(cmds) => cmds,
+            Err(env) => {
+                let result = format_call_tool_result(&env, result_schema, warnings);
+                let resp = ok_response(id, result);
+                write_canonical_line(out, &resp)?;
+                return Ok(());
+            }
+        };
+
+        // Pass 1 (atomic D-035 resolution): every command must pass the shared visibility gate.
+        let mut resolved_names: BTreeSet<String> = BTreeSet::new();
+        for raw_cmd in raw_commands {
+            let Some(target) = resolve_visible_command(&self.catalog, &self.profile, raw_cmd) else {
+                let env = not_found_envelope(CMD_ENABLE_TOOLS);
+                let result = format_call_tool_result(&env, result_schema, warnings);
+                let resp = ok_response(id, result);
+                write_canonical_line(out, &resp)?;
+                return Ok(());
+            };
+            resolved_names.insert(target.tool.name.clone());
+        }
+
+        // Pass 2 (atomic 64-beyond-front-door cap check, REQ-AUTO.MCP.DISC-008, AC-6).
+        let current_beyond = self.enabled_beyond_front_door_count();
+        let new_beyond = resolved_names
+            .iter()
+            .filter(|name| !self.enabled_tools.contains(*name) && !self.front_door_tools.contains(*name))
+            .count();
+        if current_beyond.saturating_add(new_beyond) > MAX_ENABLED_BEYOND_FRONT_DOOR {
+            let env = tool_cap_reached_envelope(MAX_ENABLED_BEYOND_FRONT_DOOR, current_beyond, new_beyond);
+            let result = format_call_tool_result(&env, result_schema, warnings);
+            let resp = ok_response(id, result);
+            write_canonical_line(out, &resp)?;
+            return Ok(());
+        }
+
+        // Pass 3 (commit + response + single notifications/tools/list_changed if added > 0).
+        let mut added = 0usize;
+        for name in &resolved_names {
+            if self.enabled_tools.insert(name.clone()) {
+                added += 1;
+            }
+        }
+        let enabled: Vec<String> = resolved_names.into_iter().collect();
+        let env = Envelope::computed(CMD_ENABLE_TOOLS, EnableResult { enabled }.to_value());
+        let result = format_call_tool_result(&env, result_schema, warnings);
+        let resp = ok_response(id, result);
+        write_canonical_line(out, &resp)?;
+        if added > 0 {
+            let notif = notification("notifications/tools/list_changed", None);
+            write_canonical_line(out, &notif)?;
+        }
+        Ok(())
+    }
+
+    fn handle_invoke_readonly_call<W: Write>(
+        &mut self,
+        id: RequestId,
+        outer_entry: &CatalogEntry,
+        raw_args: CValue,
+        progress_token: Option<ProgressToken>,
+        out: &mut W,
+    ) -> Result<(), SessionError> {
+        // Strip outer override keys WITHOUT stripping inside `args` yet, so target-declared
+        // domain nouns (`branch`, `principal_kind`, etc.) survive against target's schema.
+        let (cleaned_outer, outer_warnings) =
+            strip_outer_invoke_readonly_args(&raw_args, outer_entry.effective_params_schema());
+
+        let (target, raw_inner_args) = match resolve_invoke_readonly(&self.catalog, &self.profile, &cleaned_outer) {
+            ReadonlyTarget::Allowed { entry, inner_args } => (entry.clone(), inner_args),
+            ReadonlyTarget::Rejected(env) => {
+                let result = format_call_tool_result(&env, outer_entry.result_schema.as_ref(), &outer_warnings);
+                let resp = ok_response(&id, result);
+                write_canonical_line(out, &resp)?;
+                return Ok(());
+            }
+        };
+
+        let (cleaned_inner_args, inner_warnings) =
+            strip_override_args_for_schema(&raw_inner_args, Some(target.effective_params_schema()));
+        let warnings = merge_sanitize_warnings(outer_warnings, inner_warnings);
+
+        if let Err(root_err) = admit(RootsPrincipalKind::Agent, &target.projection, &cleaned_inner_args) {
+            let env = root_err.to_envelope(target.tool.command.as_str());
+            let result = format_call_tool_result(&env, target.result_schema.as_ref(), &warnings);
+            let resp = ok_response(&id, result);
+            write_canonical_line(out, &resp)?;
+            return Ok(());
+        }
+
+        if let Some(kind) = LocalDisclosure::for_command(target.tool.command.as_str()) {
+            return self.handle_local_disclosure_call(&id, kind, &target, &cleaned_inner_args, &warnings, out);
+        }
+
+        let target_tool_name = target.tool.name.clone();
+        self.dispatch_bus_call(
+            LongRunningCall {
+                id,
+                tool_name: &target_tool_name,
+                entry: &target,
+                cleaned_args: cleaned_inner_args,
+                warnings,
+                progress_token,
+            },
+            out,
+        )
     }
 
     fn run_normal_call<W: Write>(
@@ -1844,6 +2112,75 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         }
         self.job_reports.push_back(completed);
     }
+}
+
+// ------------------------------------------------------------------ disclosure session helpers
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalDisclosure {
+    SearchTools,
+    DescribeTool,
+    EnableTools,
+}
+
+impl LocalDisclosure {
+    fn for_command(command_id: &str) -> Option<Self> {
+        match command_id {
+            CMD_SEARCH_TOOLS => Some(Self::SearchTools),
+            CMD_DESCRIBE_TOOL => Some(Self::DescribeTool),
+            CMD_ENABLE_TOOLS => Some(Self::EnableTools),
+            _ => None,
+        }
+    }
+}
+
+fn effective_disclosure_result_schema(entry: &CatalogEntry) -> Option<CValue> {
+    if let Some(schema @ CValue::Obj(map)) = &entry.result_schema {
+        if map.contains_key("properties") {
+            return Some(schema.clone());
+        }
+    }
+    default_result_schema(entry.tool.command.as_str()).or_else(|| entry.result_schema.clone())
+}
+
+fn strip_outer_invoke_readonly_args(raw_args: &CValue, outer_schema: &CValue) -> (CValue, Vec<String>) {
+    let CValue::Obj(map) = raw_args else {
+        return strip_override_args_for_schema(raw_args, Some(outer_schema));
+    };
+    let raw_inner = map.get("args").cloned();
+    let mut outer_without_args = BTreeMap::new();
+    for (k, v) in map {
+        if k != "args" {
+            outer_without_args.insert(k.clone(), v.clone());
+        }
+    }
+    let (mut cleaned, warnings) = strip_override_args_for_schema(&CValue::Obj(outer_without_args), Some(outer_schema));
+    if let (Some(inner), CValue::Obj(ref mut cleaned_map)) = (raw_inner, &mut cleaned) {
+        cleaned_map.insert("args".to_string(), inner);
+    }
+    (cleaned, warnings)
+}
+
+fn merge_sanitize_warnings(outer: Vec<String>, inner: Vec<String>) -> Vec<String> {
+    if outer.is_empty() {
+        return inner;
+    }
+    if inner.is_empty() {
+        return outer;
+    }
+    let mut out = Vec::with_capacity(outer.len().saturating_add(inner.len()).min(MAX_SANITIZE_WARNINGS + 1));
+    let mut suppressed = 0usize;
+    for w in outer.into_iter().chain(inner) {
+        if out.len() < MAX_SANITIZE_WARNINGS {
+            out.push(w);
+        } else {
+            suppressed = suppressed.saturating_add(1);
+        }
+    }
+    if suppressed > 0 {
+        out.push(format!("suppressed {suppressed} additional override-stripping warning(s)"));
+    }
+    out
 }
 
 // ------------------------------------------------------------------ MCP wire formatting helpers
