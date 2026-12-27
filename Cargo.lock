@@ -1267,6 +1267,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-auto-segment"
+version = "0.0.1"
+dependencies = [
+ "fid-fit",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-brand-lint"
 version = "0.0.1"
 dependencies = [
