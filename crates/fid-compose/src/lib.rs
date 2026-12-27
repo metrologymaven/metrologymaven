@@ -33,6 +33,7 @@ mod quality;
 mod quality_io;
 mod reads;
 pub mod scan;
+pub mod sheet;
 mod sources;
 mod stats;
 mod views;

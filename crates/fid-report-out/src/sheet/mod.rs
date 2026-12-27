@@ -5,8 +5,12 @@
 //! - [`xlsx`]: one workbook with a sheet for each table, and the metadata record.
 
 pub mod cell;
+pub mod command;
 pub mod csv;
+mod registry;
 pub mod xlsx;
+
+pub use registry::command_defs;
 
 use crate::sink::{ExportError, ExportName, ExportReceipt};
 use cell::SheetError;

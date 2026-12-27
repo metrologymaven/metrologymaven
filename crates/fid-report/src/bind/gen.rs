@@ -2058,7 +2058,20 @@ impl SaveReportEvent {
     }
 
     pub fn from_value(v: &CValue) -> Result<SaveReportEvent, GenError> {
-        let o = exact_obj(v, &["head", "project", "report", "resolved_digest", "type"])?;
+        Self::from_stored_value(v).map(|(event, _)| event)
+    }
+
+    /// A chunked store may additionally retain the manifest address in the
+    /// same save event. Identity and replay always use the content digest.
+    pub fn from_stored_value(v: &CValue) -> Result<(SaveReportEvent, Option<Digest>), GenError> {
+        let (o, manifest) = if matches!(v, CValue::Obj(m) if m.contains_key("chunk_manifest")) {
+            let o = exact_obj(v, &["chunk_manifest", "head", "project", "report", "resolved_digest", "type"])?;
+            let address = Digest::parse(req_str(o, "chunk_manifest")?)
+                .map_err(|_| GenError::StoreInvalid("save_report chunk_manifest"))?;
+            (o, Some(address))
+        } else {
+            (exact_obj(v, &["head", "project", "report", "resolved_digest", "type"])?, None)
+        };
         if req_str(o, "type")? != SAVE_REPORT {
             return Err(GenError::StoreInvalid("not save_report event"));
         }
@@ -2070,7 +2083,7 @@ impl SaveReportEvent {
         let resolved_digest = Digest::parse(req_str(o, "resolved_digest")?)
             .map_err(|_| GenError::StoreInvalid("save_report resolved_digest"))?;
         let head = JournalHead::parse(req_str(o, "head")?).ok_or(GenError::StoreInvalid("save_report head"))?;
-        Ok(SaveReportEvent { project, report: report_u, resolved_digest, head })
+        Ok((SaveReportEvent { project, report: report_u, resolved_digest, head }, manifest))
     }
 }
 

@@ -648,6 +648,13 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
+        if crate::sheet::preview(call.command.as_str(), &call.params) {
+            return self.port.call(&BusCall {
+                command: call.command.clone(),
+                params: call.params.clone(),
+                dry_run: true,
+            });
+        }
         let reply = self.port.call(call);
         if call.command.as_str() == fid_mcp::disclosure::CMD_INVOKE_READONLY {
             crate::disclosure::finish_read(&self.composition, &mut self.port, reply, &self.unavailable)

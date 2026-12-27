@@ -224,7 +224,7 @@ impl Grid {
                 for (row, raw) in rows.iter_mut().zip(&column) {
                     row.push(match raw {
                         Raw::Number { canonical, unit: own } if *own == unit => {
-                            let decimals = canonical.split_once('.').map_or(0, |(_, digits)| digits.len());
+                            let decimals = decimal_places(canonical);
                             Cell::Number { canonical: canonical.clone(), decimals }
                         }
                         Raw::Text(text) if only || unit.is_empty() => Cell::Text(SafeText::new(text)),
@@ -412,6 +412,15 @@ fn outcome(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
         notes.add(text(o, "rule")?);
     }
     Ok(Raw::Text(text(o, "text")?.to_owned()))
+}
+
+fn decimal_places(canonical: &str) -> usize {
+    canonical.split_once('.').map_or(0, |(_, digits)| digits.len())
+}
+
+/// Public renderers also accept cells built directly by callers, outside `tables`.
+pub(crate) fn valid_number(canonical: &str, decimals: usize) -> bool {
+    is_decimal(canonical) && decimal_places(canonical) == decimals
 }
 
 /// Digits, with a minus sign and a decimal point where there is one, and no zeros before the first digit.

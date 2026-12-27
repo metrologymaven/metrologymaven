@@ -5,7 +5,7 @@
 //! under temporary names, and [`PreparedPack::place`] moves them to their own.
 
 use crate::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
-use crate::sheet::csv::{place_all, render};
+use crate::sheet::csv::{place_all, render_form3};
 use crate::sheet::SheetExportError;
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -238,7 +238,7 @@ fn cells(row: &Form3Row) -> Vec<Cell> {
 /// The rows as a CSV file: UTF-8, commas, a header, CRLF. A text that a spreadsheet could take for a
 /// formula gets an apostrophe in front.
 pub fn form3_csv(rows: &[Form3Row]) -> String {
-    render(&SheetTable {
+    render_form3(&SheetTable {
         name: "form3".to_owned(),
         block: String::new(),
         header: HEADER.iter().map(|h| HeaderCell { text: SafeText::new(h), unit: None }).collect(),
