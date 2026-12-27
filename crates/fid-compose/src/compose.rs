@@ -94,6 +94,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.save_report@1",
     "report.save_template@1",
     fid_report::doc::SET_CHART_BLOCK,
+    fid_report::doc::SET_VIEW_BLOCK,
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
