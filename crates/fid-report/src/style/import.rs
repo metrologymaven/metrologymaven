@@ -1,7 +1,10 @@
 //! Build-time projection of UX.REPORT.STYLE onto the existing report and journal fields.
 use crate::schema::{centipoints, OUTCOMES, ROLES};
 use fid_canon::CValue;
-use fid_design_pkg::{tokens::parse_alias, Package};
+use fid_design_pkg::{
+    tokens::{font_weight, parse_alias},
+    Package,
+};
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, error::Error};
 
@@ -44,12 +47,7 @@ fn face(pkg: &Package, field: &Value) -> Result<(String, String)> {
     let CValue::Str(family) = component("fontFamily", "string")? else {
         return Err("invalid font family".into());
     };
-    let CValue::Num(weight) = component("fontWeight", "number")? else {
-        return Err("invalid font weight".into());
-    };
-    if weight.fract() != 0.0 || !(100.0..=900.0).contains(&weight) {
-        return Err("invalid font weight".into());
-    }
+    let weight = font_weight(&component("fontWeight", "number")?).ok_or("invalid font weight")?;
     // The screen families are not PDF assets. Select the nearest of the two
     // bundled weights and record the real PDF family for digest lookup.
     let family = match family.as_str() {
@@ -57,7 +55,7 @@ fn face(pkg: &Package, field: &Value) -> Result<(String, String)> {
         "IBM Plex Sans" | "Inter" => "Maven Report Sans",
         other => other,
     };
-    Ok((family.into(), if weight >= 550.0 { "Bold" } else { "Regular" }.into()))
+    Ok((family.into(), if weight >= 550 { "Bold" } else { "Regular" }.into()))
 }
 
 pub(crate) fn resolve(style: &mut Value, pkg: &Package, fonts: &BTreeSet<(String, String)>) -> Result<()> {

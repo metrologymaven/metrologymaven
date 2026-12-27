@@ -11,7 +11,7 @@ use crate::review::{self, guard::value_defect, Kind};
 use crate::status::{glyph_id, text_id};
 use crate::tokens::wcag::{parse_hex, relative_luminance};
 use fid_canon::CValue;
-use fid_design_pkg::tokens::parse_alias;
+use fid_design_pkg::tokens::{font_weight, parse_alias};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -228,14 +228,12 @@ pub(crate) fn valid_typography(tokens: &Tokens, font: &CValue) -> bool {
         literal => Some(literal),
     };
     let Some(CValue::Str(family)) = component("fontFamily", "string") else { return false };
-    let Some(CValue::Num(weight)) = component("fontWeight", "number") else { return false };
     !family.is_empty()
         && family.len() <= 128
         && family == family.trim()
         && !family.contains(['{', '}'])
         && review::guard::defects(family).is_empty()
-        && weight.fract() == 0.0
-        && (100.0..=900.0).contains(weight)
+        && component("fontWeight", "number").and_then(font_weight).is_some()
 }
 
 // Point floors are whole numbers. Compare the whole part exactly, so an
