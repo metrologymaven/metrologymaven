@@ -1,5 +1,5 @@
 use crate::{decode, failure, MM};
-use fid_io_vendor_dim::{detect_dim_format, DimError, DimFormat};
+use fid_io_vendor_dim::{detect_dim_format, is_ambiguous_extension, DimError, DimFormat};
 
 const CIRCLE: &str = "BORE, 1, 2, 3, 0, 0, 1, 9\nBORE HITS, 1, 2, 3, 1, 0, 0\n";
 
@@ -76,5 +76,51 @@ fn faro_goes_to_a_plugin() {
 #[test]
 fn asc_is_ambiguous_and_other_names_are_unknown() {
     assert_eq!(failure("1 2 3\n", "scan.asc", MM), "format_ambiguous");
-    assert_eq!(failure("1 2 3\n", "scan.xyz", MM), "format_unknown");
+    assert_eq!(failure("1 2 3\n", "scan.unknown", MM), "format_unknown");
+    assert_eq!(found(b"1 2 3\n", None), None);
+    assert_eq!(found(b"1 2 3\n", Some("scan.xyz")), Some((DimFormat::AsciiXyz, false)));
+    assert!(decode(b"1 2 3\n", "scan.xyz", MM).is_ok());
+    for surface in [
+        "Zygo XYZ Data File\n1 2 3\n",
+        "\u{feff}Zygo XYZ Data File\n1 2 3\n",
+        "  Zygo XYZ Data File - Format 1\n1 2 3\n",
+        "\nZygo XYZ Data File - Format 1\n1 2 3\n",
+        "\u{feff}  Zygo XYZ Data File - Format 1\n1 2 3\n",
+        "\tZygo ASCII Data File - Format 1\n1 2 3\n",
+        "Zygo ASCII Data File\n1 2 3\n",
+        "Wyko ASCII Data File\n1 2 3\n",
+        " Wyko ASCII Data File\n1 2 3\n",
+    ] {
+        assert_eq!(found(surface.as_bytes(), Some("scan.xyz")), None, "{surface:?}");
+        assert_eq!(failure(surface, "scan.xyz", MM), "format_unknown", "{surface:?}");
+        assert_eq!(failure(surface, "scan.xyz", None), "format_unknown", "{surface:?}");
+    }
+}
+
+#[test]
+fn dotfiles_path_prefixes_and_text_signatures_preceding_fls_align_with_registry() {
+    // Dotfiles and extensions inside parent directory components are rejected.
+    for (bytes, name) in [
+        (b"1 2 3\n".as_slice(), ".xyz"),
+        (b"1 2 3\n".as_slice(), "/.xyz"),
+        (b"opaque".as_slice(), ".fls"),
+        (b"opaque".as_slice(), "/.fls"),
+        (b"opaque".as_slice(), "dir.fls/readme"),
+        (b"opaque".as_slice(), "dir.fls\\readme"),
+    ] {
+        assert_eq!(found(bytes, Some(name)), None, "{name}");
+    }
+    assert!(!is_ambiguous_extension(".asc"));
+    assert!(!is_ambiguous_extension("dir.asc/readme"));
+    assert!(is_ambiguous_extension("dir/scan.ASC"));
+
+    // Valid text signatures win even if the file was misnamed `.fls`.
+    for (bytes, expected) in [
+        (b"0\nSECTION\n2\nENTITIES\n".as_slice(), DimFormat::AutoCadDxf),
+        (b"FILNAM/'P'\nENDFIL\n".as_slice(), DimFormat::DmisOutput),
+        (b"PART = HEADER / 20\n".as_slice(), DimFormat::VdaFs),
+        (b"POS7 AX:X, 1, 0.1, 0.1, 1, 0, 0\n".as_slice(), DimFormat::PcDmisGeneric),
+    ] {
+        assert_eq!(found(bytes, Some("misnamed.fls")), Some((expected, true)));
+    }
 }

@@ -109,12 +109,35 @@ pub(crate) fn tally(
     budget: &mut Budget,
     at: Position,
 ) -> Result<(), IoError> {
-    let key = UntrustedText::from_utf8_lossy(name.get(..name.len().min(256)).unwrap_or(name));
+    let slice = name.get(..name.len().min(256)).unwrap_or(name);
+    // Charge worst-case UTF-8 lossy transient allocation before constructing `UntrustedText`.
+    let transient = (slice.len() as u64).saturating_mul(3).saturating_add(16);
+    budget.charge_alloc(transient, at)?;
+    let key = UntrustedText::from_utf8_lossy(slice);
     if let Some(n) = map.get_mut(&key) {
         *n = n.saturating_add(1);
         return Ok(());
     }
-    budget.charge_alloc((key.len() as u64).saturating_add(64), at)?;
+    budget.charge_alloc(64, at)?;
     map.insert(key, 1);
+    Ok(())
+}
+
+/// Retains a trimmed written lexical token as [`UntrustedText`] in `map`, charging the budget
+/// before allocating either the key or value (`D-068` rule 2, `D-071` rule 4).
+pub(crate) fn insert_lexical(
+    map: &mut std::collections::BTreeMap<String, UntrustedText>,
+    field: &str,
+    raw: &[u8],
+    budget: &mut Budget,
+    at: Position,
+) -> Result<(), IoError> {
+    let trimmed = raw.trim_ascii();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    budget.charge_alloc((field.len() as u64).saturating_add(64), at)?;
+    let value = untrusted(trimmed, budget, at)?;
+    map.insert(field.to_string(), value);
     Ok(())
 }

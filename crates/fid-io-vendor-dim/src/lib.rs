@@ -16,11 +16,12 @@
 //! | Format | State | Module |
 //! |---|---|---|
 //! | Leica `.pts`, `.ptx` | read; the caller gives the unit | [`leica`] |
+//! | ASCII `.xyz` | 3-column coordinate clouds; the caller gives the unit | [`xyz`] |
 //! | AutoCAD DXF, ASCII | `POINT`, `LINE`, `CIRCLE`, `ARC`, `3DFACE`, `POLYLINE`, `LWPOLYLINE` | [`dxf`] |
 //! | VDA-FS 1.0 and 2.0 | `POINT`, `PSET`, `MDI`, `CURVE`, `SURF`; the caller gives the unit | [`vda_fs`] |
 //! | DMIS output `.dmo` | feature nominals and actuals, tolerance results | [`dmo`] |
 //! | PC-DMIS generic text export | dimensions, circles and hits; the caller gives the unit | [`pcdmis`] |
-//! | ZEISS CALYPSO `*_chr.txt` | characteristics table; the caller states its layout | [`calypso`] |
+//! | ZEISS CALYPSO `*_chr.txt`, `*_fet.txt`, `*_hdr.txt` | characteristics, features, and header tables; the caller states their layouts | [`calypso`] |
 //!
 //! Every other [`DimFormat`] is recognised and refused: [`DimError::UnimplementedFormat`]
 //! names the format and [`DimFormat::stub_reason`] says what is missing.
@@ -33,9 +34,12 @@ pub mod dxf;
 pub mod geometry;
 pub mod leica;
 pub mod pcdmis;
+pub mod plugin_hook;
+pub mod registry;
 mod text;
 mod units;
 pub mod vda_fs;
+pub mod xyz;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -45,10 +49,14 @@ use detect::CalypsoTable;
 use fid_io_reg::{Budget, IoError, UntrustedText};
 use fid_types::Digest;
 
-pub use calypso::{CalypsoLayout, CalypsoLimits, CalypsoUnits};
+pub use calypso::{
+    CalypsoFeatureLayout, CalypsoFeatureUnits, CalypsoHeaderLayout, CalypsoLayout, CalypsoLimits, CalypsoUnits,
+};
 pub use detect::{detect_dim_format, is_ambiguous_extension, DimFormat, FormatDetection};
 pub use fid_geo_frame::LengthUnit;
 pub use geometry::{GeomEntity, GeomShape, GeometrySet};
+pub use plugin_hook::{plugin_spec_for_format, sniff_vendor_dim_container, validate_plugin_descriptor, VendorDimSniff};
+pub use registry::register_vendor_dim_formats;
 pub use units::{FileUnit, Quantity, TableUnit};
 
 /// What the caller knows about a file that the file itself may not say.
@@ -57,15 +65,36 @@ pub struct DecodeOptions {
     /// The unit of the file's lengths. Needed for formats that declare none; a value that
     /// contradicts a declared unit is refused with `unit_conflict`. Not used for CALYPSO tables, whose layout says the units.
     pub length_unit: Option<LengthUnit>,
-    /// The layout of a CALYPSO characteristics table, which no public document gives. Without
-    /// it such a table is refused.
+    /// The layout of a CALYPSO characteristics table (`*_chr.txt`), which no public document gives.
+    /// Without it such a table is refused.
     pub calypso_layout: Option<CalypsoLayout>,
+    /// The layout of a CALYPSO feature table (`*_fet.txt`), which no public document gives.
+    /// Without it such a table is refused.
+    pub calypso_feature_layout: Option<CalypsoFeatureLayout>,
+    /// The layout of a CALYPSO header table (`*_hdr.txt`), which no public document gives.
+    /// Without it such a table is refused.
+    pub calypso_header_layout: Option<CalypsoHeaderLayout>,
 }
 
 impl DecodeOptions {
     /// Options with a length unit.
     pub fn with_unit(unit: LengthUnit) -> Self {
-        DecodeOptions { length_unit: Some(unit), calypso_layout: None }
+        DecodeOptions { length_unit: Some(unit), ..DecodeOptions::default() }
+    }
+
+    /// Options with a caller-stated CALYPSO characteristics (`*_chr.txt`) layout.
+    pub fn with_calypso_layout(layout: CalypsoLayout) -> Self {
+        DecodeOptions { calypso_layout: Some(layout), ..DecodeOptions::default() }
+    }
+
+    /// Options with a caller-stated CALYPSO feature (`*_fet.txt`) layout.
+    pub fn with_calypso_feature_layout(layout: CalypsoFeatureLayout) -> Self {
+        DecodeOptions { calypso_feature_layout: Some(layout), ..DecodeOptions::default() }
+    }
+
+    /// Options with a caller-stated CALYPSO header (`*_hdr.txt`) layout.
+    pub fn with_calypso_header_layout(layout: CalypsoHeaderLayout) -> Self {
+        DecodeOptions { calypso_header_layout: Some(layout), ..DecodeOptions::default() }
     }
 }
 
@@ -293,6 +322,8 @@ pub struct TranscribedCharacteristic {
     pub extra: Vec<UntrustedText>,
     /// Optional raw unit label from the source file.
     pub unit_hint: Option<UntrustedText>,
+    /// Written lexical source tokens for decoded numeric/unit fields (`D-068` rule 2, `D-071` rule 4).
+    pub lexical_values: BTreeMap<String, UntrustedText>,
 }
 
 /// Whether a transcribed feature is the file's nominal or its measured feature.
@@ -323,6 +354,8 @@ pub struct TranscribedFeature {
     pub diameter_m: Option<f64>,
     /// Measured points of the feature: location in metres and direction as written.
     pub hits: Vec<([f64; 3], [f64; 3])>,
+    /// Written lexical source tokens for decoded numeric/unit fields (`D-068` rule 2, `D-071` rule 4).
+    pub lexical_values: BTreeMap<String, UntrustedText>,
 }
 
 /// Decoded third-party CMM inspection table carrying mandatory `Transcribed` / `UEC-0` provenance.
@@ -338,6 +371,8 @@ pub struct TranscribedTable {
     pub characteristics: Vec<TranscribedCharacteristic>,
     /// Transcribed features in file order.
     pub features: Vec<TranscribedFeature>,
+    /// Decoded header `(key, value)` pairs verbatim as written (e.g. CALYPSO `*_hdr.txt`), empty otherwise.
+    pub header_entries: Vec<(UntrustedText, UntrustedText)>,
     /// Statements, rows or columns the reader met and did not carry, by name.
     pub skipped: BTreeMap<UntrustedText, u64>,
     /// Untrusted header/run metadata (`BTreeMap` for determinism).
@@ -352,6 +387,7 @@ impl TranscribedTable {
             uncertainty_claim: UncertaintyClaim::Uec0,
             characteristics: Vec::new(),
             features: Vec::new(),
+            header_entries: Vec::new(),
             skipped: BTreeMap::new(),
             metadata: BTreeMap::new(),
         }
@@ -403,6 +439,15 @@ impl TranscribedTable {
             }
         }
         h.tally(&self.skipped);
+        if !self.header_entries.is_empty() {
+            h.byte(1);
+            h.str("MM-DIM-HEADER-ENTRIES-V1");
+            h.len(self.header_entries.len());
+            for (key, value) in &self.header_entries {
+                h.text(key);
+                h.text(value);
+            }
+        }
         h.finish()
     }
 }
@@ -438,10 +483,21 @@ pub fn decode_dimensional_with(
     match det.format {
         DimFormat::LeicaPts => Ok(DimDocument::Cloud(leica::parse_pts(bytes, options, budget)?)),
         DimFormat::LeicaPtx => Ok(DimDocument::Cloud(leica::parse_ptx(bytes, options, budget)?)),
+        DimFormat::AsciiXyz => Ok(DimDocument::Cloud(xyz::parse_xyz(bytes, options.length_unit, budget)?)),
         DimFormat::ZeissCalypsoTable => {
             let variant = match filename.and_then(detect::calypso_table) {
-                Some(CalypsoTable::Header) => "calypso_header_table",
-                Some(CalypsoTable::Features) => "calypso_feature_table",
+                Some(CalypsoTable::Header) => match &options.calypso_header_layout {
+                    Some(layout) => {
+                        return Ok(DimDocument::Transcribed(calypso::parse_calypso_hdr(bytes, layout, budget)?))
+                    }
+                    None => "calypso_header_table",
+                },
+                Some(CalypsoTable::Features) => match &options.calypso_feature_layout {
+                    Some(layout) => {
+                        return Ok(DimDocument::Transcribed(calypso::parse_calypso_fet(bytes, layout, budget)?))
+                    }
+                    None => "calypso_feature_table",
+                },
                 Some(CalypsoTable::Characteristics) | None => match &options.calypso_layout {
                     Some(layout) => {
                         return Ok(DimDocument::Transcribed(calypso::parse_calypso_chr(bytes, layout, budget)?))

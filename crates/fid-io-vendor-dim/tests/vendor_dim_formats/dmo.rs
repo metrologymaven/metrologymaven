@@ -244,3 +244,55 @@ fn hostile_input_and_digest() {
     assert_ne!(d, table(&DMO.replace("0.25,INTOL", "0.25,OUTOL"), "a.dmo", None).canonical_digest());
     assert_ne!(d, table(&DMO.replace("UNITS/MM", "UNITS/CM"), "a.dmo", None).canonical_digest());
 }
+
+#[test]
+fn label_containing_equals_and_continuations_and_lexical_values_and_tight_alloc() {
+    // Regression for dmo.rs:245: '=' inside a label like FA(A=B)=FEAT/... must split on the OUTER '='.
+    let eq_label = with(
+        "T(X=1)=TOL/DIAM,-0.25,0.50\n\
+         FA(A=B)=FEAT/POINT,CART,10.00,20.50,-3.25,0,0,1\n\
+         TA(X=1)=TOL/DIAM,0.125,INTOL",
+    );
+    let t = table(&eq_label, "a.dmo", None);
+    assert_eq!(t.features.len(), 1);
+    assert_eq!(t.features[0].label, key("A=B"));
+    assert_eq!(t.features[0].position_m, [0.01, 0.0205, -0.00325]);
+    assert_eq!(t.features[0].lexical_values.get("x"), Some(&key("10.00")));
+    assert_eq!(t.features[0].lexical_values.get("y"), Some(&key("20.50")));
+    assert_eq!(t.features[0].lexical_values.get("z"), Some(&key("-3.25")));
+    assert_eq!(t.characteristics.len(), 1);
+    assert_eq!(t.characteristics[0].id, key("X=1"));
+    assert_eq!(t.characteristics[0].reported, Some(0.000125));
+    assert_eq!(t.characteristics[0].lexical_values.get("reported"), Some(&key("0.125")));
+    assert_eq!(t.characteristics[0].lexical_values.get("lower_tol"), Some(&key("-0.25")));
+    assert_eq!(t.characteristics[0].lexical_values.get("upper_tol"), Some(&key("0.50")));
+
+    // '$$' comment line after a '$' continuation is ignored (not spliced as '$' into the statement).
+    let with_comment = with("FA(P)=FEAT/POINT,CART,1,2,3,$\n$$\n$$ comment\n0,0,1");
+    let tc = table(&with_comment, "a.dmo", None);
+    assert_eq!(tc.features.len(), 1);
+    assert_eq!(tc.features[0].direction, Some([0.0, 0.0, 1.0]));
+
+    // Empty '$' continuation lines charge elements so a flood hits element budget.
+    let dollar_flood = format!("FILNAM/'P'$\n{}'Q'\nENDFIL\n", "$\n".repeat(100));
+    over_budget(&dollar_flood, "a.dmo", None, 20);
+
+    // Tight alloc budget fails without uncharged .to_ascii_uppercase() allocation on long statements.
+    let long_major = format!("FILNAM/'P'\n{}\nENDFIL\n", "A".repeat(4096));
+    let mut tight = Budget::new(Principal::Agent, &LimitRequest::default().alloc(64)).unwrap();
+    let err = decode_dimensional_with(long_major.as_bytes(), Some("a.dmo"), &DecodeOptions::default(), &mut tight)
+        .unwrap_err();
+    assert_eq!(err.code(), "limit_exceeded");
+}
+
+#[test]
+fn top_level_blank_and_comment_floods_hit_element_budget() {
+    let blank_flood = format!("FILNAM/'P'\n{}ENDFIL\n", "\n".repeat(10_000));
+    over_budget(&blank_flood, "a.dmo", None, 50);
+
+    let comment_flood = format!("FILNAM/'P'\n{}ENDFIL\n", "$$ comment\n".repeat(10_000));
+    over_budget(&comment_flood, "a.dmo", None, 50);
+
+    let trailing_blank_flood = format!("FILNAM/'P'\nENDFIL\n{}", "\n".repeat(10_000));
+    over_budget(&trailing_blank_flood, "a.dmo", None, 50);
+}

@@ -157,3 +157,16 @@ fn digest_is_stable_and_covers_the_content() {
         "sha256:e5bbc9a4f90e95bf970200edc019ccebd40ee7706d1c151d1f08595f077e2beb"
     );
 }
+
+#[test]
+fn blank_line_flood_hits_element_budget_in_pts_and_ptx() {
+    let blanks = "\n".repeat(10_000);
+    let pts_flood = format!("1\n{blanks}1 2 3\n");
+    over_budget(&pts_flood, "scan.pts", M, 50);
+
+    let ptx_flood = format!("{blanks}{PTX}");
+    over_budget(&ptx_flood, "scan.ptx", M, 50);
+
+    let ptx_trailing = format!("{PTX}{blanks}");
+    over_budget(&ptx_trailing, "scan.ptx", M, 50);
+}

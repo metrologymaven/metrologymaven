@@ -83,4 +83,31 @@ fn hostile_input_and_digest() {
     let d = table(EXPORT, "report.txt", MM).canonical_digest();
     assert_eq!(d.to_string(), "sha256:5f0c3bfb2711280743b9a13f474bf3b510bbc17ec5e283fedcc262a2bba52be1");
     assert_ne!(d, table(EXPORT, "report.txt", M).canonical_digest());
+
+    let t = table(EXPORT, "report.txt", MM);
+    let y = &t.characteristics[1];
+    assert_eq!(y.lexical_values.get("nominal"), Some(&key("42.750000")));
+    assert_eq!(y.lexical_values.get("upper_tol"), Some(&key("0.500000")));
+    assert_eq!(y.lexical_values.get("lower_tol"), Some(&key("0.125000")));
+    assert_eq!(y.lexical_values.get("actual"), Some(&key("42.250000")));
+    assert_eq!(y.lexical_values.get("deviation"), Some(&key("-0.500000")));
+    assert_eq!(y.lexical_values.get("out_of_tol"), Some(&key("0.375000")));
+    let f = &t.features[0];
+    assert_eq!(f.lexical_values.get("x"), Some(&key("61.500000")));
+    assert_eq!(f.lexical_values.get("diameter"), Some(&key("8.750000")));
+}
+
+#[test]
+fn blank_line_flood_hits_element_budget() {
+    let trailing_flood = format!("POS7 AX:X, 1, 0.1, 0.1, 1, 0, 0\n{}", "\n".repeat(10_000));
+    over_budget(&trailing_flood, "report.txt", MM, 50);
+
+    // Leading 10,000 blank lines directly into `parse_generic_export` also hit element budget.
+    let leading_flood = format!("{}POS7 AX:X, 1, 0.1, 0.1, 1, 0, 0\n", "\n".repeat(10_000));
+    let mut b =
+        fid_io_reg::Budget::new(fid_io_reg::Principal::Agent, &fid_io_reg::LimitRequest::default().elements(50))
+            .unwrap();
+    let opts = fid_io_vendor_dim::DecodeOptions { length_unit: MM, ..Default::default() };
+    let err = fid_io_vendor_dim::pcdmis::parse_generic_export(leading_flood.as_bytes(), &opts, &mut b).unwrap_err();
+    assert_eq!(err.code(), "limit_exceeded");
 }

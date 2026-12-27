@@ -38,9 +38,11 @@
 //! PC-DMIS's XML export and its statistics files (`XSTATS11.TMP`, `.stats`) have no public
 //! layout and stay [`DimFormat::PcDmisStats`], recognised and refused.
 
+use std::collections::BTreeMap;
+
 use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 
-use crate::text::{end_of, malformed, number, number_at, push, tally, untrusted, Lines};
+use crate::text::{end_of, insert_lexical, malformed, number, number_at, push, tally, untrusted, Lines};
 use crate::{
     DecodeOptions, DimFormat, FeatureRole, FileUnit, Quantity, TranscribedCharacteristic, TranscribedFeature,
     TranscribedTable,
@@ -115,11 +117,11 @@ pub fn parse_generic_export(
     // The feature line that hits may still follow.
     let mut last: &[u8] = b"";
     for line in Lines::new(bytes) {
+        let at = line.at;
+        budget.charge_elements(1, at)?;
         if line.bytes.trim_ascii().is_empty() {
             continue;
         }
-        let at = line.at;
-        budget.charge_elements(1, at)?;
         let mut fields: Vec<&[u8]> = Vec::new();
         for f in line.bytes.split(|&b| b == b',').skip(1) {
             push(&mut fields, f.trim_ascii(), budget, at)?;
@@ -139,6 +141,12 @@ pub fn parse_generic_export(
                 *slot = if is_length { unit.metres(v, at)? } else { v };
             }
             let [nominal, plus, minus, measured, deviation, out_of_tol] = out;
+            let mut lexical_values = BTreeMap::new();
+            for (key, raw) in
+                ["nominal", "upper_tol", "lower_tol", "actual", "deviation", "out_of_tol"].iter().zip(fields.iter())
+            {
+                insert_lexical(&mut lexical_values, key, raw, budget, at)?;
+            }
             let row = TranscribedCharacteristic {
                 id: untrusted(label, budget, at)?,
                 kind: untrusted(axis, budget, at)?,
@@ -154,6 +162,7 @@ pub fn parse_generic_export(
                 verdict: None,
                 extra: Vec::new(),
                 unit_hint: None,
+                lexical_values,
             };
             push(&mut table.characteristics, row, budget, at)?;
         } else if let Some(label) = hits_label(head) {
@@ -164,6 +173,10 @@ pub fn parse_generic_export(
             let feature = feature.ok_or(malformed(at, "pcdmis_hits_without_feature"))?;
             push(&mut feature.hits, (unit.metres3([x, y, z], at)?, [i, j, k]), budget, at)?;
         } else if let Some([x, y, z, i, j, k, d]) = reals::<7>(&fields, at)?.filter(|_| !head.is_empty()) {
+            let mut lexical_values = BTreeMap::new();
+            for (key, raw) in ["x", "y", "z", "i", "j", "k", "diameter"].iter().zip(fields.iter()) {
+                insert_lexical(&mut lexical_values, key, raw, budget, at)?;
+            }
             let feature = TranscribedFeature {
                 label: untrusted(head, budget, at)?,
                 kind: untrusted(b"", budget, at)?,
@@ -173,6 +186,7 @@ pub fn parse_generic_export(
                 normal: None,
                 diameter_m: Some(unit.metres(d, at)?),
                 hits: Vec::new(),
+                lexical_values,
             };
             push(&mut table.features, feature, budget, at)?;
             last = head;

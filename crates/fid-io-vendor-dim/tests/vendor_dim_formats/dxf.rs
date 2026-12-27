@@ -257,4 +257,15 @@ fn hostile_input_and_digest() {
     let same = text.replace('\n', "\r\n").replacen("  0\r\n", "999\r\nremark\r\n  0\r\n", 1);
     assert_eq!(geometry(&same, "a.dxf", None).canonical_digest(), g.canonical_digest());
     assert_ne!(geometry(&text.replace("TEXT", "MTEXT"), "a.dxf", None).canonical_digest(), g.canonical_digest());
+
+    // Skipped loops (999 comment flood, skipped TABLES section, unknown-entity groups) charge elements.
+    let comments = format!("{}0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", "999\nnote\n".repeat(120));
+    over_budget(&comments, "a.dxf", MM, 50);
+    let skipped_sec = format!(
+        "0\nSECTION\n2\nTABLES\n{}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n",
+        "1\njunk\n".repeat(120)
+    );
+    over_budget(&skipped_sec, "a.dxf", MM, 50);
+    let unknown_ent = drawing("4", &format!("0 SPLINE\n{}", "10 1\n".repeat(120)));
+    over_budget(&unknown_ent, "a.dxf", None, 50);
 }

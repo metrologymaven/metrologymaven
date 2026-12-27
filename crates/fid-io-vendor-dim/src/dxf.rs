@@ -78,8 +78,8 @@ impl<'a> Groups<'a> {
         Groups { lines: Lines::new(bytes), end: end_of(bytes), peeked: None }
     }
 
-    /// The next group that is not a comment (code 999); the end of input is `truncated_file`.
-    fn next(&mut self) -> Result<Group<'a>, IoError> {
+    /// The next group that is not a comment (code 999); used only on bounded 4 KiB detection heads.
+    fn next_unbudgeted(&mut self) -> Result<Group<'a>, IoError> {
         if let Some(g) = self.peeked.take() {
             return Ok(g);
         }
@@ -87,6 +87,28 @@ impl<'a> Groups<'a> {
             let truncated = IoError::TruncatedFile { at: self.end };
             let code = self.lines.next().ok_or(truncated.clone())?;
             let value = self.lines.next().ok_or(truncated)?;
+            let number = std::str::from_utf8(code.bytes)
+                .ok()
+                .and_then(|t| t.trim().parse::<i32>().ok())
+                .filter(|c| (-5..=1071).contains(c))
+                .ok_or(malformed(code.at, "dxf_bad_group_code"))?;
+            if number != 999 {
+                return Ok(Group { code: number, value: value.bytes, at: value.at });
+            }
+        }
+    }
+
+    /// The next group that is not a comment (code 999), charging the budget for every group read
+    /// (including `999` comment pairs) so skipped loops cannot bypass element or wall-time limits.
+    fn next_budgeted(&mut self, budget: &mut Budget) -> Result<Group<'a>, IoError> {
+        if let Some(g) = self.peeked.take() {
+            return Ok(g);
+        }
+        loop {
+            let truncated = IoError::TruncatedFile { at: self.end };
+            let code = self.lines.next().ok_or(truncated.clone())?;
+            let value = self.lines.next().ok_or(truncated)?;
+            budget.charge_elements(1, code.at)?;
             let number = std::str::from_utf8(code.bytes)
                 .ok()
                 .and_then(|t| t.trim().parse::<i32>().ok())
@@ -108,7 +130,7 @@ pub(crate) fn looks_like_dxf(head: &[u8]) -> bool {
     if head.starts_with(BINARY_SENTINEL) {
         return true;
     }
-    Groups::new(head).next().is_ok_and(|g| g.code == 0 && g.value.trim_ascii() == b"SECTION")
+    Groups::new(head).next_unbudgeted().is_ok_and(|g| g.code == 0 && g.value.trim_ascii() == b"SECTION")
 }
 
 /// Parses the entities of an ASCII DXF file.
@@ -124,13 +146,13 @@ pub fn parse_dxf(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     let mut set: Option<GeometrySet> = None;
     let mut header_seen = false;
     loop {
-        let g = groups.next()?;
+        let g = groups.next_budgeted(budget)?;
         match (g.code, g.value.trim_ascii()) {
             (0, b"EOF") => break,
             (0, b"SECTION") => {}
             _ => return Err(malformed(g.at, "dxf_expected_section").into()),
         }
-        let name = groups.next()?;
+        let name = groups.next_budgeted(budget)?;
         if name.code != 2 {
             return Err(malformed(name.at, "dxf_section_without_name").into());
         }
@@ -140,7 +162,7 @@ pub fn parse_dxf(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
                     return Err(malformed(name.at, "dxf_header_out_of_place").into());
                 }
                 header_seen = true;
-                header = read_header(&mut groups)?;
+                header = read_header(&mut groups, budget)?;
                 if let Some(v) = header.version {
                     metadata.insert("acadver".to_string(), untrusted(v, budget, name.at)?);
                 }
@@ -214,11 +236,11 @@ impl Header<'_> {
     }
 }
 
-fn read_header<'a>(groups: &mut Groups<'a>) -> Result<Header<'a>, IoError> {
+fn read_header<'a>(groups: &mut Groups<'a>, budget: &mut Budget) -> Result<Header<'a>, IoError> {
     let mut out = Header::default();
     let mut variable: &[u8] = b"";
     loop {
-        let g = groups.next()?;
+        let g = groups.next_budgeted(budget)?;
         match g.code {
             0 if g.value.trim_ascii() == b"ENDSEC" => return Ok(out),
             0 => return Err(malformed(g.at, "dxf_section_not_ended")),
@@ -242,7 +264,7 @@ fn skip_section(
     budget: &mut Budget,
 ) -> Result<(), IoError> {
     loop {
-        let g = groups.next()?;
+        let g = groups.next_budgeted(budget)?;
         if g.code != 0 {
             continue;
         }
@@ -251,7 +273,6 @@ fn skip_section(
             b"EOF" | b"SECTION" => return Err(malformed(g.at, "dxf_section_not_ended")),
             b"BLOCK" | b"ENDBLK" => {}
             name if blocks => {
-                budget.charge_elements(1, g.at)?;
                 let mut key = [0u8; 64];
                 let text = b"BLOCKS/".iter().chain(name);
                 let mut n = 0usize;
@@ -320,7 +341,7 @@ fn read_raw<'a>(groups: &mut Groups<'a>, light: bool, budget: &mut Budget) -> Re
     let mut raw = Raw::default();
     let mut in_application_group = false;
     loop {
-        let g = groups.next()?;
+        let g = groups.next_budgeted(budget)?;
         if g.code == 0 {
             groups.put_back(g);
             return Ok(raw);
@@ -432,7 +453,7 @@ struct OpenPolyline<'a> {
 fn read_entities<'a>(groups: &mut Groups<'a>, set: &mut GeometrySet, budget: &mut Budget) -> Result<(), IoError> {
     let mut open: Option<OpenPolyline<'a>> = None;
     loop {
-        let g = groups.next()?;
+        let g = groups.next_budgeted(budget)?;
         if g.code != 0 {
             return Err(malformed(g.at, "dxf_expected_entity"));
         }
@@ -465,7 +486,7 @@ fn read_entities<'a>(groups: &mut Groups<'a>, set: &mut GeometrySet, budget: &mu
         if !known {
             tally(&mut set.skipped, name, budget, g.at)?;
             loop {
-                let next = groups.next()?;
+                let next = groups.next_budgeted(budget)?;
                 if next.code == 0 {
                     groups.put_back(next);
                     break;

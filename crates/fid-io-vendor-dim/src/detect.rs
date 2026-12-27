@@ -16,6 +16,8 @@
 //! Everything else is recognised by its extension alone. `.asc` belongs to several of the
 //! formats, so it names none of them ([`is_ambiguous_extension`]).
 
+use fid_io_reg::detect::extension_of;
+
 use crate::text::Lines;
 
 /// Recognized dimensional vendor & industry-standard file formats.
@@ -51,12 +53,14 @@ pub enum DimFormat {
     VdaFs,
     /// AutoCAD DXF `.dxf` 2D/3D engineering entities.
     AutoCadDxf,
+    /// Caller-unit ASCII `.xyz` 3-column coordinate point cloud (`D-071` rule 4).
+    AsciiXyz,
     /// FARO closed binary `.fls` laser-scan container (plugin-only per `D-068`).
     FaroFlsBinary,
 }
 
 impl DimFormat {
-    /// Stable lowercase wire identifier.
+    /// Stable lowercase wire identifier (hashed into canonical `D0` digests — never change).
     pub const fn id(self) -> &'static str {
         match self {
             DimFormat::LeicaPts => "dim.leica.pts",
@@ -74,6 +78,31 @@ impl DimFormat {
             DimFormat::OgpRtn => "dim.ogp.rtn",
             DimFormat::VdaFs => "dim.vda_fs",
             DimFormat::AutoCadDxf => "dim.dxf",
+            DimFormat::AsciiXyz => "dim.ascii.xyz",
+            DimFormat::FaroFlsBinary => "dim.faro.fls",
+        }
+    }
+
+    /// Valid `fid-io-reg` [`fid_io_reg::FormatId`] wire identifier (`^[a-z0-9][a-z0-9.-]{0,63}$`,
+    /// zero underscores). Distinct from [`DimFormat::id`] so pinned `D0` digests stay bit-exact.
+    pub const fn registry_id(self) -> &'static str {
+        match self {
+            DimFormat::LeicaPts => "dim.leica.pts",
+            DimFormat::LeicaPtx => "dim.leica.ptx",
+            DimFormat::ZeissCalypsoTable => "dim.zeiss.calypso-table",
+            DimFormat::ZeissGomAtos => "dim.zeiss.gom-atos",
+            DimFormat::PcDmisStats => "dim.hexagon.pcdmis",
+            DimFormat::PcDmisGeneric => "dim.hexagon.pcdmis-generic",
+            DimFormat::SpatialAnalyzer => "dim.hexagon.spatial-analyzer",
+            DimFormat::PolyWorksPif => "dim.polyworks.pif",
+            DimFormat::DmisOutput => "dim.dmis.dmo",
+            DimFormat::MitutoyoGeo => "dim.mitutoyo.geo",
+            DimFormat::CamioNfl => "dim.nikon.camio",
+            DimFormat::MetrologX4 => "dim.metrolog.x4",
+            DimFormat::OgpRtn => "dim.ogp.rtn",
+            DimFormat::VdaFs => "dim.vda-fs",
+            DimFormat::AutoCadDxf => "dim.dxf",
+            DimFormat::AsciiXyz => "dim.ascii.xyz",
             DimFormat::FaroFlsBinary => "dim.faro.fls",
         }
     }
@@ -110,6 +139,7 @@ impl DimFormat {
             | DimFormat::DmisOutput
             | DimFormat::VdaFs
             | DimFormat::AutoCadDxf
+            | DimFormat::AsciiXyz
             | DimFormat::FaroFlsBinary => None,
         }
     }
@@ -130,17 +160,18 @@ const HEAD: usize = 4096;
 /// The first bytes of an OLE2 compound file.
 const OLE2: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-fn extension_lower(filename: &str) -> Option<String> {
-    let (_, ext) = filename.rsplit_once('.')?;
-    if ext.is_empty() || ext.len() > 16 {
-        return None;
-    }
-    Some(ext.to_ascii_lowercase())
+/// True when `bytes` (after optional UTF-8 BOM and leading ASCII whitespace) starts with a
+/// surface-metrology ASCII header owned by `fid-io-surface` (Zygo XYZ, Zygo ASCII, or Wyko ASCII).
+pub(crate) fn is_surface_ascii_header(bytes: &[u8]) -> bool {
+    let rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+    rest.starts_with(b"Zygo XYZ Data File")
+        || rest.starts_with(b"Zygo ASCII Data File")
+        || rest.starts_with(b"Wyko ASCII Data File")
 }
 
 /// True for an extension that several of the formats use and that settles nothing by itself.
 pub fn is_ambiguous_extension(filename: &str) -> bool {
-    extension_lower(filename).as_deref() == Some("asc")
+    extension_of(filename).as_deref() == Some("asc")
 }
 
 /// Which CALYPSO table a file name announces.
@@ -181,14 +212,17 @@ fn text_signature(head: &[u8]) -> Option<DimFormat> {
 /// Detects a dimensional vendor/standard format from leading bytes and optional filename.
 pub fn detect_dim_format(bytes: &[u8], filename: Option<&str>) -> Option<FormatDetection> {
     let by_name = |format| Some(FormatDetection { format, by_magic: false });
-    let ext = filename.and_then(extension_lower);
+    let ext = filename.and_then(extension_of);
     let head = bytes.get(..HEAD).unwrap_or(bytes);
 
-    if ext.as_deref() == Some("fls") {
-        return Some(FormatDetection { format: DimFormat::FaroFlsBinary, by_magic: head.starts_with(OLE2) });
+    if ext.as_deref() == Some("fls") && head.starts_with(OLE2) {
+        return Some(FormatDetection { format: DimFormat::FaroFlsBinary, by_magic: true });
     }
     if let Some(format) = text_signature(head) {
         return Some(FormatDetection { format, by_magic: true });
+    }
+    if ext.as_deref() == Some("fls") {
+        return by_name(DimFormat::FaroFlsBinary);
     }
     if filename.and_then(calypso_table).is_some() {
         return by_name(DimFormat::ZeissCalypsoTable);
@@ -196,6 +230,7 @@ pub fn detect_dim_format(bytes: &[u8], filename: Option<&str>) -> Option<FormatD
     by_name(match ext.as_deref()? {
         "pts" => DimFormat::LeicaPts,
         "ptx" => DimFormat::LeicaPtx,
+        "xyz" if !is_surface_ascii_header(head) => DimFormat::AsciiXyz,
         "g3d" => DimFormat::ZeissGomAtos,
         "stats" => DimFormat::PcDmisStats,
         "sa" => DimFormat::SpatialAnalyzer,

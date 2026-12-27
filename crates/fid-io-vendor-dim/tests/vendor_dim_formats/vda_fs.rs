@@ -160,4 +160,13 @@ fn hostile_input_and_digest() {
         "sha256:cd379718fc632721b58111253b4bebd80007dc51ec96189d4427b15714c3e7c0"
     );
     assert_ne!(geometry(&text, "a.vda", MM).canonical_digest(), g.canonical_digest());
+
+    // $$ comment flood and long skipped parameter lists charge elements.
+    let comments = file(&"$$ remark\n".repeat(120));
+    over_budget(&comments, "a.vda", M, 50);
+    let mut skip_body = String::from("G = GROUP / 1");
+    for _ in 0..80 {
+        skip_body.push_str(",\nP1");
+    }
+    over_budget(&file(&skip_body), "a.vda", M, 50);
 }

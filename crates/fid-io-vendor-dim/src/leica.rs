@@ -44,8 +44,14 @@ const POSE_TOLERANCE: f64 = 1e-9;
 const IDENTITY_4X4: [[f64; 4]; 4] =
     [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-fn next_row<'a>(lines: &mut Lines<'a>) -> Option<Line<'a>> {
-    lines.find(|l| !l.bytes.trim_ascii().is_empty())
+fn next_row<'a>(lines: &mut Lines<'a>, budget: &mut Budget) -> Result<Option<Line<'a>>, IoError> {
+    for line in lines.by_ref() {
+        budget.charge_elements(1, line.at)?;
+        if !line.bytes.trim_ascii().is_empty() {
+            return Ok(Some(line));
+        }
+    }
+    Ok(None)
 }
 
 /// Parses a Leica Cyclone `.pts` ASCII point cloud (count line, then `x y z [i [r g b]]` rows).
@@ -53,13 +59,13 @@ pub fn parse_pts(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     budget.charge_bytes(bytes.len() as u64)?;
     let unit = FileUnit::resolve(None, options.length_unit)?;
     let mut lines = Lines::new(bytes);
-    let header = next_row(&mut lines).ok_or(IoError::TruncatedFile { at: end_of(bytes) })?;
+    let header = next_row(&mut lines, budget)?.ok_or(IoError::TruncatedFile { at: end_of(bytes) })?;
     let expected = unsigned(header.bytes.trim_ascii()).ok_or(malformed(header.at, "pts_bad_point_count"))?;
     budget.charge_elements(expected, header.at)?;
 
     let mut points = Vec::new();
     let mut read = 0u64;
-    while let Some(row) = next_row(&mut lines) {
+    while let Some(row) = next_row(&mut lines, budget)? {
         if read == expected {
             return Err(malformed(row.at, "pts_more_rows_than_declared"));
         }
@@ -82,18 +88,18 @@ pub fn parse_ptx(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
     let mut lines = Lines::new(bytes);
     let mut stations = Vec::new();
 
-    while let Some(first) = next_row(&mut lines) {
+    while let Some(first) = next_row(&mut lines, budget)? {
         let cols = grid_size(first, "ptx_bad_cols")?;
-        let second = next_row(&mut lines).ok_or_else(truncated)?;
+        let second = next_row(&mut lines, budget)?.ok_or_else(truncated)?;
         let rows = grid_size(second, "ptx_bad_rows")?;
         let mut frame = [[0.0; 3]; 4];
         for slot in &mut frame {
-            *slot = number_row(next_row(&mut lines).ok_or_else(truncated)?, "ptx_bad_scanner_frame")?;
+            *slot = number_row(next_row(&mut lines, budget)?.ok_or_else(truncated)?, "ptx_bad_scanner_frame")?;
         }
         let matrix_at = second.at;
         let mut matrix = [[0.0; 4]; 4];
         for slot in &mut matrix {
-            *slot = number_row(next_row(&mut lines).ok_or_else(truncated)?, "ptx_bad_transform")?;
+            *slot = number_row(next_row(&mut lines, budget)?.ok_or_else(truncated)?, "ptx_bad_transform")?;
         }
         let (transform_4x4, scanner) = registration(&frame, &matrix, unit, matrix_at)?;
 
@@ -103,7 +109,7 @@ pub fn parse_ptx(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) -> 
         let mut points = Vec::new();
         let mut missing_returns = 0u64;
         for index in 0..total {
-            let row = next_row(&mut lines).ok_or_else(truncated)?;
+            let row = next_row(&mut lines, budget)?.ok_or_else(truncated)?;
             let mut point = point_row(row, unit, false, "ptx_bad_point_row")?;
             if point.xyz_m == [0.0; 3] {
                 missing_returns += 1;
