@@ -78,10 +78,10 @@ fn render(
         };
         dest.push(object([("path", CValue::Str(name)), ("sha256", sha), (field, value)]));
     }
-    if let Some(index) = expected {
-        if let Some(removed) = index.keys().find(|k| !inputs.contains_key(*k)) {
-            return Err(format!("{removed}: missing input"));
-        }
+    if let Some(index) = expected
+        && let Some(removed) = index.keys().find(|k| !inputs.contains_key(*k))
+    {
+        return Err(format!("{removed}: missing input"));
     }
     let header = object([
         ("text", text(NOTICE)),
