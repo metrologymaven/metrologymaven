@@ -6,19 +6,13 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-# Scoped, dated exception for the GPUI spike (decision D-057; D-044 egui/zbus exceptions
-# retired after VIZ.SHELL.SPKGPUI passed). One entry per advisory, each justified on its own;
-# never widen an entry to cover another crate without an accepted decision. A new advisory
-# (for example through wgpu for VIZ.RENDER.FRAME.GRAPH) needs its own entry and its own
-# justification. `cargo test -p fid-xtask --test deny_scope` fails if an advisory crate is
-# reached from any workspace crate other than fid-spike-gpui (including fid-spike-ui), if an
-# entry's expiry has passed, if fid-spike-gpui reaches ttf-parser without going through
-# gpui-fast, if ttf-parser leaves the graph (stale ignore), if an ignore here is not listed in
-# fid_xtask::deny_scope::EXCEPTIONS, or if [advisories] or [graph] gain any other key
+# Zero active advisory ignores (decision D-072; D-044 egui/zbus and D-057 fid-spike-gpui /
+# ttf-parser exceptions are retired). Any future advisory ignore needs its own accepted decision,
+# its own entry in `fid_xtask::deny_scope::EXCEPTIONS`, and its own dated justification.
+# `cargo test -p fid-xtask --test deny_scope` fails closed if any advisory ignore appears here
+# without a matching entry in `EXCEPTIONS`, or if `[advisories]` or `[graph]` gain any other key
 # (unmaintained/unsound scope, exclude, exclude-dev, targets) or relax yanked/all-features.
-ignore = [
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25: only via fid-spike-gpui -> gpui-fast 0.1.20 (gpui-fast -> ttf-parser, D-057); unmaintained, not a vulnerability; expires 2027-03-01 or upstream removal of ttf-parser, whichever comes first." },
-]
+ignore = []
 
 [licenses]
 version = 2
@@ -46,6 +40,10 @@ multiple-versions = "warn"
 # workspace crates use bare path deps without publish = false (see PR #52).
 wildcards = "warn"
 allow-wildcard-paths = true
+deny = [
+    { crate = "gpui-fast", reason = "Single-owner community fork retired by D-072; never depend on unofficial GPUI forks." },
+    { crate = "gpui-pre", reason = "Unofficial pre-release GPUI fork banned by D-057 Addendum and D-072." },
+]
 
 [sources]
 unknown-registry = "deny"

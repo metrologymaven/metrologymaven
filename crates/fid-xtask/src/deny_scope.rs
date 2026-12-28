@@ -1,14 +1,14 @@
-//! Keeps the `cargo deny` advisory exceptions scoped (decision D-057; D-044 egui/zbus
-//! exceptions retired after `VIZ.SHELL.SPKGPUI` passed).
+//! Keeps `cargo deny` advisory configuration fail-closed with zero active ignores (decision
+//! D-072; D-044 egui/zbus and D-057 `fid-spike-gpui`/`ttf-parser` exceptions are retired).
 //!
-//! `deny.toml` ignores one "unmaintained" advisory (not a vulnerability), `RUSTSEC-2026-0192`
-//! (`ttf-parser`), scoped strictly to the GPUI spike crate `fid-spike-gpui`
-//! (`VIZ.SHELL.SPKGPUI`, D-057) through `gpui-fast`. This check fails closed when that stops
-//! being true:
+//! `deny.toml` currently holds `ignore = []`, and both [`ALLOWED_ROOTS`] and [`EXCEPTIONS`] are
+//! empty. This check fails closed whenever an unlisted ignore or relaxed configuration slips into
+//! `deny.toml`, and retains the full scoped-exception rule engine in [`check_with`] for any future
+//! decision-backed exception:
 //!
 //! - `unlisted_ignore`: `deny.toml` ignores an advisory that is not in [`EXCEPTIONS`] (including
-//!   any retired D-044 `zbus` ignore); any new ignore needs its own entry here and its own
-//!   decision, never a widened one;
+//!   retired D-044 `zbus` and retired D-057 `RUSTSEC-2026-0192` ignores); any future ignore needs
+//!   its own entry here and its own accepted decision, never a widened one;
 //! - `bad_reason`: an ignore entry has no `reason`, or its reason does not name the crate, the
 //!   allowed `only via ...` root(s) and required dependency crate(s) from [`Exception::scopes`],
 //!   `unmaintained, not a vulnerability` and one `expires YYYY-MM-DD` date;
@@ -17,15 +17,14 @@
 //! - `egui_upgraded`: for exceptions with [`Exception::ends_on_egui_upgrade`] (retained in
 //!   [`check_with`]), the graph holds egui 0.34 or later;
 //! - `escaped_scope`: a workspace crate outside an advisory's allowed roots reaches that
-//!   advisory's crate(s), directly or transitively, through normal, build or dev dependencies
-//!   (including the archived `fid-spike-ui` crate);
+//!   advisory's crate(s), directly or transitively, through normal, build or dev dependencies;
 //! - `stale_ignore`: an advisory crate is no longer in the graph, so its ignore can go;
-//! - `bypass_path`: an allowed spike root reaches an advisory crate without going through the
-//!   dependency crate granted for that root (`gpui-fast` for `fid-spike-gpui` on `ttf-parser`);
+//! - `bypass_path`: an allowed root reaches an advisory crate without going through the
+//!   dependency crate granted for that root;
 //! - `relaxed_config`: `[advisories]` holds a key other than `version`, `yanked` and `ignore`,
 //!   `yanked` is not `"deny"`, `[graph]` holds a key other than `all-features`, or
 //!   `all-features` is not `true`. So `unmaintained`/`unsound` scope changes, `exclude`,
-//!   `exclude-dev` or `targets` cannot slip in beside the exceptions.
+//!   `exclude-dev` or `targets` cannot slip in.
 //!
 //! The date is the later of the system date and any override ([`effective_today`]): an
 //! override can only move it forward, never keep an expired exception alive.
@@ -39,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Allowed `(workspace_root, required_via_crate)` scope entry.
 pub type ScopePath = (&'static str, &'static str);
 
-/// One scoped unmaintained-advisory exception (decisions D-044 and D-057).
+/// One scoped unmaintained-advisory exception (decisions D-044, D-057, and D-072).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exception {
     pub id: &'static str,
@@ -48,24 +47,20 @@ pub struct Exception {
     pub ends_on_egui_upgrade: bool,
 }
 
-/// Workspace crates that may hold scoped advisory exceptions (D-057; D-044 egui exceptions retired).
-/// Each entry in [`EXCEPTIONS`] restricts which subset of these roots may reach its crates.
-pub const ALLOWED_ROOTS: &[&str] = &["fid-spike-gpui"];
+/// Workspace crates that may hold scoped advisory exceptions (D-072: empty — D-044 egui/zbus and
+/// D-057 `fid-spike-gpui`/`ttf-parser` exceptions are retired).
+/// Any future entry in [`EXCEPTIONS`] restricts which subset of these roots may reach its crates.
+pub const ALLOWED_ROOTS: &[&str] = &[];
 
-/// The latest expiry any exception may carry (D-044, kept unchanged by D-057).
+/// The latest expiry any exception may carry (D-044, kept unchanged by D-057 and D-072).
 pub const LATEST_EXPIRY: Date = Date { y: 2027, m: 3, d: 1 };
 
 /// Exceptions with [`Exception::ends_on_egui_upgrade`] end when egui reaches this (major, minor) version.
 pub const EGUI_END: (u64, u64) = (0, 34);
 
-/// Advisory ID, the crates it names, the per-root `(allowed_root, via)` paths it permits, and
-/// whether an `egui >= EGUI_END` upgrade ends it. Each entry is decided separately (D-057).
-pub const EXCEPTIONS: &[Exception] = &[Exception {
-    id: "RUSTSEC-2026-0192",
-    crates: &["ttf-parser"],
-    scopes: &[("fid-spike-gpui", "gpui-fast")],
-    ends_on_egui_upgrade: false,
-}];
+/// Active scoped advisory exceptions (D-072: empty — zero `cargo-deny` advisory ignores).
+/// Any future exception requires its own accepted decision and entry here.
+pub const EXCEPTIONS: &[Exception] = &[];
 
 /// Keys allowed in `[advisories]` and `[graph]`; anything else is a `relaxed_config` finding.
 pub const ADVISORIES_KEYS: &[&str] = &["version", "yanked", "ignore"];
@@ -334,6 +329,11 @@ fn check_bypass_paths(id: &str, ex: &Exception, g: &Graph, out: &mut BTreeSet<St
     }
 }
 
+/// Distinct package names present in the resolved `cargo metadata` graph.
+pub fn present_crates(g: &Graph) -> BTreeSet<&str> {
+    g.names.values().map(String::as_str).collect()
+}
+
 /// Checks `deny.toml`'s ignores against [`EXCEPTIONS`], the date `today` and the graph.
 /// Returns sorted findings, one per line: `<advisory or crate>: <rule> <detail>`.
 pub fn check(deny_toml: &str, g: &Graph, today: Date) -> Result<Vec<String>, String> {
@@ -352,7 +352,7 @@ pub fn check_with(deny_toml: &str, g: &Graph, today: Date, exceptions: &[Excepti
     }
     let mut out = BTreeSet::new();
     relaxed_config(deny_toml, &mut out)?;
-    let present: BTreeSet<&str> = g.names.values().map(String::as_str).collect();
+    let present = present_crates(g);
 
     let egui: Vec<(u64, u64)> = g
         .names
