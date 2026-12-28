@@ -1,5 +1,7 @@
 //! `cargo xtask <task>` (alias in `.cargo/config.toml`).
 
+mod apps_check;
+mod parity;
 mod pins;
 
 use fid_xtask::plat_deploy_netlist as netlist;
@@ -162,6 +164,8 @@ fn main() -> ExitCode {
         Some("qual") if args.get(1).map(String::as_str) == Some("vuln-scan") => {
             fid_xtask::qual::vuln_scan::cli(&args[2..])
         }
+        Some("apps-check") => apps_check::run(&args[1..]),
+        Some("parity") => parity::run(&args[1..]),
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -177,6 +181,8 @@ fn main() -> ExitCode {
             eprintln!("{USAGE}");
             eprintln!("{LINT_USAGE}");
             eprintln!("{KERNEL_ALLOW_USAGE}");
+            eprintln!("{}", apps_check::USAGE);
+            eprintln!("{}", parity::USAGE);
             eprintln!("{APPS_POLICY_USAGE}");
             eprintln!("{MIG_LADDER_USAGE}");
             eprintln!("{MIG_SOURCES_USAGE}");

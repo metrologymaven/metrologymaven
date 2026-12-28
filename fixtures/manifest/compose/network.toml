@@ -1,0 +1,17 @@
+schema = 1
+id = "network"
+status = "stable"
+known_gaps = []
+namespaces = ["view"]
+forbidden_classes = []
+panels = ["view.viewport"]
+layout = "inspect.default"
+templates = []
+
+[defaults]
+"units.length" = "mm"
+
+[branding]
+name = "placeholder-network"
+icon = "placeholder-network-icon"
+internal = true
