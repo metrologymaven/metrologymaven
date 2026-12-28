@@ -330,7 +330,7 @@ fn neg5_occluded_anchor_leak_increments_occlusion_errors() {
         .anchors
         .iter()
         .zip(ray_vis.iter())
-        .filter(|(_, &vis)| vis)
+        .filter(|(_, vis)| **vis)
         .enumerate()
         .map(|(k, (a, _))| PlacedCallout {
             callout: Callout3d {
@@ -385,7 +385,7 @@ fn neg6_dropped_nonconforms_label_and_out_of_viewport_box_increment_occlusion_er
         .anchors
         .iter()
         .zip(ray_vis.iter())
-        .filter(|(_, &vis)| vis)
+        .filter(|(_, vis)| **vis)
         .enumerate()
         .map(|(k, (a, _))| PlacedCallout {
             callout: Callout3d {

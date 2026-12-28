@@ -195,10 +195,10 @@ impl IdentityRecord {
         if !is_namespace(&self.namespace) {
             return Err(bad("namespace is not a non-nil RFC 9562 UUID"));
         }
-        if let Some(src) = &self.source {
-            if !is_project_id(&src.project) {
-                return Err(bad("source.project is not a UUIDv7"));
-            }
+        if let Some(src) = &self.source
+            && !is_project_id(&src.project)
+        {
+            return Err(bad("source.project is not a UUIDv7"));
         }
         Ok(self)
     }

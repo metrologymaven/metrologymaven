@@ -127,10 +127,10 @@ impl Interactive {
         };
         let mut elements = BTreeMap::new();
         for (&id, e) in &geometry.tree {
-            if let TreeEntry::Geometry(g) = e {
-                if !matches!(g.element, GeometryElement::CadBody(_)) {
-                    elements.insert(id, g.element.clone());
-                }
+            if let TreeEntry::Geometry(g) = e
+                && !matches!(g.element, GeometryElement::CadBody(_))
+            {
+                elements.insert(id, g.element.clone());
             }
         }
         if let Some(host) = &self.scan {

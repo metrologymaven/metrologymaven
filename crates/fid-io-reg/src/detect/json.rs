@@ -51,15 +51,14 @@ fn unhex(s: &str, field: &'static str) -> Result<Vec<u8>, DetectError> {
         }
     }
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return Err(bad(field, "hex string of odd length"));
     }
-    b.chunks_exact(2)
-        .map(|p| match p {
-            [h, l] => match (nibble(*h), nibble(*l)) {
-                (Some(h), Some(l)) => Ok((h << 4) | l),
-                _ => Err(bad(field, "not lowercase hex")),
-            },
+    b.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[h, l]| match (nibble(h), nibble(l)) {
+            (Some(h), Some(l)) => Ok((h << 4) | l),
             _ => Err(bad(field, "not lowercase hex")),
         })
         .collect()

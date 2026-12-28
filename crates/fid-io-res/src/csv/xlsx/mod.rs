@@ -230,19 +230,19 @@ pub(super) fn selected(data: &[u8], mut budget: Budget, selected: Option<&str>) 
         }
         if name.ends_with(".rels") {
             budget = events(&pkg, name, budget, "Relationships", |ev, _| {
-                if let EventKind::Start(e) = ev {
-                    if e.name.local == "Relationship" {
-                        let target = req(&e, "Target")?;
-                        if attr(&e, "TargetMode") == Some("External") {
-                            book.external_links.push(XmlText::new(target))
-                        } else if name == "xl/_rels/workbook.xml.rels" && req(&e, "Type")?.ends_with("/worksheet") {
-                            let part = target.strip_prefix('/').map_or_else(|| format!("xl/{target}"), str::to_owned);
-                            if !part.starts_with("xl/worksheets/")
-                                || part.len() > 1024
-                                || rels.insert(req(&e, "Id")?.to_string(), part).is_some()
-                            {
-                                return Err(BAD);
-                            }
+                if let EventKind::Start(e) = ev
+                    && e.name.local == "Relationship"
+                {
+                    let target = req(&e, "Target")?;
+                    if attr(&e, "TargetMode") == Some("External") {
+                        book.external_links.push(XmlText::new(target))
+                    } else if name == "xl/_rels/workbook.xml.rels" && req(&e, "Type")?.ends_with("/worksheet") {
+                        let part = target.strip_prefix('/').map_or_else(|| format!("xl/{target}"), str::to_owned);
+                        if !part.starts_with("xl/worksheets/")
+                            || part.len() > 1024
+                            || rels.insert(req(&e, "Id")?.to_string(), part).is_some()
+                        {
+                            return Err(BAD);
                         }
                     }
                 }

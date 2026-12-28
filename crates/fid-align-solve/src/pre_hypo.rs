@@ -529,12 +529,11 @@ fn cmp_hypo_entry(a: &(Hypothesis, [u8; 96]), b: &(Hypothesis, [u8; 96])) -> Ord
 /// Inserts a hypothesis into a sorted top-`keep_m` list, deduplicating exact canonical pose bytes.
 fn insert_top_m(top: &mut Vec<(Hypothesis, [u8; 96])>, entry: (Hypothesis, [u8; 96]), keep_m: usize) {
     // Reject immediately if full and worse than the last entry.
-    if top.len() >= keep_m {
-        if let Some(last) = top.last() {
-            if cmp_hypo_entry(&entry, last) != Ordering::Less {
-                return;
-            }
-        }
+    if top.len() >= keep_m
+        && let Some(last) = top.last()
+        && cmp_hypo_entry(&entry, last) != Ordering::Less
+    {
+        return;
     }
     // Check if an identical pose (same canonical 96 bytes) is already present.
     if top.iter().any(|existing| existing.1 == entry.1) {
@@ -642,10 +641,10 @@ fn mutual_nearest_pairs(
                 },
                 Err(e) => {
                     failed.store(true, AtomicOrdering::Release);
-                    if let Ok(mut g) = first_err.lock() {
-                        if g.is_none() {
-                            *g = Some(e);
-                        }
+                    if let Ok(mut g) = first_err.lock()
+                        && g.is_none()
+                    {
+                        *g = Some(e);
                     }
                     return;
                 }
@@ -670,10 +669,10 @@ fn mutual_nearest_pairs(
         });
 
         if failed.load(AtomicOrdering::Acquire) {
-            if let Ok(mut g) = first_err.lock() {
-                if let Some(e) = g.take() {
-                    return Err(e);
-                }
+            if let Ok(mut g) = first_err.lock()
+                && let Some(e) = g.take()
+            {
+                return Err(e);
             }
             return Err(HypoError::WorkerFailed);
         }
@@ -1096,10 +1095,10 @@ pub fn generate(
                         },
                         Err(e) => {
                             failed.store(true, AtomicOrdering::Release);
-                            if let Ok(mut g) = first_err.lock() {
-                                if g.is_none() {
-                                    *g = Some(e);
-                                }
+                            if let Ok(mut g) = first_err.lock()
+                                && g.is_none()
+                            {
+                                *g = Some(e);
                             }
                             return;
                         }
@@ -1124,10 +1123,10 @@ pub fn generate(
                 });
 
                 if failed.load(AtomicOrdering::Acquire) {
-                    if let Ok(mut g) = first_err.lock() {
-                        if let Some(e) = g.take() {
-                            return Err(e);
-                        }
+                    if let Ok(mut g) = first_err.lock()
+                        && let Some(e) = g.take()
+                    {
+                        return Err(e);
                     }
                     return Err(HypoError::WorkerFailed);
                 }

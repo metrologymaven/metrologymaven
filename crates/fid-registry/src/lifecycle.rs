@@ -66,7 +66,7 @@ pub struct Date {
 fn days_in_month(year: u16, month: u8) -> u8 {
     match month {
         4 | 6 | 9 | 11 => 30,
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => 29,
         2 => 28,
         _ => 31,
     }
@@ -175,10 +175,10 @@ impl Lifecycle {
         if self.state == State::Active && (self.replaced_by.is_some() || self.remove_after.is_some()) {
             return Err(LifeError::BadLifecycle("an active major has no replaced_by or remove_after".into()));
         }
-        if let Some(r) = self.remove_after {
-            if r < self.since {
-                return Err(LifeError::BadLifecycle(format!("remove_after {r} is before since {}", self.since)));
-            }
+        if let Some(r) = self.remove_after
+            && r < self.since
+        {
+            return Err(LifeError::BadLifecycle(format!("remove_after {r} is before since {}", self.since)));
         }
         Ok(())
     }
@@ -247,11 +247,12 @@ impl LifecycleDecl {
     /// to a higher major. A different name (a rename) is allowed.
     pub fn validate(&self) -> Result<(), LifeError> {
         self.lifecycle.validate()?;
-        if let Some(r) = &self.lifecycle.replaced_by {
-            if r.name() == self.command.name() && r.major() <= self.command.major() {
-                let me = &self.command;
-                return Err(LifeError::BadLifecycle(format!("{me}: replaced_by {r} must be a higher major")));
-            }
+        if let Some(r) = &self.lifecycle.replaced_by
+            && r.name() == self.command.name()
+            && r.major() <= self.command.major()
+        {
+            let me = &self.command;
+            return Err(LifeError::BadLifecycle(format!("{me}: replaced_by {r} must be a higher major")));
         }
         Ok(())
     }

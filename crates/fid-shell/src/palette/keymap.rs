@@ -1624,13 +1624,13 @@ impl KeymapOverrides {
                     ov.action
                 )));
             }
-            if let Some(chord) = ov.chord {
-                if chord.modifiers().has_conflicting_primary() {
-                    return Err(KeymapError::InvalidKeyChord(format!(
-                        "key chord {} cannot combine Primary with explicit Ctrl or Meta",
-                        chord.canonical_string()
-                    )));
-                }
+            if let Some(chord) = ov.chord
+                && chord.modifiers().has_conflicting_primary()
+            {
+                return Err(KeymapError::InvalidKeyChord(format!(
+                    "key chord {} cannot combine Primary with explicit Ctrl or Meta",
+                    chord.canonical_string()
+                )));
             }
             if !seen.insert(ov.clone()) {
                 return Err(KeymapError::InvalidOverride(format!(
@@ -1752,13 +1752,13 @@ fn compact_and_push_override(
     ov: KeymapOverride,
     platform: Platform,
 ) -> Result<KeymapOverrides, KeymapError> {
-    if let Some(chord) = ov.chord {
-        if chord.modifiers().has_conflicting_primary() {
-            return Err(KeymapError::InvalidKeyChord(format!(
-                "key chord {} cannot combine Primary with explicit Ctrl or Meta",
-                chord.canonical_string()
-            )));
-        }
+    if let Some(chord) = ov.chord
+        && chord.modifiers().has_conflicting_primary()
+    {
+        return Err(KeymapError::InvalidKeyChord(format!(
+            "key chord {} cannot combine Primary with explicit Ctrl or Meta",
+            chord.canonical_string()
+        )));
     }
     let mut next: Vec<KeymapOverride> = match ov.op {
         KeyOverrideOp::Rebind => {
@@ -2151,10 +2151,10 @@ impl Keymap {
         if let Some(action) = self.bindings.get(scope).and_then(|m| m.get(&resolved)) {
             return Some(action);
         }
-        if matches!(scope, KeyScope::NamedPanel(_)) {
-            if let Some(action) = self.bindings.get(&KeyScope::Panel).and_then(|m| m.get(&resolved)) {
-                return Some(action);
-            }
+        if matches!(scope, KeyScope::NamedPanel(_))
+            && let Some(action) = self.bindings.get(&KeyScope::Panel).and_then(|m| m.get(&resolved))
+        {
+            return Some(action);
         }
         if *scope != KeyScope::Global {
             return self.bindings.get(&KeyScope::Global).and_then(|m| m.get(&resolved));
@@ -2174,10 +2174,10 @@ impl Keymap {
     /// Returns the primary display shortcut string for `action` (preferring its `default_scope`).
     pub fn primary_shortcut_display(&self, action: &KeyAction) -> Option<String> {
         let scopes = self.action_bindings.get(action)?;
-        if let Some(meta) = self.actions.get(action) {
-            if let Some(chord) = scopes.get(&meta.default_scope).and_then(|s| s.iter().next()) {
-                return Some(chord.display_for_platform(self.platform));
-            }
+        if let Some(meta) = self.actions.get(action)
+            && let Some(chord) = scopes.get(&meta.default_scope).and_then(|s| s.iter().next())
+        {
+            return Some(chord.display_for_platform(self.platform));
         }
         scopes.values().find_map(|s| s.iter().next()).map(|c| c.display_for_platform(self.platform))
     }
@@ -2634,21 +2634,21 @@ impl MenuBar {
 fn format_menu_precondition_reason(failure: &PreconditionFailure, ui_text: Option<&dyn UiText>) -> String {
     match failure {
         PreconditionFailure::Unsatisfied { message_key } => {
-            if let Some(text) = ui_text {
-                if let Some(id) = normalize_precondition_message_id(message_key) {
-                    let rendered = text.message(&id, &Args::empty());
-                    return sanitize_untrusted_text(rendered.as_ref());
-                }
+            if let Some(text) = ui_text
+                && let Some(id) = normalize_precondition_message_id(message_key)
+            {
+                let rendered = text.message(&id, &Args::empty());
+                return sanitize_untrusted_text(rendered.as_ref());
             }
             sanitize_untrusted_text(message_key)
         }
         PreconditionFailure::Error(err) => {
-            if let Some(text) = ui_text {
-                if let Ok(id) = MessageId::parse("palette.error.precondition") {
-                    let args = Args::new().with_text("code", err.code());
-                    let rendered = text.message(&id, &args);
-                    return sanitize_untrusted_text(rendered.as_ref());
-                }
+            if let Some(text) = ui_text
+                && let Ok(id) = MessageId::parse("palette.error.precondition")
+            {
+                let args = Args::new().with_text("code", err.code());
+                let rendered = text.message(&id, &args);
+                return sanitize_untrusted_text(rendered.as_ref());
             }
             sanitize_untrusted_text(err.code())
         }
@@ -2755,16 +2755,16 @@ impl KeymapRuntime {
 
         let mut found: Option<CValue> = None;
         for row in rows {
-            if let CValue::Obj(obj) = row {
-                if obj.get("key") == Some(&CValue::Str(KEYMAP_SETTING_KEY.to_string())) {
-                    let Some(val) = obj.get("value") else {
-                        return Err(KeymapError::SettingError(
-                            "settings.list_values@1 row for viz.shell.keymap missing `value`".to_string(),
-                        ));
-                    };
-                    found = Some(val.clone());
-                    break;
-                }
+            if let CValue::Obj(obj) = row
+                && obj.get("key") == Some(&CValue::Str(KEYMAP_SETTING_KEY.to_string()))
+            {
+                let Some(val) = obj.get("value") else {
+                    return Err(KeymapError::SettingError(
+                        "settings.list_values@1 row for viz.shell.keymap missing `value`".to_string(),
+                    ));
+                };
+                found = Some(val.clone());
+                break;
             }
         }
         let Some(val) = found else {

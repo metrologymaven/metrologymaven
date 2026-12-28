@@ -565,7 +565,7 @@ fn seeded_spec(seed: u64, n: usize, n_regions: usize) -> WeightSpec {
     let mut regions = Vec::new();
     for r in 0..n_regions {
         let weight = if r == n_regions - 1 { 0.0 } else { (rng.next() >> 11) as f64 * two_m52 };
-        let members = (0..n as u32).filter(|_| rng.next() % 4 == 0).collect();
+        let members = (0..n as u32).filter(|_| rng.next().is_multiple_of(4)).collect();
         regions.push(RegionWeight { members, weight });
     }
     WeightSpec { per_point: Some(pp), per_region: regions }

@@ -238,8 +238,7 @@ pub(crate) fn run(args: &[String]) -> (i32, String, String) {
         return usage();
     }
     let mut paths = BTreeMap::new();
-    for pair in args.chunks_exact(2) {
-        let [flag, path] = pair else { return usage() };
+    for [flag, path] in args.as_chunks::<2>().0 {
         if path.is_empty() || paths.insert(flag.as_str(), Path::new(path)).is_some() {
             return usage();
         }

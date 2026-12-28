@@ -41,7 +41,7 @@ pub fn payload_bytes(seq: u64) -> Vec<u8> {
 
 /// The blob of row `seq`, if it has one (every row whose `seq` is not a multiple of 3).
 pub fn blob_bytes(seq: u64) -> Option<Vec<u8>> {
-    if seq % 3 == 0 {
+    if seq.is_multiple_of(3) {
         return None;
     }
     Some(format!("fid-crash blob {seq}\n").repeat(32 * (1 + (seq % 5) as usize)).into_bytes())

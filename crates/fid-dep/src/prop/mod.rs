@@ -211,10 +211,10 @@ impl ElementsMarked {
             return Err(PropError::BadEvent("no elements"));
         }
         for pair in elements.windows(2) {
-            if let [a, b] = pair {
-                if a >= b {
-                    return Err(PropError::BadEvent("elements not strictly ascending"));
-                }
+            if let [a, b] = pair
+                && a >= b
+            {
+                return Err(PropError::BadEvent("elements not strictly ascending"));
             }
         }
         Ok(ElementsMarked { elements })
@@ -365,10 +365,10 @@ fn sorted_distinct(list: &[EntityId]) -> Result<Vec<EntityId>, PropError> {
     let mut v = list.to_vec();
     v.sort_unstable();
     for pair in v.windows(2) {
-        if let [a, b] = pair {
-            if a == b {
-                return Err(PropError::DuplicateElement(*a));
-            }
+        if let [a, b] = pair
+            && a == b
+        {
+            return Err(PropError::DuplicateElement(*a));
         }
     }
     Ok(v)
@@ -541,10 +541,8 @@ pub fn plan<G: DepGraph + ?Sized>(
             if let Some(flag) = has_input_in_region.get_mut(j) {
                 *flag = true;
             }
-            if pending {
-                if let Some(flag) = pending_input.get_mut(j) {
-                    *flag = true;
-                }
+            if pending && let Some(flag) = pending_input.get_mut(j) {
+                *flag = true;
             }
         }
         result.order.push(id);

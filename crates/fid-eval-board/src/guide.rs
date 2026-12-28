@@ -512,15 +512,17 @@ fn str_or_not_reported(v: Option<&CValue>) -> String {
 }
 
 fn format_capacity_field(text_field: Option<&CValue>, gib_field: Option<&CValue>, unit: &str) -> String {
-    if let Some(CValue::Str(s)) = text_field {
-        if !s.is_empty() {
-            return s.clone();
-        }
+    if let Some(CValue::Str(s)) = text_field
+        && !s.is_empty()
+    {
+        return s.clone();
     }
-    if let Some(CValue::Num(n)) = gib_field {
-        if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 {
-            return format!("{} {unit}", *n as u64);
-        }
+    if let Some(CValue::Num(n)) = gib_field
+        && n.is_finite()
+        && *n >= 0.0
+        && n.fract() == 0.0
+    {
+        return format!("{} {unit}", *n as u64);
     }
     "not reported".to_string()
 }

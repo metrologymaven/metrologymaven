@@ -190,10 +190,11 @@ impl RuleId {
             }
             return Ok(RuleId::GuardBand { r: Some(r) });
         }
-        if let Some((tenant, name)) = s.strip_prefix(CUSTOMER).and_then(|t| t.split_once('/')) {
-            if is_segment(tenant) && is_segment(name) {
-                return Ok(RuleId::Customer { tenant: tenant.to_owned(), name: name.to_owned() });
-            }
+        if let Some((tenant, name)) = s.strip_prefix(CUSTOMER).and_then(|t| t.split_once('/'))
+            && is_segment(tenant)
+            && is_segment(name)
+        {
+            return Ok(RuleId::Customer { tenant: tenant.to_owned(), name: name.to_owned() });
         }
         Err(DecError::InvalidRuleId)
     }

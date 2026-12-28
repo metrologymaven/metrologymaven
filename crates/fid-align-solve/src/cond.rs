@@ -686,7 +686,7 @@ fn finish_from_scaled_small(
     let mut warnings = Vec::new();
     if n_unobservable > 0 {
         warnings.push(CondWarning::UnobservableDof { count: n_unobservable });
-    } else if condition_number.map_or(true, |c| c > threshold.value()) {
+    } else if condition_number.is_none_or(|c| c > threshold.value()) {
         warnings.push(CondWarning::IllConditioned { condition_number, threshold });
     }
 
@@ -802,8 +802,8 @@ fn prepare_scale_fast(params: &[Dof], points_for_scale: &[[f64; 3]]) -> Result<S
         for blk in points_for_scale.chunks(64) {
             let mut b0 = 0.0_f64;
             let mut b1 = 0.0_f64;
-            let mut pairs = blk.chunks_exact(2);
-            for pair in &mut pairs {
+            let (pairs, rem) = blk.as_chunks::<2>();
+            for pair in pairs {
                 let dx0 = pair[0][0] - cx;
                 let dy0 = pair[0][1] - cy;
                 let dz0 = pair[0][2] - cz;
@@ -813,7 +813,7 @@ fn prepare_scale_fast(params: &[Dof], points_for_scale: &[[f64; 3]]) -> Result<S
                 b0 += (dx0 * dx0 + dy0 * dy0) + dz0 * dz0;
                 b1 += (dx1 * dx1 + dy1 * dy1) + dz1 * dz1;
             }
-            for p in pairs.remainder() {
+            for p in rem {
                 let dx = p[0] - cx;
                 let dy = p[1] - cy;
                 let dz = p[2] - cz;
@@ -1071,7 +1071,7 @@ fn finish_from_svd_parts(
     let mut warnings = Vec::new();
     if n_unobservable > 0 {
         warnings.push(CondWarning::UnobservableDof { count: n_unobservable });
-    } else if condition_number.map_or(true, |c| c > threshold.value()) {
+    } else if condition_number.is_none_or(|c| c > threshold.value()) {
         warnings.push(CondWarning::IllConditioned { condition_number, threshold });
     }
 
@@ -1158,8 +1158,8 @@ pub(crate) fn centroid_and_length(points: &[[f64; 3]]) -> Option<([f64; 3], f64)
     let (mut sum, mut comp) = (0.0_f64, 0.0_f64);
     for blk in points.chunks(64) {
         let (mut b0, mut b1) = (0.0_f64, 0.0_f64);
-        let mut pairs = blk.chunks_exact(2);
-        for pair in &mut pairs {
+        let (pairs, rem) = blk.as_chunks::<2>();
+        for pair in pairs {
             let dx0 = pair[0][0] - cx;
             let dy0 = pair[0][1] - cy;
             let dz0 = pair[0][2] - cz;
@@ -1169,7 +1169,7 @@ pub(crate) fn centroid_and_length(points: &[[f64; 3]]) -> Option<([f64; 3], f64)
             b0 += (dx0 * dx0 + dy0 * dy0) + dz0 * dz0;
             b1 += (dx1 * dx1 + dy1 * dy1) + dz1 * dz1;
         }
-        for p in pairs.remainder() {
+        for p in rem {
             let dx = p[0] - cx;
             let dy = p[1] - cy;
             let dz = p[2] - cz;
@@ -1302,7 +1302,7 @@ pub(crate) fn check_observability_from_r(
         let lim = setup.ratio * smax;
         if sigma[n - 1] >= lim * 100.0 && sigma[..n].iter().all(|&x| x >= lim) {
             let condition_number = if cond.is_finite() { Some(cond) } else { None };
-            let warn = if condition_number.map_or(true, |c| c > threshold.value()) {
+            let warn = if condition_number.is_none_or(|c| c > threshold.value()) {
                 Some(CondWarning::IllConditioned { condition_number, threshold })
             } else {
                 None
@@ -1354,12 +1354,12 @@ pub(crate) fn diagnose_from_r_with_scale(
     for i in 0..n {
         setup.scaling.push_row(&r_tri[i * n..(i + 1) * n], &mut rs)?;
     }
-    if let Some((sigma, weakest_v, cond)) = svd_small_jacobi(&rs, n) {
-        if sigma[n - 1] >= setup.ratio * sigma[0] * 100.0 {
-            let mut sv = buffer(n)?;
-            sv.extend_from_slice(&sigma[..n]);
-            return finish_from_svd_parts(sv, &weakest_v, cond, m, &params, setup, threshold);
-        }
+    if let Some((sigma, weakest_v, cond)) = svd_small_jacobi(&rs, n)
+        && sigma[n - 1] >= setup.ratio * sigma[0] * 100.0
+    {
+        let mut sv = buffer(n)?;
+        sv.extend_from_slice(&sigma[..n]);
+        return finish_from_svd_parts(sv, &weakest_v, cond, m, &params, setup, threshold);
     }
     finish_from_scaled_small(rs, m, &params, setup, threshold)
 }
@@ -1395,12 +1395,12 @@ pub(crate) fn diagnose_from_r(
     for i in 0..n {
         setup.scaling.push_row(&r_tri[i * n..(i + 1) * n], &mut rs)?;
     }
-    if let Some((sigma, weakest_v, cond)) = svd_small_jacobi(&rs, n) {
-        if sigma[n - 1] >= setup.ratio * sigma[0] * 100.0 {
-            let mut sv = buffer(n)?;
-            sv.extend_from_slice(&sigma[..n]);
-            return finish_from_svd_parts(sv, &weakest_v, cond, m, &params, setup, threshold);
-        }
+    if let Some((sigma, weakest_v, cond)) = svd_small_jacobi(&rs, n)
+        && sigma[n - 1] >= setup.ratio * sigma[0] * 100.0
+    {
+        let mut sv = buffer(n)?;
+        sv.extend_from_slice(&sigma[..n]);
+        return finish_from_svd_parts(sv, &weakest_v, cond, m, &params, setup, threshold);
     }
     finish_from_scaled_small(rs, m, &params, setup, threshold)
 }
@@ -1437,7 +1437,7 @@ pub fn diagnose(
     if jacobian.is_empty() {
         return Err(CondError::EmptyJacobian);
     }
-    if jacobian.len() % n != 0 {
+    if !jacobian.len().is_multiple_of(n) {
         return Err(CondError::BadShape { len: jacobian.len(), cols: n });
     }
     let m = jacobian.len() / n;
@@ -1513,7 +1513,7 @@ mod unit_tests {
             let params: Vec<Dof> = locks.free().collect();
             let n = params.len();
             let mut sub_j = Vec::with_capacity(pts.len() * n);
-            for row in jac6.chunks_exact(6) {
+            for row in jac6.as_chunks::<6>().0 {
                 for d in &params {
                     sub_j.push(row[d.index()]);
                 }

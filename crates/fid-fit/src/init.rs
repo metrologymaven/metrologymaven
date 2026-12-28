@@ -590,7 +590,7 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
     let mut qy = alloc_vec(n)?;
     let mut qz = alloc_vec(n)?;
     let mut max_abs = 0.0_f64;
-    for chunk in xyz.chunks_exact(3) {
+    for chunk in xyz.as_chunks::<3>().0 {
         let (x, y, z) = (chunk[0], chunk[1], chunk[2]);
         qx.push(x);
         qy.push(y);
@@ -620,15 +620,15 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
         let by = &qy[idx..end];
         let bz = &qz[idx..end];
 
-        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
-        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
-        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
+        let (cx, rx) = bx.as_chunks::<2>();
+        let (cy, ry) = by.as_chunks::<2>();
+        let (cz, rz) = bz.as_chunks::<2>();
 
         // Sweep 1: M1 (3) + M2 (6) = 9 [f64; 2] accumulators (register-resident).
         let (mut m_x, mut m_y, mut m_z) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_xx, mut m_xy, mut m_xz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_yy, mut m_yz, mut m_zz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
             let (x0, x1) = (px[0], px[1]);
             let (y0, y1) = (py[0], py[1]);
             let (z0, z1) = (pz[0], pz[1]);
@@ -667,7 +667,7 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
         let (mut m_xxx, mut m_xxy, mut m_xxz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_xyy, mut m_xyz, mut m_xzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_yyy, mut m_yyz, mut m_yzz, mut m_zzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
             let (x0, x1) = (px[0], px[1]);
             let (y0, y1) = (py[0], py[1]);
             let (z0, z1) = (pz[0], pz[1]);
@@ -712,7 +712,7 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
         // Sweep 3: M4 first 8 [f64; 2] accumulators (register-resident).
         let (mut m_xxxx, mut m_xxxy, mut m_xxxz, mut m_xxyy) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_xxyz, mut m_xxzz, mut m_xyyy, mut m_xyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.clone().zip(cy.clone()).zip(cz.clone()) {
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
             let (x0, x1) = (px[0], px[1]);
             let (y0, y1) = (py[0], py[1]);
             let (z0, z1) = (pz[0], pz[1]);
@@ -753,7 +753,7 @@ fn extract_soa_and_moments(c: &Centred) -> Result<SoaMoments, FitError> {
         // Sweep 4: M4 remaining 7 [f64; 2] accumulators (register-resident).
         let (mut m_xyzz, mut m_xzzz, mut m_yyyy, mut m_yyyz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut m_yyzz, mut m_yzzz, mut m_zzzz) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((px, py), pz) in cx.zip(cy).zip(cz) {
+        for ((px, py), pz) in cx.iter().zip(cy).zip(cz) {
             let (x0, x1) = (px[0], px[1]);
             let (y0, y1) = (py[0], py[1]);
             let (z0, z1) = (pz[0], pz[1]);

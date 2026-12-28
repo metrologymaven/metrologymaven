@@ -174,10 +174,10 @@ pub fn list_contributor(
     params: ListContributorParams,
 ) -> Result<ListContributorResult, ContribError> {
     authorise_class(ctx.principal, &__fid_command_list_contributor().def)?;
-    if let Some(tag) = &params.applicability {
-        if tag.is_empty() || tag.len() > MAX_TAG_BYTES {
-            return Err(ContribError::bad("invalid applicability filter"));
-        }
+    if let Some(tag) = &params.applicability
+        && (tag.is_empty() || tag.len() > MAX_TAG_BYTES)
+    {
+        return Err(ContribError::bad("invalid applicability filter"));
     }
     let contributors =
         ctx.library.list(params.applicability.as_deref()).into_iter().map(ContributorSummary::from_model).collect();

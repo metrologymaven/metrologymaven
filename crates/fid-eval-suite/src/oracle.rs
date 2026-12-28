@@ -137,15 +137,15 @@ fn item(cx: &mut Ctx, m: &Map, f: &str) -> Option<OracleItem> {
     if m.contains_key("tol") && !m.contains_key("value") {
         cx.err(&join(f, "tol"), "a tolerance needs a value");
     }
-    if let (Some(v), Some(t)) = (&value, &tol) {
-        if t.unit != v.unit {
-            cx.err(&join(f, "tol.unit"), format!("tolerance unit {} differs from value unit {}", t.unit, v.unit));
-        }
+    if let (Some(v), Some(t)) = (&value, &tol)
+        && t.unit != v.unit
+    {
+        cx.err(&join(f, "tol.unit"), format!("tolerance unit {} differs from value unit {}", t.unit, v.unit));
     }
-    if let Some(t) = &tol {
-        if t.amount < 0.0 {
-            cx.err(&join(f, "tol.amount"), "tolerance must not be negative");
-        }
+    if let Some(t) = &tol
+        && t.amount < 0.0
+    {
+        cx.err(&join(f, "tol.amount"), "tolerance must not be negative");
     }
     if tol.is_none() && !m.contains_key("tol") {
         tol = value.as_ref().map(|v| Quantity { amount: DEFAULT_TOL, unit: v.unit.clone() });

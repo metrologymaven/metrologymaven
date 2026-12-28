@@ -365,11 +365,11 @@ fn match_at(s: &[char], i: usize, tok: &[char]) -> Option<usize> {
     let mut j = i;
     let mut prev: Option<char> = None;
     for &t in tok.iter().filter(|c| !c.is_whitespace()) {
-        if let Some(p) = prev {
-            if !(is_ident(p) && is_ident(t)) {
-                while s.get(j).is_some_and(|c| c.is_whitespace()) {
-                    j += 1;
-                }
+        if let Some(p) = prev
+            && !(is_ident(p) && is_ident(t))
+        {
+            while s.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
             }
         }
         if s.get(j) != Some(&t) {
@@ -807,10 +807,10 @@ pub fn parse_registry_manifest(text: &str, what: &str) -> Result<BTreeMap<Comman
         let Some(digest) = digest else {
             return Err(format!("{what}: {id}: missing definition_digest"));
         };
-        if let Some(prev) = out.insert(id.clone(), digest) {
-            if prev != digest {
-                return Err(format!("{what}: {id} listed twice with different digests"));
-            }
+        if let Some(prev) = out.insert(id.clone(), digest)
+            && prev != digest
+        {
+            return Err(format!("{what}: {id} listed twice with different digests"));
         }
     }
     Ok(out)

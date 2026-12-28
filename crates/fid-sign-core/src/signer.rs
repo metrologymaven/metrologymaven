@@ -126,16 +126,16 @@ mod software {
                     seed.try_into().map_err(|_| SigError::Malformed("Ed25519 PKCS#8 seed is not 32 bytes"))?;
                 return Ok(SoftwareSigner::ed25519_from_seed(&seed));
             }
-            if let Some(rest) = der.strip_prefix(PKCS8_P256) {
-                if rest.len() == 32 + PKCS8_P256_PUB.len() + 65 {
-                    let (scalar, tail) = rest.split_at(32);
-                    if let Some(point) = tail.strip_prefix(PKCS8_P256_PUB) {
-                        let signer = SoftwareSigner::p256_from_scalar(scalar)?;
-                        if signer.public != PublicKey::p256_from_sec1(point)? {
-                            return Err(SigError::Malformed("PKCS#8 public key does not match the scalar"));
-                        }
-                        return Ok(signer);
+            if let Some(rest) = der.strip_prefix(PKCS8_P256)
+                && rest.len() == 32 + PKCS8_P256_PUB.len() + 65
+            {
+                let (scalar, tail) = rest.split_at(32);
+                if let Some(point) = tail.strip_prefix(PKCS8_P256_PUB) {
+                    let signer = SoftwareSigner::p256_from_scalar(scalar)?;
+                    if signer.public != PublicKey::p256_from_sec1(point)? {
+                        return Err(SigError::Malformed("PKCS#8 public key does not match the scalar"));
                     }
+                    return Ok(signer);
                 }
             }
             Err(SigError::UnsupportedAlgorithm)

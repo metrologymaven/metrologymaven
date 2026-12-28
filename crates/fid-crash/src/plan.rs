@@ -37,7 +37,7 @@ impl KillInstant {
     /// [`Self::from_spawn`] and a pure function of the kill number, so printed instants
     /// reproduce with the same reference point.
     pub fn from_first_ack(&self) -> bool {
-        self.kill % 8 == 0
+        self.kill.is_multiple_of(8)
     }
 
     /// Parses `<kill>:<delay_us>`, the form [`KillInstant`]'s `Display` prints.

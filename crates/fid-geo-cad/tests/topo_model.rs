@@ -385,12 +385,11 @@ fn nan_and_infinity_are_refused_at_build() {
 fn negative_zero_is_stored_as_positive_zero() {
     let a = build("cube_unlabelled");
     let mut script = load("cube_unlabelled.json");
-    if let J::Obj(m) = &mut script {
-        if let Some(J::Arr(vs)) = m.get_mut("vertices") {
-            if let J::Obj(v0) = &mut vs[0] {
-                v0.insert("point".into(), J::Arr(vec![J::Num(-0.0), J::Num(-0.0), J::Num(-0.0)]));
-            }
-        }
+    if let J::Obj(m) = &mut script
+        && let Some(J::Arr(vs)) = m.get_mut("vertices")
+        && let J::Obj(v0) = &mut vs[0]
+    {
+        v0.insert("point".into(), J::Arr(vec![J::Num(-0.0), J::Num(-0.0), J::Num(-0.0)]));
     }
     let b = builder(&script).build().unwrap();
     assert_eq!(encode(&a), encode(&b));

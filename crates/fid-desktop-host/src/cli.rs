@@ -604,10 +604,10 @@ fn default_repo_root() -> Result<PathBuf, DesktopError> {
             cur = dir.parent();
         }
     }
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent) {
-        if root.join("design").join("tokens").is_dir() {
-            return Ok(root.to_path_buf());
-        }
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent)
+        && root.join("design").join("tokens").is_dir()
+    {
+        return Ok(root.to_path_buf());
     }
     Err(DesktopError::Usage(
         "cannot locate design/tokens directory from current working directory; pass --repo-root <dir>".to_string(),

@@ -738,12 +738,11 @@ fn topo_fixtures() {
 #[test]
 fn cone_apex_fans_fail_closed() {
     let mut script = common::load("cone_apex_sector.json");
-    if let J::Obj(top) = &mut script {
-        if let Some(J::Arr(faces)) = top.get_mut("faces") {
-            if let Some(J::Obj(f)) = faces.first_mut() {
-                f.insert("sense".into(), J::Str("reversed".into()));
-            }
-        }
+    if let J::Obj(top) = &mut script
+        && let Some(J::Arr(faces)) = top.get_mut("faces")
+        && let Some(J::Obj(f)) = faces.first_mut()
+    {
+        f.insert("sense".into(), J::Str("reversed".into()));
     }
     let r = run_script(script);
     let err = mesh(&r, "f-cone", &params()).unwrap_err();

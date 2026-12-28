@@ -254,10 +254,10 @@ impl Operator {
             if !is_name(name, MAX_NAME_LEN) {
                 return Err(DmtError::malformed("bad_param_name"));
             }
-            if let Param::Token(s) = p {
-                if s.len() > MAX_TOKEN_LEN {
-                    return Err(DmtError::too_long("param"));
-                }
+            if let Param::Token(s) = p
+                && s.len() > MAX_TOKEN_LEN
+            {
+                return Err(DmtError::too_long("param"));
             }
             if !p.is_valid() {
                 return Err(DmtError::malformed("bad_param"));
@@ -737,7 +737,7 @@ fn is_limitation(s: &str) -> bool {
         None => (s, None),
     };
     is_name(code, 48)
-        && arg.map_or(true, |a| !a.is_empty() && a.len() <= 31 && a.bytes().all(|c| lower_alnum(c) || c == b'_'))
+        && arg.is_none_or(|a| !a.is_empty() && a.len() <= 31 && a.bytes().all(|c| lower_alnum(c) || c == b'_'))
 }
 
 /// The roster's reviewer ID grammar (`GDT.RES.ROWFLOW.ROSTER`): `[a-z0-9][a-z0-9._-]{0,63}`.

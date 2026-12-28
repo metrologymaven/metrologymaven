@@ -185,7 +185,7 @@ fn ac2_far_origin_round_trip() {
         assert_eq!(a.to_bits(), b.to_bits(), "scaled {i}");
     }
     let map = c.map();
-    for (i, (q, p)) in c.xyz().chunks_exact(3).zip(xyz.chunks_exact(3)).enumerate() {
+    for (i, (q, p)) in c.xyz().as_chunks::<3>().0.iter().zip(xyz.as_chunks::<3>().0).enumerate() {
         let back = map.inverse([q[0], q[1], q[2]]).unwrap();
         let fwd = map.forward([p[0], p[1], p[2]]).unwrap();
         for (k, ((b, x), (f, y))) in back.iter().zip(p).zip(fwd.iter().zip(q)).enumerate() {
@@ -206,7 +206,7 @@ fn scaling_is_a_power_of_two_and_exact_at_the_extremes() {
     let c = Centred::new(&PointsView::new(&xyz, None).unwrap()).unwrap();
     let s = c.map().scale();
     assert_eq!(s.to_bits(), f64::from_bits(((c.map().scale_exp() + 1023) as u64) << 52).to_bits());
-    for (q, p) in c.xyz().chunks_exact(3).zip(xyz.chunks_exact(3)) {
+    for (q, p) in c.xyz().as_chunks::<3>().0.iter().zip(xyz.as_chunks::<3>().0) {
         assert_eq!(c.map().inverse([q[0], q[1], q[2]]).unwrap(), [p[0], p[1], p[2]]);
     }
     // Coincident points: RMS distance zero, scale 1, data all zero.
@@ -565,7 +565,7 @@ impl Fit for CentroidFit {
         let (c, d) = check_points(Primitive::Point, pts, &params.thresholds)?;
         let feature = c.map().inverse_feature(&FittedFeature::Point { c: [0.0; 3] })?;
         let mut residuals = Vec::new();
-        for q in c.xyz().chunks_exact(3) {
+        for q in c.xyz().as_chunks::<3>().0 {
             residuals.push(c.map().inverse_length(fid_num::red::norm2(q)?)?);
         }
         let diag =

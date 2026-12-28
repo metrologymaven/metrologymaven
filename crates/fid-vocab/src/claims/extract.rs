@@ -260,7 +260,7 @@ fn is_heading(t: &[char]) -> bool {
         return false;
     }
     let n = t[ind..].iter().take_while(|c| **c == '#').count();
-    (1..=6).contains(&n) && t.get(ind + n).map_or(true, |c| *c == ' ' || *c == '\t')
+    (1..=6).contains(&n) && t.get(ind + n).is_none_or(|c| *c == ' ' || *c == '\t')
 }
 
 fn is_rule_line(t: &[char]) -> bool {
@@ -284,7 +284,7 @@ fn is_rule_line(t: &[char]) -> bool {
 fn is_list_item(t: &[char]) -> bool {
     let ind = indent(t);
     let rest = &t[ind..];
-    let sep = |c: Option<&char>| c.map_or(true, |c| *c == ' ' || *c == '\t');
+    let sep = |c: Option<&char>| c.is_none_or(|c| *c == ' ' || *c == '\t');
     match rest.first() {
         Some('-' | '*' | '+') => sep(rest.get(1)),
         Some(c) if c.is_ascii_digit() => {
@@ -323,7 +323,7 @@ fn ref_def(t: &[char]) -> Option<(String, String)> {
     let rest: String = t[close + 2..].iter().collect();
     let mut words = rest.split_whitespace();
     let raw = words.next()?;
-    let title_ok = words.next().map_or(true, |w| w.starts_with(['"', '\'', '(']));
+    let title_ok = words.next().is_none_or(|w| w.starts_with(['"', '\'', '(']));
     let (dest, angled) = match raw.strip_prefix('<').and_then(|d| d.strip_suffix('>')) {
         Some(d) => (d, true),
         None => (raw, false),
@@ -548,10 +548,10 @@ fn match_brackets(s: &Src, kinds: &[Kind]) -> Vec<u32> {
             }
             '[' => stack.push(j),
             ']' => {
-                if let Some(o) = stack.pop() {
-                    if j - o <= MAX_LINK_CHARS {
-                        out[o] = u32::try_from(j).unwrap_or(NO_MATCH);
-                    }
+                if let Some(o) = stack.pop()
+                    && j - o <= MAX_LINK_CHARS
+                {
+                    out[o] = u32::try_from(j).unwrap_or(NO_MATCH);
                 }
             }
             '\n' if kinds.get(s.line_of(j) + 1).copied().unwrap_or(Kind::Blank) != Kind::Para => stack.clear(),
@@ -681,10 +681,11 @@ impl<'a> Engine<'a> {
 
     /// First `>` at or after `i` (cached; the scan position only moves forward).
     fn next_gt(&mut self, i: usize) -> Option<usize> {
-        if let Some((from, at)) = self.gt {
-            if from <= i && at.map_or(true, |a| a >= i) {
-                return at;
-            }
+        if let Some((from, at)) = self.gt
+            && from <= i
+            && at.is_none_or(|a| a >= i)
+        {
+            return at;
         }
         let src: &'a Src = self.s;
         let c = &src.c;
@@ -701,12 +702,12 @@ impl<'a> Engine<'a> {
         // Markdown link constructs: (index of the closing `]`, index to resume at).
         let mut jumps: Vec<(usize, usize)> = Vec::new();
         while i < n && self.error.is_none() {
-            if let Some(&(close, resume)) = jumps.last() {
-                if i >= close {
-                    jumps.pop();
-                    i = i.max(resume);
-                    continue;
-                }
+            if let Some(&(close, resume)) = jumps.last()
+                && i >= close
+            {
+                jumps.pop();
+                i = i.max(resume);
+                continue;
             }
             let ch = c[i];
             let next = c.get(i + 1).copied();
@@ -780,7 +781,7 @@ impl<'a> Engine<'a> {
         let src: &'a Src = self.s;
         let c = &src.c;
         let line = src.line_of(i);
-        if self.runs.as_ref().map_or(true, |(l, _)| *l != line) {
+        if self.runs.as_ref().is_none_or(|(l, _)| *l != line) {
             self.runs = Some((line, line_runs(src, line)));
         }
         let run = c[i..].iter().take_while(|x| **x == '`').count();
@@ -920,19 +921,19 @@ impl<'a> Engine<'a> {
             return end + 3;
         }
         if matches!(c.get(i + 1), Some('!' | '?')) {
-            if let Some(g) = self.next_gt(i) {
-                if g - i <= MAX_TAG_CHARS {
-                    return g + 1;
-                }
+            if let Some(g) = self.next_gt(i)
+                && g - i <= MAX_TAG_CHARS
+            {
+                return g + 1;
             }
             self.emit('<', i);
             return i + 1;
         }
-        if self.md {
-            if let Some((url, after)) = autolink(c, i) {
-                self.toks.push(Tok::Link(url));
-                return after;
-            }
+        if self.md
+            && let Some((url, after)) = autolink(c, i)
+        {
+            self.toks.push(Tok::Link(url));
+            return after;
         }
         let tag = match self.next_gt(i) {
             Some(g) if g - i <= MAX_TAG_CHARS => parse_tag(c, i, g),
@@ -942,10 +943,11 @@ impl<'a> Engine<'a> {
             self.emit('<', i);
             return i + 1;
         };
-        if !tag.closing && (tag.name == "a" || tag.name == "area") {
-            if let Some(href) = tag.attrs.get("href") {
-                self.toks.push(Tok::Link(decode_entities(href)));
-            }
+        if !tag.closing
+            && (tag.name == "a" || tag.name == "area")
+            && let Some(href) = tag.attrs.get("href")
+        {
+            self.toks.push(Tok::Link(decode_entities(href)));
         }
         if !tag.closing && !tag.self_closing && RAW_ELEMENTS.contains(&tag.name.as_str()) {
             let block = tag.name == "pre";
@@ -958,7 +960,7 @@ impl<'a> Engine<'a> {
             while j < n {
                 if starts_with_ci(c, j, &close_pat) {
                     let k = j + close_pat.chars().count();
-                    if c.get(k).map_or(true, |x| *x == '>' || x.is_whitespace()) {
+                    if c.get(k).is_none_or(|x| *x == '>' || x.is_whitespace()) {
                         let lim = (k + MAX_TAG_CHARS).min(n);
                         after = c[k..lim].iter().position(|x| *x == '>').map(|rel| k + rel + 1);
                         break;

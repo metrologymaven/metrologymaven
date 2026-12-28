@@ -405,10 +405,10 @@ impl ContributorModel {
             references,
         })?;
 
-        if let Some(d) = declared_digest {
-            if d != model.digest {
-                return Err(schema_err("digest", "declared digest does not match canonical body SHA-256"));
-            }
+        if let Some(d) = declared_digest
+            && d != model.digest
+        {
+            return Err(schema_err("digest", "declared digest does not match canonical body SHA-256"));
         }
 
         Ok(model)

@@ -377,10 +377,10 @@ impl ProjectionTarget for Probe<'_, '_> {
     }
     fn project(&self, p: [f64; 3], opts: &ProjectionOptions<'_, '_>) -> Result<Projection, ProjectError> {
         let k = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some((flag, after)) = self.cancel_after {
-            if k >= after {
-                flag.store(true, Ordering::SeqCst);
-            }
+        if let Some((flag, after)) = self.cancel_after
+            && k >= after
+        {
+            flag.store(true, Ordering::SeqCst);
         }
         if self.fail_at.contains(&p) {
             return Err(ProjectError::InvalidDirection);

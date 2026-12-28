@@ -664,13 +664,13 @@ pub fn run_offline_session(
                 };
                 let res = show_privacy(&ctx, ShowPrivacyParams {})?;
                 initial_consent = res.consent;
-                if let Some(CValue::Bool(expected)) = s.get("expect_consent") {
-                    if res.consent != *expected {
-                        return Err(SettingsError::Validation(format!(
-                            "step {idx}: expected consent {expected}, got {}",
-                            res.consent
-                        )));
-                    }
+                if let Some(CValue::Bool(expected)) = s.get("expect_consent")
+                    && res.consent != *expected
+                {
+                    return Err(SettingsError::Validation(format!(
+                        "step {idx}: expected consent {expected}, got {}",
+                        res.consent
+                    )));
                 }
             }
             "create_project" => {

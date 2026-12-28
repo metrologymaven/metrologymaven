@@ -893,7 +893,7 @@ fn read_bounded_json(path: &Path, label: &str) -> Result<CValue, NorthStarError>
 
 fn has_two_distinct_composited_colors(pixels: &[u8], bg_expected: Rgb8) -> bool {
     let mut first: Option<Rgb8> = None;
-    for chunk in pixels.chunks_exact(4) {
+    for chunk in pixels.as_chunks::<4>().0 {
         let comp = composite_rgba_over(chunk[0], chunk[1], chunk[2], chunk[3], bg_expected);
         match first {
             None => first = Some(comp),
@@ -1377,15 +1377,15 @@ fn parse_layout_json(val: &CValue, force_kiosk: bool, ctx: &str) -> Result<Vec<L
         CValue::Arr(a) => a,
         CValue::Obj(obj) => {
             check_allowed_keys(obj, &["schema", "boxes"], ctx)?;
-            if let Some(sv) = obj.get("schema") {
-                if !matches!(sv, CValue::Null) {
-                    let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
-                    if s != AUDIT_UI_SCHEMA {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}"),
-                        ));
-                    }
+            if let Some(sv) = obj.get("schema")
+                && !matches!(sv, CValue::Null)
+            {
+                let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
+                if s != AUDIT_UI_SCHEMA {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}"),
+                    ));
                 }
             }
             match obj.get("boxes") {
@@ -1553,15 +1553,15 @@ fn parse_status_pairs(val: &CValue, from_file: bool) -> Result<Vec<StatusCvdPair
         CValue::Arr(a) => a,
         CValue::Obj(obj) if from_file => {
             check_allowed_keys(obj, &["schema", "status_pairs"], ctx)?;
-            if let Some(sv) = obj.get("schema") {
-                if !matches!(sv, CValue::Null) {
-                    let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
-                    if s != AUDIT_UI_SCHEMA {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}"),
-                        ));
-                    }
+            if let Some(sv) = obj.get("schema")
+                && !matches!(sv, CValue::Null)
+            {
+                let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
+                if s != AUDIT_UI_SCHEMA {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}"),
+                    ));
                 }
             }
             match obj.get("status_pairs") {
@@ -1652,15 +1652,15 @@ fn parse_callouts_json(val: &CValue) -> Result<Vec<Callout3d>, NorthStarError> {
         CValue::Arr(a) => a,
         CValue::Obj(obj) => {
             check_allowed_keys(obj, &["schema", "callouts"], ctx)?;
-            if let Some(sv) = obj.get("schema") {
-                if !matches!(sv, CValue::Null) {
-                    let s = expect_exact_u32(sv, "callouts_path 'schema'")?;
-                    if s != AUDIT_UI_SCHEMA {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("callouts_path schema must be {AUDIT_UI_SCHEMA}, got {s}"),
-                        ));
-                    }
+            if let Some(sv) = obj.get("schema")
+                && !matches!(sv, CValue::Null)
+            {
+                let s = expect_exact_u32(sv, "callouts_path 'schema'")?;
+                if s != AUDIT_UI_SCHEMA {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("callouts_path schema must be {AUDIT_UI_SCHEMA}, got {s}"),
+                    ));
                 }
             }
             match obj.get("callouts") {
@@ -1759,15 +1759,12 @@ fn parse_a11y_canonical(
     ctx: &str,
 ) -> Result<Vec<A11yNode>, NorthStarError> {
     check_allowed_keys(root, &["schema", "nodes"], ctx)?;
-    if let Some(sv) = root.get("schema") {
-        if !matches!(sv, CValue::Null) {
-            let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
-            if s != AUDIT_UI_SCHEMA {
-                return Err(NorthStarError::new(
-                    "NS-CONFIG",
-                    format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}"),
-                ));
-            }
+    if let Some(sv) = root.get("schema")
+        && !matches!(sv, CValue::Null)
+    {
+        let s = expect_exact_u32(sv, &format!("{ctx} 'schema'"))?;
+        if s != AUDIT_UI_SCHEMA {
+            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} schema must be {AUDIT_UI_SCHEMA}, got {s}")));
         }
     }
 
@@ -1826,56 +1823,50 @@ fn parse_a11y_gpui_debug(
     }
 
     // Validate optional frame metadata (ignoring non-deterministic rendered_at for D0).
-    if let Some(frame_val) = root.get("frame") {
-        if !matches!(frame_val, CValue::Null) {
-            let fobj = expect_obj(frame_val, &format!("{ctx}.frame"))?;
-            check_allowed_keys(
-                fobj,
-                &[
-                    "rendered_at",
-                    "frame_number",
-                    "window_title",
-                    "node_count",
-                    "tab_stop_count",
-                    "viewport_size",
-                    "scale_factor",
-                ],
-                &format!("{ctx}.frame"),
-            )?;
-            if let Some(rv) = fobj.get("rendered_at") {
-                if !matches!(rv, CValue::Null | CValue::Str(_)) {
-                    return Err(NorthStarError::new(
-                        "NS-CONFIG",
-                        format!("{ctx}.frame.rendered_at must be a string or null"),
-                    ));
-                }
+    if let Some(frame_val) = root.get("frame")
+        && !matches!(frame_val, CValue::Null)
+    {
+        let fobj = expect_obj(frame_val, &format!("{ctx}.frame"))?;
+        check_allowed_keys(
+            fobj,
+            &[
+                "rendered_at",
+                "frame_number",
+                "window_title",
+                "node_count",
+                "tab_stop_count",
+                "viewport_size",
+                "scale_factor",
+            ],
+            &format!("{ctx}.frame"),
+        )?;
+        if let Some(rv) = fobj.get("rendered_at")
+            && !matches!(rv, CValue::Null | CValue::Str(_))
+        {
+            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.frame.rendered_at must be a string or null")));
+        }
+        for num_key in ["frame_number", "node_count", "tab_stop_count", "scale_factor"] {
+            if let Some(nv) = fobj.get(num_key)
+                && !matches!(nv, CValue::Null)
+            {
+                let _ = expect_finite_f64(nv, &format!("{ctx}.frame.{num_key}"))?;
             }
-            for num_key in ["frame_number", "node_count", "tab_stop_count", "scale_factor"] {
-                if let Some(nv) = fobj.get(num_key) {
-                    if !matches!(nv, CValue::Null) {
-                        let _ = expect_finite_f64(nv, &format!("{ctx}.frame.{num_key}"))?;
-                    }
-                }
+        }
+        if let Some(wt) = fobj.get("window_title")
+            && !matches!(wt, CValue::Null | CValue::Str(_))
+        {
+            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.frame.window_title must be a string or null")));
+        }
+        if let Some(vp) = fobj.get("viewport_size")
+            && !matches!(vp, CValue::Null)
+        {
+            let vp_obj = expect_obj(vp, &format!("{ctx}.frame.viewport_size"))?;
+            check_allowed_keys(vp_obj, &["width", "height"], &format!("{ctx}.frame.viewport_size"))?;
+            if let Some(wv) = vp_obj.get("width") {
+                let _ = expect_finite_f64(wv, &format!("{ctx}.frame.viewport_size.width"))?;
             }
-            if let Some(wt) = fobj.get("window_title") {
-                if !matches!(wt, CValue::Null | CValue::Str(_)) {
-                    return Err(NorthStarError::new(
-                        "NS-CONFIG",
-                        format!("{ctx}.frame.window_title must be a string or null"),
-                    ));
-                }
-            }
-            if let Some(vp) = fobj.get("viewport_size") {
-                if !matches!(vp, CValue::Null) {
-                    let vp_obj = expect_obj(vp, &format!("{ctx}.frame.viewport_size"))?;
-                    check_allowed_keys(vp_obj, &["width", "height"], &format!("{ctx}.frame.viewport_size"))?;
-                    if let Some(wv) = vp_obj.get("width") {
-                        let _ = expect_finite_f64(wv, &format!("{ctx}.frame.viewport_size.width"))?;
-                    }
-                    if let Some(hv) = vp_obj.get("height") {
-                        let _ = expect_finite_f64(hv, &format!("{ctx}.frame.viewport_size.height"))?;
-                    }
-                }
+            if let Some(hv) = vp_obj.get("height") {
+                let _ = expect_finite_f64(hv, &format!("{ctx}.frame.viewport_size.height"))?;
             }
         }
     }
@@ -1891,26 +1882,23 @@ fn parse_a11y_gpui_debug(
         }
         ids.insert(key.clone());
     }
-    if let Some(rid) = &root_id {
-        if !ids.contains(rid) {
-            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} 'root' references missing node '{rid}'")));
-        }
+    if let Some(rid) = &root_id
+        && !ids.contains(rid)
+    {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} 'root' references missing node '{rid}'")));
     }
-    if let Some(fid) = &gpui_focus {
-        if !ids.contains(fid) {
-            return Err(NorthStarError::new(
-                "NS-CONFIG",
-                format!("{ctx} 'gpui_focus' references missing node '{fid}'"),
-            ));
-        }
+    if let Some(fid) = &gpui_focus
+        && !ids.contains(fid)
+    {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} 'gpui_focus' references missing node '{fid}'")));
     }
-    if let Some(aid) = &active_descendant {
-        if !ids.contains(aid) {
-            return Err(NorthStarError::new(
-                "NS-CONFIG",
-                format!("{ctx} 'active_descendant_focus' references missing node '{aid}'"),
-            ));
-        }
+    if let Some(aid) = &active_descendant
+        && !ids.contains(aid)
+    {
+        return Err(NorthStarError::new(
+            "NS-CONFIG",
+            format!("{ctx} 'active_descendant_focus' references missing node '{aid}'"),
+        ));
     }
 
     struct RawGpuiNode {
@@ -1938,33 +1926,30 @@ fn parse_a11y_gpui_debug(
         }
         let _ = opt_bool(obj, "synthetic", &nctx)?;
 
-        if let Some(children_val) = obj.get("children") {
-            if !matches!(children_val, CValue::Null) {
-                let CValue::Arr(children) = children_val else {
-                    return Err(NorthStarError::new("NS-CONFIG", format!("{nctx}.children must be an array")));
+        if let Some(children_val) = obj.get("children")
+            && !matches!(children_val, CValue::Null)
+        {
+            let CValue::Arr(children) = children_val else {
+                return Err(NorthStarError::new("NS-CONFIG", format!("{nctx}.children must be an array")));
+            };
+            for (cidx, cval) in children.iter().enumerate() {
+                let CValue::Str(child_id) = cval else {
+                    return Err(NorthStarError::new("NS-CONFIG", format!("{nctx}.children[{cidx}] must be a string")));
                 };
-                for (cidx, cval) in children.iter().enumerate() {
-                    let CValue::Str(child_id) = cval else {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{nctx}.children[{cidx}] must be a string"),
-                        ));
-                    };
-                    if child_id == key {
-                        return Err(NorthStarError::new("NS-CONFIG", format!("{nctx} lists itself as a child")));
-                    }
-                    if !ids.contains(child_id) {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{nctx}.children[{cidx}] references missing node '{child_id}'"),
-                        ));
-                    }
-                    if parent_of_owned.insert(child_id.clone(), key.clone()).is_some() {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{ctx} node '{child_id}' has multiple parents (DAG disallowed)"),
-                        ));
-                    }
+                if child_id == key {
+                    return Err(NorthStarError::new("NS-CONFIG", format!("{nctx} lists itself as a child")));
+                }
+                if !ids.contains(child_id) {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("{nctx}.children[{cidx}] references missing node '{child_id}'"),
+                    ));
+                }
+                if parent_of_owned.insert(child_id.clone(), key.clone()).is_some() {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("{ctx} node '{child_id}' has multiple parents (DAG disallowed)"),
+                    ));
                 }
             }
         }
@@ -2009,20 +1994,20 @@ fn parse_a11y_gpui_debug(
         let name = opt_str_allow_empty(aria, "label", &format!("{nctx}.aria"))?.unwrap_or_default();
 
         let mut actions_mask = 0u32;
-        if let Some(oa) = aria.get("on_action") {
-            if !matches!(oa, CValue::Null) {
-                let CValue::Arr(a_arr) = oa else {
-                    return Err(NorthStarError::new("NS-CONFIG", format!("{nctx}.aria.on_action must be an array")));
+        if let Some(oa) = aria.get("on_action")
+            && !matches!(oa, CValue::Null)
+        {
+            let CValue::Arr(a_arr) = oa else {
+                return Err(NorthStarError::new("NS-CONFIG", format!("{nctx}.aria.on_action must be an array")));
+            };
+            for (aidx, aval) in a_arr.iter().enumerate() {
+                let CValue::Str(action_name) = aval else {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("{nctx}.aria.on_action[{aidx}] must be a string"),
+                    ));
                 };
-                for (aidx, aval) in a_arr.iter().enumerate() {
-                    let CValue::Str(action_name) = aval else {
-                        return Err(NorthStarError::new(
-                            "NS-CONFIG",
-                            format!("{nctx}.aria.on_action[{aidx}] must be a string"),
-                        ));
-                    };
-                    actions_mask |= parse_action_bit(action_name, false, &format!("{nctx}.aria.on_action[{aidx}]"))?;
-                }
+                actions_mask |= parse_action_bit(action_name, false, &format!("{nctx}.aria.on_action[{aidx}]"))?;
             }
         }
 
@@ -2089,20 +2074,20 @@ fn collect_gpui_aria_states(
     if let Some(s) = opt_non_empty_str(aria, "orientation", ctx)? {
         out.push(format!("orientation={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(aria, "value", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("value={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(aria, "value", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("value={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(aria, "role_description", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("role_desc={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(aria, "role_description", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("role_desc={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(aria, "description", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("desc={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(aria, "description", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("desc={s}"));
     }
     for opt_str_key in ["keyboard_shortcut", "access_key", "placeholder", "tooltip"] {
         let _ = opt_str_allow_empty(aria, opt_str_key, ctx)?;
@@ -2142,10 +2127,10 @@ fn parse_a11y_tree_update(
         }
     };
 
-    if let Some(tid) = root.get("treeId") {
-        if !matches!(tid, CValue::Null | CValue::Str(_)) {
-            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.treeId must be a string or null")));
-        }
+    if let Some(tid) = root.get("treeId")
+        && !matches!(tid, CValue::Null | CValue::Str(_))
+    {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.treeId must be a string or null")));
     }
 
     let focus_id = match root.get("focus") {
@@ -2280,14 +2265,14 @@ fn parse_a11y_tree_update(
         };
 
         let mut children = Vec::new();
-        if let Some(cval) = props.get("children") {
-            if !matches!(cval, CValue::Null) {
-                let CValue::Arr(carr) = cval else {
-                    return Err(NorthStarError::new("NS-CONFIG", format!("{pctx}.children must be an array")));
-                };
-                for (cidx, item) in carr.iter().enumerate() {
-                    children.push(parse_node_id(item, &format!("{pctx}.children[{cidx}]"))?);
-                }
+        if let Some(cval) = props.get("children")
+            && !matches!(cval, CValue::Null)
+        {
+            let CValue::Arr(carr) = cval else {
+                return Err(NorthStarError::new("NS-CONFIG", format!("{pctx}.children must be an array")));
+            };
+            for (cidx, item) in carr.iter().enumerate() {
+                children.push(parse_node_id(item, &format!("{pctx}.children[{cidx}]"))?);
             }
         }
 
@@ -2338,15 +2323,15 @@ fn parse_a11y_tree_update(
         });
     }
 
-    if let Some(rid) = &tree_root_id {
-        if !ids.contains(rid) {
-            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.tree.root references missing node '{rid}'")));
-        }
+    if let Some(rid) = &tree_root_id
+        && !ids.contains(rid)
+    {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.tree.root references missing node '{rid}'")));
     }
-    if let Some(fid) = &focus_id {
-        if !ids.contains(fid) {
-            return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.focus references missing node '{fid}'")));
-        }
+    if let Some(fid) = &focus_id
+        && !ids.contains(fid)
+    {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}.focus references missing node '{fid}'")));
     }
 
     let mut parent_of_owned: BTreeMap<String, String> = BTreeMap::new();
@@ -2354,13 +2339,13 @@ fn parse_a11y_tree_update(
 
     for rn in &raw_nodes {
         child_actions_by_parent.insert(rn.id.clone(), rn.child_actions_mask);
-        if let Some(ad) = &rn.active_descendant {
-            if !ids.contains(ad) {
-                return Err(NorthStarError::new(
-                    "NS-CONFIG",
-                    format!("{ctx} node '{}' activeDescendant references missing node '{ad}'", rn.id),
-                ));
-            }
+        if let Some(ad) = &rn.active_descendant
+            && !ids.contains(ad)
+        {
+            return Err(NorthStarError::new(
+                "NS-CONFIG",
+                format!("{ctx} node '{}' activeDescendant references missing node '{ad}'", rn.id),
+            ));
         }
         for child_id in &rn.children {
             if child_id == &rn.id {
@@ -2417,10 +2402,12 @@ fn parse_a11y_tree_update(
     // `activeDescendant`.
     let mut active_descendants: BTreeSet<String> = BTreeSet::new();
     for rn in &raw_nodes {
-        if let Some(ad) = &rn.active_descendant {
-            if !hidden_ids.contains(&rn.id) && !rn.disabled && focus_id.as_deref() == Some(rn.id.as_str()) {
-                active_descendants.insert(ad.clone());
-            }
+        if let Some(ad) = &rn.active_descendant
+            && !hidden_ids.contains(&rn.id)
+            && !rn.disabled
+            && focus_id.as_deref() == Some(rn.id.as_str())
+        {
+            active_descendants.insert(ad.clone());
         }
     }
 
@@ -2483,20 +2470,20 @@ fn collect_accesskit_prop_states(
     if let Some(s) = opt_non_empty_str(props, "orientation", ctx)? {
         out.push(format!("orientation={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(props, "value", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("value={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(props, "value", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("value={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(props, "stateDescription", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("state={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(props, "stateDescription", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("state={s}"));
     }
-    if let Some(s) = opt_str_allow_empty(props, "roleDescription", ctx)? {
-        if !s.trim().is_empty() {
-            out.push(format!("role_desc={s}"));
-        }
+    if let Some(s) = opt_str_allow_empty(props, "roleDescription", ctx)?
+        && !s.trim().is_empty()
+    {
+        out.push(format!("role_desc={s}"));
     }
     if let Some(s) = opt_non_empty_str(props, "sortDirection", ctx)? {
         out.push(format!("sort={s}"));
@@ -2511,15 +2498,15 @@ fn collect_accesskit_prop_states(
     push_opt_num_state(props, "columnCount", "cols", ctx, out)?;
 
     if !strict_camel {
-        if let Some(s) = opt_str_allow_empty(props, "state", ctx)? {
-            if !s.trim().is_empty() {
-                out.push(format!("state={s}"));
-            }
+        if let Some(s) = opt_str_allow_empty(props, "state", ctx)?
+            && !s.trim().is_empty()
+        {
+            out.push(format!("state={s}"));
         }
-        if let Some(s) = opt_str_allow_empty(props, "state_summary", ctx)? {
-            if !s.trim().is_empty() {
-                out.push(format!("state={s}"));
-            }
+        if let Some(s) = opt_str_allow_empty(props, "state_summary", ctx)?
+            && !s.trim().is_empty()
+        {
+            out.push(format!("state={s}"));
         }
         if let Some(s) = opt_non_empty_str(props, "sort_direction", ctx)? {
             out.push(format!("sort={s}"));
@@ -2543,14 +2530,14 @@ fn push_opt_num_state(
     ctx: &str,
     out: &mut Vec<String>,
 ) -> Result<(), NorthStarError> {
-    if let Some(v) = obj.get(key) {
-        if !matches!(v, CValue::Null) {
-            let n = expect_finite_f64(v, &format!("{ctx}.{key}"))?;
-            if n.fract() == 0.0 && n.abs() <= MAX_SAFE_JSON_INT {
-                out.push(format!("{prefix}={}", n as i64));
-            } else {
-                out.push(format!("{prefix}={n}"));
-            }
+    if let Some(v) = obj.get(key)
+        && !matches!(v, CValue::Null)
+    {
+        let n = expect_finite_f64(v, &format!("{ctx}.{key}"))?;
+        if n.fract() == 0.0 && n.abs() <= MAX_SAFE_JSON_INT {
+            out.push(format!("{prefix}={}", n as i64));
+        } else {
+            out.push(format!("{prefix}={n}"));
         }
     }
     Ok(())
@@ -2819,14 +2806,14 @@ fn normalize_a11y_role(raw: &str, allow_metrology: bool, ctx: &str) -> Result<St
         return Ok(raw.to_owned());
     }
     // Support camelCase AccessKit serde serialization (`treeItem` -> `TreeItem`).
-    if let Some(first) = raw.as_bytes().first() {
-        if first.is_ascii_lowercase() {
-            let mut pascal = String::with_capacity(raw.len());
-            pascal.push(first.to_ascii_uppercase() as char);
-            pascal.push_str(&raw[1..]);
-            if ACCESSKIT_ROLES.contains(&pascal.as_str()) {
-                return Ok(pascal);
-            }
+    if let Some(first) = raw.as_bytes().first()
+        && first.is_ascii_lowercase()
+    {
+        let mut pascal = String::with_capacity(raw.len());
+        pascal.push(first.to_ascii_uppercase() as char);
+        pascal.push_str(&raw[1..]);
+        if ACCESSKIT_ROLES.contains(&pascal.as_str()) {
+            return Ok(pascal);
         }
     }
     Err(NorthStarError::new("NS-CONFIG", format!("{ctx} unknown AccessKit role '{raw}'")))

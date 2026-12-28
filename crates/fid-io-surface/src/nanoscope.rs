@@ -158,10 +158,10 @@ pub fn parse_nanoscope(bytes: &[u8], options: &DecodeOptions, budget: &mut Budge
             let name = ascii(key.get(1..).unwrap_or_default(), at)?;
             budget.charge_alloc(160, at)?;
             // Sensitivities in other units are written in ways this reader does not need.
-            if let Ok(v) = value(raw, at) {
-                if sensitivities.insert(name, v).is_some() {
-                    return Err(IoError::Malformed { at, reason: "duplicate_header_field" }.into());
-                }
+            if let Ok(v) = value(raw, at)
+                && sensitivities.insert(name, v).is_some()
+            {
+                return Err(IoError::Malformed { at, reason: "duplicate_header_field" }.into());
             }
             continue;
         }

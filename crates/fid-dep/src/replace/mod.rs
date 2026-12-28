@@ -126,10 +126,10 @@ impl TreeElement {
         m.insert("metadata".to_owned(), CValue::Obj(self.metadata.clone()));
         m.insert("name".to_owned(), text(&self.name));
         m.insert("tags".to_owned(), CValue::Arr(self.tags.iter().map(|t| text(t)).collect()));
-        if let CValue::Obj(co) = &self.content {
-            if let Some(v) = co.get("value") {
-                m.insert("value".to_owned(), v.clone());
-            }
+        if let CValue::Obj(co) = &self.content
+            && let Some(v) = co.get("value")
+        {
+            m.insert("value".to_owned(), v.clone());
         }
         CValue::Obj(m)
     }
@@ -299,13 +299,13 @@ pub fn replace_input(
     }
 
     // REQ-007: replacement must have no dependents of its own.
-    if let Some(deps) = graph.dependents_of(&params.replacement) {
-        if !deps.is_empty() {
-            return Err(ReplaceError::ReplacementInUse {
-                replacement: params.replacement,
-                dependents: deps.iter().copied().collect(),
-            });
-        }
+    if let Some(deps) = graph.dependents_of(&params.replacement)
+        && !deps.is_empty()
+    {
+        return Err(ReplaceError::ReplacementInUse {
+            replacement: params.replacement,
+            dependents: deps.iter().copied().collect(),
+        });
     }
 
     let old_digest = target_el.content_digest()?;

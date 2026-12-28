@@ -1220,13 +1220,13 @@ impl Core<'_> {
         if header.hash != *entry_hash {
             return Err(JournalError::ChainInvalid("entry header hash differs from requested hash".into()));
         }
-        if let Some(branch) = expected_branch {
-            if header.branch != branch {
-                return Err(JournalError::ChainInvalid(format!(
-                    "entry {} is on branch {:?}, expected {:?}",
-                    header.hash, header.branch, branch
-                )));
-            }
+        if let Some(branch) = expected_branch
+            && header.branch != branch
+        {
+            return Err(JournalError::ChainInvalid(format!(
+                "entry {} is on branch {:?}, expected {:?}",
+                header.hash, header.branch, branch
+            )));
         }
         if !matches!(header.body, HeaderBody::Command(_)) {
             return Err(JournalError::ChainInvalid(format!(
@@ -1372,13 +1372,11 @@ impl Core<'_> {
                             }
                         }
                     }
-                    if let Ok(bname) = BranchName::parse(&header.branch) {
-                        if branches.get(bname.as_str()).is_some() {
-                            if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
+                    if let Ok(bname) = BranchName::parse(&header.branch)
+                        && branches.get(bname.as_str()).is_some()
+                            && let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
                                 return Ok(Err(JournalError::ChainInvalid(format!("entry {}: {e}", header.seq))));
                             }
-                        }
-                    }
                 }
                 Ok(Ok(branches))
             })
@@ -1541,10 +1539,10 @@ impl Core<'_> {
                 _ => return Ok(Err(JournalError::AppendFailed("sequence numbers exhausted".into()))),
             },
         };
-        if let Some(expected) = expected_prev {
-            if expected != prev {
-                return Ok(Err(JournalError::HeadMoved { expected, found: prev }));
-            }
+        if let Some(expected) = expected_prev
+            && expected != prev
+        {
+            return Ok(Err(JournalError::HeadMoved { expected, found: prev }));
         }
         let Some(at) = utc_instant(entry_utc) else {
             return Ok(Err(JournalError::Schema(format!(
@@ -1849,7 +1847,7 @@ fn load_verified_events(
     allow_detached: bool,
 ) -> Result<Option<Vec<CValue>>, JournalError> {
     let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
-    let [ref digest_s] = payload_refs else {
+    let [digest_s] = payload_refs else {
         return Err(bad("expected exactly one payload blob reference"));
     };
     let payload_digest = parse_digest(digest_s).ok_or_else(|| bad("payload reference is not a digest"))?;
@@ -1899,7 +1897,7 @@ fn load_verified_payload(
     const ALL_FIELDS: [Field; 6] =
         [Field::Identity, Field::OnBehalfOf, Field::Reason, Field::Args, Field::Events, Field::UpgradeIdentity];
     let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
-    let [ref digest_s] = payload_refs else {
+    let [digest_s] = payload_refs else {
         return Err(bad("expected exactly one payload blob reference"));
     };
     let payload_digest = parse_digest(digest_s).ok_or_else(|| bad("payload reference is not a digest"))?;

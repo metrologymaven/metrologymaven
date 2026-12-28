@@ -262,10 +262,10 @@ impl Requirement {
             let at = ["dimension", "limits", kind];
             lower = lower.or_else(|| amount(&mut rest, &[at[0], at[1], at[2], "min"]));
             upper = upper.or_else(|| amount(&mut rest, &[at[0], at[1], at[2], "max"]));
-            if lower.is_some() || upper.is_some() {
-                if let Some(CValue::Bool(size)) = take(&mut rest, &[at[0], at[1], at[2], "as_limits"]) {
-                    out.limits = Some(if size { "size" } else { "deviation" });
-                }
+            if (lower.is_some() || upper.is_some())
+                && let Some(CValue::Bool(size)) = take(&mut rest, &[at[0], at[1], at[2], "as_limits"])
+            {
+                out.limits = Some(if size { "size" } else { "deviation" });
             }
         }
 

@@ -683,10 +683,10 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
         }
         let inv = self.invs.remove(&id)?;
         self.by_key.remove(&inv.key);
-        if let Some(job) = inv.evidence.job {
-            if self.by_job.get(&job) == Some(&id) {
-                self.by_job.remove(&job);
-            }
+        if let Some(job) = inv.evidence.job
+            && self.by_job.get(&job) == Some(&id)
+        {
+            self.by_job.remove(&job);
         }
         match inv.state {
             State::Finished(r) => Some(*r),
@@ -888,10 +888,10 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
             return Err(TrackerError::Untrusted);
         }
         let job = inv.evidence.job.ok_or(TrackerError::NoJob)?;
-        if let State::Finished(r) = &inv.state {
-            if r.envelope.outcome != Outcome::NoReply {
-                return Err(TrackerError::AlreadyFinal);
-            }
+        if let State::Finished(r) = &inv.state
+            && r.envelope.outcome != Outcome::NoReply
+        {
+            return Err(TrackerError::AlreadyFinal);
         }
         let key = self.keys.next_key();
         let wait = if timeout > MAX_WAIT { MAX_WAIT } else { timeout };

@@ -538,19 +538,19 @@ impl SessionCatalog {
         let mut catalog = Self::from_projection(projection)?;
         let mut params_by_cmd: BTreeMap<String, CValue> = BTreeMap::new();
         let mut results_by_cmd: BTreeMap<String, CValue> = BTreeMap::new();
-        if let CValue::Obj(root) = manifest {
-            if let Some(CValue::Arr(cmds)) = root.get("commands") {
-                for cmd in cmds {
-                    let CValue::Obj(obj) = cmd else { continue };
-                    let Some(CValue::Str(id)) = obj.get("id") else { continue };
-                    let Some(major) = obj.get("major").and_then(manifest_major) else { continue };
-                    let key = format!("{id}@{major}");
-                    if let Some(schema @ CValue::Obj(_)) = obj.get("params_schema") {
-                        params_by_cmd.insert(key.clone(), schema.clone());
-                    }
-                    if let Some(schema @ CValue::Obj(_)) = obj.get("result_schema") {
-                        results_by_cmd.insert(key, schema.clone());
-                    }
+        if let CValue::Obj(root) = manifest
+            && let Some(CValue::Arr(cmds)) = root.get("commands")
+        {
+            for cmd in cmds {
+                let CValue::Obj(obj) = cmd else { continue };
+                let Some(CValue::Str(id)) = obj.get("id") else { continue };
+                let Some(major) = obj.get("major").and_then(manifest_major) else { continue };
+                let key = format!("{id}@{major}");
+                if let Some(schema @ CValue::Obj(_)) = obj.get("params_schema") {
+                    params_by_cmd.insert(key.clone(), schema.clone());
+                }
+                if let Some(schema @ CValue::Obj(_)) = obj.get("result_schema") {
+                    results_by_cmd.insert(key, schema.clone());
                 }
             }
         }
@@ -847,10 +847,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
         let mut enabled_tools = BTreeSet::new();
         for cmd in &profile.front_door {
-            if profile.served.contains(cmd) {
-                if let Some(name) = catalog.tool_name_for_command(cmd) {
-                    enabled_tools.insert(name.to_string());
-                }
+            if profile.served.contains(cmd)
+                && let Some(name) = catalog.tool_name_for_command(cmd)
+            {
+                enabled_tools.insert(name.to_string());
             }
         }
         let front_door_tools = enabled_tools.clone();
@@ -1276,15 +1276,15 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             write_canonical_line(out, &resp)?;
             return Ok(());
         }
-        if let Some(p) = params {
-            if !matches!(p, CValue::Obj(_)) {
-                let resp = error_response(Some(id), ERR_INVALID_PARAMS, "initialize params must be an object");
-                write_canonical_line(out, &resp)?;
-                return Ok(());
-            }
-            // Note (CORE.BUS.PRIN REQ-007, C6): `clientInfo` is untrusted display data and is
-            // intentionally never read for principal identity, role, approval, or branch.
+        if let Some(p) = params
+            && !matches!(p, CValue::Obj(_))
+        {
+            let resp = error_response(Some(id), ERR_INVALID_PARAMS, "initialize params must be an object");
+            write_canonical_line(out, &resp)?;
+            return Ok(());
         }
+        // Note (CORE.BUS.PRIN REQ-007, C6): `clientInfo` is untrusted display data and is
+        // intentionally never read for principal identity, role, approval, or branch.
 
         self.handshake = HandshakeState::AwaitingInitialized;
 
@@ -1322,12 +1322,12 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         params: Option<CValue>,
         out: &mut W,
     ) -> Result<(), SessionError> {
-        if let Some(p) = params {
-            if !matches!(p, CValue::Obj(_) | CValue::Null) {
-                let resp = error_response(Some(id), ERR_INVALID_PARAMS, "ping params must be an object");
-                write_canonical_line(out, &resp)?;
-                return Ok(());
-            }
+        if let Some(p) = params
+            && !matches!(p, CValue::Obj(_) | CValue::Null)
+        {
+            let resp = error_response(Some(id), ERR_INVALID_PARAMS, "ping params must be an object");
+            write_canonical_line(out, &resp)?;
+            return Ok(());
         }
         let resp = ok_response(id, CValue::Obj(BTreeMap::new()));
         write_canonical_line(out, &resp)?;
@@ -1349,12 +1349,12 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             match p {
                 CValue::Null => {}
                 CValue::Obj(obj) => {
-                    if let Some(cursor) = obj.get("cursor") {
-                        if !matches!(cursor, CValue::Null) {
-                            let resp = error_response(Some(id), ERR_INVALID_PARAMS, "invalid cursor");
-                            write_canonical_line(out, &resp)?;
-                            return Ok(());
-                        }
+                    if let Some(cursor) = obj.get("cursor")
+                        && !matches!(cursor, CValue::Null)
+                    {
+                        let resp = error_response(Some(id), ERR_INVALID_PARAMS, "invalid cursor");
+                        write_canonical_line(out, &resp)?;
+                        return Ok(());
                     }
                 }
                 _ => {
@@ -2020,10 +2020,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
             // Report final state via progress notification when cancellation was requested and
             // the client supplied a progress token (REQ-AUTO.MCP.SESS-004).
-            if job.cancel_requested {
-                if let Some(ref tok) = job.progress_token {
-                    write_progress_notification(out, tok, job.last_progress, report.envelope.outcome.as_str())?;
-                }
+            if job.cancel_requested
+                && let Some(ref tok) = job.progress_token
+            {
+                write_progress_notification(out, tok, job.last_progress, report.envelope.outcome.as_str())?;
             }
 
             self.push_job_report(CompletedJob {
@@ -2044,10 +2044,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 self.active_req_to_inv.remove(&job.req_id);
                 let envelope = self.honest_unfinished_envelope(inv_id, job.command.as_str());
                 self.abandoned_invs.insert(inv_id);
-                if job.cancel_requested {
-                    if let Some(ref tok) = job.progress_token {
-                        write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
-                    }
+                if job.cancel_requested
+                    && let Some(ref tok) = job.progress_token
+                {
+                    write_progress_notification(out, tok, job.last_progress, envelope.outcome.as_str())?;
                 }
                 self.push_job_report(CompletedJob {
                     request_id: job.req_id,
@@ -2135,10 +2135,10 @@ impl LocalDisclosure {
 }
 
 fn effective_disclosure_result_schema(entry: &CatalogEntry) -> Option<CValue> {
-    if let Some(schema @ CValue::Obj(map)) = &entry.result_schema {
-        if map.contains_key("properties") {
-            return Some(schema.clone());
-        }
+    if let Some(schema @ CValue::Obj(map)) = &entry.result_schema
+        && map.contains_key("properties")
+    {
+        return Some(schema.clone());
     }
     default_result_schema(entry.tool.command.as_str()).or_else(|| entry.result_schema.clone())
 }
@@ -2155,7 +2155,7 @@ fn strip_outer_invoke_readonly_args(raw_args: &CValue, outer_schema: &CValue) ->
         }
     }
     let (mut cleaned, warnings) = strip_override_args_for_schema(&CValue::Obj(outer_without_args), Some(outer_schema));
-    if let (Some(inner), CValue::Obj(ref mut cleaned_map)) = (raw_inner, &mut cleaned) {
+    if let (Some(inner), CValue::Obj(cleaned_map)) = (raw_inner, &mut cleaned) {
         cleaned_map.insert("args".to_string(), inner);
     }
     (cleaned, warnings)

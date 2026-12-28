@@ -340,10 +340,11 @@ pub fn list_templates_with_limit(
         // export roots always go through `resolve_root_folders` and fail with `policy/bad_root`
         // before any FS call, while non-JSON import roots fail with `policy/extension_refused`
         // before opening the directory (consistent with multi-root listing and D-058).
-        if let Some(root) = RootId::new(root_id).and_then(|id| roots.get(&id)) {
-            if root.kind() == RootKind::Import && !root_allows_json(root) {
-                return Err(extension_refused_err());
-            }
+        if let Some(root) = RootId::new(root_id).and_then(|id| roots.get(&id))
+            && root.kind() == RootKind::Import
+            && !root_allows_json(root)
+        {
+            return Err(extension_refused_err());
         }
         let rf = resolve_root_folders(&def, root_id, roots)?;
         unnamed_folders = match scan_root_folders(&rf, cancel, &mut templates, max_templates) {

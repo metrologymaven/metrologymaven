@@ -755,18 +755,18 @@ impl Exp32 {
         for i in 0..self.len {
             let s = two_sum(q, self.get(i));
             q = s.hi;
-            if s.lo != 0.0 {
-                if let Some(slot) = out.get_mut(out_len) {
-                    *slot = s.lo;
-                    out_len += 1;
-                }
-            }
-        }
-        if q != 0.0 {
-            if let Some(slot) = out.get_mut(out_len) {
-                *slot = q;
+            if s.lo != 0.0
+                && let Some(slot) = out.get_mut(out_len)
+            {
+                *slot = s.lo;
                 out_len += 1;
             }
+        }
+        if q != 0.0
+            && let Some(slot) = out.get_mut(out_len)
+        {
+            *slot = q;
+            out_len += 1;
         }
         self.limbs = out;
         self.len = out_len;
@@ -809,19 +809,19 @@ impl Exp32 {
         for j in (bottom + 1)..m {
             let hj = tmp.get(j).copied().unwrap_or(0.0);
             let s = two_sum(hj, q2);
-            if s.lo != 0.0 {
-                if let Some(slot) = out.get_mut(top) {
-                    *slot = s.lo;
-                    top += 1;
-                }
+            if s.lo != 0.0
+                && let Some(slot) = out.get_mut(top)
+            {
+                *slot = s.lo;
+                top += 1;
             }
             q2 = s.hi;
         }
-        if q2 != 0.0 {
-            if let Some(slot) = out.get_mut(top) {
-                *slot = q2;
-                top += 1;
-            }
+        if q2 != 0.0
+            && let Some(slot) = out.get_mut(top)
+        {
+            *slot = q2;
+            top += 1;
         }
         self.limbs = out;
         self.len = top;

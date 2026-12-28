@@ -181,8 +181,7 @@ pub fn transcription_changes(project: Uuid, command: &str, body: &V) -> Result<C
     let mut documents = Vec::with_capacity(keys.len());
     let mut seen = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    for ((key, id), pair) in keys.iter().zip(&record.entities).zip(events.chunks_exact(2)) {
-        let [created, set] = pair else { return Err(bad()) };
+    for ((key, id), [created, set]) in keys.iter().zip(&record.entities).zip(events.as_chunks::<2>().0) {
         let name = string(key)?;
         let value = values.get(name).ok_or_else(bad)?;
         let hash = digest(value)?;

@@ -791,15 +791,15 @@ fn write_data_value(out: &mut Vec<u8>, dv: &OpcDataValue) -> Result<(), Telemetr
     if dv.server_picoseconds.is_some() && dv.server_timestamp_ns.is_none() {
         return Err(TelemetryError::InvalidWireEncoding { reason: "picoseconds_without_timestamp", offset: out.len() });
     }
-    if let Some(ps) = dv.source_picoseconds {
-        if ps > 9_999 {
-            return Err(TelemetryError::InvalidWireEncoding { reason: "picoseconds_out_of_range", offset: out.len() });
-        }
+    if let Some(ps) = dv.source_picoseconds
+        && ps > 9_999
+    {
+        return Err(TelemetryError::InvalidWireEncoding { reason: "picoseconds_out_of_range", offset: out.len() });
     }
-    if let Some(ps) = dv.server_picoseconds {
-        if ps > 9_999 {
-            return Err(TelemetryError::InvalidWireEncoding { reason: "picoseconds_out_of_range", offset: out.len() });
-        }
+    if let Some(ps) = dv.server_picoseconds
+        && ps > 9_999
+    {
+        return Err(TelemetryError::InvalidWireEncoding { reason: "picoseconds_out_of_range", offset: out.len() });
     }
     let mut mask: u8 = 0;
     if dv.value.is_some() {

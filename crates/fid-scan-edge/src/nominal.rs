@@ -1030,10 +1030,10 @@ pub fn stations(edge: &NominalEdge, spacing: f64, resolver: &dyn CadResolver) ->
         }
         // The piece holding s: the last start at or before s, or the next one within tol.
         let mut k = starts.partition_point(|&a| a <= s).saturating_sub(1);
-        if let Some(&next) = starts.get(k + 1) {
-            if next - s <= tol {
-                k += 1;
-            }
+        if let Some(&next) = starts.get(k + 1)
+            && next - s <= tol
+        {
+            k += 1;
         }
         let (piece, (panels, len), start) = match (pieces.get(k), tables.get(k), starts.get(k)) {
             (Some(p), Some(t), Some(a)) => (p, t, *a),

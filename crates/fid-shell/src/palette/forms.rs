@@ -1217,25 +1217,25 @@ fn check_numeric_bounds_exact(
 ) -> Result<(), DecimalBoundError> {
     let mag = ExactSiMag::from_decimal(dec, factor).ok_or(DecimalBoundError::SiRangeOverflow)?;
     mag.check_finite_si_range()?;
-    if let Some(min) = bounds.minimum {
-        if cmp_rounded_si_to_f64_bound(dec.negative, &mag, min) == Some(Ordering::Less) {
-            return Err(DecimalBoundError::OutOfBounds);
-        }
+    if let Some(min) = bounds.minimum
+        && cmp_rounded_si_to_f64_bound(dec.negative, &mag, min) == Some(Ordering::Less)
+    {
+        return Err(DecimalBoundError::OutOfBounds);
     }
-    if let Some(emin) = bounds.exclusive_minimum {
-        if !matches!(cmp_rounded_si_to_f64_bound(dec.negative, &mag, emin), Some(Ordering::Greater)) {
-            return Err(DecimalBoundError::OutOfBounds);
-        }
+    if let Some(emin) = bounds.exclusive_minimum
+        && !matches!(cmp_rounded_si_to_f64_bound(dec.negative, &mag, emin), Some(Ordering::Greater))
+    {
+        return Err(DecimalBoundError::OutOfBounds);
     }
-    if let Some(max) = bounds.maximum {
-        if cmp_rounded_si_to_f64_bound(dec.negative, &mag, max) == Some(Ordering::Greater) {
-            return Err(DecimalBoundError::OutOfBounds);
-        }
+    if let Some(max) = bounds.maximum
+        && cmp_rounded_si_to_f64_bound(dec.negative, &mag, max) == Some(Ordering::Greater)
+    {
+        return Err(DecimalBoundError::OutOfBounds);
     }
-    if let Some(emax) = bounds.exclusive_maximum {
-        if !matches!(cmp_rounded_si_to_f64_bound(dec.negative, &mag, emax), Some(Ordering::Less)) {
-            return Err(DecimalBoundError::OutOfBounds);
-        }
+    if let Some(emax) = bounds.exclusive_maximum
+        && !matches!(cmp_rounded_si_to_f64_bound(dec.negative, &mag, emax), Some(Ordering::Less))
+    {
+        return Err(DecimalBoundError::OutOfBounds);
     }
     if !bounds.multiple_of.is_empty() {
         let bits = mag.to_rounded_f64_bits(dec.negative)?;
@@ -1511,7 +1511,7 @@ fn fmt_num(b: &[u8]) -> Option<u32> {
 }
 
 fn fmt_is_leap(y: u32) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
 fn fmt_date(b: &[u8]) -> bool {
@@ -1607,10 +1607,10 @@ fn fmt_duration(b: &[u8]) -> bool {
     if !date_part.is_empty() && !parse_dur_components(date_part, b"YMD") {
         return false;
     }
-    if let Some(tp) = time_part {
-        if tp.is_empty() || !parse_dur_components(tp, b"HMS") {
-            return false;
-        }
+    if let Some(tp) = time_part
+        && (tp.is_empty() || !parse_dur_components(tp, b"HMS"))
+    {
+        return false;
     }
     true
 }
@@ -2025,14 +2025,15 @@ impl FormSpec {
         }
         let root = *compiler.compile_node(schema, root_site, &mut refs)?;
         // Root `false` schema is explicitly unsupported.
-        if matches!(root.kind, FieldKind::Unsupported { .. }) && compiler.unsupported.is_empty() {
-            if let FieldKind::Unsupported { pointer, construct, reason } = &root.kind {
-                compiler.unsupported.push(UnsupportedConstruct {
-                    pointer: pointer.clone(),
-                    construct: construct.clone(),
-                    reason: reason.clone(),
-                });
-            }
+        if matches!(root.kind, FieldKind::Unsupported { .. })
+            && compiler.unsupported.is_empty()
+            && let FieldKind::Unsupported { pointer, construct, reason } = &root.kind
+        {
+            compiler.unsupported.push(UnsupportedConstruct {
+                pointer: pointer.clone(),
+                construct: construct.clone(),
+                reason: reason.clone(),
+            });
         }
         let unsupported = compiler.unsupported;
         let total_fields = compiler.field_count;
@@ -2096,10 +2097,10 @@ fn step_field_spec<'a>(spec: &'a FormFieldSpec, seg: &str) -> Option<&'a FormFie
         }
         FieldKind::Map { value_spec, .. } => Some(value_spec.as_ref()),
         FieldKind::Array { item_spec, prefix_items, .. } => {
-            if let Ok(idx) = seg.parse::<usize>() {
-                if let Some(pf) = prefix_items.get(idx) {
-                    return Some(pf);
-                }
+            if let Ok(idx) = seg.parse::<usize>()
+                && let Some(pf) = prefix_items.get(idx)
+            {
+                return Some(pf);
             }
             item_spec.as_deref()
         }
@@ -2442,11 +2443,11 @@ impl<'a> SchemaCompiler<'a> {
                 let _ = self.record_unsupported(&ptr, "type", "unsupported or malformed JSON Schema `type`");
             }
         }
-        if let Some(mval) = obj.get("multipleOf") {
-            if !extract_f64(Some(mval)).is_some_and(|m| m > 0.0) {
-                let ptr = format_schema_pointer(path);
-                let _ = self.record_unsupported(&ptr, "multipleOf", "multipleOf must be a positive finite number");
-            }
+        if let Some(mval) = obj.get("multipleOf")
+            && !extract_f64(Some(mval)).is_some_and(|m| m > 0.0)
+        {
+            let ptr = format_schema_pointer(path);
+            let _ = self.record_unsupported(&ptr, "multipleOf", "multipleOf must be a positive finite number");
         }
         self.audit_project_annotations(obj, path);
 
@@ -3063,32 +3064,30 @@ impl<'a> SchemaCompiler<'a> {
             || obj.contains_key("properties")
             || obj.contains_key("additionalProperties")
             || obj.contains_key("patternProperties");
-        if !has_object_shape {
-            if let Some(CValue::Arr(branches)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
-                let union_kind = if obj.contains_key("oneOf") { UnionKind::OneOf } else { UnionKind::AnyOf };
-                let kw = if union_kind == UnionKind::OneOf { "oneOf" } else { "anyOf" };
-                let branch_ptr = |i: usize| format!("{pointer}/{kw}/{i}");
-                let shape = match branches.as_slice() {
-                    [] => {
-                        field.kind = self.record_unsupported(pointer, kw, "combinator must have at least one branch");
-                        Shape::Leaf
-                    }
-                    // Detect 2-branch nullable `[T, {"type": "null"}]`!
-                    [a, b] if is_null_only_schema(a) != is_null_only_schema(b) => {
-                        let (i, branch) = if is_null_only_schema(a) { (1, b) } else { (0, a) };
-                        Shape::Nullable { schema: branch.clone(), pointer: branch_ptr(i) }
-                    }
-                    all => {
-                        let branch = |(i, schema): (usize, &CValue)| UnionBranch {
-                            label: derive_variant_label(schema, i),
-                            pointer: branch_ptr(i),
-                            schema: schema.clone(),
-                        };
-                        Shape::Union { union_kind, branches: all.iter().enumerate().map(branch).collect() }
-                    }
-                };
-                return Ok(Opened::Field(field, shape));
-            }
+        if !has_object_shape && let Some(CValue::Arr(branches)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
+            let union_kind = if obj.contains_key("oneOf") { UnionKind::OneOf } else { UnionKind::AnyOf };
+            let kw = if union_kind == UnionKind::OneOf { "oneOf" } else { "anyOf" };
+            let branch_ptr = |i: usize| format!("{pointer}/{kw}/{i}");
+            let shape = match branches.as_slice() {
+                [] => {
+                    field.kind = self.record_unsupported(pointer, kw, "combinator must have at least one branch");
+                    Shape::Leaf
+                }
+                // Detect 2-branch nullable `[T, {"type": "null"}]`!
+                [a, b] if is_null_only_schema(a) != is_null_only_schema(b) => {
+                    let (i, branch) = if is_null_only_schema(a) { (1, b) } else { (0, a) };
+                    Shape::Nullable { schema: branch.clone(), pointer: branch_ptr(i) }
+                }
+                all => {
+                    let branch = |(i, schema): (usize, &CValue)| UnionBranch {
+                        label: derive_variant_label(schema, i),
+                        pointer: branch_ptr(i),
+                        schema: schema.clone(),
+                    };
+                    Shape::Union { union_kind, branches: all.iter().enumerate().map(branch).collect() }
+                }
+            };
+            return Ok(Opened::Field(field, shape));
         }
 
         // 9. Determine effective JSON Schema type.
@@ -3810,12 +3809,12 @@ fn extract_combinator_required(val: Option<&CValue>) -> Vec<Vec<String>> {
     };
     let mut out = Vec::new();
     for br in branches {
-        if is_required_only_object_branch(br) {
-            if let CValue::Obj(m) = br {
-                let req = extract_string_array(m.get("required"));
-                if !req.is_empty() {
-                    out.push(req);
-                }
+        if is_required_only_object_branch(br)
+            && let CValue::Obj(m) = br
+        {
+            let req = extract_string_array(m.get("required"));
+            if !req.is_empty() {
+                out.push(req);
             }
         }
     }
@@ -4449,10 +4448,10 @@ fn check_object(kind: &FieldKind, out: &BTreeMap<String, CValue>, path: &str, cx
         .filter(|(trigger, _)| out.contains_key(*trigger))
         .flat_map(|(_, deps)| deps)
         .collect();
-    if let Some(cond) = conditional.as_deref() {
-        if let Some(matches_if) = simple_if_matches(&cond.if_schema, out) {
-            missing.extend(if matches_if { &cond.then_required } else { &cond.else_required });
-        }
+    if let Some(cond) = conditional.as_deref()
+        && let Some(matches_if) = simple_if_matches(&cond.if_schema, out)
+    {
+        missing.extend(if matches_if { &cond.then_required } else { &cond.else_required });
     }
     for dep in missing {
         if !out.contains_key(dep) {
@@ -4988,21 +4987,21 @@ impl CommandForm {
         let final_payload = payload.unwrap_or_else(|| CValue::Obj(BTreeMap::new()));
 
         // Run optional live form-time FPL precondition evaluator (e.g. `params.tolerance > 0`).
-        if let (Some(eval), Some(def)) = (precond_eval, self.spec.command_def.as_ref()) {
-            if let Err(failure) = eval.evaluate_with_params(def, &final_payload) {
-                let err = match failure {
-                    PreconditionFailure::Unsatisfied { message_key } => {
-                        let resolved = resolve_precondition_text(&message_key, ui_text);
-                        make_precondition_error(message_key, resolved, ui_text)
-                    }
-                    PreconditionFailure::Error(pe) => {
-                        let detail = sanitize_untrusted_text(&pe.to_string());
-                        make_precondition_error(pe.code().to_string(), detail, ui_text)
-                    }
-                };
-                self.form_errors.push(err.clone());
-                return Err(vec![err]);
-            }
+        if let (Some(eval), Some(def)) = (precond_eval, self.spec.command_def.as_ref())
+            && let Err(failure) = eval.evaluate_with_params(def, &final_payload)
+        {
+            let err = match failure {
+                PreconditionFailure::Unsatisfied { message_key } => {
+                    let resolved = resolve_precondition_text(&message_key, ui_text);
+                    make_precondition_error(message_key, resolved, ui_text)
+                }
+                PreconditionFailure::Error(pe) => {
+                    let detail = sanitize_untrusted_text(&pe.to_string());
+                    make_precondition_error(pe.code().to_string(), detail, ui_text)
+                }
+            };
+            self.form_errors.push(err.clone());
+            return Err(vec![err]);
         }
 
         self.last_validated_valid = true;
@@ -5066,12 +5065,12 @@ impl CommandForm {
                 let code_s = sanitize_untrusted_text(body.code.as_str());
                 let clean_msg = sanitize_untrusted_text(&body.message);
                 let mut field_ptr: Option<String> = None;
-                if let Some(CValue::Obj(details)) = &body.details {
-                    if let Some(CValue::Str(ptr)) = details.get("pointer") {
-                        let stripped = ptr.trim_start_matches('/').to_string();
-                        if !stripped.is_empty() && self.spec.field_at(&stripped).is_some() {
-                            field_ptr = Some(stripped);
-                        }
+                if let Some(CValue::Obj(details)) = &body.details
+                    && let Some(CValue::Str(ptr)) = details.get("pointer")
+                {
+                    let stripped = ptr.trim_start_matches('/').to_string();
+                    if !stripped.is_empty() && self.spec.field_at(&stripped).is_some() {
+                        field_ptr = Some(stripped);
                     }
                 }
                 (code_s, clean_msg, field_ptr)
@@ -5486,15 +5485,15 @@ impl CommandForm {
                     return None;
                 }
                 let known_kind = kind.as_deref().or_else(|| selection_kinds.get(entity_id).map(String::as_str));
-                if let (Some(want), Some(actual)) = (*target, known_kind) {
-                    if !want.matches_kind(actual) {
-                        errors.push(make_validation_error(
-                            path,
-                            FormValidationKind::BadEntityRef { expected_kind: want.as_str().to_string() },
-                            ui_text,
-                        ));
-                        return None;
-                    }
+                if let (Some(want), Some(actual)) = (*target, known_kind)
+                    && !want.matches_kind(actual)
+                {
+                    errors.push(make_validation_error(
+                        path,
+                        FormValidationKind::BadEntityRef { expected_kind: want.as_str().to_string() },
+                        ui_text,
+                    ));
+                    return None;
                 }
                 Some(CValue::Str(entity_id.to_string()))
             }
@@ -5523,15 +5522,15 @@ impl CommandForm {
                         return None;
                     }
                     let known_kind = ekind.as_deref().or_else(|| selection_kinds.get(eid).map(String::as_str));
-                    if let (Some(want), Some(actual)) = (*target, known_kind) {
-                        if !want.matches_kind(actual) {
-                            errors.push(make_validation_error(
-                                path,
-                                FormValidationKind::BadEntityRef { expected_kind: want.as_str().to_string() },
-                                ui_text,
-                            ));
-                            return None;
-                        }
+                    if let (Some(want), Some(actual)) = (*target, known_kind)
+                        && !want.matches_kind(actual)
+                    {
+                        errors.push(make_validation_error(
+                            path,
+                            FormValidationKind::BadEntityRef { expected_kind: want.as_str().to_string() },
+                            ui_text,
+                        ));
+                        return None;
                     }
                     if *unique_items && !seen.insert(eid.as_str()) {
                         errors.push(make_validation_error(path, FormValidationKind::OutOfBounds, ui_text));
@@ -5576,15 +5575,15 @@ impl CommandForm {
                     errors.push(make_validation_error(path, FormValidationKind::StringLength, ui_text));
                     return None;
                 }
-                if let Some(fmt) = constraints.format {
-                    if !fmt.check(s) {
-                        errors.push(make_validation_error(
-                            path,
-                            FormValidationKind::InvalidFormat { format: fmt.as_str().to_string() },
-                            ui_text,
-                        ));
-                        return None;
-                    }
+                if let Some(fmt) = constraints.format
+                    && !fmt.check(s)
+                {
+                    errors.push(make_validation_error(
+                        path,
+                        FormValidationKind::InvalidFormat { format: fmt.as_str().to_string() },
+                        ui_text,
+                    ));
+                    return None;
                 }
                 Some(CValue::Str(s.clone()))
             }
@@ -5712,22 +5711,22 @@ impl CommandForm {
             || !aux.map_keys.is_empty()
         {
             ui.with_scope("ctrl", |ui| {
-                if !aux.picks.is_empty() {
-                    if let Ok(pick_msg) = MessageId::parse(MSG_FORM_PICK_SELECTION) {
-                        ui.with_scope("pick", |ui| {
-                            ui.with_scope(cmd_scope, |ui| {
-                                let mut seen_picks: BTreeSet<Vec<String>> = BTreeSet::new();
-                                for segs in &aux.picks {
-                                    if !seen_picks.insert(sanitized_clamped_segs(segs)) {
-                                        continue;
-                                    }
-                                    with_nested_scopes(ui, segs, |ui, leaf| {
-                                        ui.ax_action(leaf, pick_msg.clone(), self.spec.command.clone(), "pick");
-                                    });
+                if !aux.picks.is_empty()
+                    && let Ok(pick_msg) = MessageId::parse(MSG_FORM_PICK_SELECTION)
+                {
+                    ui.with_scope("pick", |ui| {
+                        ui.with_scope(cmd_scope, |ui| {
+                            let mut seen_picks: BTreeSet<Vec<String>> = BTreeSet::new();
+                            for segs in &aux.picks {
+                                if !seen_picks.insert(sanitized_clamped_segs(segs)) {
+                                    continue;
                                 }
-                            });
+                                with_nested_scopes(ui, segs, |ui, leaf| {
+                                    ui.ax_action(leaf, pick_msg.clone(), self.spec.command.clone(), "pick");
+                                });
+                            }
                         });
-                    }
+                    });
                 }
                 if !aux.variants.is_empty() {
                     ui.with_scope("variant", |ui| {
@@ -5763,61 +5762,61 @@ impl CommandForm {
                         });
                     });
                 }
-                if !aux.map_keys.is_empty() {
-                    if let Ok(kmid) = MessageId::parse(MSG_FORM_KEY_LABEL) {
-                        ui.with_scope("map_key", |ui| {
-                            ui.with_scope(cmd_scope, |ui| {
-                                let mut seen_map_keys: BTreeSet<Vec<String>> = BTreeSet::new();
-                                for (segs, idx) in &aux.map_keys {
-                                    let mut full = segs.clone();
-                                    full.push(idx.to_string());
-                                    if !seen_map_keys.insert(sanitized_clamped_segs(&full)) {
-                                        continue;
-                                    }
-                                    let k_lbl = ui.message(&kmid, &Args::empty());
-                                    with_nested_scopes(ui, &full, |ui, leaf| {
-                                        ui.text(leaf, k_lbl, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
-                                    });
+                if !aux.map_keys.is_empty()
+                    && let Ok(kmid) = MessageId::parse(MSG_FORM_KEY_LABEL)
+                {
+                    ui.with_scope("map_key", |ui| {
+                        ui.with_scope(cmd_scope, |ui| {
+                            let mut seen_map_keys: BTreeSet<Vec<String>> = BTreeSet::new();
+                            for (segs, idx) in &aux.map_keys {
+                                let mut full = segs.clone();
+                                full.push(idx.to_string());
+                                if !seen_map_keys.insert(sanitized_clamped_segs(&full)) {
+                                    continue;
                                 }
-                            });
+                                let k_lbl = ui.message(&kmid, &Args::empty());
+                                with_nested_scopes(ui, &full, |ui, leaf| {
+                                    ui.text(leaf, k_lbl, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
+                                });
+                            }
                         });
-                    }
+                    });
                 }
-                if !aux.adds.is_empty() {
-                    if let Ok(add_msg) = MessageId::parse(MSG_FORM_ADD_ITEM) {
-                        ui.with_scope("add", |ui| {
-                            ui.with_scope(cmd_scope, |ui| {
-                                let mut seen_adds: BTreeSet<Vec<String>> = BTreeSet::new();
-                                for segs in &aux.adds {
-                                    if !seen_adds.insert(sanitized_clamped_segs(segs)) {
-                                        continue;
-                                    }
-                                    with_nested_scopes(ui, segs, |ui, leaf| {
-                                        ui.ax_action(leaf, add_msg.clone(), self.spec.command.clone(), "add");
-                                    });
+                if !aux.adds.is_empty()
+                    && let Ok(add_msg) = MessageId::parse(MSG_FORM_ADD_ITEM)
+                {
+                    ui.with_scope("add", |ui| {
+                        ui.with_scope(cmd_scope, |ui| {
+                            let mut seen_adds: BTreeSet<Vec<String>> = BTreeSet::new();
+                            for segs in &aux.adds {
+                                if !seen_adds.insert(sanitized_clamped_segs(segs)) {
+                                    continue;
                                 }
-                            });
+                                with_nested_scopes(ui, segs, |ui, leaf| {
+                                    ui.ax_action(leaf, add_msg.clone(), self.spec.command.clone(), "add");
+                                });
+                            }
                         });
-                    }
+                    });
                 }
-                if !aux.removes.is_empty() {
-                    if let Ok(rm_msg) = MessageId::parse(MSG_FORM_REMOVE_ITEM) {
-                        ui.with_scope("remove", |ui| {
-                            ui.with_scope(cmd_scope, |ui| {
-                                let mut seen_removes: BTreeSet<Vec<String>> = BTreeSet::new();
-                                for (segs, idx) in &aux.removes {
-                                    let mut full = segs.clone();
-                                    full.push(idx.to_string());
-                                    if !seen_removes.insert(sanitized_clamped_segs(&full)) {
-                                        continue;
-                                    }
-                                    with_nested_scopes(ui, &full, |ui, leaf| {
-                                        ui.ax_action(leaf, rm_msg.clone(), self.spec.command.clone(), "remove");
-                                    });
+                if !aux.removes.is_empty()
+                    && let Ok(rm_msg) = MessageId::parse(MSG_FORM_REMOVE_ITEM)
+                {
+                    ui.with_scope("remove", |ui| {
+                        ui.with_scope(cmd_scope, |ui| {
+                            let mut seen_removes: BTreeSet<Vec<String>> = BTreeSet::new();
+                            for (segs, idx) in &aux.removes {
+                                let mut full = segs.clone();
+                                full.push(idx.to_string());
+                                if !seen_removes.insert(sanitized_clamped_segs(&full)) {
+                                    continue;
                                 }
-                            });
+                                with_nested_scopes(ui, &full, |ui, leaf| {
+                                    ui.ax_action(leaf, rm_msg.clone(), self.spec.command.clone(), "remove");
+                                });
+                            }
                         });
-                    }
+                    });
                 }
             });
         }
@@ -5854,10 +5853,11 @@ impl CommandForm {
             (&spec.kind, value),
             (FieldKind::Union { variants, .. }, FieldValue::Union { active, .. }) if variants.get(*active).is_some()
         );
-        if let Some(err) = field_err {
-            if !segs.is_empty() && !will_recurse_same_scope {
-                aux.errors.push((segs.to_vec(), err));
-            }
+        if let Some(err) = field_err
+            && !segs.is_empty()
+            && !will_recurse_same_scope
+        {
+            aux.errors.push((segs.to_vec(), err));
         }
 
         // Top-level root object (or root union) renders its children directly under `<panel>/<cmd>/<prop>`!
@@ -6464,10 +6464,10 @@ fn render_canonical_numeric_for_display(rules: &LocaleRules, text: &str) -> Opti
     if parse_canonical_decimal(text).is_err() {
         return None;
     }
-    if let Some(unsigned) = text.strip_prefix('+') {
-        if let Ok(formatted) = rules.render_canonical(unsigned) {
-            return Some(format!("+{formatted}"));
-        }
+    if let Some(unsigned) = text.strip_prefix('+')
+        && let Ok(formatted) = rules.render_canonical(unsigned)
+    {
+        return Some(format!("+{formatted}"));
     }
     let exp_pos = text.find(['e', 'E'])?;
     let (mantissa, exp_part) = text.split_at(exp_pos);
@@ -6674,13 +6674,11 @@ fn resolve_label_or_fallback(ui: &PanelUi, id: &MessageId, fallback: &str) -> Lo
 }
 
 fn format_unit_hint(ui: &PanelUi, unit: &str, si_unit: &str) -> String {
-    if unit != si_unit && !si_unit.is_empty() {
-        if let Ok(mid) = MessageId::parse(MSG_FORM_SI_UNIT_HINT) {
-            return ui
-                .message(&mid, &Args::new().with_text("unit", unit).with_text("si", si_unit))
-                .as_str()
-                .to_string();
-        }
+    if unit != si_unit
+        && !si_unit.is_empty()
+        && let Ok(mid) = MessageId::parse(MSG_FORM_SI_UNIT_HINT)
+    {
+        return ui.message(&mid, &Args::new().with_text("unit", unit).with_text("si", si_unit)).as_str().to_string();
     }
     if let Ok(mid) = MessageId::parse(MSG_FORM_UNIT_ONLY_HINT) {
         return ui.message(&mid, &Args::new().with_text("unit", unit)).as_str().to_string();

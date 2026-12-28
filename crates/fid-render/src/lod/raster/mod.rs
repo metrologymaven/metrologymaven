@@ -137,14 +137,13 @@ impl PointPass {
                 !lut.is_empty() && self.chunk.points.iter().all(|p| ((p.0[2] & 65535) as usize) < lut.len())
             }
         };
-        if let Material::Continuous { palette, range, values } = &self.material {
-            if values.len() != n
+        if let Material::Continuous { palette, range, values } = &self.material
+            && (values.len() != n
                 || palette.len() < 5
                 || range[1] <= range[0]
-                || range.iter().chain(values).any(|v| !v.is_finite())
-            {
-                return Err(Error::InvalidInput);
-            }
+                || range.iter().chain(values).any(|v| !v.is_finite()))
+        {
+            return Err(Error::InvalidInput);
         }
         if !valid
             || n == 0
@@ -167,10 +166,10 @@ impl PointPass {
         self.validate_cpu()?;
         let n = self.chunk.points.len();
         let limit = graph.device().limits();
-        if let Material::Stepped(lut) | Material::Continuous { palette: lut, .. } = &self.material {
-            if lut.len() > limit.max_texture_dimension_2d as usize {
-                return Err(Error::InvalidInput);
-            }
+        if let Material::Stepped(lut) | Material::Continuous { palette: lut, .. } = &self.material
+            && lut.len() > limit.max_texture_dimension_2d as usize
+        {
+            return Err(Error::InvalidInput);
         }
         let count = u64::from(self.view.viewport.width_px) * u64::from(self.view.viewport.height_px);
         if !supported(graph, path)

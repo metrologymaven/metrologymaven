@@ -33,17 +33,17 @@ impl<'a> PointsView<'a> {
     ///
     /// An empty view is valid; fits on it fail with [`FitError::TooFewPoints`].
     pub fn new(xyz: &'a [f64], normals: Option<&'a [f64]>) -> Result<Self, FitError> {
-        if xyz.len() % 3 != 0 {
+        if !xyz.len().is_multiple_of(3) {
             return Err(FitError::BadLength { len: xyz.len() });
         }
         let n = xyz.len() / 3;
         if n > MAX_POINTS {
             return Err(FitError::TooLarge { n, max: MAX_POINTS });
         }
-        if let Some(nm) = normals {
-            if nm.len() != xyz.len() {
-                return Err(FitError::LengthMismatch { points: xyz.len(), normals: nm.len() });
-            }
+        if let Some(nm) = normals
+            && nm.len() != xyz.len()
+        {
+            return Err(FitError::LengthMismatch { points: xyz.len(), normals: nm.len() });
         }
         for (i, &x) in xyz.iter().enumerate() {
             if !x.is_finite() {
@@ -59,7 +59,7 @@ impl<'a> PointsView<'a> {
                     return Err(FitError::NonFiniteNormal { index: i / 3 });
                 }
             }
-            for (i, c) in nm.chunks_exact(3).enumerate() {
+            for (i, c) in nm.as_chunks::<3>().0.iter().enumerate() {
                 let len = red::norm2(c).map_err(|_| FitError::NonUnitNormal { index: i })?;
                 let dev = len - 1.0;
                 if dev.abs() > UNIT_NORMAL_TOL {

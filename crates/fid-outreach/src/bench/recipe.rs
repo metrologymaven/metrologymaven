@@ -421,7 +421,7 @@ pub fn check(catalogue: &Catalogue, inputs: &[(String, String)], registry: &Regi
             ids.entry(id.to_string()).or_default().push(file.to_string());
         }
         if let (true, Some(id), Some(kind)) = (f.is_empty(), id, kind) {
-            let stub = registry.get(kind.as_str()).map_or(true, |v| v.is_stub());
+            let stub = registry.get(kind.as_str()).is_none_or(|v| v.is_stub());
             let kind_check = if stub { "stub" } else { "full" };
             candidates.push(ValidRecipe { file: file.to_string(), id: id.to_string(), kind, kind_check });
         }
@@ -478,7 +478,7 @@ fn check_recipe(
     }
     match t.get("title") {
         None => add(Code::FieldMissing, "title", "required".to_string()),
-        Some(v) if v.as_str().map_or(true, |x| x.trim().is_empty()) => {
+        Some(v) if v.as_str().is_none_or(|x| x.trim().is_empty()) => {
             add(Code::FieldMalformed, "title", "must be a non-empty string".to_string())
         }
         Some(_) => {}

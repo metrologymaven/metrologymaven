@@ -230,7 +230,7 @@ pub struct Answer {
 #[derive(Debug, Clone)]
 pub struct Query {
     pub id: String,
-    pub gen: String,
+    pub generator: String,
     pub tags: Vec<String>,
     pub p: V3,
     pub answer: Answer,
@@ -318,7 +318,7 @@ pub fn load_from(dir: &str, file: &str) -> Fixture {
             let u = q.get("untrimmed");
             Query {
                 id: q.get("id").str().to_string(),
-                gen: q.get("gen").str().to_string(),
+                generator: q.get("gen").str().to_string(),
                 tags: q.get("tags").arr().iter().map(|t| t.str().to_string()).collect(),
                 p: vector(q.get("p")),
                 answer: answer(q),

@@ -97,10 +97,10 @@ pub fn check_provider_at(
 
 fn run(eval: Eval<'_>, point: usize, params: &[u8], x: &[f64], rows: Option<usize>) -> Result<Vec<f64>, HarnessError> {
     let y = eval(params, x).map_err(|detail| HarnessError::Eval { point, detail })?;
-    if let Some(r) = rows {
-        if y.len() != r {
-            return Err(HarnessError::Eval { point, detail: format!("{} outputs, expected {r}", y.len()) });
-        }
+    if let Some(r) = rows
+        && y.len() != r
+    {
+        return Err(HarnessError::Eval { point, detail: format!("{} outputs, expected {r}", y.len()) });
     }
     if y.iter().any(|v| !v.is_finite()) {
         return Err(HarnessError::NonFinite { point });

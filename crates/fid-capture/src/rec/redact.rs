@@ -127,7 +127,7 @@ pub fn apply_mask(frame: &mut Frame, rects: &[PixelRect]) {
             // Frame::new verified the complete stride and buffer length.
             let from = row * stride + x * 4;
             let end = from + r.w as usize * 4;
-            for (i, pixel) in frame.rgba[from..end].chunks_exact_mut(4).enumerate() {
+            for (i, pixel) in frame.rgba[from..end].as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let v = if (x + i + row) % 8 < 2 { 88 } else { 40 };
                 pixel.copy_from_slice(&[v, v, v, 255]);
             }

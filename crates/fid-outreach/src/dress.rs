@@ -431,10 +431,10 @@ pub fn render_to_file(
     let result = check_files(list_path, incumbents_path)?;
     if result.is_ok() {
         let md = render_markdown(&result.entries);
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| format!("cannot create directory {}: {e}", parent.display()))?;
-            }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create directory {}: {e}", parent.display()))?;
         }
         fs::write(out_path, md.as_bytes()).map_err(|e| format!("cannot write {}: {e}", out_path.display()))?;
     }

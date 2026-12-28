@@ -301,9 +301,8 @@ pub fn scan_literal_names(file: &str, text: &str, names: &[&str]) -> Vec<Finding
             let hit = line.match_indices(name).any(|(start, m)| {
                 let end = start + m.len();
                 let in_code = spans.iter().any(|&(s, e)| start < e && end > s);
-                let before_ok =
-                    line.get(..start).and_then(|p| p.chars().next_back()).map_or(true, |c| !is_word_char(c));
-                let after_ok = line.get(end..).and_then(|p| p.chars().next()).map_or(true, |c| !is_word_char(c));
+                let before_ok = line.get(..start).and_then(|p| p.chars().next_back()).is_none_or(|c| !is_word_char(c));
+                let after_ok = line.get(end..).and_then(|p| p.chars().next()).is_none_or(|c| !is_word_char(c));
                 !in_code && before_ok && after_ok
             });
             if hit {

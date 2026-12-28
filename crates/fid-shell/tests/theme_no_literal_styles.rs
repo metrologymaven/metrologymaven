@@ -563,45 +563,43 @@ fn production_source(raw: &str) -> String {
 
         // 5. Char / byte-char literal (`'{'`, `'−'`, `'\''`, `'\\'`, `'\x27'`, `'\u{7d}'`),
         // leaving lifetimes (`'a`, `'static`) intact.
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(raw, i) {
-                if skipping {
-                    emit_newlines(&mut out, &raw[i..end]);
-                    if let SkipState::AwaitingItem {
-                        kind: TargetKind::Prefix { .. },
-                        brace_depth: 0,
-                        bracket_depth: 0,
-                        paren_depth: 0,
-                    } = skip
-                    {
-                        skip = SkipState::AwaitingItem {
-                            kind: TargetKind::NonItem,
-                            brace_depth: 0,
-                            bracket_depth: 0,
-                            paren_depth: 0,
-                        };
-                    }
-                } else {
-                    out.push_str(&raw[i..end]);
-                }
-                i = end;
-                continue;
-            }
-        }
-
-        // 6. Outer `#[cfg(test)]` attribute starts single-target skip when not already skipping.
-        if !skipping {
-            if let Some(end) = match_cfg_test_attr(bytes, i) {
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(raw, i)
+        {
+            if skipping {
                 emit_newlines(&mut out, &raw[i..end]);
-                skip = SkipState::AwaitingItem {
-                    kind: TargetKind::prefix(),
+                if let SkipState::AwaitingItem {
+                    kind: TargetKind::Prefix { .. },
                     brace_depth: 0,
                     bracket_depth: 0,
                     paren_depth: 0,
-                };
-                i = end;
-                continue;
+                } = skip
+                {
+                    skip = SkipState::AwaitingItem {
+                        kind: TargetKind::NonItem,
+                        brace_depth: 0,
+                        bracket_depth: 0,
+                        paren_depth: 0,
+                    };
+                }
+            } else {
+                out.push_str(&raw[i..end]);
             }
+            i = end;
+            continue;
+        }
+
+        // 6. Outer `#[cfg(test)]` attribute starts single-target skip when not already skipping.
+        if !skipping && let Some(end) = match_cfg_test_attr(bytes, i) {
+            emit_newlines(&mut out, &raw[i..end]);
+            skip = SkipState::AwaitingItem {
+                kind: TargetKind::prefix(),
+                brace_depth: 0,
+                bracket_depth: 0,
+                paren_depth: 0,
+            };
+            i = end;
+            continue;
         }
 
         // 7. Regular code token: advance by identifier (when classifying prefix) or one UTF-8 scalar.
@@ -611,14 +609,13 @@ fn production_source(raw: &str) -> String {
             bracket_depth: 0,
             paren_depth: 0,
         } = skip
+            && let Some(ident_end) = scan_ident_end(raw, i)
         {
-            if let Some(ident_end) = scan_ident_end(raw, i) {
-                let ident = &raw[i..ident_end];
-                let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
-                skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
-                i = ident_end;
-                continue;
-            }
+            let ident = &raw[i..ident_end];
+            let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
+            skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+            i = ident_end;
+            continue;
         }
 
         let ch = raw[i..].chars().next().expect("valid utf-8");
@@ -632,10 +629,8 @@ fn production_source(raw: &str) -> String {
                 let at_depth_zero = brace_depth == 0 && bracket_depth == 0 && paren_depth == 0;
                 match ch {
                     '[' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_hash, .. } = kind {
-                                kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_hash, .. } = kind {
+                            kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         bracket_depth += 1;
                     }
@@ -651,10 +646,8 @@ fn production_source(raw: &str) -> String {
                         }
                     }
                     '(' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
-                                kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
+                            kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         paren_depth += 1;
                     }

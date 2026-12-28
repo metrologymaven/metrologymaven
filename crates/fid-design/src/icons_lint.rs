@@ -838,14 +838,14 @@ pub fn lint_svg_str(file: &str, text: &str, expected_master: Option<u32>, f: &mu
             match parse_viewbox(v) {
                 Some(sz) => {
                     detected_master = Some(sz);
-                    if let Some(exp) = expected_master {
-                        if sz != exp {
-                            f.push(Finding::new(
-                                VIEWBOX,
-                                file,
-                                format!("viewBox {v:?} does not match expected {exp} px master (\"0 0 {exp} {exp}\")"),
-                            ));
-                        }
+                    if let Some(exp) = expected_master
+                        && sz != exp
+                    {
+                        f.push(Finding::new(
+                            VIEWBOX,
+                            file,
+                            format!("viewBox {v:?} does not match expected {exp} px master (\"0 0 {exp} {exp}\")"),
+                        ));
                     }
                 }
                 None => {
@@ -981,14 +981,14 @@ pub fn lint_svg_str(file: &str, text: &str, expected_master: Option<u32>, f: &mu
                 "stroke-width" => match parse_size_attr(v) {
                     Some(sw) => {
                         cur_sw = Some(sw);
-                        if let Some(exp) = expected_stroke_width {
-                            if (sw - exp).abs() > GRID_EPS {
-                                f.push(Finding::new(
-                                    ATTR,
-                                    file,
-                                    format!("<{}>: `stroke-width` {v:?} must be {exp} for this master size", el.name),
-                                ));
-                            }
+                        if let Some(exp) = expected_stroke_width
+                            && (sw - exp).abs() > GRID_EPS
+                        {
+                            f.push(Finding::new(
+                                ATTR,
+                                file,
+                                format!("<{}>: `stroke-width` {v:?} must be {exp} for this master size", el.name),
+                            ));
                         }
                     }
                     None => f.push(Finding::new(
@@ -1013,16 +1013,17 @@ pub fn lint_svg_str(file: &str, text: &str, expected_master: Option<u32>, f: &mu
         }
 
         let is_shape = matches!(el.name.as_str(), "path" | "circle" | "rect" | "line" | "polyline" | "polygon");
-        if is_shape && cur_stroke.as_deref() == Some("currentColor") && cur_sw.is_none() {
-            if let Some(exp) = expected_stroke_width {
-                if (1.0 - exp).abs() > GRID_EPS {
-                    f.push(Finding::new(
-                        ATTR,
-                        file,
-                        format!("<{}>: stroked element needs `stroke-width=\"{exp}\"` for this master", el.name),
-                    ));
-                }
-            }
+        if is_shape
+            && cur_stroke.as_deref() == Some("currentColor")
+            && cur_sw.is_none()
+            && let Some(exp) = expected_stroke_width
+            && (1.0 - exp).abs() > GRID_EPS
+        {
+            f.push(Finding::new(
+                ATTR,
+                file,
+                format!("<{}>: stroked element needs `stroke-width=\"{exp}\"` for this master", el.name),
+            ));
         }
 
         // Geometry & 0.5 px grid checks.

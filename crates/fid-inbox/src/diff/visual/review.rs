@@ -128,7 +128,7 @@ impl Review {
                 anchors.entry(name).or_insert(i);
                 // Amber with a diagonal stipple, so the distinction also
                 // survives a monochrome capture.
-                let stripe = ((i / width + i % width) / 3) % 2 == 0;
+                let stripe = ((i / width + i % width) / 3).is_multiple_of(2);
                 let tint = if stripe { [255, 174, 37] } else { [156, 81, 12] };
                 for k in 0..3 {
                     pixel[k] = ((u16::from(pixel[k]) + 2 * tint[k]) / 3) as u8;

@@ -775,10 +775,10 @@ fn check_keyboard(c: &mut Ctx<'_>, v: Option<&toml::Value>, steps: &Option<BTree
             c.text(t.get("note"), &format!("{at}.note"));
         }
         if let (Some(n), Some(_)) = (n, keys) {
-            if let Some(steps) = steps {
-                if !steps.contains_key(&n) {
-                    c.schema(format!("{at}.step {n} is not a declared step"));
-                }
+            if let Some(steps) = steps
+                && !steps.contains_key(&n)
+            {
+                c.schema(format!("{at}.step {n} is not a declared step"));
             }
             covered.insert(n);
         }

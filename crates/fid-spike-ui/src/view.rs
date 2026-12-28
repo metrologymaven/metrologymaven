@@ -200,10 +200,10 @@ impl TreeView {
                 if item.search_key().contains(f.as_str()) {
                     keep[i] = true;
                 }
-                if keep[i] {
-                    if let Some(p) = item.parent {
-                        keep[idx(p)] = true;
-                    }
+                if keep[i]
+                    && let Some(p) = item.parent
+                {
+                    keep[idx(p)] = true;
                 }
             }
             Some(keep)
@@ -214,10 +214,10 @@ impl TreeView {
         let mut stack: Vec<u32> = tree.roots().iter().rev().copied().collect();
         while let Some(id) = stack.pop() {
             let i = idx(id);
-            if let Some(k) = &keep {
-                if !k.get(i).copied().unwrap_or(false) {
-                    continue;
-                }
+            if let Some(k) = &keep
+                && !k.get(i).copied().unwrap_or(false)
+            {
+                continue;
             }
             let level = tree.get(id).map_or(1, |it| it.level);
             if let Some(slot) = self.row_of.get_mut(i) {
@@ -307,10 +307,10 @@ impl TreeView {
                     return;
                 }
                 if !self.filter.is_empty() || self.is_expanded(f) {
-                    if let Some(t) = self.step(1) {
-                        if tree.get(t).and_then(|i| i.parent) == Some(f) {
-                            self.focus_select(t);
-                        }
+                    if let Some(t) = self.step(1)
+                        && tree.get(t).and_then(|i| i.parent) == Some(f)
+                    {
+                        self.focus_select(t);
                     }
                 } else {
                     if let Some(e) = self.expanded.get_mut(idx(f)) {

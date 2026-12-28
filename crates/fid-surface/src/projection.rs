@@ -426,25 +426,23 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             Some(_) => return Err(parse_err(format!("{pat}.path_like must be a boolean"))),
         };
         let mut presets = Vec::new();
-        if matches!(accepts.names().as_slice(), ["array", "string"] | ["object", "string"]) {
-            if let Some(CValue::Arr(variants)) = p.get("anyOf") {
-                for variant in variants {
-                    let CValue::Obj(fields) = variant else {
-                        continue;
-                    };
-                    if !matches!(fields.get("type"),Some(CValue::Str(ty)) if ty=="string") {
-                        continue;
-                    }
-                    if let Some(CValue::Arr(keys)) = fields.get("enum") {
-                        presets.extend(keys.iter().filter_map(|v| match v {
-                            CValue::Str(s)
-                                if !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
-                            {
-                                Some(s.clone())
-                            }
-                            _ => None,
-                        }));
-                    }
+        if matches!(accepts.names().as_slice(), ["array", "string"] | ["object", "string"])
+            && let Some(CValue::Arr(variants)) = p.get("anyOf")
+        {
+            for variant in variants {
+                let CValue::Obj(fields) = variant else {
+                    continue;
+                };
+                if !matches!(fields.get("type"),Some(CValue::Str(ty)) if ty=="string") {
+                    continue;
+                }
+                if let Some(CValue::Arr(keys)) = fields.get("enum") {
+                    presets.extend(keys.iter().filter_map(|v| match v {
+                        CValue::Str(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+                            Some(s.clone())
+                        }
+                        _ => None,
+                    }));
                 }
             }
         }

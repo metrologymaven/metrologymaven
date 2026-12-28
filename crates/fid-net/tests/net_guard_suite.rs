@@ -575,20 +575,23 @@ fn strip_comments_and_strings(src: &str) -> String {
             }
         }
         // Byte literal: b'...'
-        if at_token_start && b[i] == b'b' && i + 1 < b.len() && b[i + 1] == b'\'' {
-            if let Some(end) = match_char_or_byte_literal_end(src, i + 1) {
-                i = end;
-                out.push(' ');
-                continue;
-            }
+        if at_token_start
+            && b[i] == b'b'
+            && i + 1 < b.len()
+            && b[i + 1] == b'\''
+            && let Some(end) = match_char_or_byte_literal_end(src, i + 1)
+        {
+            i = end;
+            out.push(' ');
+            continue;
         }
         // Char literal: '...' (distinguished from lifetimes like 'a, 'static, '_)
-        if b[i] == b'\'' {
-            if let Some(end) = match_char_or_byte_literal_end(src, i) {
-                i = end;
-                out.push(' ');
-                continue;
-            }
+        if b[i] == b'\''
+            && let Some(end) = match_char_or_byte_literal_end(src, i)
+        {
+            i = end;
+            out.push(' ');
+            continue;
         }
         // Byte/C string literal: b"...", c"..."
         let quote_pos = if b[i] == b'"' {

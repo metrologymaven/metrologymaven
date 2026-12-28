@@ -580,7 +580,7 @@ pub(crate) fn reproject_outliers(
         let mut failing: Option<(u32, Hp)> = None;
         for &j in outliers {
             let d_sq = sq_norm(point(v, spans, j)?);
-            if !outlier_ok(d_sq, target_sq, in_sq, n_in) && failing.map_or(true, |(_, least)| d_sq < least) {
+            if !outlier_ok(d_sq, target_sq, in_sq, n_in) && failing.is_none_or(|(_, least)| d_sq < least) {
                 failing = Some((j, d_sq));
             }
         }

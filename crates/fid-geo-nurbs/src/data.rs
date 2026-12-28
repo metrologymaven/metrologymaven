@@ -129,10 +129,10 @@ fn check_knots(dir: Dir, knots: &[f64], degree: usize) -> Result<(), NurbsError>
         if !k.is_finite() {
             return Err(NurbsError::BadKnots { dir, index });
         }
-        if let Some(p) = prev {
-            if k < p {
-                return Err(NurbsError::BadKnots { dir, index });
-            }
+        if let Some(p) = prev
+            && k < p
+        {
+            return Err(NurbsError::BadKnots { dir, index });
         }
         prev = Some(k);
     }

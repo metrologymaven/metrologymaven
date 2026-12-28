@@ -275,10 +275,10 @@ impl<R: SelectionReader> StoredProfileQuery<R> {
 
     fn cached_or_insert(&self, profile: CanonicalProfile) -> ProfileSnapshot {
         let digest = profile.digest();
-        if let Ok(guard) = self.cache.read() {
-            if let Some(existing) = guard.get(&digest) {
-                return existing.clone();
-            }
+        if let Ok(guard) = self.cache.read()
+            && let Some(existing) = guard.get(&digest)
+        {
+            return existing.clone();
         }
         let snap = ProfileSnapshot::from_canonical(profile);
         if let Ok(mut guard) = self.cache.write() {

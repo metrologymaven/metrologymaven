@@ -473,12 +473,12 @@ fn parse_response_headers(header_block: &[u8]) -> Result<ParsedHeaders, String> 
             } else {
                 return Err("unsupported or duplicate Transfer-Encoding header".into());
             }
-        } else if name.eq_ignore_ascii_case(b"etag") && etag.is_none() {
-            if let Ok(s) = std::str::from_utf8(val) {
-                if !s.is_empty() {
-                    etag = Some(s.to_string());
-                }
-            }
+        } else if name.eq_ignore_ascii_case(b"etag")
+            && etag.is_none()
+            && let Ok(s) = std::str::from_utf8(val)
+            && !s.is_empty()
+        {
+            etag = Some(s.to_string());
         }
     }
 
@@ -567,10 +567,10 @@ fn parse_chunk_size_line(line: &[u8]) -> Result<u64, String> {
         Some(idx) => (&line[..idx], Some(&line[idx + 1..])),
         None => (line, None),
     };
-    if let Some(ext) = ext_part {
-        if !ext.iter().all(|&b| is_valid_field_value_byte(b)) {
-            return Err("invalid control character in chunk extension".into());
-        }
+    if let Some(ext) = ext_part
+        && !ext.iter().all(|&b| is_valid_field_value_byte(b))
+    {
+        return Err("invalid control character in chunk extension".into());
     }
     // RFC 9112 §7.1.1: reject leading OWS; permit optional trailing BWS only before `;` chunk-ext.
     let trimmed = if ext_part.is_some() { trim_trailing_ows(size_part) } else { size_part };
@@ -767,13 +767,13 @@ impl HttpsTransport {
                 tls_stream.sock.close();
                 return Err(map_io_err(e, cancelled, timed_out, cancel, "request header write"));
             }
-            if !bytes.is_empty() {
-                if let Err(e) = tls_stream.write_all(bytes) {
-                    let cancelled = tls_stream.sock.cancelled;
-                    let timed_out = tls_stream.sock.timed_out;
-                    tls_stream.sock.close();
-                    return Err(map_io_err(e, cancelled, timed_out, cancel, "request body write"));
-                }
+            if !bytes.is_empty()
+                && let Err(e) = tls_stream.write_all(bytes)
+            {
+                let cancelled = tls_stream.sock.cancelled;
+                let timed_out = tls_stream.sock.timed_out;
+                tls_stream.sock.close();
+                return Err(map_io_err(e, cancelled, timed_out, cancel, "request body write"));
             }
             if let Err(e) = tls_stream.flush() {
                 let cancelled = tls_stream.sock.cancelled;

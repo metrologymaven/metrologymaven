@@ -409,25 +409,27 @@ fn extract_command_id(obj: &BTreeMap<String, CValue>) -> String {
         Some(CValue::Str(s)) if !s.is_empty() => return s.clone(),
         Some(CValue::Obj(cmd)) => {
             if let Some(CValue::Str(id)) = cmd.get("id") {
-                if let Some(CValue::Num(major)) = cmd.get("major") {
-                    if major.is_finite() && *major >= 0.0 && major.fract() == 0.0 {
-                        return format!("{id}@{}", *major as u64);
-                    }
+                if let Some(CValue::Num(major)) = cmd.get("major")
+                    && major.is_finite()
+                    && *major >= 0.0
+                    && major.fract() == 0.0
+                {
+                    return format!("{id}@{}", *major as u64);
                 }
                 return id.clone();
             }
         }
         _ => {}
     }
-    if let Some(CValue::Str(cid)) = obj.get("command_id") {
-        if !cid.is_empty() {
-            return cid.clone();
-        }
+    if let Some(CValue::Str(cid)) = obj.get("command_id")
+        && !cid.is_empty()
+    {
+        return cid.clone();
     }
-    if let Some(CValue::Str(kind)) = obj.get("kind") {
-        if !kind.is_empty() {
-            return kind.clone();
-        }
+    if let Some(CValue::Str(kind)) = obj.get("kind")
+        && !kind.is_empty()
+    {
+        return kind.clone();
     }
     "<none>".to_string()
 }
@@ -438,17 +440,16 @@ fn is_mcp_channel_name(s: &str) -> bool {
 }
 
 fn entry_has_mcp_channel(obj: &BTreeMap<String, CValue>) -> bool {
-    if let Some(CValue::Str(ch)) = obj.get("channel") {
-        if is_mcp_channel_name(ch) {
-            return true;
-        }
+    if let Some(CValue::Str(ch)) = obj.get("channel")
+        && is_mcp_channel_name(ch)
+    {
+        return true;
     }
-    if let Some(CValue::Obj(sess)) = obj.get("session") {
-        if let Some(CValue::Str(ch)) = sess.get("channel") {
-            if is_mcp_channel_name(ch) {
-                return true;
-            }
-        }
+    if let Some(CValue::Obj(sess)) = obj.get("session")
+        && let Some(CValue::Str(ch)) = sess.get("channel")
+        && is_mcp_channel_name(ch)
+    {
+        return true;
     }
     false
 }

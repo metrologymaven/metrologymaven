@@ -425,8 +425,8 @@ fn stage_gltf_result(
         sink.declare_format_version(ver);
     }
     sink.declare("source_precision", UntrustedText::new(decoded.built.source_precision().as_str()));
-    if let Some(gen) = &decoded.generator {
-        sink.declare("generator", gen.clone());
+    if let Some(generator) = &decoded.generator {
+        sink.declare("generator", generator.clone());
     }
     if let Some(copy) = &decoded.copyright {
         sink.declare("copyright", copy.clone());
@@ -436,22 +436,21 @@ fn stage_gltf_result(
     if let Ok(tn) = TypeName::new("mesh.vertex") {
         report.count(&tn, counts.vertices);
     }
-    if counts.faces > 0 {
-        if let Ok(tn) = TypeName::new("mesh.face") {
-            report.count(&tn, counts.faces);
-        }
+    if counts.faces > 0
+        && let Ok(tn) = TypeName::new("mesh.face")
+    {
+        report.count(&tn, counts.faces);
     }
-    if decoded.negative_determinant_transforms > 0 {
-        if let Ok(code) = Code::new("negative_determinant_transform") {
-            report.warn(&code, None, &UntrustedText::new(&decoded.negative_determinant_transforms.to_string()));
-        }
+    if decoded.negative_determinant_transforms > 0
+        && let Ok(code) = Code::new("negative_determinant_transform")
+    {
+        report.warn(&code, None, &UntrustedText::new(&decoded.negative_determinant_transforms.to_string()));
     }
-    if decoded.unknown_glb_chunks > 0 {
-        if let (Ok(tn), Ok(pos), Ok(code)) =
+    if decoded.unknown_glb_chunks > 0
+        && let (Ok(tn), Ok(pos), Ok(code)) =
             (TypeName::new("gltf.unknown_chunk"), ReportPos::new(Position::byte(0)), Code::new("unknown_glb_chunk"))
-        {
-            report.drop_item(&tn, pos, &code, &UntrustedText::new(&decoded.unknown_glb_chunks.to_string()));
-        }
+    {
+        report.drop_item(&tn, pos, &code, &UntrustedText::new(&decoded.unknown_glb_chunks.to_string()));
     }
     for (kind, count) in &decoded.dropped_items {
         if let (Ok(tn), Ok(pos), Ok(code)) =
@@ -460,15 +459,15 @@ fn stage_gltf_result(
             report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("{kind}:{count}")));
         }
     }
-    if counts.degenerate_faces > 0 {
-        if let Ok(code) = Code::new("degenerate_faces") {
-            report.warn(&code, None, &UntrustedText::new(&counts.degenerate_faces.to_string()));
-        }
+    if counts.degenerate_faces > 0
+        && let Ok(code) = Code::new("degenerate_faces")
+    {
+        report.warn(&code, None, &UntrustedText::new(&counts.degenerate_faces.to_string()));
     }
-    if counts.non_manifold_edges > 0 {
-        if let Ok(code) = Code::new("non_manifold_edges") {
-            report.warn(&code, None, &UntrustedText::new(&counts.non_manifold_edges.to_string()));
-        }
+    if counts.non_manifold_edges > 0
+        && let Ok(code) = Code::new("non_manifold_edges")
+    {
+        report.warn(&code, None, &UntrustedText::new(&counts.non_manifold_edges.to_string()));
     }
 
     // Staged CAS payloads carry coordinates (and faces) only; report every parsed vertex
@@ -477,19 +476,17 @@ fn stage_gltf_result(
         BuiltGeometry::Mesh(bm) => (bm.mesh.vertex_attrs(), &bm.custom_attrs),
         BuiltGeometry::PointSet(bp) => (bp.points.attributes(), &bp.custom_attrs),
     };
-    if attrs.normal.is_some() {
-        if let (Ok(tn), Ok(pos), Ok(code)) =
+    if attrs.normal.is_some()
+        && let (Ok(tn), Ok(pos), Ok(code)) =
             (TypeName::new("gltf.vertex_normal"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-        {
-            report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("normal:{}", counts.vertices)));
-        }
+    {
+        report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("normal:{}", counts.vertices)));
     }
-    if attrs.colour.is_some() {
-        if let (Ok(tn), Ok(pos), Ok(code)) =
+    if attrs.colour.is_some()
+        && let (Ok(tn), Ok(pos), Ok(code)) =
             (TypeName::new("gltf.vertex_colour"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-        {
-            report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("colour:{}", counts.vertices)));
-        }
+    {
+        report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("colour:{}", counts.vertices)));
     }
     for (col_name, col) in custom_attrs {
         if let (Ok(tn), Ok(pos), Ok(code)) =

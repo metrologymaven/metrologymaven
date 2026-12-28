@@ -196,7 +196,7 @@ impl Centred {
         drop(col);
         let [cx, cy, cz] = centroid;
         let mut d = alloc(OP, xyz.len())?;
-        for p in xyz.chunks_exact(3) {
+        for p in xyz.as_chunks::<3>().0 {
             d.push(finite(p[0] - cx)?);
             d.push(finite(p[1] - cy)?);
             d.push(finite(p[2] - cz)?);

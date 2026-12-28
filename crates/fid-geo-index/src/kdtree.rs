@@ -744,10 +744,10 @@ impl PointTree {
                 let key = Key(dist2([px, py, pz], q), p);
                 if heap.len() < k {
                     heap.push(key);
-                    if heap.len() == k {
-                        if let Some(top) = heap.peek() {
-                            *bnd = top.0;
-                        }
+                    if heap.len() == k
+                        && let Some(top) = heap.peek()
+                    {
+                        *bnd = top.0;
                     }
                 } else {
                     let replaced = match heap.peek_mut() {
@@ -757,10 +757,8 @@ impl PointTree {
                         }
                         _ => false,
                     };
-                    if replaced {
-                        if let Some(new_top) = heap.peek() {
-                            *bnd = new_top.0;
-                        }
+                    if replaced && let Some(new_top) = heap.peek() {
+                        *bnd = new_top.0;
                     }
                 }
             }

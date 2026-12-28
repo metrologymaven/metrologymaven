@@ -108,8 +108,8 @@ pub fn list_alignments(model: &AlignmentModel, params: &ListParams) -> CValue {
     CValue::Arr(
         model
             .iter()
-            .filter(|a| params.parent.map_or(true, |p| a.parent().map(|r| r.id) == Some(p)))
-            .filter(|a| params.status.map_or(true, |s| a.status() == s))
+            .filter(|a| params.parent.is_none_or(|p| a.parent().map(|r| r.id) == Some(p)))
+            .filter(|a| params.status.is_none_or(|s| a.status() == s))
             .map(|a| a.summary_value())
             .collect(),
     )

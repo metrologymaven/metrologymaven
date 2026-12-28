@@ -187,16 +187,16 @@ fn read_header(dir: &Path, errs: &mut Vec<FormatError>) -> Option<String> {
         errs.extend(cx.finish());
         return None;
     };
-    if let Some(f) = cx.string(m.get("format"), "format") {
-        if f != SUITE_FORMAT {
-            cx.err("format", format!("expected {SUITE_FORMAT}"));
-        }
+    if let Some(f) = cx.string(m.get("format"), "format")
+        && f != SUITE_FORMAT
+    {
+        cx.err("format", format!("expected {SUITE_FORMAT}"));
     }
     let name = cx.string(m.get("name"), "name").map(str::to_string);
-    if let Some(n) = &name {
-        if !is_id(n) {
-            cx.err("name", "expected [A-Za-z0-9][A-Za-z0-9._-]{0,63}");
-        }
+    if let Some(n) = &name
+        && !is_id(n)
+    {
+        cx.err("name", "expected [A-Za-z0-9][A-Za-z0-9._-]{0,63}");
     }
     if cx.has_errors() {
         errs.extend(cx.finish());

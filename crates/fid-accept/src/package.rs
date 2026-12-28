@@ -1386,10 +1386,10 @@ pub fn validate_dir_with(dir: &Path, catalogue: &Catalogue, limits: &Limits) -> 
         {
             Err(why) => d.push(Code::Digest, "journal.file", why),
             Ok(scan) => {
-                if let Some(want) = d.journal_sha {
-                    if scan.digest != want {
-                        d.push(Code::Digest, "journal.sha256", format!("the file's digest is {}", scan.digest));
-                    }
+                if let Some(want) = d.journal_sha
+                    && scan.digest != want
+                {
+                    d.push(Code::Digest, "journal.sha256", format!("the file's digest is {}", scan.digest));
                 }
                 match scan.problem {
                     Some(why) => d.push(Code::Schema, "journal.file", why),
@@ -1398,10 +1398,10 @@ pub fn validate_dir_with(dir: &Path, catalogue: &Catalogue, limits: &Limits) -> 
             }
         }
     }
-    if let (Some(k), Some(n)) = (d.kill_after, entries) {
-        if k > n {
-            d.push(Code::Kill, "kill_after", format!("names entry {k}; the journal holds {n}"));
-        }
+    if let (Some(k), Some(n)) = (d.kill_after, entries)
+        && k > n
+    {
+        d.push(Code::Kill, "kill_after", format!("names entry {k}; the journal holds {n}"));
     }
     if let Some(n) = entries {
         let over: Vec<(String, u64)> = d.steps.iter().filter(|(_, top)| *top > n).cloned().collect();

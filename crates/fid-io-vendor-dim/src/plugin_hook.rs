@@ -386,12 +386,11 @@ fn is_poisoned_signature(offset: u32, bytes: &[u8]) -> bool {
                 let s_hi = usize::try_from(ov_end.saturating_sub(s_start)).ok();
                 let m_lo = usize::try_from(ov_start.saturating_sub(m_off)).ok();
                 let m_hi = usize::try_from(ov_end.saturating_sub(m_off)).ok();
-                if let (Some(s_lo), Some(s_hi), Some(m_lo), Some(m_hi)) = (s_lo, s_hi, m_lo, m_hi) {
-                    if let (Some(s_slice), Some(m_slice)) = (bytes.get(s_lo..s_hi), m.get(m_lo..m_hi)) {
-                        if eq_bytes(s_slice, m_slice, ci) {
-                            return true;
-                        }
-                    }
+                if let (Some(s_lo), Some(s_hi), Some(m_lo), Some(m_hi)) = (s_lo, s_hi, m_lo, m_hi)
+                    && let (Some(s_slice), Some(m_slice)) = (bytes.get(s_lo..s_hi), m.get(m_lo..m_hi))
+                    && eq_bytes(s_slice, m_slice, ci)
+                {
+                    return true;
                 }
             }
         }
@@ -554,10 +553,10 @@ fn scan_cd_slice(cd_slice: &[u8], remaining_prefix_budget: &mut usize) -> bool {
         };
         if hdr.starts_with(b"PK\x01\x02") {
             let name_len = usize::from(u16::from_le_bytes([hdr[28], hdr[29]]));
-            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| cd_slice.get(hdr_end..end)) {
-                if is_protected_zip_entry(name, remaining_prefix_budget) {
-                    return true;
-                }
+            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| cd_slice.get(hdr_end..end))
+                && is_protected_zip_entry(name, remaining_prefix_budget)
+            {
+                return true;
             }
         }
         let Some(search_start) = cd_off.checked_add(4) else {
@@ -660,10 +659,10 @@ fn zip_contains_protected_entry(prefix: &[u8]) -> bool {
         };
         if hdr.starts_with(b"PK\x03\x04") {
             let name_len = usize::from(u16::from_le_bytes([hdr[26], hdr[27]]));
-            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| scan.get(hdr_end..end)) {
-                if is_protected_zip_entry(name, &mut remaining_prefix_budget) {
-                    return true;
-                }
+            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| scan.get(hdr_end..end))
+                && is_protected_zip_entry(name, &mut remaining_prefix_budget)
+            {
+                return true;
             }
         }
         let Some(search_start) = off.checked_add(4) else {
@@ -699,15 +698,16 @@ fn zip_contains_protected_entry(prefix: &[u8]) -> bool {
         let Some(found) = find_next_sig(eocd_tail, eocd_off, b"PK\x05\x06") else {
             break;
         };
-        if let Some(range) = eocd_cd_range(prefix, eocd_base, found) {
-            if distinct_cds[0] != Some(range) && distinct_cds[1] != Some(range) {
-                if distinct_cds[0].is_none() {
-                    distinct_cds[0] = Some(range);
-                } else if distinct_cds[1].is_none() {
-                    distinct_cds[1] = Some(range);
-                } else {
-                    return true;
-                }
+        if let Some(range) = eocd_cd_range(prefix, eocd_base, found)
+            && distinct_cds[0] != Some(range)
+            && distinct_cds[1] != Some(range)
+        {
+            if distinct_cds[0].is_none() {
+                distinct_cds[0] = Some(range);
+            } else if distinct_cds[1].is_none() {
+                distinct_cds[1] = Some(range);
+            } else {
+                return true;
             }
         }
         let Some(next_start) = found.checked_add(4) else {
@@ -720,17 +720,17 @@ fn zip_contains_protected_entry(prefix: &[u8]) -> bool {
     }
     for (cd_start, cd_end) in distinct_cds.into_iter().flatten() {
         let head_end = cd_end.min(cd_start.saturating_add(DETECT_PREFIX_LEN));
-        if let Some(cd_slice) = prefix.get(cd_start..head_end) {
-            if scan_cd_slice(cd_slice, &mut remaining_prefix_budget) {
-                return true;
-            }
+        if let Some(cd_slice) = prefix.get(cd_start..head_end)
+            && scan_cd_slice(cd_slice, &mut remaining_prefix_budget)
+        {
+            return true;
         }
         if cd_end > head_end {
             let tail_lo = cd_end.saturating_sub(DETECT_PREFIX_LEN).max(cd_start);
-            if let Some(cd_slice) = prefix.get(tail_lo..cd_end) {
-                if scan_cd_slice(cd_slice, &mut remaining_prefix_budget) {
-                    return true;
-                }
+            if let Some(cd_slice) = prefix.get(tail_lo..cd_end)
+                && scan_cd_slice(cd_slice, &mut remaining_prefix_budget)
+            {
+                return true;
             }
         }
     }

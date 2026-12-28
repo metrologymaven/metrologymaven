@@ -232,7 +232,7 @@ pub fn angular_coverage(c: &Centred, e0: V3, e1: V3, rank_tol: f64) -> Result<f6
     let xyz = c.xyz();
     let mut u = alloc(OP, n)?;
     let mut v = alloc(OP, n)?;
-    for q in xyz.chunks_exact(3) {
+    for q in xyz.as_chunks::<3>().0 {
         u.push(red::dot(q, &e0)?);
         v.push(red::dot(q, &e1)?);
     }

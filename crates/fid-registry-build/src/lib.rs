@@ -445,10 +445,10 @@ pub fn merge_catalogues(sources: &[QuantitySource]) -> Result<Catalogue, BuildEr
     let mut kinds: BTreeMap<String, (CValue, &'static str)> = BTreeMap::new();
     if let Some(CValue::Arr(base)) = doc.get("kinds") {
         for k in base {
-            if let CValue::Obj(o) = k {
-                if let Some(CValue::Str(n)) = o.get("kind") {
-                    kinds.insert(n.clone(), (k.clone(), "fid-geo-frame"));
-                }
+            if let CValue::Obj(o) = k
+                && let Some(CValue::Str(n)) = o.get("kind")
+            {
+                kinds.insert(n.clone(), (k.clone(), "fid-geo-frame"));
             }
         }
     }

@@ -176,10 +176,11 @@ pub fn evaluate(query: &SelectionQuery, ctx: &EvalContext<'_>) -> Result<IndexSe
         Err(_) => {
             let topology_domain = matches!(canon.domain, Domain::Faces | Domain::Edges);
             let cad_element = matches!(ctx.element, GeometryElement::CadBody(_));
-            if topology_domain && !cad_element {
-                if let Some(predicate) = first_cad_predicate(&canon.root) {
-                    return Err(EvalError::DomainMismatch { predicate, domain: canon.domain });
-                }
+            if topology_domain
+                && !cad_element
+                && let Some(predicate) = first_cad_predicate(&canon.root)
+            {
+                return Err(EvalError::DomainMismatch { predicate, domain: canon.domain });
             }
             return Err(EvalError::ElementMismatch { domain: canon.domain, element_kind: ctx.element.kind() });
         }
@@ -473,11 +474,11 @@ impl RangeCollector {
 
     #[inline]
     fn push(&mut self, idx: u64) {
-        if let Some(last) = self.ranges.last_mut() {
-            if last.1 == idx {
-                last.1 = idx + 1;
-                return;
-            }
+        if let Some(last) = self.ranges.last_mut()
+            && last.1 == idx
+        {
+            last.1 = idx + 1;
+            return;
         }
         self.ranges.push((idx, idx + 1));
     }
@@ -495,15 +496,15 @@ fn eval_attr_range(
     min: Option<f64>,
     max: Option<f64>,
 ) -> Result<IndexSet, EvalError> {
-    if let Some(lo) = min {
-        if !lo.is_finite() {
-            return Err(EvalError::InvalidPredicate { detail: "non-finite attr_range.min".into() });
-        }
+    if let Some(lo) = min
+        && !lo.is_finite()
+    {
+        return Err(EvalError::InvalidPredicate { detail: "non-finite attr_range.min".into() });
     }
-    if let Some(hi) = max {
-        if !hi.is_finite() {
-            return Err(EvalError::InvalidPredicate { detail: "non-finite attr_range.max".into() });
-        }
+    if let Some(hi) = max
+        && !hi.is_finite()
+    {
+        return Err(EvalError::InvalidPredicate { detail: "non-finite attr_range.max".into() });
     }
     let mut out = RangeCollector::new();
     match channel {
@@ -561,15 +562,15 @@ fn in_opt_range(val: f64, min: Option<f64>, max: Option<f64>) -> bool {
     if !val.is_finite() {
         return false;
     }
-    if let Some(lo) = min {
-        if val.total_cmp(&lo) == Ordering::Less {
-            return false;
-        }
+    if let Some(lo) = min
+        && val.total_cmp(&lo) == Ordering::Less
+    {
+        return false;
     }
-    if let Some(hi) = max {
-        if val.total_cmp(&hi) == Ordering::Greater {
-            return false;
-        }
+    if let Some(hi) = max
+        && val.total_cmp(&hi) == Ordering::Greater
+    {
+        return false;
     }
     true
 }

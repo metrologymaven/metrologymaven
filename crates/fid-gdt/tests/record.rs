@@ -127,10 +127,10 @@ fn builder_with(
     if skip != "value" {
         b = b.value(Quantity::new(f64::from_bits(bits), s(o, "unit")).unwrap());
     }
-    if skip != "uncertainty" {
-        if let Some(u) = u {
-            b = b.uncertainty(u);
-        }
+    if skip != "uncertainty"
+        && let Some(u) = u
+    {
+        b = b.uncertainty(u);
     }
     if skip != "decision" {
         b = b.bind_decision(bound, d);

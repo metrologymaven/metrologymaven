@@ -731,10 +731,11 @@ fn plat_gpu_invariance(args: &[String]) -> ExitCode {
                     host_os: std::env::consts::OS,
                 };
                 let result = plat_gpu_invar::run(&opts, &mut plat_gpu_invar::FidDriver::new(fid));
-                if temporary && work.exists() {
-                    if let Err(e) = std::fs::remove_dir_all(&work) {
-                        eprintln!("plat-gpu invariance: cannot remove {}: {e}", work.display());
-                    }
+                if temporary
+                    && work.exists()
+                    && let Err(e) = std::fs::remove_dir_all(&work)
+                {
+                    eprintln!("plat-gpu invariance: cannot remove {}: {e}", work.display());
                 }
                 result
             }

@@ -297,10 +297,10 @@ impl Catalog {
     pub fn open_with(path: &Path, mode: Mode, opts: OpenOptions<'_>) -> Result<Catalog, CatalogError> {
         let OpenOptions { source, owner, plan, busy_timeout } = opts;
         validate_plan(&plan)?;
-        if let Some(o) = owner {
-            if o.is_empty() || o.len() > MAX_OWNER_BYTES {
-                return Err(CatalogError::Constraint(format!("owner label must be 1 to {MAX_OWNER_BYTES} bytes")));
-            }
+        if let Some(o) = owner
+            && (o.is_empty() || o.len() > MAX_OWNER_BYTES)
+        {
+            return Err(CatalogError::Constraint(format!("owner label must be 1 to {MAX_OWNER_BYTES} bytes")));
         }
         let file = locate(path, mode)?;
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();

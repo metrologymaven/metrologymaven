@@ -95,7 +95,7 @@ impl<'a> Cursor<'a> {
             self.pos = start;
             return self.bad();
         }
-        Ok(s.chunks_exact(2).map(|p| (nibble(p[0]) << 4) | nibble(p[1])).collect())
+        Ok(s.as_chunks::<2>().0.iter().map(|p| (nibble(p[0]) << 4) | nibble(p[1])).collect())
     }
 }
 

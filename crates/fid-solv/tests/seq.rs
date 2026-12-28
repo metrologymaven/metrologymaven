@@ -310,11 +310,11 @@ impl ActiveSetProblem for Prob {
         let first = |side: u8| set.iter().find(|l| l.side == side).map(|l| l.point as usize);
         if self.family == Family::Cyl {
             let mut axis = self.nominal.to_vec();
-            if let Some(half) = self.mirror_half {
-                if set.iter().all(|l| l.point as usize >= half) {
-                    axis[0] = -axis[0];
-                    axis[2] = -axis[2];
-                }
+            if let Some(half) = self.mirror_half
+                && set.iter().all(|l| l.point as usize >= half)
+            {
+                axis[0] = -axis[0];
+                axis[2] = -axis[2];
             }
             let (Some(i), Some(o)) = (first(0), first(1)) else {
                 return Err(CertError::Callback { reason: "cylinder set needs an inner and an outer point" });

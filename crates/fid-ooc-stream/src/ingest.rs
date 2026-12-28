@@ -459,10 +459,10 @@ fn declared_scan_color_max(scan: &ScanDesc, cols: E57ScanColumns) -> Option<f64>
     if let Some(lim) = scan.color_limits {
         let mut hi = 0.0f64;
         for s in [lim.red.maximum, lim.green.maximum, lim.blue.maximum] {
-            if let Some(v) = scalar_to_f64(s) {
-                if v > hi {
-                    hi = v;
-                }
+            if let Some(v) = scalar_to_f64(s)
+                && v > hi
+            {
+                hi = v;
             }
         }
         if hi > 0.0 {
@@ -482,10 +482,11 @@ fn declared_scan_color_max(scan: &ScanDesc, cols: E57ScanColumns) -> Option<f64>
             Some(FieldKind::Float { maximum: Some(m), .. }) => Some(m),
             _ => None,
         };
-        if let Some(v) = field_max {
-            if v.is_finite() && v > hi {
-                hi = v;
-            }
+        if let Some(v) = field_max
+            && v.is_finite()
+            && v > hi
+        {
+            hi = v;
         }
     }
     (hi > 0.0).then_some(hi)
@@ -638,11 +639,11 @@ pub fn stream_e57_to_ooc<R: Read + Seek>(
                 if cfg.max_points.is_some_and(|cap| seen >= cap) {
                     break 'pass1;
                 }
-                if let Some(ci) = cols.invalid {
-                    if batch.fields.get(ci).is_some_and(|c| is_flag_nonzero(c, row)) {
-                        skipped_invalid = skipped_invalid.saturating_add(1);
-                        continue;
-                    }
+                if let Some(ci) = cols.invalid
+                    && batch.fields.get(ci).is_some_and(|c| is_flag_nonzero(c, row))
+                {
+                    skipped_invalid = skipped_invalid.saturating_add(1);
+                    continue;
                 }
                 let (Some(x), Some(y), Some(z)) = (
                     batch.fields.get(cols.x).and_then(|c| col_f64(c, row)),
@@ -669,14 +670,13 @@ pub fn stream_e57_to_ooc<R: Read + Seek>(
                     let invalid_c = cols
                         .color_invalid
                         .is_some_and(|ci| batch.fields.get(ci).is_some_and(|c| is_flag_nonzero(c, row)));
-                    if !invalid_c {
-                        if let (Some(cr), Some(cg), Some(cb)) = (cols.r, cols.g, cols.b) {
-                            for ci in [cr, cg, cb] {
-                                if let Some(v) = batch.fields.get(ci).and_then(|c| col_f64(c, row)) {
-                                    if v.is_finite() && v > plan.observed_color_max {
-                                        plan.observed_color_max = v;
-                                    }
-                                }
+                    if !invalid_c && let (Some(cr), Some(cg), Some(cb)) = (cols.r, cols.g, cols.b) {
+                        for ci in [cr, cg, cb] {
+                            if let Some(v) = batch.fields.get(ci).and_then(|c| col_f64(c, row))
+                                && v.is_finite()
+                                && v > plan.observed_color_max
+                            {
+                                plan.observed_color_max = v;
                             }
                         }
                     }
@@ -729,10 +729,10 @@ pub fn stream_e57_to_ooc<R: Read + Seek>(
                 if cfg.max_points.is_some_and(|cap| pushed >= cap) {
                     break 'pass2;
                 }
-                if let Some(ci) = cols.invalid {
-                    if batch.fields.get(ci).is_some_and(|c| is_flag_nonzero(c, row)) {
-                        continue;
-                    }
+                if let Some(ci) = cols.invalid
+                    && batch.fields.get(ci).is_some_and(|c| is_flag_nonzero(c, row))
+                {
+                    continue;
                 }
                 let (Some(x), Some(y), Some(z)) = (
                     batch.fields.get(cols.x).and_then(|c| col_f64(c, row)),

@@ -458,20 +458,20 @@ fn read_entities<'a>(groups: &mut Groups<'a>, set: &mut GeometrySet, budget: &mu
             return Err(malformed(g.at, "dxf_expected_entity"));
         }
         let name = g.value.trim_ascii();
-        if name == b"VERTEX" {
-            if let Some(poly) = &mut open {
-                budget.charge_elements(1, g.at)?;
-                let raw = read_raw(groups, false, budget)?;
-                polyline_vertex(poly, &raw, set, budget, g.at)?;
-                continue;
-            }
+        if name == b"VERTEX"
+            && let Some(poly) = &mut open
+        {
+            budget.charge_elements(1, g.at)?;
+            let raw = read_raw(groups, false, budget)?;
+            polyline_vertex(poly, &raw, set, budget, g.at)?;
+            continue;
         }
-        if name == b"SEQEND" {
-            if let Some(poly) = open.take() {
-                read_raw(groups, false, budget)?;
-                close_polyline(poly, set, budget)?;
-                continue;
-            }
+        if name == b"SEQEND"
+            && let Some(poly) = open.take()
+        {
+            read_raw(groups, false, budget)?;
+            close_polyline(poly, set, budget)?;
+            continue;
         }
         if open.is_some() {
             return Err(malformed(g.at, "dxf_polyline_not_ended"));

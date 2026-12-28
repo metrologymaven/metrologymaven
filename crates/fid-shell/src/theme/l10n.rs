@@ -463,10 +463,10 @@ impl LocaleRules {
         if is_reserved_locale_char(decimal) || decimal == '-' {
             return Err(bad("decimal"));
         }
-        if let Some(g) = group {
-            if is_reserved_locale_char(g) || g == '-' || g == decimal {
-                return Err(bad("group"));
-            }
+        if let Some(g) = group
+            && (is_reserved_locale_char(g) || g == '-' || g == decimal)
+        {
+            return Err(bad("group"));
         }
         if !(1..=9).contains(&primary) || !(1..=9).contains(&secondary) {
             return Err(bad("grouping"));
@@ -1993,10 +1993,11 @@ impl CatalogSet {
                 detail: format!("cannot read dir entry: {e}"),
             })?;
             let path = entry.path();
-            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                if name.starts_with("catalog-") && name.ends_with(".json") {
-                    paths.push(path);
-                }
+            if let Some(name) = path.file_name().and_then(|s| s.to_str())
+                && name.starts_with("catalog-")
+                && name.ends_with(".json")
+            {
+                paths.push(path);
             }
         }
         paths.sort();

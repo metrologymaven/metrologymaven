@@ -248,7 +248,7 @@ fn ac6_empty_doctext_fails_with_missing_help_and_writes_nothing() {
 
     // End-to-end via generate() on a manifest whose command has empty description: writes nothing.
     let mut doc: BTreeMap<String, CValue> = parse_obj(&manifest);
-    let CValue::Arr(ref mut cmds) = doc.get_mut("commands").unwrap() else { panic!() };
+    let CValue::Arr(cmds) = doc.get_mut("commands").unwrap() else { panic!() };
     let CValue::Obj(ref mut first) = cmds[0] else { panic!() };
     first.insert("description".to_string(), CValue::Str(String::new()));
     first.remove("definition_digest");

@@ -76,10 +76,10 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             let bytes = host.export_panels_json()?;
             let dest = Path::new(out_file);
             ensure_not_symlink_output(dest)?;
-            if let Some(parent) = dest.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = dest.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
             }
             fs::write(dest, &bytes)?;
             println!("exported panels.json ({} bytes) to {}", bytes.len(), dest.display());
@@ -95,10 +95,10 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             let bytes = export_layouts_json()?;
             let dest = Path::new(out_file);
             ensure_not_symlink_output(dest)?;
-            if let Some(parent) = dest.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = dest.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
             }
             fs::write(dest, &bytes)?;
             println!("exported layouts.json ({} bytes) to {}", bytes.len(), dest.display());
@@ -164,10 +164,10 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             let bytes = export_keymap_json(palette_index.as_ref(), &gui_actions)?;
             let dest = Path::new(out_file);
             ensure_not_symlink_output(dest)?;
-            if let Some(parent) = dest.parent() {
-                if !parent.as_os_str().is_empty() {
-                    fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = dest.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent)?;
             }
             fs::write(dest, &bytes)?;
             println!("exported keymap.json ({} bytes) to {}", bytes.len(), dest.display());

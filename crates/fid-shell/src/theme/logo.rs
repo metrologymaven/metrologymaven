@@ -295,11 +295,11 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
                 if idat_started || palette.is_some() || trns_data.is_some() {
                     return Err(invalid_asset(asset_name, "invalid PNG PLTE chunk placement"));
                 }
-                if cdata.is_empty() || cdata.len() % 3 != 0 || cdata.len() > 256 * 3 {
+                if cdata.is_empty() || !cdata.len().is_multiple_of(3) || cdata.len() > 256 * 3 {
                     return Err(invalid_asset(asset_name, "invalid PNG PLTE chunk length"));
                 }
                 let mut entries = Vec::with_capacity(cdata.len() / 3);
-                for rgb in cdata.chunks_exact(3) {
+                for rgb in cdata.as_chunks::<3>().0 {
                     entries.push([rgb[0], rgb[1], rgb[2]]);
                 }
                 palette = Some(entries);
@@ -448,7 +448,7 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
                 }
             }
             2 => {
-                for rgb in cur_row.chunks_exact(3) {
+                for rgb in cur_row.as_chunks::<3>().0 {
                     let key = [u16::from(rgb[0]), u16::from(rgb[1]), u16::from(rgb[2])];
                     let a = if trns_rgb == Some(key) { 0 } else { 255 };
                     pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
@@ -466,7 +466,7 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
                 }
             }
             4 => {
-                for ga in cur_row.chunks_exact(2) {
+                for ga in cur_row.as_chunks::<2>().0 {
                     pixels.extend_from_slice(&[ga[0], ga[0], ga[0], ga[1]]);
                 }
             }

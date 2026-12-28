@@ -570,10 +570,10 @@ pub fn assign(input: &AssignInput, records: &dyn SourceRecords) -> Result<Assign
         return Err(AssignError::DuplicateInput);
     }
     for c in &sorted {
-        if let Some(s) = &c.source {
-            if (s.kind == SourceKind::InstrumentModel) != s.origin.is_some() {
-                return Err(inconsistent("origin"));
-            }
+        if let Some(s) = &c.source
+            && (s.kind == SourceKind::InstrumentModel) != s.origin.is_some()
+        {
+            return Err(inconsistent("origin"));
         }
     }
 

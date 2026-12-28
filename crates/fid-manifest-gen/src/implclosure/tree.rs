@@ -98,10 +98,10 @@ impl TrackedFiles {
             if !path_ok(&p) {
                 return Err(io(&p, IoKind::BadName));
             }
-            if let Some(other) = folded.insert(p.to_ascii_lowercase(), p.clone()) {
-                if other != p {
-                    return Err(ImplError::InputInvalid { reason: "tracked_case_collision" });
-                }
+            if let Some(other) = folded.insert(p.to_ascii_lowercase(), p.clone())
+                && other != p
+            {
+                return Err(ImplError::InputInvalid { reason: "tracked_case_collision" });
             }
             set.insert(p);
             if set.len() > MAX_TRACKED_FILES {

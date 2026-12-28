@@ -234,7 +234,7 @@ fn query_points<S: fid_geo_ooc::ChunkStore>(
             if i % 2 == 1 {
                 let (lo, hi) = ix.chunk_bounds((g.next() % chunks) as usize).unwrap();
                 let k = (g.next() % 3) as usize;
-                let edge = if g.next() % 2 == 0 { lo[k] } else { hi[k] };
+                let edge = if g.next().is_multiple_of(2) { lo[k] } else { hi[k] };
                 q[k] = match g.next() % 3 {
                     0 => edge,
                     1 => f64::from_bits(edge.to_bits() + 1),

@@ -654,12 +654,11 @@ fn change(
     web = Available,
 )]
 pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Vec<ListedValue>, SettingsError> {
-    if let Some(p) = &params.prefix {
-        if p.len() > MAX_KEY_BYTES
-            || !p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
-        {
-            return Err(invalid("prefix is at most 128 characters of [a-z0-9_.]"));
-        }
+    if let Some(p) = &params.prefix
+        && (p.len() > MAX_KEY_BYTES
+            || !p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.'))
+    {
+        return Err(invalid("prefix is at most 128 characters of [a-z0-9_.]"));
     }
     let prefix = params.prefix.unwrap_or_default();
     let (values, warnings) = resolve(ctx.registry, &ctx.sources(), |d| {

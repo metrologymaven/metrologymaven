@@ -171,10 +171,11 @@ fn check_partition(groups: &Subgrouping, count: u32, n: usize) -> Result<(), Sta
 pub(crate) fn mean(values: &[f64]) -> Result<f64, StatsError> {
     // A sum rounded before division can move an identical observation by
     // one ulp (e.g. three copies of 0.1), inventing a nonzero spread.
-    if let Some(&first) = values.first() {
-        if first.is_finite() && values.iter().all(|x| x.to_bits() == first.to_bits()) {
-            return Ok(first);
-        }
+    if let Some(&first) = values.first()
+        && first.is_finite()
+        && values.iter().all(|x| x.to_bits() == first.to_bits())
+    {
+        return Ok(first);
     }
     red::mean(values).map_err(|_| StatsError::NonFiniteResult)
 }

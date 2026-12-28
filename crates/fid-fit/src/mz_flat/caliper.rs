@@ -64,10 +64,11 @@ fn hull(pts: &[V2]) -> Result<Vec<V2>, FitError> {
     let mut s = alloc::<V2>(n)?;
     for &i in &idx {
         let p = pts[i];
-        if let Some(&q) = s.last() {
-            if q[0] == p[0] && q[1] == p[1] {
-                continue;
-            }
+        if let Some(&q) = s.last()
+            && q[0] == p[0]
+            && q[1] == p[1]
+        {
+            continue;
         }
         s.push(p);
     }

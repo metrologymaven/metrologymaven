@@ -71,10 +71,10 @@ fn count_supported(schema: &CValue) -> Result<usize, EdgeError> {
         if let Some(CValue::Obj(props)) = o.get("properties") {
             stack.extend(props.values());
         }
-        if let Some(items) = o.get("items") {
-            if matches!(items, CValue::Obj(_)) {
-                stack.push(items);
-            }
+        if let Some(items) = o.get("items")
+            && matches!(items, CValue::Obj(_))
+        {
+            stack.push(items);
         }
     }
     Ok(count)

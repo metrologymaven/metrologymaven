@@ -192,14 +192,14 @@ pub fn read_occt_brep(bytes: &[u8], unit_to_metres: f64, limits: &CadExtLimits) 
         }
     }
 
-    if let Some(expected) = declared_tshapes {
-        if parsed_tshapes != expected {
-            return Err(CadExtError::InvalidEntity {
-                format: FORMAT_CAD_OCCT_BREP,
-                at: bytes.len() as u64,
-                detail: "parsed TShapes count does not match declared TShapes header",
-            });
-        }
+    if let Some(expected) = declared_tshapes
+        && parsed_tshapes != expected
+    {
+        return Err(CadExtError::InvalidEntity {
+            format: FORMAT_CAD_OCCT_BREP,
+            at: bytes.len() as u64,
+            detail: "parsed TShapes count does not match declared TShapes header",
+        });
     }
 
     let aabb = compute_aabb(&vertices_m)?;

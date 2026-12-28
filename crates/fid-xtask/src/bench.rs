@@ -460,31 +460,31 @@ fn resolve_dataset_via_fid_data(opts: &RunOptions, dataset_id: &str) -> Result<P
 fn command_for_fid(fid: &Path) -> Command {
     #[cfg(windows)]
     {
-        if let Ok(bytes) = fs::read(fid) {
-            if bytes.starts_with(b"#!")
-                && bytes.iter().take(64).copied().collect::<Vec<u8>>().windows(6).any(|w| w == b"python")
-            {
-                let mut cmd = Command::new("python");
-                cmd.arg(fid);
-                return cmd;
-            }
+        if let Ok(bytes) = fs::read(fid)
+            && bytes.starts_with(b"#!")
+            && bytes.iter().take(64).copied().collect::<Vec<u8>>().windows(6).any(|w| w == b"python")
+        {
+            let mut cmd = Command::new("python");
+            cmd.arg(fid);
+            return cmd;
         }
     }
     Command::new(fid)
 }
 
 fn detect_revision(explicit: Option<&str>) -> String {
-    if let Some(rev) = explicit {
-        if rev.len() == 40 && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return rev.to_string();
-        }
+    if let Some(rev) = explicit
+        && rev.len() == 40
+        && rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return rev.to_string();
     }
-    if let Ok(out) = Command::new("git").args(["rev-parse", "HEAD"]).output() {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                return s;
-            }
+    if let Ok(out) = Command::new("git").args(["rev-parse", "HEAD"]).output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return s;
         }
     }
     "0000000000000000000000000000000000000000".to_string()

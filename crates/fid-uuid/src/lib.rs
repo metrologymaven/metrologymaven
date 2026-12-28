@@ -81,7 +81,7 @@ impl Uuid {
             }
             let v = hex_val(c).ok_or(UuidError)?;
             let slot = out.get_mut(nibble / 2).ok_or(UuidError)?;
-            *slot |= if nibble % 2 == 0 { v << 4 } else { v };
+            *slot |= if nibble.is_multiple_of(2) { v << 4 } else { v };
             nibble += 1;
         }
         Ok(Uuid(out))

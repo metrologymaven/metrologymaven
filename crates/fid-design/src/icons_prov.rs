@@ -447,14 +447,14 @@ fn check_icon(
                             format!("{rec}: `licence` {licence} differs from `third_party.licence` {tp_licence}"),
                         ));
                     }
-                    if let Some(refs) = &references {
-                        if !refs.iter().any(|r| r.contains(source.as_str())) {
-                            f.push(Finding::new(
-                                SCHEMA,
-                                icon,
-                                format!("the originality declaration's references do not name the source {source:?}"),
-                            ));
-                        }
+                    if let Some(refs) = &references
+                        && !refs.iter().any(|r| r.contains(source.as_str()))
+                    {
+                        f.push(Finding::new(
+                            SCHEMA,
+                            icon,
+                            format!("the originality declaration's references do not name the source {source:?}"),
+                        ));
                     }
                     if let Some(d) = attribution_defect(entries, &source, icon, &tp_licence) {
                         f.push(Finding::new(ATTRIBUTION, icon, d));

@@ -230,7 +230,7 @@ fn ac2_and_ac3_points_double_custom_bit_identical_and_round_trip() {
     // against the raw binary body of `points_double_custom.ply`.
     let body = &raw[res.header.body_offset..];
     assert_eq!(body.len(), 1_000 * (24 + 4 + 3));
-    let Some(ScalarColumn::F32(ref qual)) = bp.custom_attrs.get("quality") else {
+    let Some(ScalarColumn::F32(qual)) = bp.custom_attrs.get("quality") else {
         panic!("missing float quality column");
     };
     assert_eq!(qual.len(), 1_000);
@@ -280,7 +280,7 @@ fn ac2_and_ac3_points_double_custom_bit_identical_and_round_trip() {
         assert_eq!(a[2].to_bits(), b_pt[2].to_bits(), "round-trip z[{i}]");
     }
     assert_eq!(bp2.points.attributes().colour, bp.points.attributes().colour);
-    let Some(ScalarColumn::F32(ref qual2)) = bp2.custom_attrs.get("quality") else {
+    let Some(ScalarColumn::F32(qual2)) = bp2.custom_attrs.get("quality") else {
         panic!("missing round-trip quality column");
     };
     for (i, (a, b_q)) in qual.iter().zip(qual2.iter()).enumerate() {

@@ -629,10 +629,10 @@ fn build_node(
     file: &mut FileSteps,
 ) -> Result<Node, ParseError> {
     let LogicalStatement { tokens, first_line, .. } = st;
-    if let [only] = tokens.as_slice() {
-        if is_comment(only) {
-            return Ok(Node::Comment(only.clone()));
-        }
+    if let [only] = tokens.as_slice()
+        && is_comment(only)
+    {
+        return Ok(Node::Comment(only.clone()));
     }
     let (found, last) = {
         let sig: Vec<&Token> = tokens.iter().filter(|t| !is_comment(t)).collect();

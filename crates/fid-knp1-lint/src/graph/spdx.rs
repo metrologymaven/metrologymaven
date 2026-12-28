@@ -174,7 +174,7 @@ pub fn parse(text: &str) -> Result<Expr, String> {
     }
     if toks.contains(&Tok::Slash) {
         // Only `id/id[/id…]`: identifiers at even positions, `/` at odd ones, nothing else.
-        let at = |k: usize, t: &Tok| if k % 2 == 0 { matches!(t, Tok::Id(_)) } else { *t == Tok::Slash };
+        let at = |k: usize, t: &Tok| if k.is_multiple_of(2) { matches!(t, Tok::Id(_)) } else { *t == Tok::Slash };
         let plain = toks.len() % 2 == 1 && toks.iter().enumerate().all(|(k, t)| at(k, t));
         if !plain {
             return Err("`/` is only accepted in a plain list such as `MIT/Apache-2.0`".to_string());

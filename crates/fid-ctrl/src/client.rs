@@ -933,10 +933,10 @@ fn keep(e: ClientError, last: &mut ClientError) {
 /// none works. With an instance ID, a file whose record names another instance is
 /// `instance_mismatch`.
 pub fn connect(target: &Target) -> Result<CtrlClient, ClientError> {
-    if let Some(id) = &target.instance_id {
-        if !discovery::valid_instance_id(id) {
-            return Err(ClientError::AppNotFound("invalid instance ID".into()));
-        }
+    if let Some(id) = &target.instance_id
+        && !discovery::valid_instance_id(id)
+    {
+        return Err(ClientError::AppNotFound("invalid instance ID".into()));
     }
     let dir = TrustedDir::open(&target.runtime_dir).map_err(|e| discovery_error(&target.runtime_dir, &e))?;
     let names = match &target.instance_id {
@@ -953,10 +953,10 @@ pub fn connect(target: &Target) -> Result<CtrlClient, ClientError> {
                 continue;
             }
         };
-        if let Some(id) = &target.instance_id {
-            if record.instance_id != *id {
-                return Err(ClientError::InstanceMismatch);
-            }
+        if let Some(id) = &target.instance_id
+            && record.instance_id != *id
+        {
+            return Err(ClientError::InstanceMismatch);
         }
         match CtrlClient::connect_record(record, &target.token_path, deadline) {
             Ok(c) => return Ok(c),

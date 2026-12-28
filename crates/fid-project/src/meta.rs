@@ -572,10 +572,10 @@ where
         return Err(MetaError::Validation("missing string parameter target".into()));
     };
     let target = MetaTarget::parse(raw_target)?;
-    if let MetaTarget::Element(id) = target {
-        if !element_exists(&id) {
-            return Err(MetaError::NotFound(format!("unknown element {id}")));
-        }
+    if let MetaTarget::Element(id) = target
+        && !element_exists(&id)
+    {
+        return Err(MetaError::NotFound(format!("unknown element {id}")));
     }
     Ok(target)
 }

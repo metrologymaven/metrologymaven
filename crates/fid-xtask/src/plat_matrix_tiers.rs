@@ -262,10 +262,10 @@ pub fn lint(text: &str) -> Vec<TierError> {
             errors.push(TierError::DuplicateTier { tier });
         }
         for column in Column::ALL {
-            if let Some(j) = index(column) {
-                if !row.get(j).is_some_and(|c| !is_unfilled(c)) {
-                    errors.push(TierError::EmptyCell { tier, column });
-                }
+            if let Some(j) = index(column)
+                && !row.get(j).is_some_and(|c| !is_unfilled(c))
+            {
+                errors.push(TierError::EmptyCell { tier, column });
             }
         }
     }

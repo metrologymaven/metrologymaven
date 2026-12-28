@@ -304,8 +304,8 @@ fn ac9_crash_mid_copy_leaves_no_partial_project() {
         set_copy_hook(Some(Box::new(move |_| *seen.borrow_mut() += 1)));
         store.copy_to(&Target::new(&dry, "p_copy"), |_| Ok(()), plain_publish).unwrap();
         set_copy_hook(None);
-        let total = *n.borrow();
-        total
+
+        *n.borrow()
     };
     assert!(total >= 10, "{total} steps");
     let mut s: u64 = 11;

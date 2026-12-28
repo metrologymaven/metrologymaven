@@ -62,10 +62,10 @@ pub fn check_major_retention(previous: &RuntimeSupport, next: &RuntimeSupport) -
         let Some(next_majors) = next.capabilities().get(name) else {
             return Err(NegError::support(name.clone(), "capability_dropped"));
         };
-        if let Some(current) = majors.keys().next_back() {
-            if !next_majors.contains_key(current) {
-                return Err(NegError::support(name.clone(), "previous_major_dropped"));
-            }
+        if let Some(current) = majors.keys().next_back()
+            && !next_majors.contains_key(current)
+        {
+            return Err(NegError::support(name.clone(), "previous_major_dropped"));
         }
         for (major, prev) in majors {
             let Some(next_row) = next_majors.get(major) else {

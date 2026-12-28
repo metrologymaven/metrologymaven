@@ -41,8 +41,8 @@ fn surface(line: &[Point]) -> Vec<Point> {
 
 /// A stub derivation: the means of every four points.
 fn means(call: &DeriveCall<'_>) -> Result<Produced, ImplError> {
-    let mean = |q: &[Point]| [0, 1, 2].map(|c| (q[0][c] + q[1][c] + q[2][c] + q[3][c]) / 4.0);
-    let line: Vec<Point> = call.request.points.chunks_exact(4).map(mean).collect();
+    let mean = |q: &[Point; 4]| [0, 1, 2].map(|c| (q[0][c] + q[1][c] + q[2][c] + q[3][c]) / 4.0);
+    let line: Vec<Point> = call.request.points.as_chunks::<4>().0.iter().map(mean).collect();
     if line.len() < 3 {
         return Err(ImplError::Failed(DerivationReason::TooFewSections));
     }

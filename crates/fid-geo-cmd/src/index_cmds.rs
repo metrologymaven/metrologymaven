@@ -501,10 +501,10 @@ fn resolve_query_points(
             if points.len() > MAX_INLINE_QUERIES {
                 return Err(GeoCmdError::TooManyQueries { count: points.len(), max: MAX_INLINE_QUERIES });
             }
-            if let Some(found) = frame {
-                if *found != expected {
-                    return Err(GeoCmdError::FrameMismatch { expected, found: *found });
-                }
+            if let Some(found) = frame
+                && *found != expected
+            {
+                return Err(GeoCmdError::FrameMismatch { expected, found: *found });
             }
             Ok(points.clone())
         }
@@ -674,10 +674,10 @@ pub fn query_box(
     params: &QueryBoxParams,
 ) -> Result<QueryResult, GeoCmdError> {
     let entry = lookup_geo(tree, &params.element)?;
-    if let Some(found) = params.frame {
-        if found != entry.facts.frame {
-            return Err(GeoCmdError::FrameMismatch { expected: entry.facts.frame, found });
-        }
+    if let Some(found) = params.frame
+        && found != entry.facts.frame
+    {
+        return Err(GeoCmdError::FrameMismatch { expected: entry.facts.frame, found });
     }
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;

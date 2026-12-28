@@ -70,10 +70,11 @@ impl Scanner {
 
     /// A value starts: in an array it becomes the current element.
     fn begin_value(&mut self) {
-        if let Some(f) = self.stack.last_mut() {
-            if !f.obj && matches!(f.cur, Cur::None) {
-                f.cur = Cur::Index(f.next);
-            }
+        if let Some(f) = self.stack.last_mut()
+            && !f.obj
+            && matches!(f.cur, Cur::None)
+        {
+            f.cur = Cur::Index(f.next);
         }
     }
 

@@ -201,7 +201,7 @@ pub struct Date {
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -444,17 +444,17 @@ fn parse_case(t: &toml::Table, n: usize, ids: &mut BTreeSet<String>, findings: &
         }
     }
     let id = cx.get(t, "id", |v| v.as_str().filter(|s| is_case_id(s)).map(str::to_string));
-    if let Some(id) = &id {
-        if !ids.insert(id.clone()) {
-            cx.push(Code::FieldInvalid, "id");
-        }
+    if let Some(id) = &id
+        && !ids.insert(id.clone())
+    {
+        cx.push(Code::FieldInvalid, "id");
     }
     let filed_at = cx.get(t, "filed_at", |v| stamp_text(v).and_then(|s| Stamp::parse(&s)));
     let acknowledged_at = cx.get(t, "acknowledged_at", |v| stamp_text(v).and_then(|s| Stamp::parse(&s)));
-    if let (Some(f), Some(a)) = (filed_at, acknowledged_at) {
-        if a.secs < f.secs {
-            cx.push(Code::FieldInvalid, "acknowledged_at");
-        }
+    if let (Some(f), Some(a)) = (filed_at, acknowledged_at)
+        && a.secs < f.secs
+    {
+        cx.push(Code::FieldInvalid, "acknowledged_at");
     }
     let channel = cx.get(t, "channel", |v| v.as_str().filter(|s| CHANNELS.contains(s)).map(str::to_string));
     let outcome = cx.get(t, "outcome", outcome_of);

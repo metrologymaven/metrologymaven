@@ -103,7 +103,7 @@ impl Decimal {
         if coeff == 0 {
             return Ok(Decimal::ZERO);
         }
-        while coeff % 10 == 0 {
+        while coeff.is_multiple_of(10) {
             coeff /= 10;
             exp10 += 1;
         }
@@ -980,12 +980,12 @@ mod tests {
         ];
         for s in &decs {
             let d = Decimal::parse(s).unwrap();
-            if let Ok(v) = d.to_f64() {
-                if v.is_finite() {
-                    xs.push(v);
-                    xs.push(f64::from_bits(v.to_bits().saturating_add(1)));
-                    xs.push(f64::from_bits(v.to_bits().saturating_sub(1)));
-                }
+            if let Ok(v) = d.to_f64()
+                && v.is_finite()
+            {
+                xs.push(v);
+                xs.push(f64::from_bits(v.to_bits().saturating_add(1)));
+                xs.push(f64::from_bits(v.to_bits().saturating_sub(1)));
             }
         }
         // Sweep exponents across the entire f64 range (-1074..=971).

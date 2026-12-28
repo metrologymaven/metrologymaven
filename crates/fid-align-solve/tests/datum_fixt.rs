@@ -123,11 +123,11 @@ fn ac1_matches_the_reference_truths() {
         corpus,
         format!("corpus format={FORMAT} version={VERSION} generator={GENERATOR} seed={CORPUS_SEED} cases=4")
     );
-    let gen = generate(CORPUS_SEED).unwrap();
+    let generated = generate(CORPUS_SEED).unwrap();
     let defs = cases();
     assert_eq!(tr.len(), defs.len());
     assert_eq!(defs.iter().map(|c| c.name).collect::<Vec<_>>(), CASE_NAMES);
-    for ((t, d), g) in tr.iter().zip(&defs).zip(&gen.cases) {
+    for ((t, d), g) in tr.iter().zip(&defs).zip(&generated.cases) {
         assert_eq!((t.name.as_str(), t.streams, t.geometry), (d.name, d.stream_case, d.geometry_case));
         assert_eq!(g.name, d.name);
         assert_eq!(t.free, d.free, "{}: free DoF", d.name);
@@ -167,8 +167,8 @@ fn ac1_matches_the_reference_truths() {
 
 #[test]
 fn block_abc_noisy_is_block_abc_plus_normal_noise() {
-    let gen = generate(CORPUS_SEED).unwrap();
-    let (clean, noisy) = (&gen.cases[0], &gen.cases[3]);
+    let generated = generate(CORPUS_SEED).unwrap();
+    let (clean, noisy) = (&generated.cases[0], &generated.cases[3]);
     assert_eq!((clean.name, noisy.name), ("block_abc", "block_abc_noisy"));
     assert_eq!(clean.transform, noisy.transform);
     let def = &cases()[3];

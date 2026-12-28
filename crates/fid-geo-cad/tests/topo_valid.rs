@@ -360,7 +360,7 @@ fn an_imported_pcurve_that_cannot_be_evaluated_disagrees_without_bound() {
     // self-intersection sweep is unchecked rather than passed.
     let mut script = load("defects/pcurve_mismatch.json");
     let J::Obj(ref mut top) = script else { panic!() };
-    let J::Arr(ref mut coedges) = top.get_mut("coedges").unwrap() else { panic!() };
+    let J::Arr(coedges) = top.get_mut("coedges").unwrap() else { panic!() };
     let J::Obj(ref mut bottom) = coedges[0] else { panic!() };
     let nurbs = |k: &str| J::Str(k.to_string());
     let mut pc = std::collections::BTreeMap::new();
@@ -392,7 +392,7 @@ fn a_flipped_seamed_band_is_measured_and_reported() {
     // unchecked.
     let mut script = load("defects/inconsistent_orientation.json");
     let J::Obj(ref mut top) = script else { panic!() };
-    let J::Arr(ref mut faces) = top.get_mut("faces").unwrap() else { panic!() };
+    let J::Arr(faces) = top.get_mut("faces").unwrap() else { panic!() };
     for (i, sense) in [(0, "same"), (1, "reversed")] {
         let J::Obj(ref mut f) = faces[i] else { panic!() };
         f.insert("sense".to_string(), J::Str(sense.to_string()));
@@ -416,7 +416,7 @@ fn reversing_both_caps_flags_both_cap_edges() {
     // circle edges (cyl-e0 top, cyl-e2 bottom) are inconsistent; the seam lies in one face.
     let mut script = load("defects/inconsistent_orientation.json");
     let J::Obj(ref mut top) = script else { panic!() };
-    let J::Arr(ref mut faces) = top.get_mut("faces").unwrap() else { panic!() };
+    let J::Arr(faces) = top.get_mut("faces").unwrap() else { panic!() };
     let J::Obj(ref mut bottom) = faces[2] else { panic!() };
     bottom.insert("sense".to_string(), J::Str("reversed".to_string()));
     let r = validate(&builder(&script).build().unwrap(), TOL, None).unwrap();
@@ -438,9 +438,9 @@ fn a_pcurve_that_folds_back_along_its_neighbours_self_intersects() {
     // still 2^-20 m.
     let mut script = load("defects/pcurve_mismatch.json");
     let J::Obj(ref mut top) = script else { panic!() };
-    let J::Arr(ref mut coedges) = top.get_mut("coedges").unwrap() else { panic!() };
+    let J::Arr(coedges) = top.get_mut("coedges").unwrap() else { panic!() };
     let J::Obj(ref mut bottom) = coedges[0] else { panic!() };
-    let J::Obj(ref mut pc) = bottom.get_mut("pcurve").unwrap() else { panic!() };
+    let J::Obj(pc) = bottom.get_mut("pcurve").unwrap() else { panic!() };
     pc.insert("origin".to_string(), J::Arr(vec![J::Num(0.0), J::Num(2f64.powi(-20))]));
     let r = validate(&builder(&script).build().unwrap(), TOL, None).unwrap();
     assert_eq!(

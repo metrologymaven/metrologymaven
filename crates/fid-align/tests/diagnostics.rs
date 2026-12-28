@@ -392,19 +392,18 @@ fn the_definition_is_r0_d0_and_the_schema_rejects_a_measured_looking_threshold()
     let v = parse(read("qa/cond-cases/get-diagnostics-a2.json").as_bytes()).unwrap();
     // D-045: a threshold without its basis (or with an unknown one) does not validate.
     let mut bad = v.clone();
-    if let CValue::Obj(top) = &mut bad {
-        if let Some(CValue::Obj(c)) = top.get_mut("conditioning") {
-            if let Some(CValue::Obj(t)) = c.get_mut("threshold") {
-                t.insert("basis".into(), CValue::Str("calibrated".into()));
-            }
-        }
+    if let CValue::Obj(top) = &mut bad
+        && let Some(CValue::Obj(c)) = top.get_mut("conditioning")
+        && let Some(CValue::Obj(t)) = c.get_mut("threshold")
+    {
+        t.insert("basis".into(), CValue::Str("calibrated".into()));
     }
     assert!(schema().evaluate(&bad, &NoHooks).is_err());
     let mut bad = v.clone();
-    if let CValue::Obj(top) = &mut bad {
-        if let Some(CValue::Arr(w)) = top.get_mut("warnings") {
-            w.push(w[0].clone());
-        }
+    if let CValue::Obj(top) = &mut bad
+        && let Some(CValue::Arr(w)) = top.get_mut("warnings")
+    {
+        w.push(w[0].clone());
     }
     assert!(schema().evaluate(&bad, &NoHooks).is_err(), "at most one warning");
 }

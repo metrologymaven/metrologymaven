@@ -523,10 +523,10 @@ fn boundary_walks(edges: &[EdgeRec], boundary_count: usize, fan_parent: &mut [us
     odd.resize(degree.len(), 0);
     for (node, &d) in degree.iter().enumerate() {
         let r = find(&mut parent, node);
-        if d % 2 == 1 {
-            if let Some(o) = odd.get_mut(r) {
-                *o += 1;
-            }
+        if d % 2 == 1
+            && let Some(o) = odd.get_mut(r)
+        {
+            *o += 1;
         }
     }
     let mut loops = 0u64;

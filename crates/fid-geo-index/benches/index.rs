@@ -674,10 +674,10 @@ pub(crate) fn run_cli(raw_args: &[String]) -> (ExitCode, String, String) {
         Err(msg) => return (ExitCode::FAILURE, String::new(), format!("error: {msg}\n")),
     };
 
-    if let Some(path) = &cfg.out {
-        if let Err(e) = std::fs::write(path, format!("{json}\n")) {
-            return (ExitCode::FAILURE, String::new(), format!("error: failed to write {}: {e}\n", path.display()));
-        }
+    if let Some(path) = &cfg.out
+        && let Err(e) = std::fs::write(path, format!("{json}\n"))
+    {
+        return (ExitCode::FAILURE, String::new(), format!("error: failed to write {}: {e}\n", path.display()));
     }
 
     let stdout = if cfg.json { format!("{json}\n") } else { render_human(&report) };

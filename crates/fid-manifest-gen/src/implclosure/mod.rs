@@ -296,12 +296,11 @@ fn check_escapes(files: &BTreeMap<String, Vec<u8>>) -> Result<(), ImplError> {
                     RefKind::Code | RefKind::Data => "include_outside_hashed_set",
                 }));
             };
-            if kind == RefKind::Code {
-                if let Some((key, _)) = files.get_key_value(target.as_str()) {
-                    if seen.insert(key.as_str()) {
-                        queue.push(key.as_str());
-                    }
-                }
+            if kind == RefKind::Code
+                && let Some((key, _)) = files.get_key_value(target.as_str())
+                && seen.insert(key.as_str())
+            {
+                queue.push(key.as_str());
             }
         }
     }

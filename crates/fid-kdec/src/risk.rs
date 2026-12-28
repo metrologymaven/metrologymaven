@@ -215,20 +215,20 @@ impl ToleranceF64 {
         if self.lsl.is_none() && self.usl.is_none() {
             return Err(RiskError::InvalidTolerance { reason: "no_limits" });
         }
-        if let Some(l) = self.lsl {
-            if !l.is_finite() {
-                return Err(RiskError::InvalidTolerance { reason: "non_finite_lsl" });
-            }
+        if let Some(l) = self.lsl
+            && !l.is_finite()
+        {
+            return Err(RiskError::InvalidTolerance { reason: "non_finite_lsl" });
         }
-        if let Some(u) = self.usl {
-            if !u.is_finite() {
-                return Err(RiskError::InvalidTolerance { reason: "non_finite_usl" });
-            }
+        if let Some(u) = self.usl
+            && !u.is_finite()
+        {
+            return Err(RiskError::InvalidTolerance { reason: "non_finite_usl" });
         }
-        if let (Some(l), Some(u)) = (self.lsl, self.usl) {
-            if l >= u {
-                return Err(RiskError::InvalidTolerance { reason: "inverted_limits" });
-            }
+        if let (Some(l), Some(u)) = (self.lsl, self.usl)
+            && l >= u
+        {
+            return Err(RiskError::InvalidTolerance { reason: "inverted_limits" });
         }
         Ok(())
     }

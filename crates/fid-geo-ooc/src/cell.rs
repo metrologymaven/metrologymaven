@@ -42,7 +42,7 @@ impl CellCode {
             return None;
         }
         let top = 63 - raw.leading_zeros();
-        if top % 3 != 0 || top / 3 > u32::from(MAX_DEPTH) {
+        if !top.is_multiple_of(3) || top / 3 > u32::from(MAX_DEPTH) {
             return None;
         }
         Some(CellCode(raw))

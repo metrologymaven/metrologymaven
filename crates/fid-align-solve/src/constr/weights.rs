@@ -99,8 +99,8 @@ pub(crate) fn combine(spec: &WeightSpec, n: usize) -> Result<(Vec<f64>, usize), 
         }
         let mut prev: Option<u32> = None;
         for &i in &r.members {
-            let in_range = usize::try_from(i).map_or(false, |i| i < n);
-            if !in_range || prev.map_or(false, |p| i <= p) {
+            let in_range = usize::try_from(i).is_ok_and(|i| i < n);
+            if !in_range || prev.is_some_and(|p| i <= p) {
                 return Err(ConstrError::InvalidRegion { region });
             }
             prev = Some(i);

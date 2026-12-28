@@ -134,14 +134,13 @@ impl Verdict {
 pub fn execute(args: &[&str]) -> Result<Vec<u8>, Error> {
     let Some((&action, rest)) = args.split_first() else { return Err(USAGE) };
     let mut flags = BTreeMap::new();
-    let mut pairs = rest.chunks_exact(2);
-    for pair in pairs.by_ref() {
-        let [key, value] = pair else { return Err(USAGE) };
+    let (pairs, rem) = rest.as_chunks::<2>();
+    for [key, value] in pairs {
         if flags.insert(*key, *value).is_some() {
             return Err(USAGE);
         }
     }
-    if !pairs.remainder().is_empty() {
+    if !rem.is_empty() {
         return Err(USAGE);
     }
     let root = Path::new(flags.remove("--runs").unwrap_or("."));

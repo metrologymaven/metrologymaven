@@ -616,13 +616,13 @@ impl DockState {
             if win.window_id == WindowId(0) {
                 return Err(LayoutError::InvalidLayout("floating window cannot use reserved WindowId(0)".into()));
             }
-            if let Some(prev) = prev_wid {
-                if win.window_id <= prev {
-                    return Err(LayoutError::InvalidLayout(format!(
-                        "floating windows must have strictly ascending unique WindowIds (saw {} after {})",
-                        win.window_id.0, prev.0
-                    )));
-                }
+            if let Some(prev) = prev_wid
+                && win.window_id <= prev
+            {
+                return Err(LayoutError::InvalidLayout(format!(
+                    "floating windows must have strictly ascending unique WindowIds (saw {} after {})",
+                    win.window_id.0, prev.0
+                )));
             }
             prev_wid = Some(win.window_id);
             validate_window_bounds(win.rect, "floating window")?;
@@ -634,12 +634,12 @@ impl DockState {
                 seen_panels.len()
             )));
         }
-        if let Some(focused) = &self.focused {
-            if !seen_panels.contains(focused) {
-                return Err(LayoutError::InvalidLayout(format!(
-                    "focused panel {focused} is not open in primary or floating dock trees"
-                )));
-            }
+        if let Some(focused) = &self.focused
+            && !seen_panels.contains(focused)
+        {
+            return Err(LayoutError::InvalidLayout(format!(
+                "focused panel {focused} is not open in primary or floating dock trees"
+            )));
         }
         Ok(())
     }
@@ -1739,12 +1739,11 @@ mod tests {
 
         // Tamper with monitor scale_bps while keeping old digest -> fail closed.
         let mut tampered = val;
-        if let CValue::Obj(ref mut root) = tampered {
-            if let Some(CValue::Arr(ref mut mons)) = root.get_mut("monitors") {
-                if let Some(CValue::Obj(ref mut m0)) = mons.first_mut() {
-                    m0.insert("scale_bps".to_string(), CValue::Num(15_000.0));
-                }
-            }
+        if let CValue::Obj(ref mut root) = tampered
+            && let Some(CValue::Arr(mons)) = root.get_mut("monitors")
+            && let Some(CValue::Obj(m0)) = mons.first_mut()
+        {
+            m0.insert("scale_bps".to_string(), CValue::Num(15_000.0));
         }
         assert!(matches!(ScreenFingerprint::from_cvalue(&tampered), Err(LayoutError::InvalidScreenConfig(_))));
         Ok(())

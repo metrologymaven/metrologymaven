@@ -607,10 +607,10 @@ impl Projection<'_> {
             return Err(HandlerError::Cancelled);
         }
         if done.state != JobState::Succeeded {
-            if scheduled == VERIFY {
-                if let Some(rows) = failures.lock().map_err(|_| mismatch())?.take() {
-                    return Ok(obj([("ok", V::Bool(false)), ("failures", rows)]));
-                }
+            if scheduled == VERIFY
+                && let Some(rows) = failures.lock().map_err(|_| mismatch())?.take()
+            {
+                return Ok(obj([("ok", V::Bool(false)), ("failures", rows)]));
             }
             return Err(refused(done.error_detail.as_deref().unwrap_or("chunk_job_failed")));
         }

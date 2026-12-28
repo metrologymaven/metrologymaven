@@ -491,11 +491,11 @@ fn load_command_def_from_manifest(manifest_bytes: &[u8], cmd_id: &str) -> Comman
     let CValue::Obj(top) = parse(manifest_bytes).unwrap() else { panic!("root") };
     let CValue::Arr(cmds) = top.get("commands").unwrap() else { panic!("commands") };
     for item in cmds {
-        if let CValue::Obj(mut obj) = item.clone() {
-            if obj.get("id") == Some(&CValue::Str(cmd_id.to_string())) {
-                let _ = obj.remove("definition_digest");
-                return CommandDef::from_value(CValue::Obj(obj)).expect("parse CommandDef");
-            }
+        if let CValue::Obj(mut obj) = item.clone()
+            && obj.get("id") == Some(&CValue::Str(cmd_id.to_string()))
+        {
+            let _ = obj.remove("definition_digest");
+            return CommandDef::from_value(CValue::Obj(obj)).expect("parse CommandDef");
         }
     }
     panic!("command {cmd_id} not found in manifest-200.json");
@@ -786,12 +786,11 @@ fn evaluator_rejects_tampered_digest_non_canonical_wrong_format_and_duplicates()
 
     // 4. Tampered command payload with stale definition_digest MUST be rejected.
     let mut tampered_body = parse(&manifest_bytes).unwrap();
-    if let CValue::Obj(ref mut top) = tampered_body {
-        if let Some(CValue::Arr(cmds)) = top.get_mut("commands") {
-            if let Some(CValue::Obj(first)) = cmds.first_mut() {
-                first.insert("title".to_string(), CValue::Str("Tampered Command Title".to_string()));
-            }
-        }
+    if let CValue::Obj(ref mut top) = tampered_body
+        && let Some(CValue::Arr(cmds)) = top.get_mut("commands")
+        && let Some(CValue::Obj(first)) = cmds.first_mut()
+    {
+        first.insert("title".to_string(), CValue::Str("Tampered Command Title".to_string()));
     }
     let tampered_body_bytes = to_canonical_bytes(&tampered_body).unwrap();
     assert!(
@@ -801,12 +800,11 @@ fn evaluator_rejects_tampered_digest_non_canonical_wrong_format_and_duplicates()
 
     // 5. Tampered definition_digest string MUST be rejected.
     let mut tampered_digest = parse(&manifest_bytes).unwrap();
-    if let CValue::Obj(ref mut top) = tampered_digest {
-        if let Some(CValue::Arr(cmds)) = top.get_mut("commands") {
-            if let Some(CValue::Obj(first)) = cmds.first_mut() {
-                first.insert("definition_digest".to_string(), CValue::Str(format!("sha256:{}", "f".repeat(64))));
-            }
-        }
+    if let CValue::Obj(ref mut top) = tampered_digest
+        && let Some(CValue::Arr(cmds)) = top.get_mut("commands")
+        && let Some(CValue::Obj(first)) = cmds.first_mut()
+    {
+        first.insert("definition_digest".to_string(), CValue::Str(format!("sha256:{}", "f".repeat(64))));
     }
     let tampered_digest_bytes = to_canonical_bytes(&tampered_digest).unwrap();
     assert!(
@@ -816,11 +814,11 @@ fn evaluator_rejects_tampered_digest_non_canonical_wrong_format_and_duplicates()
 
     // 6. Duplicate (id, major) in manifest bytes MUST be rejected.
     let mut dup_manifest = parse(&manifest_bytes).unwrap();
-    if let CValue::Obj(ref mut top) = dup_manifest {
-        if let Some(CValue::Arr(cmds)) = top.get_mut("commands") {
-            let first = cmds[0].clone();
-            cmds.insert(1, first);
-        }
+    if let CValue::Obj(ref mut top) = dup_manifest
+        && let Some(CValue::Arr(cmds)) = top.get_mut("commands")
+    {
+        let first = cmds[0].clone();
+        cmds.insert(1, first);
     }
     let dup_manifest_bytes = to_canonical_bytes(&dup_manifest).unwrap();
     assert!(

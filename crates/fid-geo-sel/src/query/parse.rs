@@ -595,10 +595,10 @@ fn parse_leaf_predicate(name: &str, v: &JsonVal, ptr: &str) -> Result<Predicate,
             if min.is_none() && max.is_none() {
                 return Err(bad(ptr, "attr_range requires at least one of min or max"));
             }
-            if let (Some(lo), Some(hi)) = (min, max) {
-                if lo > hi {
-                    return Err(bad(join_ptr(ptr, "max"), "attr_range max is less than min"));
-                }
+            if let (Some(lo), Some(hi)) = (min, max)
+                && lo > hi
+            {
+                return Err(bad(join_ptr(ptr, "max"), "attr_range max is less than min"));
             }
             Ok(Predicate::AttrRange { channel, min, max })
         }

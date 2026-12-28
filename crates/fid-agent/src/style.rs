@@ -638,16 +638,16 @@ fn long_quotes(lines: &[(usize, &str, bool)]) -> Vec<(usize, usize)> {
                 None => (n, words),
                 Some((s, w)) => (s, w + words),
             });
-        } else if let Some((s, w)) = block.take() {
-            if w > MAX_QUOTE_WORDS {
-                out.push((s, w));
-            }
-        }
-    }
-    if let Some((s, w)) = block {
-        if w > MAX_QUOTE_WORDS {
+        } else if let Some((s, w)) = block.take()
+            && w > MAX_QUOTE_WORDS
+        {
             out.push((s, w));
         }
+    }
+    if let Some((s, w)) = block
+        && w > MAX_QUOTE_WORDS
+    {
+        out.push((s, w));
     }
     // Inline quotations, reset at blank lines and fences.
     let mut open: Option<(usize, char, String)> = None;

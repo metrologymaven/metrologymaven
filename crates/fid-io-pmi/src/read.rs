@@ -404,16 +404,15 @@ impl Ctx<'_> {
             None => self.idx.unit_ctx.get(&u).copied(),
         };
         let mut unit = ValueUnit::Unresolved;
-        if let (Some(ui), Some(c)) = (unit_inst, unit_ctx) {
-            if self.idx.pairs.contains(&(c, u)) {
-                if let Some(uc) = self.header.contexts.get(&c) {
-                    unit = match unit_kind(ui) {
-                        UnitKind::Length => ValueUnit::Length(uc.length_unit),
-                        UnitKind::Angle => uc.angle.map_or(ValueUnit::Unresolved, ValueUnit::Angle),
-                        UnitKind::Other => ValueUnit::Unresolved,
-                    };
-                }
-            }
+        if let (Some(ui), Some(c)) = (unit_inst, unit_ctx)
+            && self.idx.pairs.contains(&(c, u))
+            && let Some(uc) = self.header.contexts.get(&c)
+        {
+            unit = match unit_kind(ui) {
+                UnitKind::Length => ValueUnit::Length(uc.length_unit),
+                UnitKind::Angle => uc.angle.map_or(ValueUnit::Unresolved, ValueUnit::Angle),
+                UnitKind::Other => ValueUnit::Unresolved,
+            };
         }
         item.values.push(PmiValue { measure: m, measure_type, lexeme, unit_entity: Some(u), unit_ctx, unit });
         Ok(())

@@ -29,7 +29,7 @@ fn title_products(title: &str) -> Vec<String> {
 
 fn covered(product: &str, names: &[String]) -> bool {
     names.iter().any(|n| {
-        product.starts_with(n.as_str()) && product[n.len()..].chars().next().map_or(true, |c| !c.is_alphanumeric())
+        product.starts_with(n.as_str()) && product[n.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric())
     })
 }
 

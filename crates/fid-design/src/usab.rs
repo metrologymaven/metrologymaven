@@ -44,10 +44,10 @@ fn clean(s: &str) -> bool {
     !s.trim().is_empty() && !s.chars().any(char::is_control) && !line_has_email(s) && !line_has_phone(s)
 }
 pub(crate) fn text<'a>(m: &'a Fields, k: &str) -> Result<&'a str> {
-    if let Some(V::Str(s)) = m.get(k) {
-        if clean(s) {
-            return Ok(s);
-        }
+    if let Some(V::Str(s)) = m.get(k)
+        && clean(s)
+    {
+        return Ok(s);
     }
     Err(format!("{SCHEMA} {k}"))
 }
@@ -58,20 +58,22 @@ fn keys(m: &Fields, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 fn count(m: &Fields, k: &str) -> Result<f64> {
-    if let Some(V::Num(n)) = m.get(k) {
-        if *n >= 0. && n.fract() == 0. {
-            return Ok(*n);
-        }
+    if let Some(V::Num(n)) = m.get(k)
+        && *n >= 0.
+        && n.fract() == 0.
+    {
+        return Ok(*n);
     }
     Err(format!("{SCHEMA} {k}"))
 }
 fn strings(values: &[V], k: &str) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for v in values {
-        if let V::Str(s) = v {
-            if clean(s) && out.insert(s.clone()) {
-                continue;
-            }
+        if let V::Str(s) = v
+            && clean(s)
+            && out.insert(s.clone())
+        {
+            continue;
         }
         return Err(format!("{SCHEMA} {k}"));
     }

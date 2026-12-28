@@ -177,10 +177,10 @@ fn main() -> ExitCode {
         Err(e) => return fail(want_json, CMD_RUN, ErrorCode::ValidationError, &e.to_string()),
     };
 
-    if let Some(dir) = &out_dir {
-        if let Err(msg) = write_outputs(dir, &output) {
-            return fail(want_json, CMD_RUN, ErrorCode::PreconditionFailed, &msg);
-        }
+    if let Some(dir) = &out_dir
+        && let Err(msg) = write_outputs(dir, &output)
+    {
+        return fail(want_json, CMD_RUN, ErrorCode::PreconditionFailed, &msg);
     }
 
     if want_json {
@@ -379,10 +379,10 @@ fn print_human(o: &SliceOutput, out_dir: Option<&Path>) {
 }
 
 fn emit_envelope(env: &Envelope) {
-    if let Ok(buf) = to_canonical_bytes(&env.to_value()) {
-        if let Ok(s) = String::from_utf8(buf) {
-            println!("{s}");
-        }
+    if let Ok(buf) = to_canonical_bytes(&env.to_value())
+        && let Ok(s) = String::from_utf8(buf)
+    {
+        println!("{s}");
     }
 }
 

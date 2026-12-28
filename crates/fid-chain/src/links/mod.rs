@@ -754,7 +754,7 @@ impl<'a> LineWalker<'a> {
             let anchored_by_ckpt = self
                 .anchors
                 .iter()
-                .any(|a| a.seq == seq && a.head == recomputed && cur_stream.map_or(true, |st| st == a.stream));
+                .any(|a| a.seq == seq && a.head == recomputed && cur_stream.is_none_or(|st| st == a.stream));
             if !anchored_by_session && !anchored_by_ckpt {
                 Some(format!(
                     "first entry (seq {seq}, kind {:?}) is neither a session_header nor anchored by a matching checkpoint",
@@ -813,11 +813,11 @@ impl<'a> LineWalker<'a> {
                 self.record_finding(idx, FindingKind::LinkMismatch, msg);
                 failed = true;
             }
-            if let Some(msg) = stream_mismatch_msg {
-                if !failed {
-                    self.record_finding(idx, FindingKind::LinkMismatch, msg);
-                    failed = true;
-                }
+            if let Some(msg) = stream_mismatch_msg
+                && !failed
+            {
+                self.record_finding(idx, FindingKind::LinkMismatch, msg);
+                failed = true;
             }
 
             match prev_s.checked_add(1) {
@@ -859,7 +859,7 @@ impl<'a> LineWalker<'a> {
         self.entries_verified = self.entries_verified.saturating_add(1);
         self.entry_hashes.push((recomputed_bytes, idx));
 
-        if self.ckpt_seqs.map_or(true, |set| set.contains(&seq)) {
+        if self.ckpt_seqs.is_none_or(|set| set.contains(&seq)) {
             self.ckpt_hashes.insert(seq, recomputed);
         }
 

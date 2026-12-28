@@ -1582,13 +1582,12 @@ struct PausableCoeditingHandler {
 
 impl Handler for PausableCoeditingHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        if let CValue::Obj(p) = params.value() {
-            if matches!(p.get("allow"), Some(CValue::Bool(false))) {
-                if let Some((ref gate, ref entered)) = self.pause_on_revoke {
-                    let _ = entered.lock().unwrap().send(());
-                    gate.wait();
-                }
-            }
+        if let CValue::Obj(p) = params.value()
+            && matches!(p.get("allow"), Some(CValue::Bool(false)))
+            && let Some((ref gate, ref entered)) = self.pause_on_revoke
+        {
+            let _ = entered.lock().unwrap().send(());
+            gate.wait();
         }
         CoeditingHandler { branches: Arc::clone(&self.branches) }.run(view, params, ctx)
     }

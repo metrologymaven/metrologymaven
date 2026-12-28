@@ -188,10 +188,10 @@ impl Workspace {
         if creating != entity.is_some() {
             return Err(invalid());
         }
-        if let Some(k) = entity {
-            if parse_id(&k.to_string()).is_none() || stage.edges.contains(&k) || stage.model.get(&k).is_some() {
-                return Err(EditError::new("id_collision"));
-            }
+        if let Some(k) = entity
+            && (parse_id(&k.to_string()).is_none() || stage.edges.contains(&k) || stage.model.get(&k).is_some())
+        {
+            return Err(EditError::new("id_collision"));
         }
         let result = match command {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,

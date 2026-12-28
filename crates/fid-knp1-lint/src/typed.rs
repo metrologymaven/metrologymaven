@@ -747,10 +747,10 @@ fn rule_of(msg: &CValue) -> Option<Rule> {
     }
     for t in texts {
         for word in t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
-            if word.starts_with("KNP1-") {
-                if let Some(r) = table_rule(word) {
-                    return Some(r);
-                }
+            if word.starts_with("KNP1-")
+                && let Some(r) = table_rule(word)
+            {
+                return Some(r);
             }
         }
     }
@@ -857,10 +857,9 @@ fn finding_at(ctx: &MapCtx, c: &CrateRef, msg: &CValue, rule: Rule, target: &str
         let Some(s) = span else { break };
         if let (Some(f), Some(l), Some(col)) =
             (get_str(s, "file_name"), get_pos(s, "line_start"), get_pos(s, "column_start"))
+            && let Some(rel) = ctx.relative(c, f)
         {
-            if let Some(rel) = ctx.relative(c, f) {
-                chosen = Some((rel, l, col));
-            }
+            chosen = Some((rel, l, col));
         }
         span = get(s, "expansion").and_then(|e| get(e, "span"));
     }
@@ -1092,10 +1091,11 @@ fn driver_command(
         cmd.env_remove(k);
     }
     for (k, _) in std::env::vars_os() {
-        if let Some(k) = k.to_str() {
-            if k.starts_with("CARGO_TARGET_") && (k.ends_with("_RUSTFLAGS") || k.ends_with("_RUNNER")) {
-                cmd.env_remove(k);
-            }
+        if let Some(k) = k.to_str()
+            && k.starts_with("CARGO_TARGET_")
+            && (k.ends_with("_RUSTFLAGS") || k.ends_with("_RUNNER"))
+        {
+            cmd.env_remove(k);
         }
     }
     // Explicit values take precedence over `.cargo/config.toml`: an empty

@@ -384,10 +384,10 @@ impl<'a> Problem<'a> {
         }
         // A descent that stalled within rounding of a minimum does not outrank that minimum.
         let level = best.f + 1e-14 * self.size2;
-        if best.end != End::Minimum {
-            if let Some(c) = found.iter().find(|c| c.end == End::Minimum && c.f <= level) {
-                best = *c;
-            }
+        if best.end != End::Minimum
+            && let Some(c) = found.iter().find(|c| c.end == End::Minimum && c.f <= level)
+        {
+            best = *c;
         }
         let tie = best.f + TIE_TOL * self.spread;
         for c in &found {

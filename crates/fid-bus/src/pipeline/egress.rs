@@ -90,30 +90,32 @@ pub(crate) fn authorise_egress(
         ));
     }
     let destinations = egress.and_then(|c| c.destinations.load().ok()).unwrap_or_default();
-    if consent.is_none() && derived.kind() == PrincipalKind::Human && !is_mcp_channel(call.channel.kind()) {
-        if let Some(dialog) = egress.and_then(|c| c.approval_dialog.as_ref()) {
-            // Gate on params, configured destination, and projection/approval checks BEFORE
-            // showing any human confirmation dialog.
-            let parsed = SendParams::parse(validated.params().value())?;
-            let dest = destinations.lookup(parsed.destination())?;
-            let _ = authorise_projection_call(
-                call.sessions,
-                call.channel,
-                def,
-                validated.params(),
-                inv.approval_of.as_ref(),
-                call.view,
-            )?;
-            let mut clock = EnvClock(env);
-            consent = Some(EgressApproval::ask(
-                call.sessions,
-                call.channel,
-                dialog.as_ref(),
-                &mut clock,
-                parsed.artifact(),
-                dest,
-            )?);
-        }
+    if consent.is_none()
+        && derived.kind() == PrincipalKind::Human
+        && !is_mcp_channel(call.channel.kind())
+        && let Some(dialog) = egress.and_then(|c| c.approval_dialog.as_ref())
+    {
+        // Gate on params, configured destination, and projection/approval checks BEFORE
+        // showing any human confirmation dialog.
+        let parsed = SendParams::parse(validated.params().value())?;
+        let dest = destinations.lookup(parsed.destination())?;
+        let _ = authorise_projection_call(
+            call.sessions,
+            call.channel,
+            def,
+            validated.params(),
+            inv.approval_of.as_ref(),
+            call.view,
+        )?;
+        let mut clock = EnvClock(env);
+        consent = Some(EgressApproval::ask(
+            call.sessions,
+            call.channel,
+            dialog.as_ref(),
+            &mut clock,
+            parsed.artifact(),
+            dest,
+        )?);
     }
     // Read `now` strictly AFTER any interactive dialog returns so monotonic age >= 0.
     let now = env.now();
@@ -184,15 +186,16 @@ pub(crate) fn run_stage_with_permits<'s>(
         let caps = ExecCaps::new(false, Some(&permit), None);
         return run_stage_extended(handlers, id, view, params, ctx, &caps);
     }
-    if def.side_effect == SideEffect::R0 && def.network == Network::Device {
-        if let Some(src) = handshake_hosts {
-            let eps = src.load()?;
-            if !eps.is_empty() {
-                let mut scope = PermitScope::new();
-                let hp = issue_handshake_permit(def, eps, &mut scope)?;
-                let caps = ExecCaps::new(false, None, Some(&hp));
-                return run_stage_extended(handlers, id, view, params, ctx, &caps);
-            }
+    if def.side_effect == SideEffect::R0
+        && def.network == Network::Device
+        && let Some(src) = handshake_hosts
+    {
+        let eps = src.load()?;
+        if !eps.is_empty() {
+            let mut scope = PermitScope::new();
+            let hp = issue_handshake_permit(def, eps, &mut scope)?;
+            let caps = ExecCaps::new(false, None, Some(&hp));
+            return run_stage_extended(handlers, id, view, params, ctx, &caps);
         }
     }
     let caps = ExecCaps::new(false, None, None);

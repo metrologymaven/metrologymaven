@@ -513,10 +513,10 @@ impl SignTarget<'_> {
         check_max(opts.max_distance)?;
         let target = self.target();
         let mesh = target.mesh();
-        if let Some(s) = opts.subset {
-            if s.triangle_count() != mesh.triangle_count() {
-                return Err(DistError::SubsetMismatch.into());
-            }
+        if let Some(s) = opts.subset
+            && s.triangle_count() != mesh.triangle_count()
+        {
+            return Err(DistError::SubsetMismatch.into());
         }
         let w = scale_up(&v);
         let sh = shear(&w);
@@ -641,7 +641,7 @@ pub fn project_batch_checked<T: ProjectionTarget + ?Sized>(
     if config.threads == 0 || config.threads > MAX_THREADS {
         return Err(BatchError::InvalidThreads { threads: config.threads });
     }
-    if config.block == 0 || config.block % BLOCK_QUANTUM != 0 || config.block > MAX_BLOCK {
+    if config.block == 0 || !config.block.is_multiple_of(BLOCK_QUANTUM) || config.block > MAX_BLOCK {
         return Err(BatchError::InvalidBlockSize { block: config.block });
     }
     check_max(opts.max_distance).map_err(|_| BatchError::InvalidMaxDistance)?;
@@ -752,7 +752,7 @@ where
     if config.threads == 0 || config.threads > MAX_THREADS {
         return Err(MapError::InvalidThreads { threads: config.threads });
     }
-    if config.block == 0 || config.block % BLOCK_QUANTUM != 0 || config.block > MAX_BLOCK {
+    if config.block == 0 || !config.block.is_multiple_of(BLOCK_QUANTUM) || config.block > MAX_BLOCK {
         return Err(MapError::InvalidBlockSize { block: config.block });
     }
     let bytes = (n as u64).saturating_mul(core::mem::size_of::<T>() as u64);
@@ -802,7 +802,7 @@ where
                         first_error.fetch_min(idx, Ordering::AcqRel);
                         match error.lock() {
                             Ok(mut g) => {
-                                if g.as_ref().map_or(true, |(j, _)| idx < *j) {
+                                if g.as_ref().is_none_or(|(j, _)| idx < *j) {
                                     *g = Some((idx, e));
                                 }
                             }

@@ -882,7 +882,7 @@ impl<T: Send + 'static> JobService<T> {
     /// `job.list_jobs@1` (R0).
     pub fn list_jobs(&self, caller: &Caller, params: &ListJobsParams) -> Result<JobList, BusError> {
         let mut records = self.jobs.list();
-        records.retain(|r| params.state.map_or(true, |s| r.state == s));
+        records.retain(|r| params.state.is_none_or(|s| r.state == s));
         let mut visible = Vec::with_capacity(records.len());
         {
             let owners = lock(&self.owners);

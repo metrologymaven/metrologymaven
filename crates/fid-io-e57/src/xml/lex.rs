@@ -124,15 +124,15 @@ pub(crate) fn is_ncname(s: &str) -> bool {
 }
 
 fn in_range<T: PartialOrd + Copy>(v: Option<T>, min: Option<T>, max: Option<T>) -> Result<(), &'static str> {
-    if let (Some(lo), Some(hi)) = (min, max) {
-        if lo > hi {
-            return Err("minimum_above_maximum");
-        }
+    if let (Some(lo), Some(hi)) = (min, max)
+        && lo > hi
+    {
+        return Err("minimum_above_maximum");
     }
-    if let Some(v) = v {
-        if min.is_some_and(|lo| v < lo) || max.is_some_and(|hi| v > hi) {
-            return Err("value_out_of_range");
-        }
+    if let Some(v) = v
+        && (min.is_some_and(|lo| v < lo) || max.is_some_and(|hi| v > hi))
+    {
+        return Err("value_out_of_range");
     }
     Ok(())
 }

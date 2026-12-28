@@ -278,12 +278,12 @@ pub fn line_has_phone(line: &str) -> bool {
             end -= 1;
         }
         let right_boundary = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if right_boundary && end > i {
-            if let Ok(cand) = std::str::from_utf8(&bytes[i..end]) {
-                if is_phone_candidate(cand) {
-                    return true;
-                }
-            }
+        if right_boundary
+            && end > i
+            && let Ok(cand) = std::str::from_utf8(&bytes[i..end])
+            && is_phone_candidate(cand)
+        {
+            return true;
         }
         i = j.max(i + 1);
     }
@@ -301,10 +301,12 @@ fn is_phone_candidate(s: &str) -> bool {
         return false;
     }
     // International form: `+<cc> ...` with at least 2 groups and >= 8 digits.
-    if let Some(rest) = s.strip_prefix('+') {
-        if rest.bytes().next().is_some_and(|b| b.is_ascii_digit()) && groups.len() >= 2 && digits >= 8 {
-            return true;
-        }
+    if let Some(rest) = s.strip_prefix('+')
+        && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        && groups.len() >= 2
+        && digits >= 8
+    {
+        return true;
     }
     // Parenthesized area code: `(NNN) NNN-NNNN` etc.
     if s.starts_with('(') && s.contains(')') && groups.len() >= 2 && digits >= 7 {

@@ -399,7 +399,7 @@ pub fn audit_rgba_frame(
     }
 
     let mut non_bg = 0usize;
-    for chunk in img.pixels.chunks_exact(4) {
+    for chunk in img.pixels.as_chunks::<4>().0 {
         let comp = composite_rgba_over(chunk[0], chunk[1], chunk[2], chunk[3], bg_expected);
         if comp != bg_expected {
             non_bg += 1;
@@ -444,17 +444,17 @@ pub fn audit_rgba_frame(
         let mut fg_pixels = 0usize;
         for y in y0..y1 {
             for x in x0..x1 {
-                if let Some(px) = img.pixel_composited(x, y, bg_expected) {
-                    if px != local_bg {
-                        fg_pixels += 1;
-                        let w = wcag_contrast(px, local_bg);
-                        let a = apca_lc(px, local_bg).abs();
-                        if w > best_wcag {
-                            best_wcag = w;
-                        }
-                        if a > best_apca {
-                            best_apca = a;
-                        }
+                if let Some(px) = img.pixel_composited(x, y, bg_expected)
+                    && px != local_bg
+                {
+                    fg_pixels += 1;
+                    let w = wcag_contrast(px, local_bg);
+                    let a = apca_lc(px, local_bg).abs();
+                    if w > best_wcag {
+                        best_wcag = w;
+                    }
+                    if a > best_apca {
+                        best_apca = a;
                     }
                 }
             }
@@ -515,16 +515,16 @@ pub fn audit_layout(boxes: &[LayoutBox]) -> Vec<VisualFinding> {
                 });
             }
         }
-        if let Some(pid) = &b.parent_id {
-            if let Some(parent) = by_id.get(pid.as_str()) {
-                if parent.rect.is_valid() && !b.rect.inside(parent.rect) {
-                    findings.push(VisualFinding {
-                        code: "NS-LAY-OVERFLOW",
-                        subject: b.id.clone(),
-                        detail: format!("child exceeds parent '{pid}' bounds"),
-                    });
-                }
-            }
+        if let Some(pid) = &b.parent_id
+            && let Some(parent) = by_id.get(pid.as_str())
+            && parent.rect.is_valid()
+            && !b.rect.inside(parent.rect)
+        {
+            findings.push(VisualFinding {
+                code: "NS-LAY-OVERFLOW",
+                subject: b.id.clone(),
+                detail: format!("child exceeds parent '{pid}' bounds"),
+            });
         }
         if b.interactive {
             let min_dim = if b.kiosk_mode { MIN_KIOSK_TARGET_PX } else { MIN_DESKTOP_TARGET_PX };
@@ -1096,12 +1096,11 @@ fn load_pairs(path: &Path) -> Result<Vec<PairEntry>, NorthStarError> {
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        if let CValue::Obj(o) = item {
-            if let (Some(CValue::Str(fg)), Some(CValue::Str(bg)), Some(CValue::Str(tag))) =
+        if let CValue::Obj(o) = item
+            && let (Some(CValue::Str(fg)), Some(CValue::Str(bg)), Some(CValue::Str(tag))) =
                 (o.get("fg"), o.get("bg"), o.get("tag"))
-            {
-                out.push(PairEntry { fg: fg.clone(), bg: bg.clone(), tag: tag.clone() });
-            }
+        {
+            out.push(PairEntry { fg: fg.clone(), bg: bg.clone(), tag: tag.clone() });
         }
     }
     Ok(out)
@@ -1132,10 +1131,10 @@ fn load_status_spec(path: &Path) -> Result<StatusSpec, NorthStarError> {
     let mut cues = BTreeMap::new();
     if let Some(CValue::Obj(cues_obj)) = root_obj.get("cues") {
         for (state, entry) in cues_obj {
-            if let CValue::Obj(eo) = entry {
-                if let (Some(CValue::Str(g)), Some(CValue::Str(t))) = (eo.get("glyph"), eo.get("text")) {
-                    cues.insert(state.clone(), (g.clone(), t.clone()));
-                }
+            if let CValue::Obj(eo) = entry
+                && let (Some(CValue::Str(g)), Some(CValue::Str(t))) = (eo.get("glyph"), eo.get("text"))
+            {
+                cues.insert(state.clone(), (g.clone(), t.clone()));
             }
         }
     }

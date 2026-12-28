@@ -180,7 +180,7 @@ impl Axis {
     }
 
     fn radius(&self, q: &[f64]) -> Result<f64, FitError> {
-        q.chunks_exact(3).try_fold(0.0, |r, p| Ok(f::total_max(r, self.distance(p)?)?))
+        q.as_chunks::<3>().0.iter().try_fold(0.0, |r, p| Ok(f::total_max(r, self.distance(p)?)?))
     }
 }
 
@@ -235,7 +235,7 @@ fn descend(q: &[f64], start: Axis, free: bool, margin: f64) -> Result<Zone, FitE
         };
         // The outermost points along the axis.
         let (mut low, mut high) = ((f64::INFINITY, q), (f64::NEG_INFINITY, q));
-        for s in q.chunks_exact(3) {
+        for s in q.as_chunks::<3>().0 {
             let z = along(s, &d)?;
             if z < low.0 {
                 low = (z, s);
@@ -248,7 +248,7 @@ fn descend(q: &[f64], start: Axis, free: bool, margin: f64) -> Result<Zone, FitE
         let half = unit(0.5 * (high.0 - low.0));
         let mut points = Vec::new();
         points.try_reserve_exact(q.len() / 3).map_err(|_| num("allocation_failed"))?;
-        for s in q.chunks_exact(3) {
+        for s in q.as_chunks::<3>().0 {
             let z = (along(s, &d)? - middle) / half;
             points.push(Point { x: along(s, &e1)? / k, y: along(s, &e2)? / k, z });
         }
@@ -348,14 +348,15 @@ pub fn fit_mz_line3(
     let centred = Centred::new(pts)?;
     let (map, q) = (*centred.map(), centred.xyz());
     let start = Axis { p: [0.0; 3], d };
-    let farthest = q.chunks_exact(3).try_fold(0.0, |m, p| Ok::<_, FitError>(f::total_max(m, red::norm2(p)?)?))?;
+    let farthest =
+        q.as_chunks::<3>().0.iter().try_fold(0.0, |m, p| Ok::<_, FitError>(f::total_max(m, red::norm2(p)?)?))?;
     let margin = ROUNDING * farthest;
     let mut zone = if fixed.is_some() {
         descend(q, start, false, margin)?
     } else {
         let spread = start.radius(q)?;
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        for s in q.chunks_exact(3) {
+        for s in q.as_chunks::<3>().0 {
             let z = red::dot(s, &d)?;
             low = f::total_min(low, z)?;
             high = f::total_max(high, z)?;
@@ -372,7 +373,7 @@ pub fn fit_mz_line3(
     let mut distances = Vec::new();
     distances.try_reserve_exact(pts.len()).map_err(|_| num("allocation_failed"))?;
     let mut farthest = (0, 0.0);
-    for (i, s) in q.chunks_exact(3).enumerate() {
+    for (i, s) in q.as_chunks::<3>().0.iter().enumerate() {
         let r = if zone.radius > 0.0 { zone.axis.distance(s)? } else { 0.0 };
         if r > farthest.1 {
             farthest = (i, r);

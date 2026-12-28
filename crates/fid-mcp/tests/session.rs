@@ -350,27 +350,21 @@ impl BusTransport for FakeSessionBus {
                     }),
                     _ => None,
                 };
-                if let Some(jstr) = job_str {
-                    if let Ok(jid) = Uuid::parse(jstr) {
-                        if let Some(rec) = st.jobs.get_mut(&jid) {
-                            if !defer_finish {
-                                rec.state = "cancelled".to_string();
-                                rec.stage = "cancelled".to_string();
-                                let orig_key = rec.key;
-                                let orig_cmd = rec.command.clone();
-                                st.pending_progress.retain(|(pj, _, _)| *pj != jid);
-                                let env = Envelope {
-                                    job_id: Some(jid.to_string()),
-                                    ..Envelope::bare(orig_cmd.as_str(), Outcome::Cancelled)
-                                };
-                                st.events.push_back(BusEvent::Finished {
-                                    key: orig_key,
-                                    job: jid,
-                                    envelope: Box::new(env),
-                                });
-                            }
-                        }
-                    }
+                if let Some(jstr) = job_str
+                    && let Ok(jid) = Uuid::parse(jstr)
+                    && let Some(rec) = st.jobs.get_mut(&jid)
+                    && !defer_finish
+                {
+                    rec.state = "cancelled".to_string();
+                    rec.stage = "cancelled".to_string();
+                    let orig_key = rec.key;
+                    let orig_cmd = rec.command.clone();
+                    st.pending_progress.retain(|(pj, _, _)| *pj != jid);
+                    let env = Envelope {
+                        job_id: Some(jid.to_string()),
+                        ..Envelope::bare(orig_cmd.as_str(), Outcome::Cancelled)
+                    };
+                    st.events.push_back(BusEvent::Finished { key: orig_key, job: jid, envelope: Box::new(env) });
                 }
                 Ok(())
             }
@@ -492,14 +486,13 @@ impl McpTransport for FakeSessionBus {
 
     fn idle(&mut self) {
         let mut st = self.state.lock().unwrap();
-        if let Some((job_id, frac, stage)) = st.pending_progress.pop_front() {
-            if let Some(rec) = st.jobs.get_mut(&job_id) {
-                if rec.state == "running" {
-                    rec.progress = frac;
-                    rec.stage = stage.clone();
-                    st.events.push_back(BusEvent::Progress { job: job_id, fraction: frac, stage });
-                }
-            }
+        if let Some((job_id, frac, stage)) = st.pending_progress.pop_front()
+            && let Some(rec) = st.jobs.get_mut(&job_id)
+            && rec.state == "running"
+        {
+            rec.progress = frac;
+            rec.stage = stage.clone();
+            st.events.push_back(BusEvent::Progress { job: job_id, fraction: frac, stage });
         }
     }
 }
@@ -2856,20 +2849,16 @@ impl BusTransport for RaceProbeBus {
                     }),
                     _ => None,
                 };
-                if let Some(jstr) = job_str {
-                    if let Ok(jid) = Uuid::parse(jstr) {
-                        st.cancelled_jobs.push(jid);
-                        if let Some((orig_key, orig_cmd)) = st.jobs_by_id.get(&jid).cloned() {
-                            let env = Envelope {
-                                job_id: Some(jid.to_string()),
-                                ..Envelope::bare(orig_cmd.as_str(), Outcome::Cancelled)
-                            };
-                            st.events.push_back(BusEvent::Finished {
-                                key: orig_key,
-                                job: jid,
-                                envelope: Box::new(env),
-                            });
-                        }
+                if let Some(jstr) = job_str
+                    && let Ok(jid) = Uuid::parse(jstr)
+                {
+                    st.cancelled_jobs.push(jid);
+                    if let Some((orig_key, orig_cmd)) = st.jobs_by_id.get(&jid).cloned() {
+                        let env = Envelope {
+                            job_id: Some(jid.to_string()),
+                            ..Envelope::bare(orig_cmd.as_str(), Outcome::Cancelled)
+                        };
+                        st.events.push_back(BusEvent::Finished { key: orig_key, job: jid, envelope: Box::new(env) });
                     }
                 }
                 Ok(())

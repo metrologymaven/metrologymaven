@@ -147,12 +147,11 @@ pub fn find_request_id(v: &CValue) -> Option<String> {
                 }
                 for (k, x) in m {
                     if let (true, CValue::Str(text)) = (k == "text", x) {
-                        if text.len() <= MAX_REPLY_TEXT {
-                            if let Ok(inner) = fid_canon::parse_with_limits(text.as_bytes(), MAX_REPLY_TEXT, 16) {
-                                if let Some(id) = walk(&inner, depth + 1) {
-                                    return Some(id);
-                                }
-                            }
+                        if text.len() <= MAX_REPLY_TEXT
+                            && let Ok(inner) = fid_canon::parse_with_limits(text.as_bytes(), MAX_REPLY_TEXT, 16)
+                            && let Some(id) = walk(&inner, depth + 1)
+                        {
+                            return Some(id);
                         }
                     } else if let Some(id) = walk(x, depth + 1) {
                         return Some(id);
@@ -233,10 +232,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 return Ok(Reply::Error);
             }
             let result = m.get("result").cloned().unwrap_or(CValue::Null);
-            if let CValue::Obj(r) = &result {
-                if r.get("isError") == Some(&CValue::Bool(true)) {
-                    return Ok(Reply::Error);
-                }
+            if let CValue::Obj(r) = &result
+                && r.get("isError") == Some(&CValue::Bool(true))
+            {
+                return Ok(Reply::Error);
             }
             return Ok(Reply::Ok(result));
         }
@@ -273,10 +272,10 @@ pub fn run<R: BufRead, W: Write, L: Write>(
             };
             if let Some(CValue::Arr(list)) = r.get("tools") {
                 for t in list {
-                    if let CValue::Obj(t) = t {
-                        if let Some(CValue::Str(n)) = t.get("name") {
-                            tools.push(n.clone());
-                        }
+                    if let CValue::Obj(t) = t
+                        && let Some(CValue::Str(n)) = t.get("name")
+                    {
+                        tools.push(n.clone());
                     }
                 }
             }

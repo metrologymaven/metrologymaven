@@ -271,10 +271,10 @@ impl Checkpoint {
         if self.count != self.seq {
             return Err(schema(format!("count {} differs from seq {} (linear-v1)", self.count, self.seq)));
         }
-        if let Some(l) = &self.ledger {
-            if l.seq == 0 {
-                return Err(schema("ledger.seq must be at least 1"));
-            }
+        if let Some(l) = &self.ledger
+            && l.seq == 0
+        {
+            return Err(schema("ledger.seq must be at least 1"));
         }
         if !is_time(&self.time) {
             return Err(schema(format!("time {:?} is not a whole-second UTC instant", self.time)));
@@ -383,7 +383,7 @@ fn parse_seq(s: &str) -> Option<u64> {
 
 fn days_in_month(y: u64, m: u64) -> u64 {
     match m {
-        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 if (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,

@@ -125,10 +125,10 @@ impl<'a> Check<'a> {
             "glyph" | "text" | "pattern" => "string",
             _ => "color",
         };
-        if ["{print.", "{type.", "{sem."].iter().any(|&prefix| reference.starts_with(prefix)) {
-            if let Some(token) = self.tokens.resolve_typed(reference, expected) {
-                return Some(token);
-            }
+        if ["{print.", "{type.", "{sem."].iter().any(|&prefix| reference.starts_with(prefix))
+            && let Some(token) = self.tokens.resolve_typed(reference, expected)
+        {
+            return Some(token);
         }
         self.findings.push(Finding::new(TOKEN, path, format!("expected a resolved {expected} token")));
         None
@@ -136,10 +136,10 @@ impl<'a> Check<'a> {
 
     fn role(&mut self, role: &str, value: &CValue) {
         let Some(obj) = self.object(Some(value), role, &["font", "size", "colour"]) else { return };
-        if let Some(font) = self.field(obj, role, "font") {
-            if !valid_typography(self.tokens, font) {
-                self.findings.push(Finding::new(TOKEN, format!("{role}.font"), "expected a typography token"));
-            }
+        if let Some(font) = self.field(obj, role, "font")
+            && !valid_typography(self.tokens, font)
+        {
+            self.findings.push(Finding::new(TOKEN, format!("{role}.font"), "expected a typography token"));
         }
         let minimum = match role {
             "body" | "balloon.number" => 8,
@@ -161,10 +161,10 @@ impl<'a> Check<'a> {
 
     fn colour(&mut self, obj: &Object, name: &str, key: &str) -> Option<f64> {
         let value = self.field(obj, name, key)?;
-        if let CValue::Str(s) = value {
-            if let Some(rgb) = parse_hex(s) {
-                return Some(relative_luminance(rgb));
-            }
+        if let CValue::Str(s) = value
+            && let Some(rgb) = parse_hex(s)
+        {
+            return Some(relative_luminance(rgb));
         }
         self.findings.push(Finding::new(TOKEN, format!("{name}.{key}"), "expected opaque sRGB"));
         None
@@ -177,10 +177,10 @@ impl<'a> Check<'a> {
             let Some(obj) = self.object(outcomes.get(outcome), outcome, &fields) else { continue };
             let state = outcome.to_ascii_lowercase().replace('_', "-");
             for (key, cue) in [("glyph", glyph_id(&state)), ("text", text_id(&state))] {
-                if let Some(actual) = self.field(obj, outcome, key) {
-                    if !matches!(actual, CValue::Str(s) if *s == cue) {
-                        self.findings.push(Finding::new(TOKEN, format!("{outcome}.{key}"), format!("expected {cue}")));
-                    }
+                if let Some(actual) = self.field(obj, outcome, key)
+                    && !matches!(actual, CValue::Str(s) if *s == cue)
+                {
+                    self.findings.push(Finding::new(TOKEN, format!("{outcome}.{key}"), format!("expected {cue}")));
                 }
             }
             self.colour(obj, outcome, "ink");

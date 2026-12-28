@@ -53,13 +53,13 @@ fn push_coalesced(out: &mut Vec<(u64, u64)>, s: u64, e: u64) -> Result<(), SelEr
     if s >= e {
         return Ok(());
     }
-    if let Some(last) = out.last_mut() {
-        if s <= last.1 {
-            if e > last.1 {
-                last.1 = e;
-            }
-            return Ok(());
+    if let Some(last) = out.last_mut()
+        && s <= last.1
+    {
+        if e > last.1 {
+            last.1 = e;
         }
+        return Ok(());
     }
     out.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
     out.push((s, e));
@@ -299,10 +299,10 @@ fn build_edge_table(mesh: &Mesh) -> Result<EdgeTable, SelError> {
         for rec in &records[i..j] {
             let t = rec.2;
             let slot = usize::from(rec.3);
-            if let Some(te) = tri_edges.get_mut(t) {
-                if let Some(s) = te.get_mut(slot) {
-                    *s = Some(eid);
-                }
+            if let Some(te) = tri_edges.get_mut(t)
+                && let Some(s) = te.get_mut(slot)
+            {
+                *s = Some(eid);
             }
             // Deduplicate triangle within the same edge run (cannot happen for non-degenerate).
             if tris.last().copied() != Some(t) || tris.len() == offsets[eid] {
@@ -389,12 +389,12 @@ pub fn grow_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adjace
     let mut frontier: Vec<usize> = Vec::new();
     for idx in set.iter() {
         let t = usize::try_from(idx).map_err(|_| SelError::AllocationFailed)?;
-        if let Some(slot) = selected.get_mut(t) {
-            if !*slot {
-                *slot = true;
-                frontier.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                frontier.push(t);
-            }
+        if let Some(slot) = selected.get_mut(t)
+            && !*slot
+        {
+            *slot = true;
+            frontier.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+            frontier.push(t);
         }
     }
 
@@ -420,12 +420,12 @@ pub fn grow_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adjace
                             let start = et.offsets[eid];
                             let end = et.offsets[eid + 1];
                             for &nb in &et.tris[start..end] {
-                                if let Some(sel) = selected.get_mut(nb) {
-                                    if !*sel {
-                                        *sel = true;
-                                        next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                        next.push(nb);
-                                    }
+                                if let Some(sel) = selected.get_mut(nb)
+                                    && !*sel
+                                {
+                                    *sel = true;
+                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                    next.push(nb);
                                 }
                             }
                         }
@@ -459,12 +459,12 @@ pub fn grow_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adjace
                             let start = vt.offsets[v];
                             let end = vt.offsets[v + 1];
                             for &nb in &vt.tris[start..end] {
-                                if let Some(sel) = selected.get_mut(nb) {
-                                    if !*sel {
-                                        *sel = true;
-                                        next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                        next.push(nb);
-                                    }
+                                if let Some(sel) = selected.get_mut(nb)
+                                    && !*sel
+                                {
+                                    *sel = true;
+                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                    next.push(nb);
                                 }
                             }
                         }
@@ -529,12 +529,12 @@ pub fn shrink_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adja
                         let start = et.offsets[eid];
                         let end = et.offsets[eid + 1];
                         for &t in &et.tris[start..end] {
-                            if let Some(er) = eroded.get_mut(t) {
-                                if !*er {
-                                    *er = true;
-                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                    next.push(t);
-                                }
+                            if let Some(er) = eroded.get_mut(t)
+                                && !*er
+                            {
+                                *er = true;
+                                next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                next.push(t);
                             }
                         }
                     }
@@ -551,12 +551,12 @@ pub fn shrink_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adja
                             let start = et.offsets[eid];
                             let end = et.offsets[eid + 1];
                             for &nb in &et.tris[start..end] {
-                                if let Some(er) = eroded.get_mut(nb) {
-                                    if !*er {
-                                        *er = true;
-                                        next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                        next.push(nb);
-                                    }
+                                if let Some(er) = eroded.get_mut(nb)
+                                    && !*er
+                                {
+                                    *er = true;
+                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                    next.push(nb);
                                 }
                             }
                         }
@@ -586,12 +586,12 @@ pub fn shrink_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adja
                         let start = vt.offsets[v];
                         let end = vt.offsets[v + 1];
                         for &t in &vt.tris[start..end] {
-                            if let Some(er) = eroded.get_mut(t) {
-                                if !*er {
-                                    *er = true;
-                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                    next.push(t);
-                                }
+                            if let Some(er) = eroded.get_mut(t)
+                                && !*er
+                            {
+                                *er = true;
+                                next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                next.push(t);
                             }
                         }
                     }
@@ -610,12 +610,12 @@ pub fn shrink_triangles(mesh: &Mesh, set: &IndexSet, rings: u32, adjacency: Adja
                             let start = vt.offsets[v];
                             let end = vt.offsets[v + 1];
                             for &nb in &vt.tris[start..end] {
-                                if let Some(er) = eroded.get_mut(nb) {
-                                    if !*er {
-                                        *er = true;
-                                        next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
-                                        next.push(nb);
-                                    }
+                                if let Some(er) = eroded.get_mut(nb)
+                                    && !*er
+                                {
+                                    *er = true;
+                                    next.try_reserve(1).map_err(|_| SelError::AllocationFailed)?;
+                                    next.push(nb);
                                 }
                             }
                         }

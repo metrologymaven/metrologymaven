@@ -120,7 +120,7 @@ impl Budget {
     /// Counts one charge and reads the clock every [`WALL_CHECK_EVERY`] charges.
     fn tick(&mut self, at: Position) -> Result<(), IoError> {
         self.charges = self.charges.saturating_add(1);
-        if self.charges % WALL_CHECK_EVERY == 0 {
+        if self.charges.is_multiple_of(WALL_CHECK_EVERY) {
             self.check_wall(at)?;
         }
         Ok(())

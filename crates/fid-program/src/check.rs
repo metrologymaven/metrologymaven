@@ -343,11 +343,11 @@ pub fn check_program(
         Ok(p) => p,
         Err(e) => {
             c.push(0, diag(None, None, None, Module::Fmt, e.code(), Severity::Error, Vec::new()));
-            if matches!(e, ProgramError::SchemaInvalid { .. }) {
-                if let Ok(found) = iteration_limits(program) {
-                    for (i, d) in found.into_iter().enumerate() {
-                        c.push(i.saturating_add(1), flow_diag(d));
-                    }
+            if matches!(e, ProgramError::SchemaInvalid { .. })
+                && let Ok(found) = iteration_limits(program)
+            {
+                for (i, d) in found.into_iter().enumerate() {
+                    c.push(i.saturating_add(1), flow_diag(d));
                 }
             }
             return c.finish(program_digest, manifest_digest, None, Vec::new());
@@ -375,10 +375,10 @@ pub fn check_program(
     }
     let mut unreachable = BTreeSet::new();
     for d in &flow.diagnostics {
-        if d.code == FlowCode::UnreachableStep {
-            if let Some(s) = d.step {
-                unreachable.insert(s);
-            }
+        if d.code == FlowCode::UnreachableStep
+            && let Some(s) = d.step
+        {
+            unreachable.insert(s);
         }
         c.push(at(d.step), flow_diag(d.clone()));
     }
@@ -684,10 +684,10 @@ impl Checker<'_> {
         let types = self.params.entry(key.clone()).or_insert_with(|| param_types(schema, catalogue)).clone();
         if let Some(CValue::Arr(required)) = root.and_then(|m| m.get("required")) {
             for r in required {
-                if let CValue::Str(name) = r {
-                    if !args.contains_key(name) {
-                        out.insert(echo(name), ArgProblem::Missing);
-                    }
+                if let CValue::Str(name) = r
+                    && !args.contains_key(name)
+                {
+                    out.insert(echo(name), ArgProblem::Missing);
                 }
             }
         }
@@ -793,10 +793,10 @@ impl Checker<'_> {
 /// root's `$defs` beside it (so a local `$ref` still lands).
 fn property_schema(prop: &CValue, root: &CValue) -> CValue {
     let mut s = strip_refs(prop);
-    if let (CValue::Obj(m), Some(defs)) = (&mut s, obj(root).and_then(|r| r.get("$defs"))) {
-        if !m.contains_key("$defs") {
-            m.insert("$defs".into(), strip_refs(defs));
-        }
+    if let (CValue::Obj(m), Some(defs)) = (&mut s, obj(root).and_then(|r| r.get("$defs")))
+        && !m.contains_key("$defs")
+    {
+        m.insert("$defs".into(), strip_refs(defs));
     }
     s
 }

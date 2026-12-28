@@ -187,7 +187,7 @@ fn columns<const K: usize>(c: &Centred) -> Result<[Vec<f64>; K], FitError> {
     for col in cols.iter_mut() {
         *col = alloc(n)?;
     }
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         for (col, &x) in cols.iter_mut().zip(q) {
             col.push(x);
         }
@@ -268,7 +268,7 @@ fn line_parts<const K: usize>(c: &Centred, d: &[f64; K]) -> Result<(Vec<f64>, [V
     for col in w.iter_mut() {
         *col = alloc(n)?;
     }
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         let ti = red::dot(&q[..K], d)?;
         t.push(ti);
         for k in 0..K {
@@ -314,7 +314,7 @@ impl Fit for PointLs {
         let c = centre(Primitive::Point, pts, params, false)?;
         let map = *c.map();
         let mut res = alloc(c.len())?;
-        for q in c.xyz().chunks_exact(3) {
+        for q in c.xyz().as_chunks::<3>().0 {
             res.push(map.inverse_length(red::norm2(q)?)?);
         }
         let cols = columns::<3>(&c)?;
@@ -562,7 +562,7 @@ fn block_centroid_1(xyz: &[f64]) -> [Pair; 3] {
     let mut cy = 0.0_f64;
     let mut sz = xyz[2];
     let mut cz = 0.0_f64;
-    for p in xyz[3..].chunks_exact(3) {
+    for p in xyz[3..].as_chunks::<3>().0 {
         knuth_step(&mut sx, &mut cx, p[0]);
         knuth_step(&mut sy, &mut cy, p[1]);
         knuth_step(&mut sz, &mut cz, p[2]);
@@ -1063,7 +1063,7 @@ fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> ([Pair; 6], bool) {
     let mut c1 = [0.0_f64; 2];
     let mut s2 = [qx0 * qz0, qy0 * qz0];
     let mut c2 = [0.0_f64; 2];
-    for p in xyz[3..].chunks_exact(3) {
+    for p in xyz[3..].as_chunks::<3>().0 {
         let qx = (p[0] - cx) * inv_s;
         let qy = (p[1] - cy) * inv_s;
         let qz = (p[2] - cz) * inv_s;
@@ -1153,7 +1153,7 @@ fn block_diag_sq_1(xyz: &[f64], c: V3, inv_s: f64) -> [Pair; 3] {
     let mut cy = 0.0_f64;
     let mut sz = qz0 * qz0;
     let mut cz = 0.0_f64;
-    for p in xyz[3..].chunks_exact(3) {
+    for p in xyz[3..].as_chunks::<3>().0 {
         let qx = (p[0] - c[0]) * inv_s;
         let qy = (p[1] - c[1]) * inv_s;
         let qz = (p[2] - c[2]) * inv_s;
@@ -1223,7 +1223,7 @@ fn block_res_grad_free_1(xyz: &[f64], res: &mut Vec<f64>, c: V3, inv_s: f64, s: 
     let mut gs1 = [r0 * (qy0 - r0 * ny), r0 * (qz0 - r0 * nz)];
     let mut gc1 = [0.0_f64; 2];
 
-    for p in xyz[3..].chunks_exact(3) {
+    for p in xyz[3..].as_chunks::<3>().0 {
         let qx = (p[0] - cx) * inv_s;
         let qy = (p[1] - cy) * inv_s;
         let qz = (p[2] - cz) * inv_s;
@@ -1333,7 +1333,7 @@ fn block_res_grad_fixed_1(xyz: &[f64], res: &mut Vec<f64>, c: V3, inv_s: f64, s:
     let mut gs = r0;
     let mut gc = 0.0_f64;
 
-    for p in xyz[3..].chunks_exact(3) {
+    for p in xyz[3..].as_chunks::<3>().0 {
         let qx = (p[0] - cx) * inv_s;
         let qy = (p[1] - cy) * inv_s;
         let qz = (p[2] - cz) * inv_s;
@@ -1418,14 +1418,14 @@ fn plane_ls_reference(pts: &PointsView<'_>, params: &FitParams, fixed: Option<V3
     let map = *c.map();
     let len = c.len();
     let mut r = alloc(len)?;
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         r.push(red::dot(q, &n)?);
     }
     let mut g = alloc(4)?;
     g.push(red::sum(&r)?);
     if fixed.is_none() {
         let mut pc: [Vec<f64>; 3] = [alloc(len)?, alloc(len)?, alloc(len)?];
-        for (q, &ri) in c.xyz().chunks_exact(3).zip(&r) {
+        for (q, &ri) in c.xyz().as_chunks::<3>().0.iter().zip(&r) {
             for k in 0..3 {
                 pc[k].push(q[k] - ri * n[k]);
             }
@@ -1648,7 +1648,7 @@ pub fn off_plane(pts: &PointsView<'_>, params: &FitParams) -> Result<(f64, f64),
     let (p0, n0) = params.projection_plane().unwrap_or(([0.0; 3], [0.0, 0.0, 1.0]));
     let n = normalize_direction(n0)?;
     let mut limits: Option<(f64, f64)> = None;
-    for x in pts.xyz().chunks_exact(3) {
+    for x in pts.xyz().as_chunks::<3>().0 {
         let h = red::dot(&[x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]], &n)?;
         let (lo, hi) = limits.unwrap_or((h, h));
         limits = Some((f::total_min(lo, h)?, f::total_max(hi, h)?));
@@ -1684,7 +1684,7 @@ impl Fit for Line2Ls {
             None => None,
         };
         let mut buf = alloc(pts.xyz().len())?;
-        for x in pts.xyz().chunks_exact(3) {
+        for x in pts.xyz().as_chunks::<3>().0 {
             let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
             buf.push(flush(red::dot(&dx, &e1)?));
             buf.push(flush(red::dot(&dx, &e2)?));
@@ -1703,7 +1703,7 @@ impl Fit for Line2Ls {
         let map = *c.map();
         let (t, w) = line_parts::<2>(&c, &d)?;
         let mut res = alloc(c.len())?;
-        for q in c.xyz().chunks_exact(3) {
+        for q in c.xyz().as_chunks::<3>().0 {
             res.push(map.inverse_length(d[0] * q[1] - d[1] * q[0])?);
         }
         let grad = line_grad(&t, &w, fixed2.is_none())?;

@@ -634,10 +634,10 @@ fn collect_nav_titles(nav: &NavTree, titles: &mut BTreeMap<String, String>) -> O
 /// Prefers the `nav.toml` title when present; otherwise extracts the first `<h1>` text and
 /// appends the surface label (`CLI`, `MCP`, `Python`) inferred from `ref/<surface>/...`.
 fn derive_ref_title(output_path: &str, fragment: &str, nav_title: Option<&str>) -> String {
-    if let Some(t) = nav_title {
-        if !t.trim().is_empty() {
-            return t.to_string();
-        }
+    if let Some(t) = nav_title
+        && !t.trim().is_empty()
+    {
+        return t.to_string();
     }
     let surface_suffix = match output_path.split('/').nth(1) {
         Some("cli") => Some("CLI"),

@@ -135,10 +135,10 @@ impl Identity {
                     [get("USERDOMAIN", "domain")?, get("USERDNSDOMAIN", "domain")?].into_iter().flatten().collect();
                 let mut dirs: Vec<String> = Vec::new();
                 for name in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
-                    if let Some(d) = get(name, "home")? {
-                        if !dirs.iter().any(|x| fold_str_eq(x, &d)) {
-                            dirs.push(d);
-                        }
+                    if let Some(d) = get(name, "home")?
+                        && !dirs.iter().any(|x| fold_str_eq(x, &d))
+                    {
+                        dirs.push(d);
                     }
                 }
                 (home, user, hosts, domains, dirs)
@@ -158,10 +158,10 @@ impl Identity {
         let user = user.ok_or_else(|| unavailable("user"))?;
         let mut hosts: Vec<String> = Vec::new();
         for h in env_hosts.into_iter().chain(sys_hosts()) {
-            if let Some(h) = host_ok(&h) {
-                if !hosts.iter().any(|x| fold_str_eq(x, &h)) {
-                    hosts.push(h);
-                }
+            if let Some(h) = host_ok(&h)
+                && !hosts.iter().any(|x| fold_str_eq(x, &h))
+            {
+                hosts.push(h);
             }
         }
         if platform == IdentityPlatform::Windows {
@@ -171,10 +171,10 @@ impl Identity {
                 .flat_map(|h| domains.iter().filter(|d| d.contains('.')).map(move |d| format!("{h}.{d}")))
                 .collect();
             for f in fqdns {
-                if let Some(f) = host_ok(&f) {
-                    if !hosts.iter().any(|x| fold_str_eq(x, &f)) {
-                        hosts.push(f);
-                    }
+                if let Some(f) = host_ok(&f)
+                    && !hosts.iter().any(|x| fold_str_eq(x, &f))
+                {
+                    hosts.push(f);
                 }
             }
         }
@@ -184,10 +184,11 @@ impl Identity {
         let mut domains = domains;
         if platform == IdentityPlatform::Unix {
             for h in &hosts {
-                if let Some((_, d)) = h.split_once('.') {
-                    if !d.is_empty() && !domains.iter().any(|x| fold_str_eq(x, d)) {
-                        domains.push(d.to_string());
-                    }
+                if let Some((_, d)) = h.split_once('.')
+                    && !d.is_empty()
+                    && !domains.iter().any(|x| fold_str_eq(x, d))
+                {
+                    domains.push(d.to_string());
                 }
             }
         }
@@ -501,7 +502,7 @@ impl Redactor {
         let mut i = 0;
         while i < c.len() {
             let before = i.checked_sub(1).map(|k| c[k]);
-            let boundary = before.map_or(true, |p| !(is_path_char(p) || is_sep(p)));
+            let boundary = before.is_none_or(|p| !(is_path_char(p) || is_sep(p)));
             if boundary && tilde_home(c, i) {
                 flush(&mut buf, &mut segs);
                 segs.push(Seg::Mark(super::PLACEHOLDER_HOME));

@@ -101,7 +101,7 @@ pub struct Cache {
 }
 fn bounds(mut region: Bounds, code: Id) -> Result<Bounds, Error> {
     let bit = 63 - code.leading_zeros();
-    if bit % 3 != 0 {
+    if !bit.is_multiple_of(3) {
         return Err(Error::InvalidHierarchy);
     }
     for i in (0..bit / 3).rev() {

@@ -83,10 +83,10 @@ fn text<'a>(v: &'a V, k: &str) -> Option<&'a str> {
     }
 }
 fn field<'a>(v: &'a V, k: &str) -> Result<&'a V, BusError> {
-    if let V::Obj(m) = v {
-        if let Some(v) = m.get(k) {
-            return Ok(v);
-        }
+    if let V::Obj(m) = v
+        && let Some(v) = m.get(k)
+    {
+        return Ok(v);
     }
     Err(bad("missing inspection field"))
 }

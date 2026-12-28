@@ -970,10 +970,10 @@ impl Eval<'_> {
 
     #[inline(never)]
     fn assertions(&mut self, o: &Obj, inst: &CValue, ptr: &JsonPointer, best: &mut Option<Fail>) -> Result<(), Abort> {
-        if let Some(ts) = &o.types {
-            if !ts.iter().any(|t| t.matches(inst)) {
-                note(best, Fail::schema(ptr, "type", "value has the wrong JSON type"));
-            }
+        if let Some(ts) = &o.types
+            && !ts.iter().any(|t| t.matches(inst))
+        {
+            note(best, Fail::schema(ptr, "type", "value has the wrong JSON type"));
         }
         if o.konst.is_some() || o.enumeration.is_some() {
             let c = self.canon(inst, ptr)?;
@@ -986,10 +986,10 @@ impl Eval<'_> {
         }
         if let CValue::Num(x) = inst {
             let x = *x;
-            if let Some(m) = o.multiple_of {
-                if !Dec::of(x).is_some_and(|d| d.is_multiple_of(m)) {
-                    note(best, Fail::schema(ptr, "multipleOf", "value is not a multiple"));
-                }
+            if let Some(m) = o.multiple_of
+                && !Dec::of(x).is_some_and(|d| d.is_multiple_of(m))
+            {
+                note(best, Fail::schema(ptr, "multipleOf", "value is not a multiple"));
             }
             let checks: [Bound; 4] = [
                 (o.maximum, "maximum", |x, l| x <= l),
@@ -1014,10 +1014,10 @@ impl Eval<'_> {
                     note(best, Fail::schema(ptr, "minLength", "string is too short"));
                 }
             }
-            if let Some(p) = &o.pattern {
-                if !self.matches(p, s, ptr)? {
-                    note(best, Fail::schema(ptr, "pattern", "string does not match the pattern"));
-                }
+            if let Some(p) = &o.pattern
+                && !self.matches(p, s, ptr)?
+            {
+                note(best, Fail::schema(ptr, "pattern", "string does not match the pattern"));
             }
             if let Some(f) = o.format {
                 self.charge_format(f, s, ptr)?;
@@ -1026,10 +1026,10 @@ impl Eval<'_> {
                 }
             }
         }
-        if o.x_ref.is_some() || o.selector.is_some() {
-            if let Some(f) = self.references(o, inst, ptr)? {
-                note(best, f);
-            }
+        if (o.x_ref.is_some() || o.selector.is_some())
+            && let Some(f) = self.references(o, inst, ptr)?
+        {
+            note(best, f);
         }
         if let CValue::Arr(a) = inst {
             let n = a.len() as u64;

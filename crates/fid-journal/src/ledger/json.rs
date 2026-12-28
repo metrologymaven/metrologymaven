@@ -100,17 +100,15 @@ fn has_url_userinfo(s: &str) -> bool {
             }
             auth_end = auth_end.saturating_add(1);
         }
-        if let Some(auth) = bytes.get(auth_start..auth_end) {
-            if let (Some(first_user), Some(last_host)) = (
+        if let Some(auth) = bytes.get(auth_start..auth_end)
+            && let (Some(first_user), Some(last_host)) = (
                 auth.iter().position(|&b| b != b'@'),
                 auth.iter().rposition(|b| b.is_ascii_alphanumeric() || *b == b'['),
-            ) {
-                if first_user < last_host
-                    && auth.get(first_user.saturating_add(1)..last_host).is_some_and(|mid| mid.contains(&b'@'))
-                {
-                    return true;
-                }
-            }
+            )
+            && first_user < last_host
+            && auth.get(first_user.saturating_add(1)..last_host).is_some_and(|mid| mid.contains(&b'@'))
+        {
+            return true;
         }
         pos = auth_end;
     }
@@ -170,7 +168,7 @@ fn has_quoted_email_local(before: &str) -> bool {
     if bytes.get(close_idx) != Some(&b'"') {
         return false;
     }
-    if count_preceding_backslashes(bytes, close_idx) % 2 != 0 {
+    if !count_preceding_backslashes(bytes, close_idx).is_multiple_of(2) {
         return false;
     }
     let mut i = close_idx;
@@ -178,7 +176,7 @@ fn has_quoted_email_local(before: &str) -> bool {
         i -= 1;
         match bytes.get(i) {
             Some(&b'\r' | &b'\n') => return false,
-            Some(&b'"') if count_preceding_backslashes(bytes, i) % 2 == 0 => {
+            Some(&b'"') if count_preceding_backslashes(bytes, i).is_multiple_of(2) => {
                 // Both `i` and `close_idx` point to ASCII `'"'` bytes, so `i + 1..close_idx`
                 // is guaranteed to lie on valid UTF-8 char boundaries.
                 let Some(inner) = before.get(i.saturating_add(1)..close_idx) else {
@@ -209,10 +207,10 @@ fn is_ip_literal_domain(after: &str) -> bool {
             if inner.parse::<Ipv4Addr>().is_ok() || inner.parse::<Ipv6Addr>().is_ok() {
                 return true;
             }
-            if inner.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ipv6:")) {
-                if let Some(addr) = inner.get(5..) {
-                    return addr.parse::<Ipv6Addr>().is_ok();
-                }
+            if inner.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("ipv6:"))
+                && let Some(addr) = inner.get(5..)
+            {
+                return addr.parse::<Ipv6Addr>().is_ok();
             }
             return false;
         }
@@ -351,12 +349,11 @@ fn has_identity_kv_claim(s: &str, payload: bool) -> bool {
                 if !is_kv_value_delimiter(next) {
                     return true;
                 }
-                if matches!(next, b'"' | b'\'') {
-                    if let Some(&quoted_first) = tail.get(k.saturating_add(1)) {
-                        if !is_kv_value_delimiter(quoted_first) {
-                            return true;
-                        }
-                    }
+                if matches!(next, b'"' | b'\'')
+                    && let Some(&quoted_first) = tail.get(k.saturating_add(1))
+                    && !is_kv_value_delimiter(quoted_first)
+                {
+                    return true;
                 }
             }
         }

@@ -727,10 +727,10 @@ fn bounded(
             }
         }
     }
-    if let Some((e, _)) = nappe {
-        if e.abs() > m {
-            m = e.abs();
-        }
+    if let Some((e, _)) = nappe
+        && e.abs() > m
+    {
+        m = e.abs();
     }
     let far = 2.0 * m + 1.0;
     if !far.is_finite() {
@@ -1223,10 +1223,10 @@ impl<'b> FaceSetTarget<'b> {
             }
             let f = a.invert(x).map_err(|_| eval())?;
             let uv = [wrap_param(a, f.u), f.v];
-            if let Some((va, side)) = mm.nappe {
-                if (uv[1] - va) * side < -self.tol {
-                    continue;
-                }
+            if let Some((va, side)) = mm.nappe
+                && (uv[1] - va) * side < -self.tol
+            {
+                continue;
             }
             match classify_uv(trim, uv[0], uv[1], self.tol) {
                 Ok(TrimClass::Inside) | Ok(TrimClass::OnBoundary) => out.push((s, x, uv)),

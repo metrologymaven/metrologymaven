@@ -304,10 +304,10 @@ pub fn validate_qif_xml<'a>(
                         scope.capture(ir, selected, &f, budget, &mut out)?
                     }
                 }
-                if scopes.last().is_some_and(|s| s.depth == path.len()) {
-                    if let Some(scope) = scopes.pop() {
-                        scope.finish(ir, &mut out)
-                    }
+                if scopes.last().is_some_and(|s| s.depth == path.len())
+                    && let Some(scope) = scopes.pop()
+                {
+                    scope.finish(ir, &mut out)
                 }
                 path.pop();
             }

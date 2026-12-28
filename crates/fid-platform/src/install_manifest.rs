@@ -1144,10 +1144,10 @@ pub fn check_bundles(dirs: &[PathBuf], plan: &PackagePlan) -> Vec<SetFinding> {
         for error in check_bundle(dir, plan) {
             out.push(SetFinding { bundle: Some(dir.clone()), error });
         }
-        if let Ok(b) = read_listing(dir) {
-            if !seen.insert((b.os, b.arch)) {
-                out.push(SetFinding { bundle: None, error: BundleError::DuplicateBundle { os: b.os, arch: b.arch } });
-            }
+        if let Ok(b) = read_listing(dir)
+            && !seen.insert((b.os, b.arch))
+        {
+            out.push(SetFinding { bundle: None, error: BundleError::DuplicateBundle { os: b.os, arch: b.arch } });
         }
     }
     for (os, arch) in tier1_combinations(plan) {

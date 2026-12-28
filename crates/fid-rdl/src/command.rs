@@ -175,8 +175,8 @@ impl ShowParams {
 pub fn list_dataset(store: &RdlStore, params: &ListParams) -> Result<CValue, RdlError> {
     store
         .iter()
-        .filter(|r| params.tier.map_or(true, |t| r.tier() == t))
-        .filter(|r| params.aim.as_deref().map_or(true, |a| r.aim() == a))
+        .filter(|r| params.tier.is_none_or(|t| r.tier() == t))
+        .filter(|r| params.aim.as_deref().is_none_or(|a| r.aim() == a))
         .map(public_view)
         .collect::<Result<Vec<_>, _>>()
         .map(CValue::Arr)

@@ -131,22 +131,22 @@ fn scan(src: &Path, parity: &Parity, book: bool) -> Result<Report, String> {
             }
             for m in marker.find_iter(line) {
                 let tail = line[m.end()..].trim_start();
-                if book && name.ends_with(".md") {
-                    if let Some((id, after)) = tail
+                if book
+                    && name.ends_with(".md")
+                    && let Some((id, after)) = tail
                         .strip_prefix("-planned:")
                         .and_then(|s| s.split_once("-->"))
                         .filter(|(id, _)| valid(id.trim()))
-                    {
-                        if !after.contains(PLANNED_LABEL) {
-                            unlabelled.push(Finding {
-                                file: format!("{base}/{name}"),
-                                line: i + 1,
-                                id: id.trim().into(),
-                                kind: "planned_label_missing",
-                            })
-                        }
-                        continue;
+                {
+                    if !after.contains(PLANNED_LABEL) {
+                        unlabelled.push(Finding {
+                            file: format!("{base}/{name}"),
+                            line: i + 1,
+                            id: id.trim().into(),
+                            kind: "planned_label_missing",
+                        })
                     }
+                    continue;
                 }
                 let tag = if name.ends_with(".md") {
                     tail.strip_prefix(':').and_then(|s| s.trim_start().split_once("-->")).map(|(id, _)| id.trim_end())

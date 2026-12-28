@@ -46,7 +46,7 @@ impl Dec {
             None => (body, None),
         };
         let digits = |s: &str, max: usize| !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_digit());
-        if !digits(int, MAX_INT_DIGITS) || !frac.map_or(true, |f| digits(f, MAX_FRAC_DIGITS)) {
+        if !digits(int, MAX_INT_DIGITS) || !frac.is_none_or(|f| digits(f, MAX_FRAC_DIGITS)) {
             return None;
         }
         let frac = frac.unwrap_or("");

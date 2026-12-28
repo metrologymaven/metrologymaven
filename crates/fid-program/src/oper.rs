@@ -764,10 +764,10 @@ fn decode_rules(c: &mut Collect, ty: ResponseType, v: Option<&CValue>) -> Rules 
             _ => c.bad("min and max must be strings, choices an array"),
         }
     }
-    if let (Some(lo), Some(hi)) = (&r.min, &r.max) {
-        if lo > hi {
-            c.bad("min is above max");
-        }
+    if let (Some(lo), Some(hi)) = (&r.min, &r.max)
+        && lo > hi
+    {
+        c.bad("min is above max");
     }
     r
 }
@@ -892,10 +892,11 @@ impl OperatorDescriptor {
                 c.bad("a field must be an object");
                 continue;
             };
-            if let Some(n) = &c.field {
-                if is_name(n) && !seen.insert(n.to_ascii_lowercase()) {
-                    c.bad("two fields share a name (compared ignoring ASCII case)");
-                }
+            if let Some(n) = &c.field
+                && is_name(n)
+                && !seen.insert(n.to_ascii_lowercase())
+            {
+                c.bad("two fields share a name (compared ignoring ASCII case)");
             }
             if let Some(field) = decode_field(&mut c, f, cat) {
                 fields.push(field);

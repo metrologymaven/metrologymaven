@@ -722,10 +722,10 @@ impl<'f> Walk<'f> {
             if !names.insert(name.as_str()) {
                 return Err(bad(Some(n), "duplicate_part"));
             }
-            if let [v, Param::Ref(u), ..] = params.as_slice() {
-                if found.replace((v, *u)).is_some() {
-                    return Err(bad(Some(n), "duplicate_part"));
-                }
+            if let [v, Param::Ref(u), ..] = params.as_slice()
+                && found.replace((v, *u)).is_some()
+            {
+                return Err(bad(Some(n), "duplicate_part"));
             }
         }
         let (value, unit) = found.ok_or_else(|| bad(Some(n), "measure_with_unit_expected"))?;
@@ -1013,21 +1013,20 @@ pub fn resolve_header(file: &P21File, opts: &HeaderOptions) -> Result<StepHeader
         // An override says the file's length unit is wrong. An uncertainty written in that
         // same (declared) unit is wrong in the same way, so it moves with the geometry: the
         // number is kept and its unit becomes the effective one, with a report warning.
-        if source == UnitSource::Override {
-            if let (Some(u), Some(d)) = (uncertainty.as_mut(), length) {
-                if u.unit == d {
-                    u.reexpressed_from = Some(d);
-                    u.unit = effective;
-                    u.length_factor_m = effective.factor_m();
-                    walk.warnings.insert(HeaderWarning {
-                        entity: c,
-                        code: UNCERTAINTY_REEXPRESSED,
-                        authored: Arc::clone(&u.authored),
-                        detail: WarningDetail::Reexpressed { from: d, to: effective },
-                        offset: inst.offset,
-                    });
-                }
-            }
+        if source == UnitSource::Override
+            && let (Some(u), Some(d)) = (uncertainty.as_mut(), length)
+            && u.unit == d
+        {
+            u.reexpressed_from = Some(d);
+            u.unit = effective;
+            u.length_factor_m = effective.factor_m();
+            walk.warnings.insert(HeaderWarning {
+                entity: c,
+                code: UNCERTAINTY_REEXPRESSED,
+                authored: Arc::clone(&u.authored),
+                detail: WarningDetail::Reexpressed { from: d, to: effective },
+                offset: inst.offset,
+            });
         }
         contexts.insert(
             c,

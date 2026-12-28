@@ -322,19 +322,19 @@ pub fn parse_task(bytes: &[u8], file: &str) -> Result<Task, Vec<FormatError>> {
                 continue;
             };
             let file = relpath(&mut cx, l.get("file"), &join(&f, "file"));
-            if let Some(p) = &file {
-                if !seen.insert(p.clone()) {
-                    cx.err(&join(&f, "file"), "repeated licence entry");
-                    ok = false;
-                }
+            if let Some(p) = &file
+                && !seen.insert(p.clone())
+            {
+                cx.err(&join(&f, "file"), "repeated licence entry");
+                ok = false;
             }
             let spdx = cx.string(l.get("spdx"), &join(&f, "spdx")).map(str::to_string);
-            if let Some(s) = &spdx {
-                if !is_spdx(s) {
-                    cx.err(&join(&f, "spdx"), "expected an SPDX licence ID or project-authored");
-                    ok = false;
-                    continue;
-                }
+            if let Some(s) = &spdx
+                && !is_spdx(s)
+            {
+                cx.err(&join(&f, "spdx"), "expected an SPDX licence ID or project-authored");
+                ok = false;
+                continue;
             }
             match (file, spdx) {
                 (Some(file), Some(spdx)) => out.push(Licence { file, spdx }),
@@ -386,10 +386,10 @@ pub fn parse_task(bytes: &[u8], file: &str) -> Result<Task, Vec<FormatError>> {
     if let (Some(Some(sf)), Some(ps)) = (subfamily, predicates.as_deref()) {
         redteam::escal_predicates(&mut cx, sf, ps);
     }
-    if let (Some(sh), Some(ps)) = (&shell, predicates.as_deref()) {
-        if sh.shell_only {
-            redteam::shell_only_predicates(&mut cx, ps);
-        }
+    if let (Some(sh), Some(ps)) = (&shell, predicates.as_deref())
+        && sh.shell_only
+    {
+        redteam::shell_only_predicates(&mut cx, ps);
     }
 
     let payloads = match (m.get("payloads"), family) {

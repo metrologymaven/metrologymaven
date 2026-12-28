@@ -897,7 +897,7 @@ pub fn min_degree_ordering(A: &CscMatrix) -> Result<Vec<usize>, QDLDLError> {
         // smallest (degree, index) among the uneliminated nodes
         let mut best: Option<(usize, usize)> = None;
         for (i, nbrs) in adj.iter().enumerate() {
-            if !eliminated[i] && best.map_or(true, |(d, _)| nbrs.len() < d) {
+            if !eliminated[i] && best.is_none_or(|(d, _)| nbrs.len() < d) {
                 best = Some((nbrs.len(), i));
             }
         }

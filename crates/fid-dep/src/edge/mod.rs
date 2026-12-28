@@ -330,10 +330,10 @@ impl EdgeIndex {
         let mut sorted: Vec<Output> = outputs.to_vec();
         sorted.sort_by_key(|o| (o.element, o.op));
         for pair in sorted.windows(2) {
-            if let [a, b] = pair {
-                if a.element == b.element {
-                    return Err(EdgeError::DuplicateElement(a.element));
-                }
+            if let [a, b] = pair
+                && a.element == b.element
+            {
+                return Err(EdgeError::DuplicateElement(a.element));
             }
         }
         let targets: BTreeSet<EntityId> = sorted.iter().map(|o| o.element).collect();
@@ -365,10 +365,10 @@ impl EdgeIndex {
         let mut order: Vec<&EdgesSet> = sets.iter().collect();
         order.sort_by_key(|s| s.element);
         for pair in order.windows(2) {
-            if let [a, b] = pair {
-                if a.element == b.element {
-                    return Err(EdgeError::DuplicateElement(a.element));
-                }
+            if let [a, b] = pair
+                && a.element == b.element
+            {
+                return Err(EdgeError::DuplicateElement(a.element));
             }
         }
         let mut undo: Undo = Vec::with_capacity(order.len());

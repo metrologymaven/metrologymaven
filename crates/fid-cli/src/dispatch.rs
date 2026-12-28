@@ -618,10 +618,10 @@ pub fn prepare(
     };
     // This command runs on the user settings journal. Its project argument
     // names a read-only source, never a project to open for writing.
-    if command_id.as_str() == "stats.register_catalog@1" {
-        if let Some(handle) = reserved.project.take() {
-            values.insert("project".to_string(), CValue::Str(handle));
-        }
+    if command_id.as_str() == "stats.register_catalog@1"
+        && let Some(handle) = reserved.project.take()
+    {
+        values.insert("project".to_string(), CValue::Str(handle));
     }
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {

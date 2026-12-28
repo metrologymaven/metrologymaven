@@ -414,12 +414,11 @@ fn check_motion(motion: &BTreeMap<String, Token>, read: bool, r: &mut Report, f:
         if !why.is_empty() {
             f.push(Finding::new(REDUCED, g.clone(), why.join("; ")));
         }
-        if g.starts_with("motion.panel.") {
-            if let Some(d) = duration {
-                if ms_above(d, MAX_PANEL_MS) == Some(true) {
-                    f.push(Finding::new(LONG, g.clone(), format!("{d} is longer than {MAX_PANEL_MS}ms")));
-                }
-            }
+        if g.starts_with("motion.panel.")
+            && let Some(d) = duration
+            && ms_above(d, MAX_PANEL_MS) == Some(true)
+        {
+            f.push(Finding::new(LONG, g.clone(), format!("{d} is longer than {MAX_PANEL_MS}ms")));
         }
     }
 }

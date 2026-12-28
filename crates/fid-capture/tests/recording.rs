@@ -130,7 +130,7 @@ fn redact_ac1_to_ac4() {
     let original: Vec<_> = (0..500).flat_map(|p| [1 + (p % 50 / 10) as u8, 0, 0, 255]).collect();
     let frame = || Frame::new(WindowId(2), 50, 50, 10, original.clone()).unwrap();
     let all = frame().prepare(None);
-    for (i, p) in all.pixels().chunks_exact(4).enumerate() {
+    for (i, &p) in all.pixels().as_chunks::<4>().0.iter().enumerate() {
         let v = if (i % 50 + i / 50) % 8 < 2 { 88 } else { 40 };
         assert_eq!(p, [v, v, v, 255]);
     }
@@ -150,10 +150,10 @@ fn redact_ac1_to_ac4() {
         let got = frame().prepare(Some(&snap));
         assert_eq!(got.redacted_rectangles(), if add { 3 } else { 2 });
         assert_eq!(got, frame().prepare(Some(&snap)));
-        for (i, p) in got.pixels().chunks_exact(4).enumerate() {
+        for (i, p) in got.pixels().as_chunks::<4>().0.iter().enumerate() {
             let id = i % 50 / 10;
             let reference = if id == 1 || id == 3 || add && id == 2 { all.pixels() } else { &original };
-            assert_eq!(p, &reference[i * 4..i * 4 + 4]);
+            assert_eq!(p.as_slice(), &reference[i * 4..i * 4 + 4]);
         }
         snap.mono_ns = 49;
         assert_eq!(frame().prepare(Some(&snap)), all);

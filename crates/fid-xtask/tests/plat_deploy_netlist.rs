@@ -60,10 +60,10 @@ fn ac1_output_is_independent_of_manifest_order() {
     let text = std::fs::read_to_string(fixture("manifest-net.json")).unwrap();
     let a = run_gen(text.as_bytes(), "settings-manifest.json").unwrap();
     let mut doc = fid_canon::parse(text.as_bytes()).unwrap();
-    if let CValue::Obj(o) = &mut doc {
-        if let Some(CValue::Arr(c)) = o.get_mut("commands") {
-            c.reverse();
-        }
+    if let CValue::Obj(o) = &mut doc
+        && let Some(CValue::Arr(c)) = o.get_mut("commands")
+    {
+        c.reverse();
     }
     let b = run_gen(&fid_canon::to_canonical_bytes(&doc).unwrap(), "settings-manifest.json").unwrap();
     assert_eq!(a, b);

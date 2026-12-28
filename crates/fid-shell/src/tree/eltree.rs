@@ -835,10 +835,10 @@ impl ElementTreePanel {
                     node.refresh_haystack();
                 }
                 TreeChangeOp::Move { entity_ids, new_parent } => {
-                    if let Some(parent) = new_parent {
-                        if !next_index.contains_key(parent) {
-                            return Err(ElTreeError::UnknownEntity(parent.as_str().to_string()));
-                        }
+                    if let Some(parent) = new_parent
+                        && !next_index.contains_key(parent)
+                    {
+                        return Err(ElTreeError::UnknownEntity(parent.as_str().to_string()));
                     }
                     for id in entity_ids {
                         let &idx =
@@ -877,12 +877,11 @@ impl ElementTreePanel {
                     let n = next_nodes.len();
                     let mut children_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
                     for (idx, node) in next_nodes.iter().enumerate() {
-                        if let Some(ref pid) = node.parent_id {
-                            if let Some(&p_idx) = next_index.get(pid) {
-                                if let Some(bucket) = children_adj.get_mut(p_idx) {
-                                    bucket.push(idx);
-                                }
-                            }
+                        if let Some(ref pid) = node.parent_id
+                            && let Some(&p_idx) = next_index.get(pid)
+                            && let Some(bucket) = children_adj.get_mut(p_idx)
+                        {
+                            bucket.push(idx);
                         }
                     }
                     let mut removed = vec![false; n];
@@ -893,11 +892,11 @@ impl ElementTreePanel {
                     while let Some(cur) = stack.pop() {
                         if let Some(kids) = children_adj.get(cur) {
                             for &kid in kids {
-                                if let Some(flag) = removed.get_mut(kid) {
-                                    if !*flag {
-                                        *flag = true;
-                                        stack.push(kid);
-                                    }
+                                if let Some(flag) = removed.get_mut(kid)
+                                    && !*flag
+                                {
+                                    *flag = true;
+                                    stack.push(kid);
                                 }
                             }
                         }
@@ -1247,10 +1246,10 @@ impl ElementTreePanel {
                             let id = node.entity_id.clone();
                             self.expanded.remove(&id);
                             self.rebuild_visible_rows();
-                        } else if let Some(parent_id) = node.parent_id.clone() {
-                            if let Some(p_pos) = self.visible_pos_of(&parent_id) {
-                                self.focus_visible_pos(p_pos);
-                            }
+                        } else if let Some(parent_id) = node.parent_id.clone()
+                            && let Some(p_pos) = self.visible_pos_of(&parent_id)
+                        {
+                            self.focus_visible_pos(p_pos);
                         }
                     }
                 }
@@ -1267,10 +1266,10 @@ impl ElementTreePanel {
                     if self.focused.is_none() {
                         self.focus_visible_pos(cur_pos);
                     }
-                    if row.has_children {
-                        if let Some(id) = self.nodes.get(row.node_idx).map(|n| n.entity_id.clone()) {
-                            let _ = self.toggle_expand(&id);
-                        }
+                    if row.has_children
+                        && let Some(id) = self.nodes.get(row.node_idx).map(|n| n.entity_id.clone())
+                    {
+                        let _ = self.toggle_expand(&id);
                     }
                 }
             }
@@ -1945,15 +1944,15 @@ impl ElementTreePanel {
                         }
 
                         // 7. Untrusted plain-text notes & tags (`REQ-003`, never links or markup; skip blank text to avoid EmptyAccessibleName).
-                        if let Some(ref notes) = node.notes {
-                            if !notes.as_str().trim().is_empty() {
-                                row_ui.text(
-                                    "notes",
-                                    notes.clone(),
-                                    UiStyleToken::TextSecondary,
-                                    UiStyleToken::SurfaceRaised,
-                                );
-                            }
+                        if let Some(ref notes) = node.notes
+                            && !notes.as_str().trim().is_empty()
+                        {
+                            row_ui.text(
+                                "notes",
+                                notes.clone(),
+                                UiStyleToken::TextSecondary,
+                                UiStyleToken::SurfaceRaised,
+                            );
                         }
                         for (t_idx, tag) in node.tags.iter().enumerate() {
                             if !tag.as_str().trim().is_empty() {
@@ -2018,14 +2017,14 @@ impl ElementTreePanel {
     }
 
     fn focus_visible_pos(&mut self, pos: usize) {
-        if let Some(row) = self.visible_rows.get(pos) {
-            if let Some(node) = self.nodes.get(row.node_idx) {
-                self.focused = Some(node.entity_id.clone());
-                if pos < self.scroll_offset {
-                    self.scroll_offset = pos;
-                } else if pos >= self.scroll_offset.saturating_add(self.max_visible_rows) {
-                    self.scroll_offset = pos.saturating_add(1).saturating_sub(self.max_visible_rows);
-                }
+        if let Some(row) = self.visible_rows.get(pos)
+            && let Some(node) = self.nodes.get(row.node_idx)
+        {
+            self.focused = Some(node.entity_id.clone());
+            if pos < self.scroll_offset {
+                self.scroll_offset = pos;
+            } else if pos >= self.scroll_offset.saturating_add(self.max_visible_rows) {
+                self.scroll_offset = pos.saturating_add(1).saturating_sub(self.max_visible_rows);
             }
         }
     }

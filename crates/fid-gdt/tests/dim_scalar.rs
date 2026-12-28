@@ -80,10 +80,10 @@ fn test_vocab() -> KeyVocabulary {
 fn table() -> DmtTable {
     let mut base = fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap();
     let sc = fid_canon::parse(&read("dim/scalar_table.json")).unwrap();
-    if let CValue::Obj(o) = &mut base {
-        if let Some(CValue::Arr(rows)) = o.get_mut("rows") {
-            rows.extend(arr(&obj(&sc)["rows"]).iter().cloned());
-        }
+    if let CValue::Obj(o) = &mut base
+        && let Some(CValue::Arr(rows)) = o.get_mut("rows")
+    {
+        rows.extend(arr(&obj(&sc)["rows"]).iter().cloned());
     }
     DmtTable::from_value(&base).unwrap()
 }

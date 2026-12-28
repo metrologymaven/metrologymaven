@@ -24,10 +24,10 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
     let mut ambiguous = BTreeSet::new();
     let mut add = |id: &str, name: Option<&str>| {
         ids.insert(id.to_owned());
-        if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
-            if names.insert(name.to_owned(), id.to_owned()).is_some_and(|prior| prior != id) {
-                ambiguous.insert(name.to_owned());
-            }
+        if let Some(name) = name.filter(|n| !n.trim().is_empty())
+            && names.insert(name.to_owned(), id.to_owned()).is_some_and(|prior| prior != id)
+        {
+            ambiguous.insert(name.to_owned());
         }
     };
     for id in tree.tree_order() {

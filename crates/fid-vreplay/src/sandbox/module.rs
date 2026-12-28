@@ -886,10 +886,10 @@ impl Validator<'_> {
             self.work += 1;
             match len.checked_sub(i + 1).filter(|&p| p >= height) {
                 Some(p) => {
-                    if let Some(Some(a)) = self.vals.get(p) {
-                        if *a != t {
-                            return Err(type_err("unexpected operand type"));
-                        }
+                    if let Some(Some(a)) = self.vals.get(p)
+                        && *a != t
+                    {
+                        return Err(type_err("unexpected operand type"));
                     }
                 }
                 None if unreachable => {}
@@ -1324,10 +1324,10 @@ fn step(v: &mut Validator<'_>, r: &mut Reader<'_>, op: u8) -> Result<(), Sandbox
                 (Some(x), _) | (None, Some(x)) => Some(x),
                 (None, None) => None,
             };
-            if let (Some(w), Some(t)) = (want, t) {
-                if w != t {
-                    return Err(type_err("select operand type"));
-                }
+            if let (Some(w), Some(t)) = (want, t)
+                && w != t
+            {
+                return Err(type_err("select operand type"));
             }
             v.push(want.or(t));
             v.emit(Op::Select)?;

@@ -233,12 +233,11 @@ fn page(browser: &mut Browser, site: &Site, path: &str) -> Result<Page> {
         if now > deadline {
             return Err("timeout".into());
         }
-        if let Some(at) = loaded {
-            if now.duration_since(at) >= Duration::from_secs(10)
-                || (network.active.is_empty() && now.duration_since(idle) >= Duration::from_millis(500))
-            {
-                break;
-            }
+        if let Some(at) = loaded
+            && (now.duration_since(at) >= Duration::from_secs(10)
+                || (network.active.is_empty() && now.duration_since(idle) >= Duration::from_millis(500)))
+        {
+            break;
         }
         let Some(event) = browser.receive()? else { continue };
         if event["id"] == nav && (event.get("error").is_some() || event["result"].get("errorText").is_some()) {

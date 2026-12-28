@@ -181,13 +181,12 @@ fn report_cmd(args: &[&str]) -> ExitCode {
 
     if let Some(out) = out_file {
         let out_path = Path::new(out);
-        if let Some(parent) = out_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    eprintln!("error: cannot create {}: {e}", parent.display());
-                    return ExitCode::from(1);
-                }
-            }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("error: cannot create {}: {e}", parent.display());
+            return ExitCode::from(1);
         }
         if let Err(e) = std::fs::write(out_path, &bytes) {
             eprintln!("error: cannot write {}: {e}", out_path.display());

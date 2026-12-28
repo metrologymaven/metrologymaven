@@ -272,10 +272,10 @@ impl PolicySpec {
         if !(0.0..1.0).contains(&f) {
             return Err(invalid("max_excluded_fraction", "out_of_range"));
         }
-        if let OutlierPolicy::Ransac { min_inliers, .. } = self.policy {
-            if (min_inliers as usize) < self.target.requirement().min_points {
-                return Err(invalid("min_inliers", "below_min_points"));
-            }
+        if let OutlierPolicy::Ransac { min_inliers, .. } = self.policy
+            && (min_inliers as usize) < self.target.requirement().min_points
+        {
+            return Err(invalid("min_inliers", "below_min_points"));
         }
         Ok(())
     }
@@ -592,7 +592,7 @@ pub fn apply(
         None => None,
     };
     let mut excluded = mask.indices().iter().peekable();
-    for (i, p) in pts.xyz().chunks_exact(3).enumerate() {
+    for (i, p) in pts.xyz().as_chunks::<3>().0.iter().enumerate() {
         let i = u32::try_from(i).map_err(|_| invalid("point_count", "out_of_range"))?;
         if excluded.peek() == Some(&&i) {
             excluded.next();

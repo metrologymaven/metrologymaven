@@ -149,14 +149,14 @@ fn check_value(
     findings: &mut Vec<Finding>,
 ) {
     let mut fail = |msg: String| findings.push(Finding::new(Code::Schema, name, format!("{file}: {msg}")));
-    if let CValue::Str(s) = value {
-        if s.contains(['{', '}']) {
-            match parse_alias(s) {
-                Some(target) if is_valid_name(target) => {}
-                _ => fail(format!("{s:?} is not a whole `{{name}}` alias (expressions are not allowed)")),
-            }
-            return;
+    if let CValue::Str(s) = value
+        && s.contains(['{', '}'])
+    {
+        match parse_alias(s) {
+            Some(target) if is_valid_name(target) => {}
+            _ => fail(format!("{s:?} is not a whole `{{name}}` alias (expressions are not allowed)")),
         }
+        return;
     }
     let Some(ty) = ty else {
         fail("literal value without a $type".to_string());

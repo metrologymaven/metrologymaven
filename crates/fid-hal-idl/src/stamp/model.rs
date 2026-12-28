@@ -502,7 +502,7 @@ fn gaps_value(gaps: &[Gap]) -> CValue {
 fn check_gaps(seq: SeqRange, gaps: &[Gap], ptr: &str) -> Result<(), StampError> {
     let mut prev_to: Option<u64> = None;
     for (i, g) in gaps.iter().enumerate() {
-        let ok = g.from <= g.to && g.from >= seq.first && g.to <= seq.last && prev_to.map_or(true, |t| g.from > t);
+        let ok = g.from <= g.to && g.from >= seq.first && g.to <= seq.last && prev_to.is_none_or(|t| g.from > t);
         if !ok {
             return Err(StampError::new(K::SeqInvalid, &child(&child(ptr, "gaps"), &i.to_string())));
         }

@@ -15,9 +15,7 @@ const H0: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2
 /// One SHA-1 compression of a 64-byte block, with the 16-word rolling message schedule.
 fn compress(state: &mut [u32; 5], block: &[u8]) {
     let mut w = [0u32; 16];
-    for (slot, c) in w.iter_mut().zip(block.chunks_exact(4)) {
-        let mut b = [0u8; 4];
-        b.copy_from_slice(c);
+    for (slot, &b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *slot = u32::from_be_bytes(b);
     }
     let [mut a, mut b, mut c, mut d, mut e] = *state;
@@ -61,11 +59,11 @@ pub(crate) fn sha1(parts: &[&[u8]]) -> [u8; 20] {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
     let mut state = H0;
-    for block in msg.chunks_exact(64) {
+    for block in msg.as_chunks::<64>().0 {
         compress(&mut state, block);
     }
     let mut out = [0u8; 20];
-    for (o, s) in out.chunks_exact_mut(4).zip(state) {
+    for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
         o.copy_from_slice(&s.to_be_bytes());
     }
     out

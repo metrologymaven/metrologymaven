@@ -119,10 +119,11 @@ fn steps(text: &str) -> Vec<Step> {
         };
         if tag == "sh step" {
             result.push(Step { line, command: content, expected: None })
-        } else if tag == "text expected" && pending {
-            if let Some(last) = result.last_mut() {
-                last.expected = Some(content)
-            }
+        } else if tag == "text expected"
+            && pending
+            && let Some(last) = result.last_mut()
+        {
+            last.expected = Some(content)
         }
         pending = tag == "sh step";
     }

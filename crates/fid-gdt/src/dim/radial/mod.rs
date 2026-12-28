@@ -245,7 +245,7 @@ impl RadialFeatures {
             return Err(bad("bad_id"));
         }
         let fit = AlgId::parse(fit).map_err(|_| bad("bad_fit"))?;
-        if xyz.is_empty() || xyz.len() % 3 != 0 {
+        if xyz.is_empty() || !xyz.len().is_multiple_of(3) {
             return Err(bad("bad_length"));
         }
         if xyz.len() / 3 > MAX_FEATURE_POINTS {

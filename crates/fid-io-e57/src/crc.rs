@@ -36,8 +36,8 @@ static TABLES: [[u32; 256]; 8] = make_tables();
 /// final register (`!reg`) to get the checksum; [`crc32c`] does both.
 pub fn crc32c_update(mut reg: u32, data: &[u8]) -> u32 {
     let t = &TABLES;
-    let mut chunks = data.chunks_exact(8);
-    for c in &mut chunks {
+    let (chunks, rem) = data.as_chunks::<8>();
+    for c in chunks {
         let lo = reg ^ u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         reg = t[7][(lo & 0xff) as usize]
             ^ t[6][((lo >> 8) & 0xff) as usize]
@@ -48,7 +48,7 @@ pub fn crc32c_update(mut reg: u32, data: &[u8]) -> u32 {
             ^ t[1][c[6] as usize]
             ^ t[0][c[7] as usize];
     }
-    for &b in chunks.remainder() {
+    for &b in rem {
         reg = (reg >> 8) ^ t[0][((reg ^ u32::from(b)) & 0xff) as usize];
     }
     reg

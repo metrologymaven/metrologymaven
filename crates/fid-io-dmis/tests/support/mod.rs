@@ -30,10 +30,11 @@ pub fn crate_test_inventory() -> String {
             } else if line.starts_with("#[") || t.starts_with("///") {
                 continue;
             } else {
-                if is_test && !ignored {
-                    if let Some(name) = line.strip_prefix("fn ").and_then(|r| r.split('(').next()) {
-                        out.push_str(&format!("fid-io-dmis::{target}::{name}: test\n"));
-                    }
+                if is_test
+                    && !ignored
+                    && let Some(name) = line.strip_prefix("fn ").and_then(|r| r.split('(').next())
+                {
+                    out.push_str(&format!("fid-io-dmis::{target}::{name}: test\n"));
                 }
                 is_test = false;
                 ignored = false;

@@ -246,11 +246,12 @@ fn ac6_consumed_r1_and_tombstone() {
     let mut draft = None;
     for vec in &vectors {
         let d = EntryDraft::from_value(vec.get("draft").unwrap()).unwrap();
-        if let DraftBody::Command(c) = &d.body {
-            if c.class == SideEffect::W2 && !c.consumed_r1.is_empty() {
-                draft = Some(d);
-                break;
-            }
+        if let DraftBody::Command(c) = &d.body
+            && c.class == SideEffect::W2
+            && !c.consumed_r1.is_empty()
+        {
+            draft = Some(d);
+            break;
         }
     }
     let mut draft = draft.expect("a W2 vector with consumed_r1");

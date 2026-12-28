@@ -821,7 +821,7 @@ fn outcome_label(o: &Outcome) -> &'static str {
 fn bore_axis_endpoints(flat_xyz: &[f64], p0: P3, d: P3) -> Result<(P3, P3), LabError> {
     let mut t_min = f64::INFINITY;
     let mut t_max = f64::NEG_INFINITY;
-    for p in flat_xyz.chunks_exact(3) {
+    for p in flat_xyz.as_chunks::<3>().0 {
         let t = ((p[0] - p0[0]) * d[0] + (p[1] - p0[1]) * d[1]) + (p[2] - p0[2]) * d[2];
         if !t.is_finite() {
             return Err(LabError::new("zone_error", "non-finite axial projection"));
@@ -843,12 +843,12 @@ fn bore_axis_endpoints(flat_xyz: &[f64], p0: P3, d: P3) -> Result<(P3, P3), LabE
 }
 
 fn triples_to_p3(flat: &[f64]) -> Vec<P3> {
-    flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+    flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect()
 }
 
 fn flat_m_to_mm_arr(flat: &[f64]) -> Result<CValue, LabError> {
     let mut out = Vec::with_capacity(flat.len() / 3);
-    for c in flat.chunks_exact(3) {
+    for c in flat.as_chunks::<3>().0 {
         out.push(c_vec_f64(&[c[0] * 1e3, c[1] * 1e3, c[2] * 1e3])?);
     }
     Ok(CValue::Arr(out))

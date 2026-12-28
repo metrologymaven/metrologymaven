@@ -258,11 +258,11 @@ pub(crate) fn tangency(segs: &[Segment], theta: f64) -> Result<Option<[f64; 2]>,
         if seg.start_normal()[1] < c {
             return Ok(Some(seg.start));
         }
-        if let Shape::Arc { centre, radius } = seg.shape {
-            if seg.end_normal()[1] < c {
-                let (s, co) = (fid_num::f::sin(theta)?, fid_num::f::cos(theta)?);
-                return Ok(Some([centre[0] + radius * s, centre[1] + radius * co]));
-            }
+        if let Shape::Arc { centre, radius } = seg.shape
+            && seg.end_normal()[1] < c
+        {
+            let (s, co) = (fid_num::f::sin(theta)?, fid_num::f::cos(theta)?);
+            return Ok(Some([centre[0] + radius * s, centre[1] + radius * co]));
         }
     }
     Ok(None)

@@ -228,16 +228,16 @@ pub fn load_declarations(path: &Path) -> Result<Manifest, InputError> {
 /// (else `release_date_required`) when any lifecycle state differs from the baseline.
 pub fn gate(baseline: &Manifest, current: &Manifest, release_date: Option<Date>) -> Result<GateReport, InputError> {
     let d = diff(baseline, current);
-    if release_date.is_none() {
-        if let Some(lc) = d.lifecycle_changed.iter().find(|lc| lc.old_state != lc.new_state) {
-            return Err(InputError {
-                code: RELEASE_DATE_REQUIRED,
-                detail: format!(
-                    "{}@{} changes lifecycle state; pass --release-date <YYYY-MM-DD>",
-                    lc.command.id, lc.command.major
-                ),
-            });
-        }
+    if release_date.is_none()
+        && let Some(lc) = d.lifecycle_changed.iter().find(|lc| lc.old_state != lc.new_state)
+    {
+        return Err(InputError {
+            code: RELEASE_DATE_REQUIRED,
+            detail: format!(
+                "{}@{} changes lifecycle state; pass --release-date <YYYY-MM-DD>",
+                lc.command.id, lc.command.major
+            ),
+        });
     }
     let mut out: BTreeSet<GateFailure> = BTreeSet::new();
 

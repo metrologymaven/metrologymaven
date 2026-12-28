@@ -667,10 +667,10 @@ impl ProvenanceBuilder {
     /// The source frame (default [`FrameCapture::Synthesized`]). A declared label is at most
     /// [`MAX_FRAME_LABEL_BYTES`].
     pub fn frame(&mut self, frame: FrameCapture) -> Result<&mut Self, ProvError> {
-        if let FrameCapture::Declared { label: Some(l), .. } = &frame {
-            if l.len() > MAX_FRAME_LABEL_BYTES {
-                return Err(ProvError::TooLarge { field: "frame_name", limit: MAX_FRAME_LABEL_BYTES as u64 });
-            }
+        if let FrameCapture::Declared { label: Some(l), .. } = &frame
+            && l.len() > MAX_FRAME_LABEL_BYTES
+        {
+            return Err(ProvError::TooLarge { field: "frame_name", limit: MAX_FRAME_LABEL_BYTES as u64 });
         }
         self.rec.frame = frame;
         Ok(self)

@@ -134,13 +134,13 @@ pub fn render_outcome(
             }
         }
         ResolveOutcome::CommandHelp { domain, verb, major } => {
-            if let Some(cmd) = tree.find(&domain, &verb) {
-                if let Some(maj) = cmd.major(major) {
-                    if stdout.write_all(tree.render_command_help(cmd, maj).as_bytes()).is_err() {
-                        return ExitCode::Internal;
-                    }
-                    return ExitCode::Success;
+            if let Some(cmd) = tree.find(&domain, &verb)
+                && let Some(maj) = cmd.major(major)
+            {
+                if stdout.write_all(tree.render_command_help(cmd, maj).as_bytes()).is_err() {
+                    return ExitCode::Internal;
                 }
+                return ExitCode::Success;
             }
             let _ = writeln!(stderr, "error: unknown command `{domain} {verb}`");
             ExitCode::Usage

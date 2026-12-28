@@ -377,16 +377,17 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     let z = dot(map.basis[2], sub(q, map.c.eye_m));
                     if let Some(cap_id) = mesh.cap_id {
                         for plane in &view.clips {
-                            if let Some((cut, cz)) = map.intersection(x, y, plane) {
-                                if z > cz && inside(&view.clips, cut) {
-                                    let key = (i, plane.id);
-                                    if caps.remove(&key).is_none() {
-                                        let c = if (x + y) % 8 < 2 { [0.25, 0.12, 0.04] } else { [0.7, 0.4, 0.1] };
-                                        caps.insert(
-                                            key,
-                                            Fragment { depth: map.depth(cz), alpha: 1., id: [cap_id, plane.id], c },
-                                        );
-                                    }
+                            if let Some((cut, cz)) = map.intersection(x, y, plane)
+                                && z > cz
+                                && inside(&view.clips, cut)
+                            {
+                                let key = (i, plane.id);
+                                if caps.remove(&key).is_none() {
+                                    let c = if (x + y) % 8 < 2 { [0.25, 0.12, 0.04] } else { [0.7, 0.4, 0.1] };
+                                    caps.insert(
+                                        key,
+                                        Fragment { depth: map.depth(cz), alpha: 1., id: [cap_id, plane.id], c },
+                                    );
                                 }
                             }
                         }

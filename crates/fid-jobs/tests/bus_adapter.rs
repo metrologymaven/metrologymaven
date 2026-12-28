@@ -68,16 +68,16 @@ impl RecordJournal for MemJournal {
     fn append(&self, mut req: AppendRequest) -> Result<EntryHash, AppendFailure> {
         let mut list = self.entries.lock().unwrap();
         let (seq, prev) = list.last().map_or((1, GENESIS_PREV), |e| (e.header.seq + 1, e.header.hash));
-        if let Some(exp) = req.expected_prev {
-            if exp != prev {
-                return Err(AppendFailure {
-                    error: BusError::Conflict(
-                        fid_bus::error::ConflictReason::HeadMoved,
-                        fid_bus::Detail::new("expected_prev moved"),
-                    ),
-                    outcome: AppendOutcome::NotAppended,
-                });
-            }
+        if let Some(exp) = req.expected_prev
+            && exp != prev
+        {
+            return Err(AppendFailure {
+                error: BusError::Conflict(
+                    fid_bus::error::ConflictReason::HeadMoved,
+                    fid_bus::Detail::new("expected_prev moved"),
+                ),
+                outcome: AppendOutcome::NotAppended,
+            });
         }
         let built = match req.salts.as_mut() {
             Some(s) => build(&req.draft, seq, prev, s),
@@ -335,14 +335,13 @@ impl Handler for SlowWriteHandler {
             if let Some(CValue::Str(l)) = o.get("label") {
                 label = l.clone();
             }
-            if let Some(ref dir) = self.export_dir {
-                if !caps.dry_run() {
-                    if let Some(CValue::Str(fname)) = o.get("file") {
-                        let staged = StagedTempFile::prepare(dir, fname, b"async-export-bytes")
-                            .map_err(HandlerError::Refused)?;
-                        prepared.push(Box::new(staged));
-                    }
-                }
+            if let Some(ref dir) = self.export_dir
+                && !caps.dry_run()
+                && let Some(CValue::Str(fname)) = o.get("file")
+            {
+                let staged =
+                    StagedTempFile::prepare(dir, fname, b"async-export-bytes").map_err(HandlerError::Refused)?;
+                prepared.push(Box::new(staged));
             }
         }
         let should_gate = self.gate_label.as_deref().is_none_or(|l| l == label.as_str());
@@ -1267,12 +1266,12 @@ impl Handler for GatedStageHandler {
             if let Some(CValue::Str(l)) = o.get("label") {
                 label = l.clone();
             }
-            if !caps.dry_run() {
-                if let Some(CValue::Str(fname)) = o.get("file") {
-                    let staged = StagedTempFile::prepare(&self.export_dir, fname, format!("bytes:{fname}").as_bytes())
-                        .map_err(HandlerError::Refused)?;
-                    prepared.push(Box::new(staged));
-                }
+            if !caps.dry_run()
+                && let Some(CValue::Str(fname)) = o.get("file")
+            {
+                let staged = StagedTempFile::prepare(&self.export_dir, fname, format!("bytes:{fname}").as_bytes())
+                    .map_err(HandlerError::Refused)?;
+                prepared.push(Box::new(staged));
             }
         }
         if self.gate_label.as_deref() == Some(label.as_str()) {

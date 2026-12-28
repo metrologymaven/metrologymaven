@@ -435,12 +435,11 @@ impl CliTree {
                 if p.required {
                     meta.push("required".to_string());
                 }
-                if let Some(d) = &p.default {
-                    if let Ok(raw) = to_canonical_bytes(d) {
-                        if let Ok(s) = std::str::from_utf8(&raw) {
-                            meta.push(format!("default={s}"));
-                        }
-                    }
+                if let Some(d) = &p.default
+                    && let Ok(raw) = to_canonical_bytes(d)
+                    && let Ok(s) = std::str::from_utf8(&raw)
+                {
+                    meta.push(format!("default={s}"));
                 }
                 let (flag, meta) = (flag_of(&p.name), meta.join(", "));
                 if has_flag(&p.name) {

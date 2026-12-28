@@ -57,11 +57,11 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
             stack.push((declared, item, path, depth + 1));
             continue;
         }
-        if let Some(Arr(allowed)) = o.get("enum") {
-            if !allowed.contains(item) {
-                errors.push(path);
-                continue;
-            }
+        if let Some(Arr(allowed)) = o.get("enum")
+            && !allowed.contains(item)
+        {
+            errors.push(path);
+            continue;
         }
         let Some(Str(kind)) = o.get("type") else { continue };
         match (kind.as_str(), item) {
@@ -71,10 +71,11 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
                 }
                 if let Some(Arr(names)) = o.get("required") {
                     for key in names {
-                        if let Str(k) = key {
-                            if !fields.contains_key(k) && errors.len() < 100 {
-                                errors.push(pointer(&path, k));
-                            }
+                        if let Str(k) = key
+                            && !fields.contains_key(k)
+                            && errors.len() < 100
+                        {
+                            errors.push(pointer(&path, k));
                         }
                     }
                 }
@@ -102,10 +103,10 @@ pub fn validate(value: &CValue, root: &CValue) -> Result<()> {
                     errors.push(path.clone());
                     continue;
                 }
-                if let Some(Str(pattern)) = o.get("pattern") {
-                    if !regex::Regex::new(pattern).map_err(|_| "schema_invalid")?.is_match(v) {
-                        errors.push(path)
-                    }
+                if let Some(Str(pattern)) = o.get("pattern")
+                    && !regex::Regex::new(pattern).map_err(|_| "schema_invalid")?.is_match(v)
+                {
+                    errors.push(path)
                 }
             }
             ("integer", Num(v)) if v.fract() == 0. && in_bounds(o, "minimum", "maximum", *v) => {}

@@ -396,7 +396,7 @@ impl FlatZone for MzPlaneProblem {
         }
         let mut ends = (0, 0);
         let mut widest = 0.0;
-        for pair in best.chunks_exact(2) {
+        for pair in best.as_chunks::<2>().0 {
             if let [(_, Some(i)), (_, Some(j))] = *pair {
                 let (du, dv) = (self.u[j as usize] - self.u[i as usize], self.v[j as usize] - self.v[i as usize]);
                 let length2 = du * du + dv * dv;

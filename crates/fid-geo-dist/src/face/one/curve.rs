@@ -125,7 +125,7 @@ pub(super) fn closest(
         let here = leaves[i];
         let left = if i > 0 && leaves[i - 1].hi == here.lo { Some(leaves[i - 1].value) } else { None };
         let right = if i + 1 < n && leaves[i + 1].lo == here.hi { Some(leaves[i + 1].value) } else { None };
-        if left.map_or(true, |v| here.value <= v) && right.map_or(true, |v| here.value <= v) {
+        if left.is_none_or(|v| here.value <= v) && right.is_none_or(|v| here.value <= v) {
             seeds.push((here.value, here.mid, i));
         }
     }

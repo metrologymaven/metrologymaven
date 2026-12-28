@@ -149,17 +149,19 @@ pub fn case_cloud(case: &CValue) -> PointCloud {
         }
         return PointCloud::new(fr, PointBuffer::from_points(&pts), attrs).unwrap();
     }
-    let gen = get(case, "generator");
+    let generator = get(case, "generator");
     let fr = frame(get(case, "frame"));
-    let n = int(get(gen, "n")) as usize;
-    let extra: Vec<[f64; 3]> =
-        arr(get(gen, "extra")).iter().map(|p| arr(p).iter().map(num).collect::<Vec<_>>().try_into().unwrap()).collect();
+    let n = int(get(generator, "n")) as usize;
+    let extra: Vec<[f64; 3]> = arr(get(generator, "extra"))
+        .iter()
+        .map(|p| arr(p).iter().map(num).collect::<Vec<_>>().try_into().unwrap())
+        .collect();
     let mut pts = Vec::with_capacity(n + extra.len());
-    match s(get(gen, "kind")) {
+    match s(get(generator, "kind")) {
         "uniform" => {
-            let seed = int(get(gen, "seed"));
-            let lo: Vec<f64> = arr(get(gen, "lo")).iter().map(num).collect();
-            let span: Vec<f64> = arr(get(gen, "span")).iter().map(num).collect();
+            let seed = int(get(generator, "seed"));
+            let lo: Vec<f64> = arr(get(generator, "lo")).iter().map(num).collect();
+            let span: Vec<f64> = arr(get(generator, "span")).iter().map(num).collect();
             let mut c = Cursor::new(Address { seed, stream: 0 }, 0);
             for _ in 0..n {
                 let p: [f64; 3] = core::array::from_fn(|k| lo[k] + c.uniform_f64() * span[k]);
@@ -167,7 +169,7 @@ pub fn case_cloud(case: &CValue) -> PointCloud {
             }
         }
         "duplicates" => {
-            let p: Vec<f64> = arr(get(gen, "point")).iter().map(num).collect();
+            let p: Vec<f64> = arr(get(generator, "point")).iter().map(num).collect();
             pts.resize(n, [p[0], p[1], p[2]]);
         }
         other => panic!("unknown generator {other}"),

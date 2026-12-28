@@ -298,12 +298,12 @@ fn ac3_imported_pcurves_are_returned_unchanged_without_derivation() {
     // The same face with no 3-D curves at all: derivation could not run (NoEdgeCurve), yet
     // the result is identical, so it was never run.
     let mut script = load("cylinder_band_pcurves.json");
-    if let J::Obj(m) = &mut script {
-        if let Some(J::Arr(edges)) = m.get_mut("edges") {
-            for e in edges {
-                if let J::Obj(e) = e {
-                    e.insert("curve".into(), J::Null);
-                }
+    if let J::Obj(m) = &mut script
+        && let Some(J::Arr(edges)) = m.get_mut("edges")
+    {
+        for e in edges {
+            if let J::Obj(e) = e {
+                e.insert("curve".into(), J::Null);
             }
         }
     }

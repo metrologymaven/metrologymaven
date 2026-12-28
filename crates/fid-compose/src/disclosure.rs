@@ -60,10 +60,10 @@ impl Discovery {
                         Detail::new(&format!("tool {} is request-only", target.tool.name)),
                     ));
                 }
-                if matches!(target.tool.command.as_str(), CMD_SEARCH_TOOLS | CMD_DESCRIBE_TOOL) {
-                    if let CValue::Obj(fields) = &mut inner {
-                        fields.insert("server".into(), CValue::Str(runner.profile().name.clone()));
-                    }
+                if matches!(target.tool.command.as_str(), CMD_SEARCH_TOOLS | CMD_DESCRIBE_TOOL)
+                    && let CValue::Obj(fields) = &mut inner
+                {
+                    fields.insert("server".into(), CValue::Str(runner.profile().name.clone()));
                 }
                 // Do not reenter a locked bus. Only this successful, sanitized handoff
                 // can cause the authenticated port to issue a second call below.

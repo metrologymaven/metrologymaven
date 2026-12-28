@@ -240,10 +240,10 @@ impl StatusStyles for Styles {
         };
         if let (Some(s), false) =
             (self.current_as_stale, matches!(k.outcome, KernelOutcome::Conforms | KernelOutcome::Nonconforms))
+            && s != "not_evaluated"
+            && base.ends_with(s)
         {
-            if s != "not_evaluated" && base.ends_with(s) {
-                return style("status.stale");
-            }
+            return style("status.stale");
         }
         if Evidence::of_kernel(k).any() && !self.claimed_as_measured {
             style(&format!("{base}.claimed"))

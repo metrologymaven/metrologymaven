@@ -401,18 +401,18 @@ fn certify_checked<P: ActiveSetProblem + ?Sized>(
     while iter.next_into(&mut set_buf) {
         let idx = tried;
         tried += 1;
-        if let Some(c) = cache.as_deref() {
-            if let Some(hit) = c.entries.get(set_buf.as_slice()) {
-                match hit {
-                    Some(cert) => {
-                        return Ok(Certified { certificate: cert.clone(), tie_broken: plan.tie_broken });
+        if let Some(c) = cache.as_deref()
+            && let Some(hit) = c.entries.get(set_buf.as_slice())
+        {
+            match hit {
+                Some(cert) => {
+                    return Ok(Certified { certificate: cert.clone(), tie_broken: plan.tie_broken });
+                }
+                None => {
+                    if idx == 0 {
+                        first_cached_fail = Some(set_buf.clone());
                     }
-                    None => {
-                        if idx == 0 {
-                            first_cached_fail = Some(set_buf.clone());
-                        }
-                        continue;
-                    }
+                    continue;
                 }
             }
         }
@@ -445,15 +445,15 @@ fn certify_checked<P: ActiveSetProblem + ?Sized>(
         }
     }
 
-    if first_report.is_none() && first_error.is_none() {
-        if let Some(first_set) = first_cached_fail {
-            let outcome = recompute_set_checked(problem, &first_set, &cfg.recomp, &label_index).and_then(|rec| {
-                check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep))
-            });
-            match outcome {
-                Ok((_, rep)) => first_report = Some(Box::new(rep)),
-                Err(e) => first_error = Some(Box::new(e)),
-            }
+    if first_report.is_none()
+        && first_error.is_none()
+        && let Some(first_set) = first_cached_fail
+    {
+        let outcome = recompute_set_checked(problem, &first_set, &cfg.recomp, &label_index)
+            .and_then(|rec| check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep)));
+        match outcome {
+            Ok((_, rep)) => first_report = Some(Box::new(rep)),
+            Err(e) => first_error = Some(Box::new(e)),
         }
     }
     Err(CertError::CertificateFailed { tried, first_report, first_error })

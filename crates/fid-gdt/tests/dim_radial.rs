@@ -101,10 +101,10 @@ fn test_vocab() -> KeyVocabulary {
 fn table() -> DmtTable {
     let mut base = fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap();
     let radial = fid_canon::parse(&read("dim/radial_table.json")).unwrap();
-    if let CValue::Obj(o) = &mut base {
-        if let Some(CValue::Arr(rows)) = o.get_mut("rows") {
-            rows.extend(arr(&obj(&radial)["rows"]).iter().cloned());
-        }
+    if let CValue::Obj(o) = &mut base
+        && let Some(CValue::Arr(rows)) = o.get_mut("rows")
+    {
+        rows.extend(arr(&obj(&radial)["rows"]).iter().cloned());
     }
     DmtTable::from_value(&base).unwrap()
 }
@@ -571,10 +571,10 @@ fn definitions_and_results_conform_to_the_published_schemas() {
         )
         .unwrap();
         let mut v = json(&ev);
-        if let CValue::Obj(o) = &mut v {
-            if let Some(CValue::Obj(f)) = o.get_mut("fit") {
-                f.insert("algorithm".to_owned(), CValue::Str("fit.sphere.mc@1.0.0".to_owned()));
-            }
+        if let CValue::Obj(o) = &mut v
+            && let Some(CValue::Obj(f)) = o.get_mut("fit")
+        {
+            f.insert("algorithm".to_owned(), CValue::Str("fit.sphere.mc@1.0.0".to_owned()));
         }
         assert!(result.evaluate(&v, &NoHooks).is_err());
     }

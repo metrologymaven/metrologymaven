@@ -149,7 +149,7 @@ fn check_definition(cmd: &dyn ImportRun, def: &CommandDef, reg: &Registry) -> Re
     let want: BTreeSet<String> = reg
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
-        .filter(|d| cmd.fixed_format().map_or(true, |f| d.id() == f))
+        .filter(|d| cmd.fixed_format().is_none_or(|f| d.id() == f))
         .flat_map(|d| d.extensions().iter().cloned())
         .collect();
     if str_list(source.get("x-extensions")) != want {

@@ -260,14 +260,14 @@ fn classify_normalized_key(norm: &str) -> OverrideKind {
     if norm.ends_with("_override") && OVERRIDE_PREFIXES.iter().any(|prefix| norm.starts_with(prefix)) {
         return OverrideKind::AlwaysDisallowed;
     }
-    if let Some(rest) = norm.strip_prefix("override_") {
-        if OVERRIDE_NOUNS.iter().any(|noun| {
+    if let Some(rest) = norm.strip_prefix("override_")
+        && OVERRIDE_NOUNS.iter().any(|noun| {
             rest == *noun
                 || rest.strip_prefix(noun).is_some_and(|s| s.starts_with('_'))
                 || rest.strip_suffix(noun).is_some_and(|s| s.ends_with('_'))
-        }) {
-            return OverrideKind::AlwaysDisallowed;
-        }
+        })
+    {
+        return OverrideKind::AlwaysDisallowed;
     }
     if UNDECLARED_ONLY_OVERRIDE_KEYS.contains(&norm) {
         return OverrideKind::UndeclaredOnly;
@@ -285,11 +285,10 @@ fn classify_compact_key(compact: &str) -> OverrideKind {
     if compact.ends_with("override") && COMPACT_OVERRIDE_PREFIXES.iter().any(|prefix| compact.starts_with(prefix)) {
         return OverrideKind::AlwaysDisallowed;
     }
-    if let Some(rest) = compact.strip_prefix("override") {
-        if COMPACT_OVERRIDE_PREFIXES.iter().any(|noun| rest == *noun || rest.starts_with(noun) || rest.ends_with(noun))
-        {
-            return OverrideKind::AlwaysDisallowed;
-        }
+    if let Some(rest) = compact.strip_prefix("override")
+        && COMPACT_OVERRIDE_PREFIXES.iter().any(|noun| rest == *noun || rest.starts_with(noun) || rest.ends_with(noun))
+    {
+        return OverrideKind::AlwaysDisallowed;
     }
     if UNDECLARED_ONLY_COMPACT.contains(&compact) {
         return OverrideKind::UndeclaredOnly;
@@ -438,12 +437,12 @@ fn expand_schemas<'a>(root: Option<&'a CValue>, initial: &[&'a CValue]) -> Vec<&
         idx += 1;
         let CValue::Obj(obj) = cur else { continue };
 
-        if let Some(CValue::Str(ptr)) = obj.get("$ref") {
-            if let Some(target) = root.and_then(|r| resolve_local_ref(r, ptr)) {
-                if out.len() < MAX_SCHEMA_NODES && !out.iter().any(|existing| std::ptr::eq(*existing, target)) {
-                    out.push(target);
-                }
-            }
+        if let Some(CValue::Str(ptr)) = obj.get("$ref")
+            && let Some(target) = root.and_then(|r| resolve_local_ref(r, ptr))
+            && out.len() < MAX_SCHEMA_NODES
+            && !out.iter().any(|existing| std::ptr::eq(*existing, target))
+        {
+            out.push(target);
         }
 
         for combinator in ["allOf", "oneOf", "anyOf"] {
@@ -485,12 +484,12 @@ fn array_element_schemas<'a>(active: &[&'a CValue], idx: usize) -> Vec<&'a CValu
         let CValue::Obj(obj) = node else { continue };
 
         let mut matched_prefix = false;
-        if let Some(CValue::Arr(prefix)) = obj.get("prefixItems") {
-            if let Some(elem) = prefix.get(idx) {
-                matched_prefix = true;
-                if elems.len() < MAX_SCHEMA_NODES && !elems.iter().any(|existing| std::ptr::eq(*existing, elem)) {
-                    elems.push(elem);
-                }
+        if let Some(CValue::Arr(prefix)) = obj.get("prefixItems")
+            && let Some(elem) = prefix.get(idx)
+        {
+            matched_prefix = true;
+            if elems.len() < MAX_SCHEMA_NODES && !elems.iter().any(|existing| std::ptr::eq(*existing, elem)) {
+                elems.push(elem);
             }
         }
         if matched_prefix {
@@ -504,10 +503,11 @@ fn array_element_schemas<'a>(active: &[&'a CValue], idx: usize) -> Vec<&'a CValu
                 }
             }
             Some(CValue::Arr(tuple)) => {
-                if let Some(elem) = tuple.get(idx) {
-                    if elems.len() < MAX_SCHEMA_NODES && !elems.iter().any(|existing| std::ptr::eq(*existing, elem)) {
-                        elems.push(elem);
-                    }
+                if let Some(elem) = tuple.get(idx)
+                    && elems.len() < MAX_SCHEMA_NODES
+                    && !elems.iter().any(|existing| std::ptr::eq(*existing, elem))
+                {
+                    elems.push(elem);
                 }
             }
             _ => {}

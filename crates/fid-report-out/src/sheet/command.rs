@@ -362,10 +362,10 @@ pub fn invoke_mcp(tool: &str, params: &[u8], env: &mut SheetEnv<'_>) -> Result<V
         _ => return Err(bad("tool")),
     };
     let mut p = fields(params)?;
-    if let Some(value) = p.remove("dry_run") {
-        if p.insert("preview".into(), value).is_some() {
-            return Err(bad("repeated preview"));
-        }
+    if let Some(value) = p.remove("dry_run")
+        && p.insert("preview".into(), value).is_some()
+    {
+        return Err(bad("repeated preview"));
     }
     Request::parse(command, p)?.run(env)?.json()
 }

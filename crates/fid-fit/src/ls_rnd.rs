@@ -251,7 +251,7 @@ fn cross(a: V3, b: V3) -> V3 {
 pub fn sphere_coverage(c: &Centred, centre: V3) -> Result<f64, FitError> {
     let n = c.len();
     let mut cols: [Vec<f64>; 3] = [alloc(n)?, alloc(n)?, alloc(n)?];
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         let w = [q[0] - centre[0], q[1] - centre[1], q[2] - centre[2]];
         let rho = red::norm2(&w)?;
         if rho > 0.0 {
@@ -352,7 +352,7 @@ impl<const K: usize> NllsProblem for Round<'_, K> {
         let cen = x.get(..K).ok_or(NumError::Domain { op: OP, detail: "param_count" })?;
         let rad = self.layout.radius(x)?;
         let np = self.layout.n();
-        for (i, qi) in self.q.chunks_exact(3).enumerate() {
+        for (i, qi) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let mut w = [0.0; K];
             for k in 0..K {
                 w[k] = qi[k] - cen[k];
@@ -431,7 +431,7 @@ impl NllsProblem for Circle3Problem<'_> {
         let np = self.layout.n();
         let fr = &self.fr;
         let (ne1, ne2, nn0) = (red::dot(&n, &fr.e1)?, red::dot(&n, &fr.e2)?, red::dot(&n, &fr.n0)?);
-        for (i, qi) in self.q.chunks_exact(3).enumerate() {
+        for (i, qi) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let (w, h, perp, rho) = circle3_parts(qi, &c, &n)?;
             let g = if rho > 0.0 { [perp[0] / rho, perp[1] / rho, perp[2] / rho] } else { [0.0; 3] };
             let (we1, we2) = (red::dot(&w, &fr.e1)?, red::dot(&w, &fr.e2)?);
@@ -507,7 +507,7 @@ impl Fit for Circle2Ls {
         // Projection onto the plane, as `ls_lin` rule 7.
         let (p0, e1, e2) = projection_frame(params)?;
         let mut buf = alloc(pts.xyz().len())?;
-        for x in pts.xyz().chunks_exact(3) {
+        for x in pts.xyz().as_chunks::<3>().0 {
             let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
             buf.push(flush(red::dot(&dx, &e1)?));
             buf.push(flush(red::dot(&dx, &e2)?));
@@ -587,7 +587,7 @@ impl Fit for Circle3Ls {
         let (cc, n, _) = fr.circle(&res.p)?;
         let rad = lay.radius(&res.p)?;
         let mut signed = alloc(c.len())?;
-        for qi in c.xyz().chunks_exact(3) {
+        for qi in c.xyz().as_chunks::<3>().0 {
             let (_, h, _, rho) = circle3_parts(qi, &cc, &n)?;
             let e = rho - rad;
             let d = f::hypot(h, e)?;

@@ -252,10 +252,8 @@ fn validate_params(p: Primitive, pts: &PointsView<'_>, params: &FitParams) -> Re
 fn ls_params_from(params: &FitParams, include_projection: bool) -> FitParams {
     let mut ls = FitParams::new(Method::LeastSquares);
     ls.thresholds = params.thresholds;
-    if include_projection {
-        if let Some((p, n)) = params.projection_plane() {
-            ls.constraints.push(Constraint::ProjectionPlane { p, n });
-        }
+    if include_projection && let Some((p, n)) = params.projection_plane() {
+        ls.constraints.push(Constraint::ProjectionPlane { p, n });
     }
     ls
 }
@@ -305,7 +303,7 @@ struct PreparedLine2 {
 fn project_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<Vec<f64>, FitError> {
     let (p0, e1, e2) = ls_lin::projection_frame(params)?;
     let mut buf = alloc(OP_LINE2, pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
+    for x in pts.xyz().as_chunks::<3>().0 {
         let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
         buf.push(flush(red::dot(&dx, &e1)?));
         buf.push(flush(red::dot(&dx, &e2)?));
@@ -328,7 +326,7 @@ fn prepare_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedLin
     let map = *centred.map();
     let n = centred.len();
     let mut q2s = alloc::<V2>(OP_LINE2, n)?;
-    for q in centred.xyz().chunks_exact(3) {
+    for q in centred.xyz().as_chunks::<3>().0 {
         q2s.push([q[0], q[1]]);
     }
     // Local frame along the caliper-optimal (global minimum width) edge direction; the
@@ -389,7 +387,7 @@ fn fit_mz_line2_fixed(
     let mut t = alloc::<f64>(OP_LINE2, centred.len())?;
     let mut tmax = f64::NEG_INFINITY;
     let mut tmin = f64::INFINITY;
-    for q in centred.xyz().chunks_exact(3) {
+    for q in centred.xyz().as_chunks::<3>().0 {
         let ti = red::dot(&[q[0], q[1]], &n2)?;
         tmax = total_max(tmax, ti)?;
         tmin = total_min(tmin, ti)?;
@@ -769,7 +767,7 @@ fn prepare_plane(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedPla
     let mut hi = f64::NEG_INFINITY;
     let mut lo = f64::INFINITY;
     let mut max_abs_uv = 0.0_f64;
-    for q in centred.xyz().chunks_exact(3) {
+    for q in centred.xyz().as_chunks::<3>().0 {
         let ui = red::dot(q, &fr.e1)?;
         let vi = red::dot(q, &fr.e2)?;
         let wi = red::dot(q, &fr.n)?;
@@ -805,7 +803,7 @@ fn fit_mz_plane_fixed(pts: &PointsView<'_>, fixed: V3) -> Result<(MzFlatResult, 
     let mut t = alloc::<f64>(OP_PLANE, centred.len())?;
     let mut tmax = f64::NEG_INFINITY;
     let mut tmin = f64::INFINITY;
-    for q in centred.xyz().chunks_exact(3) {
+    for q in centred.xyz().as_chunks::<3>().0 {
         let ti = red::dot(q, &n)?;
         tmax = total_max(tmax, ti)?;
         tmin = total_min(tmin, ti)?;

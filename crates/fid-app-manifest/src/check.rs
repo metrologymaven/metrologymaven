@@ -40,10 +40,10 @@ pub(crate) fn check(d: &Draft, c: &Catalogues) -> Vec<Finding> {
     let mut f = Vec::new();
 
     // REQ-005: the app ID is an [[app]] of apps.toml.
-    if let Some(id) = &d.id {
-        if !c.apps.contains(id) {
-            f.push(Finding::new(code::APP_ID, id.as_str(), ""));
-        }
+    if let Some(id) = &d.id
+        && !c.apps.contains(id)
+    {
+        f.push(Finding::new(code::APP_ID, id.as_str(), ""));
     }
 
     // REQ-006: status scope (D-017).
@@ -65,10 +65,10 @@ pub(crate) fn check(d: &Draft, c: &Catalogues) -> Vec<Finding> {
     // REQ-007: seed gaps, when a seed list is supplied.
     if let (Some(seeds), Some(gaps)) = (&c.seeds, &d.known_gaps) {
         for g in gaps {
-            if let Gap::Seed(s) = g {
-                if !seeds.contains(s) {
-                    f.push(Finding::new(code::GAP, s.as_str(), ""));
-                }
+            if let Gap::Seed(s) = g
+                && !seeds.contains(s)
+            {
+                f.push(Finding::new(code::GAP, s.as_str(), ""));
             }
         }
     }
@@ -95,10 +95,10 @@ pub(crate) fn check(d: &Draft, c: &Catalogues) -> Vec<Finding> {
             f.push(Finding::new(code::UNKNOWN_PANEL, p.as_str(), ""));
         }
     }
-    if let Some(l) = &d.layout {
-        if !c.layouts.contains(l) {
-            f.push(Finding::new(code::UNKNOWN_LAYOUT, l.as_str(), ""));
-        }
+    if let Some(l) = &d.layout
+        && !c.layouts.contains(l)
+    {
+        f.push(Finding::new(code::UNKNOWN_LAYOUT, l.as_str(), ""));
     }
     for t in &d.templates {
         if !c.templates.contains(t) {

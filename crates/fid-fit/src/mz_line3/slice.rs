@@ -125,10 +125,11 @@ fn grow(set: &mut Vec<usize>, points: &[Point], line: &Line, radius: f64) -> Res
         let [x, y] = line.offset(p);
         let d = line.distance(p)?;
         let sector = usize::from(x < 0.0) + 2 * usize::from(y < 0.0) + 4 * usize::from(x.abs() < y.abs());
-        if let Some(slot) = far.get_mut(sector) {
-            if d > radius && slot.is_none_or(|(_, best)| d > best) {
-                *slot = Some((i, d));
-            }
+        if let Some(slot) = far.get_mut(sector)
+            && d > radius
+            && slot.is_none_or(|(_, best)| d > best)
+        {
+            *slot = Some((i, d));
         }
     }
     let before = set.len();

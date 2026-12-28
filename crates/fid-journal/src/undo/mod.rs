@@ -392,10 +392,10 @@ impl UndoTree {
                         UndoError::Tampered(format!("entry {} logical_parent {p} names no prior state", entry.hash))
                     })?,
                 };
-                if let Some(p) = parent {
-                    if let Some(pnode) = self.nodes.get_mut(&p) {
-                        pnode.children.push(entry.hash);
-                    }
+                if let Some(p) = parent
+                    && let Some(pnode) = self.nodes.get_mut(&p)
+                {
+                    pnode.children.push(entry.hash);
                 }
                 let node = UndoNode {
                     state: entry.hash,
@@ -419,13 +419,13 @@ impl UndoTree {
                 let to_state = self.resolve_state(*to).ok_or_else(|| {
                     UndoError::Tampered(format!("head_move {} to {to} names no prior state", entry.hash))
                 })?;
-                if let Some(lp) = entry.logical_parent {
-                    if self.resolve_state(lp) != Some(to_state) {
-                        return Err(UndoError::Tampered(format!(
-                            "head_move {} logical_parent {lp} disagrees with to {to}",
-                            entry.hash
-                        )));
-                    }
+                if let Some(lp) = entry.logical_parent
+                    && self.resolve_state(lp) != Some(to_state)
+                {
+                    return Err(UndoError::Tampered(format!(
+                        "head_move {} logical_parent {lp} disagrees with to {to}",
+                        entry.hash
+                    )));
                 }
                 if let Some(&cur_head) = self.heads.get(&entry.branch) {
                     if cur_head != from_state {

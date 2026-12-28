@@ -377,11 +377,11 @@ impl<T: Clone> RangeMap<T> {
         }
         let mut rest = None;
         // At most one earlier range begins before this one and reaches into it.
-        if let Some((_, range)) = self.0.range_mut(..lo).next_back() {
-            if range.0 >= lo {
-                rest = Some(range.clone());
-                range.0 = lo - 1;
-            }
+        if let Some((_, range)) = self.0.range_mut(..lo).next_back()
+            && range.0 >= lo
+        {
+            rest = Some(range.clone());
+            range.0 = lo - 1;
         }
         while let Some((&at, _)) = self.0.range(lo..=hi).next() {
             rest = self.0.remove(&at);
@@ -527,7 +527,7 @@ fn utf16(bytes: &[u8]) -> Vec<u16> {
         [one] => vec![u16::from(*one)],
         // Longer than a map may say.
         _ if bytes.len() > 2 * MAX_UNITS => vec![0xFFFD],
-        _ => bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect(),
+        _ => bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect(),
     }
 }
 

@@ -203,11 +203,11 @@ impl SceneGraph {
         }
         // Commit: nothing below can fail.
         for &rid in &updated {
-            if let Some(n) = self.get_mut_node(rid) {
-                if !n.status.is_stale() {
-                    n.status = marked_status(n);
-                    self.stale_count += 1;
-                }
+            if let Some(n) = self.get_mut_node(rid)
+                && !n.status.is_stale()
+            {
+                n.status = marked_status(n);
+                self.stale_count += 1;
             }
         }
         self.outdated.extend(set);

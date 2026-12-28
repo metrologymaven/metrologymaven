@@ -707,10 +707,8 @@ impl Flow {
         if table.groups.is_empty() {
             if !self.at_top() && self.room() < header {
                 self.next_page()?;
-                if next_group {
-                    if let Some(block) = identifier {
-                        self.identify(block, header, shaper)?;
-                    }
+                if next_group && let Some(block) = identifier {
+                    self.identify(block, header, shaper)?;
                 }
             }
             self.row(id, columns, &all_lines(&titles), &TITLE);

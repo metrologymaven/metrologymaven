@@ -917,12 +917,12 @@ pub fn add_label(
     namespace: Uuid,
     obs: &mut dyn ObservationSource,
 ) -> Result<LabelCommandOutput, LabelError> {
-    if let Some(target_set) = params.set {
-        if target_set != label_set.id {
-            return Err(LabelError::Schema {
-                reason: format!("set {target_set} does not match target LabelSet {}", label_set.id),
-            });
-        }
+    if let Some(target_set) = params.set
+        && target_set != label_set.id
+    {
+        return Err(LabelError::Schema {
+            reason: format!("set {target_set} does not match target LabelSet {}", label_set.id),
+        });
     }
     if label_set.labels.len() >= MAX_LABELS {
         return Err(LabelError::LimitExceeded { what: "labels", max: MAX_LABELS });

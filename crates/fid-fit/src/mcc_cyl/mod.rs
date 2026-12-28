@@ -276,7 +276,7 @@ fn disc_test(c: &Centred) -> Result<(), FitError> {
     let (e1, e2) = init::basis(n)?;
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         for (k, d) in [n, e1, e2].iter().enumerate() {
             let x = red::dot(q, d)?;
             lo[k] = f::total_min(lo[k], x)?;
@@ -416,7 +416,7 @@ fn run(c: &Centred, fr: Frame, dir: bool, ls_flagged: bool, seed: u64) -> Result
     let w0 = r0 - lo0;
     let mut tlo = f64::INFINITY;
     let mut thi = f64::NEG_INFINITY;
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         let t = red::dot(q, &fr.a)?;
         tlo = f::total_min(tlo, t)?;
         thi = f::total_max(thi, t)?;

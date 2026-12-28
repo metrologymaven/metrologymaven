@@ -419,10 +419,10 @@ pub fn check_suite(
     previous: Option<&Suite>,
 ) -> Result<CheckReport, crate::OrsError> {
     let m = suite.manifest();
-    if let Some(p) = previous {
-        if p.manifest().name != m.name {
-            return Err(crate::suite::invalid("previous", "previous release of another suite"));
-        }
+    if let Some(p) = previous
+        && p.manifest().name != m.name
+    {
+        return Err(crate::suite::invalid("previous", "previous release of another suite"));
     }
     let rows = dmt.filter(|t| t.digest() == m.dmt_digest);
     let mut findings = Vec::new();

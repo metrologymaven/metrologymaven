@@ -167,10 +167,10 @@ fn prescan(input: &[u8]) -> Result<(), ViewStateError> {
                     return Err(ViewStateError::NonFiniteNumber { field: path(&stack) });
                 }
                 let text = std::str::from_utf8(input.get(start..i).unwrap_or_default()).unwrap_or_default();
-                if let Ok(v) = text.parse::<f64>() {
-                    if !v.is_finite() {
-                        return Err(ViewStateError::NonFiniteNumber { field: path(&stack) });
-                    }
+                if let Ok(v) = text.parse::<f64>()
+                    && !v.is_finite()
+                {
+                    return Err(ViewStateError::NonFiniteNumber { field: path(&stack) });
                 }
             }
             b'A'..=b'Z' | b'a'..=b'z' => {

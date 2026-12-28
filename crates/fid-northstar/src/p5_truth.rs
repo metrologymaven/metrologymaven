@@ -63,7 +63,7 @@ pub fn run_p5_truth() -> Result<Vec<RawMetric>, NorthStarError> {
                 + (PLANE_ORIGIN_M[1] - p[1]) * n[1]
                 + (PLANE_ORIGIN_M[2] - p[2]) * n[2])
                 .abs();
-            for chunk in plane_pts.chunks_exact(3) {
+            for chunk in plane_pts.as_chunks::<3>().0 {
                 let d = ((chunk[0] - p[0]) * n[0] + (chunk[1] - p[1]) * n[1] + (chunk[2] - p[2]) * n[2]).abs();
                 if !d.is_finite() {
                     return Err(NorthStarError::new("NS-ANTI-GAME", "non-finite point-to-plane residual"));
@@ -109,7 +109,7 @@ pub fn run_p5_truth() -> Result<Vec<RawMetric>, NorthStarError> {
             }
             let r_err = (r - true_r).abs();
             let mut max_err_m = r_err.max(axis_offset);
-            for chunk in cyl_pts.chunks_exact(3) {
+            for chunk in cyl_pts.as_chunks::<3>().0 {
                 let radial = point_to_line_distance([chunk[0], chunk[1], chunk[2]], p, d);
                 let res = (radial - r).abs();
                 if !res.is_finite() {

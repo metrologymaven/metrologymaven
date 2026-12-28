@@ -932,10 +932,10 @@ impl VirtualCmm {
 
         let mut best: Option<(f64, [f64; 3], [f64; 3])> = None;
         for target in &self.targets {
-            if let Some((t, hit, n)) = target.intersect(standoff_m, ray_dir, ijk, max_t) {
-                if best.as_ref().is_none_or(|b| t < b.0) {
-                    best = Some((t, hit, n));
-                }
+            if let Some((t, hit, n)) = target.intersect(standoff_m, ray_dir, ijk, max_t)
+                && best.as_ref().is_none_or(|b| t < b.0)
+            {
+                best = Some((t, hit, n));
             }
         }
         let Some((_, hit_m, hit_n_m)) = best else {

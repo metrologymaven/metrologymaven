@@ -86,10 +86,10 @@ fn count(q: &Question, answer: &str, cells: &mut Counts, merge: &Merges) -> Resu
             return Err("export_parse option".into());
         }
         let dest = merge.get(value).map(String::as_str).unwrap_or(value);
-        if counted.insert(dest) {
-            if let Some(n) = cells.get_mut(dest) {
-                *n += 1;
-            }
+        if counted.insert(dest)
+            && let Some(n) = cells.get_mut(dest)
+        {
+            *n += 1;
         }
     }
     Ok(())

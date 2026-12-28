@@ -573,10 +573,10 @@ impl Scope<'_> {
         if let Some(c) = self.tokens.get(name) {
             return Some(*c);
         }
-        if let Some(a) = self.aliases.get(name) {
-            if let Some(c) = self.resolve_at(a, depth + 1) {
-                return Some(c);
-            }
+        if let Some(a) = self.aliases.get(name)
+            && let Some(c) = self.resolve_at(a, depth + 1)
+        {
+            return Some(c);
         }
         fallback.and_then(|f| self.resolve_at(f, depth + 1))
     }
@@ -622,16 +622,16 @@ pub fn large_text(decls: &[Decl]) -> bool {
                 size = None;
                 bold = false;
                 for c in components(&d.value) {
-                    if size.is_none() {
-                        if let Some(v) = px(c.as_str()) {
-                            size = Some(v);
-                            continue;
-                        }
+                    if size.is_none()
+                        && let Some(v) = px(c.as_str())
+                    {
+                        size = Some(v);
+                        continue;
                     }
-                    if size.is_none() {
-                        if let Some(w) = weight(c.as_str()) {
-                            bold = w;
-                        }
+                    if size.is_none()
+                        && let Some(w) = weight(c.as_str())
+                    {
+                        bold = w;
                     }
                 }
             }

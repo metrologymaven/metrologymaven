@@ -210,10 +210,8 @@ pub fn plan(mesh: &Mesh, params: &InvertParams) -> Result<InvertPlan, MeshOpErro
             let i = usize::try_from(v).map_err(|_| MeshOpError::InvalidIndex { input: 0, index: v })?;
             let inc = incident.get_mut(i).ok_or(MeshOpError::InvalidIndex { input: 0, index: v })?;
             *inc += 1;
-            if is_targeted {
-                if let Some(c) = incident_targeted.get_mut(i) {
-                    *c += 1;
-                }
+            if is_targeted && let Some(c) = incident_targeted.get_mut(i) {
+                *c += 1;
             }
         }
     }

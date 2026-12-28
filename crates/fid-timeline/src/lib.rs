@@ -291,11 +291,9 @@ pub fn evaluate(events: &[Event], config: &Config, now: i64) -> Result<Evaluatio
             if blocked_since.is_none() {
                 blocked_since = Some(e.at);
             }
-        } else if unblocks {
-            if let Some(start) = blocked_since.take() {
-                clock += e.at - start;
-                reminded = false;
-            }
+        } else if unblocks && let Some(start) = blocked_since.take() {
+            clock += e.at - start;
+            reminded = false;
         }
     }
     let author_is_blocker = blocked_since.is_some();

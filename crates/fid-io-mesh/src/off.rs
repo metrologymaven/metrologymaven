@@ -295,14 +295,15 @@ impl<'a> LineScanner<'a> {
                 Some((before, after)) => (before, Some(after.trim())),
                 None => (line, None),
             };
-            if let Some(c) = comment_opt {
-                if !c.is_empty() && comments.len() < MAX_OFF_COMMENTS {
-                    let alloc_bytes =
-                        u64::try_from(c.len().min(MAX_UNTRUSTED_TEXT_BYTES)).unwrap_or(u64::MAX).saturating_add(32);
-                    budget.charge_alloc(alloc_bytes, at)?;
-                    let wrapped = bounded_untrusted(c, MAX_UNTRUSTED_TEXT_BYTES);
-                    comments.push(wrapped);
-                }
+            if let Some(c) = comment_opt
+                && !c.is_empty()
+                && comments.len() < MAX_OFF_COMMENTS
+            {
+                let alloc_bytes =
+                    u64::try_from(c.len().min(MAX_UNTRUSTED_TEXT_BYTES)).unwrap_or(u64::MAX).saturating_add(32);
+                budget.charge_alloc(alloc_bytes, at)?;
+                let wrapped = bounded_untrusted(c, MAX_UNTRUSTED_TEXT_BYTES);
+                comments.push(wrapped);
             }
             let trimmed = code.trim();
             if !trimmed.is_empty() {
@@ -992,32 +993,31 @@ impl Reader for OffReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, counts.vertices);
         }
-        if counts.faces > 0 {
-            if let Ok(tn) = TypeName::new("mesh.face") {
-                report.count(&tn, counts.faces);
-            }
+        if counts.faces > 0
+            && let Ok(tn) = TypeName::new("mesh.face")
+        {
+            report.count(&tn, counts.faces);
         }
-        if decoded.triangulated_faces > 0 {
-            if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
-                report.count(&tn, decoded.triangulated_faces);
-            }
+        if decoded.triangulated_faces > 0
+            && let Ok(tn) = TypeName::new("mesh.triangulated_face")
+        {
+            report.count(&tn, decoded.triangulated_faces);
         }
-        if decoded.dropped_face_colours > 0 {
-            if let (Ok(tn), Ok(pos), Ok(code)) =
+        if decoded.dropped_face_colours > 0
+            && let (Ok(tn), Ok(pos), Ok(code)) =
                 (TypeName::new("off.face_colour"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-            {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&decoded.dropped_face_colours.to_string()));
-            }
+        {
+            report.drop_item(&tn, pos, &code, &UntrustedText::new(&decoded.dropped_face_colours.to_string()));
         }
-        if counts.degenerate_faces > 0 {
-            if let Ok(code) = Code::new("degenerate_faces") {
-                report.warn(&code, None, &UntrustedText::new(&counts.degenerate_faces.to_string()));
-            }
+        if counts.degenerate_faces > 0
+            && let Ok(code) = Code::new("degenerate_faces")
+        {
+            report.warn(&code, None, &UntrustedText::new(&counts.degenerate_faces.to_string()));
         }
-        if counts.non_manifold_edges > 0 {
-            if let Ok(code) = Code::new("non_manifold_edges") {
-                report.warn(&code, None, &UntrustedText::new(&counts.non_manifold_edges.to_string()));
-            }
+        if counts.non_manifold_edges > 0
+            && let Ok(code) = Code::new("non_manifold_edges")
+        {
+            report.warn(&code, None, &UntrustedText::new(&counts.non_manifold_edges.to_string()));
         }
 
         // Staged CAS payloads carry coordinates (and faces) only; report every parsed vertex
@@ -1026,23 +1026,23 @@ impl Reader for OffReader {
             BuiltGeometry::Mesh(bm) => (bm.mesh.vertex_attrs(), &bm.custom_attrs),
             BuiltGeometry::PointSet(bp) => (bp.points.attributes(), &bp.custom_attrs),
         };
-        if attrs.normal.is_some() {
-            if let (Ok(tn), Ok(pos), Ok(code)) = (
+        if attrs.normal.is_some()
+            && let (Ok(tn), Ok(pos), Ok(code)) = (
                 TypeName::new("off.vertex_normal"),
                 ReportPos::new(Position::byte(0)),
                 Code::new("property_not_staged"),
-            ) {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("normal:{}", counts.vertices)));
-            }
+            )
+        {
+            report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("normal:{}", counts.vertices)));
         }
-        if attrs.colour.is_some() {
-            if let (Ok(tn), Ok(pos), Ok(code)) = (
+        if attrs.colour.is_some()
+            && let (Ok(tn), Ok(pos), Ok(code)) = (
                 TypeName::new("off.vertex_colour"),
                 ReportPos::new(Position::byte(0)),
                 Code::new("property_not_staged"),
-            ) {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("colour:{}", counts.vertices)));
-            }
+            )
+        {
+            report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("colour:{}", counts.vertices)));
         }
         for (col_name, col) in custom_attrs {
             if let (Ok(tn), Ok(pos), Ok(code)) = (

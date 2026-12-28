@@ -289,7 +289,7 @@ fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Un
         (LimitUnit::Si, Unit::Mm) => limit.shift10(3).ok()?,
         (LimitUnit::Si, Unit::Um) => limit.shift10(6).ok()?,
         // One metre is 5000 / 127 inches.
-        (LimitUnit::Si, Unit::In) if limit.coeff() % 127 == 0 => {
+        (LimitUnit::Si, Unit::In) if limit.coeff().is_multiple_of(127) => {
             let part = Decimal::new(false, limit.coeff() / 127, limit.exp10()).ok()?;
             part.mul(&Decimal::new(false, 5000, 0).ok()?).ok()?
         }

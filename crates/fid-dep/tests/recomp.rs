@@ -192,14 +192,12 @@ fn read_entity_val(view: &dyn StateView, id_s: &str) -> Result<i64, HandlerError
 }
 
 fn read_entity_name(view: &dyn StateView, id_s: &str) -> String {
-    if let Ok(eid) = BusEntityId::new(id_s) {
-        if let Some(ent) = view.entity(&eid) {
-            if let CValue::Obj(m) = ent.body {
-                if let Some(CValue::Str(s)) = m.get("name") {
-                    return s.clone();
-                }
-            }
-        }
+    if let Ok(eid) = BusEntityId::new(id_s)
+        && let Some(ent) = view.entity(&eid)
+        && let CValue::Obj(m) = ent.body
+        && let Some(CValue::Str(s)) = m.get("name")
+    {
+        return s.clone();
     }
     String::new()
 }
@@ -427,10 +425,10 @@ impl RecomputeRunner for FastChainRunner {
         let bytes = to_canonical_bytes(&body).unwrap();
         let out_digest = digest_bytes(&bytes);
         let done = self.processed.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Some((limit, flag)) = &self.cancel_after {
-            if done >= *limit {
-                flag.store(true, Ordering::SeqCst);
-            }
+        if let Some((limit, flag)) = &self.cancel_after
+            && done >= *limit
+        {
+            flag.store(true, Ordering::SeqCst);
         }
         Ok(ElementRunOutput {
             output_digest: out_digest,

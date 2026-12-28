@@ -268,7 +268,7 @@ pub fn run(config: &Config, adapter: &dyn CrashAdapter, log: &mut dyn Write) -> 
             let _ = writeln!(log, "reproduce: --seed {} --instant {instant}", config.seed);
             f
         };
-        if i as u64 % rotate == 0 {
+        if (i as u64).is_multiple_of(rotate) {
             summary.recovered += last_n;
             last_n = 0;
             if !root.as_os_str().is_empty() {

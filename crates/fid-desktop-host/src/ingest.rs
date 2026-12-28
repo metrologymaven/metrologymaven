@@ -250,32 +250,33 @@ pub fn import_geometry_bytes(
                         if pts.len() >= MAX_IMPORT_POINTS {
                             break 'scans;
                         }
-                        if let Some(ci) = i_invalid {
-                            if batch.fields.get(ci).and_then(|c| col_i64(c, r)).unwrap_or(0) != 0 {
-                                continue;
-                            }
+                        if let Some(ci) = i_invalid
+                            && batch.fields.get(ci).and_then(|c| col_i64(c, r)).unwrap_or(0) != 0
+                        {
+                            continue;
                         }
                         if let (Some(x), Some(y), Some(z)) = (
                             batch.fields.get(cx).and_then(|c| col_f64(c, r)),
                             batch.fields.get(cy).and_then(|c| col_f64(c, r)),
                             batch.fields.get(cz).and_then(|c| col_f64(c, r)),
-                        ) {
-                            if x.is_finite() && y.is_finite() && z.is_finite() {
-                                let p_local = [x, y, z];
-                                let p_world = match pose {
-                                    Some(vp) => vp.apply(p_local),
-                                    None => p_local,
-                                };
-                                let pm = [
-                                    to_metres(p_world[0], unit)
-                                        .map_err(|e| DesktopError::Import(format!("E57 X non-finite: {e}")))?,
-                                    to_metres(p_world[1], unit)
-                                        .map_err(|e| DesktopError::Import(format!("E57 Y non-finite: {e}")))?,
-                                    to_metres(p_world[2], unit)
-                                        .map_err(|e| DesktopError::Import(format!("E57 Z non-finite: {e}")))?,
-                                ];
-                                pts.push(pm);
-                            }
+                        ) && x.is_finite()
+                            && y.is_finite()
+                            && z.is_finite()
+                        {
+                            let p_local = [x, y, z];
+                            let p_world = match pose {
+                                Some(vp) => vp.apply(p_local),
+                                None => p_local,
+                            };
+                            let pm = [
+                                to_metres(p_world[0], unit)
+                                    .map_err(|e| DesktopError::Import(format!("E57 X non-finite: {e}")))?,
+                                to_metres(p_world[1], unit)
+                                    .map_err(|e| DesktopError::Import(format!("E57 Y non-finite: {e}")))?,
+                                to_metres(p_world[2], unit)
+                                    .map_err(|e| DesktopError::Import(format!("E57 Z non-finite: {e}")))?,
+                            ];
+                            pts.push(pm);
                         }
                     }
                 }

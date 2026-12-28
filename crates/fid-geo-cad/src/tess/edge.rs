@@ -724,10 +724,10 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
         let mut faces: Vec<FaceIx> = Vec::new();
         for &c in of_edge.get(e).map(Vec::as_slice).unwrap_or(&[]) {
             let f = body.coedge(c).and_then(|c| body.r#loop(c.r#loop())).map(|l| l.face());
-            if let Some(f) = f {
-                if !faces.contains(&f) {
-                    faces.push(f);
-                }
+            if let Some(f) = f
+                && !faces.contains(&f)
+            {
+                faces.push(f);
             }
         }
         faces.sort();

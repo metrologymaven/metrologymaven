@@ -464,7 +464,7 @@ mod tests {
         let draw_t = prepare(&transp, &view, [128, 128], opts, false, &mut cache).unwrap();
         assert!(draw_t.transparent);
         let subs: Vec<u32> =
-            draw_t.batches.iter().flat_map(|b| b.vertices.chunks_exact(3).map(|c| c[0].meta[1])).collect();
+            draw_t.batches.iter().flat_map(|b| b.vertices.as_chunks::<3>().0.iter().map(|c| c[0].meta[1])).collect();
         assert_eq!(subs, vec![0, 1]);
     }
 }

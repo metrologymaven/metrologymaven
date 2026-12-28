@@ -293,10 +293,10 @@ const SHA256_H0: [u32; 8] =
 #[inline(never)]
 fn sha256_compress_chunks(state: &mut [u32; 8], data: &[u8]) {
     let [mut s0, mut s1, mut s2, mut s3, mut s4, mut s5, mut s6, mut s7] = *state;
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let mut w = [0_u32; 64];
-        for (dst, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-            *dst = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (dst, &chunk) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0) {
+            *dst = u32::from_be_bytes(chunk);
         }
         // 4-wide auto-vectorizable schedule: w[i..i+4] share independent s0 + w[i-16] + w[i-7],
         // followed by 2-wide s1 updates.
@@ -394,10 +394,10 @@ impl Sha256Sink {
     fn finish(mut self) -> Digest {
         let full = self.buf_len & !63;
         let rem = self.buf_len & 63;
-        if full > 0 {
-            if let Some(full_bytes) = self.buf.get(..full) {
-                sha256_compress_chunks(&mut self.state, full_bytes);
-            }
+        if full > 0
+            && let Some(full_bytes) = self.buf.get(..full)
+        {
+            sha256_compress_chunks(&mut self.state, full_bytes);
         }
         let mut pad = [0_u8; 128];
         if let (Some(dst), Some(src)) = (pad.get_mut(..rem), self.buf.get(full..full + rem)) {
@@ -455,10 +455,10 @@ impl ByteSink for Sha256Sink {
             s = s.get(avail..).unwrap_or(&[]);
         }
         let full = s.len() & !63;
-        if full > 0 {
-            if let Some(head) = s.get(..full) {
-                sha256_compress_chunks(&mut self.state, head);
-            }
+        if full > 0
+            && let Some(head) = s.get(..full)
+        {
+            sha256_compress_chunks(&mut self.state, head);
         }
         let rem = s.get(full..).unwrap_or(&[]);
         if !rem.is_empty() {

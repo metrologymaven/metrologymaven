@@ -151,10 +151,10 @@ impl BusTransport for Recording {
     }
 
     fn recv(&mut self) -> Option<BusEvent> {
-        if !self.hold {
-            if let Some(e) = self.held.pop_front() {
-                return Some(e);
-            }
+        if !self.hold
+            && let Some(e) = self.held.pop_front()
+        {
+            return Some(e);
         }
         loop {
             let e = self.inner.recv()?;

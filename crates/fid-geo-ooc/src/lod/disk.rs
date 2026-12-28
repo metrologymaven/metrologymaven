@@ -22,12 +22,12 @@ pub fn cache_key(m: &ChunkManifest, params: LodParams) -> Result<CacheKey, OocEr
 }
 
 fn decode(m: &ChunkManifest, params: LodParams, data: &[u8]) -> Option<Lod> {
-    if data.is_empty() || data.len() % 47 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(47) {
         return None;
     }
     let grid = Grid::new(&m.aabb).ok()?;
     let mut result = Lod { nodes: BTreeMap::new(), channels: channels(m) };
-    for r in data.chunks_exact(47) {
+    for r in data.as_chunks::<47>().0 {
         let cell = CellCode::from_raw(u64::from_le_bytes(r[..8].try_into().ok()?))?;
         let index = u64::from_le_bytes(r[8..16].try_into().ok()?);
         let xyz = [

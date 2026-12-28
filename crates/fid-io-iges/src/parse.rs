@@ -41,13 +41,11 @@ pub(crate) fn file(input: &[u8], budget: &mut Budget, opts: &ParseOptions) -> Re
     }
     let global = global(&sections.g, budget, opts)?;
     let mut directory = BTreeMap::new();
-    for (k, pair) in sections.d.chunks_exact(2).enumerate() {
+    for (k, [l1, l2]) in sections.d.as_chunks::<2>().0.iter().enumerate() {
         let seq = u32::try_from(k).ok().and_then(|k| k.checked_mul(2)).and_then(|k| k.checked_add(1)).unwrap_or(0);
-        if let [l1, l2] = pair {
-            budget.charge_elements(1, l1.at(0))?;
-            budget.charge_alloc(de_cost(), l1.at(0))?;
-            directory.insert(seq, dir_entry(l1, l2, seq, sections.p.len())?);
-        }
+        budget.charge_elements(1, l1.at(0))?;
+        budget.charge_alloc(de_cost(), l1.at(0))?;
+        directory.insert(seq, dir_entry(l1, l2, seq, sections.p.len())?);
     }
     let mut params = BTreeMap::new();
     for (&seq, de) in &directory {
@@ -283,10 +281,10 @@ fn int_field(line: &Line<'_>, k: usize, seq: u32) -> Result<i32, IgesError> {
     if t.is_empty() {
         return Ok(0);
     }
-    if real::shape(t) == Some(Shape::Int) {
-        if let Some(v) = std::str::from_utf8(t).ok().and_then(|s| s.parse::<i32>().ok()) {
-            return Ok(v);
-        }
+    if real::shape(t) == Some(Shape::Int)
+        && let Some(v) = std::str::from_utf8(t).ok().and_then(|s| s.parse::<i32>().ok())
+    {
+        return Ok(v);
     }
     Err(IgesError::malformed_de(line.at(8 * k), "de_field", seq))
 }

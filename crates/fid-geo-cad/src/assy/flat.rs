@@ -727,16 +727,17 @@ pub fn flatten_with(tree: &AssemblyTree, limits: &FlattenLimits) -> Result<Flatt
             AsmNode::Assembly { children } => children.iter().collect(),
         };
         for o in sorted.iter().filter(|o| o.target >= n) {
-            if unknown.map_or(true, |u| o.target < u) {
+            if unknown.is_none_or(|u| o.target < u) {
                 unknown = Some(o.target);
             }
         }
         sorted.sort_unstable_by(|a, b| a.label.cmp(&b.label));
         for w in sorted.windows(2) {
-            if let [a, b] = w {
-                if a.label == b.label && duplicate.map_or(true, |d| a.label < *d) {
-                    duplicate = Some(&a.label);
-                }
+            if let [a, b] = w
+                && a.label == b.label
+                && duplicate.is_none_or(|d| a.label < *d)
+            {
+                duplicate = Some(&a.label);
             }
         }
         order.push(sorted);

@@ -37,6 +37,7 @@ use fid_types::CommandId;
 use fid_uuid::Uuid;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -640,10 +641,7 @@ fn ac3_scripted_presence_outcomes() {
 
 // ------------------------------------------------------------------ AC-4
 
-#[test]
-fn ac4_parameters_and_environment_do_not_make_a_principal() {
-    // Edition 2021: `set_var` is safe. Nothing in the bus or the port reads it.
-    std::env::set_var("FID_PRINCIPAL", "human");
+fn check_ac4_in_process() {
     let host = host(None);
     let (store, bus) = project();
     let mut port = open(&host, PortKind::Cli, "cli-1", &bus);
@@ -652,6 +650,35 @@ fn ac4_parameters_and_environment_do_not_make_a_principal() {
     assert_eq!(reply, ApiReply::Computed { result: Some(json(r#"{"kind":"script"}"#)) });
     assert_eq!(port.principal_kind(), PrincipalKind::Script);
     assert_eq!(store.len(), 0);
+}
+
+#[test]
+fn ac4_parameters_and_environment_do_not_make_a_principal() {
+    const CHILD_ENV: &str = "FID_BUS_PORT_AC4_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        assert_eq!(std::env::var("FID_PRINCIPAL").as_deref(), Ok("human"));
+        check_ac4_in_process();
+        return;
+    }
+
+    // Also verifies external spoofed environment directly.
+    check_ac4_in_process();
+
+    // Isolated subprocess carrying FID_PRINCIPAL=human (no in-process environment mutation).
+    let exe = std::env::current_exe().unwrap();
+    let out = Command::new(exe)
+        .args(["--exact", "ac4_parameters_and_environment_do_not_make_a_principal", "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .env("FID_PRINCIPAL", "human")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ac4 subprocess failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
 }
 
 // ------------------------------------------------------------------ AC-5

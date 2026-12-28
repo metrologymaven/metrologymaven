@@ -4,7 +4,7 @@
 mod command;
 pub mod store;
 
-pub use crate::bind::gen::{ViewBlockKind, ViewBlockResolver, VIEW_KIND_ID, VIEW_SCHEMA};
+pub use crate::bind::r#gen::{ViewBlockKind, ViewBlockResolver, VIEW_KIND_ID, VIEW_SCHEMA};
 pub use crate::bind::BindError as ViewError;
 pub use command::{
     command_defs, execute_set_view_block, invoke_cli, set_view_block, SetViewBlockParams, SetViewBlockResult,

@@ -616,7 +616,7 @@ pub(crate) fn parse_hex_digest_raw(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut bytes = [0u8; 32];
-    for (slot, pair) in bytes.iter_mut().zip(raw.chunks_exact(2)) {
+    for (slot, pair) in bytes.iter_mut().zip(raw.as_chunks::<2>().0) {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         *slot = (hi << 4) | lo;

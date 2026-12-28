@@ -282,7 +282,7 @@ pub fn overlap_fraction_with(
         match r {
             Ok(c) => within += c,
             Err((pos, e)) => {
-                if first_error.as_ref().map_or(true, |(p, _)| pos < *p) {
+                if first_error.as_ref().is_none_or(|(p, _)| pos < *p) {
                     first_error = Some((pos, e));
                 }
             }

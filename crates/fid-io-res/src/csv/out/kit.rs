@@ -38,10 +38,10 @@ pub fn split_records<'a>(text: &'a str, terminator: &str) -> Vec<&'a str> {
         }
         i += 1;
     }
-    if start < b.len() {
-        if let Some(r) = text.get(start..) {
-            out.push(r);
-        }
+    if start < b.len()
+        && let Some(r) = text.get(start..)
+    {
+        out.push(r);
     }
     out
 }

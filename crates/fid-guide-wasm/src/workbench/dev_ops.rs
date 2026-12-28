@@ -1026,10 +1026,10 @@ pub fn num_convert(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError
     if lower_opt.is_some_and(|v| v.abs() > 1e6) || upper_opt.is_some_and(|v| v.abs() > 1e6) {
         return Err(LabError::new("param_out_of_range", "`lower_limit` and `upper_limit` magnitude must be <= 1e6"));
     }
-    if let (Some(lo), Some(hi)) = (lower_opt, upper_opt) {
-        if lo > hi {
-            return Err(LabError::new("invalid_param", "`lower_limit` must be <= `upper_limit`"));
-        }
+    if let (Some(lo), Some(hi)) = (lower_opt, upper_opt)
+        && lo > hi
+    {
+        return Err(LabError::new("invalid_param", "`lower_limit` must be <= `upper_limit`"));
     }
 
     let (si_val, formatter_id, unit_list, primary_unit, limits_si): (f64, FormatterId, &[Unit], Unit, Option<Limits>) =

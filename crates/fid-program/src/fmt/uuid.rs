@@ -57,7 +57,7 @@ impl Uuid7 {
                 _ => return None,
             };
             let byte = out.get_mut(nibble / 2)?;
-            *byte |= if nibble % 2 == 0 { v << 4 } else { v };
+            *byte |= if nibble.is_multiple_of(2) { v << 4 } else { v };
             nibble += 1;
         }
         if out[6] >> 4 != 7 || out[8] >> 6 != 0b10 {

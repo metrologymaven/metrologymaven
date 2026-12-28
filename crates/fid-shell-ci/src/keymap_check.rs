@@ -632,10 +632,10 @@ fn is_cfg_test_predicate(expr: &str, depth: usize) -> bool {
     if trimmed == "test" {
         return true;
     }
-    if let Some(inner) = strip_balanced_call(trimmed, "all") {
-        if let Some(args) = split_top_level_cfg_args(inner) {
-            return args.into_iter().any(|arg| is_cfg_test_predicate(arg, depth + 1));
-        }
+    if let Some(inner) = strip_balanced_call(trimmed, "all")
+        && let Some(args) = split_top_level_cfg_args(inner)
+    {
+        return args.into_iter().any(|arg| is_cfg_test_predicate(arg, depth + 1));
     }
     false
 }
@@ -671,11 +671,11 @@ fn match_cfg_test_attr(raw: &str, hash_idx: usize) -> Option<usize> {
             j = scan_quoted_string_end(raw, j);
             continue;
         }
-        if bytes[j] == b'\'' {
-            if let Some(end) = match_char_literal_end(raw, j) {
-                j = end;
-                continue;
-            }
+        if bytes[j] == b'\''
+            && let Some(end) = match_char_literal_end(raw, j)
+        {
+            j = end;
+            continue;
         }
         match bytes[j] {
             b'[' => depth += 1,
@@ -811,48 +811,46 @@ fn production_source(raw: &str) -> String {
             continue;
         }
         // 5. Char literals
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(raw, i) {
-                if skipping {
-                    if let Some(slice) = raw.get(i..end) {
-                        emit_newlines(&mut out, slice);
-                    }
-                    if let SkipState::AwaitingItem {
-                        kind: TargetKind::Prefix { .. },
-                        brace_depth: 0,
-                        bracket_depth: 0,
-                        paren_depth: 0,
-                    } = skip
-                    {
-                        skip = SkipState::AwaitingItem {
-                            kind: TargetKind::NonItem,
-                            brace_depth: 0,
-                            bracket_depth: 0,
-                            paren_depth: 0,
-                        };
-                    }
-                } else {
-                    out.push_str("' '");
-                }
-                i = end;
-                continue;
-            }
-        }
-        // 6. Outer `#[cfg(test)]` / `#[cfg(all(test, ...))]` attribute when not already skipping
-        if !skipping {
-            if let Some(end) = match_cfg_test_attr(raw, i) {
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(raw, i)
+        {
+            if skipping {
                 if let Some(slice) = raw.get(i..end) {
                     emit_newlines(&mut out, slice);
                 }
-                skip = SkipState::AwaitingItem {
-                    kind: TargetKind::prefix(),
+                if let SkipState::AwaitingItem {
+                    kind: TargetKind::Prefix { .. },
                     brace_depth: 0,
                     bracket_depth: 0,
                     paren_depth: 0,
-                };
-                i = end;
-                continue;
+                } = skip
+                {
+                    skip = SkipState::AwaitingItem {
+                        kind: TargetKind::NonItem,
+                        brace_depth: 0,
+                        bracket_depth: 0,
+                        paren_depth: 0,
+                    };
+                }
+            } else {
+                out.push_str("' '");
             }
+            i = end;
+            continue;
+        }
+        // 6. Outer `#[cfg(test)]` / `#[cfg(all(test, ...))]` attribute when not already skipping
+        if !skipping && let Some(end) = match_cfg_test_attr(raw, i) {
+            if let Some(slice) = raw.get(i..end) {
+                emit_newlines(&mut out, slice);
+            }
+            skip = SkipState::AwaitingItem {
+                kind: TargetKind::prefix(),
+                brace_depth: 0,
+                bracket_depth: 0,
+                paren_depth: 0,
+            };
+            i = end;
+            continue;
         }
 
         // 7. Regular code token: classify prefix identifier at depth 0, else advance by one UTF-8 scalar.
@@ -862,17 +860,13 @@ fn production_source(raw: &str) -> String {
             bracket_depth: 0,
             paren_depth: 0,
         } = skip
+            && let Some(ident_end) = scan_ident_end(raw, i)
+            && let Some(ident) = raw.get(i..ident_end)
         {
-            if let Some(ident_end) = scan_ident_end(raw, i) {
-                if let Some(ident) = raw.get(i..ident_end) {
-                    let next_kind =
-                        classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
-                    skip =
-                        SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
-                    i = ident_end;
-                    continue;
-                }
-            }
+            let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
+            skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+            i = ident_end;
+            continue;
         }
 
         let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) else {
@@ -888,10 +882,8 @@ fn production_source(raw: &str) -> String {
                 let at_depth_zero = brace_depth == 0 && bracket_depth == 0 && paren_depth == 0;
                 match ch {
                     '[' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_hash, .. } = kind {
-                                kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_hash, .. } = kind {
+                            kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         bracket_depth += 1;
                     }
@@ -907,10 +899,8 @@ fn production_source(raw: &str) -> String {
                         }
                     }
                     '(' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
-                                kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
+                            kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         paren_depth += 1;
                     }
@@ -1104,24 +1094,24 @@ fn tokenize_prod(prod: &str) -> Vec<Token<'_>> {
             i = end;
             continue;
         }
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(prod, i) {
-                tokens.push(Token { kind: TokenKind::Literal, byte_pos: i });
-                i = end;
-                continue;
-            }
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(prod, i)
+        {
+            tokens.push(Token { kind: TokenKind::Literal, byte_pos: i });
+            i = end;
+            continue;
         }
         if bytes[i] == b':' && bytes.get(i + 1) == Some(&b':') {
             tokens.push(Token { kind: TokenKind::DoubleColon, byte_pos: i });
             i += 2;
             continue;
         }
-        if let Some(end) = scan_ident_end(prod, i) {
-            if let Some(slice) = prod.get(i..end) {
-                tokens.push(Token { kind: TokenKind::Ident(slice), byte_pos: i });
-                i = end;
-                continue;
-            }
+        if let Some(end) = scan_ident_end(prod, i)
+            && let Some(slice) = prod.get(i..end)
+        {
+            tokens.push(Token { kind: TokenKind::Ident(slice), byte_pos: i });
+            i = end;
+            continue;
         }
         let Some(ch) = prod.get(i..).and_then(|s| s.chars().next()) else {
             break;
@@ -1171,26 +1161,26 @@ pub fn scan_source_for_handauthored_menus(raw: &str, rel_path: &str) -> Vec<(usi
 
         // 1a/1b. Forbid `MenuEntry`/`MenuItem`/`MenuGroup`/`MenuBar` struct literals (exempting
         //        `struct`/`enum`/`trait`/`impl`/`for` declarations) and `use ... as <Alias>` aliases.
-        if let Some(name) = tok.ident() {
-            if is_forbidden_menu_type(name) {
-                if tokens.get(t + 1).map(|tk| tk.kind) == Some(TokenKind::Punct('{')) {
-                    let prev = prev_keyword_before_path(&tokens, t);
-                    if !matches!(prev, Some("struct" | "enum" | "trait" | "impl" | "for")) {
-                        out.push((
+        if let Some(name) = tok.ident()
+            && is_forbidden_menu_type(name)
+        {
+            if tokens.get(t + 1).map(|tk| tk.kind) == Some(TokenKind::Punct('{')) {
+                let prev = prev_keyword_before_path(&tokens, t);
+                if !matches!(prev, Some("struct" | "enum" | "trait" | "impl" | "for")) {
+                    out.push((
                             line_number_at(&prod, tok.byte_pos),
                             format!(
                                 "hand-authored `{name} {{ ... }}` outside palette::keymap generator (REQ-VIZ.SHELL.PALETTE.KEYMAP-001)"
                             ),
                         ));
-                    }
-                } else if tokens.get(t + 1).and_then(|tk| tk.raw_keyword()) == Some("as") {
-                    out.push((
+                }
+            } else if tokens.get(t + 1).and_then(|tk| tk.raw_keyword()) == Some("as") {
+                out.push((
                         line_number_at(&prod, tok.byte_pos),
                         format!(
                             "hand-authored alias `{name} as ...` outside palette::keymap generator (REQ-VIZ.SHELL.PALETTE.KEYMAP-001)"
                         ),
                     ));
-                }
             }
         }
 
@@ -1264,42 +1254,41 @@ pub fn scan_source_for_handauthored_menus(raw: &str, rel_path: &str) -> Vec<(usi
         //     (e.g. `mk_menu!(MenuEntry)`) outside the generator.
         if tok.ident().is_some_and(|m| m != "macro_rules")
             && tokens.get(t + 1).map(|tk| tk.kind) == Some(TokenKind::Punct('!'))
-        {
-            if let Some((open_ch, close_ch)) = match tokens.get(t + 2).map(|tk| tk.kind) {
+            && let Some((open_ch, close_ch)) = match tokens.get(t + 2).map(|tk| tk.kind) {
                 Some(TokenKind::Punct('(')) => Some(('(', ')')),
                 Some(TokenKind::Punct('[')) => Some(('[', ']')),
                 Some(TokenKind::Punct('{')) => Some(('{', '}')),
                 _ => None,
-            } {
-                let mut depth = 1usize;
-                let mut k = t + 3;
-                while k < tokens.len() && depth > 0 {
-                    if tokens[k].kind == TokenKind::Punct(open_ch) {
-                        depth += 1;
-                    } else if tokens[k].kind == TokenKind::Punct(close_ch) {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else if let Some(arg_name) = tokens[k].ident() {
-                        if is_forbidden_menu_type(arg_name) {
-                            let is_role_variant = k >= 2
-                                && tokens[k - 1].kind == TokenKind::DoubleColon
-                                && matches!(tokens[k - 2].ident(), Some("AxRole" | "AccessKitRole" | "Self"));
-                            let handled_directly = tokens.get(k + 1).map(|tk| tk.kind) == Some(TokenKind::Punct('{'))
-                                || tokens.get(k + 1).and_then(|tk| tk.raw_keyword()) == Some("as");
-                            if !is_role_variant && !handled_directly {
-                                out.push((
+            }
+        {
+            let mut depth = 1usize;
+            let mut k = t + 3;
+            while k < tokens.len() && depth > 0 {
+                if tokens[k].kind == TokenKind::Punct(open_ch) {
+                    depth += 1;
+                } else if tokens[k].kind == TokenKind::Punct(close_ch) {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                } else if let Some(arg_name) = tokens[k].ident()
+                    && is_forbidden_menu_type(arg_name)
+                {
+                    let is_role_variant = k >= 2
+                        && tokens[k - 1].kind == TokenKind::DoubleColon
+                        && matches!(tokens[k - 2].ident(), Some("AxRole" | "AccessKitRole" | "Self"));
+                    let handled_directly = tokens.get(k + 1).map(|tk| tk.kind) == Some(TokenKind::Punct('{'))
+                        || tokens.get(k + 1).and_then(|tk| tk.raw_keyword()) == Some("as");
+                    if !is_role_variant && !handled_directly {
+                        out.push((
                                     line_number_at(&prod, tokens[k].byte_pos),
                                     format!(
                                         "hand-authored macro argument `{arg_name}` outside palette::keymap generator (REQ-VIZ.SHELL.PALETTE.KEYMAP-001)"
                                     ),
                                 ));
-                            }
-                        }
                     }
-                    k += 1;
                 }
+                k += 1;
             }
         }
 
@@ -1349,10 +1338,11 @@ pub fn scan_source_for_handauthored_menus(raw: &str, rel_path: &str) -> Vec<(usi
                                     }
                                 }
                                 _ => {
-                                    if let Some(item) = tokens[k].ident() {
-                                        if is_forbidden_ax_role(item) && !matched.contains(&item) {
-                                            matched.push(item);
-                                        }
+                                    if let Some(item) = tokens[k].ident()
+                                        && is_forbidden_ax_role(item)
+                                        && !matched.contains(&item)
+                                    {
+                                        matched.push(item);
                                     }
                                 }
                             }

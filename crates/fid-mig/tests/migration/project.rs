@@ -76,13 +76,13 @@ fn qif_passthrough_and_duplicate_refusal() -> Test {
     let src = fixture("proj/xid/roundtrip.qif")?;
     let mut view = QifIdentityView::default();
     for event in read_slice(&src, Budget::new(Principal::Agent, &LimitRequest::default())?)? {
-        if let EventKind::Start(e) = event.kind {
-            if e.name.local == "AttributeStr" {
-                let attr = |key: &str| {
-                    e.attrs.iter().find(|a| a.name.local == key).map(|a| a.value.raw().to_owned()).ok_or("attribute")
-                };
-                view.attributes.push(QifStrAttribute { name: attr("name")?, value: attr("val")? });
-            }
+        if let EventKind::Start(e) = event.kind
+            && e.name.local == "AttributeStr"
+        {
+            let attr = |key: &str| {
+                e.attrs.iter().find(|a| a.name.local == key).map(|a| a.value.raw().to_owned()).ok_or("attribute")
+            };
+            view.attributes.push(QifStrAttribute { name: attr("name")?, value: attr("val")? });
         }
     }
     let original = ExternalId::new("demo", Kind::Characteristic, "QA-3", Digest::from_bytes([4; 32]))?;

@@ -803,10 +803,10 @@ impl Reader<'_> {
                 }
                 loop {
                     let k = self.string()?;
-                    if let Some((prev, _)) = members.last() {
-                        if prev.as_bytes() >= k.as_bytes() {
-                            return Err(self.err(&format!("key {k:?} is duplicate or out of order")));
-                        }
+                    if let Some((prev, _)) = members.last()
+                        && prev.as_bytes() >= k.as_bytes()
+                    {
+                        return Err(self.err(&format!("key {k:?} is duplicate or out of order")));
                     }
                     self.eat(b':')?;
                     let v = self.value(depth + 1)?;
@@ -942,10 +942,10 @@ pub fn generate_cases(seed: u64, table: &[CaseDef]) -> Result<Corpus, FixtError>
         }
         check_case_name(case.name, case.name)
             .map_err(|_| bad_feature(case.name, "case names must match the format's case-name rule"))?;
-        if let Some((sigma, nseed)) = case.noise {
-            if !(sigma.is_finite() && sigma > 0.0 && (1..=MAX_SEED).contains(&nseed)) {
-                return Err(bad_feature(case.name, "noise needs a finite sigma > 0 and a seed in 1..=2^53-1"));
-            }
+        if let Some((sigma, nseed)) = case.noise
+            && !(sigma.is_finite() && sigma > 0.0 && (1..=MAX_SEED).contains(&nseed))
+        {
+            return Err(bad_feature(case.name, "noise needs a finite sigma > 0 and a seed in 1..=2^53-1"));
         }
         if case.features.is_empty() || case.features.len() > PRECEDENCE.len() {
             return Err(bad_feature(case.name, "a case has one to three datum features"));

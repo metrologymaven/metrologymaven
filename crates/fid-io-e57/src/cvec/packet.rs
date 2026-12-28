@@ -152,7 +152,7 @@ pub(crate) fn read_packet<S: LogicalSource>(
     table: &mut Vec<u8>,
 ) -> Result<Packet, CvecError> {
     let bad = |reason| sec.malformed(Some(index), None, reason);
-    if at.checked_add(4).map_or(true, |e| e > sec.end) {
+    if at.checked_add(4).is_none_or(|e| e > sec.end) {
         return Err(bad("packet_past_section_end"));
     }
     let mut common = [0u8; 4];
@@ -160,7 +160,7 @@ pub(crate) fn read_packet<S: LogicalSource>(
     let kind = common[0];
     let flags = common[1];
     let len = u64::from(u16_at(&common, 2)) + 1;
-    if at.checked_add(len).map_or(true, |e| e > sec.end) {
+    if at.checked_add(len).is_none_or(|e| e > sec.end) {
         return Err(bad("packet_past_section_end"));
     }
     if len % 4 != 0 {
@@ -188,7 +188,7 @@ pub(crate) fn read_packet<S: LogicalSource>(
             table.reserve_exact(2 * fields);
             table.resize(2 * fields, 0);
             src.read_logical(at + DATA_HEADER_LEN, table)?;
-            let total: u64 = table.chunks_exact(2).map(|p| u64::from(u16_at(p, 0))).sum();
+            let total: u64 = table.as_chunks::<2>().0.iter().map(|p| u64::from(u16_at(p, 0))).sum();
             let used = DATA_HEADER_LEN + table_len + total;
             if used > len {
                 return Err(bad("bytestream_past_packet"));

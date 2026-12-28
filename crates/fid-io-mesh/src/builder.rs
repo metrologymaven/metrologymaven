@@ -401,10 +401,10 @@ impl MeshBuilder {
                         vertex_count: v_count,
                     });
                 }
-                if let Ok(u) = usize::try_from(vi) {
-                    if let Some(word) = referenced.get_mut(u >> 6) {
-                        *word |= 1u64 << (u & 63);
-                    }
+                if let Ok(u) = usize::try_from(vi)
+                    && let Some(word) = referenced.get_mut(u >> 6)
+                {
+                    *word |= 1u64 << (u & 63);
                 }
             }
 

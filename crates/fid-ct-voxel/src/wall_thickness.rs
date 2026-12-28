@@ -57,13 +57,10 @@ impl WallThicknessOptions {
                 detail: "must be finite and in (0, 4]",
             });
         }
-        if let Some(d) = self.max_distance_m {
-            if !d.is_finite() || d <= 0.0 {
-                return Err(CtVoxelError::InvalidParameter {
-                    field: "max_distance_m",
-                    detail: "must be finite and > 0",
-                });
-            }
+        if let Some(d) = self.max_distance_m
+            && (!d.is_finite() || d <= 0.0)
+        {
+            return Err(CtVoxelError::InvalidParameter { field: "max_distance_m", detail: "must be finite and > 0" });
         }
         if self.max_refine_iters == 0 || self.max_refine_iters > 256 {
             return Err(CtVoxelError::InvalidParameter { field: "max_refine_iters", detail: "must be in 1..=256" });

@@ -173,14 +173,14 @@ pub fn first_inexact_integer(text: &[u8]) -> Scan {
                         _ => j += 1,
                     }
                 }
-                if let Some(Frame::Obj { key, expect_key }) = stack.last_mut() {
-                    if *expect_key {
-                        *key = match text.get(i..=j).map(parse) {
-                            Some(Ok(CValue::Str(k))) => Some(k),
-                            _ => None,
-                        };
-                        *expect_key = false;
-                    }
+                if let Some(Frame::Obj { key, expect_key }) = stack.last_mut()
+                    && *expect_key
+                {
+                    *key = match text.get(i..=j).map(parse) {
+                        Some(Ok(CValue::Str(k))) => Some(k),
+                        _ => None,
+                    };
+                    *expect_key = false;
                 }
                 i = j + 1;
             }
@@ -194,7 +194,7 @@ pub fn first_inexact_integer(text: &[u8]) -> Scan {
                     Some(true) => {}
                     Some(false) => {
                         let p = pointer(&stack);
-                        if first.as_ref().map_or(true, |f| p.doc_cmp(f).is_lt()) {
+                        if first.as_ref().is_none_or(|f| p.doc_cmp(f).is_lt()) {
                             first = Some(p);
                         }
                     }

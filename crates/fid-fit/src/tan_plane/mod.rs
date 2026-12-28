@@ -442,7 +442,7 @@ pub fn fit_tan_plane_fixed_best(
         let q = c.xyz();
         t_buf.clear();
         let mut tmax = f64::NEG_INFINITY;
-        for qi in q.chunks_exact(3) {
+        for qi in q.as_chunks::<3>().0 {
             let ti = red::dot(qi, &n)?;
             tmax = total_max(tmax, ti)?;
             t_buf.push(ti);
@@ -600,7 +600,7 @@ fn fixed_normal(
     let q = c.xyz();
     let mut t = contract_alloc(pts.len())?;
     let mut tmax = f64::NEG_INFINITY;
-    for qi in q.chunks_exact(3) {
+    for qi in q.as_chunks::<3>().0 {
         let ti = red::dot(qi, &n)?;
         tmax = total_max(tmax, ti)?;
         t.push(ti);
@@ -724,7 +724,7 @@ fn free_normal(
     let mut v = contract_alloc(pts.len())?;
     let mut w = contract_alloc(pts.len())?;
     let (mut wmax, mut wmin) = (f64::NEG_INFINITY, f64::INFINITY);
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         u.push(red::dot(q, &fr.e1)?);
         v.push(red::dot(q, &fr.e2)?);
         let wi = red::dot(q, &fr.n)?;
@@ -765,8 +765,9 @@ fn free_normal(
             stream: STREAM,
             tolerances: vec![0.0, 0.0],
         };
-        let gen = mstart::generate_starts(&spec).map_err(|_| FitError::InvalidParams { field: "starts" })?;
-        for s in gen.iter().skip(1) {
+        let generated_starts =
+            mstart::generate_starts(&spec).map_err(|_| FitError::InvalidParams { field: "starts" })?;
+        for s in generated_starts.iter().skip(1) {
             slopes.push((s[0], s[1]));
         }
     }

@@ -484,12 +484,15 @@ mod brute_force {
         let zbuf = if visible {
             let mut z = vec![f64::INFINITY; (rc.w as usize) * (rc.h as usize)];
             for i in 0..ps.len() {
-                if let Some((sx, sy, d)) = rc.proj(rc.view(ps.point(i).unwrap())) {
-                    if sx >= 0.0 && sx < rc.wf && sy >= 0.0 && sy < rc.hf {
-                        let idx = (sy.floor() as usize) * (rc.w as usize) + (sx.floor() as usize);
-                        if d.total_cmp(&z[idx]) == Ordering::Less {
-                            z[idx] = d;
-                        }
+                if let Some((sx, sy, d)) = rc.proj(rc.view(ps.point(i).unwrap()))
+                    && sx >= 0.0
+                    && sx < rc.wf
+                    && sy >= 0.0
+                    && sy < rc.hf
+                {
+                    let idx = (sy.floor() as usize) * (rc.w as usize) + (sx.floor() as usize);
+                    if d.total_cmp(&z[idx]) == Ordering::Less {
+                        z[idx] = d;
                     }
                 }
             }
@@ -499,10 +502,11 @@ mod brute_force {
         };
         let mut hits = Vec::new();
         for i in 0..ps.len() {
-            if let Some((sx, sy, d)) = rc.proj(rc.view(ps.point(i).unwrap())) {
-                if pip(sx, sy, poly) && zbuf.as_ref().is_none_or(|z| is_vis(z, rc.w, rc.h, sx, sy, d, tol)) {
-                    hits.push(i);
-                }
+            if let Some((sx, sy, d)) = rc.proj(rc.view(ps.point(i).unwrap()))
+                && pip(sx, sy, poly)
+                && zbuf.as_ref().is_none_or(|z| is_vis(z, rc.w, rc.h, sx, sy, d, tol))
+            {
+                hits.push(i);
             }
         }
         IndexSet::from_indices(Domain::Points, &hits, ps.len()).unwrap()

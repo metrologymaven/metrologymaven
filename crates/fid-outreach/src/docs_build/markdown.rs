@@ -255,22 +255,22 @@ fn strip_front_matter(input: &str) -> (Vec<String>, Option<String>) {
     let text = input.strip_prefix('\u{feff}').unwrap_or(input);
     let normalised = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<String> = normalised.lines().map(String::from).collect();
-    if lines.first().map(|l| l.trim_end()) == Some("---") {
-        if let Some(end_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, l)| {
+    if lines.first().map(|l| l.trim_end()) == Some("---")
+        && let Some(end_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, l)| {
             let t = l.trim_end();
             (t == "---" || t == "...").then_some(idx)
-        }) {
-            let mut title: Option<String> = None;
-            for line in &lines[1..end_idx] {
-                if let Some(rest) = line.trim_start().strip_prefix("title:") {
-                    let v = unquote_yaml(rest.trim());
-                    if !v.is_empty() {
-                        title = Some(v);
-                    }
+        })
+    {
+        let mut title: Option<String> = None;
+        for line in &lines[1..end_idx] {
+            if let Some(rest) = line.trim_start().strip_prefix("title:") {
+                let v = unquote_yaml(rest.trim());
+                if !v.is_empty() {
+                    title = Some(v);
                 }
             }
-            return (lines[end_idx + 1..].to_vec(), title);
         }
+        return (lines[end_idx + 1..].to_vec(), title);
     }
     (lines, None)
 }
@@ -380,132 +380,132 @@ fn render_blocks(lines: &[String], ctx: &mut RenderCtx<'_>, depth: usize) -> Str
         }
 
         // GFM pipe table (header row + delimiter row).
-        if i + 1 < n {
-            if let Some(aligns) = parse_table_delimiter(&lines[i + 1]) {
-                let header_cells = split_table_row(line);
-                if header_cells.len() == aligns.len() && !header_cells.is_empty() {
-                    out.push_str("<table>\n<thead>\n<tr>");
-                    for (cell, align) in header_cells.iter().zip(aligns.iter()) {
-                        out.push_str("<th");
-                        emit_align_attr(*align, &mut out);
-                        out.push('>');
-                        out.push_str(&render_inline(cell.trim(), ctx.page_path, 0));
-                        out.push_str("</th>");
-                    }
-                    out.push_str("</tr>\n</thead>\n");
-                    i += 2;
-                    let mut body_rows: Vec<Vec<String>> = Vec::new();
-                    while i < n {
-                        let row_line = &lines[i];
-                        if row_line.trim().is_empty()
-                            || parse_fence_open(row_line).is_some()
-                            || parse_atx_heading(row_line).is_some()
-                            || is_blockquote_line(row_line)
-                            || is_thematic_break(row_line)
-                            || !row_line.contains('|')
-                        {
-                            break;
-                        }
-                        body_rows.push(split_table_row(row_line));
-                        i += 1;
-                    }
-                    if !body_rows.is_empty() {
-                        out.push_str("<tbody>\n");
-                        for row in body_rows {
-                            out.push_str("<tr>");
-                            for (col_idx, align) in aligns.iter().enumerate() {
-                                let cell = row.get(col_idx).map(String::as_str).unwrap_or("");
-                                out.push_str("<td");
-                                emit_align_attr(*align, &mut out);
-                                out.push('>');
-                                out.push_str(&render_inline(cell.trim(), ctx.page_path, 0));
-                                out.push_str("</td>");
-                            }
-                            out.push_str("</tr>\n");
-                        }
-                        out.push_str("</tbody>\n");
-                    }
-                    out.push_str("</table>\n");
-                    continue;
+        if i + 1 < n
+            && let Some(aligns) = parse_table_delimiter(&lines[i + 1])
+        {
+            let header_cells = split_table_row(line);
+            if header_cells.len() == aligns.len() && !header_cells.is_empty() {
+                out.push_str("<table>\n<thead>\n<tr>");
+                for (cell, align) in header_cells.iter().zip(aligns.iter()) {
+                    out.push_str("<th");
+                    emit_align_attr(*align, &mut out);
+                    out.push('>');
+                    out.push_str(&render_inline(cell.trim(), ctx.page_path, 0));
+                    out.push_str("</th>");
                 }
+                out.push_str("</tr>\n</thead>\n");
+                i += 2;
+                let mut body_rows: Vec<Vec<String>> = Vec::new();
+                while i < n {
+                    let row_line = &lines[i];
+                    if row_line.trim().is_empty()
+                        || parse_fence_open(row_line).is_some()
+                        || parse_atx_heading(row_line).is_some()
+                        || is_blockquote_line(row_line)
+                        || is_thematic_break(row_line)
+                        || !row_line.contains('|')
+                    {
+                        break;
+                    }
+                    body_rows.push(split_table_row(row_line));
+                    i += 1;
+                }
+                if !body_rows.is_empty() {
+                    out.push_str("<tbody>\n");
+                    for row in body_rows {
+                        out.push_str("<tr>");
+                        for (col_idx, align) in aligns.iter().enumerate() {
+                            let cell = row.get(col_idx).map(String::as_str).unwrap_or("");
+                            out.push_str("<td");
+                            emit_align_attr(*align, &mut out);
+                            out.push('>');
+                            out.push_str(&render_inline(cell.trim(), ctx.page_path, 0));
+                            out.push_str("</td>");
+                        }
+                        out.push_str("</tr>\n");
+                    }
+                    out.push_str("</tbody>\n");
+                }
+                out.push_str("</table>\n");
+                continue;
             }
         }
 
         // Lists (unordered or ordered, bounded nesting).
-        if depth < MAX_NESTING_DEPTH {
-            if let Some(first_marker) = parse_list_marker(line) {
-                let ordered = first_marker.ordered;
-                let start = first_marker.start;
-                if ordered {
-                    if start == 1 {
-                        out.push_str("<ol>\n");
-                    } else {
-                        out.push_str(&format!("<ol start=\"{start}\">\n"));
-                    }
+        if depth < MAX_NESTING_DEPTH
+            && let Some(first_marker) = parse_list_marker(line)
+        {
+            let ordered = first_marker.ordered;
+            let start = first_marker.start;
+            if ordered {
+                if start == 1 {
+                    out.push_str("<ol>\n");
                 } else {
-                    out.push_str("<ul>\n");
+                    out.push_str(&format!("<ol start=\"{start}\">\n"));
                 }
+            } else {
+                out.push_str("<ul>\n");
+            }
+            while i < n {
+                let Some(marker) = parse_list_marker(&lines[i]) else { break };
+                if marker.ordered != ordered || marker.indent != first_marker.indent {
+                    break;
+                }
+                let mut item_lines: Vec<String> = vec![marker.rest.to_string()];
+                i += 1;
                 while i < n {
-                    let Some(marker) = parse_list_marker(&lines[i]) else { break };
-                    if marker.ordered != ordered || marker.indent != first_marker.indent {
+                    let next = &lines[i];
+                    if next.trim().is_empty() {
+                        // Keep blank line only if followed by indented continuation.
+                        if i + 1 < n && leading_spaces(&lines[i + 1]) >= marker.content_indent {
+                            item_lines.push(String::new());
+                            i += 1;
+                            continue;
+                        }
                         break;
                     }
-                    let mut item_lines: Vec<String> = vec![marker.rest.to_string()];
-                    i += 1;
-                    while i < n {
-                        let next = &lines[i];
-                        if next.trim().is_empty() {
-                            // Keep blank line only if followed by indented continuation.
-                            if i + 1 < n && leading_spaces(&lines[i + 1]) >= marker.content_indent {
-                                item_lines.push(String::new());
-                                i += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        if let Some(next_m) = parse_list_marker(next) {
-                            if next_m.indent <= first_marker.indent {
-                                break;
-                            }
-                        }
-                        if leading_spaces(next) >= marker.content_indent {
-                            let stripped = strip_leading_spaces(next, marker.content_indent);
-                            item_lines.push(stripped.to_string());
-                            i += 1;
-                        } else if parse_fence_open(next).is_none()
-                            && parse_atx_heading(next).is_none()
-                            && !is_thematic_break(next)
-                            && !is_blockquote_line(next)
-                            && parse_list_marker(next).is_none()
-                        {
-                            // Lazy continuation line.
-                            item_lines.push(next.trim_start().to_string());
-                            i += 1;
-                        } else {
-                            break;
-                        }
+                    if let Some(next_m) = parse_list_marker(next)
+                        && next_m.indent <= first_marker.indent
+                    {
+                        break;
                     }
-                    out.push_str("<li>");
-                    let has_nested_block = item_lines.iter().any(|l| l.trim().is_empty())
-                        || item_lines.iter().skip(1).any(|l| {
-                            parse_list_marker(l).is_some() || parse_fence_open(l).is_some() || is_blockquote_line(l)
-                        });
-                    if has_nested_block {
-                        out.push('\n');
-                        out.push_str(&render_blocks(&item_lines, ctx, depth + 1));
+                    if leading_spaces(next) >= marker.content_indent {
+                        let stripped = strip_leading_spaces(next, marker.content_indent);
+                        item_lines.push(stripped.to_string());
+                        i += 1;
+                    } else if parse_fence_open(next).is_none()
+                        && parse_atx_heading(next).is_none()
+                        && !is_thematic_break(next)
+                        && !is_blockquote_line(next)
+                        && parse_list_marker(next).is_none()
+                    {
+                        // Lazy continuation line.
+                        item_lines.push(next.trim_start().to_string());
+                        i += 1;
                     } else {
-                        let joined = item_lines.join("\n");
-                        out.push_str(&render_inline(joined.trim(), ctx.page_path, 0));
+                        break;
                     }
-                    out.push_str("</li>\n");
                 }
-                if ordered {
-                    out.push_str("</ol>\n");
+                out.push_str("<li>");
+                let has_nested_block = item_lines.iter().any(|l| l.trim().is_empty())
+                    || item_lines.iter().skip(1).any(|l| {
+                        parse_list_marker(l).is_some() || parse_fence_open(l).is_some() || is_blockquote_line(l)
+                    });
+                if has_nested_block {
+                    out.push('\n');
+                    out.push_str(&render_blocks(&item_lines, ctx, depth + 1));
                 } else {
-                    out.push_str("</ul>\n");
+                    let joined = item_lines.join("\n");
+                    out.push_str(&render_inline(joined.trim(), ctx.page_path, 0));
                 }
-                continue;
+                out.push_str("</li>\n");
             }
+            if ordered {
+                out.push_str("</ol>\n");
+            } else {
+                out.push_str("</ul>\n");
+            }
+            continue;
         }
 
         // Paragraph (or Setext heading if underlined by === or ---).
@@ -883,14 +883,14 @@ fn render_inline(s: &str, page_path: &str, depth: usize) -> String {
     let mut i = 0;
     while i < bytes.len() {
         // Capability comment passthrough (`<!-- cap: ... -->` / `<!-- cap-planned: ... -->`).
-        if s[i..].starts_with("<!--") {
-            if let Some(rel_end) = s[i + 4..].find("-->") {
-                let inner = &s[i + 4..i + 4 + rel_end];
-                if is_capability_comment(inner) {
-                    out.push_str(&s[i..i + 4 + rel_end + 3]);
-                    i += 4 + rel_end + 3;
-                    continue;
-                }
+        if s[i..].starts_with("<!--")
+            && let Some(rel_end) = s[i + 4..].find("-->")
+        {
+            let inner = &s[i + 4..i + 4 + rel_end];
+            if is_capability_comment(inner) {
+                out.push_str(&s[i..i + 4 + rel_end + 3]);
+                i += 4 + rel_end + 3;
+                continue;
             }
         }
 
@@ -1011,18 +1011,19 @@ fn render_inline(s: &str, page_path: &str, depth: usize) -> String {
         }
 
         // Strong (`**` / `__`) and emphasis (`*` / `_`).
-        if depth < MAX_NESTING_DEPTH && (b == b'*' || b == b'_') {
-            if let Some((tag, inner, next_i)) = parse_emphasis(s, i, b) {
-                out.push('<');
-                out.push_str(tag);
-                out.push('>');
-                out.push_str(&render_inline(inner, page_path, depth + 1));
-                out.push_str("</");
-                out.push_str(tag);
-                out.push('>');
-                i = next_i;
-                continue;
-            }
+        if depth < MAX_NESTING_DEPTH
+            && (b == b'*' || b == b'_')
+            && let Some((tag, inner, next_i)) = parse_emphasis(s, i, b)
+        {
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            out.push_str(&render_inline(inner, page_path, depth + 1));
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+            i = next_i;
+            continue;
         }
 
         // Ordinary character (HTML-escaped).
@@ -1146,12 +1147,12 @@ fn parse_inline_link(s: &str, bracket_start: usize) -> Option<(&str, &str, Optio
 }
 
 fn split_dest_and_title(inside: &str) -> (&str, Option<&str>) {
-    if let Some(after_lt) = inside.strip_prefix('<') {
-        if let Some(gt) = after_lt.find('>') {
-            let dest = &after_lt[..gt];
-            let rest = after_lt[gt + 1..].trim();
-            return (dest, strip_quotes(rest));
-        }
+    if let Some(after_lt) = inside.strip_prefix('<')
+        && let Some(gt) = after_lt.find('>')
+    {
+        let dest = &after_lt[..gt];
+        let rest = after_lt[gt + 1..].trim();
+        return (dest, strip_quotes(rest));
     }
     if let Some(ws) = inside.find(char::is_whitespace) {
         let dest = &inside[..ws];

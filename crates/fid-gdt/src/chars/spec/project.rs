@@ -132,10 +132,10 @@ pub fn load_project(bytes: &[u8], vocabs: &dyn VocabularySource) -> Result<(Spec
                 CValue::Null => None,
                 other => Some(spec(other)?),
             };
-            if let Some(s) = &s {
-                if check_profile(&dprof, branch, s.defaults_profile()).is_ok() {
-                    dprof.set_binding(branch, &id, s.defaults_profile())?;
-                }
+            if let Some(s) = &s
+                && check_profile(&dprof, branch, s.defaults_profile()).is_ok()
+            {
+                dprof.set_binding(branch, &id, s.defaults_profile())?;
             }
             st.put(branch, id, s);
         }

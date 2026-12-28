@@ -1205,10 +1205,10 @@ fn nurbs_face(
         Some((ix, Centre { p: g.d.p, su: g.d.su?, curv }))
     });
     let principal_dirs = centre.as_ref().map(|c| principal(&c.1.curv));
-    if let Some(Ok(pr)) = &principal_dirs {
-        if pr.tie {
-            report.ties.push(TieNote::PrincipalMagnitude);
-        }
+    if let Some(Ok(pr)) = &principal_dirs
+        && pr.tie
+    {
+        report.ties.push(TieNote::PrincipalMagnitude);
     }
     let ties = &mut report.ties;
     let (candidates, accepted) = run_slots(&FACE_ORDER, |slot| {

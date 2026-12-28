@@ -324,12 +324,11 @@ pub fn export_plan(
     args.insert("source".into(), Arr(ids));
     options.insert("journal_timestamp".into(), Str(timestamp.into()));
     args.insert("options".into(), Obj(options));
-    if let Some(Str(path)) = args.get_mut("target") {
-        if !path.starts_with("root://") {
-            if let Some(rest) = path.strip_prefix("root:") {
-                *path = format!("root://{rest}");
-            }
-        }
+    if let Some(Str(path)) = args.get_mut("target")
+        && !path.starts_with("root://")
+        && let Some(rest) = path.strip_prefix("root:")
+    {
+        *path = format!("root://{rest}");
     }
     let params = ExportParams::from_value(&Obj(args), false).map_err(|e| e.code())?;
     let doc =

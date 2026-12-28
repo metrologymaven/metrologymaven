@@ -94,8 +94,7 @@ impl KernelAlgorithm for Alg {
     }
     fn run(&self, params: &[u8], _: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
         self.calls.set(self.calls.get() + 1);
-        let x: Vec<f64> =
-            inputs.iter().flat_map(|b| b.chunks_exact(8)).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
+        let x: Vec<f64> = inputs.iter().flat_map(|b| b.as_chunks::<8>().0).map(|&c| f64::from_le_bytes(c)).collect();
         let y = match self.id {
             COSINE => x[0] * fid_num::f::cos(x[1]).unwrap(),
             POLY => poly(&terms(params), &x),

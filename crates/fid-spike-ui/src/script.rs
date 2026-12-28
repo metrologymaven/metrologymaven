@@ -222,7 +222,7 @@ impl Schedule {
             Command::Idle
         } else if f < expand_end {
             let k = f - self.warmup_frames;
-            if k % 2 == 0 {
+            if k.is_multiple_of(2) {
                 Command::Act(Phase::ExpandAll, Action::ExpandAll)
             } else {
                 Command::Act(Phase::CollapseAll, Action::CollapseAll)

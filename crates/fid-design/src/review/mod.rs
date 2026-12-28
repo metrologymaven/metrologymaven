@@ -351,14 +351,14 @@ pub fn check_record(
     // pr: a positive integer.
     match (m.get("pr"), pr) {
         (Some(CValue::Num(n)), want) if n.fract() == 0.0 && *n >= 1.0 && *n <= 9_007_199_254_740_991.0 => {
-            if let Some(want) = want {
-                if *n != want as f64 {
-                    f.push(Finding::new(
-                        RECORD_STALE,
-                        rel,
-                        format!("record is for PR {n}, not for this PR {want}; an old record cannot approve"),
-                    ));
-                }
+            if let Some(want) = want
+                && *n != want as f64
+            {
+                f.push(Finding::new(
+                    RECORD_STALE,
+                    rel,
+                    format!("record is for PR {n}, not for this PR {want}; an old record cannot approve"),
+                ));
             }
         }
         _ => schema(f, rel, "`pr` must be a positive integer PR number"),
@@ -751,7 +751,7 @@ fn gate(
     let needs_review: Vec<String> = changed
         .iter()
         .filter(|p| !lay.is_metadata(p))
-        .filter(|p| always.contains(p) || map.as_ref().map_or(true, |globs| globs.iter().any(|g| glob_match(g, p))))
+        .filter(|p| always.contains(p) || map.as_ref().is_none_or(|globs| globs.iter().any(|g| glob_match(g, p))))
         .cloned()
         .collect();
 

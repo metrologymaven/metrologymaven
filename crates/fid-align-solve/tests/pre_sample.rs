@@ -809,11 +809,11 @@ fn req004_mesh_and_cad_orientation() {
     assert!(cad.area().unwrap().oriented);
     assert!(cad.counts().oriented > 0);
     for s in cad.samples() {
-        if let Some(n) = s.normal() {
-            if s.oriented() {
-                let w = tri_normal(&flipped, s.triangle().unwrap());
-                assert!(n[0] * w[0] + n[1] * w[1] + n[2] * w[2] > 0.0);
-            }
+        if let Some(n) = s.normal()
+            && s.oriented()
+        {
+            let w = tri_normal(&flipped, s.triangle().unwrap());
+            assert!(n[0] * w[0] + n[1] * w[1] + n[2] * w[2] > 0.0);
         }
     }
 }

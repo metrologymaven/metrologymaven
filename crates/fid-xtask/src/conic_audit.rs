@@ -1275,10 +1275,10 @@ fn check_tree(record: &AuditRecord, dir: &Path, out: &mut BTreeSet<Finding>) {
     let mut on_disk = BTreeSet::new();
     let patches_dir = dir.join("patches");
     let exists = std::fs::symlink_metadata(&patches_dir).is_ok();
-    if exists || !record.patches.is_empty() {
-        if let Err(e) = list_patches(&patches_dir, &listed, &mut on_disk, out) {
-            out.insert(Finding::new(Code::Schema, "patches/", e));
-        }
+    if (exists || !record.patches.is_empty())
+        && let Err(e) = list_patches(&patches_dir, &listed, &mut on_disk, out)
+    {
+        out.insert(Finding::new(Code::Schema, "patches/", e));
     }
     let upstream = match read_tree(&dir.join("upstream")) {
         Ok(t) => t,

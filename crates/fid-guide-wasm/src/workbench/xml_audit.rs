@@ -317,19 +317,19 @@ fn check_xml_decl_encoding(body: &str, pos: XmlPos) -> Result<(), XmlAuditError>
             let quote = after_eq.as_bytes().first().copied();
             if matches!(quote, Some(b'"' | b'\'')) {
                 let q = quote.unwrap_or(b'"') as char;
-                if let Some(rest) = after_eq.get(1..) {
-                    if let Some(end) = rest.find(q) {
-                        let enc = rest.get(..end).unwrap_or("");
-                        if !enc.eq_ignore_ascii_case("UTF-8") {
-                            return Err(XmlAuditError {
-                                code: "xml_encoding_unsupported",
-                                message: format!(
-                                    "xml_encoding_unsupported: only UTF-8 is accepted at {}:{}",
-                                    pos.line, pos.col
-                                ),
-                                pos,
-                            });
-                        }
+                if let Some(rest) = after_eq.get(1..)
+                    && let Some(end) = rest.find(q)
+                {
+                    let enc = rest.get(..end).unwrap_or("");
+                    if !enc.eq_ignore_ascii_case("UTF-8") {
+                        return Err(XmlAuditError {
+                            code: "xml_encoding_unsupported",
+                            message: format!(
+                                "xml_encoding_unsupported: only UTF-8 is accepted at {}:{}",
+                                pos.line, pos.col
+                            ),
+                            pos,
+                        });
                     }
                 }
             }

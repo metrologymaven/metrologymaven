@@ -603,10 +603,10 @@ fn resolve_points(
         if !poly.contains(p.sx, p.sy) {
             continue;
         }
-        if let (Some(zb), Some(tol)) = (&zbuf, depth_tol) {
-            if !zb.is_visible(p.sx, p.sy, p.depth, tol) {
-                continue;
-            }
+        if let (Some(zb), Some(tol)) = (&zbuf, depth_tol)
+            && !zb.is_visible(p.sx, p.sy, p.depth, tol)
+        {
+            continue;
         }
         builder.push(i as u64)?;
     }
@@ -735,10 +735,10 @@ fn resolve_mesh_points(
         if !poly.contains(p.sx, p.sy) {
             continue;
         }
-        if let (Some(zb), Some(tol)) = (&zbuf, depth_tol) {
-            if !zb.is_visible(p.sx, p.sy, p.depth, tol) {
-                continue;
-            }
+        if let (Some(zb), Some(tol)) = (&zbuf, depth_tol)
+            && !zb.is_visible(p.sx, p.sy, p.depth, tol)
+        {
+            continue;
         }
         builder.push(idx as u64)?;
     }
@@ -819,10 +819,10 @@ fn resolve_mesh_triangles(
                 if !poly.contains(p.sx, p.sy) {
                     continue;
                 }
-                if let (Some(zb), Some(tol)) = (&zbuf, depth_tol) {
-                    if !zb.is_visible(p.sx, p.sy, p.depth, tol) {
-                        continue;
-                    }
+                if let (Some(zb), Some(tol)) = (&zbuf, depth_tol)
+                    && !zb.is_visible(p.sx, p.sy, p.depth, tol)
+                {
+                    continue;
                 }
                 builder.push(t)?;
             }

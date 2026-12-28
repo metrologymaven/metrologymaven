@@ -121,10 +121,10 @@ impl DepthBuffer {
         if !d.is_finite() {
             return;
         }
-        if let Some(slot) = self.depth.get_mut(idx) {
-            if d.total_cmp(slot) == Ordering::Less {
-                *slot = d;
-            }
+        if let Some(slot) = self.depth.get_mut(idx)
+            && d.total_cmp(slot) == Ordering::Less
+        {
+            *slot = d;
         }
     }
 
@@ -328,11 +328,9 @@ fn clip_plane(poly: &[[f64; 3]; 5], count: usize, plane: f64, keep_ge: bool) -> 
                 }
             }
         }
-        if cur_in {
-            if let Some(slot) = out.get_mut(out_n) {
-                *slot = cur;
-                out_n += 1;
-            }
+        if cur_in && let Some(slot) = out.get_mut(out_n) {
+            *slot = cur;
+            out_n += 1;
         }
         prev = cur;
         prev_in = cur_in;

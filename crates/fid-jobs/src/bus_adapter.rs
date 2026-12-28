@@ -397,10 +397,10 @@ impl JobScheduler for BusJobScheduler {
             prune_early_terminal(&mut st, self.shared.early_terminal_cap);
             early
         };
-        if let Some((state, error)) = early {
-            if let Some(ref tx) = *lock(&self.tx) {
-                let _ = tx.send(AdapterMsg::Terminal { id: job_id, state, error });
-            }
+        if let Some((state, error)) = early
+            && let Some(ref tx) = *lock(&self.tx)
+        {
+            let _ = tx.send(AdapterMsg::Terminal { id: job_id, state, error });
         }
         Ok(job_id.as_uuid())
     }

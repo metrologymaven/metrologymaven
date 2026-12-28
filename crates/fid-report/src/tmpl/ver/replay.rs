@@ -87,15 +87,15 @@ struct State<'a> {
 impl State<'_> {
     fn report_event(&mut self, v: &CValue) -> Result<(), Miss> {
         let ev = ReportEvent::from_value(v).map_err(|_| Miss::NotReplayable)?;
-        if let Op::AddBlock { kind, kind_version, .. } = ev.op() {
-            if self.kinds.get(kind).map(|(v, _)| v) != Some(*kind_version) {
-                return Err(Miss::NotReplayable);
-            }
+        if let Op::AddBlock { kind, kind_version, .. } = ev.op()
+            && self.kinds.get(kind).map(|(v, _)| v) != Some(*kind_version)
+        {
+            return Err(Miss::NotReplayable);
         }
-        if let Op::CreateReport { project, .. } = ev.op() {
-            if *project != self.project {
-                return Err(Miss::Divergent);
-            }
+        if let Op::CreateReport { project, .. } = ev.op()
+            && *project != self.project
+        {
+            return Err(Miss::Divergent);
         }
         let id = ev.report();
         let state = self.reports.get(&id).map(|(r, _)| r.clone());
@@ -153,10 +153,10 @@ impl State<'_> {
     ) -> Result<(), Miss> {
         let id = TemplateId::new(template.id).ok_or(Miss::Divergent)?;
         if template.builtin {
-            if let Some(b) = self.builtins.get(&id, Some(template.version)) {
-                if b.r != template {
-                    return Err(Miss::Divergent);
-                }
+            if let Some(b) = self.builtins.get(&id, Some(template.version))
+                && b.r != template
+            {
+                return Err(Miss::Divergent);
             }
         } else if self.index.get(&id, Some(template.version)) != Some(template) {
             return Err(Miss::Divergent);

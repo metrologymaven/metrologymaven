@@ -47,7 +47,7 @@ fn decode(body: &CValue) -> Result<Vec<TreeEvent>, BusError> {
         return Err(failure("import manifest mismatch"));
     }
     let mut events = Vec::new();
-    for ((pair, id), d) in entries.chunks_exact(2).zip(&record.entities).zip(hashes) {
+    for ((pair, id), d) in entries.as_chunks::<2>().0.iter().zip(&record.entities).zip(hashes) {
         let ([created, set], Str(digest)) = (pair, d) else { return Err(failure("invalid import tree event")) };
         let made = fields(created)?;
         let slot = fields(set)?;

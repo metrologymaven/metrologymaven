@@ -191,22 +191,17 @@ fn run(first: Send, steps: &[Step]) {
         // `not_run` is produced only with certainty: no acceptance before this step, and
         // every attempt that may have left was explicitly refused.
         let produced = after != before || reopening;
-        if produced {
-            if let Some(r) = &after {
-                if r.envelope.outcome == Outcome::NotRun {
-                    assert!(!accepted_before, "not_run after acceptance: {first:?} {ctx:?}");
-                    assert!(
-                        truth.left.is_subset(&truth.refused),
-                        "not_run with an unrefused attempt: {first:?} {ctx:?}"
-                    );
-                }
-                // A final bus result is taken only while accepted as the same job.
-                if r.reason == fid_surface::jobs::Reason::Final {
-                    let Some(State::Accepted { job }) = before_state else {
-                        panic!("final result while not accepted: {first:?} {ctx:?}")
-                    };
-                    assert!(truth.accepted_jobs.contains(&job.to_string()), "{first:?} {ctx:?}");
-                }
+        if produced && let Some(r) = &after {
+            if r.envelope.outcome == Outcome::NotRun {
+                assert!(!accepted_before, "not_run after acceptance: {first:?} {ctx:?}");
+                assert!(truth.left.is_subset(&truth.refused), "not_run with an unrefused attempt: {first:?} {ctx:?}");
+            }
+            // A final bus result is taken only while accepted as the same job.
+            if r.reason == fid_surface::jobs::Reason::Final {
+                let Some(State::Accepted { job }) = before_state else {
+                    panic!("final result while not accepted: {first:?} {ctx:?}")
+                };
+                assert!(truth.accepted_jobs.contains(&job.to_string()), "{first:?} {ctx:?}");
             }
         }
         // Once any acceptance was delivered, the tracker's evidence holds a job; once any
@@ -233,10 +228,10 @@ fn check(report: &Option<Report>, _before: Option<&Report>, truth: &Truth, _step
     let Some(r) = report else { return };
     assert!(r.envelope.validate().is_ok(), "invalid envelope {r:?} after {ctx:?}");
     assert_eq!(r.envelope.command_id, CMD);
-    if r.envelope.outcome == Outcome::NoReply {
-        if let Some(j) = &r.envelope.job_id {
-            assert!(truth.accepted_jobs.contains(j), "no_reply names a job never accepted: {ctx:?}");
-        }
+    if r.envelope.outcome == Outcome::NoReply
+        && let Some(j) = &r.envelope.job_id
+    {
+        assert!(truth.accepted_jobs.contains(j), "no_reply names a job never accepted: {ctx:?}");
     }
 }
 

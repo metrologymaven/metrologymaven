@@ -267,12 +267,11 @@ fn check_values(c: &Chunk, decoding: bool) -> Result<(), Fault> {
         check_f64("normal_y", ny)?;
         check_f64("normal_z", nz)?;
     }
-    if let Some(v) = &c.attrs.intensity {
-        if decoding {
-            if let Some(i) = v.iter().position(|x| x.is_nan() && x.to_bits() != CANONICAL_NAN_F32) {
-                return Err(Fault::NaN { column: "intensity", at: i as u64 });
-            }
-        }
+    if let Some(v) = &c.attrs.intensity
+        && decoding
+        && let Some(i) = v.iter().position(|x| x.is_nan() && x.to_bits() != CANONICAL_NAN_F32)
+    {
+        return Err(Fault::NaN { column: "intensity", at: i as u64 });
     }
     Ok(())
 }
@@ -454,7 +453,7 @@ impl<'a> Reader<'a> {
 fn column<T, const W: usize>(r: &mut Reader<'_>, n: usize, f: impl Fn([u8; W]) -> T) -> Result<Vec<T>, Fault> {
     let bytes = r.take(n.saturating_mul(W))?;
     let mut out = Vec::with_capacity(n);
-    for c in bytes.chunks_exact(W) {
+    for c in bytes.as_chunks::<W>().0 {
         let mut a = [0u8; W];
         a.copy_from_slice(c);
         out.push(f(a));
@@ -655,10 +654,10 @@ impl ChunkManifest {
             }
             prev = Some(*id);
         }
-        if let Some((rows, cols)) = self.grid {
-            if rows.checked_mul(cols) != Some(self.n_points) {
-                return Err(manifest_fault(Fault::BadGrid));
-            }
+        if let Some((rows, cols)) = self.grid
+            && rows.checked_mul(cols) != Some(self.n_points)
+        {
+            return Err(manifest_fault(Fault::BadGrid));
         }
         if self.chunks.len() as u64 > MAX_MANIFEST_CHUNKS {
             return Err(manifest_fault(Fault::Oversized {

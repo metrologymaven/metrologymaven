@@ -380,10 +380,10 @@ pub fn check_readings(info: Option<&GaugeInfo>, readings: &[GaugeReading]) -> Re
     if readings.is_empty() {
         return Err(ItemFailure { item: ITEM_QUANTISATION, reason: "no_readings", index: None });
     }
-    if let Some(i) = info {
-        if i.validate().is_err() {
-            return Err(ItemFailure { item: ITEM_UNITS, reason: "info_invalid", index: None });
-        }
+    if let Some(i) = info
+        && i.validate().is_err()
+    {
+        return Err(ItemFailure { item: ITEM_UNITS, reason: "info_invalid", index: None });
     }
     for (k, r) in readings.iter().enumerate() {
         r.validate().map_err(|e| failure(&e, Some(k)))?;

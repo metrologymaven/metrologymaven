@@ -480,15 +480,15 @@ pub fn primitive_fit(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErr
             let r = SphereLs
                 .fit(&pv, &ls_rnd::default_params(), None)
                 .map_err(|e| LabError::new("fit_error", e.to_string()))?;
-            if let Ok(mic) = fit_mic_sphere(&pv, &fp_mic, &MicParams::new(0.25, 1e-10), Some(0)) {
-                if let FittedFeature::Sphere { r: rm, .. } = mic.feature {
-                    alt_method = Some((
-                        "Max Inscribed Sphere (fit_mic_sphere)",
-                        rm * 2.0 * 1e3,
-                        "mm",
-                        "exact inscribed diameter".into(),
-                    ));
-                }
+            if let Ok(mic) = fit_mic_sphere(&pv, &fp_mic, &MicParams::new(0.25, 1e-10), Some(0))
+                && let FittedFeature::Sphere { r: rm, .. } = mic.feature
+            {
+                alt_method = Some((
+                    "Max Inscribed Sphere (fit_mic_sphere)",
+                    rm * 2.0 * 1e3,
+                    "mm",
+                    "exact inscribed diameter".into(),
+                ));
             }
             if let FittedFeature::Sphere { c, r: rad } = r.feature {
                 summary_kv

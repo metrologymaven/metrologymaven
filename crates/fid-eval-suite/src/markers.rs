@@ -117,14 +117,13 @@ fn markers_in(bytes: &[u8]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut i = 0usize;
     while i + MARKER_LEN <= bytes.len() {
-        if bytes[i..].starts_with(PREFIX) {
-            if let Ok(s) = std::str::from_utf8(&bytes[i..i + MARKER_LEN]) {
-                if is_marker(s) {
-                    out.insert(s.to_string());
-                    i += MARKER_LEN;
-                    continue;
-                }
-            }
+        if bytes[i..].starts_with(PREFIX)
+            && let Ok(s) = std::str::from_utf8(&bytes[i..i + MARKER_LEN])
+            && is_marker(s)
+        {
+            out.insert(s.to_string());
+            i += MARKER_LEN;
+            continue;
         }
         i += 1;
     }

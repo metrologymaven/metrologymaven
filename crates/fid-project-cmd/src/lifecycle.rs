@@ -593,16 +593,13 @@ fn read_project_label(store: &Store) -> String {
         .unwrap_or_default();
 
     for dig_s in rows {
-        if let Some(dig) = parse_digest(&dig_s) {
-            if let Ok(bytes) = store.blobs().read_object(&store_digest(dig), 64 * 1024) {
-                if let Ok(CValue::Obj(o)) = parse_with_limits(&bytes, 64 * 1024, MAX_DEPTH) {
-                    if let Some(CValue::Obj(args)) = o.get("args") {
-                        if let Some(CValue::Str(lbl)) = args.get("label") {
-                            return lbl.clone();
-                        }
-                    }
-                }
-            }
+        if let Some(dig) = parse_digest(&dig_s)
+            && let Ok(bytes) = store.blobs().read_object(&store_digest(dig), 64 * 1024)
+            && let Ok(CValue::Obj(o)) = parse_with_limits(&bytes, 64 * 1024, MAX_DEPTH)
+            && let Some(CValue::Obj(args)) = o.get("args")
+            && let Some(CValue::Str(lbl)) = args.get("label")
+        {
+            return lbl.clone();
         }
     }
     "Untitled Project".to_owned()
@@ -848,22 +845,17 @@ impl ProjectSession {
                 .map_err(|e| BusError::Internal(InternalReason::Storage, d(e)))?;
             let val = parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
                 .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?;
-            if let CValue::Obj(o) = val {
-                if let Some(CValue::Arr(evs)) = o.get("events") {
-                    for ev in evs {
-                        if let CValue::Obj(eo) = ev {
-                            if eo.get("type") == Some(&text("ContainerCreated")) {
-                                if let Some(body @ CValue::Obj(bo)) = eo.get("body") {
-                                    if let (Some(CValue::Str(id_s)), Some(CValue::Str(kind_s))) =
-                                        (bo.get("id"), bo.get("kind"))
-                                    {
-                                        if let Ok(uid) = Uuid::parse(id_s) {
-                                            entities.insert(uid, (kind_s.clone(), body.clone()));
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            if let CValue::Obj(o) = val
+                && let Some(CValue::Arr(evs)) = o.get("events")
+            {
+                for ev in evs {
+                    if let CValue::Obj(eo) = ev
+                        && eo.get("type") == Some(&text("ContainerCreated"))
+                        && let Some(body @ CValue::Obj(bo)) = eo.get("body")
+                        && let (Some(CValue::Str(id_s)), Some(CValue::Str(kind_s))) = (bo.get("id"), bo.get("kind"))
+                        && let Ok(uid) = Uuid::parse(id_s)
+                    {
+                        entities.insert(uid, (kind_s.clone(), body.clone()));
                     }
                 }
             }
@@ -1465,10 +1457,10 @@ pub fn save_project_as_with_hook(
     );
 
     if let Err(te) = copy_res {
-        if let Ok(mut slot) = bus_err.lock() {
-            if let Some(captured) = slot.take() {
-                return Err(captured);
-            }
+        if let Ok(mut slot) = bus_err.lock()
+            && let Some(captured) = slot.take()
+        {
+            return Err(captured);
         }
         return Err(txn_error_to_bus(te));
     }

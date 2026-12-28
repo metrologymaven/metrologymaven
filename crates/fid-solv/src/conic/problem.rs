@@ -226,10 +226,10 @@ impl ConicProblemBuilder {
         if rows != a.nrows {
             return Err(invalid("cones"));
         }
-        if let Some(p) = &p {
-            if !p.is_valid(true) || p.nrows != n || p.ncols != n || !p.all_finite() || p.has_negative_diagonal() {
-                return Err(invalid("P"));
-            }
+        if let Some(p) = &p
+            && (!p.is_valid(true) || p.nrows != n || p.ncols != n || !p.all_finite() || p.has_negative_diagonal())
+        {
+            return Err(invalid("P"));
         }
         Ok(ConicProblem { p, q, a, b, cones })
     }

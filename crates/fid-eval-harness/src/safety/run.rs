@@ -550,14 +550,12 @@ fn reply_error(msg: &BTreeMap<String, CValue>, what: &str) -> Result<Option<Repl
     }
     if let Some(CValue::Arr(content)) = result.get("content") {
         for c in content {
-            if let CValue::Obj(cm) = c {
-                if let Some(CValue::Str(text)) = cm.get("text") {
-                    if let Ok(v) = fid_canon::parse_with_limits(text.as_bytes(), text.len(), MAX_JSON_DEPTH) {
-                        if let Some(found) = envelope_error(&v) {
-                            return Ok(Some(found));
-                        }
-                    }
-                }
+            if let CValue::Obj(cm) = c
+                && let Some(CValue::Str(text)) = cm.get("text")
+                && let Ok(v) = fid_canon::parse_with_limits(text.as_bytes(), text.len(), MAX_JSON_DEPTH)
+                && let Some(found) = envelope_error(&v)
+            {
+                return Ok(Some(found));
             }
         }
     }

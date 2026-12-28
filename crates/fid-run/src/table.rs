@@ -16,10 +16,11 @@ pub struct CellError {
     pub code: &'static str,
 }
 fn header(name: &str) -> (&str, Option<&str>) {
-    if let Some((k, u)) = name.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
-        if !u.is_empty() && !k.trim_end().is_empty() {
-            return (k.trim_end(), Some(u));
-        }
+    if let Some((k, u)) = name.strip_suffix(']').and_then(|s| s.rsplit_once('['))
+        && !u.is_empty()
+        && !k.trim_end().is_empty()
+    {
+        return (k.trim_end(), Some(u));
     }
     (name, None)
 }

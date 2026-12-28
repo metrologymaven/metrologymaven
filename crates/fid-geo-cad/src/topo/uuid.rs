@@ -10,7 +10,7 @@ const H0: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2
 
 fn compress(state: &mut [u32; 5], block: &[u8]) {
     let mut w = [0u32; 80];
-    for (t, c) in block.chunks_exact(4).enumerate().take(16) {
+    for (t, c) in block.as_chunks::<4>().0.iter().enumerate().take(16) {
         w[t] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
     }
     for t in 16..80 {
@@ -73,7 +73,7 @@ impl Sha1 {
         }
         self.update(&bit_len.to_be_bytes());
         let mut out = [0u8; 20];
-        for (o, s) in out.chunks_exact_mut(4).zip(self.state) {
+        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             o.copy_from_slice(&s.to_be_bytes());
         }
         out

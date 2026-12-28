@@ -455,10 +455,10 @@ fn string_is_trusted(val: &str, s: &BTreeMap<String, CValue>) -> bool {
     // 3. Explicit ID schema markings (`format: "uuid"`, `x-ref: ...`, or pinned UUID/digest
     //    patterns). Also verify the runtime string matches safe ID syntax so a schema mismatch
     //    fails safe.
-    if let Some(CValue::Str(fmt)) = s.get("format") {
-        if fmt == "uuid" {
-            return is_uuid_str(val);
-        }
+    if let Some(CValue::Str(fmt)) = s.get("format")
+        && fmt == "uuid"
+    {
+        return is_uuid_str(val);
     }
     if matches!(s.get("x-ref"), Some(CValue::Str(r)) if !r.is_empty()) {
         return is_safe_id_token(val);
@@ -631,10 +631,10 @@ fn walk_union(value: &CValue, branches: &[CValue], root: &CValue, depth: usize) 
     if matching.is_empty() {
         return wrap_all_untrusted(value, depth);
     }
-    if matching.len() == 1 {
-        if let Some(only) = matching.pop() {
-            return walk(value, only, root, depth + 1);
-        }
+    if matching.len() == 1
+        && let Some(only) = matching.pop()
+    {
+        return walk(value, only, root, depth + 1);
     }
     // Multiple branches matched: only trust a result if every matching branch yields the exact
     // same tainted value; otherwise fail safe and wrap everything untrusted.
@@ -745,11 +745,11 @@ fn render_into(
         CValue::U64(n) => out.push_str(&n.to_string()),
         CValue::F64Bits(x) => out.push_str(&format!("0x{:016x}", x.to_bits())),
         CValue::Num(_) => {
-            if let Ok(bytes) = to_canonical_bytes(value) {
-                if let Ok(s) = std::str::from_utf8(&bytes) {
-                    out.push_str(s);
-                    return;
-                }
+            if let Ok(bytes) = to_canonical_bytes(value)
+                && let Ok(s) = std::str::from_utf8(&bytes)
+            {
+                out.push_str(s);
+                return;
             }
             out.push('0');
         }

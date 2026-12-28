@@ -248,10 +248,10 @@ fn sheet<'a>(o: &'a Fields, book: &Layout<'a>) -> Result<SheetSource<'a>> {
 fn companions(group: &mut [Binding]) -> Result<()> {
     let mut pending = BTreeMap::new();
     for b in group.iter() {
-        if let Some(id) = &b.labels_for {
-            if pending.insert(id.clone(), (b.sheet.clone(), b.field.clone())).is_some() {
-                return Err(bad(id));
-            }
+        if let Some(id) = &b.labels_for
+            && pending.insert(id.clone(), (b.sheet.clone(), b.field.clone())).is_some()
+        {
+            return Err(bad(id));
         }
     }
     for b in group {

@@ -613,15 +613,15 @@ impl ImportReport {
             ("warnings", warnings_value(&self.warnings)),
             ("warnings_total", CValue::U64(self.warnings_total)),
         ]);
-        if !self.metadata.is_empty() {
-            if let CValue::Obj(m) = &mut value {
-                m.insert(
-                    "metadata".into(),
-                    CValue::Obj(
-                        self.metadata.iter().map(|(key, text)| (key.as_str().to_string(), text_value(text))).collect(),
-                    ),
-                );
-            }
+        if !self.metadata.is_empty()
+            && let CValue::Obj(m) = &mut value
+        {
+            m.insert(
+                "metadata".into(),
+                CValue::Obj(
+                    self.metadata.iter().map(|(key, text)| (key.as_str().to_string(), text_value(text))).collect(),
+                ),
+            );
         }
         value
     }
@@ -641,17 +641,17 @@ impl ImportReport {
         let v = parse_json(json)?;
         let mut keys = IMPORT_KEYS.to_vec();
         let mut metadata = BTreeMap::new();
-        if let CValue::Obj(o) = &v {
-            if let Some(value) = o.get("metadata") {
-                let CValue::Obj(entries) = value else { return Err(invalid("metadata", "not an object")) };
-                if entries.is_empty() || entries.len() > MAX_LISTED {
-                    return Err(invalid("metadata", "invalid size"));
-                }
-                for (key, val) in entries {
-                    metadata.insert(Code::new(key)?, text_of(val)?);
-                }
-                keys.push("metadata");
+        if let CValue::Obj(o) = &v
+            && let Some(value) = o.get("metadata")
+        {
+            let CValue::Obj(entries) = value else { return Err(invalid("metadata", "not an object")) };
+            if entries.is_empty() || entries.len() > MAX_LISTED {
+                return Err(invalid("metadata", "invalid size"));
             }
+            for (key, val) in entries {
+                metadata.insert(Code::new(key)?, text_of(val)?);
+            }
+            keys.push("metadata");
         }
         let m = fields(&v, "import_report", &keys)?;
         let warnings_total = u64_of(get(m, "warnings_total")?, "warnings_total")?;

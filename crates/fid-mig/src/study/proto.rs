@@ -99,10 +99,12 @@ impl StudyDeclaration {
     }
 }
 fn string(v: Option<&V>) -> Option<&str> {
-    if let Some(V::Str(s)) = v {
-        if !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control) {
-            return Some(s);
-        }
+    if let Some(V::Str(s)) = v
+        && !s.trim().is_empty()
+        && s.len() <= 4096
+        && !s.chars().any(char::is_control)
+    {
+        return Some(s);
     }
     None
 }
@@ -117,10 +119,10 @@ fn numeric(v: Option<&V>) -> Option<f64> {
     }
 }
 fn array<'a>(o: &'a Fields, k: &str) -> R<&'a [V]> {
-    if let Some(V::Arr(a)) = o.get(k) {
-        if !a.is_empty() {
-            return Ok(a);
-        }
+    if let Some(V::Arr(a)) = o.get(k)
+        && !a.is_empty()
+    {
+        return Ok(a);
     }
     Err(missing(k))
 }

@@ -68,7 +68,7 @@ fn encode_b64(input: &[u8]) -> String {
 
 fn build_glb(json: &[u8], bin: Option<&[u8]>) -> Vec<u8> {
     let mut j = json.to_vec();
-    while j.len() % 4 != 0 {
+    while !j.len().is_multiple_of(4) {
         j.push(b' ');
     }
     let b_opt = bin.map(|b| {

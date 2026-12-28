@@ -138,7 +138,7 @@ impl FrameId {
             return Err(FrameError::BadId);
         }
         let mut out = [0u8; 16];
-        for (o, pair) in out.iter_mut().zip(b.chunks_exact(2)) {
+        for (o, pair) in out.iter_mut().zip(b.as_chunks::<2>().0) {
             let hi = hex_val(pair[0]).ok_or(FrameError::BadId)?;
             let lo = hex_val(pair[1]).ok_or(FrameError::BadId)?;
             *o = (hi << 4) | lo;

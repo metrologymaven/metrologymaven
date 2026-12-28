@@ -355,10 +355,10 @@ impl<R: Read> Input<R> {
         if found.is_none() && utf8_err {
             found = Some((from + good, "invalid_utf8"));
         }
-        if let Some((i, reason)) = found {
-            if self.bad.is_none_or(|(j, _)| i < j) {
-                self.bad = Some((i, reason));
-            }
+        if let Some((i, reason)) = found
+            && self.bad.is_none_or(|(j, _)| i < j)
+        {
+            self.bad = Some((i, reason));
         }
         let mut end = from + good;
         if let Some((j, _)) = self.bad {

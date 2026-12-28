@@ -951,10 +951,10 @@ fn check_entry(
             None
         }
     };
-    if let Some(i) = &id {
-        if !ids.insert(i.clone()) {
-            errors.push(GpuPolicyError::DuplicateId { id: i.clone() });
-        }
+    if let Some(i) = &id
+        && !ids.insert(i.clone())
+    {
+        errors.push(GpuPolicyError::DuplicateId { id: i.clone() });
     }
     let entry = match (id, os, backend, vendor_id, device_ids, driver, action, reason, reference) {
         (

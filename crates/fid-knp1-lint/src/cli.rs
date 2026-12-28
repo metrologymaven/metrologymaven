@@ -465,10 +465,11 @@ fn map_data_err(e: data::DataError) -> CliError {
 }
 
 fn knp1_fixtures_root(args: &SelftestArgs) -> PathBuf {
-    if let Some(root) = args.data_ws_config.parent().and_then(Path::parent).and_then(Path::parent) {
-        if root.join("flags").is_dir() && root.join("graph").is_dir() {
-            return root.to_path_buf();
-        }
+    if let Some(root) = args.data_ws_config.parent().and_then(Path::parent).and_then(Path::parent)
+        && root.join("flags").is_dir()
+        && root.join("graph").is_dir()
+    {
+        return root.to_path_buf();
     }
     args.seeded_dir.parent().unwrap_or_else(|| Path::new("fixtures/knp1")).to_path_buf()
 }

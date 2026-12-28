@@ -6,7 +6,7 @@ use crate::hdr::FaiId;
 use fid_canon::CValue;
 use fid_project::Uuid;
 use fid_registry::{decl::rt::number, CommandDef, DefError};
-use fid_report::bind::gen::{RESOLVED_REPORT_SCHEMA, RESOLVED_REPORT_SCHEMA_VERSION};
+use fid_report::bind::r#gen::{RESOLVED_REPORT_SCHEMA, RESOLVED_REPORT_SCHEMA_VERSION};
 use fid_report::bind::JournalHead;
 use fid_types::Digest;
 use std::collections::BTreeMap;

@@ -278,10 +278,10 @@ pub fn find_rustfmt_config_for_dir(start_dir: &Path, workspace_root: &Path) -> O
         if cur == workspace_root {
             break;
         }
-        if let Some(root) = &canon_root {
-            if fs::canonicalize(cur).ok().as_ref() == Some(root) {
-                break;
-            }
+        if let Some(root) = &canon_root
+            && fs::canonicalize(cur).ok().as_ref() == Some(root)
+        {
+            break;
         }
         let Some(parent) = cur.parent() else {
             break;

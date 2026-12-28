@@ -168,7 +168,7 @@ pub fn verify_with_diff(root: &Path, entry: &Entry, reference: &Image, out: &Pat
     if frame.color_type != png::ColorType::Rgba || frame.bit_depth != png::BitDepth::Eight {
         return Err(reason);
     }
-    let pixels: Vec<[u8; 4]> = raw.chunks_exact(4).map(|a| [a[0], a[1], a[2], a[3]]).collect();
+    let pixels: Vec<[u8; 4]> = raw.as_chunks::<4>().0.iter().map(|a| [a[0], a[1], a[2], a[3]]).collect();
     let mut exact = entry.clone();
     exact.tol_rgba = [0; 4];
     exact.exclude.clear();

@@ -431,10 +431,10 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<Entry>, Vec<String>> {
             }
             r
         });
-        if let Some(name) = &name {
-            if !names.insert(name.clone()) {
-                errors.insert(format!("ALLOW-SCHEMA entry {n}: {name} is listed twice"));
-            }
+        if let Some(name) = &name
+            && !names.insert(name.clone())
+        {
+            errors.insert(format!("ALLOW-SCHEMA entry {n}: {name} is listed twice"));
         }
         if let (Some(name), Some(version), Some(req), Some(reason), Some(reviewer)) =
             (name, version, req, reason, reviewer)

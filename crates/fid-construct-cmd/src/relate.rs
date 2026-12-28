@@ -172,13 +172,13 @@ fn check_target(target: &Members, row: &RelationRow) -> Result<(), String> {
             return Err(format!("the nominal is negative, and {} never is", row.variant));
         }
     }
-    if let (Some(lower), Some(upper)) = (given(PARAM_LOWER)?, given(PARAM_UPPER)?) {
-        if lower.compare(&upper)? != Ordering::Less {
-            return Err(
-                "the lower deviation must be less than the upper one; a deviation below the nominal has a minus sign"
-                    .to_string(),
-            );
-        }
+    if let (Some(lower), Some(upper)) = (given(PARAM_LOWER)?, given(PARAM_UPPER)?)
+        && lower.compare(&upper)? != Ordering::Less
+    {
+        return Err(
+            "the lower deviation must be less than the upper one; a deviation below the nominal has a minus sign"
+                .to_string(),
+        );
     }
     Ok(())
 }

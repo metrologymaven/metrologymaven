@@ -563,14 +563,14 @@ pub fn generate_targets(
 }
 
 fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<(), CorpError> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(CorpError::Io {
-                format: String::new(),
-                entry: path.display().to_string(),
-                detail: "refusing to overwrite symbolic link".to_string(),
-            });
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(CorpError::Io {
+            format: String::new(),
+            entry: path.display().to_string(),
+            detail: "refusing to overwrite symbolic link".to_string(),
+        });
     }
     let mut f = File::create(path).map_err(|e| CorpError::Io {
         format: String::new(),
@@ -1111,10 +1111,10 @@ pub fn run_fuzz_target(
 
     let mut initial_iter = initial.into_iter();
     loop {
-        if let Some(cap) = config.max_iterations {
-            if executions >= cap {
-                break;
-            }
+        if let Some(cap) = config.max_iterations
+            && executions >= cap
+        {
+            break;
         }
         if start.elapsed() >= config.budget {
             break;
@@ -1132,7 +1132,7 @@ pub fn run_fuzz_target(
         let orig_len = input.len();
         match run_one_input(&reader, input.clone(), config.per_input_timeout) {
             ExecResult::Finished => {
-                if corpus.len() < 128 && executions % 16 == 0 && !input.is_empty() {
+                if corpus.len() < 128 && executions.is_multiple_of(16) && !input.is_empty() {
                     corpus.push(input);
                 }
             }

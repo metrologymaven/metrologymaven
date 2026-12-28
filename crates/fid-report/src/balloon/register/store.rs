@@ -257,10 +257,10 @@ impl BalloonRegister {
             return Err(RegisterError::NotFound("characteristic"));
         }
         let rev = self.revs.get(&drawing_rev);
-        if let (false, Some(n), Some(r)) = (insert, number, rev) {
-            if r.by_number.contains_key(&n) {
-                return Err(RegisterError::BalloonNumberTaken { number: n });
-            }
+        if let (false, Some(n), Some(r)) = (insert, number, rev)
+            && r.by_number.contains_key(&n)
+        {
+            return Err(RegisterError::BalloonNumberTaken { number: n });
         }
         if rev.is_some_and(|r| r.by_char.contains_key(characteristic)) {
             return Err(RegisterError::CharAlreadyBallooned { characteristic: characteristic.as_str().to_string() });
@@ -404,21 +404,21 @@ impl BalloonRegister {
     }
 
     pub(super) fn commit_relink(&mut self, relinked: Balloon) {
-        if let Some(old) = self.balloons.get(&relinked.id) {
-            if let Some(rev) = self.revs.get_mut(&old.drawing_rev) {
-                rev.by_char.remove(&old.characteristic);
-                rev.by_char.insert(relinked.characteristic.clone(), relinked.id);
-            }
+        if let Some(old) = self.balloons.get(&relinked.id)
+            && let Some(rev) = self.revs.get_mut(&old.drawing_rev)
+        {
+            rev.by_char.remove(&old.characteristic);
+            rev.by_char.insert(relinked.characteristic.clone(), relinked.id);
         }
         self.balloons.insert(relinked.id, relinked);
     }
 
     pub(super) fn commit_remove(&mut self, balloon: BalloonId) {
-        if let Some(b) = self.balloons.remove(&balloon) {
-            if let Some(rev) = self.revs.get_mut(&b.drawing_rev) {
-                rev.by_number.remove(&b.number);
-                rev.by_char.remove(&b.characteristic);
-            }
+        if let Some(b) = self.balloons.remove(&balloon)
+            && let Some(rev) = self.revs.get_mut(&b.drawing_rev)
+        {
+            rev.by_number.remove(&b.number);
+            rev.by_char.remove(&b.characteristic);
         }
         self.retired_ids.insert(balloon);
     }

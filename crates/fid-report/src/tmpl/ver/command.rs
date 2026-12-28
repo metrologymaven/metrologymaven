@@ -262,10 +262,10 @@ pub fn save_template(backend: &mut dyn TemplateBackend, env: &Env<'_>, p: &SaveT
     check_template(&template, env.kinds)?;
     let bytes = serialise(&template)?.into_vec();
     let digest = digest_of(&bytes);
-    if let Some(l) = latest {
-        if l.digest == digest {
-            return Ok(Saved { template: l, created: false });
-        }
+    if let Some(l) = latest
+        && l.digest == digest
+    {
+        return Ok(Saved { template: l, created: false });
     }
     let r = TemplateRef { id: p.template.uuid(), version: ix.next_version(&p.template)?, digest, builtin: false };
     let expected = latest.map(|l| (l.version, l.digest));

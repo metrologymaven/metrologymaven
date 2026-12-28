@@ -205,7 +205,7 @@ pub(crate) fn pow10_of(p: u128, q: u128) -> Option<i64> {
     let ten_pow = |mut v: u128| -> Option<i64> {
         let mut k = 0;
         while v > 1 {
-            if v % 10 != 0 {
+            if !v.is_multiple_of(10) {
                 return None;
             }
             v /= 10;

@@ -271,23 +271,23 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, 
 
 /// Writes a regular non-symlink file cleanly, refusing symlink parents and targets.
 pub fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<(), DesktopError> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(DesktopError::Io(format!("refusing to overwrite non-regular/symlink path {}", path.display())));
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err(DesktopError::Io(format!("refusing to overwrite non-regular/symlink path {}", path.display())));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Ok(meta) = std::fs::symlink_metadata(parent) {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(DesktopError::Io(format!(
-                        "refusing non-directory or symlink output parent {}",
-                        parent.display()
-                    )));
-                }
-            }
-            std::fs::create_dir_all(parent)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(parent)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err(DesktopError::Io(format!(
+                "refusing non-directory or symlink output parent {}",
+                parent.display()
+            )));
         }
+        std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, bytes)?;
     Ok(())

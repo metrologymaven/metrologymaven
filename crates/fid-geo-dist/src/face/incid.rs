@@ -605,10 +605,10 @@ impl<'b> Incid<'b> {
     fn uv_on(&self, c: CoedgeIx, t: Option<f64>, point: V3) -> Result<[f64; 2], IncidError> {
         let (_, _, f) = self.coedge(c)?;
         let (surf, _, id) = self.surface(f)?;
-        if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t)) {
-            if deviation(&surf, uv, point)? <= MAP_TOL_M {
-                return Ok(uv);
-            }
+        if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t))
+            && deviation(&surf, uv, point)? <= MAP_TOL_M
+        {
+            return Ok(uv);
         }
         self.verified_inversion(&surf, id, point)
     }
@@ -636,10 +636,10 @@ impl<'b> Incid<'b> {
         let [_, su, sv] = surf.first(uv)?;
         let (lu, lv) = self.scales(f, &surf)?;
         let area = norm3(cross3(su, sv)).ok_or(IncidError::Eval)?;
-        if area > NEAR_REL * (lu * lv) {
-            if let Some(n) = surf.normal(uv)? {
-                return Ok(Some((orient(n), false)));
-            }
+        if area > NEAR_REL * (lu * lv)
+            && let Some(n) = surf.normal(uv)?
+        {
+            return Ok(Some((orient(n), false)));
         }
         // Near a singular point: which direction collapses.
         let nu = norm3(su).ok_or(IncidError::Eval)? / lu;

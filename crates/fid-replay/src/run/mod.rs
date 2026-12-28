@@ -108,12 +108,13 @@ impl LogicalHistory {
                 if let Some(parent) = hdr.logical_parent {
                     // A sub-span or fork can start with metadata before its first explicit
                     // parent identifies the supplied initial state outside the branch slice.
-                    if partial && self.head.is_none() {
-                        if let std::collections::btree_map::Entry::Vacant(slot) = self.states.entry(parent.0) {
-                            self.initial = Some(parent);
-                            self.head = Some(parent);
-                            slot.insert(self.head);
-                        }
+                    if partial
+                        && self.head.is_none()
+                        && let std::collections::btree_map::Entry::Vacant(slot) = self.states.entry(parent.0)
+                    {
+                        self.initial = Some(parent);
+                        self.head = Some(parent);
+                        slot.insert(self.head);
                     }
                     if self.states.get(&parent.0) != Some(&self.head) {
                         return Err(invalid("logical_parent does not resolve to the current branch head"));
@@ -189,13 +190,13 @@ fn validate_span_entries(
                 hdr.seq
             )));
         }
-        if let Some(lp) = hdr.logical_parent {
-            if lp == hdr.hash {
-                return Err(RunError::SpanInvalid(format!(
-                    "entry {}: logical_parent {lp} must not reference the entry itself",
-                    hdr.seq
-                )));
-            }
+        if let Some(lp) = hdr.logical_parent
+            && lp == hdr.hash
+        {
+            return Err(RunError::SpanInvalid(format!(
+                "entry {}: logical_parent {lp} must not reference the entry itself",
+                hdr.seq
+            )));
         }
         hdr.verify_hash()
             .map_err(|e| RunError::SpanInvalid(format!("entry {}: header hash check failed: {e}", hdr.seq)))?;
@@ -318,10 +319,10 @@ fn extract_recorded_outputs(entry: &ReplayEntry) -> Result<Vec<RecordedOutput>, 
 
 fn check_finite_outputs(label: &str, outputs: &[RecordedOutput]) -> Result<(), String> {
     for (idx, out) in outputs.iter().enumerate() {
-        if let Some(v) = out.value {
-            if !v.is_finite() {
-                return Err(format!("{label} output[{idx}] ({}) has non-finite value", out.kind));
-            }
+        if let Some(v) = out.value
+            && !v.is_finite()
+        {
+            return Err(format!("{label} output[{idx}] ({}) has non-finite value", out.kind));
         }
     }
     Ok(())

@@ -35,7 +35,7 @@
 pub mod command;
 pub mod error;
 pub mod expand;
-pub mod gen;
+pub mod r#gen;
 pub mod journal;
 pub mod model;
 pub mod resolve;
@@ -51,7 +51,16 @@ pub use expand::{
     expand, CharacteristicItem, ExpandError, ExpandItem, ExpandedBlock, ItemKind, MemoryModel, ProjectModel,
     QueryProvider, ResultItem, Role, RunItem, StageItem, EXPANSION_SCHEMA, MAX_CELLS, MAX_COLUMNS, MAX_PAGES, MAX_ROWS,
 };
-pub use gen::{
+pub use journal::{
+    AtHead, EntityKind, EntityView, Evidence, EvidenceClass, HeadLookup, JournalReads, Journaled, Lookup, LookupFault,
+    MemoryJournal, Outcome, ResultView, StatementBytes, ValueField, RECORD_VALUE_FIELD, RESULT_RECORD_SCHEMA,
+    RESULT_RECORD_SCHEMA_V2, RESULT_RECORD_SCHEMA_V3, RESULT_RECORD_SCHEMA_V4,
+};
+pub use model::{
+    Binding, FieldId, JournalHead, Quantity, QuantityUnit, Ref, RefKind, ValueBinding, BINDING_KEY, BINDING_SCHEMA,
+    MAX_REFS,
+};
+pub use r#gen::{
     default_locale_rules, gen_command_defs, generate, generate_report, generate_with_frames, invoke_generate_cli,
     invoke_save_cli, reject_embedded_bytes, replay_save_report_exact, save_report, view_block_payload, BlockFrame,
     FormatterVersion, GenContext, GenError, GenMetadata, GenSource, GenWarning, GenerateCmdEnv, GenerateReportOutput,
@@ -61,15 +70,6 @@ pub use gen::{
     CLI_GENERATE_REPORT, CLI_SAVE_REPORT, DEFAULT_KERNEL_VERSION, DEFAULT_LOCALE_RELEASE, GENERATE_REPORT,
     RESOLVED_REPORT_SCHEMA, RESOLVED_REPORT_SCHEMA_VERSION, RESOLVED_VIEW_SCHEMA, SAVE_REPORT, VIEW_KIND_ID,
     VIEW_SCHEMA, WARN_VIEW_MISSING,
-};
-pub use journal::{
-    AtHead, EntityKind, EntityView, Evidence, EvidenceClass, HeadLookup, JournalReads, Journaled, Lookup, LookupFault,
-    MemoryJournal, Outcome, ResultView, StatementBytes, ValueField, RECORD_VALUE_FIELD, RESULT_RECORD_SCHEMA,
-    RESULT_RECORD_SCHEMA_V2, RESULT_RECORD_SCHEMA_V3, RESULT_RECORD_SCHEMA_V4,
-};
-pub use model::{
-    Binding, FieldId, JournalHead, Quantity, QuantityUnit, Ref, RefKind, ValueBinding, BINDING_KEY, BINDING_SCHEMA,
-    MAX_REFS,
 };
 pub use resolve::{
     find_field, find_value, is_bit_pattern, is_number_text, resolve_block, BlockResolver, FieldSource, FieldValue,

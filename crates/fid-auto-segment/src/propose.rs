@@ -263,10 +263,10 @@ pub(crate) fn collect_inliers(
         if dist.abs() > distance_tol {
             continue;
         }
-        if let (Some(pn), Some(mn)) = (geom[idx].normal, model_n) {
-            if dot3(pn, mn).abs() < cos_normal_tol {
-                continue;
-            }
+        if let (Some(pn), Some(mn)) = (geom[idx].normal, model_n)
+            && dot3(pn, mn).abs() < cos_normal_tol
+        {
+            continue;
         }
         inliers.try_reserve(1).map_err(|_| SegmentError::AllocationFailed)?;
         inliers.push(idx);
@@ -511,8 +511,8 @@ pub(crate) fn propose_best_segment(
         if (params.enabled.spheres || params.enabled.cylinders) && pool.len() >= 2 {
             let [i0, i1] = draw_2_from_pool(pool, &mut cur)?;
             if let (Some(n0), Some(n1)) = (geom[i0].normal, geom[i1].normal) {
-                if params.enabled.spheres {
-                    if let Some(m) = propose_sphere(
+                if params.enabled.spheres
+                    && let Some(m) = propose_sphere(
                         points[i0],
                         n0,
                         points[i1],
@@ -522,13 +522,13 @@ pub(crate) fn propose_best_segment(
                         params.max_radius,
                         sin_normal_tol,
                         cos_normal_tol,
-                    )? {
-                        candidates[n_cands] = Some(m);
-                        n_cands += 1;
-                    }
+                    )?
+                {
+                    candidates[n_cands] = Some(m);
+                    n_cands += 1;
                 }
-                if params.enabled.cylinders {
-                    if let Some(m) = propose_cylinder(
+                if params.enabled.cylinders
+                    && let Some(m) = propose_cylinder(
                         points[i0],
                         n0,
                         points[i1],
@@ -536,17 +536,17 @@ pub(crate) fn propose_best_segment(
                         params.distance_tol,
                         params.min_radius,
                         params.max_radius,
-                    )? {
-                        candidates[n_cands] = Some(m);
-                        n_cands += 1;
-                    }
+                    )?
+                {
+                    candidates[n_cands] = Some(m);
+                    n_cands += 1;
                 }
             }
         }
         if params.enabled.cones && pool.len() >= 3 {
             let [i0, i1, i2] = draw_3_from_pool(pool, &mut cur)?;
-            if let (Some(n0), Some(n1), Some(n2)) = (geom[i0].normal, geom[i1].normal, geom[i2].normal) {
-                if let Some(m) = propose_cone(
+            if let (Some(n0), Some(n1), Some(n2)) = (geom[i0].normal, geom[i1].normal, geom[i2].normal)
+                && let Some(m) = propose_cone(
                     points[i0],
                     n0,
                     points[i1],
@@ -557,10 +557,10 @@ pub(crate) fn propose_best_segment(
                     params.min_cone_half_angle_rad,
                     params.max_cone_half_angle_rad,
                     cos_normal_tol,
-                )? {
-                    candidates[n_cands] = Some(m);
-                    n_cands += 1;
-                }
+                )?
+            {
+                candidates[n_cands] = Some(m);
+                n_cands += 1;
             }
         }
 
@@ -576,10 +576,10 @@ pub(crate) fn propose_best_segment(
                 if dist.abs() > params.distance_tol {
                     continue;
                 }
-                if let (Some(pn), Some(mn)) = (geom[idx].normal, model_n) {
-                    if dot3(pn, mn).abs() < cos_normal_tol {
-                        continue;
-                    }
+                if let (Some(pn), Some(mn)) = (geom[idx].normal, model_n)
+                    && dot3(pn, mn).abs() < cos_normal_tol
+                {
+                    continue;
                 }
                 raw_count += 1;
                 let u = dist / params.distance_tol;

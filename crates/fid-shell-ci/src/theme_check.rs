@@ -607,12 +607,12 @@ fn audit_focus_indicator(
             let (Ok(ux), Ok(uy)) = (u32::try_from(px), u32::try_from(py)) else {
                 continue;
             };
-            if let (Some(f_rgb), Some(u_rgb)) = (focused.pixel_rgb(ux, uy), unfocused.pixel_rgb(ux, uy)) {
-                if f_rgb != u_rgb {
-                    changed_px = changed_px.saturating_add(1);
-                    let entry = changed_colors.entry(f_rgb).or_insert(0);
-                    *entry = entry.saturating_add(1);
-                }
+            if let (Some(f_rgb), Some(u_rgb)) = (focused.pixel_rgb(ux, uy), unfocused.pixel_rgb(ux, uy))
+                && f_rgb != u_rgb
+            {
+                changed_px = changed_px.saturating_add(1);
+                let entry = changed_colors.entry(f_rgb).or_insert(0);
+                *entry = entry.saturating_add(1);
             }
         }
     }

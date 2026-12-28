@@ -430,15 +430,15 @@ pub fn scan(rel: &str, src: &str, manifest: &ShaderManifest) -> Result<Vec<Findi
     let partner = match_brackets(&toks).map_err(parse_err)?;
     let mut findings = Vec::new();
     for (k, t) in toks.iter().enumerate() {
-        if let Tok::Ident(s) = &t.tok {
-            if READBACK_HELPERS.contains(&s.as_str()) {
-                findings.push(Finding {
-                    location: format!("{rel}:{}", t.line),
-                    rule: Rule::UnresolvedReadback,
-                    message: format!("uses wgpu readback helper `{s}`; cannot tell which target is read"),
-                });
-                continue;
-            }
+        if let Tok::Ident(s) = &t.tok
+            && READBACK_HELPERS.contains(&s.as_str())
+        {
+            findings.push(Finding {
+                location: format!("{rel}:{}", t.line),
+                rule: Rule::UnresolvedReadback,
+                message: format!("uses wgpu readback helper `{s}`; cannot tell which target is read"),
+            });
+            continue;
         }
         if !matches!(&t.tok, Tok::Ident(s) if s == "map_async") {
             continue;

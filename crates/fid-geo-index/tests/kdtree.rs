@@ -457,7 +457,7 @@ fn randomised_clouds_equal_brute_force() {
         let buf = PointBuffer::from_points(&pts);
         let idx = PointIndex::build(&buf, 1).unwrap();
         for _ in 0..20 {
-            let q = if n > 0 && g.next() % 2 == 0 {
+            let q = if n > 0 && g.next().is_multiple_of(2) {
                 pts[(g.next() % n as u64) as usize]
             } else {
                 [snap(g.unit()) + grid * 0.5, snap(g.unit()), snap(g.unit())]

@@ -217,17 +217,17 @@ pub(super) fn render(report: &CValue) -> Result<String, ReportError> {
             if let Some(reason) = str_of(get(m, "reason")) {
                 lines.push(format!("  profile {name}: {}", escape_text(reason)));
             }
-            if let Some(CValue::Arr(unknowns)) = get(m, "unknowns") {
-                if !unknowns.is_empty() {
-                    let fields: Vec<String> = unknowns
-                        .iter()
-                        .map(|f| match f {
-                            CValue::Str(s) => quote_text(s),
-                            _ => quote_text(""),
-                        })
-                        .collect();
-                    lines.push(format!("  profile {name}: not compared: {}", fields.join(", ")));
-                }
+            if let Some(CValue::Arr(unknowns)) = get(m, "unknowns")
+                && !unknowns.is_empty()
+            {
+                let fields: Vec<String> = unknowns
+                    .iter()
+                    .map(|f| match f {
+                        CValue::Str(s) => quote_text(s),
+                        _ => quote_text(""),
+                    })
+                    .collect();
+                lines.push(format!("  profile {name}: not compared: {}", fields.join(", ")));
             }
         }
     }

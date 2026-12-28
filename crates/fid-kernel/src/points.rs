@@ -76,7 +76,7 @@ impl Points {
 
 fn numbers(bytes: &[u8]) -> Result<Vec<f64>, KernelError> {
     let mut out = buffer(bytes.len() / 8)?;
-    for c in bytes.chunks_exact(8) {
+    for c in bytes.as_chunks::<8>().0 {
         let mut b = [0u8; 8];
         b.copy_from_slice(c);
         let x = f64::from_le_bytes(b);

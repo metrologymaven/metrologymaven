@@ -277,10 +277,10 @@ impl Walker<'_> {
 
     fn want(&mut self, step: Uuid7, slot: &str, src: &str, want: Type) {
         let v = self.expr(step, slot, src);
-        if let Some(t) = v.ty {
-            if t != want {
-                self.step_diag(DiagCode::TypeMismatch, step, slot, v.span, vec![want.to_string(), t.to_string()]);
-            }
+        if let Some(t) = v.ty
+            && t != want
+        {
+            self.step_diag(DiagCode::TypeMismatch, step, slot, v.span, vec![want.to_string(), t.to_string()]);
         }
     }
 
@@ -476,16 +476,16 @@ pub fn value_of_record(s: &CValue, root: &CValue, depth: usize) -> bool {
         return true;
     }
     for key in ["prefixItems", "allOf", "anyOf", "oneOf"] {
-        if let Some(CValue::Arr(items)) = m.get(key) {
-            if items.iter().any(|i| value_of_record(i, root, next)) {
-                return true;
-            }
-        }
-    }
-    if let Some(CValue::Obj(props)) = m.get("properties") {
-        if props.values().any(|p| value_of_record(p, root, next)) {
+        if let Some(CValue::Arr(items)) = m.get(key)
+            && items.iter().any(|i| value_of_record(i, root, next))
+        {
             return true;
         }
+    }
+    if let Some(CValue::Obj(props)) = m.get("properties")
+        && props.values().any(|p| value_of_record(p, root, next))
+    {
+        return true;
     }
     false
 }

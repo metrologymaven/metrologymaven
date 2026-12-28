@@ -227,7 +227,7 @@ fn may_start(t: &[char], i: usize) -> bool {
         return true;
     }
     if prev == 'R' || prev == 'r' {
-        return i.checked_sub(2).and_then(|p| at(t, p)).map_or(true, |c| !is_word(c));
+        return i.checked_sub(2).and_then(|p| at(t, p)).is_none_or(|c| !is_word(c));
     }
     false
 }

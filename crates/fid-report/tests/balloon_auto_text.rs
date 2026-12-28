@@ -224,7 +224,7 @@ fn ac1_and_ac4_vector_bracket_ground_truth_and_determinism() {
     assert!(tile.width > 0 && tile.height > 0);
     assert_eq!(tile.rgba.len(), (tile.width as usize) * (tile.height as usize) * 4);
     // Confirm non-white ink pixels were rendered into the snippet.
-    assert!(tile.rgba.chunks_exact(4).any(|px| px[0] != 0xFF || px[1] != 0xFF || px[2] != 0xFF));
+    assert!(tile.rgba.as_chunks::<4>().0.iter().any(|px| px[0] != 0xFF || px[1] != 0xFF || px[2] != 0xFF));
 
     // Requesting > 300 dpi fails closed with limit_exceeded.
     let err = render_sheet_tile(&store, &blobs, sheet_id, fb, 600).expect_err("600 dpi must fail");

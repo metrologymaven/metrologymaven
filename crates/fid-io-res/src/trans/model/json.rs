@@ -68,10 +68,10 @@ pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
         ("imported_at", s(&r.imported_at)),
         ("format", s(&r.format)),
     ]);
-    if let CValue::Obj(ref mut fields) = value {
-        if !r.raw_fields.is_empty() {
-            fields.insert("raw_fields".into(), CValue::Arr(r.raw_fields.iter().map(t).collect()));
-        }
+    if let CValue::Obj(ref mut fields) = value
+        && !r.raw_fields.is_empty()
+    {
+        fields.insert("raw_fields".into(), CValue::Arr(r.raw_fields.iter().map(t).collect()));
     }
     value
 }

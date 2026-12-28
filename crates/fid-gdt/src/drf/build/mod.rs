@@ -437,7 +437,7 @@ impl FeaturePoints {
     ) -> Result<Digest, BuildError> {
         let bad = |reason| BuildError::MeasurementInvalid { feature: echo(feature), reason };
         let id = RefId::parse(feature).ok_or_else(|| bad("bad_id"))?;
-        if xyz.len() % 3 != 0 {
+        if !xyz.len().is_multiple_of(3) {
             return Err(bad("bad_length"));
         }
         if xyz.len() / 3 > MAX_FEATURE_POINTS {
@@ -648,21 +648,19 @@ fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
         ("orientation", s(e.orientation.as_str())),
         ("output_digest", s(e.fit_digest.as_str())),
     ]);
-    if cylinder {
-        if let CValue::Obj(m) = &mut v {
-            let check = match (e.cross_check, e.cross_check_work) {
-                (Some(outcome), Some([caps, full, depth])) => obj([
-                    ("caps", CValue::Num(f64::from(caps))),
-                    ("depth", CValue::Num(f64::from(depth))),
-                    ("full_tests", CValue::Num(f64::from(full))),
-                    ("outcome", s(outcome)),
-                ]),
-                _ => CValue::Null,
-            };
-            m.insert("cross_check".to_owned(), check);
-            // Seeds are small integers (0 today), exact as JSON numbers.
-            m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
-        }
+    if cylinder && let CValue::Obj(m) = &mut v {
+        let check = match (e.cross_check, e.cross_check_work) {
+            (Some(outcome), Some([caps, full, depth])) => obj([
+                ("caps", CValue::Num(f64::from(caps))),
+                ("depth", CValue::Num(f64::from(depth))),
+                ("full_tests", CValue::Num(f64::from(full))),
+                ("outcome", s(outcome)),
+            ]),
+            _ => CValue::Null,
+        };
+        m.insert("cross_check".to_owned(), check);
+        // Seeds are small integers (0 today), exact as JSON numbers.
+        m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
     }
     v
 }

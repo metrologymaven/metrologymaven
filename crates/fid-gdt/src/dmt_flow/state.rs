@@ -1079,10 +1079,10 @@ fn check_attestations(row: &DmtRow, given: &[Attestation]) -> Result<Vec<Attesta
     }
     let mut set: BTreeSet<Attestation> = BTreeSet::new();
     for a in given {
-        if let Attestation::EditionHeld { designator, edition } = a {
-            if designator.len() > MAX_ATTESTATION_LABEL_LEN || edition.len() > MAX_ATTESTATION_LABEL_LEN {
-                return Err(FlowError::FieldTooLong { field: "attestation" });
-            }
+        if let Attestation::EditionHeld { designator, edition } = a
+            && (designator.len() > MAX_ATTESTATION_LABEL_LEN || edition.len() > MAX_ATTESTATION_LABEL_LEN)
+        {
+            return Err(FlowError::FieldTooLong { field: "attestation" });
         }
         set.insert(a.clone());
     }

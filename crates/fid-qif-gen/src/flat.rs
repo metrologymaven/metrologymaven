@@ -734,20 +734,19 @@ fn topo_sort_types(types: &BTreeMap<IrQName, PromotedType>) -> Result<Vec<IrQNam
         state.insert(cur.clone(), VisitState::Visiting);
         stack.push(cur.clone());
 
-        if let Some(pt) = types.get(cur) {
-            if let Some(base) = base_of(pt) {
-                if types.contains_key(base) {
-                    match state.get(base) {
-                        Some(VisitState::Visiting) => {
-                            let idx = stack.iter().position(|n| n == base).unwrap_or(0);
-                            let mut cycle = stack[idx..].to_vec();
-                            cycle.push(base.clone());
-                            return Err(FlatError::BaseCycle { cycle, pos: pt.source.clone() });
-                        }
-                        Some(VisitState::Done) => {}
-                        None => dfs(base, types, state, stack, order)?,
-                    }
+        if let Some(pt) = types.get(cur)
+            && let Some(base) = base_of(pt)
+            && types.contains_key(base)
+        {
+            match state.get(base) {
+                Some(VisitState::Visiting) => {
+                    let idx = stack.iter().position(|n| n == base).unwrap_or(0);
+                    let mut cycle = stack[idx..].to_vec();
+                    cycle.push(base.clone());
+                    return Err(FlatError::BaseCycle { cycle, pos: pt.source.clone() });
                 }
+                Some(VisitState::Done) => {}
+                None => dfs(base, types, state, stack, order)?,
             }
         }
 

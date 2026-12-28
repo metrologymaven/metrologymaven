@@ -77,10 +77,10 @@ fn digest_param(params: &CValue, key: &str) -> Result<Digest, BusError> {
 
 /// The parameters of one call.
 pub fn parse_supersede(params: &CValue) -> Result<SupersedeParams, BusError> {
-    if let CValue::Obj(o) = params {
-        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "new" | "old" | "reason")) {
-            return Err(schema(&format!("unknown parameter {:?}", k.chars().take(64).collect::<String>())));
-        }
+    if let CValue::Obj(o) = params
+        && let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "new" | "old" | "reason"))
+    {
+        return Err(schema(&format!("unknown parameter {:?}", k.chars().take(64).collect::<String>())));
     }
     Ok(SupersedeParams {
         old: digest_param(params, "old")?,

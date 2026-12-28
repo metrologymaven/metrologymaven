@@ -917,12 +917,11 @@ fn recency_persistence_hardening_and_hostile_manifest_rejection() {
 
     // 2. Tampered title with stale definition_digest.
     let mut tampered_val = parse(&valid_bytes).unwrap();
-    if let CValue::Obj(ref mut top) = tampered_val {
-        if let Some(CValue::Arr(cmds)) = top.get_mut("commands") {
-            if let Some(CValue::Obj(first)) = cmds.first_mut() {
-                first.insert("title".to_string(), CValue::Str("Tampered Title".to_string()));
-            }
-        }
+    if let CValue::Obj(ref mut top) = tampered_val
+        && let Some(CValue::Arr(cmds)) = top.get_mut("commands")
+        && let Some(CValue::Obj(first)) = cmds.first_mut()
+    {
+        first.insert("title".to_string(), CValue::Str("Tampered Title".to_string()));
     }
     let tampered_bytes = to_canonical_bytes(&tampered_val).unwrap();
     assert!(matches!(

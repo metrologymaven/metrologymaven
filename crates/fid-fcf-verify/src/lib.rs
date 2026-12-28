@@ -310,10 +310,10 @@ pub fn verify_envelope(
     if envelope.proposals.len() > MAX_PROPOSALS {
         return Err(FcfVerifyError::TooManyProposals { count: envelope.proposals.len(), max: MAX_PROPOSALS });
     }
-    if let Some(ref sk) = opts.skill_ref {
-        if fid_agent::SkillRef::parse(sk).is_none() {
-            return Err(FcfVerifyError::InvalidOptions { reason: "skill_ref fails AGENT.PROPOSE.BRIEF grammar" });
-        }
+    if let Some(ref sk) = opts.skill_ref
+        && fid_agent::SkillRef::parse(sk).is_none()
+    {
+        return Err(FcfVerifyError::InvalidOptions { reason: "skill_ref fails AGENT.PROPOSE.BRIEF grammar" });
     }
     if opts.dmt_profile.len() > fid_gps::resolve::MAX_PROFILE_CHOICES {
         return Err(FcfVerifyError::InvalidOptions { reason: "dmt_profile exceeds MAX_PROFILE_CHOICES" });

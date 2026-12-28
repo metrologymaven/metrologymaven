@@ -195,7 +195,7 @@ fn ac4_coverage_counts() {
         }
         let gens = ["random", "trimmed_away", "near_edge", "near_vertex"];
         for g in gens {
-            assert!(fx.queries.iter().any(|q| q.gen == g), "{}: no {g} queries", fx.file);
+            assert!(fx.queries.iter().any(|q| q.generator == g), "{}: no {g} queries", fx.file);
         }
         if faces(&fx.body).len() >= 2 {
             assert!(fx.queries.iter().any(|q| q.has("equidistant")), "{}: no equidistant queries", fx.file);

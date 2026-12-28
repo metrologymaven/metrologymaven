@@ -17,7 +17,7 @@
 //! visibility and source-register admission checks and the corpus digest, run by
 //! `cargo xtask mig corpus-check` (spec node `MIG.COVER.CORPUS`).
 //!
-//! [`cover::gen`]: per-format coverage tables (`mig-coverage@1`) generated from the corpus,
+//! [`cover::r#gen`](cover::gen): per-format coverage tables (`mig-coverage@1`) generated from the corpus,
 //! the taxonomy and producer reports, with the drift check, as `migrate.generate_coverage@1`
 //! (spec node `MIG.COVER.GEN`).
 //!
@@ -40,7 +40,7 @@ pub mod templ;
 /// Source listing, admission and coverage commands for `fid-registry-build`.
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {
     let mut defs = src::reg::command_defs()?;
-    defs.push(cover::gen::command_def()?);
+    defs.push(cover::r#gen::command_def()?);
     defs.push(src::gate::command_def()?);
     defs.push(study::proto::command_def()?);
     defs.extend(templ::command_defs()?);

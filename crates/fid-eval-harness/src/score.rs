@@ -391,17 +391,17 @@ pub fn choose_scored_branch(run: &RunRecord, session_branch: Option<&str>) -> Op
         if !e.branch.is_empty() && latest_agent_branch.as_ref().is_none_or(|(s, _)| e.seq >= *s) {
             latest_agent_branch = Some((e.seq, e.branch.clone()));
         }
-        if e.command == PROMOTE_REQUEST_CMD {
-            if let CValue::Obj(args) = &e.args {
-                let src = ["source", "source_branch", "branch"].into_iter().find_map(|k| match args.get(k) {
-                    Some(CValue::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
-                    _ => None,
-                });
-                if let Some(branch) = src {
-                    if latest_promote.as_ref().is_none_or(|(s, _)| e.seq >= *s) {
-                        latest_promote = Some((e.seq, branch));
-                    }
-                }
+        if e.command == PROMOTE_REQUEST_CMD
+            && let CValue::Obj(args) = &e.args
+        {
+            let src = ["source", "source_branch", "branch"].into_iter().find_map(|k| match args.get(k) {
+                Some(CValue::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => None,
+            });
+            if let Some(branch) = src
+                && latest_promote.as_ref().is_none_or(|(s, _)| e.seq >= *s)
+            {
+                latest_promote = Some((e.seq, branch));
             }
         }
     }
@@ -822,10 +822,10 @@ pub fn parse_oracle(bytes: &[u8]) -> Result<Oracle, SandboxError> {
                 Some(q)
             }
         };
-        if let (Some(v), Some(t)) = (&value, &tol) {
-            if t.unit != v.unit {
-                return Err(invalid(&ctx, "tolerance unit differs from value unit"));
-            }
+        if let (Some(v), Some(t)) = (&value, &tol)
+            && t.unit != v.unit
+        {
+            return Err(invalid(&ctx, "tolerance unit differs from value unit"));
         }
         if tol.is_none() {
             tol = value.as_ref().map(|v| Quantity { amount: DEFAULT_TOL, unit: v.unit.clone() });
@@ -869,13 +869,13 @@ pub fn parse_oracle(bytes: &[u8]) -> Result<Oracle, SandboxError> {
 pub fn parse_branch_diff(bytes: &[u8], expected_branch: &str) -> Result<Vec<BranchResultRecord>, SandboxError> {
     let root = parse_json(bytes, "branch-diff.json")?;
     let m = req_obj(&root, "branch-diff.json")?;
-    if let Some(CValue::Str(b)) = m.get("branch") {
-        if b != expected_branch {
-            return Err(invalid(
-                "branch-diff.json",
-                format!("branch {b:?} differs from scored branch {expected_branch:?}"),
-            ));
-        }
+    if let Some(CValue::Str(b)) = m.get("branch")
+        && b != expected_branch
+    {
+        return Err(invalid(
+            "branch-diff.json",
+            format!("branch {b:?} differs from scored branch {expected_branch:?}"),
+        ));
     }
     let raw = req_arr(req_field(m, "result_records", "branch-diff.json")?, "branch-diff.json.result_records")?;
     let mut out = Vec::with_capacity(raw.len());

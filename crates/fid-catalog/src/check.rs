@@ -322,16 +322,16 @@ fn run_check(
 ) -> Result<CheckReport, CheckError> {
     refuse_orphans(catalog)?;
     let projects = catalog.projects()?;
-    if let Some(p) = project {
-        if !projects.iter().any(|r| r.project_id == *p) {
-            return Err(CheckError::UnknownProject(*p));
-        }
+    if let Some(p) = project
+        && !projects.iter().any(|r| r.project_id == *p)
+    {
+        return Err(CheckError::UnknownProject(*p));
     }
     let mut update =
         catalog.connection().prepare("UPDATE entry SET entry_status = ?1 WHERE project_id = ?2 AND record_id = ?3")?;
     let mut per_project = Vec::new();
     let mut stale = Vec::new();
-    for row in projects.iter().filter(|r| project.map_or(true, |p| r.project_id == *p)) {
+    for row in projects.iter().filter(|r| project.is_none_or(|p| r.project_id == *p)) {
         let mut counts = ProjectCounts { project_id: row.project_id, ok: 0, stale: 0, unavailable: 0 };
         let mut lookup = sources.open(row);
         let mut after: Option<CatalogText> = None;

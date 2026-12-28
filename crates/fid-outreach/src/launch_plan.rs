@@ -650,10 +650,10 @@ pub fn check_rules(c: &Criteria, apps: &BTreeSet<String>) -> Vec<Finding> {
             out.push(Finding::new(Code::UnknownApp, &m.id, format!("app `{}` is not in the app list", m.app)));
         }
         for cr in &m.criteria {
-            if let CriterionKind::ParityApp { app, .. } = &cr.kind {
-                if !apps.contains(app) {
-                    out.push(Finding::new(Code::UnknownApp, &cr.id, format!("app `{app}` is not in the app list")));
-                }
+            if let CriterionKind::ParityApp { app, .. } = &cr.kind
+                && !apps.contains(app)
+            {
+                out.push(Finding::new(Code::UnknownApp, &cr.id, format!("app `{app}` is not in the app list")));
             }
         }
         match m.level {

@@ -497,16 +497,16 @@ impl<'a> BoundPreconditionEvaluator<'a> {
             }));
         };
 
-        if let Some(expected_digest) = entry.definition_digest {
-            if expected_digest != command.definition_digest {
-                return Err(PreconditionFailure::Error(PreconditionError::EvaluationFailed {
-                    code: "manifest_drift".to_string(),
-                    detail: format!(
-                        "command {} definition_digest mismatch between PaletteIndex and RegistryPreconditionEvaluator",
-                        command.command
-                    ),
-                }));
-            }
+        if let Some(expected_digest) = entry.definition_digest
+            && expected_digest != command.definition_digest
+        {
+            return Err(PreconditionFailure::Error(PreconditionError::EvaluationFailed {
+                code: "manifest_drift".to_string(),
+                detail: format!(
+                    "command {} definition_digest mismatch between PaletteIndex and RegistryPreconditionEvaluator",
+                    command.command
+                ),
+            }));
         }
 
         if entry.params_schema != command.params_schema {

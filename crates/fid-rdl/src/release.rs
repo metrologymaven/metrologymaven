@@ -128,7 +128,7 @@ pub fn release_name_ok(s: &str) -> bool {
     s.len() <= MAX_RELEASE_NAME
         && core.split('.').count() == 3
         && core.split('.').all(number_ok)
-        && pre.map_or(true, |p| p.split('.').all(part_ok))
+        && pre.is_none_or(|p| p.split('.').all(part_ok))
 }
 
 /// The dataset IDs of a selection file: one per line, sorted and without repeats. Empty lines

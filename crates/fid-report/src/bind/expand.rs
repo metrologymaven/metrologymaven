@@ -779,10 +779,10 @@ impl<'a> Expander<'a> {
             return Ok(self.cache.get(&block).map(|(_, items)| items.clone()).unwrap_or_default());
         };
         for it in &items {
-            if it.kind == ItemKind::Characteristic {
-                if let Ok(u) = Uuid::parse(&it.id) {
-                    self.lookup.characteristic(&u).map_err(|f| fault(block, &u, f))?;
-                }
+            if it.kind == ItemKind::Characteristic
+                && let Ok(u) = Uuid::parse(&it.id)
+            {
+                self.lookup.characteristic(&u).map_err(|f| fault(block, &u, f))?;
             }
         }
         let items = self.filter(block, slot, items)?;

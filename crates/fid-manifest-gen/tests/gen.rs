@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use fid_kci::kci::sha256_digest;
 use fid_kci::Digest;
-use fid_manifest_gen::gen::{
+use fid_manifest_gen::r#gen::{
     self, expected_answer, field, parse_artifacts, parse_xart_table, render_constant, self_report_call_set,
     ArtifactList, ArtifactSpec, Config, GenError, SelfReport, SelfReporter, TableIdentity,
 };
@@ -50,8 +50,8 @@ fn copy(name: &str) -> PathBuf {
     dir
 }
 
-fn core_in(dir: &Path) -> Result<gen::StageOne, GenError> {
-    gen::core(&Config::load(&dir.join("manifest-gen.toml")).unwrap())
+fn core_in(dir: &Path) -> Result<r#gen::StageOne, GenError> {
+    r#gen::core(&Config::load(&dir.join("manifest-gen.toml")).unwrap())
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn ac1_finish_equals_the_expected_manifest() {
     let a = &list.artifacts[0];
     assert_eq!((a.label().as_str(), a.kind()), ("wasm-wasm32-wasip1", "wasm"));
     let mut f = fake(Ok((0, read("expected-self-report.json"))));
-    let m = gen::finish(&read("expected-core.json"), &list, &mut f).unwrap();
+    let m = r#gen::finish(&read("expected-core.json"), &list, &mut f).unwrap();
     // The command is derived: the pinned runner with the listed runtime, allowlist and file.
     assert_eq!(
         f.commands,
@@ -341,25 +341,25 @@ fn ac3_a_different_core_is_core_digest_mismatch() {
     let list = artifacts(&toy(), "artifacts-other-core.toml");
     let core = read("expected-core.json");
     let other = Digest::parse("sha256:0000000000000000000000000000000000000000000000000000000000000001").unwrap();
-    let e = gen::finish(&core, &list, &mut fake(Ok((0, expected_answer(&other).unwrap())))).unwrap_err();
+    let e = r#gen::finish(&core, &list, &mut fake(Ok((0, expected_answer(&other).unwrap())))).unwrap_err();
     assert_eq!(e, GenError::CoreDigestMismatch { artifact: "wasm-wasm32-wasip1".to_string() });
     assert_eq!(e.to_string(), "core_digest_mismatch: wasm-wasm32-wasip1");
     let unset = br#"{"error":"manifest_core_digest_unset"}"#.to_vec();
-    assert_eq!(gen::finish(&core, &list, &mut fake(Ok((1, unset)))).unwrap_err().code(), "core_digest_mismatch");
+    assert_eq!(r#gen::finish(&core, &list, &mut fake(Ok((1, unset)))).unwrap_err().code(), "core_digest_mismatch");
     // The right bytes with a kernel-error exit are still a mismatch.
     let right = read("expected-self-report.json");
     assert_eq!(
-        gen::finish(&core, &list, &mut fake(Ok((1, right.clone())))).unwrap_err().code(),
+        r#gen::finish(&core, &list, &mut fake(Ok((1, right.clone())))).unwrap_err().code(),
         "core_digest_mismatch"
     );
     assert_eq!(
-        gen::finish(&core, &list, &mut fake(Err("timeout".to_string()))).unwrap_err(),
+        r#gen::finish(&core, &list, &mut fake(Err("timeout".to_string()))).unwrap_err(),
         GenError::SelfReportFailed { artifact: "wasm-wasm32-wasip1".to_string(), reason: "timeout".to_string() }
     );
     // The runner hashed a file other than the one finish hashed.
     let mut swapped = fake(Ok((0, right)));
     swapped.file_digest = Some(other);
-    assert_eq!(gen::finish(&core, &list, &mut swapped).unwrap_err().code(), "self_report_failed");
+    assert_eq!(r#gen::finish(&core, &list, &mut swapped).unwrap_err().code(), "self_report_failed");
 }
 
 /// The trust chain: a list cannot name its own command, so the file hashed is the file that
@@ -382,7 +382,7 @@ fn commands_are_derived_and_the_runtime_is_the_cores() {
     let mut list = artifacts(&toy(), "artifacts.toml");
     list.runtime = Some(under(&toy(), "native-gate.toml"));
     let mut f = fake(Ok((0, read("expected-self-report.json"))));
-    let e = gen::finish(&read("expected-core.json"), &list, &mut f).unwrap_err();
+    let e = r#gen::finish(&read("expected-core.json"), &list, &mut f).unwrap_err();
     assert!(matches!(e, GenError::SourceInvalid { field: "replay_runtime", .. }), "{e}");
     assert!(f.commands.is_empty());
 }
@@ -394,21 +394,21 @@ fn finish_refuses_bad_stage_one_and_artifact_lists() {
     // Not canonical (a trailing newline).
     let mut core = read("expected-core.json");
     core.push(b'\n');
-    assert!(matches!(gen::finish(&core, &list, &mut f).unwrap_err(), GenError::SchemaInvalid(_)));
+    assert!(matches!(r#gen::finish(&core, &list, &mut f).unwrap_err(), GenError::SchemaInvalid(_)));
     // A full manifest is not a stage-one manifest.
     assert!(matches!(
-        gen::finish(&read("expected-manifest.json"), &list, &mut f).unwrap_err(),
+        r#gen::finish(&read("expected-manifest.json"), &list, &mut f).unwrap_err(),
         GenError::SourceInvalid { field: "core", .. }
     ));
     let empty = ArtifactList { artifacts: Vec::new(), ..list.clone() };
     assert!(matches!(
-        gen::finish(&read("expected-core.json"), &empty, &mut f).unwrap_err(),
+        r#gen::finish(&read("expected-core.json"), &empty, &mut f).unwrap_err(),
         GenError::SourceInvalid { field: "artifacts", .. }
     ));
     // The same artifact twice is refused by the schema (artifacts strictly sorted).
     let twice = ArtifactList { artifacts: vec![list.artifacts[0].clone(), list.artifacts[0].clone()], ..list.clone() };
     assert!(matches!(
-        gen::finish(&read("expected-core.json"), &twice, &mut f).unwrap_err(),
+        r#gen::finish(&read("expected-core.json"), &twice, &mut f).unwrap_err(),
         GenError::SchemaInvalid(_)
     ));
     let head = "runtime = \"r\"\nallow = \"a\"\n";
@@ -485,16 +485,16 @@ fn artifacts_must_be_binaries_of_their_kind() {
     };
     let core = read("expected-core.json");
     let mut f = fake(Ok((0, read("expected-self-report.json"))));
-    let e = gen::finish(&core, &native(&script), &mut f).unwrap_err();
+    let e = r#gen::finish(&core, &native(&script), &mut f).unwrap_err();
     assert!(matches!(e, GenError::SourceInvalid { field: "artifacts", .. }), "{e}");
     assert!(f.commands.is_empty());
     // An ELF file passes the format check and is asked for its core digest.
-    let m = gen::finish(&core, &native(&elf), &mut f).unwrap();
+    let m = r#gen::finish(&core, &native(&elf), &mut f).unwrap();
     assert_eq!(f.commands.len(), 1);
     assert_eq!(m.artifacts()[0].role, "native");
     // A WASM artifact that is not a module.
     let mut list = artifacts(&toy(), "artifacts.toml");
     list.artifacts[0].file = elf.to_string_lossy().into_owned();
-    let e = gen::finish(&core, &list, &mut f).unwrap_err();
+    let e = r#gen::finish(&core, &list, &mut f).unwrap_err();
     assert!(matches!(e, GenError::SourceInvalid { field: "artifacts", .. }), "{e}");
 }
