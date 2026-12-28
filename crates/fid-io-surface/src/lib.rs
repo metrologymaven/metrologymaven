@@ -17,14 +17,21 @@
 //! | ISO 5436-2 softgauge `.smd` | [`smd`] | cartesian profiles |
 //! | Wyko Vision ASCII `.asc`, format 2 0 1 | [`wyko`] | maps; needs a pitch from the caller |
 //! | NanoScope `.spm` | [`nanoscope`] | the first height image; needs a pitch from the caller |
+//! | Park Systems PSIA `.tiff` `[unverified]` | [`psia`] | detected & TIFF 6.0 validated, refused with `UndocumentedLayout` |
 //! | everything without a public layout document | [`undocumented`] | detected, refused with a reason |
+//!
+//! Record-grade ISO 25178-2 areal and ISO 21920-2 / ISO 4287 profile evaluation delegates strictly
+//! to the KNP-1 `fid-surf` kernel crate via [`bridge`] (`D-071` Rule 3). `fid-io-reg` registration
+//! lives in [`registry`] and non-poisoning `fid-io-plugin` ABI `1.0` hooks live in [`plugin_hook`].
 //!
 //! A layout is only read when a public document describes it (`D-068` rule 3). Two readers rest in
 //! part on a weaker source: public posts give the scale and the row order of [`nanoscope`], and a
-//! blog gives the order of the axes in [`wyko`]. Each module names its documents and marks what they
-//! leave open with `[unverified]`. A doubt that touches the numbers of a map or profile goes with it:
-//! as a typed field ([`SurfaceMap::row_order`], [`SurfaceMap::sign`]) or as a metadata entry whose
-//! key starts with `unverified.`.
+//! blog gives the order of the axes in [`wyko`]. Park Systems PSIA `.tiff` ([`psia`]) performs
+//! bounded detection and TIFF 6.0 structural validation before refusing with
+//! [`SurfaceError::UndocumentedLayout`] (`D-071` rule 4). Each module names its documents and
+//! marks what they leave open with `[unverified]`. A doubt that touches the numbers of a map or
+//! profile goes with it: as a typed field ([`SurfaceMap::row_order`], [`SurfaceMap::sign`]) or as
+//! a metadata entry whose key starts with `unverified.`.
 //!
 //! # Orientation
 //! [`SurfaceMap::heights_m`] is row-major, X fastest, X to the right. Row 0 is the **top row seen
@@ -33,11 +40,15 @@
 //! [`SurfaceMap::row_order`] is [`RowOrder::FileOrderUnverified`].
 
 pub mod bcr;
+pub mod bridge;
 pub mod detect;
 pub mod gwy;
 mod md5;
 pub mod nanoscope;
+pub mod plugin_hook;
+pub mod psia;
 mod read;
+pub mod registry;
 pub mod sdf;
 pub mod smd;
 pub mod undocumented;
@@ -53,7 +64,10 @@ use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 use fid_kci::kci::Sha256;
 use fid_types::Digest;
 
+pub use bridge::{BridgedArealEvaluation, BridgedProfileEvaluation, SurfaceBridgeError};
 pub use detect::{detect_surface_format, FormatDetection, SurfaceFormat};
+pub use plugin_hook::{plugin_spec_for_format, sniff_vendor_surface_container, VendorSurfaceSniff};
+pub use registry::register_surface_formats;
 
 /// Maximum grid side accepted by default sanity checks (`2^20` points per axis).
 pub const MAX_GRID_SIDE: u32 = 1 << 20;
@@ -151,7 +165,7 @@ pub enum RowOrder {
 }
 
 impl RowOrder {
-    const fn tag(self) -> u8 {
+    pub(crate) const fn tag(self) -> u8 {
         match self {
             RowOrder::TopFirst => 0,
             RowOrder::FileOrderUnverified => 1,
@@ -172,7 +186,7 @@ pub enum HeightSign {
 }
 
 impl HeightSign {
-    const fn tag(self) -> u8 {
+    pub(crate) const fn tag(self) -> u8 {
         match self {
             HeightSign::Stated => 0,
             HeightSign::NotRead => 1,
@@ -375,7 +389,7 @@ fn hash_heights(h: &mut Sha256, heights: &[Option<f64>]) {
     }
 }
 
-fn hash_metadata(h: &mut Sha256, metadata: &BTreeMap<String, UntrustedText>) {
+pub(crate) fn hash_metadata(h: &mut Sha256, metadata: &BTreeMap<String, UntrustedText>) {
     h.update(&(metadata.len() as u64).to_le_bytes());
     for (k, v) in metadata {
         let kb = k.as_bytes();
@@ -409,7 +423,19 @@ pub fn decode_surface_with(
     options: &DecodeOptions,
     budget: &mut Budget,
 ) -> Result<SurfaceData, SurfaceError> {
-    let format = detect_surface_format(bytes, filename).ok_or(SurfaceError::Io(IoError::FormatUnknown))?.format;
+    let format = match detect_surface_format(bytes, filename) {
+        Some(det) => det.format,
+        None => {
+            if let Some(ptr_pos) = psia::detect_tiff_cycle_pos(bytes) {
+                budget.charge_bytes(bytes.len() as u64)?;
+                return Err(read::bad(ptr_pos, "tiff_cyclic_ifd").into());
+            }
+            return Err(SurfaceError::Io(IoError::FormatUnknown));
+        }
+    };
+    if format == SurfaceFormat::ParkPsiaTiff {
+        psia::validate_psia_tiff(bytes, budget)?;
+    }
     if format.requires_plugin() {
         return Err(SurfaceError::PluginRequired(format));
     }

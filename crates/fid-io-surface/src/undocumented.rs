@@ -14,6 +14,7 @@
 //! | Keyence `.vk3` / `.vk4` / `.vk6` / `.vk7` | Report LA-UR-18-20810, <https://www.osti.gov/servlets/purl/1419732>, gives the `VK4_` signature, the offset table and the height image, but neither the height unit nor the lateral pitch. |
 //! | Taylor Hobson `.prf` | A vendor handbook is said to describe it; it could not be read. |
 //! | `.s3d`, Olympus `.ols` / `.lext` | No public layout. |
+//! | Park Systems PSIA `.tiff` | TIFF 6.0 container with detection-only private tag `50432` (`0x0E031301`) `[unverified]`; no verifiable public layout document gives the private binary header offsets, units, or scaling (`D-068` rule 3, `D-071` rule 4). |
 
 use crate::SurfaceFormat;
 
@@ -29,6 +30,7 @@ pub const fn reason(format: SurfaceFormat) -> Option<&'static str> {
         SurfaceFormat::TaylorHobsonPrf => Some("no document that could be read gives the layout"),
         SurfaceFormat::S3d => Some("no public document gives the layout"),
         SurfaceFormat::OlympusOls => Some("no public document gives the layout"),
+        SurfaceFormat::ParkPsiaTiff => Some("no verifiable public document gives the private PSIA header layout"),
         _ => None,
     }
 }

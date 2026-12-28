@@ -63,6 +63,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Automatic multi-primitive scan feature segmentation proposer -> D0 fid-fit certifier (Wave 7.2):
 # KNP-1, zero third-party deps; only fid-fit, fid-geo-index, fid-geo-types, fid-kci, fid-num, fid-types.
 "fid-auto-segment" = "kernel"
+# Pure-Rust KNP-1 surface texture height-parameter kernel (D-071): ISO 25178-2 areal &
+# ISO 21920-2 / ISO 4287 profile evaluation; zero third-party deps; only fid-kci, fid-num, fid-types.
+"fid-surf" = "kernel"
 "fid-canon" = "model"
 # ChartSeries contract (RPT.STATS.TREND.CONTRACT): types, schema and validation only, no I/O; over
 # fid-canon (model), fid-geo-frame (kernel, the unit catalogue) and fid-types.
@@ -193,7 +196,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-cad-ext" = "services"
 "fid-cad-proto" = "services"
 "fid-io-res" = "services"
-# Universal clean-room surface texture and optical height-map decoders (D-068): needs fid-io-reg, fid-kci, fid-types.
+# Universal clean-room surface texture and optical height-map decoders (D-068, D-071): needs fid-io-reg, fid-io-plugin, fid-canon, fid-surf, fid-kci, fid-types.
 "fid-io-surface" = "services"
 # Universal clean-room dimensional CMM, scanner and CAD-interchange decoders (D-068): needs fid-io-reg, fid-geo-frame, fid-kci, fid-types.
 "fid-io-vendor-dim" = "services"
