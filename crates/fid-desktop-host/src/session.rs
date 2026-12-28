@@ -72,6 +72,7 @@ fn flatten_points(pts: &[[f64; 3]]) -> Vec<f64> {
 pub struct EvaluatedChar {
     pub id: String,
     pub label: String,
+    pub unit: String,
     pub measured_mm: String,
     pub nominal_mm: String,
     pub lower_mm: Option<String>,
@@ -388,6 +389,12 @@ impl DesktopSession {
                 continue;
             }
             saw_header = true;
+            if rows.len() >= fid_shell::MAX_RESULT_ROWS {
+                return Err(DesktopError::Import(format!(
+                    "results TSV exceeded {}-row limit at line {line_no}",
+                    fid_shell::MAX_RESULT_ROWS
+                )));
+            }
             let cols: Vec<&str> = line.split('\t').collect();
             if cols.len() != 14 {
                 return Err(DesktopError::Import(format!(
@@ -685,9 +692,14 @@ impl DesktopSession {
                 if let Some(drf) = &g.drf_label {
                     let _ = write!(label, " [{drf}]");
                 }
+                let unit = g.tolerance_value.unit_str().to_string();
+                if unit != "mm" {
+                    let _ = write!(label, " ({unit})");
+                }
                 chars.push(EvaluatedChar {
                     id: format!("PMI-G-{}", g.entity),
                     label,
+                    unit,
                     // Honest unmeasured CAD nominal (CONSTITUTION C1): never fabricates measurements.
                     measured_mm: "-".to_string(),
                     nominal_mm: "0.0000".to_string(),
@@ -713,9 +725,23 @@ impl DesktopSession {
                     }
                 };
                 let nominal_mm = d.nominal.as_ref().map_or_else(|| "0".to_string(), |s| s.xml_decimal.clone());
+                let unit = d
+                    .nominal
+                    .as_ref()
+                    .map(|s| s.unit_str())
+                    .or_else(|| match &d.tolerance {
+                        DimTolerance::PlusMinus { upper, .. } => Some(upper.unit_str()),
+                        DimTolerance::LimitsAndFits { .. } => None,
+                    })
+                    .unwrap_or("mm")
+                    .to_string();
+                if unit != "mm" {
+                    let _ = write!(label, " ({unit})");
+                }
                 chars.push(EvaluatedChar {
                     id: format!("PMI-D-{}", d.entity),
                     label,
+                    unit,
                     measured_mm: "-".to_string(),
                     nominal_mm,
                     lower_mm,
@@ -1219,7 +1245,7 @@ fn build_result_rows_from_inspection(out: &InspectionOutput) -> Vec<ResultRow> {
             name: c.label.clone(),
             feature_name: Some(out.geometry_label.clone()),
             note: None,
-            unit: "mm".to_string(),
+            unit: c.unit.clone(),
             nominal,
             lsl,
             usl,
@@ -1276,6 +1302,7 @@ fn eval_length_char(
     Ok(EvaluatedChar {
         id: id.to_string(),
         label: label.to_string(),
+        unit: "mm".to_string(),
         measured_mm: rep.value,
         nominal_mm: format!("{:.4}", nominal_m * 1000.0),
         lower_mm: lower_m.map(|v| format!("{:.4}", v * 1000.0)),
@@ -1284,14 +1311,15 @@ fn eval_length_char(
     })
 }
 
-/// Sanitizes untrusted text for RFC 4180 CSV output: replaces control chars (`\r`, `\n`, `\t`, `\0`,
-/// etc.) with spaces, neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`) even after
-/// leading whitespace/control characters, and applies RFC 4180 double-quote escaping whenever
-/// commas or quotes appear.
+/// Sanitizes untrusted text for RFC 4180 CSV output (`CONSTITUTION §1 C6`): replaces control chars
+/// (`\r`, `\n`, `\t`, `\0`, etc.) and all C6-forbidden invisible/bidi/BOM/line-separator chars
+/// (`fid_types::text::is_forbidden_char`) with spaces, neutralizes spreadsheet formula prefixes
+/// (`=`, `+`, `-`, `@`) even after leading whitespace/control/invisible characters, and applies
+/// RFC 4180 double-quote escaping whenever commas or quotes appear.
 fn csv_escape_field(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if ch.is_control() {
+        if ch.is_control() || fid_types::text::is_forbidden_char(ch) {
             cleaned.push(' ');
         } else {
             cleaned.push(ch);
@@ -1356,6 +1384,7 @@ fn build_records_json(
         let mut row = BTreeMap::new();
         row.insert("id".to_string(), CValue::Str(c.id.clone()));
         row.insert("label".to_string(), CValue::Str(c.label.clone()));
+        row.insert("unit".to_string(), CValue::Str(c.unit.clone()));
         row.insert("measured_mm".to_string(), CValue::Str(c.measured_mm.clone()));
         row.insert("nominal_mm".to_string(), CValue::Str(c.nominal_mm.clone()));
         row.insert("lower_mm".to_string(), c.lower_mm.as_ref().map_or(CValue::Null, |s| CValue::Str(s.clone())));

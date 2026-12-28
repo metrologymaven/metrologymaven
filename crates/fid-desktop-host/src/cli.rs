@@ -478,26 +478,32 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
                 obj.insert("has_inspection".to_string(), CValue::Bool(session.last_inspection().is_some()));
                 CValue::Obj(obj)
             }
-            "theme" => match parts.get(1).copied().and_then(|s| parse_theme(s).ok()) {
-                Some(t) => {
-                    session.set_theme(t);
-                    ok_kv("theme", t.as_str())
-                }
-                None => err_cv("desktop.usage", "usage: theme light|dark|hc|floor"),
-            },
-            "scale" => match parts.get(1).and_then(|s| s.parse::<u8>().ok()) {
-                Some(pct) => match session.set_scale_pct(pct) {
-                    Ok(()) => ok_kv("scale_pct", &pct.to_string()),
-                    Err(e) => err_cv(e.code(), &e.to_string()),
+            "theme" => match parts.as_slice() {
+                ["theme", raw_theme] => match parse_theme(raw_theme) {
+                    Ok(t) => {
+                        session.set_theme(t);
+                        ok_kv("theme", t.as_str())
+                    }
+                    Err(_) => err_cv("desktop.usage", "usage: theme light|dark|hc|floor"),
                 },
-                None => err_cv("desktop.usage", "usage: scale 75|100|125|150|175|200"),
+                _ => err_cv("desktop.usage", "usage: theme light|dark|hc|floor"),
             },
-            "layout" => match parts.get(1) {
-                Some(id) => match session.apply_layout(id) {
+            "scale" => match parts.as_slice() {
+                ["scale", raw_scale] => match raw_scale.parse::<u8>().ok() {
+                    Some(pct) => match session.set_scale_pct(pct) {
+                        Ok(()) => ok_kv("scale_pct", &pct.to_string()),
+                        Err(e) => err_cv(e.code(), &e.to_string()),
+                    },
+                    None => err_cv("desktop.usage", "usage: scale 75|100|125|150|175|200"),
+                },
+                _ => err_cv("desktop.usage", "usage: scale 75|100|125|150|175|200"),
+            },
+            "layout" => match parts.as_slice() {
+                ["layout", id] => match session.apply_layout(id) {
                     Ok(applied) => ok_kv("layout", &applied),
                     Err(e) => err_cv(e.code(), &e.to_string()),
                 },
-                None => err_cv("desktop.usage", "usage: layout inspector|programmer|reviewer"),
+                _ => err_cv("desktop.usage", "usage: layout inspector|programmer|reviewer"),
             },
             "palette" => {
                 let q = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
@@ -521,49 +527,33 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
                 );
                 CValue::Obj(obj)
             }
-            "load" => match parts.as_slice() {
-                ["load", raw_path] => {
-                    let path = Path::new(raw_path);
-                    match session.load_file(path, default_unit_for_path(path)) {
-                        Ok(()) => {
-                            let mut obj = BTreeMap::new();
-                            obj.insert("ok".to_string(), CValue::Bool(true));
-                            obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
-                            obj.insert(
-                                "format".to_string(),
-                                CValue::Str(session.geometry().format.as_str().to_string()),
-                            );
-                            obj.insert(
-                                "input_digest".to_string(),
-                                CValue::Str(session.geometry().input_digest.as_str().to_string()),
-                            );
-                            CValue::Obj(obj)
+            "load" => {
+                let raw_args = trimmed.strip_prefix("load").unwrap_or("").trim();
+                match parse_repl_load_args(raw_args) {
+                    Ok((raw_path, explicit_unit)) => {
+                        let path = Path::new(&raw_path);
+                        let unit = explicit_unit.unwrap_or_else(|| default_unit_for_path(path));
+                        match session.load_file(path, unit) {
+                            Ok(()) => {
+                                let mut obj = BTreeMap::new();
+                                obj.insert("ok".to_string(), CValue::Bool(true));
+                                obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
+                                obj.insert(
+                                    "format".to_string(),
+                                    CValue::Str(session.geometry().format.as_str().to_string()),
+                                );
+                                obj.insert(
+                                    "input_digest".to_string(),
+                                    CValue::Str(session.geometry().input_digest.as_str().to_string()),
+                                );
+                                CValue::Obj(obj)
+                            }
+                            Err(e) => err_cv(e.code(), &e.to_string()),
                         }
-                        Err(e) => err_cv(e.code(), &e.to_string()),
                     }
-                }
-                ["load", raw_path, raw_unit] => match parse_unit(raw_unit) {
-                    Ok(unit) => match session.load_file(Path::new(raw_path), unit) {
-                        Ok(()) => {
-                            let mut obj = BTreeMap::new();
-                            obj.insert("ok".to_string(), CValue::Bool(true));
-                            obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
-                            obj.insert(
-                                "format".to_string(),
-                                CValue::Str(session.geometry().format.as_str().to_string()),
-                            );
-                            obj.insert(
-                                "input_digest".to_string(),
-                                CValue::Str(session.geometry().input_digest.as_str().to_string()),
-                            );
-                            CValue::Obj(obj)
-                        }
-                        Err(e) => err_cv(e.code(), &e.to_string()),
-                    },
                     Err(e) => err_cv(e.code(), &e.to_string()),
-                },
-                _ => err_cv("desktop.usage", "usage: load <path> [m|mm|in]"),
-            },
+                }
+            }
             "demo" => {
                 session.load_demo();
                 ok_kv("geometry", &session.geometry().label)
@@ -600,6 +590,70 @@ fn default_unit_for_path(path: &Path) -> LengthUnit {
         Some("las" | "e57" | "glb" | "gltf") => LengthUnit::M,
         _ => LengthUnit::Mm,
     }
+}
+
+fn has_geometry_extension(raw: &str) -> bool {
+    matches!(
+        Path::new(raw).extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref(),
+        Some("stl" | "obj" | "ply" | "las" | "e57" | "stp" | "step" | "glb" | "gltf" | "off")
+    )
+}
+
+/// Parses REPL `load <path> [m|mm|in]` arguments, supporting `"..."` / `'...'` quoted paths as well
+/// as unquoted paths containing spaces (e.g. `C:\Users\Jane Doe\part.off mm`), while rejecting
+/// unterminated quotes, invalid units, and trailing garbage tokens with [`DesktopError::Usage`].
+fn parse_repl_load_args(rest: &str) -> Result<(String, Option<LengthUnit>), DesktopError> {
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Err(DesktopError::Usage("usage: load <path> [m|mm|in]".to_string()));
+    }
+    if let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') {
+        let after_open = &rest[quote.len_utf8()..];
+        let Some(close_idx) = after_open.find(quote) else {
+            return Err(DesktopError::Usage("unterminated quoted path in load command".to_string()));
+        };
+        let raw_path = &after_open[..close_idx];
+        if raw_path.is_empty() {
+            return Err(DesktopError::Usage("usage: load <path> [m|mm|in]".to_string()));
+        }
+        let after_close = &after_open[close_idx + quote.len_utf8()..];
+        if !after_close.is_empty() && !after_close.starts_with(char::is_whitespace) {
+            return Err(DesktopError::Usage("usage: load <path> [m|mm|in]".to_string()));
+        }
+        let tail: Vec<&str> = after_close.split_whitespace().collect();
+        return match tail.as_slice() {
+            [] => Ok((raw_path.to_string(), None)),
+            [raw_unit] => Ok((raw_path.to_string(), Some(parse_unit(raw_unit)?))),
+            _ => Err(DesktopError::Usage("usage: load <path> [m|mm|in]".to_string())),
+        };
+    }
+
+    for (idx, ch) in rest.char_indices().rev() {
+        if ch.is_whitespace() {
+            let prefix = rest[..idx].trim_end();
+            let suffix = rest[idx..].trim_start();
+            if !prefix.is_empty()
+                && has_geometry_extension(prefix)
+                && !suffix.contains('/')
+                && !suffix.contains('\\')
+                && !has_geometry_extension(suffix)
+            {
+                let tail: Vec<&str> = suffix.split_whitespace().collect();
+                return match tail.as_slice() {
+                    [raw_unit] => Ok((prefix.to_string(), Some(parse_unit(raw_unit)?))),
+                    _ => Err(DesktopError::Usage("usage: load <path> [m|mm|in]".to_string())),
+                };
+            }
+        }
+    }
+    if let Some(split_pos) = rest.rfind(char::is_whitespace) {
+        let head = rest[..split_pos].trim_end();
+        let last = rest[split_pos..].trim_start();
+        if let Some(unit) = (!head.is_empty()).then(|| parse_unit(last).ok()).flatten() {
+            return Ok((head.to_string(), Some(unit)));
+        }
+    }
+    Ok((rest.to_string(), None))
 }
 
 fn ok_kv(k: &str, v: &str) -> CValue {

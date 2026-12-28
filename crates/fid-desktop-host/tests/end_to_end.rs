@@ -874,13 +874,13 @@ fn desktop_viewport_host_caching_ssao_toggle_and_four_view_parity() {
         session.set_theme(themes[i % themes.len()]);
         session.set_scale_pct(scales[i % scales.len()]).expect("valid scale");
         session.apply_layout(layouts[i % layouts.len()]).expect("valid layout");
-        let _ = session.search_palette(if i % 2 == 0 { "inspect" } else { "layout" });
+        let _ = session.search_palette(if i.is_multiple_of(2) { "inspect" } else { "layout" });
         {
             let tree = session.element_tree();
             let mut guard = tree.lock().unwrap();
-            let _ = guard.set_filter(if i % 3 == 0 { "Datum" } else { "" });
+            let _ = guard.set_filter(if i.is_multiple_of(3) { "Datum" } else { "" });
         }
-        if i % 25 == 0 {
+        if i.is_multiple_of(25) {
             let _ = session.render_shell_png().expect("render_shell_png during UI mutations");
         }
         let cached = session.render_3d(iso_ssao).expect("cached render_3d");
@@ -1225,4 +1225,373 @@ quit
     assert!(load_lines[0].contains("\"ok\":true") && load_lines[0].contains("\"format\":\"off\""));
     assert!(load_lines[1].contains("\"ok\":true") && load_lines[1].contains("\"package_digest\":\"sha256:"));
     assert!(load_lines[2].contains("\"event\":\"bye\""));
+}
+
+#[test]
+fn f1_csv_neutralizes_c6_invisible_bidi_bom_and_line_separator_formula_bypasses() {
+    let ascii_stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid t\n";
+    let mut session = DesktopSession::new().unwrap();
+
+    // Formula triggers disguised behind BOM, ZWSP, Bidi RLO, and Unicode paragraph separator.
+    for hostile_label in [
+        "\u{FEFF}=CMD('calc').stl",
+        "\u{200B}+1+1",
+        "\u{202E}@SUM(A1)",
+        "\u{2029}-2+3.stl",
+        "\u{FEFF}\u{200B}\u{202E}=HYPERLINK(\"x\").stl",
+    ] {
+        session.load_bytes(hostile_label, Path::new("hostile.stl"), ascii_stl, LengthUnit::Mm).unwrap();
+        let insp = session.run_inspection().unwrap();
+        let lines: Vec<&str> = insp.form3_csv.lines().collect();
+        assert_eq!(lines.len(), 5, "hostile label {hostile_label:?} forged extra CSV rows:\n{}", insp.form3_csv);
+        for (li, line) in lines.iter().enumerate() {
+            assert_eq!(count_csv_columns(line), 8, "row {li} for {hostile_label:?} column mismatch: {line}");
+            assert!(
+                !line.chars().any(|ch| ch.is_control() || fid_types::text::is_forbidden_char(ch)),
+                "C6 forbidden/control char leaked in CSV row for {hostile_label:?}: {line:?}"
+            );
+            if li > 0 {
+                let after_first_comma = line.split_once(',').unwrap().1;
+                assert!(
+                    after_first_comma.starts_with('\'') || after_first_comma.starts_with("\"'"),
+                    "formula prefix bypassed for {hostile_label:?} in row: {line}"
+                );
+            }
+        }
+    }
+
+    // Unicode line separator U+2028 with embedded comma must not split rows or leak U+2028.
+    session.load_bytes("part\u{2028}FAKE,ROW.stl", Path::new("hostile.stl"), ascii_stl, LengthUnit::Mm).unwrap();
+    let insp = session.run_inspection().unwrap();
+    let lines: Vec<&str> = insp.form3_csv.lines().collect();
+    assert_eq!(lines.len(), 5);
+    for line in &lines {
+        assert_eq!(count_csv_columns(line), 8, "U+2028 label broke CSV column count: {line}");
+        assert!(!line.chars().any(|ch| ch.is_control() || fid_types::text::is_forbidden_char(ch)));
+    }
+}
+
+#[test]
+fn f2_viewport_cache_distinguishes_units_subsampled_camera_and_force_software_rebuilds() {
+    use fid_desktop_host::{build_scene, DesktopViewportHost, ImportedGeometry};
+    use fid_shell::ExternalViewportSurface as _;
+
+    // 1-unit tetrahedron: in mm (0.001 m) hits 0.005 m camera floor; in m (1.0 m) fills viewport.
+    let small_off = b"OFF\n4 4 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n3 0 1 2\n3 0 1 3\n3 1 2 3\n3 2 0 3\n";
+    let g_mm = import_geometry_bytes("p.off", Path::new("p.off"), small_off, LengthUnit::Mm).unwrap();
+    let g_m = import_geometry_bytes("p.off", Path::new("p.off"), small_off, LengthUnit::M).unwrap();
+    assert_eq!(g_mm.input_digest, g_m.input_digest, "raw bytes digest is identical across units");
+
+    let cfg =
+        ViewportRenderConfig { width: 96, height: 72, preset: ViewPreset::Iso, ssao: true, force_software: false };
+    let mut host = DesktopViewportHost::new(None).unwrap();
+    let out_mm = host.render_cached(&g_mm, cfg).unwrap();
+    assert_eq!(host.scene_builds(), 1);
+    assert_eq!(host.metrics().render_3d_passes, 1);
+
+    // Same DesktopViewportHost, identical input_digest, different LengthUnit -> MUST rebuild!
+    let out_m = host.render_cached(&g_m, cfg).unwrap();
+    assert_eq!(host.scene_builds(), 2, "different unit with same input_digest must rebuild Scene");
+    assert_eq!(host.metrics().render_3d_passes, 2);
+    assert_ne!(out_mm.scene_digest, out_m.scene_digest, "mm vs m scenes must have distinct digests");
+    assert_ne!(out_mm.png_digest, out_m.png_digest, "mm vs m frames must have distinct digests");
+
+    // Also verify via DesktopSession.
+    let mut session = DesktopSession::new().unwrap();
+    session.load_bytes("p.off", Path::new("p.off"), small_off, LengthUnit::Mm).unwrap();
+    let s_mm = session.render_3d(cfg).unwrap();
+    session.load_bytes("p.off", Path::new("p.off"), small_off, LengthUnit::M).unwrap();
+    let s_m = session.render_3d(cfg).unwrap();
+    assert_ne!(s_mm.scene_digest, s_m.scene_digest);
+    assert_ne!(s_mm.png_digest, s_m.png_digest);
+
+    // >50k point cloud subsampling collision test: even indices match (stride = 2 => identical
+    // scene_digest), odd index shifts full bbox => distinct camera_hash => MUST NOT serve stale frame.
+    let mut pts_a = Vec::with_capacity(100_001);
+    for i in 0..100_001usize {
+        let t = (i as f64) * 1e-6;
+        pts_a.push([t, (i % 17) as f64 * 0.001, (i % 13) as f64 * 0.001]);
+    }
+    let mut pts_b = pts_a.clone();
+    pts_b[1] = [10.0, 10.0, 0.012]; // odd index skipped by stride=2, Z unchanged so sprite colors match!
+
+    let shared_digest = g_mm.input_digest;
+    let pc_a = ImportedGeometry {
+        label: "cloud_a".to_string(),
+        format: GeometryFormat::Ply,
+        input_digest: shared_digest,
+        points_m: pts_a,
+        triangles_m: Vec::new(),
+        structured: None,
+        pmi: None,
+        bbox_min: [0.0, 0.0, 0.0],
+        bbox_max: [0.1, 0.016, 0.012],
+    };
+    let pc_b = ImportedGeometry {
+        label: "cloud_b".to_string(),
+        format: GeometryFormat::Ply,
+        input_digest: shared_digest,
+        points_m: pts_b,
+        triangles_m: Vec::new(),
+        structured: None,
+        pmi: None,
+        bbox_min: [0.0, 0.0, 0.0],
+        bbox_max: [10.0, 10.0, 0.012],
+    };
+    assert_eq!(build_scene(&pc_a).digest(), build_scene(&pc_b).digest(), "subsampled scenes intentionally collide");
+    let mut pc_host = DesktopViewportHost::new(None).unwrap();
+    let st_a = pc_host.cache_state_for(&pc_a, cfg);
+    let st_b = pc_host.cache_state_for(&pc_b, cfg);
+    assert_ne!(st_a.camera_hash, st_b.camera_hash, "bbox shift must change camera_hash");
+    let r_a = pc_host.render_cached(&pc_a, cfg).unwrap();
+    let r_b = pc_host.render_cached(&pc_b, cfg).unwrap();
+    assert_eq!(pc_host.metrics().render_3d_passes, 2, "camera_hash change must bypass cached_frame");
+    assert_ne!(r_a.png_digest, r_b.png_digest);
+
+    // Toggling force_software must reset last_render_size and count target_rebuilds accurately.
+    let mut sw_host = DesktopViewportHost::new(None).unwrap();
+    let cfg_hw =
+        ViewportRenderConfig { width: 64, height: 48, preset: ViewPreset::Iso, ssao: false, force_software: false };
+    let cfg_sw = ViewportRenderConfig { force_software: true, ..cfg_hw };
+    let _ = sw_host.render_cached(&g_m, cfg_hw).unwrap();
+    assert_eq!(sw_host.metrics().target_rebuilds, 1);
+    let _ = sw_host.render_cached(&g_m, cfg_sw).unwrap();
+    assert_eq!(sw_host.metrics().target_rebuilds, 2, "force_software re-init must count target_rebuilds");
+    let _ = sw_host.render_cached(&g_m, cfg_sw).unwrap();
+    assert_eq!(sw_host.metrics().target_rebuilds, 2, "cached frame hit must not inflate target_rebuilds");
+}
+
+#[test]
+fn f3_hostile_extreme_finite_coordinates_never_emit_nan_normals_or_infinite_cameras() {
+    use fid_desktop_host::{build_scene, build_view_state};
+
+    // Repro 1: triangle at 1e200 previously produced normal=[0,0,NaN] and camera=INFINITY.
+    let huge_tri_off = b"OFF\n3 1 0\n0 0 0\n1e200 0 0\n0 1e200 0\n3 0 1 2\n";
+    let g_1e200 = import_geometry_bytes("huge.off", Path::new("huge.off"), huge_tri_off, LengthUnit::M).unwrap();
+    let scene_1e200 = build_scene(&g_1e200);
+    assert_eq!(scene_1e200.meshes.len(), 1);
+    for v in &scene_1e200.meshes[0].vertices {
+        assert!(v.position.iter().all(|c| c.is_finite()), "non-finite vertex position: {:?}", v.position);
+        assert!(v.normal.iter().all(|c| c.is_finite()), "NaN/Inf normal emitted: {:?}", v.normal);
+        assert_eq!(v.normal, [0.0, 0.0, 1.0]);
+    }
+    for preset in [ViewPreset::Iso, ViewPreset::Top, ViewPreset::Front, ViewPreset::Side] {
+        let cfg = ViewportRenderConfig { width: 64, height: 48, preset, ssao: false, force_software: false };
+        let view = build_view_state(&g_1e200, cfg);
+        assert!(view.camera.eye_m.iter().all(|c| c.is_finite()), "{preset:?} eye non-finite: {:?}", view.camera.eye_m);
+        assert!(
+            view.camera.target_m.iter().all(|c| c.is_finite()),
+            "{preset:?} target non-finite: {:?}",
+            view.camera.target_m
+        );
+        assert!(view.camera.near_m.is_finite() && view.camera.near_m > 0.0);
+        assert!(view.camera.far_m.is_finite() && view.camera.far_m > view.camera.near_m);
+        view.validate().expect("ViewState must validate on 1e200 coordinates");
+    }
+    let rendered_1e200 = render_viewport(
+        &g_1e200,
+        ViewportRenderConfig { width: 64, height: 48, preset: ViewPreset::Iso, ssao: false, force_software: false },
+    )
+    .expect("1e200 triangle render must succeed cleanly");
+    assert!(rendered_1e200.png_bytes.starts_with(&PNG_SIG));
+
+    // Repro 2: +/-1e307 symmetric AND far-offset coordinates (both vertices and point clouds).
+    for (name, off_bytes) in [
+        ("sym_1e307.off", b"OFF\n3 1 0\n-1e307 0 -1e307\n1e307 0 1e307\n0 1e307 0\n3 0 1 2\n".as_slice()),
+        (
+            "offset_1e307.off",
+            b"OFF\n3 1 0\n1e307 1e307 1e307\n1e307 1e307 1e307\n1e307 1e307 1e307\n3 0 1 2\n".as_slice(),
+        ),
+    ] {
+        let g = import_geometry_bytes(name, Path::new(name), off_bytes, LengthUnit::M).unwrap();
+        let sc = build_scene(&g);
+        for m in &sc.meshes {
+            for v in &m.vertices {
+                assert!(v.normal.iter().all(|c| c.is_finite()), "{name} non-finite normal: {:?}", v.normal);
+            }
+        }
+        for (_, sprites) in &sc.points {
+            for sp in sprites {
+                assert!(sp.colour.iter().all(|c| c.is_finite()), "{name} non-finite sprite colour: {:?}", sp.colour);
+            }
+        }
+        for preset in [ViewPreset::Iso, ViewPreset::Top, ViewPreset::Front, ViewPreset::Side] {
+            let cfg = ViewportRenderConfig { width: 64, height: 48, preset, ssao: false, force_software: false };
+            let view = build_view_state(&g, cfg);
+            view.validate().expect("ViewState must validate on +/-1e307 coordinates");
+        }
+        let out = render_viewport(
+            &g,
+            ViewportRenderConfig { width: 64, height: 48, preset: ViewPreset::Iso, ssao: false, force_software: false },
+        )
+        .expect("render must succeed on +/-1e307 coordinates");
+        assert!(out.png_bytes.starts_with(&PNG_SIG));
+    }
+
+    // Repro 3: STEP with +/-1e308 CARTESIAN_POINTs alongside analytic PLANE + LINE must clamp half_m
+    // cleanly rather than overflowing to INFINITY and skipping analytic surfaces.
+    let extreme_step = b"\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('extreme coordinate STEP'),'2;1');
+FILE_NAME('extreme.stp','2026-12-28T00:00:00',('Antigravity'),('Metrology Maven'),'test','test','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('neg',(-1.E308,0.,0.));
+#2=CARTESIAN_POINT('pos',(1.E308,0.,0.));
+#3=CARTESIAN_POINT('origin',(0.,0.,0.));
+#4=DIRECTION('z',(0.,0.,1.));
+#5=DIRECTION('x',(1.,0.,0.));
+#6=AXIS2_PLACEMENT_3D('',#3,#4,#5);
+#7=PLANE('p',#6);
+#8=VECTOR('vx',#5,1.);
+#9=LINE('l',#3,#8);
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#12=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#13=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#10,'distance_accuracy_value','test');
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#13))GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11,#12))REPRESENTATION_CONTEXT('ctx','test'));
+#20=SHAPE_REPRESENTATION('part',(#1,#2,#6,#7,#9),#14);
+ENDSEC;
+END-ISO-10303-21;
+";
+    let g_step = import_geometry_bytes("extreme.stp", Path::new("extreme.stp"), extreme_step, LengthUnit::M).unwrap();
+    assert!(
+        !g_step.triangles_m.is_empty(),
+        "analytic PLANE must still tessellate when CARTESIAN_POINTs sit at +/-1e308"
+    );
+    let view_step = build_view_state(
+        &g_step,
+        ViewportRenderConfig { width: 64, height: 48, preset: ViewPreset::Iso, ssao: false, force_software: false },
+    );
+    view_step.validate().expect("STEP +/-1e308 view state must validate");
+}
+
+#[test]
+fn f4_and_l1_repl_handles_spaced_and_quoted_load_paths_and_rejects_trailing_garbage() {
+    let dir = TempDirGuard::new("repl-spaced-paths");
+    let spaced_dir = dir.path().join("folder with spaces");
+    fs::create_dir_all(&spaced_dir).unwrap();
+    let spaced_off = spaced_dir.join("my bracket part.off");
+    let off_bytes = b"OFF\n4 4 0\n0 0 0\n20 0 0\n0 20 0\n0 0 15\n3 0 1 2\n3 0 1 3\n3 1 2 3\n3 2 0 3\n";
+    fs::write(&spaced_off, off_bytes).unwrap();
+    let p = spaced_off.display();
+
+    let script = format!(
+        "\
+load \"{p}\"
+load \"{p}\" mm
+load '{p}' in
+load {p}
+load {p} mm
+load \"{p}\" badunit
+load \"{p}\" mm extra
+load \"{p}
+load {p} furlong
+load {p} mm extra
+theme dark bogus
+scale 150 bogus
+layout reviewer bogus
+status
+quit
+"
+    );
+    let mut out = Vec::new();
+    run_repl(Cursor::new(script.as_bytes()), &mut out).expect("REPL spaced path script must succeed");
+    let txt = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = txt.lines().collect();
+    assert_eq!(lines.len(), 15, "expected 15 REPL responses, got:\n{txt}");
+
+    // Lines 0..5: all 5 valid quoted & unquoted spaced-path loads succeed.
+    for (idx, line) in lines.iter().enumerate().take(5) {
+        assert!(
+            line.contains("\"ok\":true") && line.contains("\"format\":\"off\""),
+            "valid spaced load {idx} failed: {line}"
+        );
+    }
+    // Lines 5..13: invalid load args + L1 trailing garbage on theme/scale/layout return desktop.usage.
+    for (idx, line) in lines.iter().enumerate().skip(5).take(8) {
+        assert!(
+            line.contains("\"ok\":false") && line.contains("\"code\":\"desktop.usage\""),
+            "invalid command {idx} did not return desktop.usage: {line}"
+        );
+    }
+    // Recovery after all errors: status still reflects default Light/100/inspect.default & clean quit.
+    assert!(lines[13].contains("\"ok\":true") && lines[13].contains("\"theme\":\"light\""));
+    assert!(lines[14].contains("\"event\":\"bye\""));
+}
+
+#[test]
+fn m1_results_tsv_fails_fast_at_max_result_rows_and_m2_preserves_non_mm_pmi_units() {
+    // M1: TSV with MAX_RESULT_ROWS + 1 rows fails closed cleanly without overwriting existing rows.
+    let dir = TempDirGuard::new("m1-tsv-bound");
+    let over_tsv = dir.path().join("over_limit.tsv");
+    let mut buf = String::with_capacity(6 * 1024 * 1024);
+    buf.push_str(
+        "id\tballoon\tname\tnominal\tupper\tlower\tactual\tdeviation\tstatus\tuec\tunit\tdrf\tfeature\tnote\n",
+    );
+    for i in 1..=(fid_shell::MAX_RESULT_ROWS + 1) {
+        use std::fmt::Write as _;
+        let _ = writeln!(buf, "C{i}\t{i}\tDim {i}\t10.0\t0.1\t-0.1\t10.0\t0.0\tPass\t0\tmm\tA\tF1\t");
+    }
+    fs::write(&over_tsv, &buf).unwrap();
+
+    let mut session = DesktopSession::new().unwrap();
+    let err = session.load_results_tsv_file(&over_tsv).expect_err("100,001-row TSV MUST fail closed");
+    assert_eq!(err.code(), "desktop.import");
+    assert_eq!(err.exit_code(), 2);
+    assert!(err.to_string().contains("100000"), "error should report MAX_RESULT_ROWS bound: {err}");
+
+    // M2: AP242 STEP authored in inches preserves unit "in" in EvaluatedChar, ResultsPanel, records.json, and CSV label.
+    let inch_step = b"\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('synthetic AP242 inch PMI test'),'2;1');
+FILE_NAME('inch_bracket.stp','2026-12-28T00:00:00',('Antigravity'),('Metrology Maven'),'test','ASME Y14.5-2018 CAD','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('origin',(0.,0.,0.));
+#2=DIRECTION('z',(0.,0.,1.));
+#3=DIRECTION('x',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=PLANE('top',#4);
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#12=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#21=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);
+#22=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);
+#23=(CONVERSION_BASED_UNIT('INCH',#21)LENGTH_UNIT()NAMED_UNIT(#22));
+#13=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0001),#23,'distance_accuracy_value','synthetic');
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#13))GLOBAL_UNIT_ASSIGNED_CONTEXT((#23,#11,#12))REPRESENTATION_CONTEXT('ctx','synthetic'));
+#20=ADVANCED_BREP_SHAPE_REPRESENTATION('part',(#4),#14);
+#30=ADVANCED_FACE('top',(),#5,.T.);
+#40=PRODUCT_DEFINITION_SHAPE('shape','',$);
+#50=DOCUMENT('ref','ASME Y14.5-2018',$,$);
+#60=SHAPE_ASPECT('top face','',#40,.T.);
+#61=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#20,#30);
+#62=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0020),#23);
+#63=FLATNESS_TOLERANCE('flatness','',#62,#60);
+ENDSEC;
+END-ISO-10303-21;
+";
+    session.load_bytes("inch_bracket.stp", Path::new("inch_bracket.stp"), inch_step, LengthUnit::In).unwrap();
+    let insp = session.run_inspection().expect("inspect inch AP242 STEP");
+    assert_eq!(insp.characteristics.len(), 1);
+    assert_eq!(insp.characteristics[0].unit, "in", "AP242 inch unit must be preserved");
+    assert_eq!(insp.characteristics[0].upper_mm.as_deref(), Some("0.0020"));
+    assert!(
+        insp.characteristics[0].label.contains("(in)"),
+        "non-mm label must annotate unit: {}",
+        insp.characteristics[0].label
+    );
+    assert!(insp.form3_csv.contains("(in)"), "form3.csv must annotate non-mm unit:\n{}", insp.form3_csv);
+    let rec_txt = String::from_utf8(insp.records_json.clone()).unwrap();
+    assert!(rec_txt.contains("\"unit\":\"in\""), "records.json must carry unit:\"in\": {rec_txt}");
+    let panel = session.results_panel();
+    let guard = panel.lock().unwrap();
+    let row0 = guard.visible_row_at(0).expect("PMI row must be synced to ResultsPanel");
+    assert_eq!(row0.unit(), "in", "ResultsPanel ResultRow::unit must preserve 'in' instead of hardcoding 'mm'");
+    assert_eq!(row0.usl().map(|c| c.as_str()), Some("0.0020"));
 }

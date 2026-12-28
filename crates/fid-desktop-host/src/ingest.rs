@@ -445,7 +445,10 @@ fn extract_mesh(mesh: &Mesh) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
     (pts, tris)
 }
 
-fn span_max_from_points(points: &[[f64; 3]]) -> Option<f64> {
+const STEP_MIN_HALF_M: f64 = 0.020;
+const STEP_MAX_HALF_M: f64 = 1.0e6;
+
+fn half_span_max_from_points(points: &[[f64; 3]]) -> Option<f64> {
     if points.is_empty() {
         return None;
     }
@@ -465,7 +468,8 @@ fn span_max_from_points(points: &[[f64; 3]]) -> Option<f64> {
         }
     }
     if mn.iter().chain(&mx).all(|v| v.is_finite()) {
-        Some((mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]))
+        let half = (0.5 * mx[0] - 0.5 * mn[0]).max(0.5 * mx[1] - 0.5 * mn[1]).max(0.5 * mx[2] - 0.5 * mn[2]);
+        half.is_finite().then_some(half)
     } else {
         None
     }
@@ -481,7 +485,11 @@ fn sample_curve<C: fid_geo_nurbs::Curve>(c: &C, range: (f64, f64), steps: usize,
         if out.len() >= MAX_IMPORT_POINTS {
             break;
         }
-        let t = lo + (hi - lo) * (i as f64) / denom;
+        let a = (i as f64) / denom;
+        let t = lo * (1.0 - a) + hi * a;
+        if !t.is_finite() {
+            continue;
+        }
         if let Some(p) = c.eval(t, 0).ok().map(|d| d.p).filter(|p| p.iter().all(|v| v.is_finite())) {
             out.push(p);
         }
@@ -504,9 +512,17 @@ fn tessellate_surface_grid<S: fid_geo_nurbs::Surface>(
     let cols = nv + 1;
     let mut grid = vec![None; (nu + 1) * cols];
     for iu in 0..=nu {
-        let u = u0 + (u1 - u0) * (iu as f64) / (nu as f64);
+        let au = (iu as f64) / (nu as f64);
+        let u = u0 * (1.0 - au) + u1 * au;
+        if !u.is_finite() {
+            continue;
+        }
         for iv in 0..=nv {
-            let v = v0 + (v1 - v0) * (iv as f64) / (nv as f64);
+            let av = (iv as f64) / (nv as f64);
+            let v = v0 * (1.0 - av) + v1 * av;
+            if !v.is_finite() {
+                continue;
+            }
             grid[iu * cols + iv] = surf.eval(u, v, 0).ok().map(|d| d.p).filter(|p| p.iter().all(|c| c.is_finite()));
         }
     }
@@ -540,7 +556,8 @@ fn tessellate_step_geom(geom_map: &GeomMap) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]
         }
     }
 
-    let prelim_half = span_max_from_points(&points_m).map_or(0.020, |s| (s * 0.5).max(0.020));
+    let prelim_half =
+        half_span_max_from_points(&points_m).map_or(STEP_MIN_HALF_M, |h| h.clamp(STEP_MIN_HALF_M, STEP_MAX_HALF_M));
     for curve in geom_map.curves.values() {
         if points_m.len() >= MAX_IMPORT_POINTS {
             break;
@@ -564,7 +581,8 @@ fn tessellate_step_geom(geom_map: &GeomMap) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]
         }
     }
 
-    let half_m = span_max_from_points(&points_m).map_or(0.020, |s| (s * 0.5).max(0.020));
+    let half_m =
+        half_span_max_from_points(&points_m).map_or(STEP_MIN_HALF_M, |h| h.clamp(STEP_MIN_HALF_M, STEP_MAX_HALF_M));
     let mut triangles_m: Vec<[[f64; 3]; 3]> = Vec::new();
     for surface in geom_map.surfaces.values() {
         if triangles_m.len() >= MAX_IMPORT_POINTS {

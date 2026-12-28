@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use crate::error::DesktopError;
-use crate::ingest::ImportedGeometry;
+use crate::ingest::{GeometryFormat, ImportedGeometry};
 use fid_canon::digest_bytes;
 use fid_render::headless::{render_offscreen_with_effects, HeadlessError, Options, Renderer};
 use fid_render::shade::pbr::{apply_oklab_ssao, RenderEffects, SsaoOptions};
@@ -88,9 +88,50 @@ pub struct ViewportRenderOutput {
     pub elapsed_ms: f64,
 }
 
+fn norm_f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SceneCacheKey {
+    input_digest: Digest,
+    format: GeometryFormat,
+    bbox_min_bits: [u64; 3],
+    bbox_max_bits: [u64; 3],
+    point_count: usize,
+    triangle_count: usize,
+}
+
+impl SceneCacheKey {
+    fn from_geometry(geom: &ImportedGeometry) -> Self {
+        Self {
+            input_digest: geom.input_digest,
+            format: geom.format,
+            bbox_min_bits: geom.bbox_min.map(norm_f64_bits),
+            bbox_max_bits: geom.bbox_max.map(norm_f64_bits),
+            point_count: geom.points_m.len(),
+            triangle_count: geom.triangles_m.len(),
+        }
+    }
+}
+
+fn view_camera_hash(view: &ViewState) -> u64 {
+    let fov_y_rad = match view.camera.projection {
+        Projection::Perspective { fov_y_rad } => fov_y_rad,
+        Projection::Ortho { .. } => 42.0_f64.to_radians(),
+    };
+    let cam = CameraState { eye: view.camera.eye_m, target: view.camera.target_m, up: view.camera.up, fov_y_rad };
+    cam.hash()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RenderFrameKey {
     scene_digest: Digest,
+    camera_hash: u64,
     preset: ViewPreset,
     width: u32,
     height: u32,
@@ -104,7 +145,7 @@ struct RenderFrameKey {
 /// - A `fid-shell` [`FidRenderViewport`] backed by a [`SharedGpuContext`] shared with `DockHost`;
 /// - A lazy persistent [`Renderer`] (`PassCache`, `EdgeCache`, `FrameTargets`) reused across views,
 ///   SSAO toggles, and geometry reloads;
-/// - Cached `(input_digest, Scene, scene_digest)` and `(RenderFrameKey, ViewportRenderOutput)` so
+/// - Cached `(SceneCacheKey, Scene, scene_digest)` and `(RenderFrameKey, ViewportRenderOutput)` so
 ///   UI-only mutations (theme, scale, layout, panel filters, shell renders) incur **zero** 3D
 ///   re-renders (`render_3d_passes` delta == 0).
 pub struct DesktopViewportHost {
@@ -112,7 +153,7 @@ pub struct DesktopViewportHost {
     renderer: Option<Renderer>,
     renderer_probed: bool,
     renderer_force_software: bool,
-    cached_scene: Option<(Digest, Scene, Digest)>,
+    cached_scene: Option<(SceneCacheKey, Scene, Digest)>,
     cached_frame: Option<(RenderFrameKey, ViewportRenderOutput)>,
     last_render_size: Option<(u32, u32)>,
     streaming_epoch: u64,
@@ -158,14 +199,15 @@ impl DesktopViewportHost {
 
     /// Ensures the presentation [`Scene`] and its canonical [`Digest`] are cached for `geom`.
     pub fn ensure_scene(&mut self, geom: &ImportedGeometry) -> (&Scene, Digest) {
-        if self.cached_scene.as_ref().is_some_and(|(d, _, _)| *d != geom.input_digest) {
+        let key = SceneCacheKey::from_geometry(geom);
+        if self.cached_scene.as_ref().is_some_and(|(k, _, _)| *k != key) {
             self.cached_scene = None;
         }
         let (_, scene, digest) = self.cached_scene.get_or_insert_with(|| {
             let scene = build_scene(geom);
             let digest = scene.digest();
             self.scene_builds = self.scene_builds.saturating_add(1);
-            (geom.input_digest, scene, digest)
+            (key, scene, digest)
         });
         (scene, *digest)
     }
@@ -174,14 +216,9 @@ impl DesktopViewportHost {
     pub fn cache_state_for(&mut self, geom: &ImportedGeometry, cfg: ViewportRenderConfig) -> ViewportCacheState {
         let (_, scene_digest) = self.ensure_scene(geom);
         let view = build_view_state(geom, cfg);
-        let fov_y_rad = match view.camera.projection {
-            Projection::Perspective { fov_y_rad } => fov_y_rad,
-            Projection::Ortho { .. } => 42.0_f64.to_radians(),
-        };
-        let cam = CameraState { eye: view.camera.eye_m, target: view.camera.target_m, up: view.camera.up, fov_y_rad };
         ViewportCacheState {
             scene_digest: scene_digest.to_bytes(),
-            camera_hash: cam.hash(),
+            camera_hash: view_camera_hash(&view),
             streaming_epoch: self.streaming_epoch,
             physical_size: (cfg.width, cfg.height),
         }
@@ -195,8 +232,11 @@ impl DesktopViewportHost {
     ) -> Result<ViewportRenderOutput, DesktopError> {
         validate_viewport_bounds(cfg.width, cfg.height)?;
         let (_, scene_digest) = self.ensure_scene(geom);
+        let view = build_view_state(geom, cfg);
+        let camera_hash = view_camera_hash(&view);
         let key = RenderFrameKey {
             scene_digest,
+            camera_hash,
             preset: cfg.preset,
             width: cfg.width,
             height: cfg.height,
@@ -222,6 +262,7 @@ impl DesktopViewportHost {
                     return Err(DesktopError::Render(format!("fid-render init failed: {other:?}")));
                 }
             }
+            self.last_render_size = None;
             self.renderer_probed = true;
             self.renderer_force_software = cfg.force_software;
         }
@@ -229,19 +270,20 @@ impl DesktopViewportHost {
         let Some((_, scene, _)) = self.cached_scene.as_ref() else {
             return Err(DesktopError::Render("cached presentation scene missing".to_string()));
         };
-        let view = build_view_state(geom, cfg);
         let size = [cfg.width, cfg.height];
         let effects =
             RenderEffects { ssao: if cfg.ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
         let opts = Options { force_software: cfg.force_software, ..Options::default() };
 
         let (backend, rgba) = match self.renderer.as_mut() {
-            Some(renderer) => {
-                let img = renderer
-                    .render_with_effects(scene, &view, size, opts, effects)
-                    .map_err(|e| DesktopError::Render(format!("fid-render failed: {e:?}")))?;
-                ("fid-render(wgpu)".to_string(), img.rgba)
-            }
+            Some(renderer) => match renderer.render_with_effects(scene, &view, size, opts, effects) {
+                Ok(img) => ("fid-render(wgpu)".to_string(), img.rgba),
+                Err(HeadlessError::MeshTooLarge) => {
+                    let final_rgba = render_oracle_rgba(scene, &view, size, cfg.ssao)?;
+                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba)
+                }
+                Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
+            },
             None => {
                 let final_rgba = render_oracle_rgba(scene, &view, size, cfg.ssao)?;
                 ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba)
@@ -362,6 +404,33 @@ fn finish_render_output(
     })
 }
 
+fn compute_triangle_normal(tri: &[[f64; 3]; 3]) -> [f64; 3] {
+    let mut e1 = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
+    let mut e2 = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
+    if !e1.iter().all(|v| v.is_finite()) {
+        e1 = [0.5 * tri[1][0] - 0.5 * tri[0][0], 0.5 * tri[1][1] - 0.5 * tri[0][1], 0.5 * tri[1][2] - 0.5 * tri[0][2]];
+    }
+    if !e2.iter().all(|v| v.is_finite()) {
+        e2 = [0.5 * tri[2][0] - 0.5 * tri[0][0], 0.5 * tri[2][1] - 0.5 * tri[0][1], 0.5 * tri[2][2] - 0.5 * tri[0][2]];
+    }
+    let s1 = e1[0].abs().max(e1[1].abs()).max(e1[2].abs());
+    let s2 = e2[0].abs().max(e2[1].abs()).max(e2[2].abs());
+    if !s1.is_finite() || !s2.is_finite() || s1 <= 0.0 || s2 <= 0.0 {
+        return [0.0, 0.0, 1.0];
+    }
+    let u1 = [e1[0] / s1, e1[1] / s1, e1[2] / s1];
+    let u2 = [e2[0] / s2, e2[1] / s2, e2[2] / s2];
+    let nx = u1[1] * u2[2] - u1[2] * u2[1];
+    let ny = u1[2] * u2[0] - u1[0] * u2[2];
+    let nz = u1[0] * u2[1] - u1[1] * u2[0];
+    let len = (nx * nx + ny * ny + nz * nz).sqrt();
+    if len.is_finite() && len > 1e-18 {
+        [nx / len, ny / len, nz / len]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
 /// Builds a `fid-view-state` presentation `Scene` from imported geometry.
 pub fn build_scene(geom: &ImportedGeometry) -> Scene {
     let mut scene = Scene::default();
@@ -371,13 +440,7 @@ pub fn build_scene(geom: &ImportedGeometry) -> Scene {
         let mut triangles = Vec::with_capacity(geom.triangles_m.len());
         let entity = Uuid::from_bytes([0x4d, 0x4d, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
         for (ti, tri) in geom.triangles_m.iter().enumerate() {
-            let e1 = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
-            let e2 = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
-            let nx = e1[1] * e2[2] - e1[2] * e2[1];
-            let ny = e1[2] * e2[0] - e1[0] * e2[2];
-            let nz = e1[0] * e2[1] - e1[1] * e2[0];
-            let len = (nx * nx + ny * ny + nz * nz).sqrt();
-            let normal = if len > 1e-18 { [nx / len, ny / len, nz / len] } else { [0.0, 0.0, 1.0] };
+            let normal = compute_triangle_normal(tri);
             let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
             for p in tri {
                 vertices.push(Vertex::at(*p, normal));
@@ -401,10 +464,11 @@ pub fn build_scene(geom: &ImportedGeometry) -> Scene {
     if !geom.points_m.is_empty() {
         let entity = Uuid::from_bytes([0x4d, 0x4d, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
         let stride = (geom.points_m.len() / 50_000).max(1);
-        let z_span = (geom.bbox_max[2] - geom.bbox_min[2]).max(1e-9);
+        let z_half = (0.5 * geom.bbox_max[2] - 0.5 * geom.bbox_min[2]).max(0.5e-9);
         let mut sprites = Vec::with_capacity(geom.points_m.len() / stride + 1);
         for (idx, p) in geom.points_m.iter().enumerate().step_by(stride) {
-            let t = ((p[2] - geom.bbox_min[2]) / z_span).clamp(0.0, 1.0) as f32;
+            let raw_t = if z_half.is_finite() { (0.5 * p[2] - 0.5 * geom.bbox_min[2]) / z_half } else { 0.5 };
+            let t = if raw_t.is_finite() { raw_t.clamp(0.0, 1.0) as f32 } else { 0.5 };
             let colour = [0.12 + 0.72 * t, 0.68 - 0.35 * (t - 0.5).abs(), 0.85 - 0.65 * t];
             sprites.push(Sprite {
                 id: [2, u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX)],
@@ -421,15 +485,22 @@ pub fn build_scene(geom: &ImportedGeometry) -> Scene {
 
 /// Builds an auto-framed `ViewState` centered on the geometry bounding box.
 pub fn build_view_state(geom: &ImportedGeometry, cfg: ViewportRenderConfig) -> ViewState {
-    let center = [
-        0.5 * (geom.bbox_min[0] + geom.bbox_max[0]),
-        0.5 * (geom.bbox_min[1] + geom.bbox_max[1]),
-        0.5 * (geom.bbox_min[2] + geom.bbox_max[2]),
+    // Keep radius <= 1e30 m so `far_m = 6.6 * radius` remains strictly finite in both f64 and f32 GPU uniforms.
+    const MAX_CAMERA_RADIUS_M: f64 = 1.0e30;
+    let raw_center = [
+        0.5 * geom.bbox_min[0] + 0.5 * geom.bbox_max[0],
+        0.5 * geom.bbox_min[1] + 0.5 * geom.bbox_max[1],
+        0.5 * geom.bbox_min[2] + 0.5 * geom.bbox_max[2],
     ];
-    let dx = geom.bbox_max[0] - geom.bbox_min[0];
-    let dy = geom.bbox_max[1] - geom.bbox_min[1];
-    let dz = geom.bbox_max[2] - geom.bbox_min[2];
-    let radius = (0.5 * (dx * dx + dy * dy + dz * dz).sqrt()).max(0.005);
+    let mut target_m = if raw_center.iter().all(|v| v.is_finite()) { raw_center } else { [0.0; 3] };
+    let half_d = [
+        0.5 * geom.bbox_max[0] - 0.5 * geom.bbox_min[0],
+        0.5 * geom.bbox_max[1] - 0.5 * geom.bbox_min[1],
+        0.5 * geom.bbox_max[2] - 0.5 * geom.bbox_min[2],
+    ];
+    let raw_radius = half_d[0].hypot(half_d[1]).hypot(half_d[2]);
+    let radius =
+        if raw_radius.is_finite() { raw_radius.clamp(0.005, MAX_CAMERA_RADIUS_M) } else { MAX_CAMERA_RADIUS_M };
     let dist = radius * 2.6;
 
     let (dir, up): ([f64; 3], [f64; 3]) = match cfg.preset {
@@ -438,17 +509,40 @@ pub fn build_view_state(geom: &ImportedGeometry, cfg: ViewportRenderConfig) -> V
         ViewPreset::Front => ([0.0, -1.0, 0.08], [0.0, 0.0, 1.0]),
         ViewPreset::Side => ([1.0, 0.0, 0.08], [0.0, 0.0, 1.0]),
     };
-    let dlen = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    let eye_m = [center[0] + dist * dir[0] / dlen, center[1] + dist * dir[1] / dlen, center[2] + dist * dir[2] / dlen];
+    let dlen = dir[0].hypot(dir[1]).hypot(dir[2]);
+    let offset = [dist * dir[0] / dlen, dist * dir[1] / dlen, dist * dir[2] / dlen];
+    let mut eye_m = [target_m[0] + offset[0], target_m[1] + offset[1], target_m[2] + offset[2]];
+
+    let view_ok = |eye: [f64; 3], tgt: [f64; 3]| -> bool {
+        if !eye.iter().all(|v| v.is_finite()) || !tgt.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let d = [tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]];
+        let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if !d.iter().all(|v| v.is_finite()) || !d2.is_finite() || d2 <= 0.0 {
+            return false;
+        }
+        let c = [up[1] * d[2] - up[2] * d[1], up[2] * d[0] - up[0] * d[2], up[0] * d[1] - up[1] * d[0]];
+        let c2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+        let u2 = up[0] * up[0] + up[1] * up[1] + up[2] * up[2];
+        c2.is_finite() && c2 > 1e-10 * u2 * d2
+    };
+    if !view_ok(eye_m, target_m) {
+        target_m = [0.0, 0.0, 0.0];
+        eye_m = offset;
+    }
+
+    let near_m = (dist - radius * 1.15).max(dist * 0.25).max(1e-5);
+    let far_m = (dist + radius * 4.0).max(near_m * 2.0);
     ViewState {
         schema: SCHEMA_VERSION,
         camera: Camera {
             eye_m,
-            target_m: center,
+            target_m,
             up,
             projection: Projection::Perspective { fov_y_rad: 42.0_f64.to_radians() },
-            near_m: (dist - radius * 1.15).max(dist * 0.25).max(1e-5),
-            far_m: dist + radius * 4.0,
+            near_m,
+            far_m,
         },
         viewport: Viewport { width_px: cfg.width, height_px: cfg.height },
         clips: Vec::new(),
@@ -482,6 +576,10 @@ pub fn render_viewport(
         Err(HeadlessError::NoAdapter) => {
             let final_rgba = render_oracle_rgba(&scene, &view, size, cfg.ssao)?;
             ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba)
+        }
+        Err(HeadlessError::MeshTooLarge) => {
+            let final_rgba = render_oracle_rgba(&scene, &view, size, cfg.ssao)?;
+            ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba)
         }
         Err(other) => return Err(DesktopError::Render(format!("fid-render failed: {other:?}"))),
     };
