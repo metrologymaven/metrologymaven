@@ -462,21 +462,29 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
         let cmd = parts[0];
         let resp = match cmd {
             "quit" | "exit" => {
-                let mut obj = BTreeMap::new();
-                obj.insert("ok".to_string(), CValue::Bool(true));
-                obj.insert("event".to_string(), CValue::Str("bye".to_string()));
-                write_cvalue_line(out, &CValue::Obj(obj))?;
-                break;
+                if parts.len() != 1 {
+                    err_cv("desktop.usage", &format!("usage: {cmd}"))
+                } else {
+                    let mut obj = BTreeMap::new();
+                    obj.insert("ok".to_string(), CValue::Bool(true));
+                    obj.insert("event".to_string(), CValue::Str("bye".to_string()));
+                    write_cvalue_line(out, &CValue::Obj(obj))?;
+                    break;
+                }
             }
             "status" => {
-                let mut obj = BTreeMap::new();
-                obj.insert("ok".to_string(), CValue::Bool(true));
-                obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
-                obj.insert("theme".to_string(), CValue::Str(session.active_theme().as_str().to_string()));
-                obj.insert("scale_pct".to_string(), CValue::I64(i64::from(session.ui_scale().percent())));
-                obj.insert("layout".to_string(), CValue::Str(session.active_layout_id().to_string()));
-                obj.insert("has_inspection".to_string(), CValue::Bool(session.last_inspection().is_some()));
-                CValue::Obj(obj)
+                if parts.len() != 1 {
+                    err_cv("desktop.usage", "usage: status")
+                } else {
+                    let mut obj = BTreeMap::new();
+                    obj.insert("ok".to_string(), CValue::Bool(true));
+                    obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
+                    obj.insert("theme".to_string(), CValue::Str(session.active_theme().as_str().to_string()));
+                    obj.insert("scale_pct".to_string(), CValue::I64(i64::from(session.ui_scale().percent())));
+                    obj.insert("layout".to_string(), CValue::Str(session.active_layout_id().to_string()));
+                    obj.insert("has_inspection".to_string(), CValue::Bool(session.last_inspection().is_some()));
+                    CValue::Obj(obj)
+                }
             }
             "theme" => match parts.as_slice() {
                 ["theme", raw_theme] => match parse_theme(raw_theme) {
@@ -555,29 +563,42 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
                 }
             }
             "demo" => {
-                session.load_demo();
-                ok_kv("geometry", &session.geometry().label)
-            }
-            "inspect" => match session.run_inspection() {
-                Ok(insp) => {
-                    let mut obj = BTreeMap::new();
-                    obj.insert("ok".to_string(), CValue::Bool(true));
-                    obj.insert("overall_conforms".to_string(), CValue::Bool(insp.overall_conforms));
-                    obj.insert("package_digest".to_string(), CValue::Str(insp.package_digest.as_str().to_string()));
-                    obj.insert(
-                        "verified_members".to_string(),
-                        CValue::I64(i64::try_from(insp.verified_members).unwrap_or(0)),
-                    );
-                    if let Some(d) = insp.pmi_plan_digest {
-                        obj.insert("pmi_plan_digest".to_string(), CValue::Str(d.as_str().to_string()));
-                    }
-                    if let Some(status) = &insp.pmi_proposed_status {
-                        obj.insert("pmi_proposed_status".to_string(), CValue::Str(status.clone()));
-                    }
-                    CValue::Obj(obj)
+                if parts.len() != 1 {
+                    err_cv("desktop.usage", "usage: demo")
+                } else {
+                    session.load_demo();
+                    ok_kv("geometry", &session.geometry().label)
                 }
-                Err(e) => err_cv(e.code(), &e.to_string()),
-            },
+            }
+            "inspect" => {
+                if parts.len() != 1 {
+                    err_cv("desktop.usage", "usage: inspect")
+                } else {
+                    match session.run_inspection() {
+                        Ok(insp) => {
+                            let mut obj = BTreeMap::new();
+                            obj.insert("ok".to_string(), CValue::Bool(true));
+                            obj.insert("overall_conforms".to_string(), CValue::Bool(insp.overall_conforms));
+                            obj.insert(
+                                "package_digest".to_string(),
+                                CValue::Str(insp.package_digest.as_str().to_string()),
+                            );
+                            obj.insert(
+                                "verified_members".to_string(),
+                                CValue::I64(i64::try_from(insp.verified_members).unwrap_or(0)),
+                            );
+                            if let Some(d) = insp.pmi_plan_digest {
+                                obj.insert("pmi_plan_digest".to_string(), CValue::Str(d.as_str().to_string()));
+                            }
+                            if let Some(status) = &insp.pmi_proposed_status {
+                                obj.insert("pmi_proposed_status".to_string(), CValue::Str(status.clone()));
+                            }
+                            CValue::Obj(obj)
+                        }
+                        Err(e) => err_cv(e.code(), &e.to_string()),
+                    }
+                }
+            }
             other => err_cv("desktop.usage", &format!("unknown REPL command '{other}'")),
         };
         write_cvalue_line(out, &resp)?;

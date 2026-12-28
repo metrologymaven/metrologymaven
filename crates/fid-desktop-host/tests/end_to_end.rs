@@ -1595,3 +1595,334 @@ END-ISO-10303-21;
     assert_eq!(row0.unit(), "in", "ResultsPanel ResultRow::unit must preserve 'in' instead of hardcoding 'mm'");
     assert_eq!(row0.usl().map(|c| c.as_str()), Some("0.0020"));
 }
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Builds a valid uncompressed (method 0 / STORE) ZIP container with accurate CRC-32 so member
+/// tamper tests exercise manifest/statement binding rather than tripping ZIP CRC-32 checks.
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let name_b = name.as_bytes();
+        let name_len = u16::try_from(name_b.len()).unwrap();
+        let crc = crc32_ieee(data);
+        let size = u32::try_from(data.len()).unwrap();
+        let offset = u32::try_from(out.len()).unwrap();
+
+        // Local file header (30 bytes + name + data).
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        out.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        out.extend_from_slice(&0x0000u16.to_le_bytes()); // DOS time
+        out.extend_from_slice(&0x0021u16.to_le_bytes()); // DOS date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+
+        // Central directory header (46 bytes + name).
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&((3u16 << 8) | 45u16).to_le_bytes()); // Unix 4.5
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        central.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        central.extend_from_slice(&0x0000u16.to_le_bytes()); // DOS time
+        central.extend_from_slice(&0x0021u16.to_le_bytes()); // DOS date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&(0o100_644u32 << 16).to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(entries.len()).unwrap();
+    out.extend_from_slice(&central);
+
+    // End of central directory record (22 bytes).
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn w3_f1_verify_rejects_member_level_tampers_and_forged_or_corrupt_statement() {
+    use fid_pkg::reader::PackageReader;
+
+    let mut session = DesktopSession::new().unwrap();
+    let insp = session.run_inspection().expect("demo inspection must succeed");
+
+    // Extract every member from the genuine Result Package via PackageReader.
+    let mut reader = PackageReader::open(Cursor::new(insp.package_bytes.as_slice())).unwrap();
+    let entry_names: Vec<String> = reader.entry_names().into_iter().map(str::to_string).collect();
+    let mut base_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(entry_names.len());
+    for name in &entry_names {
+        let bytes = reader.read_member(name, 16 * 1024 * 1024).unwrap().unwrap();
+        base_entries.push((name.clone(), bytes));
+    }
+
+    let repack = |entries: &[(String, Vec<u8>)]| -> Vec<u8> {
+        let refs: Vec<(&str, &[u8])> = entries.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+        build_stored_zip(&refs)
+    };
+
+    // Baseline sanity check: untampered repacked ZIP verifies cleanly via API and CLI.
+    let dir = TempDirGuard::new("w3-f1-tamper");
+    let valid_zip = repack(&base_entries);
+    let (members, _) = verify_package_bytes(&valid_zip).expect("untampered repacked ZIP must verify");
+    assert_eq!(members, 2);
+    let valid_path = dir.path().join("valid_repacked.zip");
+    fs::write(&valid_path, &valid_zip).unwrap();
+    let mut vbuf = Vec::new();
+    dispatch_cli(&["verify".to_string(), valid_path.display().to_string(), "--json".to_string()], &mut vbuf)
+        .expect("CLI verify on untampered repacked ZIP must succeed");
+    assert!(String::from_utf8(vbuf).unwrap().contains("\"status\":\"VERIFIED\""));
+
+    let assert_rejected = |case: &str, bad_zip: Vec<u8>| {
+        let api_err = match verify_package_bytes(&bad_zip) {
+            Ok(v) => panic!("verify_package_bytes MUST reject tampered case {case}, got Ok({v:?})"),
+            Err(e) => e,
+        };
+        assert_eq!(api_err.code(), "desktop.package", "{case}: {api_err}");
+        assert_eq!(api_err.exit_code(), 1, "{case}: {api_err}");
+
+        let bad_path = dir.path().join(format!("{case}.zip"));
+        fs::write(&bad_path, &bad_zip).unwrap();
+        let cli_err = match dispatch_cli(
+            &["verify".to_string(), bad_path.display().to_string(), "--json".to_string()],
+            &mut Vec::new(),
+        ) {
+            Ok(()) => panic!("CLI verify MUST reject tampered case {case}"),
+            Err(e) => e,
+        };
+        assert_eq!(cli_err.code(), "desktop.package", "{case}: {cli_err}");
+        assert_eq!(cli_err.exit_code(), 1, "{case}: {cli_err}");
+    };
+
+    // 1. Member-level 1-bit flip in `results/form3.csv` (valid ZIP CRC-32).
+    {
+        let mut entries = base_entries.clone();
+        let (_, body) = entries.iter_mut().find(|(n, _)| n == "results/form3.csv").unwrap();
+        let idx = body.len() / 2;
+        body[idx] ^= 0x01;
+        assert_rejected("flip_form3_csv", repack(&entries));
+    }
+
+    // 2. Member-level 1-bit flip in `manifest.json` (valid ZIP CRC-32).
+    {
+        let mut entries = base_entries.clone();
+        let (_, body) = entries.iter_mut().find(|(n, _)| n == "manifest.json").unwrap();
+        let key = b"\"sha256\":\"";
+        let pos = body.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+        body[pos] = if body[pos] == b'0' { b'1' } else { b'0' };
+        assert_rejected("flip_manifest_json", repack(&entries));
+    }
+
+    // 3. Member-level 1-bit flip in `statement.json` `subject[0].digest.sha256` (valid ZIP CRC-32).
+    {
+        let mut entries = base_entries.clone();
+        let (_, body) = entries.iter_mut().find(|(n, _)| n == "statement.json").unwrap();
+        let key = b"\"subject\":[";
+        let subj_start = body.windows(key.len()).position(|w| w == key).unwrap();
+        let sha_key = b"\"sha256\":\"";
+        let rel = body[subj_start..].windows(sha_key.len()).position(|w| w == sha_key).unwrap();
+        let pos = subj_start + rel + sha_key.len();
+        body[pos] ^= 0x01;
+        assert_rejected("flip_statement_subject_digest", repack(&entries));
+    }
+
+    // 4. Member-level 1-bit flip in `statement.json` `predicate.manifest_sha256` (valid ZIP CRC-32).
+    {
+        let mut entries = base_entries.clone();
+        let (_, body) = entries.iter_mut().find(|(n, _)| n == "statement.json").unwrap();
+        let key = b"\"manifest_sha256\":\"";
+        let pos = body.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+        body[pos] ^= 0x01;
+        assert_rejected("flip_statement_manifest_digest", repack(&entries));
+    }
+
+    // 5. Corrupt non-JSON payload in `statement.json` (valid ZIP CRC-32).
+    {
+        let mut entries = base_entries.clone();
+        let (_, body) = entries.iter_mut().find(|(n, _)| n == "statement.json").unwrap();
+        *body = b"COMPLETELY BOGUS NOT JSON AT ALL".to_vec();
+        assert_rejected("corrupt_non_json_statement", repack(&entries));
+    }
+
+    // 6. Stripped `statement.json` on a signed package (signature entry present, statement absent).
+    {
+        let mut entries: Vec<(String, Vec<u8>)> =
+            base_entries.iter().filter(|(n, _)| n != "statement.json").cloned().collect();
+        entries.push(("signatures/0.dsse.json".to_string(), b"{}".to_vec()));
+        assert_rejected("signed_missing_statement", repack(&entries));
+    }
+}
+
+#[test]
+fn w3_f2_extreme_finite_coordinates_kernel_format_without_inf_or_nan() {
+    let cases = [
+        ("sym_1e307.off", b"OFF\n3 1 0\n-1e307 0 -1e307\n1e307 0 1e307\n0 1e307 0\n3 0 1 2\n".as_slice()),
+        ("tri_1e306.off", b"OFF\n3 1 0\n0 0 0\n1e306 0 0\n0 1e306 0\n3 0 1 2\n".as_slice()),
+        ("asym_1e307.off", b"OFF\n3 1 0\n0 0 0\n1e307 0 0\n0 1e307 1e307\n3 0 1 2\n".as_slice()),
+    ];
+
+    let dir = TempDirGuard::new("w3-f2-extreme");
+    for (name, off_bytes) in cases {
+        let mut session = DesktopSession::new().unwrap();
+        session.load_bytes(name, Path::new(name), off_bytes, LengthUnit::M).unwrap();
+        let insp = session.run_inspection().unwrap_or_else(|e| panic!("run_inspection must succeed on {name}: {e}"));
+
+        let rec_txt = String::from_utf8(insp.records_json.clone()).unwrap();
+        let rec_lower = rec_txt.to_ascii_lowercase();
+        let csv_lower = insp.form3_csv.to_ascii_lowercase();
+        assert!(!rec_lower.contains("inf") && !rec_lower.contains("nan"), "{name} leaked inf/nan in records.json");
+        assert!(!csv_lower.contains("inf") && !csv_lower.contains("nan"), "{name} leaked inf/nan in form3.csv");
+        for c in &insp.characteristics {
+            assert!(
+                !c.nominal_mm.to_ascii_lowercase().contains("inf")
+                    && !c.nominal_mm.to_ascii_lowercase().contains("nan"),
+                "{name} {} nominal_mm non-finite: {}",
+                c.id,
+                c.nominal_mm
+            );
+            assert!(
+                !c.measured_mm.to_ascii_lowercase().contains("inf")
+                    && !c.measured_mm.to_ascii_lowercase().contains("nan"),
+                "{name} {} measured_mm non-finite: {}",
+                c.id,
+                c.measured_mm
+            );
+            if c.id.starts_with("ENV-") {
+                assert_eq!(c.nominal_mm, c.measured_mm, "{name} {} nominal_mm must match measured_mm", c.id);
+            }
+        }
+        // Emitted Result Package must pass strict verify_package_bytes (including statement binding).
+        let (verified_members, _) =
+            verify_package_bytes(&insp.package_bytes).unwrap_or_else(|e| panic!("{name} package must verify: {e}"));
+        assert_eq!(verified_members, 2);
+
+        // ResultsPanel sync & TSV copy must never panic or leak inf/nan on extreme decimal strings.
+        let panel = session.results_panel();
+        let guard = panel.lock().unwrap();
+        assert_eq!(guard.visible_rows().count(), insp.characteristics.len());
+        let panel_tsv =
+            guard.copy_tsv(false, fid_shell::CatalogUiText::bundled_english_arc().as_ref()).to_ascii_lowercase();
+        assert!(!panel_tsv.contains("inf") && !panel_tsv.contains("nan"), "{name} panel TSV leaked inf/nan");
+        drop(guard);
+
+        // Exercise full CLI `inspect` + `verify` end-to-end on disk as well.
+        let in_path = dir.path().join(name);
+        let out_dir = dir.path().join(format!("out-{name}"));
+        fs::write(&in_path, off_bytes).unwrap();
+        let mut ibuf = Vec::new();
+        dispatch_cli(
+            &[
+                "inspect".to_string(),
+                "--input".to_string(),
+                in_path.display().to_string(),
+                "--unit".to_string(),
+                "m".to_string(),
+                "--out".to_string(),
+                out_dir.display().to_string(),
+                "--size".to_string(),
+                "64x48".to_string(),
+                "--json".to_string(),
+            ],
+            &mut ibuf,
+        )
+        .unwrap_or_else(|e| panic!("CLI inspect must succeed on {name}: {e}"));
+        let disk_rec = fs::read_to_string(out_dir.join("records.json")).unwrap().to_ascii_lowercase();
+        let disk_csv = fs::read_to_string(out_dir.join("form3.csv")).unwrap().to_ascii_lowercase();
+        assert!(!disk_rec.contains("inf") && !disk_rec.contains("nan"));
+        assert!(!disk_csv.contains("inf") && !disk_csv.contains("nan"));
+
+        let mut vbuf = Vec::new();
+        dispatch_cli(
+            &["verify".to_string(), out_dir.join("result-package.zip").display().to_string(), "--json".to_string()],
+            &mut vbuf,
+        )
+        .unwrap_or_else(|e| panic!("CLI verify must succeed on {name}: {e}"));
+        assert!(String::from_utf8(vbuf).unwrap().contains("\"status\":\"VERIFIED\""));
+    }
+
+    // Overflowing span (`1e308 - (-1e308) = +inf`) must fail closed with DesktopError::Metrology
+    // (exit 2) and write zero partial output files.
+    let overflow_off = dir.path().join("sym_1e308.off");
+    let overflow_out = dir.path().join("out-overflow");
+    fs::write(&overflow_off, b"OFF\n3 1 0\n-1e308 0 -1e308\n1e308 0 1e308\n0 1e308 0\n3 0 1 2\n").unwrap();
+    let err = dispatch_cli(
+        &[
+            "inspect".to_string(),
+            "--input".to_string(),
+            overflow_off.display().to_string(),
+            "--unit".to_string(),
+            "m".to_string(),
+            "--out".to_string(),
+            overflow_out.display().to_string(),
+            "--size".to_string(),
+            "64x48".to_string(),
+            "--json".to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("non-finite span must fail closed");
+    assert_eq!(err.code(), "desktop.metrology");
+    assert_eq!(err.exit_code(), 2);
+    assert!(!overflow_out.exists(), "failed inspection must leave zero partial output files");
+}
+
+#[test]
+fn w3_l2_repl_zero_arg_commands_reject_trailing_tokens() {
+    let script = "\
+status extra
+demo extra
+inspect extra
+quit extra
+exit extra
+status
+quit
+";
+    let mut out = Vec::new();
+    run_repl(Cursor::new(script.as_bytes()), &mut out).expect("REPL script must succeed");
+    let txt = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = txt.lines().collect();
+    assert_eq!(lines.len(), 7, "expected 7 REPL responses (quit/exit extra must not exit), got:\n{txt}");
+
+    for (idx, cmd) in ["status extra", "demo extra", "inspect extra", "quit extra", "exit extra"].iter().enumerate() {
+        assert!(
+            lines[idx].contains("\"ok\":false") && lines[idx].contains("\"code\":\"desktop.usage\""),
+            "REPL `{cmd}` must return ok:false desktop.usage, got: {}",
+            lines[idx]
+        );
+    }
+    assert!(lines[5].contains("\"ok\":true") && lines[5].contains("\"has_inspection\":false"), "{}", lines[5]);
+    assert!(lines[6].contains("\"ok\":true") && lines[6].contains("\"event\":\"bye\""), "{}", lines[6]);
+}

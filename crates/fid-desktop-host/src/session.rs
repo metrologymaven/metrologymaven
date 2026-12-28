@@ -845,9 +845,8 @@ impl DesktopSession {
         };
         let built =
             build_package(&pkg_input).map_err(|e| DesktopError::Package(format!("build_package failed: {e}")))?;
-        let verified_members = PackageReader::verify_bytes(&built.container)
+        let (verified_members, package_digest) = verify_package_bytes(&built.container)
             .map_err(|e| DesktopError::Package(format!("self-verify failed: {e}")))?;
-        let package_digest = sha256_digest(&built.container);
 
         let out = InspectionOutput {
             geometry_label: geom.label.clone(),
@@ -946,10 +945,36 @@ impl DesktopSession {
     }
 }
 
-/// Offline fail-closed Result Package ZIP verification (`fid-pkg`).
+/// Offline fail-closed Result Package ZIP verification (`fid-pkg`), including canonical
+/// `statement.json` -> `manifest.json` attestation binding (`T2-D3B-03`).
 pub fn verify_package_bytes(zip_bytes: &[u8]) -> Result<(usize, Digest), DesktopError> {
-    let members = PackageReader::verify_bytes(zip_bytes)
+    let mut reader = PackageReader::open(std::io::Cursor::new(zip_bytes))
         .map_err(|e| DesktopError::Package(format!("package verification failed: {e}")))?;
+    reader.verify_all().map_err(|e| DesktopError::Package(format!("package verification failed: {e}")))?;
+    match reader
+        .statement_is_for_manifest()
+        .map_err(|e| DesktopError::Package(format!("statement verification failed: {e}")))?
+    {
+        Some(true) => {}
+        Some(false) => {
+            return Err(DesktopError::Package(
+                "package verification failed: statement.json does not match manifest.json".to_string(),
+            ));
+        }
+        None => {
+            if reader.has_statement() {
+                return Err(DesktopError::Package(
+                    "package verification failed: statement.json present but could not be verified".to_string(),
+                ));
+            }
+            if reader.signature_count() > 0 {
+                return Err(DesktopError::Package(
+                    "package verification failed: signed package is missing statement.json".to_string(),
+                ));
+            }
+        }
+    }
+    let members = reader.manifest().members.len();
     Ok((members, sha256_digest(zip_bytes)))
 }
 
@@ -1278,14 +1303,35 @@ fn eval_length_char(
     lower_m: Option<f64>,
     upper_m: Option<f64>,
 ) -> Result<EvaluatedChar, DesktopError> {
+    if !value_m.is_finite()
+        || !nominal_m.is_finite()
+        || lower_m.is_some_and(|v| !v.is_finite())
+        || upper_m.is_some_and(|v| !v.is_finite())
+    {
+        return Err(DesktopError::Metrology(format!("non-finite length value for characteristic '{id}'")));
+    }
+    let limit_m_spec = FormatSpec {
+        formatter: FormatterId::LENGTH_V1,
+        unit: Unit::M,
+        precision: Precision::Decimals(9),
+        limits: None,
+    };
     let lower_dec = lower_m
-        .map(|v| Decimal::parse(&format!("{v:.9}")))
-        .transpose()
-        .map_err(|e| DesktopError::Metrology(format!("lower decimal: {e}")))?;
+        .map(|v| {
+            let s = fmt_kernel(v, &limit_m_spec)
+                .map_err(|e| DesktopError::Metrology(format!("lower fmt.length@1: {e}")))?
+                .value;
+            Decimal::parse(&s).map_err(|e| DesktopError::Metrology(format!("lower decimal: {e}")))
+        })
+        .transpose()?;
     let upper_dec = upper_m
-        .map(|v| Decimal::parse(&format!("{v:.9}")))
-        .transpose()
-        .map_err(|e| DesktopError::Metrology(format!("upper decimal: {e}")))?;
+        .map(|v| {
+            let s = fmt_kernel(v, &limit_m_spec)
+                .map_err(|e| DesktopError::Metrology(format!("upper fmt.length@1: {e}")))?
+                .value;
+            Decimal::parse(&s).map_err(|e| DesktopError::Metrology(format!("upper decimal: {e}")))
+        })
+        .transpose()?;
     let limits = if lower_dec.is_some() || upper_dec.is_some() {
         Some(Limits { lower: lower_dec, upper: upper_dec })
     } else {
@@ -1294,6 +1340,29 @@ fn eval_length_char(
     let spec =
         FormatSpec { formatter: FormatterId::LENGTH_V1, unit: Unit::Mm, precision: Precision::Decimals(4), limits };
     let rep = fmt_kernel(value_m, &spec).map_err(|e| DesktopError::Metrology(format!("fmt.length@1: {e}")))?;
+    let plain_mm_spec = FormatSpec {
+        formatter: FormatterId::LENGTH_V1,
+        unit: Unit::Mm,
+        precision: Precision::Decimals(4),
+        limits: None,
+    };
+    let nominal_mm = fmt_kernel(nominal_m, &plain_mm_spec)
+        .map_err(|e| DesktopError::Metrology(format!("fmt.length@1 nominal: {e}")))?
+        .value;
+    let lower_mm = lower_m
+        .map(|v| {
+            fmt_kernel(v, &plain_mm_spec)
+                .map(|r| r.value)
+                .map_err(|e| DesktopError::Metrology(format!("fmt.length@1 lower: {e}")))
+        })
+        .transpose()?;
+    let upper_mm = upper_m
+        .map(|v| {
+            fmt_kernel(v, &plain_mm_spec)
+                .map(|r| r.value)
+                .map_err(|e| DesktopError::Metrology(format!("fmt.length@1 upper: {e}")))
+        })
+        .transpose()?;
     let outcome = match rep.side {
         SideOutcome::Within | SideOutcome::NoLimits => Outcome::Conforms,
         SideOutcome::AboveUpper | SideOutcome::BelowLower => Outcome::Nonconforms,
@@ -1304,9 +1373,9 @@ fn eval_length_char(
         label: label.to_string(),
         unit: "mm".to_string(),
         measured_mm: rep.value,
-        nominal_mm: format!("{:.4}", nominal_m * 1000.0),
-        lower_mm: lower_m.map(|v| format!("{:.4}", v * 1000.0)),
-        upper_mm: upper_m.map(|v| format!("{:.4}", v * 1000.0)),
+        nominal_mm,
+        lower_mm,
+        upper_mm,
         outcome,
     })
 }
