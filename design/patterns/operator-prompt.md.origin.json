@@ -1,0 +1,13 @@
+{
+  "artefact": "patterns/operator-prompt.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The operator and confirmation requirements in UX.PATTERN.OPERATE and the repository pattern template",
+    "The floor typography tokens and design principles in this repository",
+    "The kiosk and station steps in persona journeys per-03 and per-04",
+    "Kiosk serial entry in VIZ.KIOSK.PROGPICK and operator answers in AUTO.RUN.PLAY.ANSWER",
+    "Station presentation, hold requests and completed setup review in CMM.EXEC.STATION, CMM.EXEC.REQ, CMM.EXEC.DRIVE and CMM.EXEC.SCOPE"
+  ],
+  "statement_version": "originality-statement@1"
+}

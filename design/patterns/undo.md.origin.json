@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/undo.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.CMDFLOW requirements and pattern template in this repository",
+    "CORE.JRN.UNDO.MOVE and the VIZ.INBOX actions in this repository",
+    "Persona maps per-01 and per-02"
+  ],
+  "statement_version": "originality-statement@1"
+}

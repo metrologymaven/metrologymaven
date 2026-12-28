@@ -1,0 +1,24 @@
+{"id":"prompt.progress","text":"Step 3 of 8"}
+{"id":"prompt.scan","text":"Scan the part barcode."}
+{"id":"prompt.barcode","text":"Part serial"}
+{"id":"prompt.reading","text":"Enter the bore gauge reading in mm."}
+{"id":"prompt.record","text":"Record bore reading"}
+{"id":"prompt.check","text":"If the completed setup run matched the simulation, press Confirm setup run."}
+{"id":"prompt.setup","text":"Confirm setup run"}
+{"id":"prompt.hold","text":"Hold run"}
+{"id":"prompt.hold_pending","text":"Hold requested"}
+{"id":"prompt.held","text":"Run on hold"}
+{"id":"prompt.correction","text":"The reading exceeds the step limit. Check the unit and enter the reading again."}
+{"id":"prompt.stale","text":"This step has ended. Check the current step before entering a reading."}
+{"id":"confirm.program.publish","text":"Publish P14 version 3 for operators"}
+{"id":"confirm.program.keep","text":"Keep P14 version 3 registered"}
+{"id":"confirm.program.effect","text":"Operators can run this version. You cannot undo publication. You can deprecate it later."}
+{"id":"confirm.package.review","text":"Open secure review for package Q17"}
+{"id":"confirm.package.keep","text":"Leave package Q17 unchanged"}
+{"id":"trust.sign.agent_limit","text":"The agent cannot sign. Signing in the separate window creates a new package. You cannot undo it."}
+{"id":"confirm.send.report","text":"Send report 1234 to Plant 2"}
+{"id":"confirm.send.keep","text":"Keep report 1234 local"}
+{"id":"confirm.send.effect","text":"Plant 2 will receive a copy. You cannot recall it."}
+{"id":"confirm.page.delete","text":"Delete page 3 and its 2 blocks"}
+{"id":"confirm.page.keep","text":"Keep page 3 and its blocks"}
+{"id":"confirm.page.effect","text":"This removes the page and both blocks from the draft. Undo restores them together."}
