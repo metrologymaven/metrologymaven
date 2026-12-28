@@ -37,8 +37,8 @@ fn ac1_ok_folder_three_kinds_validated_comparison_flagged() {
     let (code, text, _) = cli("ok", &["recipes"], false);
     assert_eq!(code, 1);
     assert_eq!(text.lines().filter(|l| l.starts_with("recipe ")).count(), 3, "{text}");
-    for kind in ["accuracy", "fidelity", "performance"] {
-        assert!(text.contains(&format!(" {kind} stub recipes/{kind}.toml\n")), "{kind}: {text}");
+    for (kind, validation) in [("accuracy", "full"), ("fidelity", "stub"), ("performance", "stub")] {
+        assert!(text.contains(&format!(" {kind} {validation} recipes/{kind}.toml\n")), "{kind}: {text}");
     }
     let blocked: Vec<&str> = text.lines().filter(|l| l.starts_with("kind_blocked ")).collect();
     assert_eq!(
@@ -69,7 +69,7 @@ fn catalogue_licence_must_be_on_the_asset_allowlist() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(code, 1);
     assert_eq!(out.lines().filter(|l| l.starts_with("dataset_licence ")).count(), 1, "{out}");
-    assert!(out.contains("recipe fixture.licence-plane accuracy stub recipes/plane.toml"), "{out}");
+    assert!(out.contains("recipe fixture.licence-plane accuracy full recipes/plane.toml"), "{out}");
 }
 
 #[test]
@@ -224,8 +224,16 @@ fn run_with(text: &str, registry: &Registry) -> Vec<(Code, Option<String>)> {
     r.findings.into_iter().map(|f| (f.code, f.field)).collect()
 }
 
+// BASE has an empty [accuracy] section so each common-field mutation can be
+// checked in isolation. The file-based CLI cases above use the real registry.
+fn common_registry() -> Registry {
+    let mut reg = default_registry();
+    register(&mut reg, Box::new(fid_outreach::bench::recipe::StubValidator("accuracy")));
+    reg
+}
+
 fn run(text: &str) -> Vec<(Code, Option<String>)> {
-    run_with(text, &default_registry())
+    run_with(text, &common_registry())
 }
 
 fn one(code: Code, field: &str) -> Vec<(Code, Option<String>)> {
@@ -399,7 +407,8 @@ fn req006_id_pattern() {
 
 #[test]
 fn kind_check_says_stub_or_full() {
-    let r = report_with(BASE, &default_registry());
+    assert!(!report_with(BASE, &default_registry()).findings.is_empty(), "the real validator rejects an empty section");
+    let r = report_with(BASE, &common_registry());
     assert_eq!(r.recipes.len(), 1);
     assert_eq!(r.recipes[0].kind_check, "stub");
     let json = String::from_utf8(r.to_json()).unwrap();
@@ -430,7 +439,7 @@ fn d021_comparison_fails_closed() {
 #[test]
 fn catalogue_licence_rules_in_memory() {
     let one_file = [("r.toml".to_string(), BASE.to_string())];
-    let reg = default_registry();
+    let reg = common_registry();
     let codes = |cat: &Catalogue| -> Vec<(Code, Option<String>)> {
         check(cat, &one_file, &reg).unwrap().findings.into_iter().map(|f| (f.code, f.field)).collect()
     };
