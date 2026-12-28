@@ -1,7 +1,9 @@
-//! Resolve report styles and PPAP forms from the same ordered events used by
+//! Resolve report styles, PPAP and FAI forms from the same ordered events used by
 //! CLI, MCP and undo. Replaying must consume exactly the recorded observations.
 use super::*;
+use fid_bus::error::NotFoundReason;
 use fid_report::{
+    bind::JournalHead,
     blocks::{table::TableBlockKind, text::*},
     doc::ReportBackend,
     fmt::ValueText,
@@ -350,19 +352,7 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
         verify(old, &value, &ids)?;
     }
     let mut ids = Recording::new(SystemSource);
-    // Result positions count verified journal entries. Report events alone
-    // skip intervening measurements and project operations.
-    let wanted = view.head();
-    let mut position = (wanted == fid_journal::GENESIS_PREV).then_some(0);
-    if position.is_none() {
-        a.entries.visit(&mut |entry| {
-            if entry.header.hash == wanted {
-                position = Some(entry.header.seq)
-            }
-            Ok(())
-        })?;
-    }
-    let head = position.ok_or_else(|| bad("missing report head"))?;
+    let head = position(a, view.head())?.ok_or_else(|| bad("missing report head"))?;
     let cmd = a.command.as_str();
     let result = store.execute(cmd, args, snapshot, head, formatter, &mut ids).map_err(|e| bad(e.code()))?;
     let events = if cmd == ppap::GENERATE {
@@ -375,4 +365,51 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
         vec![event("ProjectOperation", "ppap", entry)?]
     };
     Ok((events, result))
+}
+
+// Result positions count verified journal entries. Report events alone
+// skip intervening measurements and project operations.
+fn position(a: &Adapter, wanted: fid_canon::Digest) -> Result<Option<u64>, BusError> {
+    if wanted == fid_journal::GENESIS_PREV {
+        return Ok(Some(0));
+    }
+    let mut position = None;
+    a.entries.visit(&mut |entry| {
+        if entry.header.hash == wanted {
+            position = Some(entry.header.seq);
+        }
+        Ok(())
+    })?;
+    Ok(position)
+}
+
+struct PinnedFai<'a> {
+    source: &'a dyn rows::FaiSource,
+    seq: u64,
+}
+impl rows::FaiSource for PinnedFai<'_> {
+    fn snapshot(&self, params: &rows::GenerateFaiParams) -> Result<rows::FaiSnapshot<'_>, rows::RowsError> {
+        let snapshot = self.source.snapshot(params)?;
+        // The row selector uses this cutoff even when the index contains
+        // more recent readings. The generator checks the head digest too.
+        if snapshot.head_seq != self.seq {
+            return Err(rows::RowsError::Invalid("FAI head sequence mismatch"));
+        }
+        Ok(snapshot)
+    }
+}
+
+pub(super) fn fai(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
+    let missing = || BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("report.not_found"));
+    let mut params = rows::GenerateFaiParams::from_value(args).map_err(|e| bad(e.code()))?;
+    let source = a.inputs.fai.get(&a.namespace).ok_or_else(missing)?;
+    let head = params.head.unwrap_or_else(|| JournalHead::new(fid_types::Digest::from_bytes(view.head().0)));
+    let seq = position(a, fid_canon::Digest(head.digest().to_bytes()))?.ok_or_else(missing)?;
+    params.head = Some(head);
+    let pinned = PinnedFai { source: source.as_ref(), seq };
+    let report = rows::generate_fai(&params, &pinned).map_err(|e| match e {
+        rows::RowsError::NotFound(_) => missing(),
+        _ => bad(e.code()),
+    })?;
+    Ok((Vec::new(), report.to_value()))
 }

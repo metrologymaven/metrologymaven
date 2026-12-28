@@ -8,3 +8,4 @@
 pub mod hdr;
 pub mod layout;
 pub mod ppap;
+pub mod rows;

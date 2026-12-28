@@ -2,6 +2,8 @@
 //! command, a head move or a stale edit must not rewrite earlier results.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
+#[path = "inspection/fai.rs"]
+mod fai;
 use common::{obj, plain_host, roots, send, temp_dir, text_at, tracker};
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
