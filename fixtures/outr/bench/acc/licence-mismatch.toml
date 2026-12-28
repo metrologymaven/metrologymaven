@@ -1,0 +1,36 @@
+# Fictional OUTR.BENCH.ACC.FMT recipe (CC-BY-4.0).
+schema = "bench-recipe@1"
+id = "fixture.radius-licence-mismatch"
+kind = "accuracy"
+title = "Synthetic radius comparison"
+since_release = "v0.1.0"
+machine_profile = "any"
+dataset = { id = "outr-radius-7", sha256 = "sha256:87b60aac8a14994ae0fb620b207ad4395594b6b2b7ac91f8d7ffff39a15b897f" }
+fields = [
+  { name = "radius_fit", unit = "mm", better = "equal", tolerance = "0.0001", tolerance_kind = "abs" },
+  { name = "radius_target", unit = "mm", better = "equal", tolerance = "0", tolerance_kind = "abs" },
+  { name = "radius_delta", unit = "mm", better = "equal", tolerance = "0.0001", tolerance_kind = "abs" },
+  { name = "radius_level", unit = "1", better = "equal", tolerance = "0", tolerance_kind = "abs" },
+  { name = "radius_uncertainty", unit = "mm", better = "lower", tolerance = "0", tolerance_kind = "abs" },
+]
+
+[source]
+type = "release_numbers"
+selector = "/results/fixture.radius-licence-mismatch"
+journal_selector = "/journals/fixture.radius-licence-mismatch"
+
+[accuracy]
+reference_source = "Example Radius Lab"
+reference_edition = "Edition B"
+reference_dataset = "R-7"
+licence = "CC0-1.0"
+licence_use = "redistribute"
+deviation = "signed"
+
+[[accuracy.outputs]]
+name = "radius"
+unit = "mm"
+computed_field = "radius_fit"
+reference_field = "radius_target"
+deviation_field = "radius_delta"
+uec_field = "radius_level"

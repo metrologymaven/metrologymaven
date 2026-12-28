@@ -1,0 +1,11 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Metrology Maven\Apps\report]
+"version"="1.4.0"
+"exe"="C:\\Users\\fixture\\AppData\\Local\\Metrology Maven\\Report\\fid-report.exe"
+"scope"="user"
+
+[HKEY_LOCAL_MACHINE\Software\Metrology Maven\Apps\inspect]
+"version"="1.3.0"
+"exe"="C:\\Program Files\\Metrology Maven\\Inspect\\fid-inspect.exe"
+"scope"="machine"

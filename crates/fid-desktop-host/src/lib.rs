@@ -1,11 +1,12 @@
 //! Metrology Maven native desktop studio host library (`D-070`).
 //!
-//! Composes `fid-shell` (`DockHost`, 4 WCAG/APCA themes × 6 UI scales, built-in layouts,
-//! command palette actions, headless panel renderer, `audit-ui` matrix exporter),
-//! `fid-render` (`wgpu 27` Studio GGX + hue-preserving OKLab SSAO) with `fid-render-oracle`
-//! deterministic CPU fallback, multi-format STL/OBJ/PLY/LAS/E57 geometry ingest, deterministic
-//! `D0` metrology evaluation (`fid-fit`, `fid-gps`, `fid-num`, `fid-kdec`), and `fid-pkg`
-//! Result Package generation & offline verification.
+//! Composes `fid-shell` (`DockHost`, `ElementTreePanel`, `ResultsPanel`, `PaletteIndex`/
+//! `CommandPalette`, `ThemeRuntime`, `PackageLockedStatusGuard`, 4 WCAG/APCA themes × 6 UI scales,
+//! built-in layouts, headless panel renderer, `audit-ui` matrix exporter), `DesktopViewportHost`
+//! (`ExternalViewportSurface` + persistent `fid-render` Studio GGX / OKLab SSAO + `fid-render-oracle`
+//! deterministic CPU fallback), multi-format STL/OBJ/PLY/LAS/E57/STEP-AP242-PMI/glTF/GLB/OFF
+//! geometry ingest, deterministic `D0` metrology evaluation (`fid-fit`, `fid-gps`, `fid-num`,
+//! `fid-kdec`, `fid-pmi-plan`), and `fid-pkg` Result Package generation & offline verification.
 //!
 //! Strictly `#![forbid(unsafe_code)]`, Rust `1.89` MSRV, zero advisory ignores, zero `unwrap`/`expect`/`panic`.
 
@@ -25,6 +26,6 @@ pub use ingest::{
 };
 pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
 pub use viewport::{
-    build_scene, build_view_state, encode_rgba_png, render_viewport, ViewPreset, ViewportRenderConfig,
-    ViewportRenderOutput,
+    build_scene, build_view_state, encode_rgba_png, render_viewport, DesktopViewportHost, ViewPreset,
+    ViewportRenderConfig, ViewportRenderOutput,
 };

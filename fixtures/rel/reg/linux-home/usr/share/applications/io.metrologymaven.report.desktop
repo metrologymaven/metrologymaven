@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Metrology Maven Report
+Exec=/opt/metrologymaven/bin/fid-report %f
+MimeType=application/x-metrologymaven-project;

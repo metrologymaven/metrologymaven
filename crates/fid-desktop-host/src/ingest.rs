@@ -1,24 +1,32 @@
-//! Multi-format bounded geometry ingest (STL, OBJ, PLY, LAS, E57) plus built-in
-//! deterministic aerospace inspection assembly (`D-070`, zero `unsafe`, bounded reads).
+//! Multi-format bounded geometry ingest (STL, OBJ, PLY, LAS, E57, STEP AP242 PMI, glTF/GLB, OFF)
+//! plus built-in deterministic aerospace inspection assembly (`D-070`, zero `unsafe`, bounded reads).
 
 #![forbid(unsafe_code)]
 
 use crate::error::DesktopError;
 use fid_canon::digest_bytes;
 use fid_geo_frame::LengthUnit;
+use fid_geo_nurbs::{AnalyticSurface, Curve as _};
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_e57::cvec::{CvecOptions, CvecReader, FieldColumn};
 use fid_io_e57::xml::{read_section, Pose as E57Pose};
 use fid_io_e57::{LogicalReader, ReaderOptions as E57Options};
 use fid_io_las::quant::{Axis as LasAxis, QuantPlan};
 use fid_io_las::{read_slice as read_las_slice, ReaderOptions as LasOptions};
-use fid_io_mesh::builder::BuiltGeometry;
+use fid_io_mesh::builder::{BuiltGeometry, BuiltPointSet};
+use fid_io_mesh::gltf::{read_gltf_bytes, GltfReadOptions};
 use fid_io_mesh::obj::read_obj_bytes;
+use fid_io_mesh::off::read_off_bytes;
 use fid_io_mesh::ply::read_ply_bytes;
 use fid_io_mesh::stl::read_stl_bytes;
+use fid_io_pmi::{read_pmi_with, PmiOptions};
 use fid_io_reg::prov::to_metres;
 use fid_io_reg::{Budget, LimitRequest, Principal};
+use fid_io_step::geom::{CurveRef, GeomMap, GeomOptions, SurfaceRef};
+use fid_io_step::{map_geometry, parse_with, resolve_header, HeaderOptions, ParseOptions};
+use fid_pmi_plan::{compile_pmi_graph, emit_fid_program, emit_qif3, PmiPlanBundle};
 use fid_types::Digest;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::fs::{self, File};
 use std::io::{Cursor, Read as _};
 use std::path::Path;
@@ -40,6 +48,9 @@ pub enum GeometryFormat {
     Ply,
     Las,
     E57,
+    Step,
+    Gltf,
+    Off,
     DemoAssembly,
 }
 
@@ -52,12 +63,21 @@ impl GeometryFormat {
             GeometryFormat::Ply => "ply",
             GeometryFormat::Las => "las",
             GeometryFormat::E57 => "e57",
+            GeometryFormat::Step => "step",
+            GeometryFormat::Gltf => "gltf",
+            GeometryFormat::Off => "off",
             GeometryFormat::DemoAssembly => "demo-aerospace-bracket",
         }
     }
 
-    /// Detect format from file extension or magic bytes.
+    /// Detect format from magic bytes first, then file extension.
     pub fn detect(path: &Path, bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(b"ISO-10303-21;") {
+            return Some(GeometryFormat::Step);
+        }
+        if bytes.starts_with(b"glTF") {
+            return Some(GeometryFormat::Gltf);
+        }
         if bytes.starts_with(b"ASTM-E57") {
             return Some(GeometryFormat::E57);
         }
@@ -74,6 +94,9 @@ impl GeometryFormat {
             Some("ply") => Some(GeometryFormat::Ply),
             Some("las") => Some(GeometryFormat::Las),
             Some("e57") => Some(GeometryFormat::E57),
+            Some("stp" | "step") => Some(GeometryFormat::Step),
+            Some("glb" | "gltf") => Some(GeometryFormat::Gltf),
+            Some("off") => Some(GeometryFormat::Off),
             _ => None,
         }
     }
@@ -92,6 +115,8 @@ pub struct ImportedGeometry {
     pub triangles_m: Vec<[[f64; 3]; 3]>,
     /// Optional structured datum & bore inspection clouds (present on the demo assembly).
     pub structured: Option<StructuredInspectionCloud>,
+    /// Optional compiled AP242 semantic PMI plan, XSD-verified QIF 3.0 XML, and `fid-program` v1.
+    pub pmi: Option<PmiPlanBundle>,
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
 }
@@ -134,14 +159,14 @@ pub fn read_regular_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, De
     Ok(out)
 }
 
-/// Loads geometry from disk by detecting STL, OBJ, PLY, LAS, or E57.
+/// Loads geometry from disk by detecting STL, OBJ, PLY, LAS, E57, STEP, glTF/GLB, or OFF.
 pub fn import_geometry_file(path: &Path, unit: LengthUnit) -> Result<ImportedGeometry, DesktopError> {
     let bytes = read_regular_bounded(path, MAX_IMPORT_BYTES)?;
     let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("geometry").to_string();
     import_geometry_bytes(&label, path, &bytes, unit)
 }
 
-/// Decodes STL, OBJ, PLY, LAS, or E57 bytes into canonical metres (`ImportedGeometry`).
+/// Decodes STL, OBJ, PLY, LAS, E57, STEP (AP242 PMI), glTF/GLB, or OFF bytes into canonical metres.
 pub fn import_geometry_bytes(
     label: &str,
     path_hint: &Path,
@@ -156,7 +181,7 @@ pub fn import_geometry_bytes(
     }
     let fmt = GeometryFormat::detect(path_hint, bytes).ok_or_else(|| {
         DesktopError::Import(format!(
-            "unsupported geometry format for '{}' (supported: .stl, .obj, .ply, .las, .e57)",
+            "unsupported geometry format for '{}' (supported: .stl, .obj, .ply, .las, .e57, .stp/.step, .glb/.gltf, .off)",
             path_hint.display()
         ))
     })?;
@@ -164,6 +189,7 @@ pub fn import_geometry_bytes(
     let mut budget = Budget::new(Principal::Human, &LimitRequest::default())
         .map_err(|e| DesktopError::Import(format!("budget init failed: {e}")))?;
     let frame = FrameRef::from_bytes([0u8; 16]);
+    let mut pmi: Option<PmiPlanBundle> = None;
 
     let (points_m, triangles_m) = match fmt {
         GeometryFormat::Stl => {
@@ -179,20 +205,50 @@ pub fn import_geometry_bytes(
         GeometryFormat::Ply => {
             let res = read_ply_bytes(bytes, unit, frame, &mut budget)
                 .map_err(|e| DesktopError::Import(format!("PLY import failed: {e}")))?;
-            match res.geometry {
-                BuiltGeometry::Mesh(bm) => extract_mesh(&bm.mesh),
-                BuiltGeometry::PointSet(bp) => {
-                    let xs = bp.points.x();
-                    let ys = bp.points.y();
-                    let zs = bp.points.z();
-                    let n = xs.len().min(MAX_IMPORT_POINTS);
-                    let mut pts = Vec::with_capacity(n);
-                    for i in 0..n {
-                        pts.push([xs[i], ys[i], zs[i]]);
-                    }
-                    (pts, Vec::new())
-                }
+            extract_built_geometry(&res.geometry)
+        }
+        GeometryFormat::Gltf => {
+            let opts = if unit == LengthUnit::M {
+                GltfReadOptions::default()
+            } else {
+                GltfReadOptions { unit: Some(unit), override_unit: true }
+            };
+            let res = read_gltf_bytes(bytes, &opts, frame, &mut budget)
+                .map_err(|e| DesktopError::Import(format!("glTF import failed: {e}")))?;
+            extract_built_geometry(&res.built)
+        }
+        GeometryFormat::Off => {
+            let res = read_off_bytes(bytes, unit, frame, &mut budget)
+                .map_err(|e| DesktopError::Import(format!("OFF import failed: {e}")))?;
+            extract_built_geometry(&res.built)
+        }
+        GeometryFormat::Step => {
+            let file = parse_with(bytes, &mut budget, &ParseOptions::default())
+                .map_err(|e| DesktopError::Import(format!("STEP Part-21 parse failed: {e}")))?;
+            let header = resolve_header(&file, &HeaderOptions::default())
+                .map_err(|e| DesktopError::Import(format!("STEP header resolution failed: {e}")))?;
+            let geom_map = map_geometry(&file, &header, &GeomOptions::default())
+                .map_err(|e| DesktopError::Import(format!("STEP geometry mapping failed: {}", e.code())))?;
+            let (pts, tris) = tessellate_step_geom(&geom_map);
+            let graph = read_pmi_with(&file, &header, &PmiOptions::default())
+                .map_err(|e| DesktopError::Import(format!("AP242 PMI read failed: {e}")))?;
+            let plan = compile_pmi_graph(input_digest, &file, &header, &graph)
+                .map_err(|e| DesktopError::Import(format!("AP242 PMI compilation failed: {e}")))?;
+            let has_pmi = plan.characteristic_count() > 0
+                || !plan.datums.is_empty()
+                || !plan.drfs.is_empty()
+                || !plan.basic_dimensions.is_empty()
+                || plan.proposed_context.is_some()
+                || !plan.graphic_only_entities.is_empty()
+                || !plan.unsupported.is_empty();
+            if has_pmi {
+                let qif3 = emit_qif3(&plan)
+                    .map_err(|e| DesktopError::Import(format!("AP242 QIF 3.0 emission failed: {e}")))?;
+                let program = emit_fid_program(&plan)
+                    .map_err(|e| DesktopError::Import(format!("AP242 fid-program emission failed: {e}")))?;
+                pmi = Some(PmiPlanBundle { plan, qif3, program });
             }
+            (pts, tris)
         }
         GeometryFormat::Las => {
             let las = read_las_slice(bytes, LasOptions::default())
@@ -250,20 +306,20 @@ pub fn import_geometry_bytes(
                         if pts.len() >= MAX_IMPORT_POINTS {
                             break 'scans;
                         }
-                        if let Some(ci) = i_invalid
-                            && batch.fields.get(ci).and_then(|c| col_i64(c, r)).unwrap_or(0) != 0
-                        {
+                        if i_invalid.and_then(|ci| batch.fields.get(ci)).and_then(|c| col_i64(c, r)).unwrap_or(0) != 0 {
                             continue;
                         }
-                        if let (Some(x), Some(y), Some(z)) = (
+                        let coords = match (
                             batch.fields.get(cx).and_then(|c| col_f64(c, r)),
                             batch.fields.get(cy).and_then(|c| col_f64(c, r)),
                             batch.fields.get(cz).and_then(|c| col_f64(c, r)),
-                        ) && x.is_finite()
-                            && y.is_finite()
-                            && z.is_finite()
-                        {
-                            let p_local = [x, y, z];
+                        ) {
+                            (Some(x), Some(y), Some(z)) if x.is_finite() && y.is_finite() && z.is_finite() => {
+                                Some([x, y, z])
+                            }
+                            _ => None,
+                        };
+                        if let Some(p_local) = coords {
                             let p_world = match pose {
                                 Some(vp) => vp.apply(p_local),
                                 None => p_local,
@@ -286,7 +342,7 @@ pub fn import_geometry_bytes(
         GeometryFormat::DemoAssembly => return Ok(demo_aerospace_bracket()),
     };
 
-    if points_m.is_empty() && triangles_m.is_empty() {
+    if points_m.is_empty() && triangles_m.is_empty() && pmi.is_none() {
         return Err(DesktopError::Import(format!("input '{label}' contained zero geometry")));
     }
     let (bbox_min, bbox_max) = compute_bbox(&points_m, &triangles_m)?;
@@ -297,6 +353,7 @@ pub fn import_geometry_bytes(
         points_m,
         triangles_m,
         structured: None,
+        pmi,
         bbox_min,
         bbox_max,
     })
@@ -349,6 +406,25 @@ fn col_f64(col: &FieldColumn, row: usize) -> Option<f64> {
     }
 }
 
+fn extract_built_geometry(geom: &BuiltGeometry) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
+    match geom {
+        BuiltGeometry::Mesh(bm) => extract_mesh(&bm.mesh),
+        BuiltGeometry::PointSet(bp) => extract_point_set(bp),
+    }
+}
+
+fn extract_point_set(bp: &BuiltPointSet) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
+    let xs = bp.points.x();
+    let ys = bp.points.y();
+    let zs = bp.points.z();
+    let n = xs.len().min(MAX_IMPORT_POINTS);
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        pts.push([xs[i], ys[i], zs[i]]);
+    }
+    (pts, Vec::new())
+}
+
 fn extract_mesh(mesh: &Mesh) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
     let verts = mesh.vertices();
     let xs = &verts.x;
@@ -367,6 +443,177 @@ fn extract_mesh(mesh: &Mesh) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
         }
     }
     (pts, tris)
+}
+
+const STEP_MIN_HALF_M: f64 = 0.020;
+const STEP_MAX_HALF_M: f64 = 1.0e6;
+
+fn half_span_max_from_points(points: &[[f64; 3]]) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut mn = [f64::INFINITY; 3];
+    let mut mx = [f64::NEG_INFINITY; 3];
+    for p in points {
+        if !p.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        for k in 0..3 {
+            if p[k] < mn[k] {
+                mn[k] = p[k];
+            }
+            if p[k] > mx[k] {
+                mx[k] = p[k];
+            }
+        }
+    }
+    if mn.iter().chain(&mx).all(|v| v.is_finite()) {
+        let half = (0.5 * mx[0] - 0.5 * mn[0]).max(0.5 * mx[1] - 0.5 * mn[1]).max(0.5 * mx[2] - 0.5 * mn[2]);
+        half.is_finite().then_some(half)
+    } else {
+        None
+    }
+}
+
+fn sample_curve<C: fid_geo_nurbs::Curve>(c: &C, range: (f64, f64), steps: usize, out: &mut Vec<[f64; 3]>) {
+    let (lo, hi) = range;
+    if !lo.is_finite() || !hi.is_finite() || steps < 2 {
+        return;
+    }
+    let denom = (steps - 1) as f64;
+    for i in 0..steps {
+        if out.len() >= MAX_IMPORT_POINTS {
+            break;
+        }
+        let a = (i as f64) / denom;
+        let t = lo * (1.0 - a) + hi * a;
+        if !t.is_finite() {
+            continue;
+        }
+        if let Some(p) = c.eval(t, 0).ok().map(|d| d.p).filter(|p| p.iter().all(|v| v.is_finite())) {
+            out.push(p);
+        }
+    }
+}
+
+fn tessellate_surface_grid<S: fid_geo_nurbs::Surface>(
+    surf: &S,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+    nu: usize,
+    nv: usize,
+    tris: &mut Vec<[[f64; 3]; 3]>,
+) {
+    let (u0, u1) = u_range;
+    let (v0, v1) = v_range;
+    if !u0.is_finite() || !u1.is_finite() || !v0.is_finite() || !v1.is_finite() || nu == 0 || nv == 0 {
+        return;
+    }
+    let cols = nv + 1;
+    let mut grid = vec![None; (nu + 1) * cols];
+    for iu in 0..=nu {
+        let au = (iu as f64) / (nu as f64);
+        let u = u0 * (1.0 - au) + u1 * au;
+        if !u.is_finite() {
+            continue;
+        }
+        for iv in 0..=nv {
+            let av = (iv as f64) / (nv as f64);
+            let v = v0 * (1.0 - av) + v1 * av;
+            if !v.is_finite() {
+                continue;
+            }
+            grid[iu * cols + iv] = surf.eval(u, v, 0).ok().map(|d| d.p).filter(|p| p.iter().all(|c| c.is_finite()));
+        }
+    }
+    for iu in 0..nu {
+        for iv in 0..nv {
+            if tris.len() >= MAX_IMPORT_POINTS {
+                return;
+            }
+            let p00 = grid[iu * cols + iv];
+            let p10 = grid[(iu + 1) * cols + iv];
+            let p11 = grid[(iu + 1) * cols + iv + 1];
+            let p01 = grid[iu * cols + iv + 1];
+            if let (Some(a), Some(b), Some(c), Some(d)) = (p00, p10, p11, p01) {
+                tris.push([a, b, c]);
+                if tris.len() < MAX_IMPORT_POINTS {
+                    tris.push([a, c, d]);
+                }
+            }
+        }
+    }
+}
+
+fn tessellate_step_geom(geom_map: &GeomMap) -> (Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>) {
+    let mut points_m: Vec<[f64; 3]> = Vec::new();
+    for p in geom_map.points.values() {
+        if points_m.len() >= MAX_IMPORT_POINTS {
+            break;
+        }
+        if p.iter().all(|v| v.is_finite()) {
+            points_m.push(*p);
+        }
+    }
+
+    let prelim_half =
+        half_span_max_from_points(&points_m).map_or(STEP_MIN_HALF_M, |h| h.clamp(STEP_MIN_HALF_M, STEP_MAX_HALF_M));
+    for curve in geom_map.curves.values() {
+        if points_m.len() >= MAX_IMPORT_POINTS {
+            break;
+        }
+        match curve {
+            CurveRef::Line { line, .. } => sample_curve(line, (-prelim_half, prelim_half), 8, &mut points_m),
+            CurveRef::Circle(c) => sample_curve(c, c.domain(), 24, &mut points_m),
+            CurveRef::Ellipse(e) => sample_curve(e, e.domain(), 24, &mut points_m),
+            CurveRef::Nurbs(n) | CurveRef::Polyline(n) => sample_curve(n, n.domain(), 16, &mut points_m),
+            CurveRef::Trimmed(tc) => {
+                for opt_pt in [tc.trim_1.point, tc.trim_2.point] {
+                    if points_m.len() >= MAX_IMPORT_POINTS {
+                        break;
+                    }
+                    if let Some(p) = opt_pt.filter(|p| p.iter().all(|v| v.is_finite())) {
+                        points_m.push(p);
+                    }
+                }
+            }
+            CurveRef::Surface { .. } => {}
+        }
+    }
+
+    let half_m =
+        half_span_max_from_points(&points_m).map_or(STEP_MIN_HALF_M, |h| h.clamp(STEP_MIN_HALF_M, STEP_MAX_HALF_M));
+    let mut triangles_m: Vec<[[f64; 3]; 3]> = Vec::new();
+    for surface in geom_map.surfaces.values() {
+        if triangles_m.len() >= MAX_IMPORT_POINTS {
+            break;
+        }
+        match surface {
+            SurfaceRef::Analytic(s) => match s {
+                AnalyticSurface::Plane(_) => {
+                    tessellate_surface_grid(s, (-half_m, half_m), (-half_m, half_m), 4, 4, &mut triangles_m);
+                }
+                AnalyticSurface::Cylinder(_) | AnalyticSurface::Cone(_) => {
+                    tessellate_surface_grid(s, (0.0, TAU), (-half_m, half_m), 24, 4, &mut triangles_m);
+                }
+                AnalyticSurface::Sphere(_) => {
+                    tessellate_surface_grid(s, (0.0, TAU), (-FRAC_PI_2, FRAC_PI_2), 24, 12, &mut triangles_m);
+                }
+                AnalyticSurface::Torus(_) => {
+                    tessellate_surface_grid(s, (0.0, TAU), (0.0, TAU), 24, 12, &mut triangles_m);
+                }
+            },
+            SurfaceRef::Nurbs(n)
+            | SurfaceRef::Extrusion { nurbs: n, .. }
+            | SurfaceRef::Revolution { nurbs: n, .. }
+            | SurfaceRef::Approximated(n) => {
+                let (ur, vr) = n.domain();
+                tessellate_surface_grid(n, ur, vr, 12, 12, &mut triangles_m);
+            }
+        }
+    }
+
+    (points_m, triangles_m)
 }
 
 fn compute_bbox(points: &[[f64; 3]], tris: &[[[f64; 3]; 3]]) -> Result<([f64; 3], [f64; 3]), DesktopError> {
@@ -490,6 +737,7 @@ pub fn demo_aerospace_bracket() -> ImportedGeometry {
             flatness_tol_m: 0.000_025,
             diameter_tol_m: 0.000_020,
         }),
+        pmi: None,
         bbox_min,
         bbox_max,
     }
