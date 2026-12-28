@@ -1,0 +1,17 @@
+schema = 1
+id = "report"
+status = "stable"
+known_gaps = []
+namespaces = ["report"]
+forbidden_classes = []
+panels = ["view.viewport"]
+layout = "report.default"
+templates = []
+
+[defaults]
+"units.length" = "mm"
+
+[branding]
+name = "placeholder-report"
+icon = "placeholder-report-icon"
+internal = true

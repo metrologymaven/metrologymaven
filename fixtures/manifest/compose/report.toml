@@ -1,0 +1,18 @@
+schema = 1
+id = "report"
+status = "alpha"
+status_scope = "Single-stage inspection report preview"
+known_gaps = [{ seed = "PW.RPT.01" }]
+namespaces = ["report", "project"]
+forbidden_classes = ["M1"]
+panels = ["report.preview", "report.outline"]
+layout = "report.default"
+templates = ["0193a5b0-7c1e-7d2a-9f00-3b5c6d7e8f90"]
+
+[defaults]
+"report.decimal_places" = 3
+
+[branding]
+name = "placeholder-report"
+icon = "placeholder-report-icon"
+internal = true
