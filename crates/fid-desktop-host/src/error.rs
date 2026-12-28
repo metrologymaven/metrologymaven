@@ -11,7 +11,7 @@ pub enum DesktopError {
     Usage(String),
     /// Bounded filesystem or stream I/O failure (exit code 2).
     Io(String),
-    /// Geometry import failure (STL, OBJ, PLY, LAS, E57) (exit code 2).
+    /// Geometry import failure (STL, OBJ, PLY, LAS, E57, STEP, glTF/GLB, OFF) (exit code 2).
     Import(String),
     /// Deterministic metrology kernel failure (fit, DRF, GD&T) (exit code 2).
     Metrology(String),

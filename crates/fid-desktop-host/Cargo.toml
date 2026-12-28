@@ -1,6 +1,6 @@
 [package]
 name = "fid-desktop-host"
-description = "Metrology Maven native desktop studio host library (D-070): wires fid-shell, fid-render (Studio GGX + OKLab SSAO), fid-render-oracle CPU fallback, multi-format STL/OBJ/PLY/LAS/E57 geometry ingest, deterministic D0 inspection, fid-pkg packaging/verification, and interactive desktop session CLI/REPL."
+description = "Metrology Maven native desktop studio host library (D-070): wires fid-shell (DockHost, ElementTreePanel, ResultsPanel, CommandPalette, ThemeRuntime, PackageLockedStatusGuard), DesktopViewportHost (ExternalViewportSurface + persistent fid-render Studio GGX/OKLab SSAO + fid-render-oracle CPU fallback), multi-format STL/OBJ/PLY/LAS/E57/STEP-AP242-PMI/glTF/GLB/OFF geometry ingest, deterministic D0 inspection, fid-pkg packaging/verification, and interactive desktop session CLI/REPL."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,15 +13,20 @@ publish = false
 fid-canon = { path = "../fid-canon" }
 fid-fit = { path = "../fid-fit" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 fid-io-e57 = { path = "../fid-io-e57" }
 fid-io-las = { path = "../fid-io-las" }
 fid-io-mesh = { path = "../fid-io-mesh" }
+fid-io-pmi = { path = "../fid-io-pmi" }
 fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
 fid-kdec = { path = "../fid-kdec" }
+fid-kunc = { path = "../fid-kunc" }
 fid-num = { path = "../fid-num" }
 fid-pkg = { path = "../fid-pkg" }
+fid-pmi-plan = { path = "../fid-pmi-plan" }
 fid-render = { path = "../fid-render" }
 fid-render-oracle = { path = "../fid-render-oracle" }
 fid-shell = { path = "../fid-shell" }

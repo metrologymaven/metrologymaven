@@ -1,7 +1,9 @@
 //! Presentation-only 3D Studio viewport renderer (`D-069`, `D-070`, `CONSTITUTION C2`).
 //!
-//! Primary path executes `fid-render::headless::render_offscreen_with_effects` with Studio GGX
-//! microfacet shading and hue-preserving OKLab SSAO (`wgpu 27`). When no GPU adapter is available
+//! Primary path executes a persistent `fid-render::headless::Renderer` with Studio GGX microfacet
+//! shading and hue-preserving OKLab SSAO (`wgpu 27`), caching `(Scene, Digest)` and rendered
+//! frames across UI-only mutations (`DesktopViewportHost`, implementing
+//! `fid_shell::ExternalViewportSurface`). When no GPU adapter is available
 //! (`HeadlessError::NoAdapter`), falls back cleanly to `fid-render-oracle::raster::render` plus
 //! `fid-render::shade::pbr::apply_oklab_ssao`, and encodes the final RGBA8 buffer to PNG.
 
@@ -10,9 +12,13 @@
 use crate::error::DesktopError;
 use crate::ingest::ImportedGeometry;
 use fid_canon::digest_bytes;
-use fid_render::headless::{render_offscreen_with_effects, HeadlessError, Options};
+use fid_render::headless::{render_offscreen_with_effects, HeadlessError, Options, Renderer};
 use fid_render::shade::pbr::{apply_oklab_ssao, RenderEffects, SsaoOptions};
 use fid_render_oracle::raster::{self, Path as OraclePath};
+use fid_shell::{
+    CameraState, ExternalViewportSurface, FidRenderViewport, PresentedFrame, ProbeOutcome, SharedGpuContext,
+    ShellError, ViewportCacheState, ViewportMetrics, ViewportPalette,
+};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use fid_view_state::draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex};
@@ -80,6 +86,280 @@ pub struct ViewportRenderOutput {
     pub png_digest: Digest,
     pub scene_digest: Digest,
     pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RenderFrameKey {
+    scene_digest: Digest,
+    preset: ViewPreset,
+    width: u32,
+    height: u32,
+    ssao: bool,
+    force_software: bool,
+}
+
+/// Persistent desktop 3D viewport host implementing [`ExternalViewportSurface`] (`D-055`, `D-070`).
+///
+/// Owns:
+/// - A `fid-shell` [`FidRenderViewport`] backed by a [`SharedGpuContext`] shared with `DockHost`;
+/// - A lazy persistent [`Renderer`] (`PassCache`, `EdgeCache`, `FrameTargets`) reused across views,
+///   SSAO toggles, and geometry reloads;
+/// - Cached `(input_digest, Scene, scene_digest)` and `(RenderFrameKey, ViewportRenderOutput)` so
+///   UI-only mutations (theme, scale, layout, panel filters, shell renders) incur **zero** 3D
+///   re-renders (`render_3d_passes` delta == 0).
+pub struct DesktopViewportHost {
+    shell_viewport: FidRenderViewport,
+    renderer: Option<Renderer>,
+    renderer_probed: bool,
+    renderer_force_software: bool,
+    cached_scene: Option<(Digest, Scene, Digest)>,
+    cached_frame: Option<(RenderFrameKey, ViewportRenderOutput)>,
+    last_render_size: Option<(u32, u32)>,
+    streaming_epoch: u64,
+    scene_builds: u64,
+    renderer_inits: u64,
+    metrics: ViewportMetrics,
+}
+
+impl DesktopViewportHost {
+    /// Probes a shared headless [`SharedGpuContext`] and creates a persistent viewport host.
+    ///
+    /// The offscreen `fid-render` [`Renderer`] is initialized lazily on the first 3D frame render
+    /// so lightweight commands (`info`, `verify`, `audit-ui`) stay fast.
+    pub fn new(policy_path: Option<&Path>) -> Result<Self, DesktopError> {
+        let shell_viewport = SharedGpuContext::new_headless(policy_path)?.create_viewport();
+        Ok(Self {
+            shell_viewport,
+            renderer: None,
+            renderer_probed: false,
+            renderer_force_software: false,
+            cached_scene: None,
+            cached_frame: None,
+            last_render_size: None,
+            streaming_epoch: 1,
+            scene_builds: 0,
+            renderer_inits: 0,
+            metrics: ViewportMetrics::default(),
+        })
+    }
+
+    /// Underlying [`SharedGpuContext`] passed into `DockHost::from_shared_context`.
+    pub fn shared_gpu_context(&self) -> &SharedGpuContext {
+        self.shell_viewport.shared_context()
+    }
+
+    /// Invalidates cached scene and frame buffers after a geometry load while keeping the
+    /// persistent GPU [`Renderer`] and `SharedGpuContext` intact.
+    pub fn invalidate_geometry(&mut self) {
+        self.cached_scene = None;
+        self.cached_frame = None;
+        self.streaming_epoch = self.streaming_epoch.saturating_add(1);
+    }
+
+    /// Ensures the presentation [`Scene`] and its canonical [`Digest`] are cached for `geom`.
+    pub fn ensure_scene(&mut self, geom: &ImportedGeometry) -> (&Scene, Digest) {
+        if self.cached_scene.as_ref().is_some_and(|(d, _, _)| *d != geom.input_digest) {
+            self.cached_scene = None;
+        }
+        let (_, scene, digest) = self.cached_scene.get_or_insert_with(|| {
+            let scene = build_scene(geom);
+            let digest = scene.digest();
+            self.scene_builds = self.scene_builds.saturating_add(1);
+            (geom.input_digest, scene, digest)
+        });
+        (scene, *digest)
+    }
+
+    /// Builds the deterministic [`ViewportCacheState`] dirty-key for `(geom, cfg)`.
+    pub fn cache_state_for(&mut self, geom: &ImportedGeometry, cfg: ViewportRenderConfig) -> ViewportCacheState {
+        let (_, scene_digest) = self.ensure_scene(geom);
+        let view = build_view_state(geom, cfg);
+        let fov_y_rad = match view.camera.projection {
+            Projection::Perspective { fov_y_rad } => fov_y_rad,
+            Projection::Ortho { .. } => 42.0_f64.to_radians(),
+        };
+        let cam = CameraState { eye: view.camera.eye_m, target: view.camera.target_m, up: view.camera.up, fov_y_rad };
+        ViewportCacheState {
+            scene_digest: scene_digest.to_bytes(),
+            camera_hash: cam.hash(),
+            streaming_epoch: self.streaming_epoch,
+            physical_size: (cfg.width, cfg.height),
+        }
+    }
+
+    /// Renders `geom` using the cached `(Scene, Digest)`, cached frame, and persistent `Renderer`.
+    pub fn render_cached(
+        &mut self,
+        geom: &ImportedGeometry,
+        cfg: ViewportRenderConfig,
+    ) -> Result<ViewportRenderOutput, DesktopError> {
+        validate_viewport_bounds(cfg.width, cfg.height)?;
+        let (_, scene_digest) = self.ensure_scene(geom);
+        let key = RenderFrameKey {
+            scene_digest,
+            preset: cfg.preset,
+            width: cfg.width,
+            height: cfg.height,
+            ssao: cfg.ssao,
+            force_software: cfg.force_software,
+        };
+        if let Some((_, cached_out)) = self.cached_frame.as_ref().filter(|(k, _)| *k == key) {
+            self.metrics.ui_only_cache_hits = self.metrics.ui_only_cache_hits.saturating_add(1);
+            return Ok(cached_out.clone());
+        }
+
+        let t0 = Instant::now();
+        if !self.renderer_probed || self.renderer_force_software != cfg.force_software {
+            match Renderer::new(cfg.force_software) {
+                Ok(r) => {
+                    self.renderer = Some(r);
+                    self.renderer_inits = self.renderer_inits.saturating_add(1);
+                }
+                Err(HeadlessError::NoAdapter) => {
+                    self.renderer = None;
+                }
+                Err(other) => {
+                    return Err(DesktopError::Render(format!("fid-render init failed: {other:?}")));
+                }
+            }
+            self.renderer_probed = true;
+            self.renderer_force_software = cfg.force_software;
+        }
+
+        let Some((_, scene, _)) = self.cached_scene.as_ref() else {
+            return Err(DesktopError::Render("cached presentation scene missing".to_string()));
+        };
+        let view = build_view_state(geom, cfg);
+        let size = [cfg.width, cfg.height];
+        let effects =
+            RenderEffects { ssao: if cfg.ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
+        let opts = Options { force_software: cfg.force_software, ..Options::default() };
+
+        let (backend, rgba) = match self.renderer.as_mut() {
+            Some(renderer) => {
+                let img = renderer
+                    .render_with_effects(scene, &view, size, opts, effects)
+                    .map_err(|e| DesktopError::Render(format!("fid-render failed: {e:?}")))?;
+                ("fid-render(wgpu)".to_string(), img.rgba)
+            }
+            None => {
+                let final_rgba = render_oracle_rgba(scene, &view, size, cfg.ssao)?;
+                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba)
+            }
+        };
+
+        self.metrics.render_3d_passes = self.metrics.render_3d_passes.saturating_add(1);
+        if self.last_render_size != Some((cfg.width, cfg.height)) {
+            self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
+            self.last_render_size = Some((cfg.width, cfg.height));
+        }
+
+        let output = finish_render_output(backend, cfg.width, cfg.height, rgba, scene_digest, t0)?;
+        self.cached_frame = Some((key, output.clone()));
+        Ok(output)
+    }
+
+    /// Number of times `build_scene` + `scene.digest()` executed across this host's lifetime.
+    pub const fn scene_builds(&self) -> u64 {
+        self.scene_builds
+    }
+
+    /// Number of times `fid_render::headless::Renderer::new` succeeded on this host.
+    pub const fn renderer_inits(&self) -> u64 {
+        self.renderer_inits
+    }
+
+    /// Current monotonic geometry/streaming epoch.
+    pub const fn streaming_epoch(&self) -> u64 {
+        self.streaming_epoch
+    }
+}
+
+impl ExternalViewportSurface for DesktopViewportHost {
+    fn probe_outcome(&self) -> ProbeOutcome {
+        self.shell_viewport.probe_outcome()
+    }
+
+    fn metrics(&self) -> ViewportMetrics {
+        let shell = self.shell_viewport.metrics();
+        ViewportMetrics {
+            render_3d_passes: self.metrics.render_3d_passes.saturating_add(shell.render_3d_passes),
+            target_rebuilds: self.metrics.target_rebuilds.saturating_add(shell.target_rebuilds),
+            interactive_readbacks: self.metrics.interactive_readbacks.saturating_add(shell.interactive_readbacks),
+            ui_only_cache_hits: self.metrics.ui_only_cache_hits.saturating_add(shell.ui_only_cache_hits),
+        }
+    }
+
+    fn cached_state(&self) -> Option<ViewportCacheState> {
+        self.shell_viewport.cached_state()
+    }
+
+    fn present(
+        &mut self,
+        state: ViewportCacheState,
+        palette: ViewportPalette,
+    ) -> Result<PresentedFrame<'_>, ShellError> {
+        self.shell_viewport.present(state, palette)
+    }
+}
+
+fn validate_viewport_bounds(width: u32, height: u32) -> Result<(), DesktopError> {
+    if !(16..=4096).contains(&width) || !(16..=4096).contains(&height) {
+        return Err(DesktopError::Usage(format!("viewport dimensions {width}x{height} out of bounds (16..=4096)")));
+    }
+    Ok(())
+}
+
+fn render_oracle_rgba(
+    scene: &Scene,
+    view: &ViewState,
+    size: [u32; 2],
+    ssao: bool,
+) -> Result<Vec<[u8; 4]>, DesktopError> {
+    // `fid_render_oracle::raster::render` renders both `scene.meshes` and `scene.points`
+    // in a single depth-buffered pass.
+    let primary_path = if !scene.meshes.is_empty() { OraclePath::Mesh } else { OraclePath::Points };
+    let img = raster::render(scene, view, size, primary_path)
+        .map_err(|e| DesktopError::Render(format!("CPU oracle raster failed: {e:?}")))?;
+    let final_rgba = if ssao {
+        let depth_f32: Vec<f32> = img.depth.iter().map(|&d| d as f32).collect();
+        apply_oklab_ssao(&img.rgba, &depth_f32, size, SsaoOptions::METROLOGY)
+    } else {
+        img.rgba
+    };
+    Ok(final_rgba)
+}
+
+fn finish_render_output(
+    backend: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<[u8; 4]>,
+    scene_digest: Digest,
+    t0: Instant,
+) -> Result<ViewportRenderOutput, DesktopError> {
+    const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
+    let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
+    let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
+    let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
+
+    let flat: Vec<u8> = rgba.iter().flat_map(|px| *px).collect();
+    let png_bytes = encode_rgba_png(&flat, width, height)?;
+    let png_digest = Digest::from_bytes(digest_bytes(&png_bytes).0);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    Ok(ViewportRenderOutput {
+        backend,
+        width,
+        height,
+        rgba,
+        non_bg_pixels,
+        coverage_pct,
+        png_bytes,
+        png_digest,
+        scene_digest,
+        elapsed_ms,
+    })
 }
 
 /// Builds a `fid-view-state` presentation `Scene` from imported geometry.
@@ -167,8 +447,8 @@ pub fn build_view_state(geom: &ImportedGeometry, cfg: ViewportRenderConfig) -> V
             target_m: center,
             up,
             projection: Projection::Perspective { fov_y_rad: 42.0_f64.to_radians() },
-            near_m: (dist * 0.02).max(1e-5),
-            far_m: dist * 8.0,
+            near_m: (dist - radius * 1.15).max(dist * 0.25).max(1e-5),
+            far_m: dist + radius * 4.0,
         },
         viewport: Viewport { width_px: cfg.width, height_px: cfg.height },
         clips: Vec::new(),
@@ -186,12 +466,7 @@ pub fn render_viewport(
     geom: &ImportedGeometry,
     cfg: ViewportRenderConfig,
 ) -> Result<ViewportRenderOutput, DesktopError> {
-    if cfg.width < 16 || cfg.height < 16 || cfg.width > 4096 || cfg.height > 4096 {
-        return Err(DesktopError::Usage(format!(
-            "viewport dimensions {}x{} out of bounds (16..=4096)",
-            cfg.width, cfg.height
-        )));
-    }
+    validate_viewport_bounds(cfg.width, cfg.height)?;
     let t0 = Instant::now();
     let scene = build_scene(geom);
     let scene_digest = scene.digest();
@@ -205,44 +480,13 @@ pub fn render_viewport(
     let (backend, rgba) = match render_offscreen_with_effects(&scene, &view, size, opts, effects) {
         Ok(img) => ("fid-render(wgpu)".to_string(), img.rgba),
         Err(HeadlessError::NoAdapter) => {
-            // `fid_render_oracle::raster::render` renders both `scene.meshes` and `scene.points`
-            // in a single depth-buffered pass.
-            let primary_path = if !scene.meshes.is_empty() { OraclePath::Mesh } else { OraclePath::Points };
-            let img = raster::render(&scene, &view, size, primary_path)
-                .map_err(|e| DesktopError::Render(format!("CPU oracle raster failed: {e:?}")))?;
-            let final_rgba = if cfg.ssao {
-                let depth_f32: Vec<f32> = img.depth.iter().map(|&d| d as f32).collect();
-                apply_oklab_ssao(&img.rgba, &depth_f32, size, SsaoOptions::METROLOGY)
-            } else {
-                img.rgba
-            };
+            let final_rgba = render_oracle_rgba(&scene, &view, size, cfg.ssao)?;
             ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba)
         }
         Err(other) => return Err(DesktopError::Render(format!("fid-render failed: {other:?}"))),
     };
 
-    const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
-    let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
-    let total_px = u64::from(cfg.width).saturating_mul(u64::from(cfg.height)).max(1);
-    let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
-
-    let flat: Vec<u8> = rgba.iter().flat_map(|px| *px).collect();
-    let png_bytes = encode_rgba_png(&flat, cfg.width, cfg.height)?;
-    let png_digest = Digest::from_bytes(digest_bytes(&png_bytes).0);
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    Ok(ViewportRenderOutput {
-        backend,
-        width: cfg.width,
-        height: cfg.height,
-        rgba,
-        non_bg_pixels,
-        coverage_pct,
-        png_bytes,
-        png_digest,
-        scene_digest,
-        elapsed_ms,
-    })
+    finish_render_output(backend, cfg.width, cfg.height, rgba, scene_digest, t0)
 }
 
 /// Encodes an RGBA8 buffer (`width * height * 4` bytes) into a deterministic PNG byte vector.
@@ -271,23 +515,17 @@ pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, 
 
 /// Writes a regular non-symlink file cleanly, refusing symlink parents and targets.
 pub fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<(), DesktopError> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(DesktopError::Io(format!("refusing to overwrite non-regular/symlink path {}", path.display())));
-        }
+    if std::fs::symlink_metadata(path).ok().is_some_and(|meta| meta.file_type().is_symlink() || !meta.is_file()) {
+        return Err(DesktopError::Io(format!("refusing to overwrite non-regular/symlink path {}", path.display())));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Ok(meta) = std::fs::symlink_metadata(parent) {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err(DesktopError::Io(format!(
-                        "refusing non-directory or symlink output parent {}",
-                        parent.display()
-                    )));
-                }
-            }
-            std::fs::create_dir_all(parent)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if std::fs::symlink_metadata(parent).ok().is_some_and(|meta| meta.file_type().is_symlink() || !meta.is_dir()) {
+            return Err(DesktopError::Io(format!(
+                "refusing non-directory or symlink output parent {}",
+                parent.display()
+            )));
         }
+        std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, bytes)?;
     Ok(())

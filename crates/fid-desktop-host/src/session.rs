@@ -1,14 +1,18 @@
 //! Live native desktop workspace session (`DesktopSession`, `D-070`):
-//! wires `fid-shell` (`DockHost`, `ThemeRuntime`, `UiScale`, `LayoutCatalog`, `GuiActionRegistry`,
-//! `render_panels_headless`), deterministic `D0` metrology evaluation (`fid-fit`, `fid-gps`,
-//! `fid-num`, `fid-kdec`), `fid-pkg` Result Package build & fail-closed offline verification,
-//! and 3D presentation rendering (`viewport.rs`).
+//! wires `fid-shell` (`DockHost`, `ElementTreePanel`, `ResultsPanel`, `PaletteIndex`/
+//! `CommandPalette`, `ThemeRuntime`, `PackageLockedStatusGuard`, `UiScale`, `LayoutCatalog`,
+//! `GuiActionRegistry`, `render_panels_headless`), persistent `DesktopViewportHost`
+//! (`ExternalViewportSurface` + `fid-render` / `fid-render-oracle`), deterministic `D0` metrology
+//! evaluation (`fid-fit`, `fid-gps`, `fid-num`, `fid-kdec`, `fid-pmi-plan`), and `fid-pkg`
+//! Result Package build & fail-closed offline verification.
 
 #![forbid(unsafe_code)]
 
 use crate::error::DesktopError;
-use crate::ingest::{demo_aerospace_bracket, import_geometry_file, ImportedGeometry};
-use crate::viewport::{encode_rgba_png, render_viewport, ViewportRenderConfig, ViewportRenderOutput};
+use crate::ingest::{
+    demo_aerospace_bracket, import_geometry_file, read_regular_bounded, ImportedGeometry, MAX_IMPORT_BYTES,
+};
+use crate::viewport::{encode_rgba_png, DesktopViewportHost, ViewportRenderConfig, ViewportRenderOutput};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cyl::CylinderLs;
@@ -16,26 +20,40 @@ use fid_fit::ls_lin::PlaneLs;
 use fid_geo_frame::LengthUnit;
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::plane_sim::{build_measured_planar_drf, MeasuredPlane};
-use fid_gps::zone::shape::{Pose, ZoneInput, ZoneShape};
+use fid_gps::zone::shape::{Pose, ZoneInput, ZoneShape as GpsZoneShape};
+use fid_io_pmi::context::Dialect;
 use fid_kdec::Outcome;
+use fid_kunc::EvidenceClass;
 use fid_num::fmt::{format as fmt_kernel, FormatSpec, FormatterId, Limits, Precision, SideOutcome, Unit};
 use fid_num::kdec::Decimal;
 use fid_pkg::reader::PackageReader;
 use fid_pkg::{build_package, EvidenceTier, MemberInput, PackageInput, PkgPath};
+use fid_pmi_plan::{DimTolerance, PmiPlanBundle, ZoneShape as PmiZoneShape};
 use fid_shell::theme::scale::{EffectiveScale, MotionPolicy, OsScaleFactor, PanelScaleContext};
 use fid_shell::theme::tokens::TokenPackage;
 use fid_shell::{
-    export_audit_matrix_with_l10n, render_panels_headless, A11yExportFormat, CatalogUiText, DockHost, ExportSummary,
-    GuiActionRegistry, LayoutCatalog, LayoutId, PanelRenderOptions, ThemeId, ThemeRuntime, ThemeSetting, UiScale,
-    WidgetRenderState, BUILTIN_LAYOUT_INSPECTOR, BUILTIN_LAYOUT_PROGRAMMER, BUILTIN_LAYOUT_REVIEWER,
+    command_title_message_id, export_audit_matrix_with_l10n, load_tree_10k_tsv_file, render_panels_headless,
+    A11yExportFormat, AllEditableInfo, AlwaysEnabledEvaluator, CatalogUiText, CharacteristicId, CommandPalette,
+    ContextGeneration, DockArea, DockHost, ElementKind, ElementTreePanel, EvaluationBasis, ExportSummary,
+    ExternalViewportSurface, GuiActionRegistry, KernelNumericCell, LayoutCatalog, LayoutId, LockedStatus, MessageId,
+    PackageLockedStatusGuard, PaletteCommandDef, PaletteIndex, PaletteScope, PanelDecl, PanelHost, PanelId,
+    PanelRenderOptions, PresentedFrame, RecencyList, ResultEntityId, ResultOutcome, ResultRow, ResultRowSpec,
+    ResultsPanel, StatusPaletteGuard, ThemeId, ThemeRuntime, ThemeSetting, TreeElementInput, TreeEntityId, UiScale,
+    ViewportCacheState, ViewportMetrics, ViewportPalette, WidgetRenderState, BUILTIN_LAYOUT_INSPECTOR,
+    BUILTIN_LAYOUT_PROGRAMMER, BUILTIN_LAYOUT_REVIEWER, DEMO_PANEL_VIEWPORT,
 };
-use fid_types::Digest;
+use fid_types::{CommandId, Digest, SideEffect};
+use fid_uuid::{uuid_v5, Uuid};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 const DATUM_SIM_ALG: &str = "fit.plane.tan_minimax@1.0.0";
 const DATUM_DMT_KEY: &str = "dmt:asme/datum_plane/rmb@1";
+const RESULT_ENTITY_NS: Uuid =
+    Uuid::from_bytes([0x4d, 0x4d, 0x52, 0x53, 0x00, 0x01, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]);
 
 fn sha256_digest(bytes: &[u8]) -> Digest {
     Digest::from_bytes(digest_bytes(bytes).0)
@@ -76,6 +94,12 @@ pub struct InspectionOutput {
     pub package_bytes: Vec<u8>,
     pub package_digest: Digest,
     pub verified_members: usize,
+    /// Deterministic SHA-256 digest of the canonical AP242 PMI inspection plan, when present.
+    pub pmi_plan_digest: Option<Digest>,
+    /// Deterministic SHA-256 digest of the XSD-verified QIF 3.0 XML export, when present.
+    pub pmi_qif_digest: Option<Digest>,
+    /// Governance status of the proposed AP242 spec context (always `Some("proposed")` per `D-031`).
+    pub pmi_proposed_status: Option<String>,
 }
 
 /// Rendered `fid-shell` UI frame encoded as deterministic PNG alongside AccessKit counts.
@@ -93,42 +117,90 @@ pub struct ShellFrameOutput {
 
 /// Live interactive Metrology Maven desktop studio session (`D-070`).
 pub struct DesktopSession {
+    viewport: DesktopViewportHost,
     dock: DockHost,
-    theme_pkg: TokenPackage,
+    element_tree: Arc<Mutex<ElementTreePanel>>,
+    results_panel: Arc<Mutex<ResultsPanel>>,
     theme_runtime: ThemeRuntime,
+    status_guard: PackageLockedStatusGuard,
     ui_scale: UiScale,
     layout_catalog: LayoutCatalog,
     active_layout: LayoutId,
     gui_actions: GuiActionRegistry,
+    palette: CommandPalette,
     geometry: ImportedGeometry,
     last_inspection: Option<InspectionOutput>,
 }
 
 impl DesktopSession {
-    /// Boots a new native desktop session with bundled WCAG/APCA tokens, `fid-shell` panels,
-    /// built-in inspector layout, and the deterministic aerospace bracket demo assembly.
+    /// Boots a new native desktop session with bundled WCAG/APCA tokens, real `fid-shell` panels
+    /// (`viz.viewport`, `ElementTreePanel`, `ResultsPanel`), `PaletteIndex`/`CommandPalette`,
+    /// `DesktopViewportHost`, built-in inspector layout, and the deterministic aerospace bracket
+    /// demo assembly.
     pub fn new() -> Result<Self, DesktopError> {
-        let mut dock = DockHost::new(1);
-        dock.register_demo_panels().map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let viewport = DesktopViewportHost::new(None)?;
+        let mut dock = DockHost::from_shared_context(viewport.shared_gpu_context());
+
+        let mut tree_panel = ElementTreePanel::new();
+        tree_panel.set_max_visible_rows(12);
+        let element_tree = Arc::new(Mutex::new(tree_panel));
+        let results_panel = Arc::new(Mutex::new(ResultsPanel::with_shipped_fixes()));
+
+        let vp_title = MessageId::parse("panel.viz.viewport.title").map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let vp_canvas =
+            MessageId::parse("panel.viz.viewport.canvas").map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let vp_fit = MessageId::parse("panel.viz.viewport.fit_view").map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let fit_cmd = CommandId::parse("view.fit@1").ok();
+        let vp_title_render = vp_title.clone();
+        dock.register(PanelDecl {
+            id: PanelId::parse(DEMO_PANEL_VIEWPORT).map_err(|e| DesktopError::Shell(e.to_string()))?,
+            owning_crate: "fid-shell".to_string(),
+            title: vp_title,
+            default_area: DockArea::Center,
+            is_viewport: true,
+            redact_in_capture: false,
+            render: Box::new(move |ui| {
+                ui.heading("title", vp_title_render.clone(), None);
+                ui.viewport_slot("canvas", vp_canvas.clone(), "active");
+                ui.button("fit_view", vp_fit.clone(), fit_cmd.clone(), "enabled");
+            }),
+        })
+        .map_err(|e| DesktopError::Shell(e.to_string()))?;
+
+        let tree_decl = ElementTreePanel::panel_decl(Arc::clone(&element_tree), Arc::new(AllEditableInfo), None)
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        dock.register(tree_decl).map_err(|e| DesktopError::Shell(e.to_string()))?;
+
+        let results_decl = ResultsPanel::panel_decl_capped(Arc::clone(&results_panel), 8)
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        dock.register(results_decl).map_err(|e| DesktopError::Shell(e.to_string()))?;
 
         let theme_pkg = TokenPackage::bundled();
-        let theme_runtime = ThemeRuntime::from_package(theme_pkg.clone(), ThemeSetting::Light, ThemeId::Light);
+        let status_guard = theme_pkg.locked_status_guard();
+        let theme_runtime = ThemeRuntime::from_package(theme_pkg, ThemeSetting::Light, ThemeId::Light);
         let layout_catalog = LayoutCatalog::new_with_builtins().map_err(|e| DesktopError::Shell(e.to_string()))?;
         let active_layout =
             LayoutId::parse(BUILTIN_LAYOUT_INSPECTOR).map_err(|e| DesktopError::Shell(e.to_string()))?;
         let gui_actions = GuiActionRegistry::built_in_shell();
+        let palette = build_desktop_palette()?;
 
-        Ok(Self {
+        let mut session = Self {
+            viewport,
             dock,
-            theme_pkg,
+            element_tree,
+            results_panel,
             theme_runtime,
+            status_guard,
             ui_scale: UiScale::PCT_100,
             layout_catalog,
             active_layout,
             gui_actions,
+            palette,
             geometry: demo_aerospace_bracket(),
             last_inspection: None,
-        })
+        };
+        session.sync_panels_from_geometry();
+        Ok(session)
     }
 
     pub fn active_theme(&self) -> ThemeId {
@@ -159,20 +231,85 @@ impl DesktopSession {
         self.gui_actions.actions().len()
     }
 
-    /// Switches the active theme across all 4 WCAG/APCA themes (`light`, `dark`, `hc`, `floor`).
-    pub fn set_theme(&mut self, theme: ThemeId) {
-        let setting = match theme {
-            ThemeId::Light => ThemeSetting::Light,
-            ThemeId::Dark => ThemeSetting::Dark,
-            ThemeId::Hc => ThemeSetting::HighContrast,
-            ThemeId::Floor => ThemeSetting::ShopFloor,
-        };
-        self.theme_runtime = ThemeRuntime::from_package(self.theme_pkg.clone(), setting, theme);
+    /// Shared handle to the live `fid-shell` [`ElementTreePanel`].
+    pub fn element_tree(&self) -> Arc<Mutex<ElementTreePanel>> {
+        Arc::clone(&self.element_tree)
     }
 
-    /// Sets the `fid-shell` UI scale (`75`, `100`, `125`, `150`, `175`, or `200`).
+    /// Shared handle to the live `fid-shell` [`ResultsPanel`].
+    pub fn results_panel(&self) -> Arc<Mutex<ResultsPanel>> {
+        Arc::clone(&self.results_panel)
+    }
+
+    /// Verified `fid-shell` [`PaletteIndex`] backing [`Self::search_palette`].
+    pub fn palette_index(&self) -> &PaletteIndex {
+        self.palette.index()
+    }
+
+    /// Live `fid-shell` [`ThemeRuntime`].
+    pub fn theme_runtime(&self) -> &ThemeRuntime {
+        &self.theme_runtime
+    }
+
+    /// Fail-closed [`PackageLockedStatusGuard`] bound to the active token package.
+    pub fn locked_status_guard(&self) -> &PackageLockedStatusGuard {
+        &self.status_guard
+    }
+
+    /// Validates that the active [`ThemeRuntime`] status/out-of-tolerance palette obeys the
+    /// locked token package invariant across all 4 themes (`VIZ.SHELL.THEME.TOKENS`).
+    pub fn verify_locked_status_palette(&self) -> Result<(), DesktopError> {
+        self.status_guard.validate_merged_palette(self.theme_runtime.status_snapshot()).map_err(|violations| {
+            let summary: Vec<String> = violations.into_iter().map(|v| v.reason).collect();
+            DesktopError::Shell(format!("locked status palette violation: {}", summary.join("; ")))
+        })
+    }
+
+    /// Immutable reference to the persistent [`DesktopViewportHost`] (`ExternalViewportSurface`).
+    pub fn viewport_surface(&self) -> &DesktopViewportHost {
+        &self.viewport
+    }
+
+    /// Mutable reference to the persistent [`DesktopViewportHost`] (`ExternalViewportSurface`).
+    pub fn viewport_surface_mut(&mut self) -> &mut DesktopViewportHost {
+        &mut self.viewport
+    }
+
+    /// Cumulative 3D pass, target rebuild, readback, and UI-only cache-hit counters.
+    pub fn viewport_metrics(&self) -> ViewportMetrics {
+        self.viewport.metrics()
+    }
+
+    /// Deterministic [`ViewportCacheState`] dirty-key for the current geometry and render config.
+    pub fn viewport_cache_state(&mut self, cfg: ViewportRenderConfig) -> ViewportCacheState {
+        self.viewport.cache_state_for(&self.geometry, cfg)
+    }
+
+    /// Presents the 3D viewport via [`ExternalViewportSurface::present`] (zero GPU->CPU readbacks
+    /// on the interactive path; `render_3d_passes` delta == 0 on unchanged UI-only frames).
+    pub fn present_viewport(
+        &mut self,
+        cfg: ViewportRenderConfig,
+        palette: ViewportPalette,
+    ) -> Result<PresentedFrame<'_>, DesktopError> {
+        let state = self.viewport.cache_state_for(&self.geometry, cfg);
+        self.viewport.present(state, palette).map_err(DesktopError::from)
+    }
+
+    /// Switches the active theme in-place across all 4 WCAG/APCA themes (`light`, `dark`, `hc`, `floor`).
+    pub fn set_theme(&mut self, theme: ThemeId) {
+        let _ = self
+            .theme_runtime
+            .apply_committed_setting(ThemeSetting::KEY, &CValue::Str(theme.setting_str().to_string()));
+        self.theme_runtime.set_os_preference(theme);
+    }
+
+    /// Sets the `fid-shell` UI scale in-place (`75`, `100`, `125`, `150`, `175`, or `200`).
     pub fn set_scale_pct(&mut self, pct: u8) -> Result<(), DesktopError> {
-        let scale = UiScale::new(pct).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let scale = UiScale::new(pct).map_err(|e| DesktopError::Usage(e.to_string()))?;
+        self.theme_runtime
+            .apply_committed_setting(UiScale::KEY, &CValue::Num(f64::from(pct)))
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
         self.ui_scale = scale;
         Ok(())
     }
@@ -194,7 +331,15 @@ impl DesktopSession {
         Ok(id.as_str().to_string())
     }
 
-    /// Searches registered desktop shell commands/actions by case-insensitive substring.
+    /// Searches the real `fid-shell` [`CommandPalette`] / [`PaletteIndex`] with deterministic
+    /// fuzzy/prefix/synonym ranking (`VIZ.SHELL.PALETTE.SEARCH`).
+    pub fn search_palette(&mut self, query: &str) -> Vec<(String, String)> {
+        let ui_text = CatalogUiText::bundled_english_arc();
+        self.palette.open_with_query(query, ContextGeneration::new(1), &AlwaysEnabledEvaluator, ui_text.as_ref());
+        self.palette.results().iter().map(|entry| (entry.command.to_string(), entry.display_title.clone())).collect()
+    }
+
+    /// Searches registered desktop shell GUI actions by case-insensitive substring.
     pub fn search_actions(&self, query: &str) -> Vec<(String, String)> {
         let q = query.trim().to_ascii_lowercase();
         let mut hits: Vec<(String, String)> = self
@@ -212,14 +357,136 @@ impl DesktopSession {
         hits
     }
 
-    /// Loads an STL, OBJ, PLY, LAS, or E57 file into the active desktop workspace.
+    /// Loads a `fixtures/viz/tree-10k/tree.tsv`-format file directly into the live [`ElementTreePanel`].
+    pub fn load_tree_tsv_file(&mut self, path: &Path) -> Result<usize, DesktopError> {
+        let items = load_tree_10k_tsv_file(path).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let count = items.len();
+        self.element_tree
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_elements(items)
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        Ok(count)
+    }
+
+    /// Loads a `fixtures/viz/char-table-100k/sample.tsv`-format table into the live [`ResultsPanel`],
+    /// preserving every authored/kernel decimal string verbatim (`"0.0500"`, `"-0.0500"`, etc.).
+    pub fn load_results_tsv_file(&mut self, path: &Path) -> Result<usize, DesktopError> {
+        let bytes = read_regular_bounded(path, MAX_IMPORT_BYTES)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| DesktopError::Import(format!("results TSV {} is not valid UTF-8: {e}", path.display())))?;
+        let mut rows = Vec::new();
+        let mut saw_header = false;
+        for (idx, raw_line) in text.lines().enumerate() {
+            let line_no = idx.saturating_add(1);
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if !saw_header && line.starts_with("id\tballoon\t") {
+                saw_header = true;
+                continue;
+            }
+            saw_header = true;
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() != 14 {
+                return Err(DesktopError::Import(format!(
+                    "results TSV line {line_no} expected 14 tab-separated columns, got {}",
+                    cols.len()
+                )));
+            }
+            let char_id = CharacteristicId::parse(cols[0])
+                .map_err(|e| DesktopError::Import(format!("results TSV line {line_no} id: {e}")))?;
+            let balloon = cols[1].parse::<u32>().map_err(|_| {
+                DesktopError::Import(format!("results TSV line {line_no} invalid balloon '{}'", cols[1]))
+            })?;
+            let nominal = parse_optional_tsv_cell(cols[3], line_no, "nominal")?;
+            let usl = parse_optional_tsv_cell(cols[4], line_no, "upper")?;
+            let lsl = parse_optional_tsv_cell(cols[5], line_no, "lower")?;
+            let actual = parse_optional_tsv_cell(cols[6], line_no, "actual")?;
+            let deviation = parse_optional_tsv_cell(cols[7], line_no, "deviation")?;
+            let outcome = match cols[8].trim() {
+                "Pass" => ResultOutcome::Conforms,
+                "Fail" => ResultOutcome::Nonconforms,
+                "Warn" => ResultOutcome::Indeterminate,
+                "Not measured" => ResultOutcome::NotEvaluated,
+                other => {
+                    return Err(DesktopError::Import(format!("results TSV line {line_no} unknown status '{other}'")));
+                }
+            };
+            let uec_cell = parse_optional_tsv_cell(cols[9], line_no, "uec")?;
+            let (uec, expanded_u) = match uec_cell {
+                Some(cell) if cell.kernel_value() > 0.0 => (EvidenceClass::Uec2, Some(cell)),
+                Some(cell) if cell.kernel_value() < 0.0 => {
+                    return Err(DesktopError::Import(format!("results TSV line {line_no} negative uec '{}'", cols[9])));
+                }
+                _ => (EvidenceClass::Uec0, None),
+            };
+            let unit = if cols[10].trim().is_empty() { "mm".to_string() } else { cols[10].trim().to_string() };
+            let feature_name = if cols[12].trim().is_empty() { None } else { Some(cols[12].trim().to_string()) };
+            let note = if cols[13].trim().is_empty() { None } else { Some(cols[13].trim().to_string()) };
+            let entity_uuid =
+                uuid_v5(&RESULT_ENTITY_NS, format!("tsv:{}:{}:{}", cols[0], cols[1], cols[12]).as_bytes());
+            let row = ResultRow::new(ResultRowSpec {
+                balloon,
+                characteristic_id: char_id,
+                entity_id: ResultEntityId::from_uuid(entity_uuid),
+                name: cols[2].to_string(),
+                feature_name,
+                note,
+                unit,
+                nominal,
+                lsl,
+                usl,
+                actual,
+                deviation,
+                expanded_u,
+                uec,
+                evaluation_basis: EvaluationBasis::Points,
+                outcome,
+                stale: false,
+                stale_since_digest: None,
+                reason_code: None,
+                claimed: false,
+                provisional: false,
+                declared_input: false,
+                uncharacterized_input: false,
+                provenance: None,
+            })
+            .map_err(|e| DesktopError::Import(format!("results TSV line {line_no}: {e}")))?;
+            rows.push(row);
+        }
+        let count = rows.len();
+        self.results_panel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_rows(rows)
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        Ok(count)
+    }
+
+    /// Loads a canonical `fid-shell` JSON results fixture directly into the live [`ResultsPanel`].
+    pub fn load_results_fixture_file(&mut self, path: &Path) -> Result<usize, DesktopError> {
+        let rows = ResultsPanel::load_fixture_file(path).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let count = rows.len();
+        self.results_panel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_rows(rows)
+            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        Ok(count)
+    }
+
+    /// Loads an STL, OBJ, PLY, LAS, E57, STEP, glTF/GLB, or OFF file into the active desktop workspace.
     pub fn load_file(&mut self, path: &Path, unit: LengthUnit) -> Result<(), DesktopError> {
         self.geometry = import_geometry_file(path, unit)?;
         self.last_inspection = None;
+        self.viewport.invalidate_geometry();
+        self.sync_panels_from_geometry();
         Ok(())
     }
 
-    /// Loads STL, OBJ, PLY, LAS, or E57 bytes directly into the active desktop workspace.
+    /// Loads geometry bytes directly into the active desktop workspace.
     pub fn load_bytes(
         &mut self,
         label: &str,
@@ -229,6 +496,8 @@ impl DesktopSession {
     ) -> Result<(), DesktopError> {
         self.geometry = crate::ingest::import_geometry_bytes(label, path_hint, bytes, unit)?;
         self.last_inspection = None;
+        self.viewport.invalidate_geometry();
+        self.sync_panels_from_geometry();
         Ok(())
     }
 
@@ -236,6 +505,8 @@ impl DesktopSession {
     pub fn load_demo(&mut self) {
         self.geometry = demo_aerospace_bracket();
         self.last_inspection = None;
+        self.viewport.invalidate_geometry();
+        self.sync_panels_from_geometry();
     }
 
     /// Runs the full deterministic `D0` CPU inspection pipeline on the active geometry and
@@ -243,6 +514,9 @@ impl DesktopSession {
     pub fn run_inspection(&mut self) -> Result<InspectionOutput, DesktopError> {
         let geom = &self.geometry;
         let mut chars: Vec<EvaluatedChar> = Vec::new();
+        let mut pmi_plan_digest: Option<Digest> = None;
+        let mut pmi_qif_digest: Option<Digest> = None;
+        let mut pmi_proposed_status: Option<String> = None;
 
         if let Some(s) = &geom.structured {
             let sim_alg = AlgId::parse(DATUM_SIM_ALG).map_err(|e| DesktopError::Metrology(e.to_string()))?;
@@ -285,7 +559,7 @@ impl DesktopSession {
 
             // Char 1: Datum A Flatness (closed-form TwoPlanes zone)
             let flat_pose = Pose::new(plane_p, plane_n);
-            let flat_zone = ZoneShape::TwoPlanes
+            let flat_zone = GpsZoneShape::TwoPlanes
                 .usage(&flat_pose, ZoneInput::Points(&s.datum_a_pts))
                 .map_err(|e| DesktopError::Metrology(format!("Flatness zone: {e}")))?;
             chars.push(eval_length_char(
@@ -388,6 +662,76 @@ impl DesktopSession {
                 None,
                 Some(0.000_030),
             )?);
+        } else if let Some(bundle) = &geom.pmi {
+            let plan_digest = bundle
+                .plan
+                .canonical_plan_digest()
+                .map_err(|e| DesktopError::Metrology(format!("AP242 plan digest failed: {e}")))?;
+            pmi_plan_digest = Some(plan_digest);
+            pmi_qif_digest = Some(bundle.qif3.xml_digest);
+            pmi_proposed_status = bundle.plan.proposed_context.as_ref().map(|c| c.status().to_string());
+
+            for g in &bundle.plan.geometric_characteristics {
+                let mut label = g.kind.as_str().to_string();
+                match g.zone_shape {
+                    PmiZoneShape::Diametrical => label.push_str(" Ø"),
+                    PmiZoneShape::Spherical => label.push_str(" SØ"),
+                    PmiZoneShape::Default | PmiZoneShape::Planar | PmiZoneShape::NonDiametrical => {}
+                }
+                let mc = g.material_condition.callout_suffix();
+                if !mc.is_empty() {
+                    label.push_str(mc);
+                }
+                if let Some(drf) = &g.drf_label {
+                    let _ = write!(label, " [{drf}]");
+                }
+                chars.push(EvaluatedChar {
+                    id: format!("PMI-G-{}", g.entity),
+                    label,
+                    // Honest unmeasured CAD nominal (CONSTITUTION C1): never fabricates measurements.
+                    measured_mm: "-".to_string(),
+                    nominal_mm: "0.0000".to_string(),
+                    lower_mm: None,
+                    // Exact authored decimal preservation via `xml_decimal` (zero f64 round-tripping).
+                    upper_mm: Some(g.tolerance_value.xml_decimal.clone()),
+                    outcome: Outcome::Indeterminate,
+                });
+            }
+
+            for d in &bundle.plan.dimensional_characteristics {
+                let mut label = format!("{} (#{})", d.kind.as_str(), d.entity);
+                let (lower_mm, upper_mm) = match &d.tolerance {
+                    DimTolerance::PlusMinus { lower, upper } => {
+                        (Some(lower.xml_decimal.clone()), Some(upper.xml_decimal.clone()))
+                    }
+                    DimTolerance::LimitsAndFits { form_variance, zone_variance, grade, .. } => {
+                        let fit = format!("{form_variance}{zone_variance}{grade}");
+                        if !fit.is_empty() {
+                            let _ = write!(label, " {fit}");
+                        }
+                        (None, None)
+                    }
+                };
+                let nominal_mm = d.nominal.as_ref().map_or_else(|| "0".to_string(), |s| s.xml_decimal.clone());
+                chars.push(EvaluatedChar {
+                    id: format!("PMI-D-{}", d.entity),
+                    label,
+                    measured_mm: "-".to_string(),
+                    nominal_mm,
+                    lower_mm,
+                    upper_mm,
+                    outcome: Outcome::Indeterminate,
+                });
+            }
+
+            if chars.is_empty() && (!geom.points_m.is_empty() || !geom.triangles_m.is_empty()) {
+                let span_x = geom.bbox_max[0] - geom.bbox_min[0];
+                let span_y = geom.bbox_max[1] - geom.bbox_min[1];
+                let span_z = geom.bbox_max[2] - geom.bbox_min[2];
+                chars.push(eval_length_char("ENV-X", "Envelope Span X", span_x, span_x, None, None)?);
+                chars.push(eval_length_char("ENV-Y", "Envelope Span Y", span_y, span_y, None, None)?);
+                chars.push(eval_length_char("ENV-Z", "Envelope Span Z", span_z, span_z, None, None)?);
+            }
         } else {
             let sample: Vec<[f64; 3]> = if geom.points_m.len() > 20_000 {
                 let step = (geom.points_m.len() / 20_000).max(1);
@@ -420,32 +764,58 @@ impl DesktopSession {
             }
         }
 
-        let overall_conforms = chars.iter().all(|c| c.outcome == Outcome::Conforms);
+        let overall_conforms = !chars.is_empty() && chars.iter().all(|c| c.outcome == Outcome::Conforms);
         let form3_csv = build_form3_csv(&geom.label, &chars);
-        let records_json = build_records_json(geom, &chars, overall_conforms)?;
+        let records_json = build_records_json(geom, &chars, overall_conforms, pmi_plan_digest)?;
 
         let profile_digest = sha256_digest(b"metrologymaven.desktop.profile.v1");
         let kernel_manifest_digest = sha256_digest(b"metrologymaven.desktop.kernel.d0.v1");
+        let mut members = vec![
+            MemberInput {
+                path: PkgPath::parse("results/records.json")
+                    .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
+                media_type: "application/json".to_string(),
+                body: records_json.clone(),
+            },
+            MemberInput {
+                path: PkgPath::parse("results/form3.csv")
+                    .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
+                media_type: "text/csv".to_string(),
+                body: form3_csv.as_bytes().to_vec(),
+            },
+        ];
+        if let Some(bundle) = &geom.pmi {
+            let plan_json = bundle
+                .plan
+                .to_canonical_json()
+                .map_err(|e| DesktopError::Package(format!("PMI plan canonical JSON failed: {e}")))?;
+            members.push(MemberInput {
+                path: PkgPath::parse("results/pmi/plan.json")
+                    .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
+                media_type: "application/json".to_string(),
+                body: plan_json,
+            });
+            members.push(MemberInput {
+                path: PkgPath::parse("results/pmi/plan.qif")
+                    .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
+                media_type: "application/xml".to_string(),
+                body: bundle.qif3.xml_bytes.clone(),
+            });
+            members.push(MemberInput {
+                path: PkgPath::parse("results/pmi/program.json")
+                    .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
+                media_type: "application/json".to_string(),
+                body: bundle.program.canonical_bytes.clone(),
+            });
+        }
+
         let pkg_input = PackageInput {
             created_by: "fid-desktop/0.0.1".to_string(),
             evidence_tier: EvidenceTier::Results,
             profile_digest,
             kernel_manifest_digest,
             result_count: u64::try_from(chars.len()).unwrap_or(0),
-            members: vec![
-                MemberInput {
-                    path: PkgPath::parse("results/records.json")
-                        .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
-                    media_type: "application/json".to_string(),
-                    body: records_json.clone(),
-                },
-                MemberInput {
-                    path: PkgPath::parse("results/form3.csv")
-                        .map_err(|e| DesktopError::Package(format!("pkg path: {e}")))?,
-                    media_type: "text/csv".to_string(),
-                    body: form3_csv.as_bytes().to_vec(),
-                },
-            ],
+            members,
         };
         let built =
             build_package(&pkg_input).map_err(|e| DesktopError::Package(format!("build_package failed: {e}")))?;
@@ -466,14 +836,19 @@ impl DesktopSession {
             package_bytes: built.container,
             package_digest,
             verified_members,
+            pmi_plan_digest,
+            pmi_qif_digest,
+            pmi_proposed_status,
         };
+        self.sync_panels_from_inspection(&out);
         self.last_inspection = Some(out.clone());
         Ok(out)
     }
 
-    /// Renders the live 3D inspection viewport (Studio GGX + OKLab SSAO, GPU or CPU oracle fallback).
-    pub fn render_3d(&self, cfg: ViewportRenderConfig) -> Result<ViewportRenderOutput, DesktopError> {
-        render_viewport(&self.geometry, cfg)
+    /// Renders the live 3D inspection viewport using the persistent [`DesktopViewportHost`]
+    /// (cached `(Scene, Digest)` + cached frame + persistent `Renderer` / CPU oracle fallback).
+    pub fn render_3d(&mut self, cfg: ViewportRenderConfig) -> Result<ViewportRenderOutput, DesktopError> {
+        self.viewport.render_cached(&self.geometry, cfg)
     }
 
     /// Renders the active `fid-shell` UI panels headlessly at the current theme & scale to PNG.
@@ -522,6 +897,27 @@ impl DesktopSession {
         )?;
         Ok(summary)
     }
+
+    fn sync_panels_from_geometry(&mut self) {
+        let items = build_tree_items_from_geometry(&self.geometry, LockedStatus::NotEvaluated);
+        let _ = self.element_tree.lock().unwrap_or_else(PoisonError::into_inner).set_elements(items);
+        let _ = self.results_panel.lock().unwrap_or_else(PoisonError::into_inner).set_rows(Vec::new());
+    }
+
+    fn sync_panels_from_inspection(&mut self, out: &InspectionOutput) {
+        let rows = build_result_rows_from_inspection(out);
+        let _ = self.results_panel.lock().unwrap_or_else(PoisonError::into_inner).set_rows(rows);
+
+        let root_status = if out.pmi_plan_digest.is_some() && out.characteristics.iter().all(|c| c.measured_mm == "-") {
+            LockedStatus::NotEvaluated
+        } else if out.overall_conforms {
+            LockedStatus::Conforms
+        } else {
+            LockedStatus::Nonconforms
+        };
+        let items = build_tree_items_from_geometry(&self.geometry, root_status);
+        let _ = self.element_tree.lock().unwrap_or_else(PoisonError::into_inner).set_elements(items);
+    }
 }
 
 /// Offline fail-closed Result Package ZIP verification (`fid-pkg`).
@@ -529,6 +925,323 @@ pub fn verify_package_bytes(zip_bytes: &[u8]) -> Result<(usize, Digest), Desktop
     let members = PackageReader::verify_bytes(zip_bytes)
         .map_err(|e| DesktopError::Package(format!("package verification failed: {e}")))?;
     Ok((members, sha256_digest(zip_bytes)))
+}
+
+struct PaletteCmdSpec {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    class: SideEffect,
+    synonyms: &'static [&'static str],
+    aliases: &'static [&'static str],
+}
+
+fn build_desktop_palette() -> Result<CommandPalette, DesktopError> {
+    let scope = PaletteScope::for_namespaces(["check", "io", "pkg", "settings", "shell", "view"]);
+    let specs = [
+        PaletteCmdSpec {
+            id: "check.run_inspection@1",
+            title: "Run Inspection",
+            description: "Run deterministic D0 inspection and build a verified Result Package",
+            class: SideEffect::W1,
+            synonyms: &["inspect", "evaluate", "gdt", "measure", "check"],
+            aliases: &["inspect"],
+        },
+        PaletteCmdSpec {
+            id: "io.import_geometry@1",
+            title: "Import Geometry",
+            description: "Import STL, OBJ, PLY, LAS, E57, glTF/GLB, or OFF geometry into the workspace",
+            class: SideEffect::W1,
+            synonyms: &["import", "load", "open", "stl", "obj", "ply", "las", "e57", "gltf", "off"],
+            aliases: &["load"],
+        },
+        PaletteCmdSpec {
+            id: "io.import_step@1",
+            title: "Import STEP AP242 PMI",
+            description: "Import ISO 10303-21 STEP AP242 geometry and compile semantic PMI to QIF 3.0",
+            class: SideEffect::W1,
+            synonyms: &["step", "ap242", "pmi", "cad", "qif", "stp"],
+            aliases: &["step"],
+        },
+        PaletteCmdSpec {
+            id: "io.load_demo@1",
+            title: "Load Demo Aerospace Bracket",
+            description: "Load the deterministic aerospace datum bracket and precision bore assembly",
+            class: SideEffect::W1,
+            synonyms: &["demo", "bracket", "sample"],
+            aliases: &["demo"],
+        },
+        PaletteCmdSpec {
+            id: "pkg.verify@1",
+            title: "Verify Result Package",
+            description: "Run fail-closed offline SHA-256 verification of a fid-pkg Result Package ZIP",
+            class: SideEffect::R0,
+            synonyms: &["verify", "package", "zip", "integrity"],
+            aliases: &["verify"],
+        },
+        PaletteCmdSpec {
+            id: "settings.set_theme@1",
+            title: "Switch Theme",
+            description: "Switch active WCAG/APCA theme (light, dark, hc, floor)",
+            class: SideEffect::W1,
+            synonyms: &["theme", "light", "dark", "hc", "floor", "appearance"],
+            aliases: &["theme"],
+        },
+        PaletteCmdSpec {
+            id: "settings.set_scale@1",
+            title: "Set UI Scale",
+            description: "Adjust shell UI scale percentage (75..=200%)",
+            class: SideEffect::W1,
+            synonyms: &["scale", "zoom", "dpi", "accessibility"],
+            aliases: &["scale"],
+        },
+        PaletteCmdSpec {
+            id: "shell.audit_ui@1",
+            title: "Export Audit UI Matrix",
+            description: "Export the 4-theme x 4-scale headless audit-ui artifact matrix",
+            class: SideEffect::R0,
+            synonyms: &["audit", "matrix", "a11y", "wcag", "apca"],
+            aliases: &["audit-ui"],
+        },
+        PaletteCmdSpec {
+            id: "shell.session_status@1",
+            title: "Show Session Status",
+            description: "Show active geometry, theme, scale, layout, and inspection summary",
+            class: SideEffect::R0,
+            synonyms: &["status", "info", "summary"],
+            aliases: &["status"],
+        },
+        PaletteCmdSpec {
+            id: "view.apply_layout@1",
+            title: "Apply Layout",
+            description: "Switch active workspace layout (inspector, programmer, reviewer)",
+            class: SideEffect::W1,
+            synonyms: &["layout", "workspace", "inspector", "programmer", "reviewer"],
+            aliases: &["layout"],
+        },
+        PaletteCmdSpec {
+            id: "view.fit@1",
+            title: "Fit View",
+            description: "Reframe the 3D viewport camera onto the active geometry bounding box",
+            class: SideEffect::R0,
+            synonyms: &["fit", "camera", "frame"],
+            aliases: &["fit"],
+        },
+        PaletteCmdSpec {
+            id: "view.render_3d@1",
+            title: "Render 3D Viewport",
+            description: "Render shaded Studio GGX + OKLab SSAO 3D viewport PNG",
+            class: SideEffect::R0,
+            synonyms: &["render", "viewport", "ssao", "png", "iso", "top", "front", "side"],
+            aliases: &["render"],
+        },
+    ];
+
+    let mut commands = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let command = CommandId::parse(spec.id)
+            .map_err(|e| DesktopError::Shell(format!("palette command '{}': {e}", spec.id)))?;
+        let namespace = command.name().split('.').next().unwrap_or("shell").to_string();
+        let title_id = command_title_message_id(&command)
+            .map_err(|e| DesktopError::Shell(format!("palette title '{}': {e}", spec.id)))?;
+        commands.push(PaletteCommandDef {
+            command,
+            namespace,
+            title_id,
+            fallback_title: spec.title.to_string(),
+            description: spec.description.to_string(),
+            class: spec.class,
+            human_only: false,
+            undo: "none".to_string(),
+            exposure: vec!["gui".to_string(), "cli".to_string()],
+            lifecycle_state: "active".to_string(),
+            replaced_by: None,
+            preconditions: Vec::new(),
+            params_schema: CValue::Obj(BTreeMap::new()),
+            required_params: Vec::new(),
+            requires_form: false,
+            synonyms: spec.synonyms.iter().map(|s| (*s).to_string()).collect(),
+            aliases: spec.aliases.iter().map(|s| (*s).to_string()).collect(),
+            definition_digest: sha256_digest(spec.id.as_bytes()),
+        });
+    }
+
+    let manifest_digest = sha256_digest(b"metrologymaven.desktop.palette.manifest.v1");
+    let index = PaletteIndex::from_commands(manifest_digest, commands, &scope)
+        .map_err(|e| DesktopError::Shell(format!("palette index build failed: {e}")))?;
+    Ok(CommandPalette::new(index, RecencyList::new()))
+}
+
+fn build_tree_items_from_geometry(geom: &ImportedGeometry, status: LockedStatus) -> Vec<TreeElementInput> {
+    let mut items = Vec::new();
+    let Ok(root_id) = TreeEntityId::parse("part-root") else {
+        return items;
+    };
+    items.push(TreeElementInput::new(root_id.clone(), None, ElementKind::Part, &geom.label, status));
+
+    if geom.structured.is_some() {
+        for (id_raw, kind, name) in [
+            ("datum-a", ElementKind::Datum, "Datum A Plane"),
+            ("datum-b", ElementKind::Datum, "Datum B Plane"),
+            ("datum-c", ElementKind::Datum, "Datum C Plane"),
+            ("bore-main", ElementKind::Feature, "Main Bore Cylinder"),
+        ] {
+            if let Ok(eid) = TreeEntityId::parse(id_raw) {
+                items.push(TreeElementInput::new(eid, Some(root_id.clone()), kind, name, status));
+            }
+        }
+    } else if let Some(bundle) = &geom.pmi {
+        append_pmi_tree_items(bundle, &root_id, status, &mut items);
+    } else {
+        if let Some(eid) = (!geom.triangles_m.is_empty()).then(|| TreeEntityId::parse("mesh-0").ok()).flatten() {
+            items.push(TreeElementInput::new(eid, Some(root_id.clone()), ElementKind::Mesh, "Triangle Mesh", status));
+        }
+        if let Some(eid) = (!geom.points_m.is_empty()).then(|| TreeEntityId::parse("cloud-0").ok()).flatten() {
+            items.push(TreeElementInput::new(eid, Some(root_id.clone()), ElementKind::Point, "Point Cloud", status));
+        }
+    }
+    items
+}
+
+fn append_pmi_tree_items(
+    bundle: &PmiPlanBundle,
+    root_id: &TreeEntityId,
+    status: LockedStatus,
+    items: &mut Vec<TreeElementInput>,
+) {
+    let mut added = false;
+    for d in &bundle.plan.datums {
+        if let Ok(eid) = TreeEntityId::parse(&format!("pmi-datum-{}", d.entity)) {
+            items.push(TreeElementInput::new(
+                eid,
+                Some(root_id.clone()),
+                ElementKind::Datum,
+                &format!("Datum {}", d.label),
+                LockedStatus::NotEvaluated,
+            ));
+            added = true;
+        }
+    }
+    for r in &bundle.plan.drfs {
+        if let Ok(eid) = TreeEntityId::parse(&format!("pmi-drf-{}", r.entity)) {
+            items.push(TreeElementInput::new(
+                eid,
+                Some(root_id.clone()),
+                ElementKind::Alignment,
+                &format!("DRF {}", r.display_label),
+                LockedStatus::NotEvaluated,
+            ));
+            added = true;
+        }
+    }
+    for g in &bundle.plan.geometric_characteristics {
+        if let Ok(eid) = TreeEntityId::parse(&format!("pmi-g-{}", g.entity)) {
+            items.push(TreeElementInput::new(
+                eid,
+                Some(root_id.clone()),
+                ElementKind::Characteristic,
+                &format!("{} {}", g.kind.as_str(), g.tolerance_value.xml_decimal),
+                LockedStatus::NotEvaluated,
+            ));
+            added = true;
+        }
+    }
+    for d in &bundle.plan.dimensional_characteristics {
+        if let Ok(eid) = TreeEntityId::parse(&format!("pmi-d-{}", d.entity)) {
+            items.push(TreeElementInput::new(
+                eid,
+                Some(root_id.clone()),
+                ElementKind::Characteristic,
+                &format!("{} (#{})", d.kind.as_str(), d.entity),
+                LockedStatus::NotEvaluated,
+            ));
+            added = true;
+        }
+    }
+    if let Some(eid) = (!added).then(|| TreeEntityId::parse("pmi-cad-0").ok()).flatten() {
+        items.push(TreeElementInput::new(
+            eid,
+            Some(root_id.clone()),
+            ElementKind::Surface,
+            "AP242 CAD Geometry",
+            status,
+        ));
+    }
+}
+
+fn parse_kernel_cell_lossless(raw: &str) -> Option<KernelNumericCell> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return None;
+    }
+    let val = trimmed.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    KernelNumericCell::from_kernel_str(val, trimmed).ok()
+}
+
+fn parse_optional_tsv_cell(raw: &str, line_no: usize, field: &str) -> Result<Option<KernelNumericCell>, DesktopError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "-" {
+        return Ok(None);
+    }
+    let val =
+        trimmed.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| {
+            DesktopError::Import(format!("results TSV line {line_no} non-finite {field} '{trimmed}'"))
+        })?;
+    let cell = KernelNumericCell::from_kernel_str(val, trimmed)
+        .map_err(|e| DesktopError::Import(format!("results TSV line {line_no} {field}: {e}")))?;
+    Ok(Some(cell))
+}
+
+fn build_result_rows_from_inspection(out: &InspectionOutput) -> Vec<ResultRow> {
+    let mut rows = Vec::with_capacity(out.characteristics.len());
+    for (idx, c) in out.characteristics.iter().enumerate() {
+        let balloon = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
+        let char_id =
+            CharacteristicId::parse(&c.id).or_else(|_| CharacteristicId::parse(&format!("CHAR-{balloon}"))).ok();
+        let Some(characteristic_id) = char_id else {
+            continue;
+        };
+        let entity_uuid = uuid_v5(&RESULT_ENTITY_NS, format!("{}:{}", out.input_digest.as_str(), c.id).as_bytes());
+        let nominal = parse_kernel_cell_lossless(&c.nominal_mm);
+        let mut lsl = c.lower_mm.as_deref().and_then(parse_kernel_cell_lossless);
+        let usl = c.upper_mm.as_deref().and_then(parse_kernel_cell_lossless);
+        if lsl.as_ref().zip(usl.as_ref()).is_some_and(|(l, u)| l.cmp_kernel(u) != Ordering::Less) {
+            lsl = None;
+        }
+        let actual = parse_kernel_cell_lossless(&c.measured_mm);
+        let outcome =
+            if c.measured_mm == "-" { ResultOutcome::NotEvaluated } else { ResultOutcome::from_kdec(c.outcome) };
+
+        if let Ok(row) = ResultRow::new(ResultRowSpec {
+            balloon,
+            characteristic_id,
+            entity_id: ResultEntityId::from_uuid(entity_uuid),
+            name: c.label.clone(),
+            feature_name: Some(out.geometry_label.clone()),
+            note: None,
+            unit: "mm".to_string(),
+            nominal,
+            lsl,
+            usl,
+            actual,
+            deviation: None,
+            expanded_u: None,
+            uec: EvidenceClass::Uec0,
+            evaluation_basis: EvaluationBasis::Points,
+            outcome,
+            stale: false,
+            stale_since_digest: None,
+            reason_code: None,
+            claimed: false,
+            provisional: out.pmi_proposed_status.is_some(),
+            declared_input: false,
+            uncharacterized_input: false,
+            provenance: None,
+        }) {
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 fn eval_length_char(
@@ -571,9 +1284,10 @@ fn eval_length_char(
     })
 }
 
-/// Sanitizes untrusted text for RFC 4180 CSV output: replaces control chars (`\r`, `\n`, `\0`,
-/// etc.) with spaces, neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`), and applies
-/// RFC 4180 double-quote escaping whenever commas or quotes appear.
+/// Sanitizes untrusted text for RFC 4180 CSV output: replaces control chars (`\r`, `\n`, `\t`, `\0`,
+/// etc.) with spaces, neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`) even after
+/// leading whitespace/control characters, and applies RFC 4180 double-quote escaping whenever
+/// commas or quotes appear.
 fn csv_escape_field(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -583,7 +1297,7 @@ fn csv_escape_field(raw: &str) -> String {
             cleaned.push(ch);
         }
     }
-    if matches!(cleaned.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@')) {
+    if matches!(cleaned.trim_start().as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@')) {
         cleaned.insert(0, '\'');
     }
     if cleaned.contains(',') || cleaned.contains('"') {
@@ -626,6 +1340,7 @@ fn build_records_json(
     geom: &ImportedGeometry,
     chars: &[EvaluatedChar],
     overall_conforms: bool,
+    pmi_plan_digest: Option<Digest>,
 ) -> Result<Vec<u8>, DesktopError> {
     let mut root = BTreeMap::new();
     root.insert("schema".to_string(), CValue::Str("fid.desktop.inspection.v1".to_string()));
@@ -649,6 +1364,56 @@ fn build_records_json(
         arr.push(CValue::Obj(row));
     }
     root.insert("characteristics".to_string(), CValue::Arr(arr));
+
+    if let Some(bundle) = &geom.pmi {
+        let plan_digest = match pmi_plan_digest {
+            Some(d) => d,
+            None => bundle
+                .plan
+                .canonical_plan_digest()
+                .map_err(|e| DesktopError::Metrology(format!("AP242 plan digest failed: {e}")))?,
+        };
+        let mut pmi_obj = BTreeMap::new();
+        pmi_obj.insert("plan_digest".to_string(), CValue::Str(plan_digest.as_str().to_string()));
+        pmi_obj.insert("qif_xml_digest".to_string(), CValue::Str(bundle.qif3.xml_digest.as_str().to_string()));
+        pmi_obj.insert("qif_xsd_errors".to_string(), CValue::I64(0));
+        pmi_obj.insert("program_digest".to_string(), CValue::Str(bundle.program.digest.as_str().to_string()));
+        pmi_obj.insert(
+            "datums".to_string(),
+            CValue::Arr(bundle.plan.datums.iter().map(|d| CValue::Str(d.label.clone())).collect()),
+        );
+        pmi_obj.insert(
+            "drfs".to_string(),
+            CValue::Arr(bundle.plan.drfs.iter().map(|r| CValue::Str(r.display_label.clone())).collect()),
+        );
+        pmi_obj.insert(
+            "unsupported_count".to_string(),
+            CValue::I64(i64::try_from(bundle.plan.unsupported.len()).unwrap_or(i64::MAX)),
+        );
+        pmi_obj.insert(
+            "graphic_only_count".to_string(),
+            CValue::I64(i64::try_from(bundle.plan.graphic_only_entities.len()).unwrap_or(i64::MAX)),
+        );
+        pmi_obj.insert(
+            "basic_dimension_count".to_string(),
+            CValue::I64(i64::try_from(bundle.plan.basic_dimensions.len()).unwrap_or(i64::MAX)),
+        );
+        if let Some(ctx) = &bundle.plan.proposed_context {
+            let mut ctx_obj = BTreeMap::new();
+            let dialect = match ctx.dialect {
+                Dialect::AsmeY145 => "asme_y14_5",
+                Dialect::IsoGps => "iso_gps",
+                Dialect::Unknown => "unknown",
+            };
+            ctx_obj.insert("status".to_string(), CValue::Str(ctx.status().to_string()));
+            ctx_obj.insert("dialect".to_string(), CValue::Str(dialect.to_string()));
+            if let Some(ed) = &ctx.edition {
+                ctx_obj.insert("edition".to_string(), CValue::Str(ed.clone()));
+            }
+            pmi_obj.insert("proposed_context".to_string(), CValue::Obj(ctx_obj));
+        }
+        root.insert("pmi".to_string(), CValue::Obj(pmi_obj));
+    }
 
     to_canonical_bytes(&CValue::Obj(root))
         .map_err(|e| DesktopError::Metrology(format!("canonical JSON encoding failed: {e}")))

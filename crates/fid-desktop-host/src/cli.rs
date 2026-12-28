@@ -8,7 +8,7 @@ use crate::session::{verify_package_bytes, DesktopSession};
 use crate::viewport::{write_regular_file, ViewPreset, ViewportRenderConfig};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_geo_frame::LengthUnit;
-use fid_shell::ThemeId;
+use fid_shell::{ThemeId, UiScale};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -71,6 +71,7 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     let session = DesktopSession::new()?;
     if json {
         let mut obj = BTreeMap::new();
+        obj.insert("ok".to_string(), CValue::Bool(true));
         obj.insert("app".to_string(), CValue::Str("fid-desktop".to_string()));
         obj.insert("version".to_string(), CValue::Str(env!("CARGO_PKG_VERSION").to_string()));
         obj.insert(
@@ -79,7 +80,12 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         );
         obj.insert(
             "formats".to_string(),
-            CValue::Arr(["stl", "obj", "ply", "las", "e57"].into_iter().map(|s| CValue::Str(s.to_string())).collect()),
+            CValue::Arr(
+                ["stl", "obj", "ply", "las", "e57", "step", "gltf", "off"]
+                    .into_iter()
+                    .map(|s| CValue::Str(s.to_string()))
+                    .collect(),
+            ),
         );
         obj.insert(
             "themes".to_string(),
@@ -87,15 +93,20 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         );
         obj.insert("registered_panels".to_string(), CValue::I64(i64::try_from(session.panel_count()).unwrap_or(0)));
         obj.insert("gui_actions".to_string(), CValue::I64(i64::try_from(session.gui_action_count()).unwrap_or(0)));
+        obj.insert(
+            "palette_commands".to_string(),
+            CValue::I64(i64::try_from(session.palette_index().len()).unwrap_or(0)),
+        );
         obj.insert("active_layout".to_string(), CValue::Str(session.active_layout_id().to_string()));
         write_cvalue_line(out, &CValue::Obj(obj))?;
     } else {
         writeln!(
             out,
-            "fid-desktop {} (D-070)\n  formats: stl, obj, ply, las, e57\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, layout: {}",
+            "fid-desktop {} (D-070)\n  formats: stl, obj, ply, las, e57, step, gltf, off\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, palette_commands: {}, layout: {}",
             env!("CARGO_PKG_VERSION"),
             session.panel_count(),
             session.gui_action_count(),
+            session.palette_index().len(),
             session.active_layout_id()
         )?;
     }
@@ -136,7 +147,9 @@ fn cmd_inspect(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError>
             }
             "--scale" => {
                 let raw = next_arg(args, i, "--scale")?;
-                scale_pct = raw.parse::<u8>().map_err(|_| DesktopError::Usage(format!("invalid --scale '{raw}'")))?;
+                let parsed = raw.parse::<u8>().map_err(|_| DesktopError::Usage(format!("invalid --scale '{raw}'")))?;
+                UiScale::new(parsed).map_err(|e| DesktopError::Usage(e.to_string()))?;
+                scale_pct = parsed;
                 i += 2;
             }
             "--view" => {
@@ -195,6 +208,15 @@ fn cmd_inspect(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError>
     summary.insert("shell_png_digest".to_string(), CValue::Str(shell_frame.png_digest.as_str().to_string()));
     summary.insert("shell_widgets".to_string(), CValue::I64(i64::try_from(shell_frame.widget_count).unwrap_or(0)));
     summary.insert("shell_ax_nodes".to_string(), CValue::I64(i64::try_from(shell_frame.ax_node_count).unwrap_or(0)));
+    if let Some(d) = insp.pmi_plan_digest {
+        summary.insert("pmi_plan_digest".to_string(), CValue::Str(d.as_str().to_string()));
+    }
+    if let Some(d) = insp.pmi_qif_digest {
+        summary.insert("pmi_qif_digest".to_string(), CValue::Str(d.as_str().to_string()));
+    }
+    if let Some(status) = &insp.pmi_proposed_status {
+        summary.insert("pmi_proposed_status".to_string(), CValue::Str(status.clone()));
+    }
 
     let summary_bytes = to_canonical_bytes(&CValue::Obj(summary.clone()))
         .map_err(|e| DesktopError::Metrology(format!("session summary JSON: {e}")))?;
@@ -394,7 +416,7 @@ fn cmd_audit_ui(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError
 pub const MAX_REPL_LINE_BYTES: usize = 64 * 1024;
 
 /// Executes an interactive line-oriented desktop session REPL, writing one canonical JSON line
-/// per command (`status`, `theme`, `scale`, `layout`, `palette`, `inspect`, `demo`, `quit`).
+/// per command (`status`, `theme`, `scale`, `layout`, `palette`, `load`, `inspect`, `demo`, `quit`).
 pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<(), DesktopError> {
     let mut session = DesktopSession::new()?;
     let mut buf = Vec::new();
@@ -479,7 +501,7 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
             },
             "palette" => {
                 let q = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
-                let hits = session.search_actions(&q);
+                let hits = session.search_palette(&q);
                 let mut obj = BTreeMap::new();
                 obj.insert("ok".to_string(), CValue::Bool(true));
                 obj.insert("count".to_string(), CValue::I64(i64::try_from(hits.len()).unwrap_or(0)));
@@ -499,6 +521,49 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
                 );
                 CValue::Obj(obj)
             }
+            "load" => match parts.as_slice() {
+                ["load", raw_path] => {
+                    let path = Path::new(raw_path);
+                    match session.load_file(path, default_unit_for_path(path)) {
+                        Ok(()) => {
+                            let mut obj = BTreeMap::new();
+                            obj.insert("ok".to_string(), CValue::Bool(true));
+                            obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
+                            obj.insert(
+                                "format".to_string(),
+                                CValue::Str(session.geometry().format.as_str().to_string()),
+                            );
+                            obj.insert(
+                                "input_digest".to_string(),
+                                CValue::Str(session.geometry().input_digest.as_str().to_string()),
+                            );
+                            CValue::Obj(obj)
+                        }
+                        Err(e) => err_cv(e.code(), &e.to_string()),
+                    }
+                }
+                ["load", raw_path, raw_unit] => match parse_unit(raw_unit) {
+                    Ok(unit) => match session.load_file(Path::new(raw_path), unit) {
+                        Ok(()) => {
+                            let mut obj = BTreeMap::new();
+                            obj.insert("ok".to_string(), CValue::Bool(true));
+                            obj.insert("geometry".to_string(), CValue::Str(session.geometry().label.clone()));
+                            obj.insert(
+                                "format".to_string(),
+                                CValue::Str(session.geometry().format.as_str().to_string()),
+                            );
+                            obj.insert(
+                                "input_digest".to_string(),
+                                CValue::Str(session.geometry().input_digest.as_str().to_string()),
+                            );
+                            CValue::Obj(obj)
+                        }
+                        Err(e) => err_cv(e.code(), &e.to_string()),
+                    },
+                    Err(e) => err_cv(e.code(), &e.to_string()),
+                },
+                _ => err_cv("desktop.usage", "usage: load <path> [m|mm|in]"),
+            },
             "demo" => {
                 session.load_demo();
                 ok_kv("geometry", &session.geometry().label)
@@ -513,6 +578,12 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
                         "verified_members".to_string(),
                         CValue::I64(i64::try_from(insp.verified_members).unwrap_or(0)),
                     );
+                    if let Some(d) = insp.pmi_plan_digest {
+                        obj.insert("pmi_plan_digest".to_string(), CValue::Str(d.as_str().to_string()));
+                    }
+                    if let Some(status) = &insp.pmi_proposed_status {
+                        obj.insert("pmi_proposed_status".to_string(), CValue::Str(status.clone()));
+                    }
                     CValue::Obj(obj)
                 }
                 Err(e) => err_cv(e.code(), &e.to_string()),
@@ -526,7 +597,7 @@ pub fn run_repl<R: io::BufRead>(mut reader: R, out: &mut dyn Write) -> Result<()
 
 fn default_unit_for_path(path: &Path) -> LengthUnit {
     match path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("las" | "e57") => LengthUnit::M,
+        Some("las" | "e57" | "glb" | "gltf") => LengthUnit::M,
         _ => LengthUnit::Mm,
     }
 }
@@ -583,6 +654,9 @@ fn parse_size(raw: &str) -> Result<(u32, u32), DesktopError> {
         .ok_or_else(|| DesktopError::Usage(format!("invalid --size '{raw}' (expected WxH)")))?;
     let w = ws.parse::<u32>().map_err(|_| DesktopError::Usage(format!("invalid width in '{raw}'")))?;
     let h = hs.parse::<u32>().map_err(|_| DesktopError::Usage(format!("invalid height in '{raw}'")))?;
+    if !(16..=4096).contains(&w) || !(16..=4096).contains(&h) {
+        return Err(DesktopError::Usage(format!("viewport dimensions {w}x{h} out of bounds (16..=4096)")));
+    }
     Ok((w, h))
 }
 
@@ -604,10 +678,12 @@ fn default_repo_root() -> Result<PathBuf, DesktopError> {
             cur = dir.parent();
         }
     }
-    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent) {
-        if root.join("design").join("tokens").is_dir() {
-            return Ok(root.to_path_buf());
-        }
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .filter(|root| root.join("design").join("tokens").is_dir())
+    {
+        return Ok(root.to_path_buf());
     }
     Err(DesktopError::Usage(
         "cannot locate design/tokens directory from current working directory; pass --repo-root <dir>".to_string(),

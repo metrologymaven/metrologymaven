@@ -487,8 +487,12 @@ fn cli_info_and_audit_ui_export_16_frame_matrix() {
     let mut info_buf = Vec::new();
     dispatch_cli(&["info".to_string(), "--json".to_string()], &mut info_buf).expect("info --json");
     let info_txt = String::from_utf8(info_buf).unwrap();
+    assert!(info_txt.contains("\"ok\":true"), "info --json must contain ok:true (Bug D1): {info_txt}");
     assert!(info_txt.contains("\"app\":\"fid-desktop\""));
     assert!(info_txt.contains("\"e57\""));
+    assert!(info_txt.contains("\"step\""), "info --json must list step: {info_txt}");
+    assert!(info_txt.contains("\"gltf\""), "info --json must list gltf: {info_txt}");
+    assert!(info_txt.contains("\"off\""), "info --json must list off: {info_txt}");
 
     let out_dir = TempDirGuard::new("audit-ui");
     let mut audit_buf = Vec::new();
@@ -499,4 +503,726 @@ fn cli_info_and_audit_ui_export_16_frame_matrix() {
     .expect("audit-ui export");
     let audit_txt = String::from_utf8(audit_buf).unwrap();
     assert!(audit_txt.contains("\"frames_exported\":\"16\""), "expected 16 matrix frames: {audit_txt}");
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("crates dir").parent().expect("repo root").to_path_buf()
+}
+
+fn count_csv_columns(line: &str) -> usize {
+    let mut cols = 1usize;
+    let mut in_quotes = false;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                if in_quotes && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+            }
+            b',' if !in_quotes => cols += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    assert!(!in_quotes, "unbalanced quotes in CSV row: {line}");
+    cols
+}
+
+#[test]
+fn step_ap242_pmi_ingest_d0_exact_decimals_proposed_context_and_5_member_package() {
+    let root = repo_root();
+    let datums_stp = root.join("fixtures/io/cad/pmi/read/datums_dims.stp");
+    let dir1 = TempDirGuard::new("step-d0-1");
+    let dir2 = TempDirGuard::new("step-d0-2");
+
+    let run = |out_dir: &Path| -> String {
+        let args = vec![
+            "inspect".to_string(),
+            "--input".to_string(),
+            datums_stp.display().to_string(),
+            "--out".to_string(),
+            out_dir.display().to_string(),
+            "--size".to_string(),
+            "192x144".to_string(),
+            "--json".to_string(),
+        ];
+        let mut buf = Vec::new();
+        dispatch_cli(&args, &mut buf).expect("STEP AP242 inspect must succeed");
+        String::from_utf8(buf).unwrap()
+    };
+
+    let out1 = run(dir1.path());
+    let out2 = run(dir2.path());
+    assert_eq!(out1, out2, "two STEP AP242 inspect runs must be byte-identical (D0)");
+    assert!(out1.contains("\"ok\":true"), "{out1}");
+    assert!(out1.contains("\"format\":\"step\""), "{out1}");
+    assert!(out1.contains("\"verified_members\":\"5\""), "STEP AP242 package must verify 5 members: {out1}");
+    assert!(out1.contains("\"pmi_plan_digest\":\"sha256:"), "{out1}");
+    assert!(out1.contains("\"pmi_qif_digest\":\"sha256:"), "{out1}");
+    assert!(out1.contains("\"overall_conforms\":false"), "unmeasured CAD nominals must not falsely conform: {out1}");
+
+    for name in ["records.json", "form3.csv", "result-package.zip", "viewport.png", "shell.png", "session.json"] {
+        let b1 = fs::read(dir1.path().join(name)).expect("artifact missing in run 1");
+        let b2 = fs::read(dir2.path().join(name)).expect("artifact missing in run 2");
+        assert!(!b1.is_empty(), "{name} must not be empty");
+        assert_eq!(b1, b2, "{name} diverged across consecutive D0 STEP runs");
+    }
+
+    let records_txt = fs::read_to_string(dir1.path().join("records.json")).unwrap();
+    assert!(records_txt.contains("\"geometry_format\":\"step\""));
+    assert!(records_txt.contains("\"pmi\":{"));
+    assert!(records_txt.contains("\"qif_xsd_errors\":\"0\""));
+    assert!(records_txt.contains("\"datums\":[\"A\"]"), "expected datum A: {records_txt}");
+    assert!(records_txt.contains("\"drfs\":[\"A\"]"), "expected DRF A: {records_txt}");
+    assert!(records_txt.contains("\"basic_dimension_count\":\"1\""), "{records_txt}");
+    assert!(records_txt.contains("\"graphic_only_count\":\"4\""), "{records_txt}");
+    assert!(records_txt.contains("\"unsupported_count\":\"7\""), "{records_txt}");
+    assert!(records_txt.contains("\"label\":\"position Ø(M) [A]\""), "{records_txt}");
+    assert!(records_txt.contains("\"measured_mm\":\"-\""));
+    assert!(records_txt.contains("\"outcome\":\"Indeterminate\""));
+    assert!(records_txt.contains("\"upper_mm\":\"0.1\""));
+    assert!(records_txt.contains("\"nominal_mm\":\"12.5\""));
+    assert!(records_txt.contains("\"lower_mm\":\"-0.1\""));
+    assert!(records_txt.contains("\"upper_mm\":\"0.15\""));
+
+    // Verify 5-member package via CLI `verify --json` AND inspect all 5 exact ZIP members.
+    let pkg_path = dir1.path().join("result-package.zip");
+    let mut vbuf = Vec::new();
+    dispatch_cli(&["verify".to_string(), pkg_path.display().to_string(), "--json".to_string()], &mut vbuf)
+        .expect("5-member STEP package must verify");
+    let vtxt = String::from_utf8(vbuf).unwrap();
+    assert!(vtxt.contains("\"status\":\"VERIFIED\""), "{vtxt}");
+    assert!(vtxt.contains("\"members\":\"5\""), "{vtxt}");
+    {
+        let pkg_bytes = fs::read(&pkg_path).unwrap();
+        let mut reader = fid_pkg::reader::PackageReader::open(Cursor::new(pkg_bytes)).expect("open STEP package");
+        reader.verify_all().expect("verify_all STEP package");
+        for path in [
+            "results/records.json",
+            "results/form3.csv",
+            "results/pmi/plan.json",
+            "results/pmi/plan.qif",
+            "results/pmi/program.json",
+        ] {
+            let member = reader.read_member(path, 1 << 20).expect(path).expect("member must exist");
+            assert!(!member.is_empty(), "{path} must not be empty");
+            if path == "results/pmi/plan.qif" {
+                let qif = String::from_utf8(member).expect("UTF-8 QIF XML");
+                assert!(qif.contains("<QIFDocument"), "plan.qif must contain QIFDocument root");
+            }
+        }
+    }
+
+    // Verify shaded STEP viewport coverage >= 15% on datums_dims.stp.
+    let mut session = DesktopSession::new().unwrap();
+    session.load_file(&datums_stp, LengthUnit::Mm).expect("load datums_dims.stp");
+    let vp = session
+        .render_3d(ViewportRenderConfig {
+            width: 192,
+            height: 144,
+            preset: ViewPreset::Iso,
+            ssao: true,
+            force_software: false,
+        })
+        .expect("render STEP viewport");
+    assert!(vp.png_bytes.starts_with(&PNG_SIG));
+    assert!(vp.coverage_pct >= 15.0, "expected >= 15% STEP viewport coverage, got {:.2}%", vp.coverage_pct);
+
+    // Also verify flatness_semantic.stp and graphic_only.stp cleanly.
+    for rel in ["fixtures/io/cad/pmi/read/flatness_semantic.stp", "fixtures/io/cad/pmi/read/graphic_only.stp"] {
+        session.load_file(&root.join(rel), LengthUnit::Mm).expect(rel);
+        let insp = session.run_inspection().expect(rel);
+        assert_eq!(insp.verified_members, 5, "{rel} should bundle all 5 verified members");
+        assert!(insp.pmi_plan_digest.is_some());
+        assert!(insp.pmi_qif_digest.is_some());
+    }
+
+    // Synthetic AP242 STEP testing exact `"0.0500"` decimal preservation + D-031 `"proposed"` context.
+    let synthetic_stp = b"\
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('synthetic AP242 decimal & D-031 test'),'2;1');
+FILE_NAME('bracket_00500.stp','2026-12-28T00:00:00',('Antigravity'),('Metrology Maven'),'test','ASME Y14.5-2018 CAD','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('origin',(0.,0.,0.));
+#2=DIRECTION('z',(0.,0.,1.));
+#3=DIRECTION('x',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=PLANE('top',#4);
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#11=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#12=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#13=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#10,'distance_accuracy_value','synthetic');
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#13))GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11,#12))REPRESENTATION_CONTEXT('ctx','synthetic'));
+#20=ADVANCED_BREP_SHAPE_REPRESENTATION('part',(#4),#14);
+#30=ADVANCED_FACE('top',(),#5,.T.);
+#40=PRODUCT_DEFINITION_SHAPE('shape','',$);
+#50=DOCUMENT('ref','ASME Y14.5-2018',$,$);
+#60=SHAPE_ASPECT('top face','',#40,.T.);
+#61=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#20,#30);
+#62=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0500),#10);
+#63=FLATNESS_TOLERANCE('flatness','',#62,#60);
+ENDSEC;
+END-ISO-10303-21;
+";
+    session
+        .load_bytes("bracket_00500.stp", Path::new("bracket_00500.stp"), synthetic_stp, LengthUnit::Mm)
+        .expect("load synthetic STEP 0.0500");
+    let syn_insp = session.run_inspection().expect("inspect synthetic STEP 0.0500");
+    assert_eq!(syn_insp.verified_members, 5);
+    assert_eq!(syn_insp.pmi_proposed_status.as_deref(), Some("proposed"));
+    assert_eq!(syn_insp.characteristics.len(), 1);
+    assert_eq!(
+        syn_insp.characteristics[0].upper_mm.as_deref(),
+        Some("0.0500"),
+        "exact 0.0500 lexeme must be preserved"
+    );
+    assert_eq!(syn_insp.characteristics[0].measured_mm, "-");
+    let syn_rec = String::from_utf8(syn_insp.records_json.clone()).unwrap();
+    assert!(syn_rec.contains("\"upper_mm\":\"0.0500\""), "{syn_rec}");
+    assert!(syn_rec.contains("\"proposed_context\":{"), "{syn_rec}");
+    assert!(syn_rec.contains("\"status\":\"proposed\""), "D-031 proposed status required: {syn_rec}");
+    assert!(syn_rec.contains("\"dialect\":\"asme_y14_5\""), "{syn_rec}");
+    assert!(syn_rec.contains("\"edition\":\"2018\""), "{syn_rec}");
+
+    // Verify `fid-program` in PMI bundle never emits `gdt.set_governing_spec` (D-031).
+    let bundle = session.geometry().pmi.as_ref().expect("pmi bundle present");
+    let prog_txt = String::from_utf8(bundle.program.canonical_bytes.clone()).unwrap();
+    assert!(!prog_txt.contains("gdt.set_governing_spec"), "D-031 forbids adopting governing spec: {prog_txt}");
+
+    // Verify ResultsPanel synced verbatim `"0.0500"` string.
+    let res_panel = session.results_panel();
+    let guard = res_panel.lock().unwrap();
+    let tsv = guard.copy_tsv(false, fid_shell::CatalogUiText::bundled_english_arc().as_ref());
+    assert!(tsv.contains("0.0500"), "ResultsPanel TSV must preserve 0.0500 verbatim:\n{tsv}");
+}
+
+#[test]
+fn hostile_step_ply_obj_e57_and_oversized_inputs_fail_closed_with_zero_partial_files() {
+    let root = repo_root();
+    let dir = TempDirGuard::new("hostile-inputs");
+
+    let write_and_expect_fail = |name: &str, bytes: &[u8], expected_code: &str| {
+        let in_path = dir.path().join(name);
+        fs::write(&in_path, bytes).unwrap();
+        let out_dir = dir.path().join(format!("out-{name}"));
+        let err = dispatch_cli(
+            &[
+                "inspect".to_string(),
+                "--input".to_string(),
+                in_path.display().to_string(),
+                "--out".to_string(),
+                out_dir.display().to_string(),
+            ],
+            &mut Vec::new(),
+        )
+        .expect_err(&format!("hostile input '{name}' MUST fail closed"));
+        assert_eq!(err.code(), expected_code, "{name}: {err}");
+        assert_eq!(err.exit_code(), 2, "{name}: {err}");
+        assert!(!out_dir.exists(), "hostile input '{name}' must create 0 partial files");
+    };
+
+    // Hostile STEP files: corrupt syntax, empty DATA, evil_schema.stp, no_unit.stp.
+    write_and_expect_fail("invalid.stp", b"NOT A VALID STEP FILE\n", "desktop.import");
+    write_and_expect_fail(
+        "empty_data.stp",
+        b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('empty'),'2;1');\nFILE_NAME('e.stp','2026-01-01T00:00:00',('a'),('o'),'p','s','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+        "desktop.import",
+    );
+    for rel in ["fixtures/io/cad/step/hdr/evil_schema.stp", "fixtures/io/cad/step/hdr/no_unit.stp"] {
+        let p = root.join(rel);
+        let out_dir = dir.path().join(format!("out-{}", p.file_name().unwrap().to_str().unwrap()));
+        let err = dispatch_cli(
+            &[
+                "inspect".to_string(),
+                "--input".to_string(),
+                p.display().to_string(),
+                "--out".to_string(),
+                out_dir.display().to_string(),
+            ],
+            &mut Vec::new(),
+        )
+        .expect_err(&format!("{rel} MUST fail closed"));
+        assert_eq!(err.code(), "desktop.import", "{rel}: {err}");
+        assert_eq!(err.exit_code(), 2);
+        assert!(!out_dir.exists(), "{rel} must create 0 partial files");
+    }
+
+    // Truncated PLY and out-of-bounds OBJ index.
+    write_and_expect_fail(
+        "truncated.ply",
+        b"ply\nformat ascii 1.0\nelement vertex 10\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n",
+        "desktop.import",
+    );
+    write_and_expect_fail("bad_index.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n", "desktop.import");
+
+    // E57 with zero-norm quaternion pose.
+    {
+        use fid_io_e57::cvec::{CvecWriter, FieldColumn, RecordBatch};
+        use fid_io_e57::xml::{FieldDesc, FieldKind, Key, Precision};
+        use fid_io_e57::LogicalWriter;
+
+        let proto = vec![
+            FieldDesc {
+                name: Key::new("cartesianX"),
+                kind: FieldKind::Float { precision: Some(Precision::Double), minimum: None, maximum: None },
+            },
+            FieldDesc {
+                name: Key::new("cartesianY"),
+                kind: FieldKind::Float { precision: Some(Precision::Double), minimum: None, maximum: None },
+            },
+            FieldDesc {
+                name: Key::new("cartesianZ"),
+                kind: FieldKind::Float { precision: Some(Precision::Double), minimum: None, maximum: None },
+            },
+        ];
+        let batch = RecordBatch {
+            fields: vec![FieldColumn::F64(vec![1.0]), FieldColumn::F64(vec![2.0]), FieldColumn::F64(vec![3.0])],
+        };
+        let mut lw = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();
+        let mut cw = CvecWriter::new(&mut lw, &proto, 1).unwrap();
+        cw.push(&batch).unwrap();
+        let sref = cw.finish().unwrap();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<e57Root type=\"Structure\" xmlns=\"http://www.astm.org/COMMIT/E57/2010-e57-v1.0\">\n\
+  <formatName type=\"String\">ASTM E57 3D Imaging Data File</formatName>\n\
+  <guid type=\"String\">{{11111111-2222-3333-4444-555555555555}}</guid>\n\
+  <versionMajor type=\"Integer\">1</versionMajor>\n\
+  <versionMinor type=\"Integer\">0</versionMinor>\n\
+  <data3D type=\"Vector\" allowHeterogeneousChildren=\"1\">\n\
+    <vectorChild type=\"Structure\">\n\
+      <guid type=\"String\">{{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}}</guid>\n\
+      <pose type=\"Structure\">\n\
+        <rotation type=\"Structure\">\n\
+          <w type=\"Float\">0e0</w><x type=\"Float\">0e0</x><y type=\"Float\">0e0</y><z type=\"Float\">0e0</z>\n\
+        </rotation>\n\
+        <translation type=\"Structure\">\n\
+          <x type=\"Float\">0e0</x><y type=\"Float\">0e0</y><z type=\"Float\">0e0</z>\n\
+        </translation>\n\
+      </pose>\n\
+      <points type=\"CompressedVector\" fileOffset=\"{}\" recordCount=\"{}\">\n\
+        <prototype type=\"Structure\">\n\
+          <cartesianX type=\"Float\"/><cartesianY type=\"Float\"/><cartesianZ type=\"Float\"/>\n\
+        </prototype>\n\
+        <codecs type=\"Vector\" allowHeterogeneousChildren=\"1\"/>\n\
+      </points>\n\
+    </vectorChild>\n\
+  </data3D>\n\
+</e57Root>\n",
+            sref.offset, sref.records
+        );
+        let xml_at = lw.physical_position().unwrap();
+        lw.append(xml.as_bytes()).unwrap();
+        let (cur, _) = lw.finish(xml_at, xml.len() as u64).unwrap();
+        write_and_expect_fail("zero_quat.e57", &cur.into_inner(), "desktop.import");
+    }
+
+    // 64 MiB + 1 byte oversized buffer rejected cleanly with desktop.io (exit 2).
+    let oversized = vec![b' '; fid_desktop_host::MAX_IMPORT_BYTES + 1];
+    let err_big = import_geometry_bytes("huge.stl", Path::new("huge.stl"), &oversized, LengthUnit::Mm)
+        .expect_err("64 MiB + 1 byte input MUST fail closed");
+    assert_eq!(err_big.code(), "desktop.io");
+    assert_eq!(err_big.exit_code(), 2);
+}
+
+#[test]
+fn desktop_viewport_host_caching_ssao_toggle_and_four_view_parity() {
+    use fid_shell::ExternalViewportSurface as _;
+
+    let mut session = DesktopSession::new().expect("boot session");
+    let _probe = session.viewport_surface().probe_outcome();
+
+    let iso_ssao =
+        ViewportRenderConfig { width: 160, height: 120, preset: ViewPreset::Iso, ssao: true, force_software: false };
+    let iso_no_ssao = ViewportRenderConfig { ssao: false, ..iso_ssao };
+
+    // First render builds scene once and executes 1 3D pass.
+    let out_on = session.render_3d(iso_ssao).expect("render iso ssao=on");
+    assert!(out_on.coverage_pct >= 15.0, "expected >= 15% coverage, got {:.2}%", out_on.coverage_pct);
+    assert_eq!(session.viewport_surface().scene_builds(), 1);
+    assert_eq!(session.viewport_metrics().render_3d_passes, 1);
+
+    // Toggling SSAO off reuses cached (Scene, Digest), producing identical scene_digest & distinct png_digest.
+    let out_off = session.render_3d(iso_no_ssao).expect("render iso ssao=off");
+    assert!(out_off.coverage_pct >= 15.0, "expected >= 15% coverage, got {:.2}%", out_off.coverage_pct);
+    assert_eq!(session.viewport_surface().scene_builds(), 1, "SSAO toggle must reuse cached Scene");
+    assert_eq!(out_on.scene_digest, out_off.scene_digest, "SSAO toggle must keep identical scene_digest");
+    assert_ne!(out_on.png_digest, out_off.png_digest, "SSAO on vs off must produce distinct png_digest");
+
+    // Re-prime frame cache with iso_ssao and prime ExternalViewportSurface::present once.
+    let _ = session.render_3d(iso_ssao).expect("re-prime iso_ssao");
+    let palette = session.theme_runtime().viewport_palette().expect("viewport palette");
+    {
+        let _presented = session.present_viewport(iso_ssao, palette).expect("initial present");
+    }
+    let metrics_before = session.viewport_metrics();
+    assert_eq!(metrics_before.interactive_readbacks, 0, "interactive path must have 0 GPU->CPU readbacks");
+
+    // Perform 100 UI-only mutations (themes, scales, layouts, palette search, tree filter, shell PNG)
+    // plus cached render_3d & present_viewport calls -> render_3d_passes delta MUST be 0!
+    let themes = [ThemeId::Light, ThemeId::Dark, ThemeId::Hc, ThemeId::Floor];
+    let scales = [75u8, 100, 125, 150, 175, 200];
+    let layouts = ["inspector", "programmer", "reviewer"];
+    for i in 0..100usize {
+        session.set_theme(themes[i % themes.len()]);
+        session.set_scale_pct(scales[i % scales.len()]).expect("valid scale");
+        session.apply_layout(layouts[i % layouts.len()]).expect("valid layout");
+        let _ = session.search_palette(if i % 2 == 0 { "inspect" } else { "layout" });
+        {
+            let tree = session.element_tree();
+            let mut guard = tree.lock().unwrap();
+            let _ = guard.set_filter(if i % 3 == 0 { "Datum" } else { "" });
+        }
+        if i % 25 == 0 {
+            let _ = session.render_shell_png().expect("render_shell_png during UI mutations");
+        }
+        let cached = session.render_3d(iso_ssao).expect("cached render_3d");
+        assert_eq!(cached.png_digest, out_on.png_digest);
+        let _ = session.present_viewport(iso_ssao, palette).expect("cached present_viewport");
+    }
+
+    let metrics_after = session.viewport_metrics();
+    assert_eq!(
+        metrics_after.render_3d_passes, metrics_before.render_3d_passes,
+        "100 UI-only mutations must trigger 0 additional 3D render passes"
+    );
+    assert!(
+        metrics_after.ui_only_cache_hits >= metrics_before.ui_only_cache_hits + 200,
+        "expected >= 200 cache hits across 100 render_3d + 100 present calls"
+    );
+    assert_eq!(metrics_after.interactive_readbacks, 0);
+    assert_eq!(session.viewport_surface().scene_builds(), 1);
+
+    // 4-view parity: reused session vs brand-new DesktopSession must match bit-for-bit.
+    for preset in [ViewPreset::Iso, ViewPreset::Top, ViewPreset::Front, ViewPreset::Side] {
+        let cfg = ViewportRenderConfig { width: 160, height: 120, preset, ssao: true, force_software: false };
+        let reused = session.render_3d(cfg).expect("reused session render");
+        let mut fresh = DesktopSession::new().expect("fresh session");
+        let fresh_out = fresh.render_3d(cfg).expect("fresh session render");
+        assert_eq!(reused.scene_digest, fresh_out.scene_digest, "view {preset:?} scene_digest mismatch");
+        assert_eq!(reused.png_digest, fresh_out.png_digest, "view {preset:?} png_digest mismatch");
+        assert_eq!(reused.rgba, fresh_out.rgba, "view {preset:?} RGBA pixels diverged vs fresh session");
+    }
+    assert_eq!(session.viewport_surface().scene_builds(), 1, "4 view changes must share 1 built Scene");
+
+    // Geometry reload invalidates scene cache and bumps streaming_epoch without re-initializing Renderer.
+    let epoch_before = session.viewport_surface().streaming_epoch();
+    let inits_before = session.viewport_surface().renderer_inits();
+    session.load_demo();
+    assert_eq!(session.viewport_surface().streaming_epoch(), epoch_before + 1);
+    let _ = session.render_3d(iso_ssao).expect("render after geometry reload");
+    assert_eq!(session.viewport_surface().scene_builds(), 2);
+    assert_eq!(session.viewport_surface().renderer_inits(), inits_before, "persistent Renderer must be reused");
+}
+
+#[test]
+fn real_fid_shell_panels_10k_tree_100k_table_palette_and_locked_status_guard() {
+    let root = repo_root();
+    let mut session = DesktopSession::new().expect("boot session");
+    assert_eq!(session.panel_count(), 3, "expected viewport + ElementTreePanel + ResultsPanel");
+    assert!(session.palette_index().len() >= 10, "PaletteIndex must carry canonical desktop commands");
+
+    // Load 10,000-item tree fixture directly into live ElementTreePanel.
+    let tree_count =
+        session.load_tree_tsv_file(&root.join("fixtures/viz/tree-10k/tree.tsv")).expect("load tree-10k fixture");
+    assert_eq!(tree_count, 10_000, "expected 10,000 items in tree-10k fixture");
+
+    // Load char-table-100k sample TSV directly into live ResultsPanel & verify verbatim `"0.0500"`.
+    let res_count = session
+        .load_results_tsv_file(&root.join("fixtures/viz/char-table-100k/sample.tsv"))
+        .expect("load char-table-100k sample.tsv");
+    assert_eq!(res_count, 200, "expected 200 rows in sample.tsv");
+    {
+        let panel = session.results_panel();
+        let guard = panel.lock().unwrap();
+        let row4 = guard.visible_row_at(3).expect("row 4 must exist");
+        assert_eq!(row4.nominal().map(|c| c.as_str()), Some("153.1774"));
+        assert_eq!(row4.usl().map(|c| c.as_str()), Some("0.0500"), "verbatim 0.0500 upper limit required");
+        assert_eq!(row4.lsl().map(|c| c.as_str()), Some("-0.0500"), "verbatim -0.0500 lower limit required");
+        assert_eq!(row4.actual().map(|c| c.as_str()), Some("153.1514"));
+        let tsv = guard.copy_tsv(false, fid_shell::CatalogUiText::bundled_english_arc().as_ref());
+        assert!(tsv.contains("\t0.0500\t") || tsv.contains("0.0500"), "TSV copy must preserve 0.0500");
+    }
+
+    // Verify 200% scale headless shell render stays bounded & succeeds even with 10k tree + 200 results loaded!
+    session.set_theme(ThemeId::Floor);
+    session.set_scale_pct(200).expect("200% scale");
+    let frame = session.render_shell_png().expect("render_shell_png at 200% with 10k tree");
+    assert!(frame.png_bytes.starts_with(&PNG_SIG));
+    assert!(frame.widget_count > 0 && frame.ax_node_count > 0);
+
+    // Also verify JSON results fixture loader (`fixtures/viz/results-500/results-500.json`).
+    let json_count = session
+        .load_results_fixture_file(&root.join("fixtures/viz/results-500/results-500.json"))
+        .expect("load results-500.json");
+    assert_eq!(json_count, 500);
+
+    // Real CommandPalette / PaletteIndex deterministic search for both `"inspect"` and `"layout"`.
+    let inspect_hits_1 = session.search_palette("inspect");
+    let inspect_hits_2 = session.search_palette("inspect");
+    assert_eq!(inspect_hits_1, inspect_hits_2, "palette search must be deterministic");
+    assert!(!inspect_hits_1.is_empty(), "palette inspect must return ranked hits");
+    assert_eq!(inspect_hits_1[0].0, "check.run_inspection@1");
+
+    let layout_hits = session.search_palette("layout");
+    assert!(!layout_hits.is_empty(), "palette layout must return ranked hits");
+    assert_eq!(layout_hits[0].0, "view.apply_layout@1");
+
+    // All 4 themes x 6 scales update ThemeRuntime in-place and pass PackageLockedStatusGuard.
+    for theme in [ThemeId::Light, ThemeId::Dark, ThemeId::Hc, ThemeId::Floor] {
+        session.set_theme(theme);
+        assert_eq!(session.theme_runtime().active_theme(), theme);
+        for pct in [75u8, 100, 125, 150, 175, 200] {
+            session.set_scale_pct(pct).expect("valid scale");
+            assert_eq!(session.theme_runtime().ui_scale().percent(), pct);
+            assert_eq!(session.theme_runtime().active_theme(), theme, "scale change must preserve theme");
+            session.verify_locked_status_palette().expect("locked status palette must hold across 4x6 matrix");
+        }
+    }
+}
+
+#[test]
+fn cli_bugs_d1_to_d4_repl_recovery_and_gltf_off_roundtrip() {
+    let dir = TempDirGuard::new("bugs-d1-d4");
+
+    // Bug D2 & D3 (T2-D3B-05): all 9 invalid flag sets -> exit 2, "desktop.usage", 0 files created.
+    let unused_out = dir.path().join("must-not-exist");
+    let bad_cli_cases: Vec<Vec<String>> = vec![
+        vec!["bogus".into()],
+        vec!["inspect".into(), "--demo".into()],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--scale".into(),
+            "99".into(),
+        ],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--theme".into(),
+            "neon".into(),
+        ],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--view".into(),
+            "diagonal".into(),
+        ],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--unit".into(),
+            "furlong".into(),
+        ],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--ssao".into(),
+            "maybe".into(),
+        ],
+        vec![
+            "inspect".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--size".into(),
+            "0x0".into(),
+        ],
+        vec![
+            "render".into(),
+            "--demo".into(),
+            "--out".into(),
+            unused_out.display().to_string(),
+            "--size".into(),
+            "99999x99999".into(),
+        ],
+    ];
+    for args in &bad_cli_cases {
+        let err = dispatch_cli(args, &mut Vec::new()).expect_err(&format!("args {args:?} MUST fail"));
+        assert_eq!(err.code(), "desktop.usage", "args {args:?} returned wrong error code: {err}");
+        assert_eq!(err.exit_code(), 2, "args {args:?} returned wrong exit code: {err}");
+    }
+    assert!(!unused_out.exists(), "invalid CLI flags must never create output files");
+
+    // Bug D4 (T2-D3B-02): all 4 formula prefixes + leading whitespace/control bypasses + exact 8 CSV cols/row.
+    let ascii_stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid t\n";
+    let mut session = DesktopSession::new().unwrap();
+    for hostile_label in [
+        "=CMD('calc').stl",
+        "+1+1,quote\"test.stl",
+        "-2+3.stl",
+        "@SUM(A1).stl",
+        "\t=CMD('tab').stl",
+        "\r\n=CMD('crlf').stl",
+        "   =CMD('space').stl",
+        "\0@SUM(A1).stl",
+    ] {
+        session.load_bytes(hostile_label, Path::new("hostile.stl"), ascii_stl, LengthUnit::Mm).unwrap();
+        let insp = session.run_inspection().unwrap();
+        let lines: Vec<&str> = insp.form3_csv.lines().collect();
+        assert_eq!(lines.len(), 5, "hostile label {hostile_label:?} forged extra CSV lines:\n{}", insp.form3_csv);
+        for (li, line) in lines.iter().enumerate() {
+            assert_eq!(count_csv_columns(line), 8, "row {li} for {hostile_label:?} did not have 8 cols: {line}");
+            assert!(!line.chars().any(char::is_control), "control char leaked in CSV row: {line:?}");
+            if li > 0 {
+                // Column 2 (PartLabel) must neutralize formula prefix with leading '\'' (possibly quoted).
+                let after_first_comma = line.split_once(',').unwrap().1;
+                assert!(
+                    after_first_comma.starts_with('\'') || after_first_comma.starts_with("\"'"),
+                    "formula prefix bypassed for {hostile_label:?} in row: {line}"
+                );
+            }
+        }
+    }
+
+    // T1-D3B-06 (exact 9-command script) + REPL scale 99 (Bug D2) + T2-D3B-01 (oversized + bad UTF-8 + bogus_cmd).
+    let script_9 = "\
+# T1-D3B-06 canonical script
+status
+theme dark
+scale 150
+layout reviewer
+palette inspect
+demo
+inspect
+status
+quit
+";
+    let mut out9 = Vec::new();
+    run_repl(Cursor::new(script_9.as_bytes()), &mut out9).expect("T1-D3B-06 script");
+    let text9 = String::from_utf8(out9).unwrap();
+    let lines9: Vec<&str> = text9.lines().collect();
+    assert_eq!(lines9.len(), 9, "expected 9 JSON lines:\n{text9}");
+    for (i, line) in lines9.iter().enumerate() {
+        assert!(line.contains("\"ok\":true"), "line {i} failed: {line}");
+    }
+    assert!(
+        lines9[4].contains("\"check.run_inspection@1\""),
+        "palette inspect must match run_inspection: {}",
+        lines9[4]
+    );
+    assert!(lines9[6].contains("\"package_digest\":\"sha256:"), "{}", lines9[6]);
+    assert!(lines9[8].contains("\"event\":\"bye\""), "{}", lines9[8]);
+
+    let mut hostile_repl = vec![b'x'; 70_000];
+    hostile_repl.extend_from_slice(b"\n");
+    hostile_repl.extend_from_slice(&[0xff, 0xfe, 0xfd, b'\n']);
+    hostile_repl.extend_from_slice(b"bogus_cmd\nscale 99\nstatus\nquit\n");
+    let mut h_out = Vec::new();
+    run_repl(Cursor::new(hostile_repl), &mut h_out).expect("hostile REPL must recover");
+    let h_txt = String::from_utf8(h_out).unwrap();
+    let h_lines: Vec<&str> = h_txt.lines().collect();
+    assert_eq!(h_lines.len(), 6, "expected 6 REPL lines:\n{h_txt}");
+    for (idx, line) in h_lines.iter().enumerate().take(4) {
+        assert!(line.contains("\"code\":\"desktop.usage\"") && line.contains("\"ok\":false"), "{idx}: {line}");
+    }
+    assert!(h_lines[4].contains("\"ok\":true"), "{}", h_lines[4]);
+    assert!(h_lines[5].contains("\"event\":\"bye\""), "{}", h_lines[5]);
+
+    // T4-07: OFF and binary GLB 2.0 + JSON glTF 2.0 roundtrip through import -> inspect -> verify + REPL load.
+    let off_bytes = b"OFF\n4 4 0\n0 0 0\n20 0 0\n0 20 0\n0 0 15\n3 0 1 2\n3 0 1 3\n3 1 2 3\n3 2 0 3\n";
+    let g_off =
+        import_geometry_bytes("tetra.off", Path::new("tetra.off"), off_bytes, LengthUnit::Mm).expect("OFF import");
+    assert_eq!(g_off.format, GeometryFormat::Off);
+    assert_eq!(g_off.triangles_m.len(), 4);
+    assert!((g_off.bbox_max[0] - 0.020).abs() < 1e-12);
+
+    // Build a valid binary GLB 2.0 and JSON glTF 2.0 directly via `fid_io_mesh::gltf`.
+    let mut off_budget =
+        fid_io_reg::Budget::new(fid_io_reg::Principal::Human, &fid_io_reg::LimitRequest::default()).expect("budget");
+    let off_res = fid_io_mesh::off::read_off_bytes(
+        off_bytes,
+        LengthUnit::Mm,
+        fid_geo_types::FrameRef::from_bytes([0u8; 16]),
+        &mut off_budget,
+    )
+    .expect("decode OFF mesh");
+    let mesh = &off_res.mesh().expect("OFF must decode to Mesh").mesh;
+    let (glb_bytes, _) =
+        fid_io_mesh::gltf::write_glb_bytes(mesh, &fid_io_mesh::gltf::GltfExportOptions::default()).expect("write GLB");
+    let (gltf_bytes, _) = fid_io_mesh::gltf::write_gltf_bytes(mesh, &fid_io_mesh::gltf::GltfExportOptions::default())
+        .expect("write glTF JSON");
+
+    let g_glb =
+        import_geometry_bytes("tetra.glb", Path::new("tetra.glb"), &glb_bytes, LengthUnit::M).expect("GLB import");
+    assert_eq!(g_glb.format, GeometryFormat::Gltf);
+    assert_eq!(g_glb.triangles_m.len(), 4);
+
+    let g_gltf = import_geometry_bytes("tetra.gltf", Path::new("tetra.gltf"), &gltf_bytes, LengthUnit::M)
+        .expect("glTF JSON import");
+    assert_eq!(g_gltf.format, GeometryFormat::Gltf);
+    assert_eq!(g_gltf.triangles_m.len(), 4);
+
+    // CLI inspect + verify on GLB and OFF + REPL `load` on OFF.
+    let glb_path = dir.path().join("part.glb");
+    let off_path = dir.path().join("part.off");
+    fs::write(&glb_path, &glb_bytes).unwrap();
+    fs::write(&off_path, off_bytes).unwrap();
+
+    for (tag, path) in [("glb", &glb_path), ("off", &off_path)] {
+        let out_dir = dir.path().join(format!("out-{tag}"));
+        let mut buf = Vec::new();
+        dispatch_cli(
+            &[
+                "inspect".to_string(),
+                "--input".to_string(),
+                path.display().to_string(),
+                "--out".to_string(),
+                out_dir.display().to_string(),
+                "--size".to_string(),
+                "160x120".to_string(),
+                "--json".to_string(),
+            ],
+            &mut buf,
+        )
+        .expect(tag);
+        let txt = String::from_utf8(buf).unwrap();
+        assert!(txt.contains("\"ok\":true"), "{tag}: {txt}");
+
+        let pkg_path = out_dir.join("result-package.zip");
+        let mut vbuf = Vec::new();
+        dispatch_cli(&["verify".to_string(), pkg_path.display().to_string(), "--json".to_string()], &mut vbuf)
+            .expect("verify glb/off package");
+        assert!(String::from_utf8(vbuf).unwrap().contains("\"status\":\"VERIFIED\""));
+
+        // T2-D3B-03: CLI `verify` exit 1 ("desktop.package") on 1-bit tampered ZIP.
+        let mut tampered = fs::read(&pkg_path).unwrap();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0x01;
+        let bad_pkg = out_dir.join("tampered.zip");
+        fs::write(&bad_pkg, &tampered).unwrap();
+        let verr =
+            dispatch_cli(&["verify".to_string(), bad_pkg.display().to_string(), "--json".to_string()], &mut Vec::new())
+                .expect_err("tampered ZIP must fail CLI verify");
+        assert_eq!(verr.code(), "desktop.package");
+        assert_eq!(verr.exit_code(), 1);
+    }
+
+    // REPL `load <path>` command test.
+    let load_script = format!("load {} mm\ninspect\nquit\n", off_path.display());
+    let mut load_out = Vec::new();
+    run_repl(Cursor::new(load_script.as_bytes()), &mut load_out).expect("REPL load");
+    let load_txt = String::from_utf8(load_out).unwrap();
+    let load_lines: Vec<&str> = load_txt.lines().collect();
+    assert_eq!(load_lines.len(), 3, "{load_txt}");
+    assert!(load_lines[0].contains("\"ok\":true") && load_lines[0].contains("\"format\":\"off\""));
+    assert!(load_lines[1].contains("\"ok\":true") && load_lines[1].contains("\"package_digest\":\"sha256:"));
+    assert!(load_lines[2].contains("\"event\":\"bye\""));
 }
