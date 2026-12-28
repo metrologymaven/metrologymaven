@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-spike-gpui]
-built_pr: 734
 satisfies: [REQ-VIZ.SHELL-003, REQ-VIZ.SHELL-004, REQ-VIZ.SHELL-006, REQ-VIZ.SHELL-007, REQ-VIZ.SHELL-009]
 covers: []
 depends_on: [VIZ.RENDER.FRAME.GRAPH]
@@ -20,7 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-12
+updated: 2026-12-28
 ---
 
 # VIZ.SHELL.SPKGPUI: Toolkit spike - GPUI shell, zero-copy wgpu viewport and headless a11y gate
@@ -28,6 +26,8 @@ updated: 2026-12-12
 ## Purpose
 
 The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary desktop and WebAssembly UI shell framework for `VIZ.SHELL` before implementing `VIZ.SHELL.DOCK.HOST`. It proves—100 % automatically in headless CI with zero manual steps (`D-052`, `D-056`)—that GPUI satisfies Metrology Maven's 3D `wgpu` zero-copy viewport embedding contract (`ExternalViewportSurface`), AccessKit container roles, dense data-table and 10k-tree latency, perceptual readability across themes and scales, and `deny.toml` supply-chain hygiene.
+
+**Retirement provenance (`D-072`):** This throwaway gate spike was completed in PR `#734` (`crates/fid-spike-gpui`, `REPORT-GPUI.md`) and is now archived/retired under `D-072` in favor of the production Rust `1.89` crates `fid-shell`, `fid-desktop-host`, and `fid-desktop` (`D-070`), clearing `built_in:`/`built_pr:` so `crates/fid-spike-gpui` and `RUSTSEC-2026-0192` can be removed cleanly from the workspace.
 
 ## Scope
 
