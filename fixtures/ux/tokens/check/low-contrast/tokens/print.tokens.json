@@ -1,0 +1,90 @@
+{
+  "print": {
+    "size": {
+      "$type": "dimension",
+      "$description": "Point sizes for print. Use the referenced typography token for its family, weight, and font features.",
+      "title": {
+        "$value": "18pt"
+      },
+      "heading": {
+        "$value": "13pt"
+      },
+      "body": {
+        "$value": "10pt"
+      },
+      "table-header": {
+        "$value": "9pt"
+      },
+      "table-body": {
+        "$value": "9pt"
+      },
+      "footnote": {
+        "$value": "8pt"
+      },
+      "balloon-number": {
+        "$value": "10pt"
+      },
+      "characteristic-id": {
+        "$value": "9pt"
+      }
+    },
+    "rule": {
+      "$type": "dimension",
+      "hairline": {
+        "$value": "0.5pt"
+      },
+      "standard": {
+        "$value": "0.75pt"
+      },
+      "strong": {
+        "$value": "1pt"
+      }
+    },
+    "glyph": {
+      "$type": "string",
+      "conforms": {
+        "$value": "state.conforms"
+      },
+      "nonconforms": {
+        "$value": "state.nonconforms"
+      },
+      "indeterminate": {
+        "$value": "state.indeterminate"
+      },
+      "not-decidable": {
+        "$value": "state.not-decidable"
+      }
+    },
+    "text": {
+      "$type": "string",
+      "conforms": {
+        "$value": "icon.state.conforms"
+      },
+      "nonconforms": {
+        "$value": "icon.state.nonconforms"
+      },
+      "indeterminate": {
+        "$value": "icon.state.indeterminate"
+      },
+      "not-decidable": {
+        "$value": "icon.state.not-decidable"
+      }
+    },
+    "pattern": {
+      "$type": "string",
+      "$description": "Fill patterns for the outcome swatch. Each is paired with a status glyph and localised text.",
+      "conforms": {
+        "$value": "solid"
+      },
+      "nonconforms": {
+        "$value": "diagonal"
+      },
+      "indeterminate": {
+        "$value": "dots"
+      },
+      "not-decidable": {
+        "$value": "crosshatch"
+      }
+    }
+  }
+}

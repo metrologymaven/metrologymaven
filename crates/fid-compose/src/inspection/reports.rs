@@ -5,7 +5,7 @@ use fid_report::{
     blocks::{table::TableBlockKind, text::*},
     doc::ReportBackend,
     fmt::ValueText,
-    style::ovr::Styles,
+    style::{defaults, ovr::Styles, set::StyleSet},
 };
 use fid_report_forms::layout::LayoutError;
 use fid_store::cas::{Address, BlobStore};
@@ -61,6 +61,41 @@ struct Book {
     styles: BTreeMap<doc::ReportId, Styles>,
     active: Option<doc::ReportId>,
 }
+
+// Pin the base before the first style edit of each report. A block edit's
+// result includes overrides, so it cannot be used to reconstruct that base.
+enum StyleStart<'a> {
+    Record(&'a mut Option<String>),
+    Replay(Option<&'a V>),
+}
+impl StyleStart<'_> {
+    fn initial(self, backend: &dyn ver::TemplateBackend, report: &doc::Report) -> Result<Styles, BusError> {
+        let pinned = report
+            .template_ref()
+            .map(|reference| style::set::saved_style(backend, reference))
+            .transpose()
+            .map_err(invalid)?
+            .flatten();
+        let base = match self {
+            Self::Record(slot) => {
+                let base = pinned.map_or_else(defaults::built_in, Ok).map_err(invalid)?;
+                *slot = Some(base.encode().map_err(invalid)?);
+                base
+            }
+            Self::Replay(None) => pinned.map_or_else(defaults::legacy_provisional, Ok).map_err(invalid)?,
+            Self::Replay(Some(V::Str(raw))) => {
+                let saved = StyleSet::decode(raw).map_err(invalid)?;
+                if pinned.is_some_and(|template| template != saved) {
+                    return Err(bad("report template style mismatch"));
+                }
+                saved
+            }
+            Self::Replay(Some(_)) => return Err(bad("invalid starting report style")),
+        };
+        Styles::new(base, []).map_err(invalid)
+    }
+}
+
 fn report_id(value: &str) -> Result<doc::ReportId, BusError> {
     let id = Uuid::parse(value).map_err(invalid)?;
     doc::ReportId::new(id).ok_or_else(|| bad("invalid report"))
@@ -127,7 +162,13 @@ impl Book {
         let data = record(cmd, &edit.to_value(), &result, &[]);
         Ok((vec![event(edit.event_type(), "report", data)?], result))
     }
-    fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
+    fn apply(
+        &mut self,
+        cmd: &str,
+        params: &V,
+        ids: &mut dyn ObservationSource,
+        start: StyleStart<'_>,
+    ) -> Result<V, BusError> {
         let result = match cmd {
             doc::SET_CHART_BLOCK | doc::SET_VIEW_BLOCK => return self.replay_block(cmd, params),
             page::SET_PAGE_LAYOUT
@@ -168,9 +209,14 @@ impl Book {
                     .open(&id, &self.kinds)
                     .map_err(invalid)?;
                 let styles = match self.styles.entry(id) {
-                    std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                    std::collections::btree_map::Entry::Occupied(slot) => {
+                        if matches!(start, StyleStart::Replay(Some(_))) {
+                            return Err(bad("duplicate starting report style"));
+                        }
+                        slot.into_mut()
+                    }
                     std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(Styles::for_report(&self.backend, &report).map_err(invalid)?)
+                        slot.insert(start.initial(&self.backend, &report)?)
                     }
                 };
                 styles.sync_blocks(&report);
@@ -189,8 +235,9 @@ fn reopen(a: &Adapter, view: &dyn StateView) -> Result<Book, BusError> {
     for old in history(view, "report") {
         let old = old?;
         let mut ids = replay(old)?;
-        let value =
-            book.apply(text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?, &mut ids)?;
+        let cmd = text(old, "command").ok_or_else(|| bad("missing command"))?;
+        let start = StyleStart::Replay(field(old, "starting_style").ok());
+        let value = book.apply(cmd, field(old, "params")?, &mut ids, start)?;
         verify(old, &value, &ids)?;
     }
     Ok(book)
@@ -256,14 +303,19 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
             })?;
         }
     }
-    let result = book.apply(cmd, args, &mut ids)?;
+    let mut starting_style = None;
+    let result = book.apply(cmd, args, &mut ids, StyleStart::Record(&mut starting_style))?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
         || matches!(field(args, "dry_run"), Ok(V::Bool(true)))
     {
         Vec::new()
     } else {
         let name = if cmd.ends_with("_style@1") { "ProjectOperation" } else { cmd };
-        vec![event(name, "report", record(cmd, args, &result, ids.observations()))?]
+        let mut data = record(cmd, args, &result, ids.observations());
+        if let (V::Obj(fields), Some(start)) = (&mut data, starting_style) {
+            fields.insert("starting_style".into(), V::Str(start));
+        }
+        vec![event(name, "report", data)?]
     };
     Ok((events, result))
 }

@@ -1,0 +1,59 @@
+{
+  "print": {
+    "size": {
+      "$type": "dimension",
+      "body": { "$value": "8pt" },
+      "table-body": { "$value": "7pt" }
+    },
+    "rule": {
+      "$type": "dimension",
+      "standard": { "$value": "0.5pt" }
+    },
+    "glyph": {
+      "$type": "string",
+      "conforms": { "$value": "state.conforms" },
+      "nonconforms": { "$value": "state.nonconforms" },
+      "indeterminate": { "$value": "state.indeterminate" },
+      "not-decidable": { "$value": "state.not-decidable" }
+    },
+    "text": {
+      "$type": "string",
+      "conforms": { "$value": "icon.state.conforms" },
+      "nonconforms": { "$value": "icon.state.nonconforms" },
+      "indeterminate": { "$value": "icon.state.indeterminate" },
+      "not-decidable": { "$value": "icon.state.not-decidable" }
+    },
+    "pattern": {
+      "$type": "string",
+      "conforms": { "$value": "solid" },
+      "nonconforms": { "$value": "diagonal" },
+      "indeterminate": { "$value": "dots" },
+      "not-decidable": { "$value": "{print.pattern.indeterminate}" }
+    }
+  },
+  "type": {
+    "$type": "typography",
+    "body": {
+      "light": {
+        "$value": {
+          "fontFamily": "IBM Plex Sans",
+          "fontWeight": 400,
+          "fontSize": "14px",
+          "lineHeight": 1.43
+        }
+      }
+    }
+  },
+  "sem": {
+    "$type": "color",
+    "ink": { "$value": "#101010" },
+    "paper": { "$value": "#ffffff" },
+    "shade": { "$value": "#eeeeee" },
+    "status": {
+      "conforms": { "$value": "#004b61" },
+      "nonconforms": { "$value": "#a00013" },
+      "indeterminate": { "$value": "#090909" },
+      "not-decidable": { "$value": "#553a3b" }
+    }
+  }
+}

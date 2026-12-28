@@ -51,6 +51,15 @@ impl Token {
     }
 }
 
+/// Read a resolved typography weight as an exact integer in the supported range.
+/// Reject fractional values before conversion so they cannot select another face.
+pub fn font_weight(value: &CValue) -> Option<u16> {
+    match value {
+        CValue::Num(n) if (100.0..=900.0).contains(n) && n.fract() == 0.0 => Some(*n as u16),
+        _ => None,
+    }
+}
+
 /// `{name}` with no further braces; returns the inner text.
 pub fn parse_alias(s: &str) -> Option<&str> {
     let inner = s.strip_prefix('{')?.strip_suffix('}')?;
@@ -225,6 +234,17 @@ mod tests {
         let (mut t, mut f) = (Vec::new(), Vec::new());
         collect("tokens/t.tokens.json", &v, &mut t, &mut f);
         (t, f)
+    }
+
+    #[test]
+    fn weights_are_exact_and_bounded() {
+        for weight in [100_u16, 549, 550, 900] {
+            assert_eq!(font_weight(&CValue::Num(f64::from(weight))), Some(weight));
+        }
+        for weight in [99.0, 549.5, 901.0, f64::INFINITY, f64::NAN] {
+            assert_eq!(font_weight(&CValue::Num(weight)), None);
+        }
+        assert_eq!(font_weight(&CValue::Str("550".into())), None);
     }
 
     #[test]

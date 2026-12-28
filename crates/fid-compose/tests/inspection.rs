@@ -343,6 +343,97 @@ fn active_report_style_survives_reopen_and_undo() {
     assert_eq!(read(), initial);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+// Reproduce the original four-field inspection record through the real
+// journal. The old writer never stored the starting style in the event.
+fn append_legacy_style(base: &Path, id: &str, args: V, result: V) {
+    use fid_bus::pipeline::RecordJournal;
+    use fid_journal::{
+        AiAssistance, AppendRequest, CommandDraft, DraftBody, EntryDraft, Journal, Manifests, PrincipalDraft,
+        PrincipalKind,
+    };
+    use fid_store::ProjectLocation;
+    use fid_types::{Determinism, SideEffect};
+
+    let data = obj(&[
+        ("command", s(&format!("{id}@1"))),
+        ("params", args.clone()),
+        ("result", result),
+        ("ids", V::Arr(vec![])),
+    ]);
+    let body = obj(&[("inspection", s("report")), ("data", data)]);
+    let event = obj(&[("type", s("ProjectOperation")), ("body", body)]);
+    let (location, lock) = ProjectLocation::open(&base.join("p"), OpenMode::Write).unwrap();
+    let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let registry = Composition::workspace().unwrap().manifests().registry;
+    let draft = EntryDraft {
+        stream: "record".into(),
+        branch: "main".into(),
+        logical_parent: RecordJournal::branch_head(&journal, "main").unwrap(),
+        time: fid_compose::host_time(),
+        principal: PrincipalDraft { kind: PrincipalKind::Script, identity: s("test"), on_behalf_of: None },
+        ai_assistance: AiAssistance::None,
+        manifests: Manifests { registry, kernel: fid_journal::NO_KERNEL_MANIFEST },
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body: DraftBody::Command(CommandDraft {
+            id: id.into(),
+            major: 1,
+            class: SideEffect::W2,
+            determinism: Determinism::D0,
+            seed: 0,
+            args,
+            events: vec![event],
+            inputs: vec![],
+            consumed_r1: vec![],
+            outputs: vec![],
+            algorithms: vec![],
+            event_sources: vec![],
+        }),
+    };
+    journal.append(AppendRequest::new(draft)).unwrap();
+}
+
+#[test]
+fn legacy_report_style_reopens_and_still_verifies_the_entire_result() {
+    use fid_report::{
+        blocks::text::{RunBlockKind, RunBlockPayload},
+        style::{defaults, set::StyleSet},
+    };
+    let output = |style: &StyleSet| obj(&[("style", fid_canon::parse(style.encode().unwrap().as_bytes()).unwrap())]);
+    let initial = defaults::legacy_provisional().unwrap();
+    assert!(initial.provisional);
+    assert_eq!(initial.digest.as_str(), "sha256:764df208532017877e25226133baf06ad6418a2b8388b2159d29d0a4e95bb879");
+    let mut edited = initial.clone();
+    edited.roles.get_mut("body").unwrap().size = 950;
+    for command in ["report.set_style", "report.set_block_style"] {
+        let base = temp_dir("legacy-style");
+        let (_, report, page) = create_report(&base);
+        let mut target = vec![("report", report.clone())];
+        if command == "report.set_block_style" {
+            let payload = RunBlockPayload::empty(RunBlockKind::Text).to_value();
+            let args = obj(&[("report", report.clone()), ("page", page), ("kind", s("text")), ("payload", payload)]);
+            let added = run(&base, "report.add_block@1", args);
+            target.push(("block", s(&text_at(&added, &["block_id"]).unwrap())));
+        }
+        let read = obj(&target);
+        target.extend([("role", s("body")), ("size", s("9.5pt"))]);
+        let args = obj(&target);
+        append_legacy_style(&base, command, args.clone(), output(&edited));
+        assert_eq!(run(&base, "report.show_style@1", read.clone()), output(&edited));
+        if command == "report.set_block_style" {
+            assert_eq!(run(&base, "report.show_style@1", obj(&[("report", report)])), output(&initial));
+        }
+
+        let mut corrupt = edited.clone();
+        corrupt.name = "Tampered".into();
+        append_legacy_style(&base, command, args, output(&corrupt));
+        assert_eq!(call(&base, Inputs::default(), "report.show_style@1", read).outcome, Outcome::Failed);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
+
 #[test]
 fn saved_filters_are_versioned_and_nested_frames_resolve_committed_parents() {
     let base = temp_dir("catalog");
