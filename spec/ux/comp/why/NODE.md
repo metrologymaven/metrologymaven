@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [design/components]
+built_pr: 845
 satisfies: [REQ-UX.COMP-001, REQ-UX.COMP-002, REQ-UX.COMP-003, REQ-UX.COMP-006, REQ-UX.COMP-007]
 covers: []
 depends_on: [UX.COMP.SCHEMA, UX.COMP.DATA]
