@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-eval-harness]
+built_pr: 851
 satisfies: [REQ-AGENT.HARNESS-007]
 covers: []
 depends_on: [AGENT.HARNESS.RECORD]
