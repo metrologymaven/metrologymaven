@@ -277,6 +277,7 @@ impl Composition {
             .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
         let manifest_digest = Digest(manifest.digest().to_bytes());
         let free = FreeParts {
+            command_classes: Arc::new(fid_agent::class_table(&defs)),
             displays: Default::default(),
             inspection: Arc::default(),
             catalog_path: None,

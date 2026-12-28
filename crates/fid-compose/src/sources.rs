@@ -86,6 +86,8 @@ impl fmt::Debug for ProjectParts {
 /// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone)]
 pub struct FreeParts {
+    /// The manifest's classes for checking proposal entries against their declarations.
+    pub(crate) command_classes: Arc<std::collections::BTreeMap<String, fid_types::SideEffect>>,
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
     pub(crate) catalog_path: Option<std::path::PathBuf>,
@@ -199,7 +201,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 40] = [
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
         free: Some(|set, parts| crate::quality::accept(set, parts, false)),
     },
-    src("fid-agent", none),
+    src("fid-agent", crate::brief::register),
     src("fid-align", crate::inspection::align),
     src("fid-bus", none),
     src("fid-catalog", crate::inspection::catalog),

@@ -1409,6 +1409,7 @@ version = "0.0.1"
 dependencies = [
  "base64",
  "fid-accept",
+ "fid-agent",
  "fid-align",
  "fid-bus",
  "fid-bus-api",
