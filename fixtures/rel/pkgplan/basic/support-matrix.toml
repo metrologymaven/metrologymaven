@@ -1,0 +1,19 @@
+# Synthetic PLAT.MATRIX.FILE rows for ECO.REL.PKG.PLAN, CC-BY-4.0.
+schema_version = 1
+
+[[row]]
+os = "windows"
+version_min = "10.0.22000"
+arch = "x86_64"
+tier = "tier1"
+since_phase = "P1a"
+notes = "Required package builds"
+
+[[row]]
+os = "ubuntu"
+version_min = "24.04"
+version_max = "24.05"
+arch = "aarch64"
+tier = "tier2"
+since_phase = "P1a"
+notes = "Best-effort Linux package builds"
