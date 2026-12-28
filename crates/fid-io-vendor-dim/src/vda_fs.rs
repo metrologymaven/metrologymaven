@@ -101,7 +101,7 @@ impl<'a> Tokens<'a> {
         Ok(Some((line.bytes.get(..TEXT_COLUMNS).unwrap_or(line.bytes), line.at)))
     }
 
-    fn next(&mut self) -> Result<Option<(Token<'a>, Position)>, IoError> {
+    fn next(&mut self, budget: &mut Budget) -> Result<Option<(Token<'a>, Position)>, IoError> {
         if let Some(t) = self.peeked.take() {
             return Ok(Some(t));
         }
@@ -128,28 +128,33 @@ impl<'a> Tokens<'a> {
             }
             let Some((text, at)) = self.line()? else { return Ok(None) };
             self.at = at;
-            self.text = if text.starts_with(b"$$") { &[] } else { text };
+            if text.starts_with(b"$$") || text.trim_ascii().is_empty() {
+                budget.charge_elements(1, at)?;
+                self.text = &[];
+            } else {
+                self.text = text;
+            }
         }
     }
 
-    fn expect(&mut self) -> Result<(Token<'a>, Position), IoError> {
-        self.next()?.ok_or(IoError::TruncatedFile { at: self.end })
+    fn expect(&mut self, budget: &mut Budget) -> Result<(Token<'a>, Position), IoError> {
+        self.next(budget)?.ok_or(IoError::TruncatedFile { at: self.end })
     }
 
     /// The next parameter of a statement whose separator before it is `before`.
-    fn parameter(&mut self, before: Token<'static>) -> Result<(&'a [u8], Position), IoError> {
-        let (separator, at) = self.expect()?;
+    fn parameter(&mut self, before: Token<'static>, budget: &mut Budget) -> Result<(&'a [u8], Position), IoError> {
+        let (separator, at) = self.expect(budget)?;
         if separator != before {
             return Err(malformed(at, "vda_missing_parameter"));
         }
-        match self.expect()? {
+        match self.expect(budget)? {
             (Token::Word(w), at) => Ok((w, at)),
             (_, at) => Err(malformed(at, "vda_missing_parameter")),
         }
     }
 
     fn count(&mut self, before: Token<'static>, budget: &mut Budget) -> Result<u32, IoError> {
-        let (word, at) = self.parameter(before)?;
+        let (word, at) = self.parameter(before, budget)?;
         let n = unsigned(word).and_then(|n| u32::try_from(n).ok()).ok_or(malformed(at, "vda_bad_count"))?;
         budget.charge_elements(u64::from(n), at)?;
         Ok(n)
@@ -163,24 +168,24 @@ impl<'a> Tokens<'a> {
         Ok(n)
     }
 
-    fn real(&mut self, before: Token<'static>) -> Result<(f64, Position), IoError> {
-        let (word, at) = self.parameter(before)?;
+    fn real(&mut self, before: Token<'static>, budget: &mut Budget) -> Result<(f64, Position), IoError> {
+        let (word, at) = self.parameter(before, budget)?;
         if !word.contains(&b'.') {
             return Err(malformed(at, "vda_real_without_point"));
         }
         Ok((number(word).ok_or(malformed(at, "vda_bad_real"))?, at))
     }
 
-    fn vector(&mut self, before: Token<'static>) -> Result<([f64; 3], Position), IoError> {
-        let (x, at) = self.real(before)?;
-        Ok(([x, self.real(Token::Comma)?.0, self.real(Token::Comma)?.0], at))
+    fn vector(&mut self, before: Token<'static>, budget: &mut Budget) -> Result<([f64; 3], Position), IoError> {
+        let (x, at) = self.real(before, budget)?;
+        Ok(([x, self.real(Token::Comma, budget)?.0, self.real(Token::Comma, budget)?.0], at))
     }
 
     /// `n + 1` increasing parameter values.
     fn borders(&mut self, n: u32, budget: &mut Budget) -> Result<Vec<f64>, IoError> {
         let mut out: Vec<f64> = Vec::new();
         for _ in 0..=n {
-            let (v, at) = self.real(Token::Comma)?;
+            let (v, at) = self.real(Token::Comma, budget)?;
             if out.last().is_some_and(|last| *last >= v) {
                 return Err(malformed(at, "vda_parameter_values_not_increasing"));
             }
@@ -193,30 +198,31 @@ impl<'a> Tokens<'a> {
     fn coefficients(&mut self, n: u64, unit: FileUnit, budget: &mut Budget) -> Result<Vec<[f64; 3]>, IoError> {
         let mut out: Vec<[f64; 3]> = Vec::new();
         for _ in 0..n {
-            let (x, at) = self.real(Token::Comma)?;
+            let (x, at) = self.real(Token::Comma, budget)?;
             push(&mut out, [unit.metres(x, at)?, 0.0, 0.0], budget, at)?;
         }
         for c in &mut out {
-            let (y, at) = self.real(Token::Comma)?;
+            let (y, at) = self.real(Token::Comma, budget)?;
             let [_, slot, _] = c;
             *slot = unit.metres(y, at)?;
         }
         for c in &mut out {
-            let (z, at) = self.real(Token::Comma)?;
+            let (z, at) = self.real(Token::Comma, budget)?;
             let [_, _, slot] = c;
             *slot = unit.metres(z, at)?;
         }
         Ok(out)
     }
 
-    /// Passes over the parameters of an element that is not read.
-    fn skip_parameters(&mut self) -> Result<(), IoError> {
-        while let Some((token, at)) = self.next()? {
+    /// Passes over the parameters of an element that is not read, charging every parameter.
+    fn skip_parameters(&mut self, budget: &mut Budget) -> Result<(), IoError> {
+        while let Some((token, at)) = self.next(budget)? {
             if !matches!(token, Token::Slash | Token::Comma) {
                 self.peeked = Some((token, at));
                 return Ok(());
             }
-            match self.expect()? {
+            budget.charge_elements(1, at)?;
+            match self.expect(budget)? {
                 (Token::Word(_), _) => {}
                 (_, at) => return Err(malformed(at, "vda_missing_parameter")),
             }
@@ -264,14 +270,14 @@ pub fn parse_vda_fs(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) 
 
     let mut open_set: Option<&[u8]> = None;
     loop {
-        let (name, at) = match tokens.expect()? {
+        let (name, at) = match tokens.expect(budget)? {
             (Token::Word(w), at) if is_name(w) => (w, at),
             (_, at) => return Err(malformed(at, "vda_expected_element_name")),
         };
-        if tokens.expect()?.0 != Token::Equals {
+        if tokens.expect(budget)?.0 != Token::Equals {
             return Err(malformed(at, "vda_expected_equals"));
         }
-        let Token::Word(kind) = tokens.expect()?.0 else {
+        let Token::Word(kind) = tokens.expect(budget)?.0 else {
             return Err(malformed(at, "vda_expected_element_type"));
         };
         budget.charge_elements(1, at)?;
@@ -307,7 +313,7 @@ pub fn parse_vda_fs(bytes: &[u8], options: &DecodeOptions, budget: &mut Budget) 
             }
         }
     }
-    if let Some((_, at)) = tokens.next()? {
+    if let Some((_, at)) = tokens.next(budget)? {
         return Err(malformed(at, "vda_text_after_end"));
     }
     if tokens.unnumbered > 0 {
@@ -328,14 +334,14 @@ fn element(
     let unit = set.unit;
     Ok(Some(match kind {
         b"POINT" => {
-            let (p, at) = tokens.vector(FIRST)?;
+            let (p, at) = tokens.vector(FIRST, budget)?;
             GeomShape::Point(unit.metres3(p, at)?)
         }
         b"PSET" => {
             let n = tokens.count(FIRST, budget)?;
             let mut out = Vec::new();
             for _ in 0..n {
-                let (p, at) = tokens.vector(NEXT)?;
+                let (p, at) = tokens.vector(NEXT, budget)?;
                 push(&mut out, unit.metres3(p, at)?, budget, at)?;
             }
             GeomShape::PointSequence(out)
@@ -344,8 +350,8 @@ fn element(
             let n = tokens.count(FIRST, budget)?;
             let mut out = Vec::new();
             for _ in 0..n {
-                let (p, at) = tokens.vector(NEXT)?;
-                let (v, _) = tokens.vector(NEXT)?;
+                let (p, at) = tokens.vector(NEXT, budget)?;
+                let (v, _) = tokens.vector(NEXT, budget)?;
                 push(&mut out, (unit.metres3(p, at)?, v), budget, at)?;
             }
             GeomShape::PointVectorSequence(out)
@@ -396,7 +402,7 @@ fn element(
                 b"CIRCLE" => set.note("circle_axes_not_documented"),
                 _ => {}
             }
-            tokens.skip_parameters()?;
+            tokens.skip_parameters(budget)?;
             return Ok(None);
         }
     }))

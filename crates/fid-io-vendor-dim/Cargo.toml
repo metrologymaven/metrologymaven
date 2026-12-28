@@ -1,6 +1,6 @@
 [package]
 name = "fid-io-vendor-dim"
-description = "Metrology Maven clean-room dimensional CMM, scanner, and interchange decoders (D-068): Leica PTS/PTX, DXF, VDA-FS, DMIS output, PC-DMIS generic export and CALYPSO tables, bounded reads, and D0 canonical digests"
+description = "Metrology Maven clean-room dimensional CMM, scanner, and interchange decoders (D-068, D-071): Leica PTS/PTX, ASCII XYZ, DXF, VDA-FS, DMIS output, PC-DMIS generic export, CALYPSO tables, fid-io-reg registration, ABI 1.0 plugin hooks, bounded reads, and D0 canonical digests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# Canonical JSON value (`CValue`) for `FormatDescriptor` / `PluginFormatSpec` schemas. Layer model.
+fid-canon = { path = "../fid-canon" }
 # Length units with exact ratios (`LengthUnit`), as `fid-io-reg::prov` resolves and converts them. Layer kernel.
 fid-geo-frame = { path = "../fid-geo-frame" }
-# Safe-read harness (IO.REG.LIMITS): Budget, IoError, Position, UntrustedText.
+# Plugin ABI 1.0 descriptor negotiation and registration. Layer services.
+fid-io-plugin = { path = "../fid-io-plugin" }
+# Safe-read harness (IO.REG.LIMITS): Budget, IoError, Position, UntrustedText, Registry.
 fid-io-reg = { path = "../fid-io-reg" }
 # Single-source in-house SHA-256 for D0 canonical ingest digests (D-062, D-068).
 fid-kci = { path = "../fid-kci" }
