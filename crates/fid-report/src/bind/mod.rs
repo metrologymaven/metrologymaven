@@ -52,9 +52,9 @@ pub use expand::{
     QueryProvider, ResultItem, Role, RunItem, StageItem, EXPANSION_SCHEMA, MAX_CELLS, MAX_COLUMNS, MAX_PAGES, MAX_ROWS,
 };
 pub use gen::{
-    default_locale_rules, gen_command_defs, generate, generate_report, invoke_generate_cli, invoke_save_cli,
-    reject_embedded_bytes, replay_save_report_exact, save_report, view_block_payload, BlockFrame, FormatterVersion,
-    GenContext, GenError, GenMetadata, GenSource, GenWarning, GenerateCmdEnv, GenerateReportOutput,
+    default_locale_rules, gen_command_defs, generate, generate_report, generate_with_frames, invoke_generate_cli,
+    invoke_save_cli, reject_embedded_bytes, replay_save_report_exact, save_report, view_block_payload, BlockFrame,
+    FormatterVersion, GenContext, GenError, GenMetadata, GenSource, GenWarning, GenerateCmdEnv, GenerateReportOutput,
     GenerateReportParams, GeneratedBlock, MemoryGenMetadata, MemoryResolvedStore, MemoryScratch, Provenance,
     ResolvedPage, ResolvedReport, ResolvedStore, SaveCmdEnv, SaveReceipt, SaveReplayRun, SaveReportEvent,
     SaveReportOutput, SaveReportParams, ScratchStore, UnitOverrideMode, ViewBlockKind, ViewBlockResolver,

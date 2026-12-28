@@ -907,6 +907,20 @@ pub fn expand(
     journal: &dyn JournalReads,
     query: Option<&dyn QueryProvider>,
 ) -> Result<Vec<ExpandedBlock>, ExpandError> {
+    expand_with_slots(template, ctx, model, journal, query).map(|(blocks, _)| blocks)
+}
+
+type Expansion = (Vec<ExpandedBlock>, BTreeMap<BlockId, Slot>);
+
+/// Generation needs the column rules as well as the chunks of expanded IDs.
+/// Keep them out of the canonical expansion@1 document.
+pub(super) fn expand_with_slots(
+    template: &Template,
+    ctx: &ResolveContext<'_>,
+    model: &dyn ProjectModel,
+    journal: &dyn JournalReads,
+    query: Option<&dyn QueryProvider>,
+) -> Result<Expansion, ExpandError> {
     let slots: BTreeMap<BlockId, Slot> =
         slot::validate_template(template).map_err(ExpandError::Slot)?.into_iter().collect();
     let lookup = HeadLookup::new(journal, ctx.project, &ctx.head)?;
@@ -978,5 +992,5 @@ pub fn expand(
             }
         }
     }
-    Ok(out)
+    Ok((out, slots))
 }

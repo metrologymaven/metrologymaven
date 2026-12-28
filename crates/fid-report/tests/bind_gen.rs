@@ -430,6 +430,168 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
 }
 
 #[test]
+fn designer_frames_survive_report_generation_and_scratch_round_trip() {
+    use fid_report::blocks::text::{Run, RunBlockKind, RunBlockPayload};
+    use fid_report::layout::frame::{move_block_layout, FrameTarget, GridPitch, MoveBlockLayout};
+    use fid_report::layout::page::MemoryProject;
+
+    let (project, model) = bracket_model();
+    let journal = bracket_journal();
+    let kinds = full_kinds();
+    let mut backend = MemoryProject::new(project);
+    let mut ids = Counter::new();
+    let report = create_report(
+        &mut backend,
+        &kinds,
+        &mut ids,
+        &CreateReport { project, title: Untrusted::new(Text::new("Placed text").unwrap()) },
+    )
+    .unwrap();
+    let run = Run::Literal(Untrusted::new(Text::new("Bore").unwrap()));
+    let block = add_block(
+        &mut backend,
+        &kinds,
+        &mut ids,
+        &AddBlock {
+            report: report.id().uuid(),
+            page: report.pages()[0].id().uuid(),
+            after: None,
+            kind: Some(BlockKindId::new("text").unwrap()),
+            payload: RunBlockPayload::new(RunBlockKind::Text, vec![run]).unwrap().to_value(),
+        },
+    )
+    .unwrap();
+    let mut scratch = MemoryScratch::new();
+    let mut render = |backend: &MemoryProject| {
+        let mut env = GenerateCmdEnv {
+            backend,
+            builtins: &BuiltinRegistry::with_starters().unwrap(),
+            kinds: &kinds,
+            resolvers: &full_resolvers(),
+            model: &model,
+            journal: &journal,
+            catalog: &Catalog::english(),
+            default_decimals: DefaultDecimals::initial(),
+            kernel_version: String::new(),
+            metadata: &MemoryGenMetadata::default(),
+            query_provider: None,
+            field_sources: Vec::new(),
+            custom_locales: BTreeMap::new(),
+            scratch: &mut scratch,
+        };
+        let params = GenerateReportParams {
+            report: Some(report.id().uuid().to_string()),
+            head: Some(model.head.digest().as_str().to_owned()),
+            ..Default::default()
+        };
+        generate_report(&params, &mut env).unwrap()
+    };
+    let before = render(&backend);
+    assert_eq!(before.pages[0].blocks[0].frame, None);
+    move_block_layout(
+        &mut backend,
+        &kinds,
+        &Ok(GridPitch::default()),
+        &MoveBlockLayout {
+            report: report.id().uuid(),
+            block: block.uuid(),
+            page: None,
+            snap: false,
+            to: FrameTarget::Absolute {
+                x: Some("-0.01mm".into()),
+                y: Some("12.34mm".into()),
+                w: Some("45.67mm".into()),
+                h: Some("8.9mm".into()),
+            },
+        },
+    )
+    .unwrap();
+    let entries = backend.journal().len();
+    let after = render(&backend);
+    assert_ne!(before.digest, after.digest);
+    assert_eq!(after.pages[0].blocks[0].payload, before.pages[0].blocks[0].payload);
+    assert_eq!(
+        after.pages[0].blocks[0].frame,
+        Some(BlockFrame { x: "-1".into(), y: "1234".into(), width: "4567".into(), height: "890".into() })
+    );
+    assert_eq!(render(&backend), after);
+    assert_eq!(backend.journal().len(), entries);
+    assert_eq!(scratch.get(&after.digest).unwrap(), Some(after));
+}
+
+#[test]
+fn stage_slot_repetition_reaches_the_results_and_framed_legend() {
+    use fid_report::doc::TemplateRef;
+    use fid_report::layout::frame::{BlockFrame as DesignerFrame, ReportFrames};
+    use fid_report::tmpl::format::{parse_template, serialise};
+
+    let (project, model) = bracket_model();
+    let journal = bracket_journal();
+    let document = include_str!("../templates/starter/multistage-table.json")
+        .replace(r#""max_columns_per_group":"8""#, r#""max_columns_per_group":"2""#)
+        .replace(r#"["char_id","nominal"]"#, r#"["nominal","char_id"]"#)
+        .replace(r#""repeat_header_rows":"1""#, r#""repeat_header_rows":"0""#)
+        .replace(
+            r#""continuation_block":null,"id":"019a9f00-0003-7000-8000-000000000103""#,
+            r#""continuation_block":"019a9f00-0003-7000-8000-000000000101","id":"019a9f00-0003-7000-8000-000000000103""#,
+        );
+    let template = parse_template(document.as_bytes()).unwrap();
+    let template_ref = TemplateRef {
+        id: template.template_id().uuid(),
+        builtin: false,
+        version: 1,
+        digest: Digest::from_bytes(digest_bytes(serialise(&template).unwrap().as_bytes()).0),
+    };
+    let ctx = GenContext {
+        project,
+        head: model.head,
+        stages: Vec::new(),
+        runs: Vec::new(),
+        sources: Vec::new(),
+        locale: default_locale_rules("en").unwrap(),
+        units: None,
+        default_decimals: DefaultDecimals::initial(),
+        catalog: &Catalog::english(),
+        kernel_version: DEFAULT_KERNEL_VERSION.to_string(),
+        metadata: &MemoryGenMetadata { default_transcription: Some(sample_transcription()), ..Default::default() },
+        query_provider: None,
+    };
+    let render = |frames| {
+        generate_with_frames(
+            GenSource::Template { template: &template, template_ref },
+            frames,
+            &ctx,
+            &model,
+            &journal,
+            &full_kinds(),
+            &full_resolvers(),
+        )
+        .unwrap()
+    };
+    let generated = render(None);
+    let blocks = &generated.pages[0].blocks;
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(arr(get(&blocks[1].payload, "columns")).len(), 2);
+    assert_eq!(arr(get(&blocks[2].payload, "columns")).len(), 1);
+    assert_eq!(st(&blocks[2].payload, "column_offset"), "2");
+    let table = &blocks[3].payload;
+    assert_eq!(st(table, "max_columns_per_group"), "2");
+    assert_eq!(get(table, "repeat_columns"), &parse(br#"["nominal","char_id"]"#).unwrap());
+    assert_eq!(st(table, "repeat_header_rows"), "0");
+    assert_eq!(st(table, "continuation_block"), blocks[0].id.to_string());
+    let mut frames = ReportFrames::default();
+    let legend_id = template.pages()[0].blocks()[1].id();
+    frames.frames.insert(legend_id, DesignerFrame { x: 123, y: 0, w: 8000, h: 3000 });
+    let framed = render(Some(&frames));
+    let placed = &framed.pages[0].blocks;
+    assert_eq!(placed.len(), 3);
+    assert_ne!(placed[1].id, legend_id.uuid());
+    assert_eq!(placed[1].frame.as_ref().unwrap().x, "123");
+    assert_eq!(arr(get(&placed[1].payload, "columns")).len(), 3);
+    assert_eq!(&placed[2].payload, table);
+}
+
+#[test]
 fn ac4_view_block_holds_snapshot_digest_only_and_warns_when_missing() {
     let (project, model) = bracket_model();
     let journal = bracket_journal();
