@@ -476,7 +476,10 @@ pub fn read_stl_stream<R: Read>(
     let mut preamble = [0u8; BINARY_PREAMBLE_LEN];
     let mut got = 0usize;
     while got < BINARY_PREAMBLE_LEN {
-        match reader.read(&mut preamble[got..]) {
+        let Some(dst) = preamble.get_mut(got..) else {
+            break;
+        };
+        match reader.read(dst) {
             Ok(0) => break,
             Ok(k) => got += k,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -522,7 +525,9 @@ pub fn read_stl_stream<R: Read>(
         value: budget.limits().alloc(),
         at: Position::byte(0),
     })?;
-    buf.extend_from_slice(&preamble[..got]);
+    if let Some(head) = preamble.get(..got) {
+        buf.extend_from_slice(head);
+    }
 
     let mut scratch = vec![0u8; 64 * 1024];
     loop {
@@ -536,7 +541,9 @@ pub fn read_stl_stream<R: Read>(
                     value: budget.limits().alloc(),
                     at,
                 })?;
-                buf.extend_from_slice(&scratch[..k]);
+                if let Some(chunk) = scratch.get(..k) {
+                    buf.extend_from_slice(chunk);
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(IoError::from_io(e, u64::try_from(buf.len()).unwrap_or(u64::MAX))),
@@ -614,7 +621,9 @@ pub fn write_stl_binary(mesh: &Mesh, unit: LengthUnit, sink: &mut dyn ByteSink) 
     let start_bytes = sink.bytes_written();
 
     let mut preamble = [0u8; BINARY_PREAMBLE_LEN];
-    preamble[..EXPORT_BINARY_HEADER.len()].copy_from_slice(EXPORT_BINARY_HEADER);
+    if let Some(dst) = preamble.get_mut(..EXPORT_BINARY_HEADER.len()) {
+        dst.copy_from_slice(EXPORT_BINARY_HEADER);
+    }
     preamble[BINARY_HEADER_LEN..BINARY_PREAMBLE_LEN].copy_from_slice(&count_u32.to_le_bytes());
     sink.write_bytes(&preamble)?;
 
@@ -962,7 +971,9 @@ impl Reader for StlReader {
                 value: sink.source().budget_mut().limits().alloc(),
                 at,
             })?;
-            raw.extend_from_slice(&scratch[..k]);
+            if let Some(chunk) = scratch.get(..k) {
+                raw.extend_from_slice(chunk);
+            }
         }
 
         // Decode with exact f32 -> f64 widening (unit factor 1.0); the skeleton enforces

@@ -8,8 +8,10 @@
 //!   [`MeshBuildError`].
 //! - `IO.MESH.STL`: [`stl`] — ASCII and binary STL reader/writer (`import.mesh_stl@1` and
 //!   `export.mesh_stl@1` built on the `fid-io-reg` skeletons).
+//! - Clean-room [`gltf`] (glTF 2.0 JSON `.gltf` and binary `.glb`) and [`off`] (Princeton /
+//!   Geomview ASCII `.off`) readers and writers (`D-068`, `D-071`).
 //!
-//! Every mesh reader (STL, PLY, OBJ, 3MF) feeds [`MeshBuilder`]: vertices and faces are
+//! Every mesh reader (STL, PLY, OBJ, 3MF, glTF 2.0/GLB, OFF) feeds [`MeshBuilder`]: vertices and faces are
 //! kept in exact input order without merging, reordering, repairing or dropping elements
 //! (REQ-IO.MESH.MBLD-001). Degenerate faces, non-manifold edges and unreferenced vertices
 //! are counted exactly for the import report (REQ-IO.MESH.MBLD-002), out-of-range vertex
@@ -19,8 +21,11 @@
 
 pub mod attrs;
 pub mod builder;
+mod digest;
 pub mod error;
+pub mod gltf;
 pub mod obj;
+pub mod off;
 pub mod ply;
 pub mod precision;
 pub mod stl;
@@ -31,6 +36,21 @@ pub use builder::{
 };
 pub use error::MeshBuildError;
 pub use precision::{f32_rounding_report, f32_rounding_report_buffer, f32_rounding_report_point_set, PrecisionReport};
+
+/// Atomically registers import and export descriptors for `mesh-glb`, `mesh-gltf`, and
+/// `mesh-off` in `reg`, failing with zero mutation on duplicate IDs or registry overflow.
+pub fn register_gltf_and_off(reg: &mut fid_io_reg::detect::Registry) -> Result<(), fid_io_reg::IoError> {
+    let err = || fid_io_reg::IoError::Malformed { at: fid_io_reg::Position::byte(0), reason: "descriptor" };
+    let descs = vec![
+        gltf::glb_import_descriptor().map_err(|_| err())?,
+        gltf::glb_export_descriptor().map_err(|_| err())?,
+        gltf::gltf_import_descriptor().map_err(|_| err())?,
+        gltf::gltf_export_descriptor().map_err(|_| err())?,
+        off::off_import_descriptor().map_err(|_| err())?,
+        off::off_export_descriptor().map_err(|_| err())?,
+    ];
+    digest::register_atomic(reg, descs)
+}
 
 pub mod score_command;
 pub mod tmf;
