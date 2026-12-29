@@ -57,9 +57,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view);
 # ALN.PRE.GLOBAL.SAMPLE adds fid-geo-index (kernel: the GEO.INDEX.KDTREE queries).
 "fid-align-solve" = "kernel"
-# Industrial X-Ray CT volumetric metrology kernel (Wave 5.3): KNP-1, zero third-party deps;
-# only fid-geo-types, fid-kci, fid-num and fid-types.
-"fid-ct-voxel" = "kernel"
 # Automatic multi-primitive scan feature segmentation proposer -> D0 fid-fit certifier (Wave 7.2):
 # KNP-1, zero third-party deps; only fid-fit, fid-geo-index, fid-geo-types, fid-kci, fid-num, fid-types.
 "fid-auto-segment" = "kernel"
@@ -190,8 +187,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-pmi" = "services"
 # AP242 semantic PMI to datum hierarchy, inspection plan, fid-program and QIF 3.0 compiler (Wave 5.2).
 "fid-pmi-plan" = "services"
-# Industrial X-Ray CT volume readers (.vgi, .xtekct, .pcr/.vol, .nrrd, .mhd/.mha, DICONDE, 16/32-bit TIFF stacks; Wave 6.3).
-"fid-io-ct" = "services"
 # Clean-room extended B-Rep/CAD readers (.x_t, .sat, .brep, .3dm, JT) & fid-io-plugin vendor container dispatch (Wave 6.3).
 "fid-io-cad-ext" = "services"
 "fid-cad-proto" = "services"
@@ -249,10 +244,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-agent" = "services"
 # Wave 7.3: structured 2D drawing/balloon FCF verifier over fid-agent, fid-gps, fid-io-reg, fid-canon.
 "fid-fcf-verify" = "services"
-# Wave 8.1: clean-room I++ DME v1.4+ CMM protocol bridge, H1 human motion gate, virtual CMM & fid-pkg export.
-"fid-hal-ipp-dme" = "services"
-# Wave 8.2: clean-room MTConnect v2.x XML & OPC UA Part 6 shop-floor telemetry adapter + D0 hash-chain replay log.
-"fid-hal-telemetry" = "services"
 "fid-timeline" = "tool"
 "fid-outreach" = "tool"
 "fid-platform" = "tool"
@@ -298,8 +289,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-shell" = "viewer"
 # VIZ.SHELL.THEME.CHECK: headless rendered WCAG 2.2 contrast, focus-visible, and target-size CI checks.
 "fid-shell-ci" = "tool"
-# VIZ.SHELL.SPKTREE throwaway toolkit spike; never a dependency of product crates.
-"fid-spike-ui" = "viewer"
 # OUTR.DOCS.GUIDE.WASM: safe-Rust WASM/CLI Field Guide runner linking pure L0/model crates only.
 "fid-guide-wasm" = "tool"
 # PLAT.HW.SUITE.NSTAR (D-056): holistic zero-human North Star benchmark, perceptual readability oracle
