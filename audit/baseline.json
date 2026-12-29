@@ -1,6 +1,12 @@
 {
-  "l2_grade_floors": {},
-  "max_orphan_lib_crates": 26,
+  "l2_grade_floors": {
+    "IO.CAD": "L4",
+    "IO.MESH": "L4",
+    "RPT.BALLOON": "L4",
+    "TRUST.PKG": "L4",
+    "VIZ.SHELL": "L3"
+  },
+  "max_orphan_lib_crates": 21,
   "max_tool_layer_prod_loc": 157692,
   "schema_version": 1,
   "seed_floors": {

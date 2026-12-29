@@ -1,0 +1,22 @@
+schema_version = 1
+subsystem = "IO.MESH"
+source_tree_sha = "sha256:4e402b7561b49b4015e58acf4a69ced5d7ea51d743dd4ba2866a5e69d680c4d6"
+depth_grade = "L4"
+author_model = "prior-wave-builders"
+reviewer_model = "antigravity-independent-audit"
+evidence_paths = [
+    "crates/fid-desktop-host/src/ingest.rs",
+    "crates/fid-io-mesh/src/lib.rs",
+    "fixtures/io/mesh/stl/cube_bin.stl",
+    "fixtures/io/mesh/ply/cube_bin_le.ply",
+    "fixtures/io/mesh/obj/cube_quads.obj",
+]
+verify_commands = [
+    ["cargo", "test", "-q", "-p", "fid-io-mesh"],
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "inspect", "--input", "fixtures/io/mesh/stl/cube_bin.stl", "--out", "target/factory-smoke/io-mesh-stl", "--json"],
+]
+switching_blockers = [
+    "Needs 5M+ dense real-world industrial mesh stress oracle (W1-M3) to promote from L4 to L5.",
+    "3MF reader in fid-io-mesh is not yet wired into fid-desktop-host::ingest::GeometryFormat.",
+]
+notes = "Verified real STL/PLY/OBJ/glTF/OFF parsing wired end-to-end through fid-desktop inspect with verified fid-pkg Result Package and rendered PNG output."

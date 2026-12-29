@@ -1,0 +1,51 @@
+{
+  "all_passed": true,
+  "commands": [
+    {
+      "argv": [
+        "cargo",
+        "test",
+        "-q",
+        "-p",
+        "fid-io-pmi"
+      ],
+      "elapsed_ms": 1372,
+      "exit_code": 0,
+      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_sha256": "sha256:08b38438cef62ae0480b7a69bc4a071500e07f685d99324e50497dd6f78d4cbe",
+      "timed_out": false
+    },
+    {
+      "argv": [
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "fid-desktop",
+        "--",
+        "inspect",
+        "--input",
+        "fixtures/io/cad/pmi/read/flatness_semantic.stp",
+        "--out",
+        "target/factory-smoke/io-cad-stp",
+        "--json"
+      ],
+      "elapsed_ms": 2406,
+      "exit_code": 0,
+      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_sha256": "sha256:c5fef49a3168e63f0e37a1e8d700947d0cf938d4ea4472e6dee98b685ad2da5a",
+      "timed_out": false
+    }
+  ],
+  "evidence_digests": {
+    "crates/fid-desktop-host/src/ingest.rs": "sha256:5c24b6d7e406c4f013621a25fd4528ff2932fd50507381c87f9e33b9f1a2578e",
+    "crates/fid-io-pmi/src/lib.rs": "sha256:01ac07f5f3aec4df732d6550345141e9e8ccd6956ee0bd289fe7d395e1ca9b37",
+    "crates/fid-io-step/src/lib.rs": "sha256:832cca34d01afd58f07a7ced7c31bbee93552f86abfe45340959622186be14e8",
+    "fixtures/io/cad/pmi/read/flatness_semantic.stp": "sha256:788e2189420ba03d905c5908f694172c974ca0135a90095c47dffdcb70cd998e",
+    "fixtures/io/cad/step/geom/rational_bspline.stp": "sha256:30c0a85a4723b344f53c1bd80df1d03de31b382d04b2b3e7ecb35a5fed277131"
+  },
+  "receipt_digest": "sha256:2be68da81ec65f9276b12c1d46c2704db2e757f4089707354f7f9a59f827d69c",
+  "schema_version": 1,
+  "source_tree_sha": "sha256:49b6d97b48b9cc26e1aa19754c1e4fa351db78d603edbfdf244550f83d158ef8",
+  "subsystem": "IO.CAD"
+}

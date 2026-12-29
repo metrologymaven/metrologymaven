@@ -1,5 +1,46 @@
 {
-  "fixtures": [],
-  "notes": "Lock real-world industrial STEP AP242, dense scan, messy 2D PDF, surface (.x3p/.sur), and independent math oracle fixtures here with SHA-256 digests. Builder PRs cannot modify or weaken entries (FACT-IMMUTABLE-TAMPER, FACT-ORACLE-TAMPER).",
+  "fixtures": [
+    {
+      "description": "STEP AP242 semantic flatness PMI oracle",
+      "path": "fixtures/io/cad/pmi/read/flatness_semantic.stp",
+      "sha256": "sha256:788e2189420ba03d905c5908f694172c974ca0135a90095c47dffdcb70cd998e"
+    },
+    {
+      "description": "STEP AP242 datums and linear dimensions PMI oracle",
+      "path": "fixtures/io/cad/pmi/read/datums_dims.stp",
+      "sha256": "sha256:b3178e59bf020234180d5128166038d85f678e68332858e9f4645dbc86946a3d"
+    },
+    {
+      "description": "STEP rational NURBS geometry oracle",
+      "path": "fixtures/io/cad/step/geom/rational_bspline.stp",
+      "sha256": "sha256:30c0a85a4723b344f53c1bd80df1d03de31b382d04b2b3e7ecb35a5fed277131"
+    },
+    {
+      "description": "STEP analytic surfaces geometry oracle",
+      "path": "fixtures/io/cad/step/geom/analytic_set.stp",
+      "sha256": "sha256:237f4bbc04fc99195330b84d90cc96400627742de207e81fa9998344d45da6c0"
+    },
+    {
+      "description": "Binary STL mesh ingest oracle",
+      "path": "fixtures/io/mesh/stl/cube_bin.stl",
+      "sha256": "sha256:80df220bf048daba7d900e15451076a2714c539714aa117d40675d12ed9b2a89"
+    },
+    {
+      "description": "Binary little-endian PLY mesh ingest oracle",
+      "path": "fixtures/io/mesh/ply/cube_bin_le.ply",
+      "sha256": "sha256:e7a4f42ce619dd77d028240431cfca1c0ade5027ef923e0e4d45529848a35f5f"
+    },
+    {
+      "description": "OBJ quad-mesh ingest oracle",
+      "path": "fixtures/io/mesh/obj/cube_quads.obj",
+      "sha256": "sha256:c52c08683de27519e83b91671027c1eff33fb0ef3066a170c12516642e0623f9"
+    },
+    {
+      "description": "2D engineering vector PDF drawing ballooning oracle",
+      "path": "fixtures/slice/sample-drawing.pdf",
+      "sha256": "sha256:339708fc3de71bb6bbb08f57e830224ad7cf4f29b09bdfdf1af2304d4293ae8d"
+    }
+  ],
+  "notes": "Locked baseline metrology fixtures verified by tools/factory.py gate (FACT-ORACLE-TAMPER). Expand with 20 ugly real-world industrial STEP/scan/PDF parts in W1-M3; builder PRs may never weaken or mutate locked entries.",
   "schema_version": 1
 }

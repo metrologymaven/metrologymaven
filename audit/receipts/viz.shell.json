@@ -1,0 +1,31 @@
+{
+  "all_passed": true,
+  "commands": [
+    {
+      "argv": [
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "fid-desktop",
+        "--",
+        "info",
+        "--json"
+      ],
+      "elapsed_ms": 338,
+      "exit_code": 0,
+      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_sha256": "sha256:a641ea2604fb1d04c962c945691920a5d6fdd1b61f51aca0c9b621842e11b561",
+      "timed_out": false
+    }
+  ],
+  "evidence_digests": {
+    "crates/fid-desktop-host/src/cli.rs": "sha256:e966efd3666e7ce52e99e4f57c3ef62148b8a67ad796a37aaaa9cc314eb18493",
+    "crates/fid-desktop/src/main.rs": "sha256:8cde695adddffae617bf03256d3046a07445fe4ef8e68d78f9f3076add05261e",
+    "crates/fid-shell/src/lib.rs": "sha256:6c5fd8ad43ff3af843a7c8c1e5b62506108738ec6eab462d972d51ac780ff62f"
+  },
+  "receipt_digest": "sha256:a57db3cd35251cef4802413083508b05520c81602d0a3855e70c056028d32ea0",
+  "schema_version": 1,
+  "source_tree_sha": "sha256:90e345e2ad42efe74540f050a2f716e2bf0609899763175ec3f9addd4b0310b5",
+  "subsystem": "VIZ.SHELL"
+}
