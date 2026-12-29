@@ -230,11 +230,11 @@ fn builtin(name: &str, v: &str) -> bool {
         }
         "base64Binary" => {
             let t: String = v.split_ascii_whitespace().collect();
-            t.len() % 4 == 0
+            t.len().is_multiple_of(4)
                 && t.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
                 && t.len() - t.trim_end_matches('=').len() <= 2
         }
-        "hexBinary" => v.len() % 2 == 0 && v.bytes().all(|b| b.is_ascii_hexdigit()),
+        "hexBinary" => v.len().is_multiple_of(2) && v.bytes().all(|b| b.is_ascii_hexdigit()),
         "NMTOKEN" => !v.is_empty() && !v.contains(char::is_whitespace),
         _ => pattern(name).is_none_or(|p| matches(p, v)),
     }

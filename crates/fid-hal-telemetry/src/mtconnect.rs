@@ -607,10 +607,10 @@ pub fn decode_mtconnect_devices(xml: &[u8]) -> Result<MtConnectDevices, Telemetr
                 }
             }
             EventKind::End { .. } => {
-                if let Some((dev_depth, _)) = &active_device_uuid {
-                    if *dev_depth == depth {
-                        active_device_uuid = None;
-                    }
+                if let Some((dev_depth, _)) = &active_device_uuid
+                    && *dev_depth == depth
+                {
+                    active_device_uuid = None;
                 }
                 if depth == 2 {
                     in_devices = false;
@@ -737,10 +737,10 @@ pub fn decode_mtconnect_streams(
                                 });
                             }
                             let h = parse_header(&el, true)?;
-                            if let (Some(min_seq), Some(next_seq)) = (min_next_sequence, h.next_sequence) {
-                                if next_seq < min_seq {
-                                    return Err(TelemetryError::SequenceRegression { prev: min_seq, got: next_seq });
-                                }
+                            if let (Some(min_seq), Some(next_seq)) = (min_next_sequence, h.next_sequence)
+                                && next_seq < min_seq
+                            {
+                                return Err(TelemetryError::SequenceRegression { prev: min_seq, got: next_seq });
                             }
                             header = Some(h);
                         }
@@ -860,32 +860,30 @@ pub fn decode_mtconnect_streams(
                                 detail: "MTConnect observation sequence must be >= 1".to_owned(),
                             });
                         }
-                        if let Some(ref hdr) = header {
-                            if let (Some(first), Some(last), Some(next)) =
+                        if let Some(ref hdr) = header
+                            && let (Some(first), Some(last), Some(next)) =
                                 (hdr.first_sequence, hdr.last_sequence, hdr.next_sequence)
-                            {
-                                if sequence < first || (last > 0 && sequence > last) || sequence >= next {
-                                    return Err(TelemetryError::ProtocolViolation {
-                                        protocol: "mtconnect",
-                                        reason: "sequence_outside_header_window",
-                                        detail: format!(
-                                            "sequence {sequence} outside header window [{first}..={last}], next={next}"
-                                        ),
-                                    });
-                                }
-                            }
+                            && (sequence < first || (last > 0 && sequence > last) || sequence >= next)
+                        {
+                            return Err(TelemetryError::ProtocolViolation {
+                                protocol: "mtconnect",
+                                reason: "sequence_outside_header_window",
+                                detail: format!(
+                                    "sequence {sequence} outside header window [{first}..={last}], next={next}"
+                                ),
+                            });
                         }
-                        if let Some(min_seq) = min_next_sequence {
-                            if sequence < min_seq {
-                                return Err(TelemetryError::SequenceRegression { prev: min_seq, got: sequence });
-                            }
+                        if let Some(min_seq) = min_next_sequence
+                            && sequence < min_seq
+                        {
+                            return Err(TelemetryError::SequenceRegression { prev: min_seq, got: sequence });
                         }
                         let dev_key = active_device.as_ref().map(|(_, _, raw)| raw.clone()).unwrap_or_default();
                         let item_key = (dev_key, data_item_id_raw.clone());
-                        if let Some(&prev_seq) = last_seq_by_item.get(&item_key) {
-                            if sequence <= prev_seq {
-                                return Err(TelemetryError::SequenceRegression { prev: prev_seq, got: sequence });
-                            }
+                        if let Some(&prev_seq) = last_seq_by_item.get(&item_key)
+                            && sequence <= prev_seq
+                        {
+                            return Err(TelemetryError::SequenceRegression { prev: prev_seq, got: sequence });
                         }
                         last_seq_by_item.insert(item_key, sequence);
 

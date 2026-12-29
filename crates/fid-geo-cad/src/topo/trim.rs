@@ -883,11 +883,11 @@ impl TrimIndex {
                 }
                 if let Some(part) = parts.get_mut(*jb).and_then(|r| r.get_mut(*kb)) {
                     part.seam = true;
-                    if lift != 0 {
-                        if let Some(&pi) = periodic.first() {
-                            for q in part.pts.iter_mut() {
-                                q.k[pi] += lift;
-                            }
+                    if lift != 0
+                        && let Some(&pi) = periodic.first()
+                    {
+                        for q in part.pts.iter_mut() {
+                            q.k[pi] += lift;
                         }
                     }
                 }
@@ -910,26 +910,27 @@ impl TrimIndex {
                     }
                 }
                 let next = row.get((k + 1) % n);
-                if let (Some(end), Some(nx)) = (part.pts.last(), next) {
-                    if let Some(st) = nx.pts.first() {
-                        let mut target = *st;
-                        if k + 1 == n {
-                            for i in 0..DIM {
-                                target.k[i] += wind[i];
-                            }
+                if let (Some(end), Some(nx)) = (part.pts.last(), next)
+                    && let Some(st) = nx.pts.first()
+                {
+                    let mut target = *st;
+                    if k + 1 == n {
+                        for i in 0..DIM {
+                            target.k[i] += wind[i];
                         }
-                        em.push(*end, target, j, nx.cx, part.seam || nx.seam);
                     }
+                    em.push(*end, target, j, nx.cx, part.seam || nx.seam);
                 }
             }
             ranges.push((start, em.segs.len()));
         }
         let Emit { segs, lo, hi, .. } = em;
         for &i in &periodic {
-            if let Some(p) = per[i] {
-                if !segs.is_empty() && hi[i] - lo[i] > MAX_EXTENT_PERIODS * p {
-                    return Err(Undecidable::ChartExtent);
-                }
+            if let Some(p) = per[i]
+                && !segs.is_empty()
+                && hi[i] - lo[i] > MAX_EXTENT_PERIODS * p
+            {
+                return Err(Undecidable::ChartExtent);
             }
         }
         // 4. The rule.

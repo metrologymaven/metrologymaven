@@ -275,10 +275,10 @@ impl Writer<'_> {
         if !is_ncname(&key.local) {
             return Err(invalid("element_name", me));
         }
-        if let Some(p) = &key.prefix {
-            if !self.prefixes.contains(p.as_str()) {
-                return Err(invalid("element_namespace", me));
-            }
+        if let Some(p) = &key.prefix
+            && !self.prefixes.contains(p.as_str())
+        {
+            return Err(invalid("element_namespace", me));
         }
         let name = key.to_string();
         if name.len() > MAX_NAME_LEN {

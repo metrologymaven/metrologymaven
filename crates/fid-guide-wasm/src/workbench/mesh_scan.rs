@@ -81,15 +81,15 @@ fn load_mesh_from_params(params: &BTreeMap<String, CValue>, default_preset: &str
     if title.len() > 128 {
         return Err(LabError::new("param_out_of_range", "`file_name` exceeds 128 bytes"));
     }
-    if let Some(b64) = opt_str(params, "mesh_base64")? {
-        if !b64.trim().is_empty() {
-            return parse_mesh_base64(b64, unit, title);
-        }
+    if let Some(b64) = opt_str(params, "mesh_base64")?
+        && !b64.trim().is_empty()
+    {
+        return parse_mesh_base64(b64, unit, title);
     }
-    if let Some(txt) = opt_str(params, "mesh_text")? {
-        if !txt.trim().is_empty() {
-            return parse_mesh_bytes(txt.as_bytes(), unit, title);
-        }
+    if let Some(txt) = opt_str(params, "mesh_text")?
+        && !txt.trim().is_empty()
+    {
+        return parse_mesh_bytes(txt.as_bytes(), unit, title);
     }
     let preset = opt_str(params, "preset")?.unwrap_or(default_preset);
     builtin_mesh(preset)

@@ -781,10 +781,10 @@ pub fn derive(
     if let Some(i) = request.points.iter().position(|p| !finite3(p)) {
         return Err(DeriveError::NonFiniteInput { field: "points", index: Some(i) });
     }
-    if let Some(d) = &request.nominal_direction {
-        if !finite3(d) {
-            return Err(DeriveError::NonFiniteInput { field: "nominal_direction", index: None });
-        }
+    if let Some(d) = &request.nominal_direction
+        && !finite3(d)
+    {
+        return Err(DeriveError::NonFiniteInput { field: "nominal_direction", index: None });
     }
     let call = DeriveCall { request, chain, reduction };
     match f(&call) {

@@ -59,7 +59,7 @@ fn ordering_ignores_values() {
     // same pattern, different values (including zeros stored explicitly): same ordering
     for c in cases() {
         let nz = c.rowval.len();
-        let vals: Vec<f64> = (0..nz).map(|k| if k % 3 == 0 { 0.0 } else { -(k as f64) * 1.5e3 }).collect();
+        let vals: Vec<f64> = (0..nz).map(|k| if k.is_multiple_of(3) { 0.0 } else { -(k as f64) * 1.5e3 }).collect();
         let a = CscMatrix::new(c.n, c.n, c.colptr.clone(), c.rowval.clone(), vals);
         assert_eq!(min_degree_ordering(&a).unwrap(), c.perm, "{}", c.name);
     }

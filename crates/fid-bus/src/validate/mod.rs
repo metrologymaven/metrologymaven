@@ -718,7 +718,7 @@ fn prescan(root: &CValue) -> Result<(), ValidationError> {
     while let Some((v, p)) = stack.pop() {
         match v {
             CValue::I64(_) | CValue::U64(_) | CValue::F64Bits(_) => {
-                if first.as_ref().map_or(true, |f| p.doc_cmp(f).is_lt()) {
+                if first.as_ref().is_none_or(|f| p.doc_cmp(f).is_lt()) {
                     first = Some(p);
                 }
             }

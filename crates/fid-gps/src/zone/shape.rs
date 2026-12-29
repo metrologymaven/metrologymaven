@@ -743,10 +743,10 @@ impl ZoneShape {
             ZoneInput::Deviations { points, deviations } if is_offset => (points, Some(deviations)),
             _ => return Err(ZoneError::InputKindMismatch),
         };
-        if let Some(d) = deviations {
-            if d.len() != points.len() {
-                return Err(ZoneError::DeviationCountMismatch { points: points.len(), deviations: d.len() });
-            }
+        if let Some(d) = deviations
+            && d.len() != points.len()
+        {
+            return Err(ZoneError::DeviationCountMismatch { points: points.len(), deviations: d.len() });
         }
         check_count(points.len())?;
 

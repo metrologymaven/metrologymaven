@@ -1062,7 +1062,7 @@ pub(crate) fn pose_bytes(p: &Rigid) -> [u8; 96] {
     let r = p.r();
     let t = p.t();
     let vals = r.iter().flatten().chain(t.iter());
-    for (chunk, x) in out.chunks_exact_mut(8).zip(vals) {
+    for (chunk, x) in out.as_chunks_mut::<8>().0.iter_mut().zip(vals) {
         chunk.copy_from_slice(&(*x + 0.0).to_bits().to_be_bytes());
     }
     out
@@ -1259,11 +1259,11 @@ pub fn filter_candidates(
     }
     let mut ties = Vec::new();
     for w in keyed.windows(2) {
-        if let [a, b] = w {
-            if a.1.score.to_bits() == b.1.score.to_bits() {
-                let by = if a.2 == b.2 { TieBreak::InputIndex } else { TieBreak::PoseBytes };
-                ties.push(Tie { first: a.0, second: b.0, by });
-            }
+        if let [a, b] = w
+            && a.1.score.to_bits() == b.1.score.to_bits()
+        {
+            let by = if a.2 == b.2 { TieBreak::InputIndex } else { TieBreak::PoseBytes };
+            ties.push(Tie { first: a.0, second: b.0, by });
         }
     }
 
@@ -1347,10 +1347,10 @@ pub fn filter_candidates(
     }
 
     // Rule 8.
-    if let Some(index) = opts.candidate_index {
-        if index >= ranked.len() {
-            return Err(AmbigError::CandidateOutOfRange { index, count: ranked.len() });
-        }
+    if let Some(index) = opts.candidate_index
+        && index >= ranked.len()
+    {
+        return Err(AmbigError::CandidateOutOfRange { index, count: ranked.len() });
     }
 
     // Rule 9: ambiguity.

@@ -75,10 +75,10 @@ impl ValidityMask {
     pub fn all_valid(len: usize) -> ValidityMask {
         let mut words = vec![u64::MAX; len.div_ceil(64)];
         let rem = len % 64;
-        if rem != 0 {
-            if let Some(last) = words.last_mut() {
-                *last = (1u64 << rem) - 1;
-            }
+        if rem != 0
+            && let Some(last) = words.last_mut()
+        {
+            *last = (1u64 << rem) - 1;
         }
         ValidityMask { words, len }
     }
@@ -87,10 +87,8 @@ impl ValidityMask {
     pub fn from_bools(bits: &[bool]) -> ValidityMask {
         let mut words = vec![0u64; bits.len().div_ceil(64)];
         for (i, &b) in bits.iter().enumerate() {
-            if b {
-                if let Some(w) = words.get_mut(i / 64) {
-                    *w |= 1u64 << (i % 64);
-                }
+            if b && let Some(w) = words.get_mut(i / 64) {
+                *w |= 1u64 << (i % 64);
             }
         }
         ValidityMask { words, len: bits.len() }

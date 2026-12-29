@@ -852,10 +852,10 @@ impl<R: Read> XmlReader<R> {
         let mut expanded = BTreeSet::new();
         for (prefix, local, at, value) in others {
             let ns = resolve(prefix.as_deref(), true).ok_or_else(|| self.malformed("unbound_prefix", at))?;
-            if let Some(uri) = &ns {
-                if !expanded.insert((uri.clone(), local.clone())) {
-                    return Err(self.malformed("duplicate_attribute", at));
-                }
+            if let Some(uri) = &ns
+                && !expanded.insert((uri.clone(), local.clone()))
+            {
+                return Err(self.malformed("duplicate_attribute", at));
             }
             attrs.push(Attr { name: QName { prefix, local, ns }, value: XmlText::from_string(value) });
         }

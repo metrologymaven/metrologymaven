@@ -180,16 +180,16 @@ impl AngleEvent {
         let b = parse_target_b(o.get("b").ok_or_else(bad)?)?;
         let mode = AngleMode::parse(req_str(o, "mode")?).ok_or_else(bad)?;
         let plane = opt_str(o, "plane")?;
-        if let Some(p) = &plane {
-            if !is_id(p) {
-                return Err(bad());
-            }
+        if let Some(p) = &plane
+            && !is_id(p)
+        {
+            return Err(bad());
         }
         let variant = opt_str(o, "variant")?;
-        if let Some(vr) = &variant {
-            if !is_id(vr) {
-                return Err(bad());
-            }
+        if let Some(vr) = &variant
+            && !is_id(vr)
+        {
+            return Err(bad());
         }
         let Some(CValue::Bool(projected)) = o.get("projected") else { return Err(bad()) };
         let authored_unit = AuthoredUnit::parse(req_str(o, "authored_unit")?).ok_or_else(bad)?;

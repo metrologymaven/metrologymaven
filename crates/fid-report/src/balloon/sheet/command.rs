@@ -338,7 +338,7 @@ pub fn add_drawing_balloon(
 /// then `id`, `Design: Registry commands`, `AC-5`).
 pub fn list_drawing_balloon(store: &DrawingStore, p: &ListDrawingParams) -> Vec<ListedDrawingRevision> {
     let mut revs: Vec<&DrawingRevision> =
-        store.all_revisions().filter(|r| p.part_rev.map_or(true, |wanted| r.part_rev == wanted)).collect();
+        store.all_revisions().filter(|r| p.part_rev.is_none_or(|wanted| r.part_rev == wanted)).collect();
 
     revs.sort_by(|a, b| {
         a.drawing_number

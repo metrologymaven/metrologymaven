@@ -299,10 +299,10 @@ fn node_mut<'a>(m: &'a mut BTreeMap<String, CValue>, name: &str) -> &'a mut BTre
     let Some(CValue::Obj(resolve)) = m.get_mut("resolve") else { panic!() };
     let Some(CValue::Arr(nodes)) = resolve.get_mut("nodes") else { panic!() };
     for n in nodes {
-        if let CValue::Obj(n) = n {
-            if matches!(n.get("id"), Some(CValue::Str(s)) if s.ends_with(&format!("#{name}@0.3.0"))) {
-                return n;
-            }
+        if let CValue::Obj(n) = n
+            && matches!(n.get("id"), Some(CValue::Str(s)) if s.ends_with(&format!("#{name}@0.3.0")))
+        {
+            return n;
         }
     }
     panic!("no node {name}")
@@ -431,10 +431,10 @@ fn digest_metadata(bytes: &[u8]) -> Result<ImplDigestTable, ImplError> {
 fn package_mut<'a>(m: &'a mut BTreeMap<String, CValue>, name: &str) -> &'a mut BTreeMap<String, CValue> {
     let Some(CValue::Arr(ps)) = m.get_mut("packages") else { panic!() };
     for p in ps {
-        if let CValue::Obj(p) = p {
-            if p.get("name") == Some(&CValue::Str(name.into())) {
-                return p;
-            }
+        if let CValue::Obj(p) = p
+            && p.get("name") == Some(&CValue::Str(name.into()))
+        {
+            return p;
         }
     }
     panic!("no package {name}")

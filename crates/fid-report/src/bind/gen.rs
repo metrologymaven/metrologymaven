@@ -982,10 +982,10 @@ fn load_characteristic(
         }
         _ => (Some(ValueKind::Length), Unit::Mm, None),
     };
-    if let Some(CValue::Str(u)) = o.get("display_unit") {
-        if let Some(parsed) = parse_display_unit(u) {
-            unit = parsed;
-        }
+    if let Some(CValue::Str(u)) = o.get("display_unit")
+        && let Some(parsed) = parse_display_unit(u)
+    {
+        unit = parsed;
     }
     let decimals = match o.get("decimals") {
         Some(CValue::Str(s)) => s.parse::<u8>().ok(),
@@ -1244,17 +1244,17 @@ fn resolve_view_block(
         Ok(ev) => {
             let mut v_name = String::new();
             let mut snap = metadata.view_snapshot(&vid);
-            if let AtHead::Committed(j) = journal.entity(&vid, seq) {
-                if let Ok(CValue::Obj(vo)) = parse_with_limits(&j.bytes, 1024 * 1024, 32) {
-                    reject_embedded_bytes(&CValue::Obj(vo.clone()))?;
-                    if let Some(CValue::Str(n)) = vo.get("name") {
-                        v_name = n.clone();
-                    }
-                    if snap.is_none() {
-                        if let Some(CValue::Str(sd)) = vo.get("snapshot_digest") {
-                            snap = Digest::parse(sd).ok();
-                        }
-                    }
+            if let AtHead::Committed(j) = journal.entity(&vid, seq)
+                && let Ok(CValue::Obj(vo)) = parse_with_limits(&j.bytes, 1024 * 1024, 32)
+            {
+                reject_embedded_bytes(&CValue::Obj(vo.clone()))?;
+                if let Some(CValue::Str(n)) = vo.get("name") {
+                    v_name = n.clone();
+                }
+                if snap.is_none()
+                    && let Some(CValue::Str(sd)) = vo.get("snapshot_digest")
+                {
+                    snap = Digest::parse(sd).ok();
                 }
             }
             (v_name, Some(ev.digest()), snap)
@@ -1291,15 +1291,15 @@ fn resolve_starter_or_text_payload(
         return Err(GenError::StoreInvalid("text payload not object"));
     };
     // Starter template heading/text shorthand: {"text": "rpt.starter.*"}
-    if o.get("schema").is_none() {
-        if let Some(CValue::Str(key)) = o.get("text") {
-            let display = starter_lookup_label(key).map(str::to_string).unwrap_or_else(|| key.clone());
-            return Ok(obj([
-                ("key", CValue::Str(key.clone())),
-                ("schema", CValue::Str("resolved_text@1".to_string())),
-                ("text", CValue::Str(display)),
-            ]));
-        }
+    if o.get("schema").is_none()
+        && let Some(CValue::Str(key)) = o.get("text")
+    {
+        let display = starter_lookup_label(key).map(str::to_string).unwrap_or_else(|| key.clone());
+        return Ok(obj([
+            ("key", CValue::Str(key.clone())),
+            ("schema", CValue::Str("resolved_text@1".to_string())),
+            ("text", CValue::Str(display)),
+        ]));
     }
     // Full `text_block@1` / `header_block@1` / `footer_block@1` payload
     let run_kind = match o.get("schema") {
@@ -1913,10 +1913,10 @@ fn generate_from_template(
                         ("schema", CValue::Str("resolved_column_group@1".to_string())),
                     ]);
                     table_settings(&mut payload, source, eb, None)?;
-                    if let CValue::Obj(fields) = &mut payload {
-                        if column_offset > 0 {
-                            fields.insert("column_offset".into(), CValue::Str(column_offset.to_string()));
-                        }
+                    if let CValue::Obj(fields) = &mut payload
+                        && column_offset > 0
+                    {
+                        fields.insert("column_offset".into(), CValue::Str(column_offset.to_string()));
                     }
                     pos += count;
                     column_offset = if indices.get(pos).is_some_and(|&i| expanded[i].source_block == eb.source_block) {
@@ -2598,11 +2598,11 @@ pub fn generate_report(
 }
 
 fn resolve_template_arg(arg: &str, builtins: &BuiltinRegistry) -> Result<(TemplateRef, Template), GenError> {
-    if let Some(tid) = resolve_starter_name(arg) {
-        if let Some(b) = builtins.get(&tid, Some(crate::tmpl::starter::STARTER_VERSION)) {
-            let tmpl = parse_template(&b.bytes).map_err(|_| GenError::StoreInvalid("builtin starter invalid"))?;
-            return Ok((b.r, tmpl));
-        }
+    if let Some(tid) = resolve_starter_name(arg)
+        && let Some(b) = builtins.get(&tid, Some(crate::tmpl::starter::STARTER_VERSION))
+    {
+        let tmpl = parse_template(&b.bytes).map_err(|_| GenError::StoreInvalid("builtin starter invalid"))?;
+        return Ok((b.r, tmpl));
     }
     let (id_part, ver_part) = match arg.split_once('@') {
         Some((i, v)) => (i, Some(v)),
@@ -2816,25 +2816,20 @@ pub fn replay_save_report_exact(
                     saved,
                 };
             };
-            if let Op::AddBlock { kind, kind_version, .. } = ev.op() {
-                if kinds.get(kind).map(|(v, _)| v) != Some(*kind_version) {
-                    return SaveReplayRun {
-                        outcome: ReplayOutcome::NotReplayable,
-                        first_mismatch: Some(i),
-                        reports,
-                        saved,
-                    };
-                }
+            if let Op::AddBlock { kind, kind_version, .. } = ev.op()
+                && kinds.get(kind).map(|(v, _)| v) != Some(*kind_version)
+            {
+                return SaveReplayRun {
+                    outcome: ReplayOutcome::NotReplayable,
+                    first_mismatch: Some(i),
+                    reports,
+                    saved,
+                };
             }
-            if let Op::CreateReport { project: p, .. } = ev.op() {
-                if *p != project {
-                    return SaveReplayRun {
-                        outcome: ReplayOutcome::Divergent,
-                        first_mismatch: Some(i),
-                        reports,
-                        saved,
-                    };
-                }
+            if let Op::CreateReport { project: p, .. } = ev.op()
+                && *p != project
+            {
+                return SaveReplayRun { outcome: ReplayOutcome::Divergent, first_mismatch: Some(i), reports, saved };
             }
             let id = ev.report();
             let state = reports.get(&id).map(|(r, _)| r.clone());

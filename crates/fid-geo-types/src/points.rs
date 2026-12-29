@@ -216,10 +216,10 @@ impl AttributeSet {
             }
             prev = Some(id);
         }
-        if let Some((rows, cols)) = self.grid {
-            if rows.checked_mul(cols) != Some(count) {
-                return Err(GeoTypeError::GridShape { rows, cols, count });
-            }
+        if let Some((rows, cols)) = self.grid
+            && rows.checked_mul(cols) != Some(count)
+        {
+            return Err(GeoTypeError::GridShape { rows, cols, count });
         }
         Ok(())
     }

@@ -148,11 +148,11 @@ fn mutate_tree(root: &mut CValue, r: &mut Rng) {
     match r.below(8) {
         0 | 1 => *node = scalar(r),
         2 => {
-            if let CValue::Obj(o) = node {
-                if !o.is_empty() {
-                    let k = o.keys().nth(r.below(o.len())).cloned().unwrap();
-                    o.remove(&k);
-                }
+            if let CValue::Obj(o) = node
+                && !o.is_empty()
+            {
+                let k = o.keys().nth(r.below(o.len())).cloned().unwrap();
+                o.remove(&k);
             }
         }
         3 => {
@@ -161,15 +161,15 @@ fn mutate_tree(root: &mut CValue, r: &mut Rng) {
             }
         }
         4 => {
-            if let CValue::Arr(a) = node {
-                if !a.is_empty() {
-                    let i = r.below(a.len());
-                    if r.chance(2) {
-                        let dup = a[i].clone();
-                        a.push(dup);
-                    } else {
-                        a.remove(i);
-                    }
+            if let CValue::Arr(a) = node
+                && !a.is_empty()
+            {
+                let i = r.below(a.len());
+                if r.chance(2) {
+                    let dup = a[i].clone();
+                    a.push(dup);
+                } else {
+                    a.remove(i);
                 }
             }
         }
@@ -262,10 +262,10 @@ fn run_shard(seeds: &[CValue], seed: u64, n: u32) -> [u32; 3] {
                 let s = serialise(&t).unwrap();
                 // A v1 input serialises to exactly its own canonical form.
                 let input = parse(&bytes).unwrap();
-                if let CValue::Obj(o) = &input {
-                    if o.get("schema_version") == Some(&CValue::Str("1".to_string())) {
-                        assert_eq!(s.as_bytes(), to_canonical_bytes(&input).unwrap().as_slice());
-                    }
+                if let CValue::Obj(o) = &input
+                    && o.get("schema_version") == Some(&CValue::Str("1".to_string()))
+                {
+                    assert_eq!(s.as_bytes(), to_canonical_bytes(&input).unwrap().as_slice());
                 }
                 let t2 = parse_template(s.as_bytes()).unwrap();
                 assert_eq!(t2, t);

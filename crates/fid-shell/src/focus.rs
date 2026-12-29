@@ -300,10 +300,10 @@ impl DepGraphLens {
 
         self.nodes = next_nodes;
         self.edges = next_edges;
-        if let Some(sel) = self.selected_entity {
-            if !self.nodes.contains_key(&sel) {
-                self.selected_entity = None;
-            }
+        if let Some(sel) = self.selected_entity
+            && !self.nodes.contains_key(&sel)
+        {
+            self.selected_entity = None;
         }
         Ok(())
     }

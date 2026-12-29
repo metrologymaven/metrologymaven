@@ -212,10 +212,10 @@ fn filled_opt<T: Clone>(on: bool, n: usize, v: T) -> Result<Option<Vec<T>>, OocE
 }
 
 fn put<T: Copy>(dst: &mut Option<Vec<T>>, src: &Option<Vec<T>>, to: usize, from: usize) {
-    if let (Some(d), Some(s)) = (dst.as_mut(), src.as_ref()) {
-        if let (Some(slot), Some(v)) = (d.get_mut(to), s.get(from)) {
-            *slot = *v;
-        }
+    if let (Some(d), Some(s)) = (dst.as_mut(), src.as_ref())
+        && let (Some(slot), Some(v)) = (d.get_mut(to), s.get(from))
+    {
+        *slot = *v;
     }
 }
 

@@ -254,10 +254,10 @@ fn ac6_never_not_run_after_acceptance() {
                     }
                 }
                 4 => {
-                    if let Some(j) = t.transport().job_of(key) {
-                        if t.transport().jobs[&j].result.is_none() {
-                            t.transport_mut().commit(j);
-                        }
+                    if let Some(j) = t.transport().job_of(key)
+                        && t.transport().jobs[&j].result.is_none()
+                    {
+                        t.transport_mut().commit(j);
                     }
                 }
                 5 => clock.advance(Duration::from_millis(rng.below(300))),

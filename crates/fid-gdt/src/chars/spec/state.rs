@@ -302,10 +302,10 @@ impl SpecState {
         if dry_run {
             return Ok(Created { char: id, spec, branch, dry_run, event: None });
         }
-        if let Some(s) = &spec {
-            if check_profile(dprof, branch, s.defaults_profile()).is_ok() {
-                dprof.set_binding(branch, &id, s.defaults_profile())?;
-            }
+        if let Some(s) = &spec
+            && check_profile(dprof, branch, s.defaults_profile()).is_ok()
+        {
+            dprof.set_binding(branch, &id, s.defaults_profile())?;
         }
         self.put(branch, id.clone(), spec.clone());
         Ok(Created { char: id, spec, branch, dry_run, event })

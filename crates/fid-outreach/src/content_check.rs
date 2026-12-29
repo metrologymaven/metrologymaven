@@ -184,10 +184,10 @@ pub(crate) fn attr<'a>(v: &'a V, k: &str) -> Option<&'a str> {
     }
 }
 pub(crate) fn array<'a>(v: &'a V, k: &str) -> Result<&'a [V], String> {
-    if let V::Obj(o) = v {
-        if let Some(V::Arr(rows)) = o.get(k) {
-            return Ok(rows);
-        }
+    if let V::Obj(o) = v
+        && let Some(V::Arr(rows)) = o.get(k)
+    {
+        return Ok(rows);
     }
     Err(format!("missing array {k}"))
 }
@@ -263,12 +263,11 @@ fn check(args: &[String]) -> Result<u8, String> {
                 for (c, k) in bad {
                     issue(&mut list, &file, 1, c, k)
                 }
-                if valid {
-                    if let (Some(name), Some(hash)) = (map.get("journal"), map.get("journal_sha256")) {
-                        if let Err(c) = journal(root, name, hash) {
-                            issue(&mut list, &file, 1, c, name)
-                        }
-                    }
+                if valid
+                    && let (Some(name), Some(hash)) = (map.get("journal"), map.get("journal_sha256"))
+                    && let Err(c) = journal(root, name, hash)
+                {
+                    issue(&mut list, &file, 1, c, name)
                 }
             }
         }

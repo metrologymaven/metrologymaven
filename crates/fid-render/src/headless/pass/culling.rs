@@ -49,7 +49,7 @@ fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
     let mut stack_normals = [[0.0_f64; 3]; 128];
     let tri_count = vertices.len() / 3;
     let use_stack = !exaggerated && tri_count <= stack_normals.len();
-    for (idx, tri) in vertices.chunks_exact(3).enumerate() {
+    for (idx, tri) in vertices.as_chunks::<3>().0.iter().enumerate() {
         let p = position(&tri[0]);
         let n = unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)));
         axis_sum[0] += n[0];
@@ -67,7 +67,9 @@ fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
             stack_normals[..tri_count].iter().map(|&n| dot(n, axis)).fold(1., f64::min).clamp(0., 1.)
         } else {
             vertices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|tri| {
                     let p = position(&tri[0]);
                     let n = unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)));
@@ -232,7 +234,7 @@ mod tests {
                 let axis = [c.cone[0] as f64, c.cone[1] as f64, c.cone[2] as f64];
                 let sin_v = (c.cone[3] as f64 - 1e-6).clamp(0.0, 1.0);
                 let min_cos = (1.0 - sin_v * sin_v).max(0.0).sqrt();
-                for tri in verts.chunks_exact(3) {
+                for tri in verts.as_chunks::<3>().0 {
                     let p0 = [tri[0].pos[0] as f64, tri[0].pos[1] as f64, tri[0].pos[2] as f64];
                     let p1 = [tri[1].pos[0] as f64, tri[1].pos[1] as f64, tri[1].pos[2] as f64];
                     let p2 = [tri[2].pos[0] as f64, tri[2].pos[1] as f64, tri[2].pos[2] as f64];

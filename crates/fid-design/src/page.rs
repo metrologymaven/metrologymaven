@@ -292,14 +292,14 @@ pub fn check_text(text: &str) -> PageReport {
                 let left = req_mm(mm, "left_mm", &id, &mut f);
                 for (side, val) in [("top_mm", &top), ("right_mm", &right), ("bottom_mm", &bottom), ("left_mm", &left)]
                 {
-                    if let Some((raw, um)) = val {
-                        if *um < MIN_MARGIN_UM {
-                            f.push(Finding::new(
-                                MARGIN,
-                                &id,
-                                format!("margin `{side}` is {raw} mm, below minimum 10.0 mm"),
-                            ));
-                        }
+                    if let Some((raw, um)) = val
+                        && *um < MIN_MARGIN_UM
+                    {
+                        f.push(Finding::new(
+                            MARGIN,
+                            &id,
+                            format!("margin `{side}` is {raw} mm, below minimum 10.0 mm"),
+                        ));
                     }
                 }
                 Some((top, right, bottom, left))
@@ -310,12 +310,11 @@ pub fn check_text(text: &str) -> PageReport {
             }
         };
 
-        if g.contains_key("safe_margin_mm") {
-            if let Some((raw, um)) = req_mm(g, "safe_margin_mm", &id, &mut f) {
-                if um < MIN_MARGIN_UM {
-                    f.push(Finding::new(MARGIN, &id, format!("`safe_margin_mm` is {raw} mm, below minimum 10.0 mm")));
-                }
-            }
+        if g.contains_key("safe_margin_mm")
+            && let Some((raw, um)) = req_mm(g, "safe_margin_mm", &id, &mut f)
+            && um < MIN_MARGIN_UM
+        {
+            f.push(Finding::new(MARGIN, &id, format!("`safe_margin_mm` is {raw} mm, below minimum 10.0 mm")));
         }
 
         let columns = match json_u64(g.get("columns")) {
@@ -345,28 +344,27 @@ pub fn check_text(text: &str) -> PageReport {
             ("footer_band_mm", &footer),
             ("content_height_mm", &content_h),
         ] {
-            if let Some((_, um)) = val {
-                if *um <= 0 {
-                    f.push(Finding::new(SCHEMA, &id, format!("`{label}` must be greater than 0 mm")));
-                }
+            if let Some((_, um)) = val
+                && *um <= 0
+            {
+                f.push(Finding::new(SCHEMA, &id, format!("`{label}` must be greater than 0 mm")));
             }
         }
 
         // Standard paper sizes for the four required grids.
-        if let Some(&(_, want_w, want_h)) = REQUIRED_GRIDS.iter().find(|&&(req_id, _, _)| req_id == id) {
-            if let (Some((ws, w_um)), Some((hs, h_um))) = (&page_w, &page_h) {
-                if *w_um != want_w || *h_um != want_h {
-                    f.push(Finding::new(
-                        SCHEMA,
-                        &id,
-                        format!(
-                            "page size {ws} x {hs} mm does not match standard {} x {} mm",
-                            fmt_um_as_mm(want_w),
-                            fmt_um_as_mm(want_h)
-                        ),
-                    ));
-                }
-            }
+        if let Some(&(_, want_w, want_h)) = REQUIRED_GRIDS.iter().find(|&&(req_id, _, _)| req_id == id)
+            && let (Some((ws, w_um)), Some((hs, h_um))) = (&page_w, &page_h)
+            && (*w_um != want_w || *h_um != want_h)
+        {
+            f.push(Finding::new(
+                SCHEMA,
+                &id,
+                format!(
+                    "page size {ws} x {hs} mm does not match standard {} x {} mm",
+                    fmt_um_as_mm(want_w),
+                    fmt_um_as_mm(want_h)
+                ),
+            ));
         }
 
         // Integer-micrometre checks (REQ-002 & AC-3).
@@ -464,9 +462,9 @@ fn fmt_um_as_mm(um: i64) -> String {
     let sign = if neg { "-" } else { "" };
     if frac == 0 {
         format!("{sign}{whole}.0")
-    } else if frac % 100 == 0 {
+    } else if frac.is_multiple_of(100) {
         format!("{sign}{whole}.{}", frac / 100)
-    } else if frac % 10 == 0 {
+    } else if frac.is_multiple_of(10) {
         format!("{sign}{whole}.{:02}", frac / 10)
     } else {
         format!("{sign}{whole}.{frac:03}")

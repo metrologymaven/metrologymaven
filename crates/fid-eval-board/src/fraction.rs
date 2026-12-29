@@ -54,7 +54,7 @@ impl Fraction {
 
     /// Whether this is a whole number.
     pub fn is_integer(self) -> bool {
-        self.num % self.den == 0
+        self.num.is_multiple_of(self.den)
     }
 }
 

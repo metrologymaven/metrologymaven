@@ -230,7 +230,7 @@ pub fn is_demoted_row(row: &Row) -> bool {
 /// True if `v` is an Ubuntu LTS version (even year, `.04` release, e.g. `22.04`, `24.04`, `26.04`).
 pub fn is_ubuntu_lts(v: &Version) -> bool {
     let c = v.components();
-    c.len() >= 2 && c[0] % 2 == 0 && c[1] == 4
+    c.len() >= 2 && c[0].is_multiple_of(2) && c[1] == 4
 }
 
 /// Maps a Windows `version_min` to its desktop major generation (`10` for Windows 10 builds
@@ -270,10 +270,11 @@ pub fn window_check(matrix: &Matrix, window: &Tier1Window, phase: Phase) -> Vec<
     // 2. macOS aarch64: newest `window.macos_major` non-demoted majors listed in the matrix.
     let mut macos_majors: BTreeSet<u32> = BTreeSet::new();
     for r in &active_rows {
-        if r.os == OsFamily::Macos && r.arch == Arch::Aarch64 {
-            if let Some(&maj) = r.version_min.components().first() {
-                macos_majors.insert(maj);
-            }
+        if r.os == OsFamily::Macos
+            && r.arch == Arch::Aarch64
+            && let Some(&maj) = r.version_min.components().first()
+        {
+            macos_majors.insert(maj);
         }
     }
     let expected_macos: BTreeSet<u32> =
@@ -282,10 +283,13 @@ pub fn window_check(matrix: &Matrix, window: &Tier1Window, phase: Phase) -> Vec<
     // 3. Windows x86_64: majors listed in `window.windows`, minus any major that has a demoted row.
     let mut demoted_win_majors: BTreeSet<u32> = BTreeSet::new();
     for r in &matrix.rows {
-        if r.since_phase <= phase && r.os == OsFamily::Windows && r.arch == Arch::X86_64 && is_demoted_row(r) {
-            if let Some(m) = windows_major(&r.version_min) {
-                demoted_win_majors.insert(m);
-            }
+        if r.since_phase <= phase
+            && r.os == OsFamily::Windows
+            && r.arch == Arch::X86_64
+            && is_demoted_row(r)
+            && let Some(m) = windows_major(&r.version_min)
+        {
+            demoted_win_majors.insert(m);
         }
     }
     let expected_windows: BTreeSet<u32> = window.windows.iter().copied().collect();
@@ -451,10 +455,10 @@ fn parse_verdict_json(file: &str, bytes: &[u8]) -> Result<ParsedVerdict, PolicyF
     let mut job_statuses = BTreeMap::new();
     if let Some(CValue::Arr(jobs)) = root.get("jobs").or_else(|| root.get("results")) {
         for j in jobs {
-            if let CValue::Obj(m) = j {
-                if let (Some(CValue::Str(id)), Some(CValue::Str(st))) = (m.get("id"), m.get("status")) {
-                    job_statuses.insert(id.clone(), st.clone());
-                }
+            if let CValue::Obj(m) = j
+                && let (Some(CValue::Str(id)), Some(CValue::Str(st))) = (m.get("id"), m.get("status"))
+            {
+                job_statuses.insert(id.clone(), st.clone());
             }
         }
     } else if let Some(CValue::Obj(jobs_map)) = root.get("jobs").or_else(|| root.get("results")) {

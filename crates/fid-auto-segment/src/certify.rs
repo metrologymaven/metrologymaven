@@ -117,21 +117,21 @@ fn fit_with_occam(
 ) -> Result<(PrimitiveKind, FitResult), String> {
     // 1) Never certify a curved primitive on a flat planar patch if `PlaneLs` already explains
     //    the exact same inliers within tolerances.
-    if kind != PrimitiveKind::Plane && params.enabled.planes {
-        if let Ok(plane_fit) = run_fid_fit(PrimitiveKind::Plane, xyz, seed) {
-            if fit_is_certified(&plane_fit, params) {
-                return Ok((PrimitiveKind::Plane, plane_fit));
-            }
-        }
+    if kind != PrimitiveKind::Plane
+        && params.enabled.planes
+        && let Ok(plane_fit) = run_fid_fit(PrimitiveKind::Plane, xyz, seed)
+        && fit_is_certified(&plane_fit, params)
+    {
+        return Ok((PrimitiveKind::Plane, plane_fit));
     }
     // 2) Never certify a Cone on a cylindrical patch if `CylinderLs` already explains it within
     //    both residual tolerances and `[min_radius, max_radius]`.
-    if kind == PrimitiveKind::Cone && params.enabled.cylinders {
-        if let Ok(cyl_fit) = run_fid_fit(PrimitiveKind::Cylinder, xyz, seed) {
-            if fit_is_certified(&cyl_fit, params) {
-                return Ok((PrimitiveKind::Cylinder, cyl_fit));
-            }
-        }
+    if kind == PrimitiveKind::Cone
+        && params.enabled.cylinders
+        && let Ok(cyl_fit) = run_fid_fit(PrimitiveKind::Cylinder, xyz, seed)
+        && fit_is_certified(&cyl_fit, params)
+    {
+        return Ok((PrimitiveKind::Cylinder, cyl_fit));
     }
     let fit = run_fid_fit(kind, xyz, seed)?;
     Ok((kind, fit))
@@ -216,14 +216,14 @@ pub(crate) fn certify_proposal(
         }
         if refined.len() >= params.min_segment_points && refined.len() >= kind.min_fit_points() && refined != indices {
             let xyz_ref = pack_xyz(points, &refined)?;
-            if let Ok((kind2, fit2)) = fit_with_occam(kind, &xyz_ref, params, seed) {
-                if fit_is_certified(&fit2, params) {
-                    return Ok(CertOutcome::Certified(Box::new(CertifiedSegment {
-                        kind: kind2,
-                        fit: fit2,
-                        point_indices: refined,
-                    })));
-                }
+            if let Ok((kind2, fit2)) = fit_with_occam(kind, &xyz_ref, params, seed)
+                && fit_is_certified(&fit2, params)
+            {
+                return Ok(CertOutcome::Certified(Box::new(CertifiedSegment {
+                    kind: kind2,
+                    fit: fit2,
+                    point_indices: refined,
+                })));
             }
         }
     }

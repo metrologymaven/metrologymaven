@@ -443,15 +443,15 @@ impl Brackets {
 
 /// `LSL <= y <= USL`, exactly.
 fn within(y: f64, t: &Tolerance) -> Result<bool, EvalError> {
-    if let Some(l) = &t.lsl {
-        if kdec::cmp(y, l)? == Ordering::Less {
-            return Ok(false);
-        }
+    if let Some(l) = &t.lsl
+        && kdec::cmp(y, l)? == Ordering::Less
+    {
+        return Ok(false);
     }
-    if let Some(u) = &t.usl {
-        if kdec::cmp(y, u)? == Ordering::Greater {
-            return Ok(false);
-        }
+    if let Some(u) = &t.usl
+        && kdec::cmp(y, u)? == Ordering::Greater
+    {
+        return Ok(false);
     }
     Ok(true)
 }

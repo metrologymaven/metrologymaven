@@ -44,7 +44,7 @@ fn import_extensions(reg: &Registry, format: Option<&FormatId>) -> Vec<String> {
     let set: BTreeSet<&String> = reg
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
-        .filter(|d| format.map_or(true, |f| d.id() == f))
+        .filter(|d| format.is_none_or(|f| d.id() == f))
         .flat_map(|d| d.extensions().iter())
         .collect();
     set.into_iter().cloned().collect()

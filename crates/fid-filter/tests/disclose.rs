@@ -235,7 +235,9 @@ fn ac1_fixture_is_a_genuine_plane_fit() {
     check(&f.xyz, &f.before);
     let kept: Vec<f64> = f
         .xyz
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(i, _)| !f.excluded.contains(&(*i as u32)))
         .flat_map(|(_, p)| p.to_vec())

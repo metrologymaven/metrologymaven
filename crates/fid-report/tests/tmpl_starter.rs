@@ -219,12 +219,11 @@ fn check_catalog_keys(v: &CValue) {
                     };
                     assert!(key.starts_with("rpt.starter."), "expected catalog key: {key}");
                     assert!(lookup_label(key).is_some(), "missing English source text for {key}");
-                } else if k == "text" {
-                    if let CValue::Str(key) = val {
-                        if key.starts_with("rpt.starter.") {
-                            assert!(lookup_label(key).is_some(), "missing English source text for {key}");
-                        }
-                    }
+                } else if k == "text"
+                    && let CValue::Str(key) = val
+                    && key.starts_with("rpt.starter.")
+                {
+                    assert!(lookup_label(key).is_some(), "missing English source text for {key}");
                 }
                 check_catalog_keys(val);
             }

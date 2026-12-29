@@ -228,7 +228,7 @@ fn project(q: &[f64], c: V3, out: &mut Vec<V2>) -> Result<(), FitError> {
     let (e1, e2) = init::basis(c)?;
     out.clear();
     reserve(out, q.len() / 3)?;
-    for p in q.chunks_exact(3) {
+    for p in q.as_chunks::<3>().0 {
         out.push([p[0] * e1[0] + p[1] * e1[1] + p[2] * e1[2], p[0] * e2[0] + p[1] * e2[1] + p[2] * e2[2]]);
     }
     Ok(())

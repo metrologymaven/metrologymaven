@@ -266,10 +266,10 @@ fn points(doc: &mut Document, zip: &Archive<'_>, n: usize, budget: &mut Budget) 
     if bytes.len() != size {
         return Err(bad(0, "x3p_wrong_number_of_points"));
     }
-    if let Some((hex, at)) = doc.get("Record3/DataLink/MD5ChecksumPointData") {
-        if !md5::matches(&bytes, hex.as_bytes()) {
-            return Err(IoError::Malformed { at, reason: "x3p_point_data_checksum_mismatch" });
-        }
+    if let Some((hex, at)) = doc.get("Record3/DataLink/MD5ChecksumPointData")
+        && !md5::matches(&bytes, hex.as_bytes())
+    {
+        return Err(IoError::Malformed { at, reason: "x3p_point_data_checksum_mismatch" });
     }
     Ok(Points::Binary { bytes, kind, width })
 }

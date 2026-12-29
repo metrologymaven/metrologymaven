@@ -415,10 +415,10 @@ fn scan_edition(edition: &Path) -> Result<ScannedEdition, LinkCheckError> {
             let mut links = Vec::new();
             for node in &doc.nodes {
                 let Node::Element(el) = node else { continue };
-                if let Some(id) = el.attr("id") {
-                    if !id.is_empty() {
-                        ids.insert(id.to_string());
-                    }
+                if let Some(id) = el.attr("id")
+                    && !id.is_empty()
+                {
+                    ids.insert(id.to_string());
                 }
                 for attr in ["href", "src", "data"] {
                     if attr == "data" && el.name != "object" {
@@ -515,21 +515,21 @@ pub fn check_internal(edition: &Path) -> Result<InternalReport, LinkCheckError> 
                 continue;
             };
 
-            if let Some(frag_raw) = frag {
-                if !frag_raw.is_empty() {
-                    let decoded_frag = percent_decode(frag_raw);
-                    let has_id = scanned
-                        .pages
-                        .get(&target_key)
-                        .is_some_and(|p| p.ids.contains(frag_raw) || p.ids.contains(&decoded_frag));
-                    if !has_id {
-                        findings.push(InternalFinding {
-                            page: page_rel.clone(),
-                            line: *line,
-                            code: InternalCode::FragmentMissing,
-                            link: trimmed.to_string(),
-                        });
-                    }
+            if let Some(frag_raw) = frag
+                && !frag_raw.is_empty()
+            {
+                let decoded_frag = percent_decode(frag_raw);
+                let has_id = scanned
+                    .pages
+                    .get(&target_key)
+                    .is_some_and(|p| p.ids.contains(frag_raw) || p.ids.contains(&decoded_frag));
+                if !has_id {
+                    findings.push(InternalFinding {
+                        page: page_rel.clone(),
+                        line: *line,
+                        code: InternalCode::FragmentMissing,
+                        link: trimmed.to_string(),
+                    });
                 }
             }
         }
@@ -980,14 +980,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
-                if let (Some(a), Some(b)) = (hex_val(h1), hex_val(h2)) {
-                    out.push((a << 4) | b);
-                    i += 3;
-                    continue;
-                }
-            }
+        if bytes[i] == b'%'
+            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(a), Some(b)) = (hex_val(h1), hex_val(h2))
+        {
+            out.push((a << 4) | b);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;

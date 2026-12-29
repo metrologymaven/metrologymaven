@@ -54,7 +54,7 @@ fn header_text(bytes: &[u8], chars: usize, budget: &mut Budget) -> Result<String
             Err(_) => text.extend(raw.iter().map(|&b| char::from(b))),
         }
     } else {
-        text.extend(raw.chunks_exact(2).map(|c| match c {
+        text.extend(raw.as_chunks::<2>().0.iter().map(|c| match c {
             [lo, 0] => char::from(*lo),
             [0xBC, 0x03] => '\u{3bc}',
             _ => '?',

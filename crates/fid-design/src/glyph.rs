@@ -221,7 +221,7 @@ pub fn best_diff(a: &Bitmap, b: &Bitmap) -> Option<Diff> {
                 continue;
             }
             let d = Diff { symdiff: sd, union: un, dx, dy };
-            if res.map_or(true, |r| d.less(&r)) {
+            if res.is_none_or(|r| d.less(&r)) {
                 res = Some(d);
             }
         }
@@ -761,10 +761,10 @@ fn poly_stroke(px: f64, py: f64, sub: &Sub, hw: f64, cap: Cap) -> bool {
     if pts.windows(2).any(|w| seg_body(px, py, w[0], w[1], hw)) {
         return true;
     }
-    if let Some((&a, &b)) = closing {
-        if seg_body(px, py, a, b, hw) {
-            return true;
-        }
+    if let Some((&a, &b)) = closing
+        && seg_body(px, py, a, b, hw)
+    {
+        return true;
     }
     // Joins (rasterised as round) and caps.
     if sub.closed {
@@ -1014,7 +1014,7 @@ pub fn check(root: &Path, threshold: &Threshold) -> Result<Report, String> {
                 if threshold.below(&d) {
                     f.push(Finding::new(SIMILAR, format!("{a} {b}"), similar_detail(&d, threshold)));
                 }
-                if min.as_ref().map_or(true, |m| d.less(&m.diff)) {
+                if min.as_ref().is_none_or(|m| d.less(&m.diff)) {
                     min = Some(Closest { a: a.to_string(), b: b.to_string(), diff: d });
                 }
             }
@@ -1027,54 +1027,48 @@ pub fn check(root: &Path, threshold: &Threshold) -> Result<Report, String> {
         CLASSES.iter().copied().filter(|n| FAMILY_MEMBERS.contains(n) && sil.contains_key(n)).collect();
     for (i, a) in fam.iter().enumerate() {
         for b in fam.iter().skip(i + 1) {
-            if let (Some(sa), Some(sb)) = (sil.get(a), sil.get(b)) {
-                if let Some(d) = best_diff(sa, sb) {
-                    if d.symdiff * FAMILY_SAME.1 > FAMILY_SAME.0 * d.union {
-                        f.push(Finding::new(
-                            FAMILY,
-                            format!("{a} {b}"),
-                            format!(
-                                "outer shapes differ in {} of {} pixels ({}); M1, S1, W3 and A0 must share one",
-                                d.symdiff,
-                                d.union,
-                                ratio_text(d.ratio_ppm())
-                            ),
-                        ));
-                    }
-                }
+            if let (Some(sa), Some(sb)) = (sil.get(a), sil.get(b))
+                && let Some(d) = best_diff(sa, sb)
+                && d.symdiff * FAMILY_SAME.1 > FAMILY_SAME.0 * d.union
+            {
+                f.push(Finding::new(
+                    FAMILY,
+                    format!("{a} {b}"),
+                    format!(
+                        "outer shapes differ in {} of {} pixels ({}); M1, S1, W3 and A0 must share one",
+                        d.symdiff,
+                        d.union,
+                        ratio_text(d.ratio_ppm())
+                    ),
+                ));
             }
         }
     }
     for o in CLASSES.iter().filter(|n| !FAMILY_MEMBERS.contains(*n)) {
         for m in &fam {
-            if let (Some(so), Some(sm)) = (sil.get(o), sil.get(m)) {
-                if let Some(d) = best_diff(so, sm) {
-                    if threshold.below(&d) {
-                        f.push(Finding::new(
-                            FAMILY,
-                            format!("{o} {m}"),
-                            format!(
-                                "uses the outer shape of the M1, S1, W3 and A0 family: {}",
-                                similar_detail(&d, threshold)
-                            ),
-                        ));
-                    }
-                }
+            if let (Some(so), Some(sm)) = (sil.get(o), sil.get(m))
+                && let Some(d) = best_diff(so, sm)
+                && threshold.below(&d)
+            {
+                f.push(Finding::new(
+                    FAMILY,
+                    format!("{o} {m}"),
+                    format!("uses the outer shape of the M1, S1, W3 and A0 family: {}", similar_detail(&d, threshold)),
+                ));
             }
         }
     }
     for a in STATES_APART.0 {
         for b in STATES_APART.1 {
-            if let (Some(sa), Some(sb)) = (sil.get(a), sil.get(b)) {
-                if let Some(d) = best_diff(sa, sb) {
-                    if threshold.below(&d) {
-                        f.push(Finding::new(
-                            FAMILY,
-                            format!("{a} {b}"),
-                            format!("outer shapes {}", similar_detail(&d, threshold)),
-                        ));
-                    }
-                }
+            if let (Some(sa), Some(sb)) = (sil.get(a), sil.get(b))
+                && let Some(d) = best_diff(sa, sb)
+                && threshold.below(&d)
+            {
+                f.push(Finding::new(
+                    FAMILY,
+                    format!("{a} {b}"),
+                    format!("outer shapes {}", similar_detail(&d, threshold)),
+                ));
             }
         }
     }

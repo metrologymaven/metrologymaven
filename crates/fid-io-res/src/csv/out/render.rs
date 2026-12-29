@@ -142,10 +142,10 @@ pub fn render(rows: &[ResultRow], map: &ColumnMap) -> Result<Rendered, OutError>
     if rows.is_empty() {
         return Err(OutError::NoResults);
     }
-    if !map.has_field(Field::RecordStatus) {
-        if let Some(t) = rows.iter().find(|r| r.is_transcribed()) {
-            return Err(OutError::TranscriptionStatusMissing { result: t.result_id().to_owned() });
-        }
+    if !map.has_field(Field::RecordStatus)
+        && let Some(t) = rows.iter().find(|r| r.is_transcribed())
+    {
+        return Err(OutError::TranscriptionStatusMissing { result: t.result_id().to_owned() });
     }
     let order = ordered(rows);
     let d = map.dialect();

@@ -132,13 +132,13 @@ fn parse_assessment(v: &CValue, ptr: &str) -> Result<Assessment, ReportError> {
     let mut profiles: Vec<ProfileVerdict> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let p = parse_profile(item, &format!("{profiles_ptr}/{i}"))?;
-        if let Some(prev) = profiles.last() {
-            if prev.name.as_str() >= p.name.as_str() {
-                return Err(invalid(
-                    &format!("{profiles_ptr}/{i}/name"),
-                    "profiles must be in strictly increasing name order",
-                ));
-            }
+        if let Some(prev) = profiles.last()
+            && prev.name.as_str() >= p.name.as_str()
+        {
+            return Err(invalid(
+                &format!("{profiles_ptr}/{i}/name"),
+                "profiles must be in strictly increasing name order",
+            ));
         }
         profiles.push(p);
     }

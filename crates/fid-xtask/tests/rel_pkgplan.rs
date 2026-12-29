@@ -229,7 +229,7 @@ fn matrix_fixture_and_real_export_apply_phase_tier_and_manifest_rules() -> TestR
         assert_eq!(doc.get("branding_placeholder"), Some(&CValue::Bool(true)));
         let parsed = sbom::parse_plan(&data).map_err(|e| format!("{e:?}"))?;
         assert_eq!(parsed.artefacts.len(), combinations * 4);
-        for group in parsed.artefacts.chunks_exact(4) {
+        for group in parsed.artefacts.as_chunks::<4>().0 {
             let packages: Vec<_> = group.iter().filter_map(|r| r.package.as_deref()).collect();
             assert_eq!(packages, ["fid", "fid-verify", "inspect", "report"]);
         }

@@ -641,15 +641,15 @@ fn req004_mock_bus_enforces_bus_only_mutations_invalid_rejection_and_scope_prece
 fn max_mtime_in_tree(path: &Path) -> Option<SystemTime> {
     let meta = fs::metadata(path).ok()?;
     let mut best = meta.modified().ok();
-    if meta.is_dir() {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if let Some(child_t) = max_mtime_in_tree(&entry.path()) {
-                    best = Some(match best {
-                        Some(cur) if cur >= child_t => cur,
-                        _ => child_t,
-                    });
-                }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            if let Some(child_t) = max_mtime_in_tree(&entry.path()) {
+                best = Some(match best {
+                    Some(cur) if cur >= child_t => cur,
+                    _ => child_t,
+                });
             }
         }
     }
@@ -686,28 +686,28 @@ fn sibling_bin_candidates(cur_exe: Option<&Path>, root: &Path, bin_stem: &str, e
             let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name == "build" || name == "deps" {
-                if let Some(profile_dir) = ancestor.parent() {
-                    push_unique(profile_dir.join(&bin_name));
-                    let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
-                    if let Some(target_base) = profile_dir.parent() {
-                        match profile_name {
-                            Some("release") => {
-                                detected_profile = Some("release");
-                                push_unique(target_base.join("debug").join(&bin_name));
-                            }
-                            Some("debug") => {
-                                detected_profile = Some("debug");
-                                push_unique(target_base.join("release").join(&bin_name));
-                            }
-                            _ => {
-                                push_unique(target_base.join("debug").join(&bin_name));
-                                push_unique(target_base.join("release").join(&bin_name));
-                            }
+            if (name == "build" || name == "deps")
+                && let Some(profile_dir) = ancestor.parent()
+            {
+                push_unique(profile_dir.join(&bin_name));
+                let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
+                if let Some(target_base) = profile_dir.parent() {
+                    match profile_name {
+                        Some("release") => {
+                            detected_profile = Some("release");
+                            push_unique(target_base.join("debug").join(&bin_name));
+                        }
+                        Some("debug") => {
+                            detected_profile = Some("debug");
+                            push_unique(target_base.join("release").join(&bin_name));
+                        }
+                        _ => {
+                            push_unique(target_base.join("debug").join(&bin_name));
+                            push_unique(target_base.join("release").join(&bin_name));
                         }
                     }
-                    break;
                 }
+                break;
             }
             if name == "debug" || name == "release" {
                 let primary = if name == "release" { "release" } else { "debug" };

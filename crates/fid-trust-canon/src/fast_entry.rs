@@ -161,10 +161,10 @@ pub fn inspect_entry_line<'a>(
     // Enforces every RFC 8259/8785, depth, duplicate-key, and numeric-convention rule;
     // any non-canonical feature, escape, non-ASCII byte, or error falls through to the
     // general arena parser below.
-    if input.is_ascii() {
-        if let Some(fast) = try_inspect_canonical_line(line, input, max_depth) {
-            return Ok(fast);
-        }
+    if input.is_ascii()
+        && let Some(fast) = try_inspect_canonical_line(line, input, max_depth)
+    {
+        return Ok(fast);
     }
 
     scratch.reset();
@@ -526,10 +526,10 @@ fn try_inspect_canonical_line<'a>(line: &'a [u8], input: &'a str, max_depth: usi
             let key_quote = sc.pos;
             let key = sc.scan_string()?;
             let kb = key.as_bytes();
-            if let Some(pk) = prev_key {
-                if pk >= kb {
-                    return None;
-                }
+            if let Some(pk) = prev_key
+                && pk >= kb
+            {
+                return None;
             }
             prev_key = Some(kb);
             if sc.peek() != Some(b':') {
@@ -1125,11 +1125,11 @@ fn write_arena_object(
         if omit_key == Some(k) {
             continue;
         }
-        if let Some(p) = prev {
-            if cmp_utf16(s.resolve(input, p), k) != std::cmp::Ordering::Less {
-                already_sorted = false;
-                break;
-            }
+        if let Some(p) = prev
+            && cmp_utf16(s.resolve(input, p), k) != std::cmp::Ordering::Less
+        {
+            already_sorted = false;
+            break;
         }
         prev = Some(kspan);
     }

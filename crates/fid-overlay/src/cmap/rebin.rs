@@ -98,13 +98,13 @@ impl Viewport {
         }
         self.cancel();
         self.active = Some((s.digest(), key));
-        if let Some(i) = self.cache.iter().position(|(k, _)| *k == key) {
-            if let Some((k, b)) = self.cache.remove(i) {
-                self.shown = Some(b.clone());
-                self.cache.push_back((k, b));
-                self.state = State::Ready;
-                return Ok(None);
-            }
+        if let Some(i) = self.cache.iter().position(|(k, _)| *k == key)
+            && let Some((k, b)) = self.cache.remove(i)
+        {
+            self.shown = Some(b.clone());
+            self.cache.push_back((k, b));
+            self.state = State::Ready;
+            return Ok(None);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancel.clone());

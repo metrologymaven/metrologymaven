@@ -535,10 +535,10 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
             map.try_reserve_exact(n).map_err(|_| MeshOpError::AllocationFailed)?;
             map.resize(n, UNMAPPED);
         }
-        if let Some(&o) = map.get(vi) {
-            if o != UNMAPPED {
-                return Ok(o);
-            }
+        if let Some(&o) = map.get(vi)
+            && o != UNMAPPED
+        {
+            return Ok(o);
         }
         let o = self.push_vertex(p)?;
         if let Some(slot) = self.vmap.get_mut(input).and_then(|m| m.get_mut(vi)) {

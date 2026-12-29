@@ -397,14 +397,14 @@ pub fn read_html(src: &str) -> PageText {
         let rb = raw.as_bytes();
         let mut seg = 0usize;
         while j < rb.len() {
-            if rb[j] == b'&' {
-                if let Some((t, used)) = entity(raw, j) {
-                    target.push_str(raw.get(seg..j).unwrap_or(""));
-                    target.push_str(&t);
-                    j += used;
-                    seg = j;
-                    continue;
-                }
+            if rb[j] == b'&'
+                && let Some((t, used)) = entity(raw, j)
+            {
+                target.push_str(raw.get(seg..j).unwrap_or(""));
+                target.push_str(&t);
+                j += used;
+                seg = j;
+                continue;
             }
             j += 1;
         }

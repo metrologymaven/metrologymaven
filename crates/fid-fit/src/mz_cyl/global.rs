@@ -294,7 +294,7 @@ impl Points<'_> {
         };
         let mut low = [(f64::INFINITY, 0_u32); 8];
         let mut high = [(f64::NEG_INFINITY, 0_u32); 8];
-        for (i, x) in self.q.chunks_exact(3).enumerate() {
+        for (i, x) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let i = u32::try_from(i).map_err(|_| dom("index"))?;
             let q = [x[0], x[1], x[2]];
             let p = [dot(q, e1), dot(q, e2)];
@@ -527,10 +527,10 @@ impl Check {
                     // The rest of this cap is still to be searched.
                     self.push(bound, t, depth);
                     // Two planes, or cylinders that are as good as planes, fix no axis.
-                    if let Kind::Circle(p) = z.kind {
-                        if p[0] * p[0] + p[1] * p[1] <= MAX_OFFSET * MAX_OFFSET {
-                            out.better = Some(([0, 1, 2].map(|j| p[0] * e1[j] + p[1] * e2[j]), c));
-                        }
+                    if let Kind::Circle(p) = z.kind
+                        && p[0] * p[0] + p[1] * p[1] <= MAX_OFFSET * MAX_OFFSET
+                    {
+                        out.better = Some(([0, 1, 2].map(|j| p[0] * e1[j] + p[1] * e2[j]), c));
                     }
                     return Ok(out);
                 }
@@ -593,7 +593,7 @@ mod tests {
     }
 
     fn zone_along(q: &[f64], d: V3) -> (Zone, f64, f64) {
-        let set: Vec<V3> = q.chunks_exact(3).map(|x| [x[0], x[1], x[2]]).collect();
+        let set: Vec<V3> = q.as_chunks::<3>().0.iter().map(|x| [x[0], x[1], x[2]]).collect();
         let (e1, e2) = init::basis(d).unwrap();
         let (p, half_length, reach) = project(&set, d, e1, e2).unwrap();
         (zone(&p).unwrap(), half_length, reach)

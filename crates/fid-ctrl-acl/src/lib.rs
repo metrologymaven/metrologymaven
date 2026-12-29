@@ -205,8 +205,8 @@ impl Sid {
         }
         let authority = b[2..8].iter().fold(0u64, |acc, &x| (acc << 8) | u64::from(x));
         let mut s = format!("S-{}-{}", b[0], authority);
-        for c in b[8..].chunks_exact(4) {
-            s.push_str(&format!("-{}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+        for &c in b[8..].as_chunks::<4>().0 {
+            s.push_str(&format!("-{}", u32::from_le_bytes(c)));
         }
         s
     }

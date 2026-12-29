@@ -404,14 +404,14 @@ fn entry(v: &CValue, index: usize, manifest_format: Option<&FormatId>, out: &mut
 /// `entries` sorted by catalogue ID (REQ-005).
 fn corpus_digest(value: &CValue) -> Result<Digest, String> {
     let mut v = value.clone();
-    if let CValue::Obj(top) = &mut v {
-        if let Some(CValue::Arr(items)) = top.get_mut("entries") {
-            let key = |e: &CValue| match e {
-                CValue::Obj(o) => str_field(o, "catalogue_id").map(str::to_string),
-                _ => None,
-            };
-            items.sort_by_key(key);
-        }
+    if let CValue::Obj(top) = &mut v
+        && let Some(CValue::Arr(items)) = top.get_mut("entries")
+    {
+        let key = |e: &CValue| match e {
+            CValue::Obj(o) => str_field(o, "catalogue_id").map(str::to_string),
+            _ => None,
+        };
+        items.sort_by_key(key);
     }
     let canonical = fid_canon::to_canonical_bytes(&v).map_err(|e| format!("no canonical form ({e})"))?;
     Ok(Digest::from_bytes(fid_canon::digest_bytes(&canonical).0))
@@ -621,11 +621,11 @@ pub fn check(manifest: &[u8], catalogue: &str, sources: &[u8], registry_manifest
     if !findings.is_empty() {
         return CorpusReport::failed(findings, registry);
     }
-    if let Some(formats) = &formats {
-        if !formats.contains(&m.format_id) {
-            findings.push(Finding::new(Code::Schema, m.format_id.as_str(), "not a registered format"));
-            return CorpusReport::failed(findings, registry);
-        }
+    if let Some(formats) = &formats
+        && !formats.contains(&m.format_id)
+    {
+        findings.push(Finding::new(Code::Schema, m.format_id.as_str(), "not a registered format"));
+        return CorpusReport::failed(findings, registry);
     }
     findings.extend(check_entries(&m, &cat));
     findings.extend(check_source(&m.format_id, &register));

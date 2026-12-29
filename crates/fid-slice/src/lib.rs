@@ -348,8 +348,8 @@ pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
     let flat_usage = if job.datum_a.len() <= 64 * 3 {
         let mut stack_pts = [[0.0f64; 3]; 64];
         let count = job.datum_a.len() / 3;
-        for (dst, c) in stack_pts[..count].iter_mut().zip(job.datum_a.chunks_exact(3)) {
-            *dst = [c[0], c[1], c[2]];
+        for (dst, &c) in stack_pts[..count].iter_mut().zip(job.datum_a.as_chunks::<3>().0) {
+            *dst = c;
         }
         ZoneShape::TwoPlanes
             .usage(&flat_pose, ZoneInput::Points(&stack_pts[..count]))
@@ -573,7 +573,7 @@ fn build_char_result(
 fn bore_axis_endpoints(flat_xyz: &[f64], p0: P3, d: P3) -> Result<(P3, P3), SliceError> {
     let mut t_min = f64::INFINITY;
     let mut t_max = f64::NEG_INFINITY;
-    for p in flat_xyz.chunks_exact(3) {
+    for p in flat_xyz.as_chunks::<3>().0 {
         let rx = p[0] - p0[0];
         let ry = p[1] - p0[1];
         let rz = p[2] - p0[2];
@@ -598,7 +598,7 @@ fn bore_axis_endpoints(flat_xyz: &[f64], p0: P3, d: P3) -> Result<(P3, P3), Slic
 
 fn triples_to_p3(flat: &[f64]) -> Vec<P3> {
     let mut out = Vec::with_capacity(flat.len() / 3);
-    for c in flat.chunks_exact(3) {
+    for c in flat.as_chunks::<3>().0 {
         out.push([c[0], c[1], c[2]]);
     }
     out

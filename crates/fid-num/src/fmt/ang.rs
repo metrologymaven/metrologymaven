@@ -219,16 +219,17 @@ pub fn format_with_ladder(x: f64, spec: &FormatSpec, ladder: &[PiEnclosure]) -> 
             Some(_) => {}
         }
     }
-    if side.is_none() && outcome != SideOutcome::Undecidable {
-        if let Some(lo) = &limits.lower {
-            match lad.side(lo)? {
-                None => outcome = SideOutcome::Undecidable,
-                Some(Ordering::Less) => {
-                    side = Some((*lo, Ordering::Less));
-                    outcome = SideOutcome::BelowLower;
-                }
-                Some(_) => {}
+    if side.is_none()
+        && outcome != SideOutcome::Undecidable
+        && let Some(lo) = &limits.lower
+    {
+        match lad.side(lo)? {
+            None => outcome = SideOutcome::Undecidable,
+            Some(Ordering::Less) => {
+                side = Some((*lo, Ordering::Less));
+                outcome = SideOutcome::BelowLower;
             }
+            Some(_) => {}
         }
     }
 
@@ -315,10 +316,10 @@ fn check_ladder(ladder: &[PiEnclosure]) -> Result<(), NumError> {
         if lo.cmp_mag(&t_lo) == Ordering::Greater || hi.cmp_mag(&t_hi) == Ordering::Less {
             return Err(capacity());
         }
-        if let Some((p_lo, p_hi)) = &prev {
-            if lo.cmp_mag(p_lo) == Ordering::Less || hi.cmp_mag(p_hi) == Ordering::Greater {
-                return Err(capacity());
-            }
+        if let Some((p_lo, p_hi)) = &prev
+            && (lo.cmp_mag(p_lo) == Ordering::Less || hi.cmp_mag(p_hi) == Ordering::Greater)
+        {
+            return Err(capacity());
         }
         prev = Some((lo, hi));
     }

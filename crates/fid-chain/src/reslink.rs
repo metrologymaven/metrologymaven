@@ -275,11 +275,11 @@ impl VerifiedSegment {
         // If duplicate hashes ever existed, return the earliest index deterministically.
         let mut first = pos;
         while first > 0 {
-            if let Some(prev) = self.entries.get(first - 1) {
-                if prev.hash == *hash {
-                    first -= 1;
-                    continue;
-                }
+            if let Some(prev) = self.entries.get(first - 1)
+                && prev.hash == *hash
+            {
+                first -= 1;
+                continue;
             }
             break;
         }
@@ -373,10 +373,10 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
 
     // REQ-TRUST.CHAIN.RESLINK-003: if the record declares an explicit output/record digest,
     // the linked entry's output digests MUST contain it.
-    if let Some(expected_digest) = rec.output_digest {
-        if !entry.output_digests.contains(&expected_digest) {
-            return Some(MislinkReason::OutputDigestMissing);
-        }
+    if let Some(expected_digest) = rec.output_digest
+        && !entry.output_digests.contains(&expected_digest)
+    {
+        return Some(MislinkReason::OutputDigestMissing);
     }
 
     // The event of typed readings holds the records themselves, so the entry has to name exactly this
@@ -733,10 +733,10 @@ pub fn parse_verified_segment(
         if raw_line.is_empty() {
             continue;
         }
-        if let Some(limit) = first_failing_index {
-            if idx >= limit {
-                break;
-            }
+        if let Some(limit) = first_failing_index
+            && idx >= limit
+        {
+            break;
         }
         if entries.len() >= MAX_ENTRIES {
             return Err(ReslinkError::Limit { member: SEGMENT_PATH, what: "entry_count" });

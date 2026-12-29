@@ -101,7 +101,7 @@ impl ExclusionMask {
         h.update(&self.point_count.to_le_bytes());
         let mut buf = [0u8; 4 * DIGEST_CHUNK];
         for chunk in self.indices.chunks(DIGEST_CHUNK) {
-            for (slot, i) in buf.chunks_exact_mut(4).zip(chunk) {
+            for (slot, i) in buf.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
                 slot.copy_from_slice(&i.to_le_bytes());
             }
             h.update(&buf[..4 * chunk.len()]);

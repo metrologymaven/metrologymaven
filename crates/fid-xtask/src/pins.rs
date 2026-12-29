@@ -109,12 +109,13 @@ fn run(ws: &Path, repos_file: &Path) -> Result<Vec<String>, String> {
         check_manifest(&doc, &shown, &repos, &mut findings);
         // Path dependencies inside the workspace root are workspace members too.
         for (_, spec) in dependency_specs(&doc, false) {
-            if let Some(Value::String(p)) = spec.get("path") {
-                if let Some(dep) = resolve(&rel, p) {
-                    if !dep.is_empty() && !excluded(&dep) && !seen.contains(&dep) {
-                        queue.push(dep);
-                    }
-                }
+            if let Some(Value::String(p)) = spec.get("path")
+                && let Some(dep) = resolve(&rel, p)
+                && !dep.is_empty()
+                && !excluded(&dep)
+                && !seen.contains(&dep)
+            {
+                queue.push(dep);
             }
         }
     }
@@ -206,11 +207,11 @@ fn normalise_url(url: &str) -> String {
         Some(i) => (rest[..i].to_string(), rest[i..].to_string()),
         None => (rest.to_string(), String::new()),
     };
-    if scheme.is_empty() {
-        if let Some(i) = authority.find(':') {
-            path = format!("/{}{path}", &authority[i + 1..]);
-            authority.truncate(i);
-        }
+    if scheme.is_empty()
+        && let Some(i) = authority.find(':')
+    {
+        path = format!("/{}{path}", &authority[i + 1..]);
+        authority.truncate(i);
     }
     let mut host = authority.rsplit('@').next().unwrap_or("").to_ascii_lowercase();
     let default_port = match scheme.as_str() {

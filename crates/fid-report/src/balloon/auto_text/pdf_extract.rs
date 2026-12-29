@@ -1107,23 +1107,25 @@ impl<'a> StreamInterpreter<'a> {
                 }
             }
             "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
-                if matches!(op, "s" | "b" | "b*") {
-                    if let (Some(cur), Some(st)) = (self.path_cur, self.path_start) {
-                        self.push_segment(cur, st);
-                    }
+                if matches!(op, "s" | "b" | "b*")
+                    && let (Some(cur), Some(st)) = (self.path_cur, self.path_start)
+                {
+                    self.push_segment(cur, st);
                 }
                 if matches!(op, "f" | "F" | "f*") && self.is_background() {
                     self.segments.truncate(self.path_from);
                 }
-                if self.include_frame_boxes && self.path_pts.len() >= 2 && self.frame_boxes.len() < MAX_FRAME_BOXES {
-                    if let Some(rect) = self.current_path_bbox() {
-                        // Record callout-sized rectangles (filter out full-sheet borders > 80% of page width).
-                        if rect.width() >= 100
-                            && rect.height() >= 100
-                            && rect.width().saturating_mul(5) < self.mapper.sheet_w_cmm.saturating_mul(4)
-                        {
-                            self.frame_boxes.push(rect);
-                        }
+                if self.include_frame_boxes
+                    && self.path_pts.len() >= 2
+                    && self.frame_boxes.len() < MAX_FRAME_BOXES
+                    && let Some(rect) = self.current_path_bbox()
+                {
+                    // Record callout-sized rectangles (filter out full-sheet borders > 80% of page width).
+                    if rect.width() >= 100
+                        && rect.height() >= 100
+                        && rect.width().saturating_mul(5) < self.mapper.sheet_w_cmm.saturating_mul(4)
+                    {
+                        self.frame_boxes.push(rect);
                     }
                 }
                 self.drop_path();
@@ -1222,10 +1224,10 @@ impl<'a> StreamInterpreter<'a> {
                         let gap = if placed || takes_back(kern) { apart } else { kern.min(apart) };
                         if apart >= Fix::ONE || apart.0 <= -MICRO / 2 {
                             self.emit_piece(piece.take())?;
-                        } else if let Some(p) = piece.as_mut().filter(|_| gap >= font.space_gap) {
-                            if !p.text.ends_with(' ') {
-                                p.text.push(' ');
-                            }
+                        } else if let Some(p) = piece.as_mut().filter(|_| gap >= font.space_gap)
+                            && !p.text.ends_with(' ')
+                        {
+                            p.text.push(' ');
                         }
                         let end = x.add(glyph.width.mul(em));
                         if !glyph.text.trim().is_empty() {
@@ -2092,7 +2094,7 @@ fn parse_xref_stream(
     let size = dict.get("Size").and_then(PdfVal::as_int).unwrap_or(0).max(0) as u32;
     let mut ranges = Vec::new();
     if let Some(idx) = dict.get("Index").and_then(PdfVal::as_arr) {
-        for pair in idx.chunks_exact(2) {
+        for pair in idx.as_chunks::<2>().0 {
             let s = pair[0].as_int().unwrap_or(0).max(0) as u32;
             let c = pair[1].as_int().unwrap_or(0).max(0) as u32;
             ranges.push((s, c));
@@ -2268,33 +2270,31 @@ fn parse_value(data: &[u8], pos: &mut usize, depth: usize, room: &mut usize) -> 
                 b"true" => Ok(PdfVal::Bool(true)),
                 b"false" => Ok(PdfVal::Bool(false)),
                 _ => {
-                    if let Ok(s) = std::str::from_utf8(tok) {
-                        if let Ok(i) = s.parse::<i64>() {
-                            // Look ahead for indirect reference `<obj> <gen> R`.
-                            if i >= 0 {
-                                let saved = *pos;
-                                skip_pdf_ws(data, pos);
-                                let gs = *pos;
-                                while *pos < data.len() && data[*pos].is_ascii_digit() {
-                                    *pos += 1;
-                                }
-                                if *pos > gs {
-                                    if let Ok(gen_num) =
-                                        std::str::from_utf8(&data[gs..*pos]).unwrap_or("").parse::<u16>()
-                                    {
-                                        skip_pdf_ws(data, pos);
-                                        if data.get(*pos) == Some(&b'R')
-                                            && data.get(*pos + 1).is_none_or(|&c| is_ws(c) || is_delim(c))
-                                        {
-                                            *pos += 1;
-                                            return Ok(PdfVal::Ref(i as u32, gen_num));
-                                        }
-                                    }
-                                }
-                                *pos = saved;
+                    if let Ok(s) = std::str::from_utf8(tok)
+                        && let Ok(i) = s.parse::<i64>()
+                    {
+                        // Look ahead for indirect reference `<obj> <gen> R`.
+                        if i >= 0 {
+                            let saved = *pos;
+                            skip_pdf_ws(data, pos);
+                            let gs = *pos;
+                            while *pos < data.len() && data[*pos].is_ascii_digit() {
+                                *pos += 1;
                             }
-                            return Ok(PdfVal::Int(i));
+                            if *pos > gs
+                                && let Ok(gen_num) = std::str::from_utf8(&data[gs..*pos]).unwrap_or("").parse::<u16>()
+                            {
+                                skip_pdf_ws(data, pos);
+                                if data.get(*pos) == Some(&b'R')
+                                    && data.get(*pos + 1).is_none_or(|&c| is_ws(c) || is_delim(c))
+                                {
+                                    *pos += 1;
+                                    return Ok(PdfVal::Ref(i as u32, gen_num));
+                                }
+                            }
+                            *pos = saved;
                         }
+                        return Ok(PdfVal::Int(i));
                     }
                     if let Some(f) = parse_fixed(tok) {
                         return Ok(PdfVal::Fixed(f));
@@ -2312,12 +2312,13 @@ fn parse_name(data: &[u8], pos: &mut usize) -> String {
     }
     let mut out = Vec::new();
     while *pos < data.len() && !is_ws(data[*pos]) && !is_delim(data[*pos]) {
-        if data[*pos] == b'#' && *pos + 2 < data.len() {
-            if let (Some(h), Some(l)) = (hex_nibble(data[*pos + 1]), hex_nibble(data[*pos + 2])) {
-                out.push((h << 4) | l);
-                *pos += 3;
-                continue;
-            }
+        if data[*pos] == b'#'
+            && *pos + 2 < data.len()
+            && let (Some(h), Some(l)) = (hex_nibble(data[*pos + 1]), hex_nibble(data[*pos + 2]))
+        {
+            out.push((h << 4) | l);
+            *pos += 3;
+            continue;
         }
         out.push(data[*pos]);
         *pos += 1;

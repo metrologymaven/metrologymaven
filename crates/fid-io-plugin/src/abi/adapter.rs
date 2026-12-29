@@ -308,10 +308,10 @@ fn stage_record(rec: &Record, sink: &mut StageSink<'_, '_>, report: &mut ReportB
 }
 
 fn declare_unit_if_known(unit: Option<&UntrustedText>, sink: &mut StageSink<'_, '_>) {
-    if let Some(u) = unit {
-        if let Some(lu) = LengthUnit::ALL.into_iter().find(|x| UntrustedText::new(x.symbol()) == *u) {
-            sink.declare_unit(lu);
-        }
+    if let Some(u) = unit
+        && let Some(lu) = LengthUnit::ALL.into_iter().find(|x| UntrustedText::new(x.symbol()) == *u)
+    {
+        sink.declare_unit(lu);
     }
 }
 

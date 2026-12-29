@@ -250,10 +250,10 @@ impl TokenFile {
     /// forgotten, since the path now holds a new file.
     pub fn replace(&self) -> io::Result<()> {
         let _guard = lock(&self.replacing);
-        if let Ok((Some(f), Permissions::OwnerOnly)) = self.open_checked() {
-            if !self.is_refused(&f) {
-                return Ok(());
-            }
+        if let Ok((Some(f), Permissions::OwnerOnly)) = self.open_checked()
+            && !self.is_refused(&f)
+        {
+            return Ok(());
         }
         self.write_new()
     }

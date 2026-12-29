@@ -99,10 +99,10 @@ fn every_oracle_case_matches_for_its_audience() {
             (CValue::Obj(e), Err(err)) if e.contains_key("error") => {
                 let want = &e["error"];
                 assert_eq!(&CValue::Str(err.code().into()), get(want, "code"), "{name}: {err}");
-                if let CValue::Obj(w) = want {
-                    if let Some(s) = w.get("suggestions") {
-                        assert_eq!(get(&err.to_value(), "suggestions"), s, "{name}");
-                    }
+                if let CValue::Obj(w) = want
+                    && let Some(s) = w.get("suggestions")
+                {
+                    assert_eq!(get(&err.to_value(), "suggestions"), s, "{name}");
                 }
             }
             (e, got) => panic!("{name}: expected {e:?}, got {got:?}"),

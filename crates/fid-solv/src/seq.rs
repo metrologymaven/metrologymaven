@@ -531,10 +531,10 @@ impl<'a, P: LinearisableProblem + ?Sized> SeqSession<'a, P> {
             Some(Err(c)) => return Err(st.fail(c.clone())),
             None => return Err(st.fail(invalid("outer_region"))),
         };
-        if let Some(r) = region_ref {
-            if !r.iter().zip(start).all(|((lo, hi), x)| lo <= x && x <= hi) {
-                return Err(st.fail(invalid("start")));
-            }
+        if let Some(r) = region_ref
+            && !r.iter().zip(start).all(|((lo, hi), x)| lo <= x && x <= hi)
+        {
+            return Err(st.fail(invalid("start")));
         }
         if self.checked.is_none() {
             self.checked = Some(check_tail(self.problem, scales_ref.clone(), region_ref.clone()));
@@ -563,10 +563,10 @@ fn check_head<P: LinearisableProblem + ?Sized>(problem: &P, cfg: &SeqConfig) -> 
 
 fn check_region<P: LinearisableProblem + ?Sized>(problem: &P, n: usize) -> Result<OuterRegion, SeqCause> {
     let region = problem.outer_region();
-    if let Some(r) = &region {
-        if r.len() != n || !r.iter().all(|(lo, hi)| !lo.is_nan() && !hi.is_nan() && lo <= hi) {
-            return Err(invalid("outer_region"));
-        }
+    if let Some(r) = &region
+        && (r.len() != n || !r.iter().all(|(lo, hi)| !lo.is_nan() && !hi.is_nan() && lo <= hi))
+    {
+        return Err(invalid("outer_region"));
     }
     Ok(region)
 }
@@ -606,26 +606,26 @@ fn solve_with_checked<P: LinearisableProblem + ?Sized>(
         checked.data_scale,
         cache.as_deref_mut(),
     );
-    if let (Err(_), Some(r)) = (&result, region) {
-        if near_boundary(&fin.p, &checked.scales, r, cfg.boundary_tol_rel) {
-            // Phase 2: the outer region stopped the iterates short of a KKT point. Continue
-            // without it, so the certified point (not the iterate) decides the boundary flag.
-            // Any error from here on follows a converged run that stopped on the boundary.
-            let flagged = |e: SolverError| SolverError { on_trust_boundary: true, converged: true, ..e };
-            fin = iterate(problem, &fin.p, cfg, checked, None, &mut st, &mut history).map_err(flagged)?;
-            result = certify_with_labels(
-                problem,
-                &fin.local,
-                &fin.solution,
-                cfg.kind,
-                &cfg.cert,
-                &checked.labels,
-                checked.data_scale,
-                cache,
-            );
-            if let Err(e) = result {
-                return Err(flagged(st.fail(SeqCause::Cert(e))));
-            }
+    if let (Err(_), Some(r)) = (&result, region)
+        && near_boundary(&fin.p, &checked.scales, r, cfg.boundary_tol_rel)
+    {
+        // Phase 2: the outer region stopped the iterates short of a KKT point. Continue
+        // without it, so the certified point (not the iterate) decides the boundary flag.
+        // Any error from here on follows a converged run that stopped on the boundary.
+        let flagged = |e: SolverError| SolverError { on_trust_boundary: true, converged: true, ..e };
+        fin = iterate(problem, &fin.p, cfg, checked, None, &mut st, &mut history).map_err(flagged)?;
+        result = certify_with_labels(
+            problem,
+            &fin.local,
+            &fin.solution,
+            cfg.kind,
+            &cfg.cert,
+            &checked.labels,
+            checked.data_scale,
+            cache,
+        );
+        if let Err(e) = result {
+            return Err(flagged(st.fail(SeqCause::Cert(e))));
         }
     }
     let certified = result.map_err(|e| SolverError { converged: true, ..st.fail(SeqCause::Cert(e)) })?;

@@ -61,10 +61,10 @@ impl Kinds {
             }
             if let Some(info) = cat.kind(name) {
                 for u in &info.units {
-                    if let Some(prev) = k.units.insert(u.symbol.clone(), name.to_string()) {
-                        if prev != name {
-                            dup.insert(u.symbol.clone());
-                        }
+                    if let Some(prev) = k.units.insert(u.symbol.clone(), name.to_string())
+                        && prev != name
+                    {
+                        dup.insert(u.symbol.clone());
                     }
                 }
             }

@@ -426,10 +426,10 @@ pub fn parse_record(bytes: &[u8], file: &str) -> Result<Record, RefError> {
     let root =
         fid_canon::parse_with_limits(bytes, MAX_RECORD_BYTES, MAX_RECORD_DEPTH).map_err(|e| err(e.to_string()))?;
     let CValue::Obj(o) = root else { return Err(err("not a JSON object".into())) };
-    if let Some(schema) = opt_str(&o, "schema").map_err(err)? {
-        if schema != "docs-ref-v1" {
-            return Err(err(format!("schema `{schema}` is not docs-ref-v1")));
-        }
+    if let Some(schema) = opt_str(&o, "schema").map_err(err)?
+        && schema != "docs-ref-v1"
+    {
+        return Err(err(format!("schema `{schema}` is not docs-ref-v1")));
     }
     let manifest_digest = req_str(&o, "manifest_digest").map_err(err)?;
     if !Digest::is_valid(&manifest_digest) {

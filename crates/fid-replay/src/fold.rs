@@ -229,7 +229,7 @@ impl CloseSampler {
     /// Advances the close counter and returns `true` when this close must run the fold check.
     pub fn should_check_next(&mut self) -> bool {
         self.closes = self.closes.saturating_add(1);
-        self.closes % self.interval == 0
+        self.closes.is_multiple_of(self.interval)
     }
 
     /// Called on project close: runs [`check_fold_invariant`] whenever the deterministic counter
@@ -290,12 +290,12 @@ fn collect_forward_path<A: LogicalAncestors>(
         rev_path.push(h);
         cur = ancestors.logical_parent(&h).map_err(snapshot_err_to_fold)?;
     }
-    if let Some(target) = stop_at {
-        if cur != Some(target) {
-            return Err(FoldError::DecodeFailed {
-                detail: format!("selected snapshot {target} is not on the logical path of {head}"),
-            });
-        }
+    if let Some(target) = stop_at
+        && cur != Some(target)
+    {
+        return Err(FoldError::DecodeFailed {
+            detail: format!("selected snapshot {target} is not on the logical path of {head}"),
+        });
     }
     rev_path.reverse();
     Ok(rev_path)

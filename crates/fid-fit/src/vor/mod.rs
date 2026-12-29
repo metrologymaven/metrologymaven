@@ -158,13 +158,13 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
     // center in `init_disk` before building `delaunay_nearest` (and as fast inner witness set).
     let mut inner_pruned: Option<(Vec<[f64; 2]>, Vec<usize>)> = None;
     let mut inner_disk: Option<([f64; 2], f64)> = None;
-    if let Some((c0, d_safe)) = init_disk {
-        if prep.scaled.len() > 32 {
-            let (ipts, iidx) = filter_inner_candidates(&prep.scaled, c0, d_safe);
-            if ipts.len() >= 3 && ipts.len() * 4 < prep.scaled.len() * 3 {
-                inner_pruned = Some((ipts, iidx));
-                inner_disk = Some((c0, d_safe));
-            }
+    if let Some((c0, d_safe)) = init_disk
+        && prep.scaled.len() > 32
+    {
+        let (ipts, iidx) = filter_inner_candidates(&prep.scaled, c0, d_safe);
+        if ipts.len() >= 3 && ipts.len() * 4 < prep.scaled.len() * 3 {
+            inner_pruned = Some((ipts, iidx));
+            inner_disk = Some((c0, d_safe));
         }
     }
 
@@ -198,11 +198,12 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                 last[1] = w;
                 continue;
             }
-            if inner_pruned.is_some() && !in_disk(c, inner_disk) {
-                if let Some(w) = point_nearer(c, s0, r, lim, &prep.scaled) {
-                    last[1] = w;
-                    continue;
-                }
+            if inner_pruned.is_some()
+                && !in_disk(c, inner_disk)
+                && let Some(w) = point_nearer(c, s0, r, lim, &prep.scaled)
+            {
+                last[1] = w;
+                continue;
             }
             if b.is_at(c, s0, b.min_pt)? {
                 continue;
@@ -310,8 +311,8 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                     let (mid, h) = b.middle();
                     let lim = limit + 2.0 * h;
                     // Every scaled point lies in [-2, 2]^2 (max chord < 5.66), so lim >= 6.0 can never reject.
-                    if lim < 6.0 {
-                        if let Some(w) = point_further_fast(
+                    if lim < 6.0
+                        && let Some(w) = point_further_fast(
                             mid,
                             site,
                             radius(site, mid)?,
@@ -319,10 +320,10 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                             [best_max, last[0]],
                             &hull_ext,
                             &hull_pts,
-                        ) {
-                            last[0] = w;
-                            continue;
-                        }
+                        )
+                    {
+                        last[0] = w;
+                        continue;
                     }
                 }
                 near_items.push((b, i));
@@ -344,8 +345,8 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                 if matches!(e.kind, VoronoiEdgeKind::Segment { .. }) {
                     let (mid, h) = b.middle();
                     let lim = limit + 2.0 * h;
-                    if lim < 6.0 {
-                        if let Some(w) = point_nearer_fast(
+                    if lim < 6.0
+                        && let Some(w) = point_nearer_fast(
                             mid,
                             site,
                             radius(site, mid)?,
@@ -353,10 +354,10 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                             [best_min, last[1]],
                             &near_sample,
                             near_witness_pts,
-                        ) {
-                            last[1] = w;
-                            continue;
-                        }
+                        )
+                    {
+                        last[1] = w;
+                        continue;
                     }
                 }
                 far_items.push((b, i));
@@ -417,11 +418,12 @@ fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
                             last[1] = p;
                             continue;
                         }
-                        if inner_pruned.is_some() && !in_disk(c, inner_disk) {
-                            if let Some(p) = point_nearer(c, fp, r_max, limit, &prep.scaled) {
-                                last[1] = p;
-                                continue;
-                            }
+                        if inner_pruned.is_some()
+                            && !in_disk(c, inner_disk)
+                            && let Some(p) = point_nearer(c, fp, r_max, limit, &prep.scaled)
+                        {
+                            last[1] = p;
+                            continue;
                         }
                     }
                     measured += 1;
@@ -564,10 +566,11 @@ fn prepare_points(points: &[[f64; 2]], min_distinct: usize) -> Result<PreparedPo
     let mut scaled: Vec<[f64; 2]> = Vec::with_capacity(n);
     let mut orig: Vec<usize> = Vec::with_capacity(n);
     for (p, idx) in paired {
-        if let Some(&prev) = scaled.last() {
-            if prev[0] == p[0] && prev[1] == p[1] {
-                continue;
-            }
+        if let Some(&prev) = scaled.last()
+            && prev[0] == p[0]
+            && prev[1] == p[1]
+        {
+            continue;
         }
         scaled.push(p);
         orig.push(idx);

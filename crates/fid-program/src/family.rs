@@ -473,10 +473,10 @@ fn decl_errors<'a>(
         if d.description.as_ref().is_some_and(|s| s.len() > MAX_DESCRIPTION) {
             out.push(bad("description is longer than 4096 bytes"));
         }
-        if let (true, Some(v)) = (kind_ok, &d.default) {
-            if value_error(d, v, cat).is_some() {
-                out.push(bad("default does not fit the declared type or unit"));
-            }
+        if let (true, Some(v)) = (kind_ok, &d.default)
+            && value_error(d, v, cat).is_some()
+        {
+            out.push(bad("default does not fit the declared type or unit"));
         }
     }
     out

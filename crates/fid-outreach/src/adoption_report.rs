@@ -260,16 +260,17 @@ fn due(reports: &Path, today: Date) -> Check {
         }
         let file = file.map_err(|e| e.to_string())?;
         let path = file.path();
-        if path.extension().is_some_and(|s| s == "md") && file.file_type().map_err(|e| e.to_string())?.is_file() {
-            if let Some(q) = path.file_stem().and_then(|s| s.to_str()).and_then(Quarter::parse) {
-                existing.insert(index(q));
-            }
+        if path.extension().is_some_and(|s| s == "md")
+            && file.file_type().map_err(|e| e.to_string())?.is_file()
+            && let Some(q) = path.file_stem().and_then(|s| s.to_str()).and_then(Quarter::parse)
+        {
+            existing.insert(index(q));
         }
     }
     let Some(&start) = existing.first() else { return Ok(Vec::new()) };
     // Every quarter begins with a month of at least 30 days. The preceding
     // quarter becomes overdue on day 31, or the first day of the next month.
-    let grace = (today.month - 1) % 3 == 0 && today.day <= 30;
+    let grace = (today.month - 1).is_multiple_of(3) && today.day <= 30;
     let end = index(today.quarter()) - u32::from(grace);
     Ok((start..end).filter(|n| !existing.contains(n)).map(|n| format!("report_overdue {}", quarter(n))).collect())
 }

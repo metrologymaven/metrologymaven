@@ -617,13 +617,13 @@ fn property_written_packages_read_back_exactly() {
             let mut bent = built.container.clone();
             let at = rng.below(bent.len() as u64) as usize;
             bent[at] ^= 1 << rng.below(8);
-            if let Ok(mut r2) = open(&bent) {
-                if r2.verify_all().is_ok() {
-                    assert_eq!(r2.manifest(), &built.manifest, "round {round}, byte {at}");
-                    for m in &members {
-                        let body = r2.read_member(m.path.as_str(), u64::MAX).unwrap().unwrap();
-                        assert_eq!(body, m.body, "round {round}, byte {at}");
-                    }
+            if let Ok(mut r2) = open(&bent)
+                && r2.verify_all().is_ok()
+            {
+                assert_eq!(r2.manifest(), &built.manifest, "round {round}, byte {at}");
+                for m in &members {
+                    let body = r2.read_member(m.path.as_str(), u64::MAX).unwrap().unwrap();
+                    assert_eq!(body, m.body, "round {round}, byte {at}");
                 }
             }
         }

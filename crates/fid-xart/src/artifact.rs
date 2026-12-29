@@ -120,7 +120,7 @@ const RESULT_KEYS: [&str; 5] = ["algorithm", "input_digests", "output", "output_
 
 fn lower_hex(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return None;
     }
     let nib = |c: u8| match c {
@@ -128,7 +128,7 @@ fn lower_hex(s: &str) -> Option<Vec<u8>> {
         b'a'..=b'f' => Some(c - b'a' + 10),
         _ => None,
     };
-    b.chunks_exact(2).map(|p| Some((nib(p[0])? << 4) | nib(p[1])?)).collect()
+    b.as_chunks::<2>().0.iter().map(|p| Some((nib(p[0])? << 4) | nib(p[1])?)).collect()
 }
 
 fn check_result(call: &Call, stdout: &[u8]) -> Result<(), String> {

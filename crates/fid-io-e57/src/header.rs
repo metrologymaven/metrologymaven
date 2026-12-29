@@ -191,7 +191,7 @@ pub fn validate(h: &E57Header, actual_len: u64) -> Result<PageLayout, PhysError>
     }
     // Page size first, so the remaining checks may divide by it.
     PageLayout::new(h.page_size, 0)?;
-    if h.file_length != actual_len || h.file_length % h.page_size != 0 {
+    if h.file_length != actual_len || !h.file_length.is_multiple_of(h.page_size) {
         return Err(PhysError::malformed(HeaderField::FileLength));
     }
     let layout = PageLayout::new(h.page_size, h.file_length / h.page_size)?;

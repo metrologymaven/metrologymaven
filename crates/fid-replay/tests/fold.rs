@@ -75,12 +75,11 @@ struct BuggyKvState {
 
 impl BuggyKvState {
     fn apply_live(&mut self, event: &EventBody) -> Result<(), FoldError> {
-        if let CValue::Obj(o) = event {
-            if let (Some(drop_k), Some(CValue::Str(k))) = (self.drop_kind, o.get("kind")) {
-                if k == drop_k {
-                    return Ok(());
-                }
-            }
+        if let CValue::Obj(o) = event
+            && let (Some(drop_k), Some(CValue::Str(k))) = (self.drop_kind, o.get("kind"))
+            && k == drop_k
+        {
+            return Ok(());
         }
         self.inner.apply(event)
     }

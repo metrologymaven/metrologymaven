@@ -219,7 +219,7 @@ pub(crate) fn readback(graph: &FrameGraph, input: &Input<'_>) -> Result<PreviewF
         let mut values = Vec::with_capacity(input.count as usize);
         let mut status = Vec::with_capacity(input.count as usize);
         let mapped = colour_readback.get_mapped_range(..);
-        for pixel in mapped.chunks_exact(8) {
+        for pixel in mapped.as_chunks::<8>().0 {
             let (coord, alpha) = pixel.split_at(4);
             let channel = |b: &[u8]| b.try_into().map(f32::from_le_bytes).map_err(|_| Error::DEVICE_LOST);
             let value = channel(coord)? * input.params.max_distance as f32;

@@ -805,7 +805,7 @@ pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue)
 
 fn check_extension(name: &str, allowed: &BTreeSet<Ext>, root: Option<&Root>) -> Result<(), BusError> {
     let ok = match file_ext(name) {
-        Some(ext) => allowed.contains(&ext) && root.and_then(Root::extensions).map_or(true, |r| r.contains(&ext)),
+        Some(ext) => allowed.contains(&ext) && root.and_then(Root::extensions).is_none_or(|r| r.contains(&ext)),
         None => false,
     };
     if ok {
@@ -1051,10 +1051,10 @@ fn confirm_single_link(
 fn wait_for_folder(holder: &Dir) -> bool {
     use std::hash::{BuildHasher, Hasher};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Ok(mut entries) = holder.entries() {
-        if !matches!(entries.next(), Some(Err(_))) {
-            return true;
-        }
+    if let Ok(mut entries) = holder.entries()
+        && !matches!(entries.next(), Some(Err(_)))
+    {
+        return true;
     }
     // A name nothing asked for before: a counter and the process ID under a random key.
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();

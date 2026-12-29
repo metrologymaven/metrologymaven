@@ -196,10 +196,8 @@ pub fn cloud_register(params: &BTreeMap<String, CValue>) -> Result<CValue, LabEr
     } else {
         vec![(-0.040, 0.025, -0.040, 0.035), (-0.020, 0.040, -0.040, 0.035), (-0.030, 0.035, -0.020, 0.040)]
     };
-    if disconnect {
-        if let Some(last) = patch_bounds.last_mut() {
-            *last = (0.110, 0.160, -0.040, 0.040); // Disconnected 70 mm away!
-        }
+    if disconnect && let Some(last) = patch_bounds.last_mut() {
+        *last = (0.110, 0.160, -0.040, 0.040); // Disconnected 70 mm away!
     }
 
     let frame = FrameRef::from_bytes([0x11; 16]);

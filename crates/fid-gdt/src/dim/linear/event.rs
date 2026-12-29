@@ -215,10 +215,10 @@ impl LinearEvent {
         let run = RunId::parse(req_str(o, "run")?).map_err(|_| bad())?;
         let char = CharId::parse(req_str(o, "char")?).ok_or_else(bad)?;
         let variant = opt_str(o, "variant")?;
-        if let Some(vr) = &variant {
-            if !is_id(vr) {
-                return Err(bad());
-            }
+        if let Some(vr) = &variant
+            && !is_id(vr)
+        {
+            return Err(bad());
         }
         let basis = EvaluationBasis::from_wire(req_str(o, "evaluation_basis")?).ok_or_else(bad)?;
         let authored_unit = LengthUnit::parse(req_str(o, "authored_unit")?).ok_or_else(bad)?;

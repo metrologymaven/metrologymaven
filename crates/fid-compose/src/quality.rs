@@ -38,18 +38,18 @@ fn study_error(e: StudyError) -> BusError {
     bad(&format!("{} {}", e.code, e.field))
 }
 fn text<'a>(v: &'a V, key: &str) -> Option<&'a str> {
-    if let V::Obj(m) = v {
-        if let Some(V::Str(s)) = m.get(key) {
-            return Some(s);
-        }
+    if let V::Obj(m) = v
+        && let Some(V::Str(s)) = m.get(key)
+    {
+        return Some(s);
     }
     None
 }
 fn field<'a>(v: &'a V, key: &str) -> Result<&'a V, BusError> {
-    if let V::Obj(m) = v {
-        if let Some(x) = m.get(key) {
-            return Ok(x);
-        }
+    if let V::Obj(m) = v
+        && let Some(x) = m.get(key)
+    {
+        return Ok(x);
     }
     Err(bad("invalid_record"))
 }

@@ -205,10 +205,10 @@ fn ac6_real_snapshot_contains_no_hostname_or_username() {
             assert!(!json.contains(&host.to_ascii_lowercase()), "hostname {host:?} leaked into snapshot: {json}");
         }
     }
-    if let Some(user) = read_os_username() {
-        if user.len() >= 3 {
-            assert!(!json.contains(&user.to_ascii_lowercase()), "username {user:?} leaked into snapshot: {json}");
-        }
+    if let Some(user) = read_os_username()
+        && user.len() >= 3
+    {
+        assert!(!json.contains(&user.to_ascii_lowercase()), "username {user:?} leaked into snapshot: {json}");
     }
 }
 

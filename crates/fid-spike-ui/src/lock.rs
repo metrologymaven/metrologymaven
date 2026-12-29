@@ -23,11 +23,12 @@ pub fn versions(lock: &str, name: &str) -> Vec<String> {
             in_pkg = false;
         } else if in_pkg && line == want {
             matched = true;
-        } else if in_pkg && matched {
-            if let Some(v) = line.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"')) {
-                out.push(v.to_string());
-                matched = false;
-            }
+        } else if in_pkg
+            && matched
+            && let Some(v) = line.strip_prefix("version = \"").and_then(|r| r.strip_suffix('"'))
+        {
+            out.push(v.to_string());
+            matched = false;
         }
     }
     out

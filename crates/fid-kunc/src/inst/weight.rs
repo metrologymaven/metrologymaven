@@ -1077,11 +1077,11 @@ fn pseudo(d: &Decided<'_>, rank_tol: f64) -> Result<Weight, WeightError> {
     let mut rank = 0_usize;
     if d.lam_max > 0.0 {
         for (i, &l) in d.lam.iter().enumerate() {
-            if l > rt {
-                if let Some(slot) = kept.get_mut(rank) {
-                    *slot = (i, l);
-                    rank += 1;
-                }
+            if l > rt
+                && let Some(slot) = kept.get_mut(rank)
+            {
+                *slot = (i, l);
+                rank += 1;
             }
         }
     }
@@ -1156,7 +1156,7 @@ pub fn weights_batch(
     if n > MAX_N {
         return Err(WeightError::DimensionUnsupported { n });
     }
-    if data.len() % (n * n) != 0 {
+    if !data.len().is_multiple_of(n * n) {
         return Err(WeightError::DimensionMismatch { n, len: data.len() });
     }
     if data.is_empty() {

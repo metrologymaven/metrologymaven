@@ -671,24 +671,24 @@ impl ResultRow {
     /// - `outcome == ResultOutcome::NotDecidable => reason_code.is_some()` (`ResultsError::MissingReasonCode`).
     /// - C6 sanitization of untrusted `name`, `feature_name`, `note`, and `unit`.
     pub fn new(spec: ResultRowSpec) -> Result<Self, ResultsError> {
-        if let (Some(lsl), Some(usl)) = (&spec.lsl, &spec.usl) {
-            if lsl.cmp_kernel(usl) != Ordering::Less {
-                return Err(ResultsError::InvalidToleranceRange {
-                    lsl: lsl.as_str().to_string(),
-                    usl: usl.as_str().to_string(),
-                });
-            }
+        if let (Some(lsl), Some(usl)) = (&spec.lsl, &spec.usl)
+            && lsl.cmp_kernel(usl) != Ordering::Less
+        {
+            return Err(ResultsError::InvalidToleranceRange {
+                lsl: lsl.as_str().to_string(),
+                usl: usl.as_str().to_string(),
+            });
         }
         if spec.uec == EvidenceClass::Uec0 && spec.expanded_u.is_some() {
             return Err(ResultsError::Uec0WithUncertainty);
         }
-        if let Some(u) = &spec.expanded_u {
-            if !(u.kernel_value() > 0.0 && u.kernel_value().is_finite()) {
-                return Err(ResultsError::InvalidUncertainty(format!(
-                    "expanded uncertainty U must be strictly positive, got {}",
-                    u.as_str()
-                )));
-            }
+        if let Some(u) = &spec.expanded_u
+            && !(u.kernel_value() > 0.0 && u.kernel_value().is_finite())
+        {
+            return Err(ResultsError::InvalidUncertainty(format!(
+                "expanded uncertainty U must be strictly positive, got {}",
+                u.as_str()
+            )));
         }
         if spec.outcome == ResultOutcome::NotDecidable && spec.reason_code.is_none() {
             return Err(ResultsError::MissingReasonCode);
@@ -1017,15 +1017,15 @@ impl SparkbarGeometry {
         if !actual.is_finite() {
             return None;
         }
-        if let Some(n) = nominal {
-            if !n.is_finite() {
-                return None;
-            }
+        if let Some(n) = nominal
+            && !n.is_finite()
+        {
+            return None;
         }
-        if let Some(u) = expanded_u {
-            if !(u.is_finite() && u > 0.0) {
-                return None;
-            }
+        if let Some(u) = expanded_u
+            && !(u.is_finite() && u > 0.0)
+        {
+            return None;
         }
 
         let (lo_ref, hi_ref, lsl_tick, usl_tick) = match (lsl, usl) {
@@ -1529,10 +1529,10 @@ impl ResultsPanel {
         self.index_by_char = next_index;
         self.selected_rows.retain(|id| self.index_by_char.contains_key(id));
         self.scene_managed_stale.clear();
-        if let Some(ref focused) = self.focused_row {
-            if !self.index_by_char.contains_key(focused) {
-                self.focused_row = None;
-            }
+        if let Some(ref focused) = self.focused_row
+            && !self.index_by_char.contains_key(focused)
+        {
+            self.focused_row = None;
         }
         self.scroll_offset = 0;
         self.rebuild_counts_and_view();
@@ -2984,15 +2984,15 @@ fn row_matches_query(row: &ResultRow, needle_lower: &[u8]) -> bool {
     {
         return true;
     }
-    if let Some(feat) = &row.feature_name {
-        if contains_ascii_ci(feat.as_bytes(), needle_lower) {
-            return true;
-        }
+    if let Some(feat) = &row.feature_name
+        && contains_ascii_ci(feat.as_bytes(), needle_lower)
+    {
+        return true;
     }
-    if let Some(note) = &row.note {
-        if contains_ascii_ci(note.as_bytes(), needle_lower) {
-            return true;
-        }
+    if let Some(note) = &row.note
+        && contains_ascii_ci(note.as_bytes(), needle_lower)
+    {
+        return true;
     }
     // Check balloon digits without heap allocation.
     let mut buf = [0u8; 16];

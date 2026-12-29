@@ -1012,10 +1012,10 @@ impl BranchSource for History {
     fn branches(&self) -> Result<Branches, BusError> {
         let mut seen = self.seen.lock().map_err(|_| poisoned())?;
         let newest = last_row(&self.store, None)?.map(|(_, hash)| hash);
-        if let Some((at, table)) = seen.as_ref() {
-            if *at == newest {
-                return Ok(table.clone());
-            }
+        if let Some((at, table)) = seen.as_ref()
+            && *at == newest
+        {
+            return Ok(table.clone());
         }
         let table = replay_branches_store(&self.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
         *seen = Some((newest, table.clone()));
@@ -1353,10 +1353,10 @@ impl StateView for ProjectView {
         &self.held.operations
     }
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
-        if let Some((eid, kind, body)) = Uuid::parse(id.as_str()).ok().and_then(|u| self.held.containers.get(&u)) {
-            if eid.as_str() == id.as_str() {
-                return Some(EntityRef { id: eid, kind: kind.as_str(), body });
-            }
+        if let Some((eid, kind, body)) = Uuid::parse(id.as_str()).ok().and_then(|u| self.held.containers.get(&u))
+            && eid.as_str() == id.as_str()
+        {
+            return Some(EntityRef { id: eid, kind: kind.as_str(), body });
         }
         if let Some((id, (kind, body))) = self.held.values.get_key_value(id) {
             return Some(EntityRef { id, kind, body });

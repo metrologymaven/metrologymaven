@@ -303,10 +303,10 @@ pub fn assert_marked<E: MarkExtractor>(
             }
         } else {
             for obs in observed_list {
-                if let Some(status) = obs.record_status.as_deref() {
-                    if status.to_ascii_lowercase().contains(STATUS_TRANSCRIBED) || status != expected.record_status() {
-                        return Err(ViewError::UnexpectedTranscriptionMark { result: *result_id });
-                    }
+                if let Some(status) = obs.record_status.as_deref()
+                    && (status.to_ascii_lowercase().contains(STATUS_TRANSCRIBED) || status != expected.record_status())
+                {
+                    return Err(ViewError::UnexpectedTranscriptionMark { result: *result_id });
                 }
                 if obs.source_software.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains(STATUS_TRANSCRIBED))
                     || obs

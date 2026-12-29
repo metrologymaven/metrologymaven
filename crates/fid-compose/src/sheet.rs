@@ -9,7 +9,7 @@ use fid_canon::{to_canonical_bytes, CValue};
 use fid_io_reg::RootId;
 use fid_project::{Tree, Uuid};
 use fid_report::{
-    bind::{gen::MAX_RESOLVED_BYTES, GenError, ResolvedReport, SaveReportEvent, SAVE_REPORT},
+    bind::{r#gen::MAX_RESOLVED_BYTES, GenError, ResolvedReport, SaveReportEvent, SAVE_REPORT},
     doc::ReportId,
 };
 use fid_report_out::{

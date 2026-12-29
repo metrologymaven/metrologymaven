@@ -127,10 +127,10 @@ fn check_snapshot(params: &GenerateFaiParams, snapshot: &FaiSnapshot<'_>) -> Res
     if params.fai != snapshot.fai.id {
         return Err(RowsError::NotFound(params.fai.to_string()));
     }
-    if let Some(head) = &params.head {
-        if head != &snapshot.head {
-            return Err(RowsError::NotFound(head.digest().as_str().to_owned()));
-        }
+    if let Some(head) = &params.head
+        && head != &snapshot.head
+    {
+        return Err(RowsError::NotFound(head.digest().as_str().to_owned()));
     }
     if snapshot.run != params.run || snapshot.run_part != snapshot.fai.part_rev {
         return Err(RowsError::RunInvalid);

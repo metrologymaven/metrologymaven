@@ -349,20 +349,20 @@ pub(crate) fn eval_for(
     if !is_id(req.a) {
         return Err(EvalError::BadParams { reason: "bad_element_id" });
     }
-    if let TargetB::Element(b_id) = &req.b {
-        if !is_id(b_id) {
-            return Err(EvalError::BadParams { reason: "bad_element_id" });
-        }
+    if let TargetB::Element(b_id) = &req.b
+        && !is_id(b_id)
+    {
+        return Err(EvalError::BadParams { reason: "bad_element_id" });
     }
-    if let Some(p) = req.plane {
-        if !is_id(p) {
-            return Err(EvalError::BadParams { reason: "bad_plane_id" });
-        }
+    if let Some(p) = req.plane
+        && !is_id(p)
+    {
+        return Err(EvalError::BadParams { reason: "bad_plane_id" });
     }
-    if let Some(v) = req.variant {
-        if !is_id(v) {
-            return Err(EvalError::BadParams { reason: "bad_variant" });
-        }
+    if let Some(v) = req.variant
+        && !is_id(v)
+    {
+        return Err(EvalError::BadParams { reason: "bad_variant" });
     }
 
     // 2. Gate on governing spec and resolve DMT operator chain for `angle`.

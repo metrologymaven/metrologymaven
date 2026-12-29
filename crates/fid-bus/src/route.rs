@@ -331,12 +331,12 @@ impl StagedFold for BranchStage<'_> {
             let branch_ev = BranchEvent::from_parts(ty, ev.body()).map_err(|e| branch_error_to_bus(&e))?;
             self.copy.apply(&origin, &branch_ev).map_err(|e| branch_error_to_bus(&e))?;
         }
-        if let Ok(bname) = BranchName::parse(&hdr.branch) {
-            if self.copy.get(bname.as_str()).is_some() {
-                self.copy
-                    .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
-                    .map_err(|e| branch_error_to_bus(&e))?;
-            }
+        if let Ok(bname) = BranchName::parse(&hdr.branch)
+            && self.copy.get(bname.as_str()).is_some()
+        {
+            self.copy
+                .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
+                .map_err(|e| branch_error_to_bus(&e))?;
         }
         Ok(())
     }
@@ -569,14 +569,13 @@ impl SessionRouter {
 
         // 1. Check recorded human co-editing opt-in first (REQ-002, AC-2).
         // Never swallow errors from `branch_session_id`.
-        if open.owner() != Owner::Agent {
-            if let Some(ref table) = branches_table {
-                if let Some(allowed) = table.coediting(open.as_str()) {
-                    let sid = branch_session_id(session)?;
-                    if allowed.contains(&sid) {
-                        return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
-                    }
-                }
+        if open.owner() != Owner::Agent
+            && let Some(ref table) = branches_table
+            && let Some(allowed) = table.coediting(open.as_str())
+        {
+            let sid = branch_session_id(session)?;
+            if allowed.contains(&sid) {
+                return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
             }
         }
 
@@ -625,10 +624,11 @@ impl SessionRouter {
                 state.tentative.get(idx).map(|r| r.branch.clone()).ok_or_else(|| invariant("missing reservation"))?;
             let create =
                 if durable.contains(assigned.as_str()) { None } else { Some(parse_agent_branch_parts(&assigned)?) };
-            if reserve && create.is_some() {
-                if let Some(res) = state.tentative.get_mut(idx) {
-                    res.in_flight = res.in_flight.saturating_add(1);
-                }
+            if reserve
+                && create.is_some()
+                && let Some(res) = state.tentative.get_mut(idx)
+            {
+                res.in_flight = res.in_flight.saturating_add(1);
             }
             return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
         }

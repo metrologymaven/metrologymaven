@@ -227,16 +227,16 @@ impl InboxPanel {
                 }
                 self.detail = None;
                 self.refresh().map_err(|_| ActionError::Unavailable("JournalUnavailable"))?;
-                if kind == Kind::ApplyAndNext {
-                    if let Some(id) = next.filter(|id| self.rows.iter().any(|p| &p.id == id)) {
-                        self.select(
-                            &id,
-                            reviewer.profile,
-                            reviewer.bus.principal_kind(),
-                            reviewer.provider.is_some(),
-                            None,
-                        )?;
-                    }
+                if kind == Kind::ApplyAndNext
+                    && let Some(id) = next.filter(|id| self.rows.iter().any(|p| &p.id == id))
+                {
+                    self.select(
+                        &id,
+                        reviewer.profile,
+                        reviewer.bus.principal_kind(),
+                        reviewer.provider.is_some(),
+                        None,
+                    )?;
                 }
             }
         }
@@ -276,10 +276,11 @@ impl InboxPanel {
             }
         });
         if let Some(d) = &mut self.detail {
-            if d.tab == Tab::Visual && d.image.is_none() {
-                if let (Some(visual), Some(layers)) = (&mut self.visual, &d.layers) {
-                    d.image = visual.render(&layers.visual).ok();
-                }
+            if d.tab == Tab::Visual
+                && d.image.is_none()
+                && let (Some(visual), Some(layers)) = (&mut self.visual, &d.layers)
+            {
+                d.image = visual.render(&layers.visual).ok();
             }
             d.render(ui);
         }

@@ -537,7 +537,7 @@ pub fn is_remote(url: &str, site: &UrlOrigin) -> bool {
     match has_scheme(&u) {
         None => false,
         Some(s) if s.eq_ignore_ascii_case("data") => false,
-        Some(_) => url_origin(&u).map_or(true, |o| &o != site),
+        Some(_) => url_origin(&u).is_none_or(|o| &o != site),
     }
 }
 
@@ -901,7 +901,7 @@ fn style_end(b: &[u8], from: usize) -> usize {
     (from..b.len())
         .find(|&k| {
             starts_with_ci(b, k, b"</style")
-                && b.get(k + 7).map_or(true, |&c| c.is_ascii_whitespace() || c == b'/' || c == b'>')
+                && b.get(k + 7).is_none_or(|&c| c.is_ascii_whitespace() || c == b'/' || c == b'>')
         })
         .unwrap_or(b.len())
 }
@@ -917,20 +917,20 @@ pub fn scan_html(file: &str, text: &str, site: &UrlOrigin) -> Vec<Finding> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let flag = |href: Option<&AttrValue>, out: &mut Vec<Finding>| {
-        if let Some(v) = href {
-            if !v.known || is_remote(&v.text, site) {
-                out.push(Finding {
-                    code: Code::FontRemote,
-                    subject: file.to_string(),
-                    line: line_at(b, v.at),
-                    detail: normalise_url(&v.text),
-                });
-            }
+        if let Some(v) = href
+            && (!v.known || is_remote(&v.text, site))
+        {
+            out.push(Finding {
+                code: Code::FontRemote,
+                subject: file.to_string(),
+                line: line_at(b, v.at),
+                detail: normalise_url(&v.text),
+            });
         }
     };
     for lt in (0..b.len()).filter(|&k| b.get(k) == Some(&b'<')) {
         let tag_end_ok =
-            |n: usize| b.get(lt + n).map_or(true, |&c| c.is_ascii_whitespace() || c == b'>' || c == b'/' || c == b'?');
+            |n: usize| b.get(lt + n).is_none_or(|&c| c.is_ascii_whitespace() || c == b'>' || c == b'/' || c == b'?');
         if starts_with_ci(b, lt + 1, b"link") && tag_end_ok(5) {
             let (attrs, _) = read_attributes(b, lt + 5);
             let rel = attrs.get("rel").map(|v| v.text.to_ascii_lowercase()).unwrap_or_default();

@@ -507,7 +507,7 @@ fn ac1_ref_v1_body_queries() {
                             "{} {} [{}]: got {} {:?} d={:e}; want {} {:?} d={:e}",
                             fx.file,
                             q.id,
-                            q.gen,
+                            q.generator,
                             hit.face,
                             hit.feature,
                             hit.distance,

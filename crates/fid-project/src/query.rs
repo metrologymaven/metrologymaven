@@ -146,13 +146,13 @@ pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<
         None => tree.active_stage(),
     };
 
-    if let Some(gid) = p.group {
-        if tree.group(&gid).is_none() {
-            if tree.element(&gid).is_some() {
-                return Err(TreeError::BadReference(format!("group {gid} is an element, not a group")));
-            }
-            return Err(TreeError::NotFound(format!("unknown group {gid}")));
+    if let Some(gid) = p.group
+        && tree.group(&gid).is_none()
+    {
+        if tree.element(&gid).is_some() {
+            return Err(TreeError::BadReference(format!("group {gid} is an element, not a group")));
         }
+        return Err(TreeError::NotFound(format!("unknown group {gid}")));
     }
 
     let order = tree.tree_order();
@@ -191,10 +191,10 @@ pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<
 }
 
 fn matches_tree_element(tree: &Tree, elem: &Element, p: &ListParams, stage: Uuid) -> bool {
-    if let Some(ref ty) = p.type_id {
-        if elem.type_id() != ty {
-            return false;
-        }
+    if let Some(ref ty) = p.type_id
+        && elem.type_id() != ty
+    {
+        return false;
     }
     if let Some(want_state) = p.state {
         let Some(slot) = elem.slots().get(&stage) else {
@@ -303,10 +303,10 @@ pub fn list_elements(
         if is_non_element_kind(kind) {
             continue;
         }
-        if let Some(ref ty) = p.type_id {
-            if kind != ty {
-                continue;
-            }
+        if let Some(ref ty) = p.type_id
+            && kind != ty
+        {
+            continue;
         }
         let Some(CValue::Str(parent_str)) = body.get("parent") else {
             return Err(TreeError::Invariant(format!("element {eid} missing parent")));
@@ -338,10 +338,10 @@ pub fn list_elements(
             },
             _ => return Err(TreeError::Invariant(format!("element {eid} missing slots"))),
         };
-        if let Some(want_state) = p.state {
-            if state_str != want_state.as_str() {
-                continue;
-            }
+        if let Some(want_state) = p.state
+            && state_str != want_state.as_str()
+        {
+            continue;
         }
         if elements.len() == p.page_size {
             next_offset = Some(idx);

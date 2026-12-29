@@ -550,10 +550,10 @@ fn item_of(dv: &Deviation, index: u32) -> Result<Item, SectError> {
         DevOutcome::NoProjection => return Ok(Item::NoProjection),
         DevOutcome::Projected(pr) => pr,
     };
-    if let Some(ns) = &pr.normal {
-        if !finite3(ns) {
-            return Err(SectError::NanInput { index: Some(index) });
-        }
+    if let Some(ns) = &pr.normal
+        && !finite3(ns)
+    {
+        return Err(SectError::NanInput { index: Some(index) });
     }
     match pr.signed_dev {
         None => Ok(Item::NoSign),

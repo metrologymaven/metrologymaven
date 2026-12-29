@@ -567,7 +567,7 @@ impl<'a> LineBuf<'a> {
     fn push_hex_bytes(&mut self, bytes: &[u8]) {
         let end = self.pos.saturating_add(bytes.len().saturating_mul(2));
         if let Some(dst) = self.buf.get_mut(self.pos..end) {
-            for (pair, &b) in dst.chunks_exact_mut(2).zip(bytes.iter()) {
+            for (pair, &b) in dst.as_chunks_mut::<2>().0.iter_mut().zip(bytes.iter()) {
                 let h = HEX2[usize::from(b)];
                 pair[0] = h[0];
                 pair[1] = h[1];
@@ -616,10 +616,10 @@ impl<'a> LineBuf<'a> {
         let end = self.pos.saturating_add(TOTAL);
         if let Some(dst) = self.buf.get_mut(self.pos..end) {
             let vals = [origin[0], origin[1], origin[2], bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2]];
-            for (slot, v) in dst.chunks_exact_mut(17).zip(vals) {
+            for (slot, v) in dst.as_chunks_mut::<17>().0.iter_mut().zip(vals) {
                 slot[0] = b' ';
                 let be = v.to_bits().to_be_bytes();
-                for (pair, b) in slot[1..].chunks_exact_mut(2).zip(be) {
+                for (pair, b) in slot[1..].as_chunks_mut::<2>().0.iter_mut().zip(be) {
                     let h = HEX2[usize::from(b)];
                     pair[0] = h[0];
                     pair[1] = h[1];
@@ -906,10 +906,10 @@ impl SinkBuf<'_> {
                         let mut slab = Vec::new();
                         slab.try_reserve_exact(target).map_err(|_| SceneError::AllocationFailed)?;
                         slabs.push(slab);
-                    } else if let Some(slab) = slabs.get_mut(s_idx) {
-                        if slab.capacity() < target {
-                            slab.try_reserve(target - slab.len()).map_err(|_| SceneError::AllocationFailed)?;
-                        }
+                    } else if let Some(slab) = slabs.get_mut(s_idx)
+                        && slab.capacity() < target
+                    {
+                        slab.try_reserve(target - slab.len()).map_err(|_| SceneError::AllocationFailed)?;
                     }
                 }
                 Ok(())
@@ -1739,12 +1739,12 @@ impl SceneGraph {
         for &rid in &batch.retired {
             let _ = self.ids.retire(rid);
             let (slab_i, off) = slab_coords(rid);
-            if let Some(slot) = self.nodes.get_mut(slab_i).and_then(|s| s.get_mut(off)) {
-                if let Some(old) = slot.take() {
-                    self.live_count = self.live_count.saturating_sub(1);
-                    if old.status.is_stale() {
-                        self.stale_count = self.stale_count.saturating_sub(1);
-                    }
+            if let Some(slot) = self.nodes.get_mut(slab_i).and_then(|s| s.get_mut(off))
+                && let Some(old) = slot.take()
+            {
+                self.live_count = self.live_count.saturating_sub(1);
+                if old.status.is_stale() {
+                    self.stale_count = self.stale_count.saturating_sub(1);
                 }
             }
         }
@@ -1861,10 +1861,10 @@ impl SceneGraph {
     pub fn digest(&self) -> Result<Digest, SceneError> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if self.live_count >= 512 {
-                if let Some(d) = self.digest_ring_pipelined()? {
-                    return Ok(d);
-                }
+            if self.live_count >= 512
+                && let Some(d) = self.digest_ring_pipelined()?
+            {
+                return Ok(d);
             }
             Ok(self.digest_ring_serial())
         }
@@ -2237,7 +2237,7 @@ mod fast_sha {
                 $h = t1.wrapping_add(t2);
             }};
         }
-        for chunk in wk.chunks_exact(8) {
+        for chunk in wk.as_chunks::<8>().0 {
             rnd!(a, b, c, d, e, f, g, h, chunk[0].0[l]);
             rnd!(h, a, b, c, d, e, f, g, chunk[1].0[l]);
             rnd!(g, h, a, b, c, d, e, f, chunk[2].0[l]);
@@ -2261,7 +2261,7 @@ mod fast_sha {
     fn compress_1_block(s: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 16];
         let mut wk = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
             let v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             w[i] = v;
             wk[i] = v.wrapping_add(SHA256_K[i]);
@@ -2290,7 +2290,7 @@ mod fast_sha {
                 $h = t1.wrapping_add(t2);
             }};
         }
-        for chunk in wk.chunks_exact(8) {
+        for chunk in wk.as_chunks::<8>().0 {
             rnd!(a, b, c, d, e, f, g, h, chunk[0]);
             rnd!(h, a, b, c, d, e, f, g, chunk[1]);
             rnd!(g, h, a, b, c, d, e, f, chunk[2]);
@@ -2352,13 +2352,10 @@ mod fast_sha {
                 self.buf_len = 0;
                 data = data.get(need..).unwrap_or(&[]);
             }
-            let mut chunks = data.chunks_exact(256);
-            for chunk in &mut chunks {
-                if let Ok(blocks) = <&[u8; 256]>::try_from(chunk) {
-                    self.compress_4(blocks);
-                }
+            let (chunks, rem) = data.as_chunks::<256>();
+            for blocks in chunks {
+                self.compress_4(blocks);
             }
-            let rem = chunks.remainder();
             if !rem.is_empty() {
                 if let Some(dst) = self.buf.get_mut(..rem.len()) {
                     dst.copy_from_slice(rem);
@@ -2371,10 +2368,10 @@ mod fast_sha {
             let full64 = self.buf_len & !63;
             let mut off = 0usize;
             while off < full64 {
-                if let Some(slice) = self.buf.get(off..off + 64) {
-                    if let Ok(block) = <&[u8; 64]>::try_from(slice) {
-                        compress_1_block(&mut self.state, block);
-                    }
+                if let Some(slice) = self.buf.get(off..off + 64)
+                    && let Ok(block) = <&[u8; 64]>::try_from(slice)
+                {
+                    compress_1_block(&mut self.state, block);
                 }
                 off += 64;
             }
@@ -2402,7 +2399,7 @@ mod fast_sha {
                 }
             }
             let mut out = [0u8; 32];
-            for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+            for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 chunk.copy_from_slice(&self.state[i].to_be_bytes());
             }
             out

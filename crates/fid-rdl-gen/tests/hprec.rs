@@ -208,10 +208,10 @@ fn parse_cargo_lock_deps(lock: &str) -> BTreeMap<String, Vec<String>> {
             let trimmed = line.trim_end_matches(',').trim();
             if let Some(quoted) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                 // Entries are `"pkg"` or `"pkg 0.1.0"` or `"pkg 0.1.0 (registry+...)"`.
-                if let Some(dep_name) = quoted.split_whitespace().next() {
-                    if let Some(ref pkg) = cur_name {
-                        graph.entry(pkg.clone()).or_default().push(dep_name.to_string());
-                    }
+                if let Some(dep_name) = quoted.split_whitespace().next()
+                    && let Some(ref pkg) = cur_name
+                {
+                    graph.entry(pkg.clone()).or_default().push(dep_name.to_string());
                 }
             }
         }

@@ -141,11 +141,11 @@ impl Binom {
         let mut rows: Vec<Vec<f64>> = Vec::with_capacity(n + 1);
         for r in 0..=n {
             let mut row = vec![1.0; r + 1];
-            if r >= 2 {
-                if let Some(prev) = rows.last() {
-                    for k in 1..r {
-                        row[k] = prev[k - 1] + prev[k];
-                    }
+            if r >= 2
+                && let Some(prev) = rows.last()
+            {
+                for k in 1..r {
+                    row[k] = prev[k - 1] + prev[k];
                 }
             }
             rows.push(row);

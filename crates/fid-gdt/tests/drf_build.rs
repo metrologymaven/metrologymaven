@@ -130,10 +130,10 @@ fn table(name: &str) -> DmtTable {
     }
     let frame = fid_canon::parse(&read(&format!("drf/measured/frame_table_{name}.json"))).unwrap();
     let row = arr(&obj(&frame)["rows"])[0].clone();
-    if let CValue::Obj(o) = &mut base {
-        if let Some(CValue::Arr(rows)) = o.get_mut("rows") {
-            rows.push(row);
-        }
+    if let CValue::Obj(o) = &mut base
+        && let Some(CValue::Arr(rows)) = o.get_mut("rows")
+    {
+        rows.push(row);
     }
     DmtTable::from_value(&base).unwrap()
 }
@@ -779,10 +779,10 @@ fn table_from(path: &str) -> DmtTable {
     let mut base = fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap();
     let frame = fid_canon::parse(&read(path)).unwrap();
     let row = arr(&obj(&frame)["rows"])[0].clone();
-    if let CValue::Obj(o) = &mut base {
-        if let Some(CValue::Arr(rows)) = o.get_mut("rows") {
-            rows.push(row);
-        }
+    if let CValue::Obj(o) = &mut base
+        && let Some(CValue::Arr(rows)) = o.get_mut("rows")
+    {
+        rows.push(row);
     }
     DmtTable::from_value(&base).unwrap()
 }
@@ -1018,17 +1018,16 @@ fn cylindrical_documents_conform_to_the_published_schemas() {
     let base = fid_canon::parse(built.drf_bytes()).unwrap();
     let edit = |f: &RowEdit| {
         let mut d = base.clone();
-        if let CValue::Obj(o) = &mut d {
-            if let Some(CValue::Arr(rows)) = o.get_mut("datums") {
-                if let CValue::Obj(r) = &mut rows[0] {
-                    let mut fit = match r.get("fit") {
-                        Some(CValue::Obj(f)) => f.clone(),
-                        _ => panic!("fit"),
-                    };
-                    f(r, &mut fit);
-                    r.insert("fit".to_owned(), CValue::Obj(fit));
-                }
-            }
+        if let CValue::Obj(o) = &mut d
+            && let Some(CValue::Arr(rows)) = o.get_mut("datums")
+            && let CValue::Obj(r) = &mut rows[0]
+        {
+            let mut fit = match r.get("fit") {
+                Some(CValue::Obj(f)) => f.clone(),
+                _ => panic!("fit"),
+            };
+            f(r, &mut fit);
+            r.insert("fit".to_owned(), CValue::Obj(fit));
         }
         d
     };

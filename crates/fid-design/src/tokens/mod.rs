@@ -589,10 +589,10 @@ impl Input {
                 continue;
             };
             let target = self.tokens.get(a).and_then(|x| effective_type(&self.tokens, x));
-            if let (Some(own), Some(theirs)) = (t.ty.as_deref(), target) {
-                if own != theirs {
-                    f.push(Finding::new(SCHEMA, &t.name, format!("$type {own} but aliases {a} of type {theirs}")));
-                }
+            if let (Some(own), Some(theirs)) = (t.ty.as_deref(), target)
+                && own != theirs
+            {
+                f.push(Finding::new(SCHEMA, &t.name, format!("$type {own} but aliases {a} of type {theirs}")));
             }
             if self.colour.contains(&t.name) {
                 continue;

@@ -153,10 +153,10 @@ impl SegmentHashes {
     pub fn from_contiguous(start_seq: u64, hashes: impl IntoIterator<Item = Digest>) -> Self {
         let mut by_seq = BTreeMap::new();
         for (offset, digest) in hashes.into_iter().enumerate() {
-            if let Ok(off_u64) = u64::try_from(offset) {
-                if let Some(seq) = start_seq.checked_add(off_u64) {
-                    by_seq.insert(seq, digest);
-                }
+            if let Ok(off_u64) = u64::try_from(offset)
+                && let Some(seq) = start_seq.checked_add(off_u64)
+            {
+                by_seq.insert(seq, digest);
             }
         }
         SegmentHashes { by_seq }
@@ -670,10 +670,10 @@ fn classify_trusted_window(
         if *checkpoint_time > *na {
             return (SignatureStatus::Expired, Some("after_not_after".to_owned()));
         }
-        if let Some(ref_time) = as_of {
-            if *na < *ref_time {
-                notes.push("key_validity_ended_as_of".to_owned());
-            }
+        if let Some(ref_time) = as_of
+            && *na < *ref_time
+        {
+            notes.push("key_validity_ended_as_of".to_owned());
         }
     }
     (SignatureStatus::ValidTrusted, None)

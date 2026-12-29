@@ -211,14 +211,12 @@ fn check_sources(root: &Path, findings: &mut Vec<Finding>) -> Result<(), String>
         budget -= page.len() as u64;
         let mut body = page.as_str();
         let markdown = matches!(ext.as_str(), "md" | "markdown");
-        if markdown {
-            if let Ok((fields, rest)) = content_check::front(&page) {
-                body = rest;
-                if fields.iter().any(|(key, value)| {
-                    key.split('.').any(source_key) && value.trim_matches(['[', ']']).split(',').any(absolute)
-                }) {
-                    findings.push(Finding::new(name, "off_origin_url"));
-                }
+        if markdown && let Ok((fields, rest)) = content_check::front(&page) {
+            body = rest;
+            if fields.iter().any(|(key, value)| {
+                key.split('.').any(source_key) && value.trim_matches(['[', ']']).split(',').any(absolute)
+            }) {
+                findings.push(Finding::new(name, "off_origin_url"));
             }
         }
         if remote_source(body, markdown)? {

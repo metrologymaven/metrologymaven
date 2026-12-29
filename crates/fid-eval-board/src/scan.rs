@@ -171,10 +171,10 @@ struct Scanner<'a> {
 impl Scanner<'_> {
     fn flush(&mut self) {
         let u = std::mem::take(&mut self.unit);
-        if !u.tagged {
-            if let Some(f) = untagged(&u, self.phrases, self.file) {
-                self.findings.push(f);
-            }
+        if !u.tagged
+            && let Some(f) = untagged(&u, self.phrases, self.file)
+        {
+            self.findings.push(f);
         }
     }
 
@@ -218,10 +218,12 @@ fn scan_markdown(s: &mut Scanner<'_>, text: &str) {
         let n = i + 1;
         let t = raw.trim_start();
         if let Some((c, len)) = fence {
-            if let Some((c2, l2, rest)) = fence_marker(t) {
-                if c2 == c && l2 >= len && rest.trim().is_empty() {
-                    fence = None;
-                }
+            if let Some((c2, l2, rest)) = fence_marker(t)
+                && c2 == c
+                && l2 >= len
+                && rest.trim().is_empty()
+            {
+                fence = None;
             }
             continue;
         }
@@ -388,14 +390,14 @@ fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
-        if s.as_bytes()[i] == b'<' {
-            if let Some((name, _, gt)) = tag_at(s, i) {
-                if BLOCK_TAGS.contains(&name.as_str()) {
-                    out.push(' ');
-                }
-                i = gt + 1;
-                continue;
+        if s.as_bytes()[i] == b'<'
+            && let Some((name, _, gt)) = tag_at(s, i)
+        {
+            if BLOCK_TAGS.contains(&name.as_str()) {
+                out.push(' ');
             }
+            i = gt + 1;
+            continue;
         }
         let Some(ch) = s[i..].chars().next() else {
             break;
@@ -479,25 +481,25 @@ fn scan_html(s: &mut Scanner<'_>, text: &str) {
             blank = false;
             continue;
         }
-        if b[i] == b'<' {
-            if let Some((name, closing, gt)) = tag_at(text, i) {
-                line += newlines(&text[i..gt]);
-                blank = false;
-                let mut next = gt + 1;
-                if !closing && SKIP_TAGS.contains(&name.as_str()) {
-                    let stop = match find_ci(text, next, &format!("</{name}")) {
-                        Some(c) => text[c..].find('>').map_or(b.len(), |g| c + g + 1),
-                        None => b.len(),
-                    };
-                    line += newlines(&text[next..stop]);
-                    next = stop;
-                    s.unit.push(" ", line);
-                } else if BLOCK_TAGS.contains(&name.as_str()) {
-                    s.flush();
-                }
-                i = next;
-                continue;
+        if b[i] == b'<'
+            && let Some((name, closing, gt)) = tag_at(text, i)
+        {
+            line += newlines(&text[i..gt]);
+            blank = false;
+            let mut next = gt + 1;
+            if !closing && SKIP_TAGS.contains(&name.as_str()) {
+                let stop = match find_ci(text, next, &format!("</{name}")) {
+                    Some(c) => text[c..].find('>').map_or(b.len(), |g| c + g + 1),
+                    None => b.len(),
+                };
+                line += newlines(&text[next..stop]);
+                next = stop;
+                s.unit.push(" ", line);
+            } else if BLOCK_TAGS.contains(&name.as_str()) {
+                s.flush();
             }
+            i = next;
+            continue;
         }
         let Some(ch) = text[i..].chars().next() else {
             break;

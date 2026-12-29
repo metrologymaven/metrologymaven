@@ -627,16 +627,16 @@ pub fn run(opts: &Options) -> Result<Report, A11yError> {
     // A colour-scheme block needs a theme of that name in the token file (fail closed).
     for (page, rules) in &sheets {
         for r in rules {
-            if let Some(t) = r.scheme.as_deref() {
-                if !tokens.themes.contains_key(t) {
-                    return Err(parse_err(
-                        page,
-                        format!(
-                            "prefers-color-scheme: {t} rule at line {} but token file {tokens_label} has no \"{t}\" theme",
-                            r.line
-                        ),
-                    ));
-                }
+            if let Some(t) = r.scheme.as_deref()
+                && !tokens.themes.contains_key(t)
+            {
+                return Err(parse_err(
+                    page,
+                    format!(
+                        "prefers-color-scheme: {t} rule at line {} but token file {tokens_label} has no \"{t}\" theme",
+                        r.line
+                    ),
+                ));
             }
         }
     }

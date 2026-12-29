@@ -394,11 +394,7 @@ impl Model<'_> {
         let (sa, sb) = (if pa < 0.0 { -1.0 } else { 1.0 }, if pb < 0.0 { -1.0 } else { 1.0 });
         let (sn, cs) = (f::sin(th)?, f::cos(th)?);
         let mut worst = 0.0;
-        for (i, qi) in self.q.chunks_exact(3).enumerate() {
-            let (qu, qv) = match *qi {
-                [qu, qv, _] => (qu, qv),
-                _ => return Err(dom("point_len")),
-            };
+        for (i, &[qu, qv, _]) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let (du, dv) = (qu - uc, qv - vc);
             let (xl, yl) = (cs * du + sn * dv, cs * dv - sn * du);
             let ft = foot_point(a, b, xl, yl, self.tol)?;
@@ -708,11 +704,8 @@ pub fn fit_ellipse(pts: &PointsView<'_>, params: &FitParams, opts: &EllipseOptio
     check_params(pts, params, opts)?;
     let (p0, e1, e2) = projection_frame(params)?;
     let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
-        let dx = match *x {
-            [x0, x1, x2] => [x0 - p0[0], x1 - p0[1], x2 - p0[2]],
-            _ => return Err(FitError::BadLength { len: pts.xyz().len() }),
-        };
+    for &[x0, x1, x2] in pts.xyz().as_chunks::<3>().0 {
+        let dx = [x0 - p0[0], x1 - p0[1], x2 - p0[2]];
         buf.push(flush(red::dot(&dx, &e1)?));
         buf.push(flush(red::dot(&dx, &e2)?));
         buf.push(0.0);

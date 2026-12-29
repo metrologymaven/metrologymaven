@@ -781,11 +781,11 @@ fn check_decl(v: &CValue, limits: &Limits, kinds: &dyn QuantityKinds, sink: &mut
         }
     }
     // Backstop: everything else the DEF record requires (titles, effects, algorithms, ...).
-    if !ctx.structural {
-        if let Err(e) = CommandDef::from_value(v.clone()) {
-            let (rule, field, message) = def_rule(&e);
-            ctx.push(rule, field, message.to_string());
-        }
+    if !ctx.structural
+        && let Err(e) = CommandDef::from_value(v.clone())
+    {
+        let (rule, field, message) = def_rule(&e);
+        ctx.push(rule, field, message.to_string());
     }
     match (id, major) {
         (Some(id), Some(major)) => Some((id, major)),
@@ -1228,10 +1228,10 @@ fn schema_checks(ctx: &mut Ctx<'_>, m: &BTreeMap<String, CValue>, path: &[Seg<'_
     let xlo = bound(ctx, "exclusiveMinimum");
     let hi = bound(ctx, "maximum");
     let xhi = bound(ctx, "exclusiveMaximum");
-    if let Some(n) = bound(ctx, "multipleOf") {
-        if n <= 0.0 {
-            ctx.push(RuleCode::BadSchema, Some(kp("multipleOf")), format!("multipleOf {n} must be positive"));
-        }
+    if let Some(n) = bound(ctx, "multipleOf")
+        && n <= 0.0
+    {
+        ctx.push(RuleCode::BadSchema, Some(kp("multipleOf")), format!("multipleOf {n} must be positive"));
     }
     let empty = [
         (lo, "minimum", hi, "maximum", false),
@@ -1240,10 +1240,10 @@ fn schema_checks(ctx: &mut Ctx<'_>, m: &BTreeMap<String, CValue>, path: &[Seg<'_
         (xlo, "exclusiveMinimum", xhi, "exclusiveMaximum", true),
     ];
     for (a, ak, b, bk, strict) in empty {
-        if let (Some(a), Some(b)) = (a, b) {
-            if a > b || (strict && a >= b) {
-                ctx.push(RuleCode::BadSchema, Some(pointer(path)), format!("empty range: {ak} {a}, {bk} {b}"));
-            }
+        if let (Some(a), Some(b)) = (a, b)
+            && (a > b || (strict && a >= b))
+        {
+            ctx.push(RuleCode::BadSchema, Some(pointer(path)), format!("empty range: {ak} {a}, {bk} {b}"));
         }
     }
 
@@ -1264,10 +1264,10 @@ fn schema_checks(ctx: &mut Ctx<'_>, m: &BTreeMap<String, CValue>, path: &[Seg<'_
         ("minProperties", "maxProperties"),
         ("minContains", "maxContains"),
     ] {
-        if let (Some(x), Some(y)) = (count(ctx, a), count(ctx, b)) {
-            if x > y {
-                ctx.push(RuleCode::BadSchema, Some(pointer(path)), format!("empty range: {a} {x}, {b} {y}"));
-            }
+        if let (Some(x), Some(y)) = (count(ctx, a), count(ctx, b))
+            && x > y
+        {
+            ctx.push(RuleCode::BadSchema, Some(pointer(path)), format!("empty range: {a} {x}, {b} {y}"));
         }
     }
 

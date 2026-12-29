@@ -98,12 +98,11 @@ fn report_output_matches_result_schema() {
     wrong_kind.insert("kind".to_string(), CValue::Str("trend".to_string()));
     assert_invalid(&schema, &CValue::Obj(wrong_kind), "report output labelled trend");
     let mut bad_verdict = top.clone();
-    if let Some(CValue::Obj(rep)) = bad_verdict.get_mut("report") {
-        if let Some(CValue::Arr(pkgs)) = rep.get_mut("packages") {
-            if let Some(CValue::Obj(p)) = pkgs.get_mut(0) {
-                p.insert("verdict".to_string(), CValue::Str("maybe".to_string()));
-            }
-        }
+    if let Some(CValue::Obj(rep)) = bad_verdict.get_mut("report")
+        && let Some(CValue::Arr(pkgs)) = rep.get_mut("packages")
+        && let Some(CValue::Obj(p)) = pkgs.get_mut(0)
+    {
+        p.insert("verdict".to_string(), CValue::Str("maybe".to_string()));
     }
     assert_invalid(&schema, &CValue::Obj(bad_verdict), "report output with an unknown verdict");
 
@@ -136,10 +135,10 @@ fn trend_output_matches_result_schema() {
         show_report(&store, &ShowReportParams { digest: None, trend: Some("JOB.ACC.01".to_string()), last: Some(2) })
             .unwrap();
     let CValue::Obj(mut top) = out.to_value() else { panic!("object") };
-    if let Some(CValue::Arr(recs)) = top.get_mut("records") {
-        if let Some(CValue::Obj(r)) = recs.get_mut(0) {
-            r.remove("report");
-        }
+    if let Some(CValue::Arr(recs)) = top.get_mut("records")
+        && let Some(CValue::Obj(r)) = recs.get_mut(0)
+    {
+        r.remove("report");
     }
     assert_invalid(&schema, &CValue::Obj(top), "trend record without report digest");
 

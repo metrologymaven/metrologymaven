@@ -558,10 +558,11 @@ fn check_ids(ids: &[&str]) -> Result<(), RankError> {
     sorted.sort_unstable();
     let mut dup: Option<usize> = None;
     for pair in sorted.windows(2) {
-        if let [(a, _), (b, later)] = pair {
-            if a == b && dup.map_or(true, |d| *later < d) {
-                dup = Some(*later);
-            }
+        if let [(a, _), (b, later)] = pair
+            && a == b
+            && dup.is_none_or(|d| *later < d)
+        {
+            dup = Some(*later);
         }
     }
     match dup {

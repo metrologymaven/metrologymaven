@@ -389,7 +389,7 @@ pub fn fit_mic_circle2d(
     check_params(Primitive::Circle2, pts, params, mic)?;
     let (p0, e1, e2) = projection_frame(params)?;
     let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
+    for x in pts.xyz().as_chunks::<3>().0 {
         let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
         buf.push(flush(red::dot(&dx, &e1)?));
         buf.push(flush(red::dot(&dx, &e2)?));
@@ -441,7 +441,7 @@ fn scaled_feature(feature: &FittedFeature, c: &Centred) -> Result<FittedFeature,
 /// The distance of every point of the cloud from the centre `c` (scaled).
 fn dists_all(q: &[f64], dim: usize, c: V3) -> Result<Vec<f64>, FitError> {
     let mut out = alloc(q.len() / 3)?;
-    for p in q.chunks_exact(3) {
+    for p in q.as_chunks::<3>().0 {
         let mut w = [0.0; 3];
         for k in 0..dim {
             w[k] = p[k] - c[k];
@@ -681,15 +681,15 @@ fn run(
             None => None,
         };
         let cross_check = CrossCheck { outcome: s.outcome, cells: s.cells, work: s.work, depth: s.depth, better };
-        if let (CrossOutcome::Better, Some((m, _))) = (s.outcome, s.better) {
-            if rescues < MAX_RESCUES {
-                rescues += 1;
-                let mut st = alloc(dim + 1)?;
-                st.extend_from_slice(m.get(..dim).ok_or(FitError::InvalidParams { field: "start_spec" })?);
-                st.push(0.0);
-                centres.push(st);
-                continue;
-            }
+        if let (CrossOutcome::Better, Some((m, _))) = (s.outcome, s.better)
+            && rescues < MAX_RESCUES
+        {
+            rescues += 1;
+            let mut st = alloc(dim + 1)?;
+            st.extend_from_slice(m.get(..dim).ok_or(FitError::InvalidParams { field: "start_spec" })?);
+            st.push(0.0);
+            centres.push(st);
+            continue;
         }
         break (out, contacts, boundary_distance_m, res, worst, feature, cross_check);
     };
@@ -760,7 +760,7 @@ fn fit_scale(p: Primitive, pts: &PointsView<'_>, params: &FitParams) -> Result<f
     }
     let (p0, e1, e2) = projection_frame(params)?;
     let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
+    for x in pts.xyz().as_chunks::<3>().0 {
         let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
         buf.push(flush(red::dot(&dx, &e1)?));
         buf.push(flush(red::dot(&dx, &e2)?));

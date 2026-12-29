@@ -57,11 +57,10 @@ impl Sha256 {
             compress(&mut self.state, &block);
             self.filled = 0;
         }
-        let mut chunks = data.chunks_exact(64);
-        for c in &mut chunks {
+        let (chunks, rest) = data.as_chunks::<64>();
+        for c in chunks {
             compress(&mut self.state, c);
         }
-        let rest = chunks.remainder();
         self.block[..rest.len()].copy_from_slice(rest);
         self.filled = rest.len();
     }
@@ -79,7 +78,7 @@ impl Sha256 {
         block[56..].copy_from_slice(&bit_len.to_be_bytes());
         compress(&mut self.state, &block);
         let mut out = [0u8; 32];
-        for (o, w) in out.chunks_exact_mut(4).zip(self.state) {
+        for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             o.copy_from_slice(&w.to_be_bytes());
         }
         out
@@ -108,7 +107,7 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
     };
     let mut w = [0u32; 64];
     let mut kw = [0u32; 64];
-    for (i, c) in b64.chunks_exact(4).enumerate() {
+    for (i, c) in b64.as_chunks::<4>().0.iter().enumerate() {
         let v = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
         w[i] = v;
         kw[i] = v.wrapping_add(K[i]);
@@ -123,7 +122,7 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
         kw[i] = v.wrapping_add(K[i]);
     }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for chunk in kw.chunks_exact(8) {
+    for chunk in kw.as_chunks::<8>().0 {
         sha_round(a, b, c, &mut d, e, f, g, &mut h, chunk[0]);
         sha_round(h, a, b, &mut c, d, e, f, &mut g, chunk[1]);
         sha_round(g, h, a, &mut b, c, d, e, &mut f, chunk[2]);

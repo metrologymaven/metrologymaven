@@ -324,7 +324,7 @@ pub fn extra_layout(vlrs: &[Vlr], evlrs: &[Vlr], extra_len: usize) -> Result<Vec
         if payload.len() % EXTRA_BYTES_DESCRIPTOR_LEN != 0 {
             return Err(bad());
         }
-        for (index, d) in payload.chunks_exact(EXTRA_BYTES_DESCRIPTOR_LEN).enumerate() {
+        for (index, d) in payload.as_chunks::<EXTRA_BYTES_DESCRIPTOR_LEN>().0.iter().enumerate() {
             let code = u8_at(d, 2);
             let options = u8_at(d, 3);
             let (kind, count) = match code {

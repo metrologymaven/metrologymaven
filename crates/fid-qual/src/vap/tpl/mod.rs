@@ -739,10 +739,10 @@ fn parse_field(v: &CValue, what: &str, catalogue: &Catalogue) -> Result<Field, S
                 options.push(s.clone());
             }
             let prefill = parse_field_prefill(m, what, catalogue)?;
-            if let Some(p) = &prefill {
-                if !options.contains(&p.value) {
-                    return Err(format!("{what}.value {:?} is not one of its options", p.value));
-                }
+            if let Some(p) = &prefill
+                && !options.contains(&p.value)
+            {
+                return Err(format!("{what}.value {:?} is not one of its options", p.value));
             }
             FieldBody::Choice { options, prefill }
         }

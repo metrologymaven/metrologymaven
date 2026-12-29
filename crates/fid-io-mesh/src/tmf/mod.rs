@@ -230,10 +230,10 @@ impl export::Writer for Codec {
     }
 }
 fn normalize(path: &mut String) {
-    if !path.starts_with("root://") {
-        if let Some(rest) = path.strip_prefix("root:") {
-            *path = format!("root://{rest}");
-        }
+    if !path.starts_with("root://")
+        && let Some(rest) = path.strip_prefix("root:")
+    {
+        *path = format!("root://{rest}");
     }
 }
 /// Bind caller parameters to the checked staging envelope. Propagate file

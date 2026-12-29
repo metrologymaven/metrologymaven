@@ -104,11 +104,9 @@ pub(super) fn html(src: &str, visit: &mut Visit<'_>) -> Result<(), String> {
             continue;
         }
         let foreign = contexts.last().is_some_and(|(_, foreign)| *foreign);
-        if foreign {
-            if let Some(cdata) = after.strip_prefix("![CDATA[") {
-                rest = cdata.split_once("]]>").map_or("", |(_, tail)| tail);
-                continue;
-            }
+        if foreign && let Some(cdata) = after.strip_prefix("![CDATA[") {
+            rest = cdata.split_once("]]>").map_or("", |(_, tail)| tail);
+            continue;
         }
         if let Some(end) = after.strip_prefix('/') {
             let (tag, _) = take_until(end, |c| c.is_ascii_whitespace() || matches!(c, '/' | '>'));

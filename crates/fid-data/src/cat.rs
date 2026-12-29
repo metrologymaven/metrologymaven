@@ -651,21 +651,21 @@ fn check_entry(t: &Table, subject: &str, allowed: &BTreeSet<String>, domains: &B
         bad.dedup();
         out.push(at(DATA_SCHEMA, format!("missing or invalid: {}", bad.join(", "))));
     }
-    if let Some(owner) = nonempty_str(t, "owner") {
-        if !domains.contains(owner) {
-            out.push(at(DATA_OWNER, format!("owner {owner} is not a level-1 domain ID")));
-        }
+    if let Some(owner) = nonempty_str(t, "owner")
+        && !domains.contains(owner)
+    {
+        out.push(at(DATA_OWNER, format!("owner {owner} is not a level-1 domain ID")));
     }
-    if let (Some(l), Some("mirror")) = (&licence, redistribution) {
-        if !l.satisfiable(allowed) {
-            out.push(at(
-                DATA_REDIST,
-                format!(
-                    "licence {} does not allow mirroring under the policy; mark it fetch-only",
-                    licence_text.unwrap_or_default()
-                ),
-            ));
-        }
+    if let (Some(l), Some("mirror")) = (&licence, redistribution)
+        && !l.satisfiable(allowed)
+    {
+        out.push(at(
+            DATA_REDIST,
+            format!(
+                "licence {} does not allow mirroring under the policy; mark it fetch-only",
+                licence_text.unwrap_or_default()
+            ),
+        ));
     }
     if t.keys.get("contains_standards_text") == Some(&Value::Bool(true)) {
         out.push(at(DATA_STANDARDS, "declares standards text".into()));

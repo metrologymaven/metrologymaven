@@ -313,12 +313,11 @@ fn claim_id_lines(bytes: &[u8]) -> Vec<usize> {
                     while k < bytes.len() && bytes[k].is_ascii_whitespace() {
                         k += 1;
                     }
-                    if bytes.get(k) == Some(&b':') {
-                        if let Some(last) = out.last_mut() {
-                            if *last == 0 {
-                                *last = line;
-                            }
-                        }
+                    if bytes.get(k) == Some(&b':')
+                        && let Some(last) = out.last_mut()
+                        && *last == 0
+                    {
+                        *last = line;
                     }
                 }
                 i = j;

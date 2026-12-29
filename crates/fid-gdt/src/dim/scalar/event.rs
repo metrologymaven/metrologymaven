@@ -187,10 +187,10 @@ impl ScalarEvent {
         let run = RunId::parse(req_str(o, "run")?).map_err(|_| bad())?;
         let char = CharId::parse(req_str(o, "char")?).ok_or_else(bad)?;
         let variant = opt_str(o, "variant")?;
-        if let Some(vr) = &variant {
-            if !is_id(vr) {
-                return Err(bad());
-            }
+        if let Some(vr) = &variant
+            && !is_id(vr)
+        {
+            return Err(bad());
         }
         let basis = EvaluationBasis::from_wire(req_str(o, "evaluation_basis")?).ok_or_else(bad)?;
         let quantity_kind = QuantityKind::parse(req_str(o, "quantity_kind")?).ok_or_else(bad)?;

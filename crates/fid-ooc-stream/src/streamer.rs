@@ -187,7 +187,7 @@ fn morton_bounds(mut region: Bounds, code: Id) -> Result<Bounds, OocStreamError>
         return Ok(region);
     }
     let bit = 63 - code.leading_zeros();
-    if bit % 3 != 0 {
+    if !bit.is_multiple_of(3) {
         return Err(OocStreamError::Lod(format!("malformed Morton cell code {code:#x}")));
     }
     for i in (0..bit / 3).rev() {
@@ -433,7 +433,7 @@ impl<S: ChunkStore> OocPageStreamer<S> {
                 .resident
                 .iter()
                 .filter(|(id, _)| !protected.contains(id))
-                .min_by_key(|(&id, p)| (p.last_used_frame, id))
+                .min_by_key(|(id, p)| (p.last_used_frame, **id))
                 .map(|(&id, _)| id);
             let Some(vid) = victim else {
                 return false;

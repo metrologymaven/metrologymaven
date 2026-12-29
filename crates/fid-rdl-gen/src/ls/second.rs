@@ -72,7 +72,7 @@ pub fn positive_definite_margin(h: &[Vec<Hp>]) -> Result<Hp, PdRefusal> {
                 if s <= floor {
                     return Err(PdRefusal::Pivot { index: i, ratio });
                 }
-                if min_ratio.map_or(true, |m| ratio < m) {
+                if min_ratio.is_none_or(|m| ratio < m) {
                     min_ratio = Some(ratio);
                 }
                 row.push(s.sqrt().map_err(|_| PdRefusal::NonFinite)?);

@@ -256,8 +256,8 @@ impl Published {
             let linked = if regular(&path)? {
                 let text = fid_vocab::claims::read_input(&path).map_err(|e| format!("InputUnreadable: {e}"))?;
                 let doc = html::parse(&text).map_err(|e| format!("InputParse: {e}"))?;
-                let found = doc.elements().any(|(_, e)| e.attr("id") == Some(&id));
-                found
+
+                doc.elements().any(|(_, e)| e.attr("id") == Some(&id))
             } else {
                 false
             };

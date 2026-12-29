@@ -172,10 +172,10 @@ pub(super) fn validate(doc: &CValue) -> Result<Plan<'_>, String> {
         names.push(package);
         expected.insert(format!("{os}/{arch}/{package}"), (tier, string(r, "file_name")?));
     }
-    if let Some((_, names)) = groups.values().next() {
-        if !names.contains(&"fid") || !names.contains(&"fid-verify") || groups.values().any(|(_, n)| n != names) {
-            return Err("incomplete package set".into());
-        }
+    if let Some((_, names)) = groups.values().next()
+        && (!names.contains(&"fid") || !names.contains(&"fid-verify") || groups.values().any(|(_, n)| n != names))
+    {
+        return Err("incomplete package set".into());
     }
     Ok(Plan { version, internal, expected })
 }

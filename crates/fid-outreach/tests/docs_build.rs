@@ -203,10 +203,10 @@ fn ac2_every_href_and_src_is_relative_and_ends_in_filename() {
         let doc = parse_html(&html).unwrap();
         let mut ids = BTreeSet::new();
         for node in &doc.nodes {
-            if let Node::Element(el) = node {
-                if let Some(id) = el.attr("id") {
-                    ids.insert(id.to_string());
-                }
+            if let Node::Element(el) = node
+                && let Some(id) = el.attr("id")
+            {
+                ids.insert(id.to_string());
             }
         }
         ids_by_page.insert(rel.to_string(), ids);
@@ -338,10 +338,8 @@ fn extract_nav_hrefs(doc: &fid_outreach::qa::a11y::html::Doc) -> Vec<String> {
         let Node::Element(el) = node else { continue };
         if el.name == "a" {
             let in_nav = doc.ancestors(idx).into_iter().any(|anc| doc.element(anc).is_some_and(|e| e.name == "nav"));
-            if in_nav {
-                if let Some(h) = el.attr("href") {
-                    hrefs.push(h.to_string());
-                }
+            if in_nav && let Some(h) = el.attr("href") {
+                hrefs.push(h.to_string());
             }
         }
     }

@@ -204,13 +204,13 @@ fn read_surface_index(generated: &Path, surface: &str) -> Result<BTreeSet<Comman
             detail: "surface-index.json root must be a JSON object".to_string(),
         });
     };
-    if let Some(CValue::Str(declared)) = root.get("surface") {
-        if declared != surface {
-            return Err(CheckError::IndexParse {
-                surface: surface.to_string(),
-                detail: format!("surface-index.json declares surface {declared:?}, expected {surface:?}"),
-            });
-        }
+    if let Some(CValue::Str(declared)) = root.get("surface")
+        && declared != surface
+    {
+        return Err(CheckError::IndexParse {
+            surface: surface.to_string(),
+            detail: format!("surface-index.json declares surface {declared:?}, expected {surface:?}"),
+        });
     }
     let Some(CValue::Arr(cmds)) = root.get("commands") else {
         return Err(CheckError::IndexParse {

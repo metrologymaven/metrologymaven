@@ -179,8 +179,8 @@ struct Alg {
 }
 
 fn doubles(blob: &[u8]) -> Vec<f64> {
-    assert_eq!(blob.len() % 8, 0);
-    blob.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
+    assert!(blob.len().is_multiple_of(8));
+    blob.as_chunks::<8>().0.iter().map(|&c| f64::from_le_bytes(c)).collect()
 }
 
 fn fail(code: &'static str) -> KernelError {
@@ -632,8 +632,8 @@ fn ac4_each_operator_once_per_trial() {
     assert!(out.failed.is_empty());
     let log = calls.borrow();
     assert_eq!(log.len(), 3 * 250);
-    for (t, c) in log.chunks_exact(3).enumerate() {
-        assert_eq!(c, [r#"{"tag":"a"}"#, r#"{"tag":"b"}"#, r#"{"tag":"c"}"#], "trial {t}");
+    for (t, c) in log.as_chunks::<3>().0.iter().enumerate() {
+        assert_eq!(c, &[r#"{"tag":"a"}"#, r#"{"tag":"b"}"#, r#"{"tag":"c"}"#], "trial {t}");
     }
     // Outputs in ID order: y = -(x1 + x2) + x3, z = x1 + x2.
     let inputs = v.model().inputs();

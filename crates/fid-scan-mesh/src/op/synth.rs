@@ -88,7 +88,7 @@ impl Synthesized {
     }
 
     pub(crate) fn push(&mut self, b: bool) -> Result<(), MeshOpError> {
-        if self.len % 64 == 0 {
+        if self.len.is_multiple_of(64) {
             self.words.try_reserve(1).map_err(|_| MeshOpError::AllocationFailed)?;
             self.words.push(0);
         }

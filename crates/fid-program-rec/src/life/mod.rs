@@ -454,7 +454,7 @@ fn most_restrictive<'a>(versions: &'a [Version], digest: &Digest) -> Option<(usi
             continue;
         }
         let Some(r) = restriction(v.state) else { continue };
-        if best.map_or(true, |(b, _, _)| r >= b) {
+        if best.is_none_or(|(b, _, _)| r >= b) {
             best = Some((r, i, v));
         }
     }
@@ -525,7 +525,7 @@ impl LifeStore {
 
     /// Whether `id` has an open (editable) draft. A lineage with no record has one.
     pub fn draft_open(&self, id: &ArtifactId) -> bool {
-        self.lineages.get(id).map_or(true, |l| l.draft.is_some())
+        self.lineages.get(id).is_none_or(|l| l.draft.is_some())
     }
 
     /// The source digest of the open draft of `id`, if it was copied from a version.
@@ -598,7 +598,7 @@ impl LineageView<'_> {
     }
 
     pub(crate) fn draft_open(&self) -> bool {
-        self.lineage.map_or(true, |l| l.draft.is_some())
+        self.lineage.is_none_or(|l| l.draft.is_some())
     }
 
     pub(crate) fn draft_source(&self) -> Option<Digest> {

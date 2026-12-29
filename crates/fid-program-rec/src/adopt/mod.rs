@@ -255,10 +255,10 @@ pub fn step_contents(program: &Program) -> Option<BTreeMap<Uuid7, Digest>> {
             }
             if let Some(CValue::Arr(branches)) = o.get("branches") {
                 for br in branches {
-                    if let CValue::Obj(b) = br {
-                        if let Some(CValue::Arr(a)) = b.get("body") {
-                            walk(a, out)?;
-                        }
+                    if let CValue::Obj(b) = br
+                        && let Some(CValue::Arr(a)) = b.get("body")
+                    {
+                        walk(a, out)?;
                     }
                 }
             }
@@ -274,10 +274,10 @@ pub fn step_contents(program: &Program) -> Option<BTreeMap<Uuid7, Digest>> {
     }
     if let Some(CValue::Arr(subs)) = doc.get("subroutines") {
         for sub in subs {
-            if let CValue::Obj(sub) = sub {
-                if let Some(CValue::Arr(a)) = sub.get("body") {
-                    walk(a, &mut out)?;
-                }
+            if let CValue::Obj(sub) = sub
+                && let Some(CValue::Arr(a)) = sub.get("body")
+            {
+                walk(a, &mut out)?;
             }
         }
     }

@@ -115,15 +115,15 @@ impl ToolTable {
     pub fn from_projection_and_manifest(p: &Projection, manifest: &CValue) -> Result<ToolTable, McpError> {
         let mut table = Self::from_projection(p)?;
         let mut by_cmd: BTreeMap<String, CValue> = BTreeMap::new();
-        if let CValue::Obj(root) = manifest {
-            if let Some(CValue::Arr(cmds)) = root.get("commands") {
-                for cmd in cmds {
-                    let CValue::Obj(obj) = cmd else { continue };
-                    let Some(CValue::Str(id)) = obj.get("id") else { continue };
-                    let Some(major) = obj.get("major").and_then(manifest_major) else { continue };
-                    let Some(schema @ CValue::Obj(_)) = obj.get("result_schema") else { continue };
-                    by_cmd.insert(format!("{id}@{major}"), schema.clone());
-                }
+        if let CValue::Obj(root) = manifest
+            && let Some(CValue::Arr(cmds)) = root.get("commands")
+        {
+            for cmd in cmds {
+                let CValue::Obj(obj) = cmd else { continue };
+                let Some(CValue::Str(id)) = obj.get("id") else { continue };
+                let Some(major) = obj.get("major").and_then(manifest_major) else { continue };
+                let Some(schema @ CValue::Obj(_)) = obj.get("result_schema") else { continue };
+                by_cmd.insert(format!("{id}@{major}"), schema.clone());
             }
         }
         for (tool_name, (cmd_id, _)) in &table.by_name {

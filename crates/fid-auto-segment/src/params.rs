@@ -125,13 +125,13 @@ pub fn validate_params(params: &SegmentParams) -> Result<(), SegmentError> {
             detail: "must satisfy 0 < min < max < pi/2",
         });
     }
-    if let Some(r) = params.connectivity_radius {
-        if !r.is_finite() || r <= 0.0 || r > COORD_LIMIT {
-            return Err(SegmentError::InvalidParams {
-                field: "connectivity_radius",
-                detail: "must be finite and in (0, COORD_LIMIT]",
-            });
-        }
+    if let Some(r) = params.connectivity_radius
+        && (!r.is_finite() || r <= 0.0 || r > COORD_LIMIT)
+    {
+        return Err(SegmentError::InvalidParams {
+            field: "connectivity_radius",
+            detail: "must be finite and in (0, COORD_LIMIT]",
+        });
     }
     if !(params.enabled.planes || params.enabled.spheres || params.enabled.cylinders || params.enabled.cones) {
         return Err(SegmentError::InvalidParams { field: "enabled", detail: "at least one primitive must be enabled" });

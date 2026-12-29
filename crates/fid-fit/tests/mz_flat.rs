@@ -434,7 +434,7 @@ fn tetrahedron_plane_is_flagged_local_optimum_only() {
     let width = |n: [f64; 3]| {
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in xyz.chunks_exact(3) {
+        for p in xyz.as_chunks::<3>().0 {
             let t = (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / len;
             lo = lo.min(t);
             hi = hi.max(t);

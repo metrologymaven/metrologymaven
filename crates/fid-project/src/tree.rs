@@ -560,11 +560,11 @@ impl Element {
     /// element, so a full rebuild per element would cost O(stages) each).
     fn put_slot(&mut self, stage: Uuid, slot: Slot) {
         self.slots.insert(stage, slot);
-        if let CValue::Obj(b) = &mut self.body {
-            if let Some(CValue::Obj(s)) = b.get_mut("slots") {
-                s.insert(stage.to_string(), slot.to_value());
-                return;
-            }
+        if let CValue::Obj(b) = &mut self.body
+            && let Some(CValue::Obj(s)) = b.get_mut("slots")
+        {
+            s.insert(stage.to_string(), slot.to_value());
+            return;
         }
         self.rebuild_body();
     }
@@ -572,11 +572,11 @@ impl Element {
     /// Removes one slot, updating the cached body in place; returns the slot.
     fn take_slot(&mut self, stage: &Uuid) -> Option<Slot> {
         let old = self.slots.remove(stage);
-        if let CValue::Obj(b) = &mut self.body {
-            if let Some(CValue::Obj(s)) = b.get_mut("slots") {
-                s.remove(&stage.to_string());
-                return old;
-            }
+        if let CValue::Obj(b) = &mut self.body
+            && let Some(CValue::Obj(s)) = b.get_mut("slots")
+        {
+            s.remove(&stage.to_string());
+            return old;
         }
         self.rebuild_body();
         old
@@ -1294,10 +1294,10 @@ impl Tree {
                 for id in &ids {
                     if let Some(e) = self.elements.get(id) {
                         touched_parents.insert(e.parent);
-                    } else if let Some(g) = self.groups.get(id) {
-                        if let Some(p) = g.parent {
-                            touched_parents.insert(p);
-                        }
+                    } else if let Some(g) = self.groups.get(id)
+                        && let Some(p) = g.parent
+                    {
+                        touched_parents.insert(p);
                     }
                 }
                 for p in &touched_parents {
@@ -1438,10 +1438,10 @@ impl Tree {
                 undo.push(self.stage_snapshot());
                 let mut next = order.into_iter();
                 for slot in self.stages.iter_mut() {
-                    if live.contains(slot) {
-                        if let Some(id) = next.next() {
-                            *slot = id;
-                        }
+                    if live.contains(slot)
+                        && let Some(id) = next.next()
+                    {
+                        *slot = id;
                     }
                 }
                 self.rebuild_list();

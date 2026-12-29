@@ -305,10 +305,12 @@ pub fn persona_mentions(text: &str) -> Vec<&str> {
         let before_ok =
             start == 0 || text.as_bytes().get(start - 1).is_some_and(|c| !c.is_ascii_alphanumeric() && *c != b'.');
         let after_ok = text.as_bytes().get(end).is_none_or(|c| !c.is_ascii_alphanumeric());
-        if let Some(id) = text.get(start..end) {
-            if before_ok && after_ok && is_job_id_in(id, "PER") {
-                out.push(id);
-            }
+        if let Some(id) = text.get(start..end)
+            && before_ok
+            && after_ok
+            && is_job_id_in(id, "PER")
+        {
+            out.push(id);
         }
         from = start + PREFIX.len();
     }
@@ -449,10 +451,10 @@ fn check_value(value: &CValue, ctx: &mut Ctx) -> Option<JourneyMap> {
         ctx.schema(None, "-", "top level is not an object");
         return None;
     };
-    if let Some(CValue::Str(id)) = top.get("map_id") {
-        if is_ident(id) {
-            ctx.map_id = id.clone();
-        }
+    if let Some(CValue::Str(id)) = top.get("map_id")
+        && is_ident(id)
+    {
+        ctx.map_id = id.clone();
     }
     for key in top.keys() {
         if !REQUIRED_FIELDS.contains(&key.as_str()) && key != PERSONA_ONLY_FIELD {
@@ -506,10 +508,10 @@ fn check_value(value: &CValue, ctx: &mut Ctx) -> Option<JourneyMap> {
     let app = ctx.text(top, "app", None, is_ident, "a lowercase identifier (a-z, 0-9, inner `-`, at most 64)");
     let phase = ctx.text(top, "phase", None, phase_ok, "a phase (P0, P1a, P1b, P2, P3, P4, later)");
     let personas = ctx.id_list(top, "personas", MAX_PERSONAS, |s| is_job_id_in(s, "PER"), "a `JOB.PER.*` persona ID");
-    if let (Some(Kind::Persona), Some(s), Some(p)) = (kind, subject.as_deref(), personas.as_ref()) {
-        if !p.iter().any(|x| x == s) {
-            ctx.schema(None, "personas", format!("must include the subject `{s}`"));
-        }
+    if let (Some(Kind::Persona), Some(s), Some(p)) = (kind, subject.as_deref(), personas.as_ref())
+        && !p.iter().any(|x| x == s)
+    {
+        ctx.schema(None, "personas", format!("must include the subject `{s}`"));
     }
     let exercised_by = match kind {
         Some(Kind::Persona) => ctx

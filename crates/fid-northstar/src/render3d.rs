@@ -1041,7 +1041,7 @@ fn build_650_anchors() -> Vec<CalloutAnchor3d> {
     let mut push_anchor = |world_m: [f64; 3], expected_visible: bool| {
         let id = format!("CHR-{:03}", idx + 1);
         let entity = EntityId::from_u128(0x3D01_0000_0000_0001u128 + (idx as u128));
-        let is_nonconforms = expected_visible && (idx % 10 == 0);
+        let is_nonconforms = expected_visible && idx.is_multiple_of(10);
         anchors.push(CalloutAnchor3d { id, entity, world_m, is_nonconforms, expected_visible });
         idx += 1;
     };
@@ -1680,10 +1680,11 @@ pub fn ray_anchor_visibility(eye_m: [f64; 3], anchor_m: [f64; 3], tris: &[WorldT
     let dir = vec3_scale(delta, 1.0 / t_anchor);
     let mut min_blocker = f64::INFINITY;
     for tri in tris {
-        if let Some(t_hit) = ray_intersect_triangle(eye_m, dir, tri.verts) {
-            if t_hit < t_anchor - 1e-4 && t_hit < min_blocker {
-                min_blocker = t_hit;
-            }
+        if let Some(t_hit) = ray_intersect_triangle(eye_m, dir, tri.verts)
+            && t_hit < t_anchor - 1e-4
+            && t_hit < min_blocker
+        {
+            min_blocker = t_hit;
         }
     }
     if min_blocker.is_finite() {

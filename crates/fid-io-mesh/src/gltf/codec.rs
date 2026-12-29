@@ -1328,28 +1328,25 @@ fn emit_primitive(
     let base_vertex = state.builder.vertex_count();
     let pos_count = pos_acc.count;
 
-    if prim.mode == PrimMode::Points {
-        if let Some(i_idx) = prim.indices {
-            let (i_acc, i_buf) = resolve_accessor_slice(ctx, i_idx, "invalid_indices_accessor")?;
-            state.builder.reserve_vertices(i_acc.count, state.budget, at)?;
-            if ctx.emit_alpha {
-                state.budget.charge_alloc(i_acc.count, at)?;
-                let add = usize::try_from(i_acc.count)
-                    .map_err(|_| MeshBuildError::AllocationFailed { needed: i_acc.count })?;
-                state
-                    .alpha_col
-                    .try_reserve(add)
-                    .map_err(|_| MeshBuildError::AllocationFailed { needed: i_acc.count })?;
-            }
-            for k in 0..i_acc.count {
-                let vi = read_index(i_acc, i_buf, k, at)?;
-                if vi >= pos_count {
-                    return Err(MeshBuildError::MalformedFace { face: k, vertex_index: vi, vertex_count: pos_count });
-                }
-                emit_one_vertex(vi, &pbufs, inst, ctx, state)?;
-            }
-            return Ok(());
+    if prim.mode == PrimMode::Points
+        && let Some(i_idx) = prim.indices
+    {
+        let (i_acc, i_buf) = resolve_accessor_slice(ctx, i_idx, "invalid_indices_accessor")?;
+        state.builder.reserve_vertices(i_acc.count, state.budget, at)?;
+        if ctx.emit_alpha {
+            state.budget.charge_alloc(i_acc.count, at)?;
+            let add =
+                usize::try_from(i_acc.count).map_err(|_| MeshBuildError::AllocationFailed { needed: i_acc.count })?;
+            state.alpha_col.try_reserve(add).map_err(|_| MeshBuildError::AllocationFailed { needed: i_acc.count })?;
         }
+        for k in 0..i_acc.count {
+            let vi = read_index(i_acc, i_buf, k, at)?;
+            if vi >= pos_count {
+                return Err(MeshBuildError::MalformedFace { face: k, vertex_index: vi, vertex_count: pos_count });
+            }
+            emit_one_vertex(vi, &pbufs, inst, ctx, state)?;
+        }
+        return Ok(());
     }
 
     state.builder.reserve_vertices(pos_count, state.budget, at)?;
@@ -1595,15 +1592,15 @@ fn encode_mesh_parts(mesh: &Mesh, opts: &GltfExportOptions) -> Result<EncodedGlt
         let [x, y, z] = mesh.vertex(i).ok_or(IoError::Malformed { at: at0, reason: "vertex_missing" })?;
         let coords = [normalize_f32(x, at0)?, normalize_f32(y, at0)?, normalize_f32(z, at0)?];
         for (k, &c) in coords.iter().enumerate() {
-            if let Some(m) = min_p.get_mut(k) {
-                if c < *m {
-                    *m = c;
-                }
+            if let Some(m) = min_p.get_mut(k)
+                && c < *m
+            {
+                *m = c;
             }
-            if let Some(m) = max_p.get_mut(k) {
-                if c > *m {
-                    *m = c;
-                }
+            if let Some(m) = max_p.get_mut(k)
+                && c > *m
+            {
+                *m = c;
             }
             bin.extend_from_slice(&c.to_le_bytes());
         }

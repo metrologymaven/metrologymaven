@@ -121,10 +121,10 @@ fn of(schema: &CValue, root: &CValue, depth: usize, steps: &mut usize) -> JsonTy
     if let Some(CValue::Arr(subs)) = o.get("allOf") {
         set = subs.iter().fold(set, |s, sub| s.and(of(sub, root, depth - 1, steps)));
     }
-    if let Some(CValue::Str(target)) = o.get("$ref") {
-        if let Some(sub) = definition(target, root) {
-            set = set.and(of(sub, root, depth - 1, steps));
-        }
+    if let Some(CValue::Str(target)) = o.get("$ref")
+        && let Some(sub) = definition(target, root)
+    {
+        set = set.and(of(sub, root, depth - 1, steps));
     }
     set
 }

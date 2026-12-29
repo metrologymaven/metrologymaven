@@ -318,10 +318,10 @@ fn ac5_every_number_matches_the_corresponding_pdf_text() {
             let text: String = runs.iter().map(|r| r.text.as_str()).collect();
             if block.block == ids[0] && text.parse::<u32>().is_ok() {
                 printed.push(text);
-            } else if block.block == ids[1] {
-                if let Some((digits, _)) = text.split_once(" mm") {
-                    printed.push(digits.to_owned());
-                }
+            } else if block.block == ids[1]
+                && let Some((digits, _)) = text.split_once(" mm")
+            {
+                printed.push(digits.to_owned());
             }
         }
     }

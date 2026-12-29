@@ -215,10 +215,10 @@ pub fn check_series<R: Reading>(readings: &[R]) -> Result<(), ReadingError> {
         if t.t_host < tp.t_host {
             return Err(ReadingError::NotMonotonic { field: "t_host", index });
         }
-        if let (Some(a), Some(b)) = (tp.t_dev, t.t_dev) {
-            if b <= a {
-                return Err(ReadingError::NotMonotonic { field: "t_dev", index });
-            }
+        if let (Some(a), Some(b)) = (tp.t_dev, t.t_dev)
+            && b <= a
+        {
+            return Err(ReadingError::NotMonotonic { field: "t_dev", index });
         }
         r.check_same_stream(first, index)?;
         if t.t_host != tp.t_host {

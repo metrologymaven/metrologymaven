@@ -50,10 +50,10 @@ fn rows(bytes: &[u8], key: &str, revision: Option<&str>) -> Result<Vec<CValue>, 
     let CValue::Obj(mut root) = parse(bytes).map_err(|_| invalid())? else { return Err(invalid()) };
     // Minimal reports contain only results. When TESTRPT supplies a revision,
     // it must identify the same tree as --revision or the resolved git HEAD.
-    if let (Some(expected), Some(actual)) = (revision, root.get("revision")) {
-        if !matches!(actual, CValue::Str(s) if s == expected) {
-            return Err("TRACE-INPUT test report revision does not match tree revision".into());
-        }
+    if let (Some(expected), Some(actual)) = (revision, root.get("revision"))
+        && !matches!(actual, CValue::Str(s) if s == expected)
+    {
+        return Err("TRACE-INPUT test report revision does not match tree revision".into());
     }
     let Some(CValue::Arr(items)) = root.remove(key) else { return Err(invalid()) };
     Ok(items)

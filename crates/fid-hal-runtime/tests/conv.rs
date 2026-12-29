@@ -31,7 +31,7 @@ fn desc(t: NumericType, scale: f64, offset: f64) -> EncodingDescriptor {
 }
 
 fn i32_profile() -> Vec<i32> {
-    read("i32_profile.bin").chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    read("i32_profile.bin").as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// AC-1: the i32 profile (scale 1e-6 m, offset 0.05 m) decodes to the golden digest; this
@@ -50,7 +50,9 @@ fn ac1_i32_profile_golden_digest() {
 #[test]
 fn ac2_f32_mixed_masked_nans_skipped() {
     let raw: Vec<f32> = read("f32_mixed.bin")
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_bits(u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
         .collect();
     let bits: Vec<bool> = read("f32_mixed.mask").iter().map(|b| *b == 1).collect();

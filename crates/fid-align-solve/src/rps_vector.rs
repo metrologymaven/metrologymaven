@@ -294,10 +294,10 @@ impl<'a> HitProvider<'a> {
         order.extend(0..map.len());
         order.sort_unstable_by_key(|&i| (map.get(i).copied(), i));
         for w in order.windows(2) {
-            if let [a, b] = *w {
-                if map.get(a) == map.get(b) {
-                    return Err(VectorError::InvalidHitSource { index: b, reason: "shared_hit" });
-                }
+            if let [a, b] = *w
+                && map.get(a) == map.get(b)
+            {
+                return Err(VectorError::InvalidHitSource { index: b, reason: "shared_hit" });
             }
         }
         Ok(HitProvider { hits, map })
@@ -825,11 +825,11 @@ fn check_points(points: &[VectorPoint]) -> Result<(), VectorError> {
         na.cmp(&nb).then(a.cmp(&b))
     });
     for w in order.windows(2) {
-        if let [a, b] = *w {
-            if points.get(a).map(|p| &p.name) == points.get(b).map(|p| &p.name) {
-                let (first, second) = if a < b { (a, b) } else { (b, a) };
-                return Err(VectorError::DuplicateName { first, second });
-            }
+        if let [a, b] = *w
+            && points.get(a).map(|p| &p.name) == points.get(b).map(|p| &p.name)
+        {
+            let (first, second) = if a < b { (a, b) } else { (b, a) };
+            return Err(VectorError::DuplicateName { first, second });
         }
     }
     Ok(())
@@ -1143,7 +1143,7 @@ impl NllsProblem for Inner<'_> {
         }
         let lin = linearise(self.cs, p).map_err(|e| self.fail(e))?;
         let tr = Transform::Rigid(lin.pose());
-        let rows = r.iter_mut().zip(j.chunks_exact_mut(6));
+        let rows = r.iter_mut().zip(j.as_chunks_mut::<6>().0.iter_mut());
         let pts = self.q.iter().zip(self.n.iter().zip(&self.d));
         for ((ri, ji), (q, (n, d))) in rows.zip(pts) {
             let y = tr.apply_point(q).map_err(|_| self.overflow())?;

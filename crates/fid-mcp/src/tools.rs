@@ -338,10 +338,11 @@ pub fn tool_for(sp: &SurfaceProjection) -> Result<Option<McpTool>, McpError> {
         return Ok(None);
     };
     let command = sp.command_id.as_str();
-    if let Some(effect) = motion_effect(sp) {
-        if sp.side_effect != SideEffect::R0 && !MOTION_ALLOWLIST.contains(&command) {
-            return Err(McpError::MotionToolForbidden { command: command.to_string(), effect: effect.to_string() });
-        }
+    if let Some(effect) = motion_effect(sp)
+        && sp.side_effect != SideEffect::R0
+        && !MOTION_ALLOWLIST.contains(&command)
+    {
+        return Err(McpError::MotionToolForbidden { command: command.to_string(), effect: effect.to_string() });
     }
     let read_only = matches!(sp.side_effect, SideEffect::R0 | SideEffect::R1);
     let description = match kind {

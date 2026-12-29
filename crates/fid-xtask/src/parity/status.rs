@@ -89,10 +89,11 @@ fn check_version(fields: &Object, header: bool) -> Result<(), String> {
         if header && key == "version" && fields.contains_key("generator") {
             continue;
         }
-        if let Some(value) = fields.get(key) {
-            if value != &number(1) && !matches!(value, CValue::Str(s) if s == "1" || s == "apps-status/1") {
-                return Err("unsupported apps-status schema version".into());
-            }
+        if let Some(value) = fields.get(key)
+            && value != &number(1)
+            && !matches!(value, CValue::Str(s) if s == "1" || s == "apps-status/1")
+        {
+            return Err("unsupported apps-status schema version".into());
         }
     }
     Ok(())

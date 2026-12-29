@@ -230,7 +230,7 @@ impl Axis {
     fn places(&self, q: &[f64]) -> Result<(Vec<f64>, Vec<f64>), FitError> {
         let n = q.len() / 3;
         let (mut angle, mut along) = (alloc(n)?, alloc(n)?);
-        for x in q.chunks_exact(3) {
+        for x in q.as_chunks::<3>().0 {
             let w = [x[0] - self.fr.p0[0], x[1] - self.fr.p0[1], x[2] - self.fr.p0[2]];
             angle.push(f::atan2(red::dot(&w, &self.fr.e2)?, red::dot(&w, &self.fr.e1)?)?);
             along.push(red::dot(&w, &self.fr.a)?);

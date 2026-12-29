@@ -1175,10 +1175,10 @@ impl AxState {
         if let Some(chk) = self.checked {
             m.insert("checked".to_string(), CValue::Str(chk.as_str().to_string()));
         }
-        if let Some(detail) = &self.detail {
-            if !detail.is_empty() {
-                m.insert("detail".to_string(), CValue::Str(detail.clone()));
-            }
+        if let Some(detail) = &self.detail
+            && !detail.is_empty()
+        {
+            m.insert("detail".to_string(), CValue::Str(detail.clone()));
         }
         m.insert("enabled".to_string(), CValue::Bool(self.enabled));
         if let Some(exp) = self.expanded {
@@ -1421,21 +1421,22 @@ impl AxAttrs {
         if let Some(cmd) = &self.command {
             m.insert("command".to_string(), CValue::Str(cmd.as_str().to_string()));
         }
-        if let Some(desc) = &self.description {
-            if !desc.is_empty() {
-                let text = if self.secret && redact_secrets { REDACTED_VALUE.to_string() } else { desc.clone() };
-                m.insert("description".to_string(), CValue::Str(text));
-            }
+        if let Some(desc) = &self.description
+            && !desc.is_empty()
+        {
+            let text = if self.secret && redact_secrets { REDACTED_VALUE.to_string() } else { desc.clone() };
+            m.insert("description".to_string(), CValue::Str(text));
         }
-        if let Some(eid) = &self.entity_id {
-            if !eid.is_empty() {
-                m.insert("entity_id".to_string(), CValue::Str(eid.clone()));
-            }
+        if let Some(eid) = &self.entity_id
+            && !eid.is_empty()
+        {
+            m.insert("entity_id".to_string(), CValue::Str(eid.clone()));
         }
-        if let Some(ks) = &self.keyboard_shortcut {
-            if !ks.is_empty() && !(self.secret && redact_secrets) {
-                m.insert("keyboard_shortcut".to_string(), CValue::Str(ks.clone()));
-            }
+        if let Some(ks) = &self.keyboard_shortcut
+            && !ks.is_empty()
+            && !(self.secret && redact_secrets)
+        {
+            m.insert("keyboard_shortcut".to_string(), CValue::Str(ks.clone()));
         }
         if let Some(mid) = &self.message_id {
             m.insert("message_id".to_string(), CValue::Str(mid.as_str().to_string()));
@@ -1590,18 +1591,18 @@ impl AccessKitNode {
         if !self.children.is_empty() {
             props.insert("children".to_string(), CValue::Arr(self.children.iter().map(|c| c.to_cvalue()).collect()));
         }
-        if let Some(desc) = &self.description {
-            if !desc.is_empty() {
-                props.insert("description".to_string(), CValue::Str(desc.clone()));
-            }
+        if let Some(desc) = &self.description
+            && !desc.is_empty()
+        {
+            props.insert("description".to_string(), CValue::Str(desc.clone()));
         }
         if let Some(exp) = self.expanded {
             props.insert("expanded".to_string(), CValue::Bool(exp));
         }
-        if let Some(ks) = &self.keyboard_shortcut {
-            if !ks.is_empty() {
-                props.insert("keyboardShortcut".to_string(), CValue::Str(ks.clone()));
-            }
+        if let Some(ks) = &self.keyboard_shortcut
+            && !ks.is_empty()
+        {
+            props.insert("keyboardShortcut".to_string(), CValue::Str(ks.clone()));
         }
         props.insert("label".to_string(), CValue::Str(self.label.clone()));
         if let Some(live) = self.live {
@@ -1633,18 +1634,18 @@ impl AccessKitNode {
                 props.insert("sizeOfSet".to_string(), CValue::Num(f64::from(v)));
             }
         }
-        if let Some(rd) = &self.role_description {
-            if !rd.is_empty() {
-                props.insert("roleDescription".to_string(), CValue::Str(rd.clone()));
-            }
+        if let Some(rd) = &self.role_description
+            && !rd.is_empty()
+        {
+            props.insert("roleDescription".to_string(), CValue::Str(rd.clone()));
         }
         if let Some(sel) = self.selected {
             props.insert("selected".to_string(), CValue::Bool(sel));
         }
-        if let Some(sd) = &self.state_description {
-            if !sd.is_empty() {
-                props.insert("stateDescription".to_string(), CValue::Str(sd.clone()));
-            }
+        if let Some(sd) = &self.state_description
+            && !sd.is_empty()
+        {
+            props.insert("stateDescription".to_string(), CValue::Str(sd.clone()));
         }
         if let Some(t) = self.toggled {
             props.insert("toggled".to_string(), CValue::Str(t.to_string()));
@@ -1888,10 +1889,10 @@ impl DeterministicIdTable {
                 return None;
             }
             let idx = slot as usize;
-            if let Some(node) = nodes.get(idx) {
-                if node.id.as_str() == id {
-                    return Some(idx);
-                }
+            if let Some(node) = nodes.get(idx)
+                && node.id.as_str() == id
+            {
+                return Some(idx);
             }
             pos = (pos + 1) & mask;
         }
@@ -2015,12 +2016,11 @@ impl AxTreeBuilder {
     }
 
     fn resolve_parent_idx(&mut self, parent_id: &WidgetId) -> Result<usize, AxTreeError> {
-        if let Some(cached) = self.last_parent_idx {
-            if let Some(node) = self.nodes.get(cached) {
-                if node.id == *parent_id {
-                    return Ok(cached);
-                }
-            }
+        if let Some(cached) = self.last_parent_idx
+            && let Some(node) = self.nodes.get(cached)
+            && node.id == *parent_id
+        {
+            return Ok(cached);
         }
         let Some(parent_idx) = self.id_table.find(&self.nodes, parent_id.as_str()) else {
             return Err(AxTreeError::UnknownWidget(parent_id.as_str().to_string()));
@@ -2316,31 +2316,29 @@ impl AxTreeBuilder {
         let mut resolved_idx: Option<usize> = None;
 
         // 1. Prefer explicit focused widget hint if visible & enabled & focusable (or visible panel/root).
-        if let Some(hint) = focused_hint {
-            if let Some(idx) = self.id_table.find(&self.nodes, hint.as_str()) {
-                if is_focus_eligible(idx) || (idx == 0 && is_visible_enabled(idx)) {
-                    resolved_idx = Some(idx);
-                }
-            }
+        if let Some(hint) = focused_hint
+            && let Some(idx) = self.id_table.find(&self.nodes, hint.as_str())
+            && (is_focus_eligible(idx) || (idx == 0 && is_visible_enabled(idx)))
+        {
+            resolved_idx = Some(idx);
         }
 
         // 2. Otherwise prefer first focusable widget inside focused_panel, then focused_panel itself.
-        if resolved_idx.is_none() {
-            if let Some(panel) = focused_panel {
-                let panel_str = panel.as_str();
-                for (idx, node) in self.nodes.iter().enumerate() {
-                    if node.id.panel_id() == panel_str && is_focus_eligible(idx) {
-                        resolved_idx = Some(idx);
-                        break;
-                    }
+        if resolved_idx.is_none()
+            && let Some(panel) = focused_panel
+        {
+            let panel_str = panel.as_str();
+            for (idx, node) in self.nodes.iter().enumerate() {
+                if node.id.panel_id() == panel_str && is_focus_eligible(idx) {
+                    resolved_idx = Some(idx);
+                    break;
                 }
-                if resolved_idx.is_none() {
-                    if let Some(pidx) = self.id_table.find(&self.nodes, panel.as_str()) {
-                        if is_visible_enabled(pidx) {
-                            resolved_idx = Some(pidx);
-                        }
-                    }
-                }
+            }
+            if resolved_idx.is_none()
+                && let Some(pidx) = self.id_table.find(&self.nodes, panel.as_str())
+                && is_visible_enabled(pidx)
+            {
+                resolved_idx = Some(pidx);
             }
         }
 
@@ -2888,12 +2886,11 @@ impl AxFocusTracker {
             let n = &tree.nodes[idx];
             !hidden[idx] && n.state.enabled && n.state.keyboard_focusable
         };
-        if let Some(hint) = &self.focused_widget {
-            if let Some(idx) = tree.index_of_str(hint.as_str()) {
-                if is_eligible(idx) {
-                    return hint.clone();
-                }
-            }
+        if let Some(hint) = &self.focused_widget
+            && let Some(idx) = tree.index_of_str(hint.as_str())
+            && is_eligible(idx)
+        {
+            return hint.clone();
         }
         if let Some(panel) = focused_panel {
             let panel_str = panel.as_str();
@@ -2902,10 +2899,11 @@ impl AxFocusTracker {
                     return node.id.clone();
                 }
             }
-            if let Some(idx) = tree.index_of_str(panel.as_str()) {
-                if !hidden[idx] && tree.nodes[idx].state.enabled {
-                    return tree.nodes[idx].id.clone();
-                }
+            if let Some(idx) = tree.index_of_str(panel.as_str())
+                && !hidden[idx]
+                && tree.nodes[idx].state.enabled
+            {
+                return tree.nodes[idx].id.clone();
             }
         }
         if let Some(first) = tree.focusable_order().first() {

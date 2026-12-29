@@ -423,16 +423,16 @@ fn extract_step_string(item: &PmiItem, names: &[&str], idx: usize) -> Option<Str
 
 fn extract_step_text(item: &PmiItem, names: &[&str], idx: usize) -> Option<UntrustedText> {
     for &wanted in names {
-        if let Some((_, params)) = item.raw.iter().find(|(n, _)| n.as_str() == wanted) {
-            if let Some(Param::Str(s)) = params.get(idx) {
-                return Some(s.to_untrusted());
-            }
-        }
-    }
-    if item.raw.len() == 1 {
-        if let Some(Param::Str(s)) = item.raw[0].1.get(idx) {
+        if let Some((_, params)) = item.raw.iter().find(|(n, _)| n.as_str() == wanted)
+            && let Some(Param::Str(s)) = params.get(idx)
+        {
             return Some(s.to_untrusted());
         }
+    }
+    if item.raw.len() == 1
+        && let Some(Param::Str(s)) = item.raw[0].1.get(idx)
+    {
+        return Some(s.to_untrusted());
     }
     None
 }
@@ -501,11 +501,11 @@ fn collect_shape_aspect_relationships(file: &P21File) -> BTreeMap<u64, Vec<u64>>
         if inst.parts.iter().any(|(n, _)| n.as_str() == "DIMENSIONAL_LOCATION") {
             continue;
         }
-        if let Some((_, params)) = inst.parts.iter().find(|(n, _)| n.as_str() == "SHAPE_ASPECT_RELATIONSHIP") {
-            if let (Some(Param::Ref(a)), Some(Param::Ref(b))) = (params.get(2), params.get(3)) {
-                adj.entry(*a).or_default().insert(*b);
-                adj.entry(*b).or_default().insert(*a);
-            }
+        if let Some((_, params)) = inst.parts.iter().find(|(n, _)| n.as_str() == "SHAPE_ASPECT_RELATIONSHIP")
+            && let (Some(Param::Ref(a)), Some(Param::Ref(b))) = (params.get(2), params.get(3))
+        {
+            adj.entry(*a).or_default().insert(*b);
+            adj.entry(*b).or_default().insert(*a);
         }
     }
     adj.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
@@ -555,12 +555,12 @@ fn collect_tolerance_zone_shapes(file: &P21File, graph: &PmiGraph) -> ZoneCollec
         if !inst.parts.iter().all(|(k, _)| k.as_str() == "TOLERANCE_ZONE_FORM") {
             continue;
         }
-        if let Some((_, params)) = inst.parts.first() {
-            if let Some(Param::Str(s)) = params.first() {
-                let raw = s.to_untrusted().as_display().to_string();
-                if let Some(sh) = lookup_zone_form(&raw) {
-                    form_by_entity.insert(n, sh);
-                }
+        if let Some((_, params)) = inst.parts.first()
+            && let Some(Param::Str(s)) = params.first()
+        {
+            let raw = s.to_untrusted().as_display().to_string();
+            if let Some(sh) = lookup_zone_form(&raw) {
+                form_by_entity.insert(n, sh);
             }
         }
     }
@@ -576,10 +576,10 @@ fn collect_tolerance_zone_shapes(file: &P21File, graph: &PmiGraph) -> ZoneCollec
                     let mut refs = Vec::new();
                     collect_param_refs_flat(p, &mut refs, 0);
                     for r in refs {
-                        if let Some(target_inst) = file.data.get(&r) {
-                            if target_inst.parts.iter().any(|(k, _)| k.as_str() == "TOLERANCE_ZONE") {
-                                modified_zone_entities.insert(r);
-                            }
+                        if let Some(target_inst) = file.data.get(&r)
+                            && target_inst.parts.iter().any(|(k, _)| k.as_str() == "TOLERANCE_ZONE")
+                        {
+                            modified_zone_entities.insert(r);
                         }
                         if graph.items.get(&r).is_some_and(|i| i.kind == PmiKind::Tolerance) {
                             rejected_zone_tols.entry(r).or_insert((def_ent, "modified_by_zone_definition"));
@@ -741,23 +741,20 @@ fn collect_tolerance_zone_shapes(file: &P21File, graph: &PmiGraph) -> ZoneCollec
 fn collect_dim_representations(file: &P21File, graph: &PmiGraph) -> BTreeMap<u64, Vec<u64>> {
     let mut map: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (&ent, item) in &graph.items {
-        if item.kind == PmiKind::DimensionRepresentation
-            || item.types.iter().any(|t| t.as_str() == "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION")
+        if (item.kind == PmiKind::DimensionRepresentation
+            || item.types.iter().any(|t| t.as_str() == "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"))
+            && let Some(params) = part_params(item, &["DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"])
+            && let Some(Param::Ref(dim_ent)) = params.first()
         {
-            if let Some(params) = part_params(item, &["DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"]) {
-                if let Some(Param::Ref(dim_ent)) = params.first() {
-                    map.entry(*dim_ent).or_default().insert(ent);
-                }
-            }
+            map.entry(*dim_ent).or_default().insert(ent);
         }
     }
     for (&ent, inst) in &file.data {
         if let Some((_, params)) =
             inst.parts.iter().find(|(n, _)| n.as_str() == "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION")
+            && let Some(Param::Ref(dim_ent)) = params.first()
         {
-            if let Some(Param::Ref(dim_ent)) = params.first() {
-                map.entry(*dim_ent).or_default().insert(ent);
-            }
+            map.entry(*dim_ent).or_default().insert(ent);
         }
     }
     map.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
@@ -768,19 +765,18 @@ fn collect_dim_representations(file: &P21File, graph: &PmiGraph) -> BTreeMap<u64
 fn collect_dim_tolerances(file: &P21File, graph: &PmiGraph) -> BTreeMap<u64, Vec<u64>> {
     let mut map: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (&ent, item) in &graph.items {
-        if item.kind == PmiKind::PlusMinus || item.types.iter().any(|t| t.as_str() == "PLUS_MINUS_TOLERANCE") {
-            if let Some(params) = part_params(item, &["PLUS_MINUS_TOLERANCE"]) {
-                if let Some(Param::Ref(dim_ent)) = params.get(1) {
-                    map.entry(*dim_ent).or_default().insert(ent);
-                }
-            }
+        if (item.kind == PmiKind::PlusMinus || item.types.iter().any(|t| t.as_str() == "PLUS_MINUS_TOLERANCE"))
+            && let Some(params) = part_params(item, &["PLUS_MINUS_TOLERANCE"])
+            && let Some(Param::Ref(dim_ent)) = params.get(1)
+        {
+            map.entry(*dim_ent).or_default().insert(ent);
         }
     }
     for (&ent, inst) in &file.data {
-        if let Some((_, params)) = inst.parts.iter().find(|(n, _)| n.as_str() == "PLUS_MINUS_TOLERANCE") {
-            if let Some(Param::Ref(dim_ent)) = params.get(1) {
-                map.entry(*dim_ent).or_default().insert(ent);
-            }
+        if let Some((_, params)) = inst.parts.iter().find(|(n, _)| n.as_str() == "PLUS_MINUS_TOLERANCE")
+            && let Some(Param::Ref(dim_ent)) = params.get(1)
+        {
+            map.entry(*dim_ent).or_default().insert(ent);
         }
     }
     map.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
@@ -981,37 +977,38 @@ fn parse_datum_reference_entries(
     let mut out = Vec::new();
     for r in base_refs {
         // Common datum via nested DATUM_REFERENCE_ELEMENT(s).
-        if let Some(sub) = graph.items.get(&r) {
-            if sub.class == PmiClass::Semantic && sub.kind == PmiKind::DatumReference {
-                let mut sub_entries = parse_datum_reference_entries(
-                    drf_ent,
-                    sub,
-                    file,
-                    graph,
-                    datums,
-                    datum_by_entity,
-                    feature_to_datum,
-                    depth + 1,
-                )?;
-                if sub_entries.is_empty() {
-                    return Err(UnsupportedItem {
-                        entity: drf_ent,
-                        kind: "datum_system".to_string(),
-                        cause: "empty_datum_base".to_string(),
-                        detail: format!("nested datum reference element #{r} resolved zero datums"),
-                    });
-                }
-                for entry in &mut sub_entries {
-                    for &m in &comp_modifiers {
-                        if !entry.modifiers.contains(&m) {
-                            entry.modifiers.push(m);
-                        }
-                    }
-                    entry.material_condition = validate_datum_modifiers(drf_ent, &entry.modifiers)?;
-                }
-                out.extend(sub_entries);
-                continue;
+        if let Some(sub) = graph.items.get(&r)
+            && sub.class == PmiClass::Semantic
+            && sub.kind == PmiKind::DatumReference
+        {
+            let mut sub_entries = parse_datum_reference_entries(
+                drf_ent,
+                sub,
+                file,
+                graph,
+                datums,
+                datum_by_entity,
+                feature_to_datum,
+                depth + 1,
+            )?;
+            if sub_entries.is_empty() {
+                return Err(UnsupportedItem {
+                    entity: drf_ent,
+                    kind: "datum_system".to_string(),
+                    cause: "empty_datum_base".to_string(),
+                    detail: format!("nested datum reference element #{r} resolved zero datums"),
+                });
             }
+            for entry in &mut sub_entries {
+                for &m in &comp_modifiers {
+                    if !entry.modifiers.contains(&m) {
+                        entry.modifiers.push(m);
+                    }
+                }
+                entry.material_condition = validate_datum_modifiers(drf_ent, &entry.modifiers)?;
+            }
+            out.extend(sub_entries);
+            continue;
         }
 
         let resolved_datum_ent =
@@ -1742,10 +1739,10 @@ fn validate_dimension_representation_in_file(
 
     // Locate the representation items list on REPRESENTATION or SHAPE_DIMENSION_REPRESENTATION.
     let items_list = shape_rep_inst.parts.iter().find_map(|(name, ps)| {
-        if matches!(name.as_str(), "SHAPE_DIMENSION_REPRESENTATION" | "REPRESENTATION") {
-            if let Some(Param::List(xs)) = ps.get(1) {
-                return Some(xs);
-            }
+        if matches!(name.as_str(), "SHAPE_DIMENSION_REPRESENTATION" | "REPRESENTATION")
+            && let Some(Param::List(xs)) = ps.get(1)
+        {
+            return Some(xs);
         }
         None
     });
@@ -1794,17 +1791,17 @@ fn validate_dimension_representation_in_file(
                 detail: format!("representation item #{meas_id} carries {pn}"),
             });
         }
-        if pn == "REPRESENTATION_ITEM" || pn.ends_with("_REPRESENTATION_ITEM") {
-            if let Some(Param::Str(s)) = part_params.first() {
-                let txt = s.to_untrusted().as_display().to_string();
-                if is_non_nominal_rep_item_name(&txt) {
-                    return Err(UnsupportedItem {
-                        entity: dim_ent,
-                        kind: kind.as_str().to_string(),
-                        cause: "non_nominal_dimension_representation".to_string(),
-                        detail: format!("representation item #{meas_id} is not a plain nominal value"),
-                    });
-                }
+        if (pn == "REPRESENTATION_ITEM" || pn.ends_with("_REPRESENTATION_ITEM"))
+            && let Some(Param::Str(s)) = part_params.first()
+        {
+            let txt = s.to_untrusted().as_display().to_string();
+            if is_non_nominal_rep_item_name(&txt) {
+                return Err(UnsupportedItem {
+                    entity: dim_ent,
+                    kind: kind.as_str().to_string(),
+                    cause: "non_nominal_dimension_representation".to_string(),
+                    detail: format!("representation item #{meas_id} is not a plain nominal value"),
+                });
             }
         }
     }
@@ -2195,10 +2192,10 @@ fn schedule_inspection_steps(
     for g in dependent_geoms {
         let seq = next_step_seq(&steps)?;
         let mut deps = Vec::new();
-        if let Some(drf_ent) = g.drf_entity {
-            if let Some(&dseq) = drf_step_seq.get(&drf_ent) {
-                deps.push(dseq);
-            }
+        if let Some(drf_ent) = g.drf_entity
+            && let Some(&dseq) = drf_step_seq.get(&drf_ent)
+        {
+            deps.push(dseq);
         }
         let drf_tag = g.drf_label.as_deref().map(|l| format!(" [{l}]")).unwrap_or_default();
         steps.push(InspectionStep {

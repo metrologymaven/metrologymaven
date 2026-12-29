@@ -357,12 +357,11 @@ fn last_name(t: &[Tok]) -> Option<String> {
             depth += 1;
         } else if tok.is(">") {
             depth = depth.saturating_sub(1);
-        } else if depth == 0 {
-            if let Some(id) = tok.ident() {
-                if !matches!(id, "dyn" | "mut" | "const") {
-                    name = Some(id.to_string());
-                }
-            }
+        } else if depth == 0
+            && let Some(id) = tok.ident()
+            && !matches!(id, "dyn" | "mut" | "const")
+        {
+            name = Some(id.to_string());
         }
     }
     name
@@ -412,20 +411,20 @@ pub fn scan_text(text: &str) -> Vec<String> {
                 }
                 k += 1;
             }
-            if let Some(f) = for_at {
-                if last_name(&t[j..f]).as_deref() == Some(TRAIT) {
-                    let mut e = f + 1;
-                    let mut d = 0usize;
-                    while e < t.len() && !t[e].is("{") && !t[e].is(";") && !(d == 0 && t[e].is("where")) {
-                        if t[e].is("<") {
-                            d += 1;
-                        } else if t[e].is(">") {
-                            d = d.saturating_sub(1);
-                        }
-                        e += 1;
+            if let Some(f) = for_at
+                && last_name(&t[j..f]).as_deref() == Some(TRAIT)
+            {
+                let mut e = f + 1;
+                let mut d = 0usize;
+                while e < t.len() && !t[e].is("{") && !t[e].is(";") && !(d == 0 && t[e].is("where")) {
+                    if t[e].is("<") {
+                        d += 1;
+                    } else if t[e].is(">") {
+                        d = d.saturating_sub(1);
                     }
-                    out.push(last_name(&t[f + 1..e]).unwrap_or_else(|| "?".to_string()));
+                    e += 1;
                 }
+                out.push(last_name(&t[f + 1..e]).unwrap_or_else(|| "?".to_string()));
             }
         }
         i += 1;

@@ -128,15 +128,15 @@ impl Cursor {
     /// Fills `out` with consecutive `u64` draws using 4-wide lockstep Philox4x32-10;
     /// bit-identical to calling [`Cursor::next_u64`] `out.len()` times.
     pub fn fill_u64(&mut self, out: &mut [u64]) {
-        let mut chunks = out.chunks_exact_mut(4);
-        for chunk in &mut chunks {
+        let (chunks, rem) = out.as_chunks_mut::<4>();
+        for chunk in chunks {
             let ws = block_4(self.addr.seed, self.addr.stream, self.index);
             self.index = self.index.wrapping_add(4);
             for k in 0..4 {
                 chunk[k] = (u64::from(ws[k][1]) << 32) | u64::from(ws[k][0]);
             }
         }
-        for slot in chunks.into_remainder() {
+        for slot in rem {
             *slot = self.next_u64();
         }
     }
@@ -149,8 +149,8 @@ impl Cursor {
     /// Fills `out` with consecutive `f64` draws in `[0, 1)` using 4-wide lockstep Philox4x32-10;
     /// bit-identical to calling [`Cursor::uniform_f64`] `out.len()` times.
     pub fn fill_uniform_f64(&mut self, out: &mut [f64]) {
-        let mut chunks = out.chunks_exact_mut(4);
-        for chunk in &mut chunks {
+        let (chunks, rem) = out.as_chunks_mut::<4>();
+        for chunk in chunks {
             let ws = block_4(self.addr.seed, self.addr.stream, self.index);
             self.index = self.index.wrapping_add(4);
             for k in 0..4 {
@@ -158,7 +158,7 @@ impl Cursor {
                 chunk[k] = (u >> 11) as f64 * TWO_POW_M53;
             }
         }
-        for slot in chunks.into_remainder() {
+        for slot in rem {
             *slot = self.uniform_f64();
         }
     }

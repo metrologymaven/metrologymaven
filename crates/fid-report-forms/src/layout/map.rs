@@ -546,10 +546,10 @@ impl FieldMap {
             if !seen.insert(id) {
                 return Err(LayoutError::DuplicateField { field_id: id.to_string() });
             }
-            if let Some(p) = prev {
-                if id < p {
-                    return Err(LayoutError::FieldMapInvalid("fields must be sorted ascending by field_id"));
-                }
+            if let Some(p) = prev
+                && id < p
+            {
+                return Err(LayoutError::FieldMapInvalid("fields must be sorted ascending by field_id"));
             }
             entry.validate()?;
             prev = Some(id);

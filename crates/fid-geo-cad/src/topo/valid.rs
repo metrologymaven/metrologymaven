@@ -400,10 +400,10 @@ fn open_loops(body: &Body, tol: f64, acc: &mut Acc) {
             };
             worst = larger(worst, d);
         }
-        if worst > tol {
-            if let Some(id) = loop_id(body, LoopIx::at(li)) {
-                acc.defect(Defect::OpenLoop { r#loop: id, gap_m: worst });
-            }
+        if worst > tol
+            && let Some(id) = loop_id(body, LoopIx::at(li))
+        {
+            acc.defect(Defect::OpenLoop { r#loop: id, gap_m: worst });
         }
     }
 }
@@ -652,7 +652,7 @@ fn flipped(body: &Body, pcurves: &Pcurves, fi: usize, ix: &TrimIndex) -> Result<
         .loops()
         .iter()
         .enumerate()
-        .filter(|(_, &l)| body.r#loop(l).is_some_and(|x| x.outer()))
+        .filter(|(_, l)| body.r#loop(**l).is_some_and(|x| x.outer()))
         .map(|(i, _)| i)
         .collect();
     let outer = match marked.as_slice() {
@@ -708,10 +708,10 @@ fn orientation(body: &Body, pcurves: &Pcurves, indexes: &[TrimIndex], acc: &mut 
         let xb = flips.get(fb.index()).copied().unwrap_or(Err("NoFace"));
         match (xa, xb) {
             (Ok(x), Ok(y)) => {
-                if x != y {
-                    if let Some(id) = id {
-                        acc.defect(Defect::InconsistentOrientation { edge: id });
-                    }
+                if x != y
+                    && let Some(id) = id
+                {
+                    acc.defect(Defect::InconsistentOrientation { edge: id });
                 }
             }
             // Never "agrees": the edge is unchecked, with the lesser reason code.
@@ -770,10 +770,10 @@ fn off_surface(body: &Body, tol: f64, acc: &mut Acc) {
             if !measured_all {
                 acc.skip(DefectKind::EdgeOffSurface, eid.clone(), "SurfaceInversion");
             }
-            if dev > tol {
-                if let (Some(e), Some(fid)) = (eid.clone(), face_id(body, f)) {
-                    acc.defect(Defect::EdgeOffSurface { edge: e, face: fid, deviation_m: dev });
-                }
+            if dev > tol
+                && let (Some(e), Some(fid)) = (eid.clone(), face_id(body, f))
+            {
+                acc.defect(Defect::EdgeOffSurface { edge: e, face: fid, deviation_m: dev });
             }
         }
     }
@@ -796,10 +796,10 @@ fn mismatches(body: &Body, tol: f64, acc: &mut Acc) {
             // A pcurve, curve or surface that cannot be evaluated disagrees without bound.
             Err(_) => f64::INFINITY,
         };
-        if d > tol {
-            if let Some(id) = id {
-                acc.defect(Defect::PcurveMismatch { coedge: id, deviation_m: d });
-            }
+        if d > tol
+            && let Some(id) = id
+        {
+            acc.defect(Defect::PcurveMismatch { coedge: id, deviation_m: d });
         }
     }
 }
@@ -808,10 +808,10 @@ fn mismatches(body: &Body, tol: f64, acc: &mut Acc) {
 
 fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
     for r in &pcurves.curves {
-        if let Err(PcurveError::PcurveFailed { coedge, best_deviation_m, reason }) = r {
-            if let Some(id) = coedge_id(body, *coedge) {
-                acc.defect(Defect::PcurveFailed { coedge: id, reason: *reason, best_deviation_m: *best_deviation_m });
-            }
+        if let Err(PcurveError::PcurveFailed { coedge, best_deviation_m, reason }) = r
+            && let Some(id) = coedge_id(body, *coedge)
+        {
+            acc.defect(Defect::PcurveFailed { coedge: id, reason: *reason, best_deviation_m: *best_deviation_m });
         }
     }
     for w in &pcurves.windings {
@@ -819,10 +819,10 @@ fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
         let Some(face) = body.r#loop(*r#loop).map(|l| l.face()) else { continue };
         let doubly = pcurves.charts.get(face.index()).is_some_and(|c| c.period_u.is_some() && c.period_v.is_some());
         let more_than_once = periods.iter().any(|p| p.unsigned_abs() > 1);
-        if doubly || more_than_once {
-            if let Some(id) = loop_id(body, *r#loop) {
-                acc.defect(Defect::SeamWinding { r#loop: id, periods: *periods });
-            }
+        if (doubly || more_than_once)
+            && let Some(id) = loop_id(body, *r#loop)
+        {
+            acc.defect(Defect::SeamWinding { r#loop: id, periods: *periods });
         }
     }
 }

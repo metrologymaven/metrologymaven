@@ -80,12 +80,12 @@ fn parse_section(text: &str, section: &str) -> Vec<BTreeMap<String, String>> {
             }
             continue;
         }
-        if let Some(map) = cur.as_mut() {
-            if let Some((k, v)) = t.split_once(": ") {
-                let key = k.trim_matches('"').to_string();
-                let val = v.trim_end_matches(',').trim_matches('"').to_string();
-                map.insert(key, val);
-            }
+        if let Some(map) = cur.as_mut()
+            && let Some((k, v)) = t.split_once(": ")
+        {
+            let key = k.trim_matches('"').to_string();
+            let val = v.trim_end_matches(',').trim_matches('"').to_string();
+            map.insert(key, val);
         }
     }
     out

@@ -936,10 +936,10 @@ impl<'a> Scan<'a> {
         self.mark_attributes();
         let leaves = self.collect_uses();
         for l in &leaves {
-            if let Some(b) = &l.binding {
-                if !l.segs.is_empty() {
-                    self.aliases.entry(b.clone()).or_default().push(l.segs.clone());
-                }
+            if let Some(b) = &l.binding
+                && !l.segs.is_empty()
+            {
+                self.aliases.entry(b.clone()).or_default().push(l.segs.clone());
             }
         }
         self.collect_type_aliases();
@@ -1691,10 +1691,11 @@ impl<'a> Scan<'a> {
         if name == "derive" {
             if let Some((open, close)) = group {
                 for k in open + 1..close {
-                    if let Some(d) = self.ident(k) {
-                        if !self.is(k + 1, &Kind::PathSep) && !BUILTIN_DERIVES.contains(&d) {
-                            self.hit(k, &Rule::Parse, format!("derive macro `{d}`: proc-macro item input"));
-                        }
+                    if let Some(d) = self.ident(k)
+                        && !self.is(k + 1, &Kind::PathSep)
+                        && !BUILTIN_DERIVES.contains(&d)
+                    {
+                        self.hit(k, &Rule::Parse, format!("derive macro `{d}`: proc-macro item input"));
                     }
                 }
             }
@@ -1756,10 +1757,10 @@ impl<'a> Scan<'a> {
         let mut in_args = vec![false; n];
         let mut in_template = vec![false; n];
         for i in 0..n {
-            if self.keyword(i, "mod") {
-                if let Some(name) = self.ident(i + 1) {
-                    self.check_facade_shadow(i + 1, name);
-                }
+            if self.keyword(i, "mod")
+                && let Some(name) = self.ident(i + 1)
+            {
+                self.check_facade_shadow(i + 1, name);
             }
             if self.ident(i).is_some() && self.is(i + 1, &Kind::Bang) && matches!(self.kind(i + 2), Some(Kind::Open(_)))
             {
@@ -1811,11 +1812,11 @@ impl<'a> Scan<'a> {
             } else {
                 None
             };
-            if let Some((from, to)) = body {
-                if matches!(self.kind(from), Some(Kind::Open(_))) {
-                    for b in in_template.iter_mut().take(to.min(n)).skip(from + 1) {
-                        *b = true;
-                    }
+            if let Some((from, to)) = body
+                && matches!(self.kind(from), Some(Kind::Open(_)))
+            {
+                for b in in_template.iter_mut().take(to.min(n)).skip(from + 1) {
+                    *b = true;
                 }
             }
         }
@@ -1932,10 +1933,10 @@ impl<'a> Scan<'a> {
             if is_libm_name(name) {
                 self.libm(i, format!("`<…>::{name}` (float transcendental)"));
             }
-            if let Some(rule) = other_call_rule(name) {
-                if !self.qualified_int(i - 2) {
-                    self.hit(i, rule, format!("`<…>::{name}`"));
-                }
+            if let Some(rule) = other_call_rule(name)
+                && !self.qualified_int(i - 2)
+            {
+                self.hit(i, rule, format!("`<…>::{name}`"));
             }
         }
         if self.is(i + 1, &Kind::Bang) && matches!(self.kind(i + 2), Some(Kind::Open(_))) {
@@ -2013,10 +2014,10 @@ impl<'a> Scan<'a> {
         else {
             return None;
         };
-        if let Some(c) = close {
-            if c != i + 1 {
-                return None;
-            }
+        if let Some(c) = close
+            && c != i + 1
+        {
+            return None;
         }
         if !text.ends_with(".rs") || !valid_relpath(text) {
             return None;

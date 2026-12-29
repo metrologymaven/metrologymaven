@@ -280,10 +280,10 @@ fn reals_are_correctly_rounded_and_keep_their_lexeme() {
     assert_eq!(got[10].1, "1.e5");
     // A caller-supplied lexeme that does not match the value is not printed.
     let mut f = file.clone();
-    if let Some(inst) = f.data.get_mut(&1) {
-        if let Param::List(xs) = &mut inst.parts[0].1[0] {
-            xs[0] = Param::Real(2.0, fid_io_step::Lexeme::new("3."));
-        }
+    if let Some(inst) = f.data.get_mut(&1)
+        && let Param::List(xs) = &mut inst.parts[0].1[0]
+    {
+        xs[0] = Param::Real(2.0, fid_io_step::Lexeme::new("3."));
     }
     assert!(print(&f).unwrap().contains("REALS((2.,"));
 }

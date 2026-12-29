@@ -224,7 +224,7 @@ fn load_row(
         for slot in dst.iter_mut().take(n) {
             *slot = 0.0;
         }
-        if off % 2 == 0 {
+        if off.is_multiple_of(2) {
             dst[j] = 1.0;
             upper.get(j).copied()
         } else {
@@ -667,7 +667,7 @@ fn verify_basis_solution(
         } else {
             let off = r - m;
             let j = off / 2;
-            let (sr, box_scale) = if off % 2 == 0 {
+            let (sr, box_scale) = if off.is_multiple_of(2) {
                 (upper[j] - x_final[j], larger_f64(upper[j].abs(), x_final[j].abs()))
             } else {
                 (x_final[j] - lower[j], larger_f64(lower[j].abs(), x_final[j].abs()))
@@ -899,10 +899,8 @@ pub(crate) fn solve_boxed_lp_warm(
                 }
             }
         }
-        if valid {
-            if let Some(res) = verify_basis_solution(&mat, q, b, lower, upper, m, n, q_inf, wb, 0) {
-                return Some(res);
-            }
+        if valid && let Some(res) = verify_basis_solution(&mat, q, b, lower, upper, m, n, q_inf, wb, 0) {
+            return Some(res);
         }
     }
 

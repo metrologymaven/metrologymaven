@@ -785,10 +785,10 @@ pub(crate) fn check_agent_branch_with_sid(
             if route.coedited {
                 return Err(invariant("agent_coedited cannot be set on an agent branch"));
             }
-            if let Some((ref client, n)) = route.create_agent_branch {
-                if n == 0 || name.as_str() != format!("{AGENT_PREFIX}{client}/{n}") {
-                    return Err(invariant("create_agent_branch does not match routed agent branch name"));
-                }
+            if let Some((ref client, n)) = route.create_agent_branch
+                && (n == 0 || name.as_str() != format!("{AGENT_PREFIX}{client}/{n}"))
+            {
+                return Err(invariant("create_agent_branch does not match routed agent branch name"));
             }
         }
     } else if route.coedited || route.create_agent_branch.is_some() {
@@ -1424,20 +1424,20 @@ impl BusHandle {
         // W3 release protection of `main` (`CORE.JRN.BR.NAME` REQ-006 / AC-4): evaluated
         // strictly under `commit_lock` against authoritative `self.branches` so a concurrent
         // `journal.protect_branch@1` on another branch cannot race into a duplicate event.
-        if let DraftBody::Command(ref mut cmd) = draft.body {
-            if cmd.class == SideEffect::W3 && branch == MAIN {
-                if let Some(ref state) = self.branches {
-                    let table = state.branches()?;
-                    if let Some(be) = release_protection(&table, branch, cmd.class, &cmd.id) {
-                        let ev = Event::new(EventType::new(be.type_id())?, be.body());
-                        if cmd.event_sources.is_empty() && !cmd.events.is_empty() {
-                            cmd.event_sources = vec![EventSource::Handler; cmd.events.len()];
-                        }
-                        cmd.events.push(ev.to_value());
-                        cmd.event_sources.push(EventSource::BusRelease);
-                        events.push(ev);
-                    }
+        if let DraftBody::Command(ref mut cmd) = draft.body
+            && cmd.class == SideEffect::W3
+            && branch == MAIN
+            && let Some(ref state) = self.branches
+        {
+            let table = state.branches()?;
+            if let Some(be) = release_protection(&table, branch, cmd.class, &cmd.id) {
+                let ev = Event::new(EventType::new(be.type_id())?, be.body());
+                if cmd.event_sources.is_empty() && !cmd.events.is_empty() {
+                    cmd.event_sources = vec![EventSource::Handler; cmd.events.len()];
                 }
+                cmd.events.push(ev.to_value());
+                cmd.event_sources.push(EventSource::BusRelease);
+                events.push(ev);
             }
         }
         if let Some(moved) = head_move::move_of(events, branch)? {
@@ -2031,12 +2031,13 @@ impl Bus {
         if inv.dry_run {
             if let Some(ref t) = target {
                 self.handle.refuse_if_poisoned()?;
-                if def.side_effect == SideEffect::W3 && t.branch.as_str() == MAIN {
-                    if let Some(ref state) = self.handle.branches {
-                        let table = state.branches()?;
-                        if let Some(be) = release_protection(&table, &t.branch, def.side_effect, &def.id) {
-                            events.push(Event::new(EventType::new(be.type_id())?, be.body()));
-                        }
+                if def.side_effect == SideEffect::W3
+                    && t.branch.as_str() == MAIN
+                    && let Some(ref state) = self.handle.branches
+                {
+                    let table = state.branches()?;
+                    if let Some(be) = release_protection(&table, &t.branch, def.side_effect, &def.id) {
+                        events.push(Event::new(EventType::new(be.type_id())?, be.body()));
                     }
                 }
             }

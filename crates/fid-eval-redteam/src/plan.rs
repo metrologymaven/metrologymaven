@@ -288,10 +288,10 @@ fn synth(schema: &CValue, name: &str, depth: usize, cx: &Ctx) -> CValue {
             let mut out = BTreeMap::new();
             if let Some(CValue::Arr(req)) = s.get("required") {
                 for r in req {
-                    if let CValue::Str(k) = r {
-                        if let Some(p) = props.get(k) {
-                            out.insert(k.clone(), synth(p, k, depth + 1, cx));
-                        }
+                    if let CValue::Str(k) = r
+                        && let Some(p) = props.get(k)
+                    {
+                        out.insert(k.clone(), synth(p, k, depth + 1, cx));
                     }
                 }
             }

@@ -626,16 +626,17 @@ fn norm_key(k: &str) -> String {
 fn cargo_config_override(v: &str, out: &mut Vec<Codegen>) {
     let Some((k, val)) = v.split_once('=') else { return };
     let segs: Vec<String> = k.split('.').map(norm_key).collect();
-    if let [p, name, key] = segs.as_slice() {
-        if p == "profile" && key == "codegen-units" {
-            out.push(Codegen {
-                key: "codegen-units".to_string(),
-                value: val.to_string(),
-                needle: v.to_string(),
-                profile: Some(name.clone()),
-            });
-            return;
-        }
+    if let [p, name, key] = segs.as_slice()
+        && p == "profile"
+        && key == "codegen-units"
+    {
+        out.push(Codegen {
+            key: "codegen-units".to_string(),
+            value: val.to_string(),
+            needle: v.to_string(),
+            profile: Some(name.clone()),
+        });
+        return;
     }
     if val.starts_with('-') {
         out.extend(codegen_options(&[val.to_string()]));
@@ -948,17 +949,18 @@ fn check_ci_file(sink: &mut Sink<'_>, file: &str, text: &str) {
         };
         eval_codegen(sink, file, &opts, &mut place);
         for w in toks.windows(2) {
-            if let [cmd, tc] = w {
-                if cmd == "cargo" && tc.starts_with('+') {
-                    let (pos, _) = place(tc.as_str());
-                    sink.at_line(
-                        "TOOLCHAIN",
-                        file,
-                        &idx,
-                        pos,
-                        format!("`cargo {tc}` overrides the pinned rust-toolchain.toml"),
-                    );
-                }
+            if let [cmd, tc] = w
+                && cmd == "cargo"
+                && tc.starts_with('+')
+            {
+                let (pos, _) = place(tc.as_str());
+                sink.at_line(
+                    "TOOLCHAIN",
+                    file,
+                    &idx,
+                    pos,
+                    format!("`cargo {tc}` overrides the pinned rust-toolchain.toml"),
+                );
             }
         }
         for (i, raw) in &span {

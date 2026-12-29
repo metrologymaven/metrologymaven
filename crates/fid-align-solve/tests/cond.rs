@@ -147,10 +147,10 @@ struct Geometry {
     rows: Vec<[f64; 6]>,
 }
 
-fn build(count: usize, mut gen: impl FnMut() -> Sample) -> Geometry {
+fn build(count: usize, mut next_sample: impl FnMut() -> Sample) -> Geometry {
     let (mut points, mut rows) = (Vec::new(), Vec::new());
     for _ in 0..count {
-        let (p, n) = gen();
+        let (p, n) = next_sample();
         points.push(p);
         rows.push(full_row(p, n));
     }

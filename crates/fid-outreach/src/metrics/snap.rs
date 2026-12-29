@@ -211,7 +211,7 @@ pub struct UtcStamp {
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -965,10 +965,10 @@ fn re_extract_value(metric: &Metric, record: &SnapshotRecord, raw_bytes: &[u8]) 
             }
             // When the raw response is structured JSON with a top-level "count" field (as written
             // by OUTR.COMM.METRIC.COLLECT), verify it matches; otherwise use the stored count.
-            if let Ok(RawJson::Obj(map)) = parse_raw_json(raw_bytes, MAX_RAW_BYTES) {
-                if let Some(v) = map.get("count") {
-                    return raw_json_to_u64(v, "/count");
-                }
+            if let Ok(RawJson::Obj(map)) = parse_raw_json(raw_bytes, MAX_RAW_BYTES)
+                && let Some(v) = map.get("count")
+            {
+                return raw_json_to_u64(v, "/count");
             }
             Ok(record.value)
         }
@@ -1318,10 +1318,11 @@ impl JsonParser<'_> {
             }
         }
         let slice = self.text.get(start..self.pos).ok_or_else(|| "invalid UTF-8 boundary".to_string())?;
-        if !negative && !has_frac_or_exp {
-            if let Ok(n) = slice.parse::<u64>() {
-                return Ok(RawJson::UInt(n));
-            }
+        if !negative
+            && !has_frac_or_exp
+            && let Ok(n) = slice.parse::<u64>()
+        {
+            return Ok(RawJson::UInt(n));
         }
         Ok(RawJson::OtherNumber)
     }

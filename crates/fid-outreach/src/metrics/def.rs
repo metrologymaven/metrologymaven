@@ -648,10 +648,10 @@ fn check_source(
         }
         other => other,
     };
-    if cx.findings.len() == before {
-        if let (Some(id), Ok(url), Ok(public_basis)) = (new_id.clone(), url, basis) {
-            report.sources.push(Source { id, url, public_basis });
-        }
+    if cx.findings.len() == before
+        && let (Some(id), Ok(url), Ok(public_basis)) = (new_id.clone(), url, basis)
+    {
+        report.sources.push(Source { id, url, public_basis });
     }
     new_id
 }
@@ -737,12 +737,11 @@ fn check_metric(
         }
     };
     // Person-level data guard (see PERSON_TERMS).
-    if let Some(sel) = &selector {
-        if let Some(term) = person_term(sel) {
-            if !is_top_level_count(sel) {
-                cx.push(Code::PersonData, Some(&format!("selector {term}")));
-            }
-        }
+    if let Some(sel) = &selector
+        && let Some(term) = person_term(sel)
+        && !is_top_level_count(sel)
+    {
+        cx.push(Code::PersonData, Some(&format!("selector {term}")));
     }
     if let (Some(src), Some(sources)) = (&source, sources) {
         match sources.get(src) {
@@ -762,12 +761,11 @@ fn check_metric(
         }
         other => other,
     };
-    if cx.findings.len() == before {
-        if let (Some(id), Some(title), Some(source), Some(method), Some(unit), Some(aggregation), Some(biases)) =
+    if cx.findings.len() == before
+        && let (Some(id), Some(title), Some(source), Some(method), Some(unit), Some(aggregation), Some(biases)) =
             (new_id.clone(), title, source, method, unit, aggregation, biases)
-        {
-            report.metrics.push(Metric { id, title, source, method, selector, unit, aggregation, biases });
-        }
+    {
+        report.metrics.push(Metric { id, title, source, method, selector, unit, aggregation, biases });
     }
     new_id
 }

@@ -1335,15 +1335,16 @@ pub fn write_ply(
                 }
             }
         }
-        if include_normals && opts.precision == PlyExportPrecision::Float {
-            if let Some(ncols) = &attrs.normal {
-                let idx = usize::try_from(i).unwrap_or(usize::MAX);
-                for col in ncols {
-                    if let Some(&c) = col.get(idx) {
-                        if !(c as f32).is_finite() {
-                            return Err(IoError::Malformed { at: Position::byte(0), reason: "non_finite_coordinate" });
-                        }
-                    }
+        if include_normals
+            && opts.precision == PlyExportPrecision::Float
+            && let Some(ncols) = &attrs.normal
+        {
+            let idx = usize::try_from(i).unwrap_or(usize::MAX);
+            for col in ncols {
+                if let Some(&c) = col.get(idx)
+                    && !(c as f32).is_finite()
+                {
+                    return Err(IoError::Malformed { at: Position::byte(0), reason: "non_finite_coordinate" });
                 }
             }
         }
@@ -1377,23 +1378,21 @@ pub fn write_ply(
                         }
                     }
                 }
-                if include_normals {
-                    if let Some(ncols) = &attrs.normal {
-                        let n = [
-                            ncols[0].get(idx).copied().unwrap_or(0.0),
-                            ncols[1].get(idx).copied().unwrap_or(0.0),
-                            ncols[2].get(idx).copied().unwrap_or(0.0),
-                        ];
-                        match opts.precision {
-                            PlyExportPrecision::Double => {
-                                for c in n {
-                                    buf.extend_from_slice(&c.to_le_bytes());
-                                }
+                if include_normals && let Some(ncols) = &attrs.normal {
+                    let n = [
+                        ncols[0].get(idx).copied().unwrap_or(0.0),
+                        ncols[1].get(idx).copied().unwrap_or(0.0),
+                        ncols[2].get(idx).copied().unwrap_or(0.0),
+                    ];
+                    match opts.precision {
+                        PlyExportPrecision::Double => {
+                            for c in n {
+                                buf.extend_from_slice(&c.to_le_bytes());
                             }
-                            PlyExportPrecision::Float => {
-                                for c in n {
-                                    buf.extend_from_slice(&(c as f32).to_le_bytes());
-                                }
+                        }
+                        PlyExportPrecision::Float => {
+                            for c in n {
+                                buf.extend_from_slice(&(c as f32).to_le_bytes());
                             }
                         }
                     }
@@ -1401,11 +1400,9 @@ pub fn write_ply(
                 for (_, col, _) in &custom_cols {
                     write_custom_bin_le(col, idx, &mut buf);
                 }
-                if include_colour {
-                    if let Some(ccol) = &attrs.colour {
-                        let rgb = ccol.get(idx).copied().unwrap_or([0, 0, 0]);
-                        buf.extend_from_slice(&rgb);
-                    }
+                if include_colour && let Some(ccol) = &attrs.colour {
+                    let rgb = ccol.get(idx).copied().unwrap_or([0, 0, 0]);
+                    buf.extend_from_slice(&rgb);
                 }
                 if buf.len() >= 60 * 1024 {
                     sink.write_bytes(&buf)?;
@@ -1450,26 +1447,24 @@ pub fn write_ply(
                         let _ = write!(out, "{} {} {}", p[0] as f32, p[1] as f32, p[2] as f32);
                     }
                 }
-                if include_normals {
-                    if let Some(ncols) = &attrs.normal {
-                        let n = [
-                            ncols[0].get(idx).copied().unwrap_or(0.0),
-                            ncols[1].get(idx).copied().unwrap_or(0.0),
-                            ncols[2].get(idx).copied().unwrap_or(0.0),
-                        ];
-                        match opts.precision {
-                            PlyExportPrecision::Double => {
-                                let _ = write!(
-                                    out,
-                                    " {} {} {}",
-                                    format_shortest_f64(n[0]),
-                                    format_shortest_f64(n[1]),
-                                    format_shortest_f64(n[2])
-                                );
-                            }
-                            PlyExportPrecision::Float => {
-                                let _ = write!(out, " {} {} {}", n[0] as f32, n[1] as f32, n[2] as f32);
-                            }
+                if include_normals && let Some(ncols) = &attrs.normal {
+                    let n = [
+                        ncols[0].get(idx).copied().unwrap_or(0.0),
+                        ncols[1].get(idx).copied().unwrap_or(0.0),
+                        ncols[2].get(idx).copied().unwrap_or(0.0),
+                    ];
+                    match opts.precision {
+                        PlyExportPrecision::Double => {
+                            let _ = write!(
+                                out,
+                                " {} {} {}",
+                                format_shortest_f64(n[0]),
+                                format_shortest_f64(n[1]),
+                                format_shortest_f64(n[2])
+                            );
+                        }
+                        PlyExportPrecision::Float => {
+                            let _ = write!(out, " {} {} {}", n[0] as f32, n[1] as f32, n[2] as f32);
                         }
                     }
                 }
@@ -1477,11 +1472,9 @@ pub fn write_ply(
                     out.push(' ');
                     write_custom_ascii(col, idx, &mut out);
                 }
-                if include_colour {
-                    if let Some(ccol) = &attrs.colour {
-                        let rgb = ccol.get(idx).copied().unwrap_or([0, 0, 0]);
-                        let _ = write!(out, " {} {} {}", rgb[0], rgb[1], rgb[2]);
-                    }
+                if include_colour && let Some(ccol) = &attrs.colour {
+                    let rgb = ccol.get(idx).copied().unwrap_or([0, 0, 0]);
+                    let _ = write!(out, " {} {} {}", rgb[0], rgb[1], rgb[2]);
                 }
                 out.push('\n');
                 if out.len() >= 60 * 1024 {
@@ -1815,15 +1808,15 @@ impl Reader for PlyReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, counts.vertices);
         }
-        if counts.faces > 0 {
-            if let Ok(tn) = TypeName::new("mesh.face") {
-                report.count(&tn, counts.faces);
-            }
+        if counts.faces > 0
+            && let Ok(tn) = TypeName::new("mesh.face")
+        {
+            report.count(&tn, counts.faces);
         }
-        if decoded.triangulated_faces > 0 {
-            if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
-                report.count(&tn, decoded.triangulated_faces);
-            }
+        if decoded.triangulated_faces > 0
+            && let Ok(tn) = TypeName::new("mesh.triangulated_face")
+        {
+            report.count(&tn, decoded.triangulated_faces);
         }
         // REQ-006: report skipped non-vertex/face elements with counts.
         for (el_name, count) in &decoded.dropped_elements {

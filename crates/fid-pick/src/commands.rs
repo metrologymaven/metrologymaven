@@ -33,10 +33,11 @@ fn text(v: Option<&V>) -> Result<&str, Error> {
     }
 }
 fn number(v: Option<&V>) -> Result<u32, Error> {
-    if let Some(V::Num(n)) = v {
-        if n.fract() == 0. && (0.0..=u32::MAX as f64).contains(n) {
-            return Ok(*n as u32);
-        }
+    if let Some(V::Num(n)) = v
+        && n.fract() == 0.
+        && (0.0..=u32::MAX as f64).contains(n)
+    {
+        return Ok(*n as u32);
     }
     Err(Error::InvalidParams)
 }
@@ -58,10 +59,10 @@ impl Session {
         let view = text(key(p, "view"))?;
         match tool {
             "view_pick_point" => {
-                if let Some(snap) = key(p, "snap") {
-                    if !text(Some(snap))?.eq_ignore_ascii_case("none") {
-                        return Err(Error::UnsupportedSnap);
-                    }
+                if let Some(snap) = key(p, "snap")
+                    && !text(Some(snap))?.eq_ignore_ascii_case("none")
+                {
+                    return Err(Error::UnsupportedSnap);
                 }
                 let area = match key(p, "neighbourhood") {
                     None => Neighbourhood::One,

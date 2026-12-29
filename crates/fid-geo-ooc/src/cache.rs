@@ -347,10 +347,10 @@ impl ChunkCache {
             }
             // The entry's length must be the format size of its count, so the reservation
             // (resident cost from the count, plus the length) covers the decoded columns.
-            if let Some(size) = chunk_bytes(channels, e.count) {
-                if size != e.bytes {
-                    return Err(chunk_fault(Fault::WrongSize { expected: size, found: e.bytes }));
-                }
+            if let Some(size) = chunk_bytes(channels, e.count)
+                && size != e.bytes
+            {
+                return Err(chunk_fault(Fault::WrongSize { expected: size, found: e.bytes }));
             }
             let pinned = st.stats.pinned_bytes;
             let need = match need {
@@ -358,7 +358,7 @@ impl ChunkCache {
                 n => return Err(OocError::CacheExhausted { needed: n.unwrap_or(u64::MAX), pinned }),
             };
             let busy = pinned.checked_add(st.stats.in_flight_bytes).and_then(|t| t.checked_add(need));
-            if st.stats.in_flight_bytes > 0 && busy.map_or(true, |t| t > st.stats.budget) {
+            if st.stats.in_flight_bytes > 0 && busy.is_none_or(|t| t > st.stats.budget) {
                 // Only other threads' loads in flight stand in the way; they finish
                 // without waiting for anything.
                 st = self.loaded.wait(st).unwrap_or_else(PoisonError::into_inner);
@@ -471,14 +471,14 @@ impl ChunkCache {
     fn unpin(&self, key: &[u8; 32]) {
         let mut st = self.lock();
         let State { resident, lru, stats, .. } = &mut *st;
-        if let Some(ent) = resident.get_mut(key) {
-            if ent.pins > 0 {
-                ent.pins -= 1;
-                if ent.pins == 0 {
-                    stats.pinned_bytes = stats.pinned_bytes.saturating_sub(ent.cost);
-                    stats.pinned_chunks = stats.pinned_chunks.saturating_sub(1);
-                    lru.insert((ent.stamp, *key));
-                }
+        if let Some(ent) = resident.get_mut(key)
+            && ent.pins > 0
+        {
+            ent.pins -= 1;
+            if ent.pins == 0 {
+                stats.pinned_bytes = stats.pinned_bytes.saturating_sub(ent.cost);
+                stats.pinned_chunks = stats.pinned_chunks.saturating_sub(1);
+                lru.insert((ent.stamp, *key));
             }
         }
     }

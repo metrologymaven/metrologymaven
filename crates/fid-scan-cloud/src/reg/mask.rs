@@ -47,10 +47,11 @@ impl Bitmask {
         reserve(&mut words, n)?;
         words.resize(n, if value { u64::MAX } else { 0 });
         let tail = len % 64;
-        if value && tail != 0 {
-            if let Some(last) = words.last_mut() {
-                *last = (1u64 << tail) - 1;
-            }
+        if value
+            && tail != 0
+            && let Some(last) = words.last_mut()
+        {
+            *last = (1u64 << tail) - 1;
         }
         Ok(Bitmask { words, len })
     }

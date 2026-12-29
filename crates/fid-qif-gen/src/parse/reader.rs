@@ -1443,13 +1443,10 @@ fn parse_occurs(el: &Element, pos: &Pos) -> Result<Occurs, ParseError> {
         }
         None => MaxOccurs::Bounded(1),
     };
-    if let MaxOccurs::Bounded(m) = max {
-        if min > m {
-            return Err(ParseError::Malformed {
-                detail: "min_occurs_exceeds_max_occurs".to_string(),
-                pos: pos.clone(),
-            });
-        }
+    if let MaxOccurs::Bounded(m) = max
+        && min > m
+    {
+        return Err(ParseError::Malformed { detail: "min_occurs_exceeds_max_occurs".to_string(), pos: pos.clone() });
     }
     Ok(Occurs { min, max })
 }

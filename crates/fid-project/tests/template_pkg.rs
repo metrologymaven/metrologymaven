@@ -359,20 +359,20 @@ fn schema_validation_rejects_bad_manifests_without_reading_blobs() {
     // Element reserved type `project.foo` and orphan group.
     assert_validation(
         mutate(&|m| {
-            if let Some(CValue::Arr(els)) = m.get_mut("elements") {
-                if let CValue::Obj(e0) = &mut els[0] {
-                    e0.insert("type".into(), CValue::Str("project.internal".into()));
-                }
+            if let Some(CValue::Arr(els)) = m.get_mut("elements")
+                && let CValue::Obj(e0) = &mut els[0]
+            {
+                e0.insert("type".into(), CValue::Str("project.internal".into()));
             }
         }),
         "reserved project.* type",
     );
     assert_validation(
         mutate(&|m| {
-            if let Some(CValue::Arr(els)) = m.get_mut("elements") {
-                if let CValue::Obj(e0) = &mut els[0] {
-                    e0.insert("group".into(), CValue::Str("01900000-0000-7000-8000-000000009999".into()));
-                }
+            if let Some(CValue::Arr(els)) = m.get_mut("elements")
+                && let CValue::Obj(e0) = &mut els[0]
+            {
+                e0.insert("group".into(), CValue::Str("01900000-0000-7000-8000-000000009999".into()));
             }
         }),
         "orphan element group",
@@ -822,10 +822,10 @@ fn load_limits_clamped_enforces_all_ceilings_and_depth_32_boundary() {
     // 2) `elements[0].parameters`: root (1) -> elements arr (2) -> elem obj (3) -> params obj (4) -> 28 arrays = 32; 29 = 33.
     let build_param_depth = |levels: usize| -> Vec<u8> {
         let mut m = good_manifest_obj();
-        if let Some(CValue::Arr(els)) = m.get_mut("elements") {
-            if let CValue::Obj(e0) = &mut els[0] {
-                e0.insert("parameters".into(), CValue::Obj(BTreeMap::from([("nest".into(), nested_arrays(levels))])));
-            }
+        if let Some(CValue::Arr(els)) = m.get_mut("elements")
+            && let CValue::Obj(e0) = &mut els[0]
+        {
+            e0.insert("parameters".into(), CValue::Obj(BTreeMap::from([("nest".into(), nested_arrays(levels))])));
         }
         to_canonical_bytes(&CValue::Obj(m)).unwrap()
     };
@@ -949,40 +949,40 @@ fn strict_uuid_validation_rejects_uppercase_nil_max_and_case_collisions() {
     // 1) Uppercase group.id
     {
         let mut m = good_manifest_obj();
-        if let Some(CValue::Arr(groups)) = m.get_mut("groups") {
-            if let CValue::Obj(g0) = &mut groups[0] {
-                g0.insert("id".into(), CValue::Str(grp0_upper.clone()));
-            }
+        if let Some(CValue::Arr(groups)) = m.get_mut("groups")
+            && let CValue::Obj(g0) = &mut groups[0]
+        {
+            g0.insert("id".into(), CValue::Str(grp0_upper.clone()));
         }
         assert_val_both(CValue::Obj(m), "uppercase groups[0].id");
     }
     // 2) Uppercase group.parent
     {
         let mut m = good_manifest_obj();
-        if let Some(CValue::Arr(groups)) = m.get_mut("groups") {
-            if let CValue::Obj(g1) = &mut groups[1] {
-                g1.insert("parent".into(), CValue::Str(grp0_upper.clone()));
-            }
+        if let Some(CValue::Arr(groups)) = m.get_mut("groups")
+            && let CValue::Obj(g1) = &mut groups[1]
+        {
+            g1.insert("parent".into(), CValue::Str(grp0_upper.clone()));
         }
         assert_val_both(CValue::Obj(m), "uppercase groups[1].parent");
     }
     // 3) Uppercase element.id
     {
         let mut m = good_manifest_obj();
-        if let Some(CValue::Arr(els)) = m.get_mut("elements") {
-            if let CValue::Obj(e0) = &mut els[0] {
-                e0.insert("id".into(), CValue::Str(elem0_upper.clone()));
-            }
+        if let Some(CValue::Arr(els)) = m.get_mut("elements")
+            && let CValue::Obj(e0) = &mut els[0]
+        {
+            e0.insert("id".into(), CValue::Str(elem0_upper.clone()));
         }
         assert_val_both(CValue::Obj(m), "uppercase elements[0].id");
     }
     // 4) Uppercase element.group
     {
         let mut m = good_manifest_obj();
-        if let Some(CValue::Arr(els)) = m.get_mut("elements") {
-            if let CValue::Obj(e0) = &mut els[0] {
-                e0.insert("group".into(), CValue::Str(grp1_upper));
-            }
+        if let Some(CValue::Arr(els)) = m.get_mut("elements")
+            && let CValue::Obj(e0) = &mut els[0]
+        {
+            e0.insert("group".into(), CValue::Str(grp1_upper));
         }
         assert_val_both(CValue::Obj(m), "uppercase elements[0].group");
     }

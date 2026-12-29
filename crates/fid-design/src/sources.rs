@@ -170,10 +170,10 @@ pub fn valid_ux_node_id(s: &str) -> bool {
     if !segs.iter().all(|seg| seg_ok(seg)) {
         return false;
     }
-    if let Some(sub) = segs.get(1) {
-        if !UX_SUBSYSTEMS.contains(sub) {
-            return false;
-        }
+    if let Some(sub) = segs.get(1)
+        && !UX_SUBSYSTEMS.contains(sub)
+    {
+        return false;
     }
     true
 }
@@ -505,14 +505,14 @@ impl CheckCtx<'_> {
                             let bytes = read_bytes(&root.join(path), MAX_EXPORT_BYTES)?;
                             *exports_checked += 1;
                             let have = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
-                            if let Some(want) = want_digest {
-                                if have.as_str() != want {
-                                    f.push(Finding::new(
-                                        EXPORT_DIGEST,
-                                        subj,
-                                        format!("export `{path}` digest differs (expected {want}, got {have})"),
-                                    ));
-                                }
+                            if let Some(want) = want_digest
+                                && have.as_str() != want
+                            {
+                                f.push(Finding::new(
+                                    EXPORT_DIGEST,
+                                    subj,
+                                    format!("export `{path}` digest differs (expected {want}, got {have})"),
+                                ));
                             }
                         }
                     }

@@ -488,10 +488,10 @@ impl SectionDef {
     /// A definition in `frame`. A `FromElement` whose recorded element frame differs is
     /// refused ([`Reason::FrameMismatch`]).
     pub fn new(frame: FrameId, kind: SectionKind) -> Result<SectionDef, SectError> {
-        if let SectionKind::FromElement(f) = &kind {
-            if f.frame != frame {
-                return Err(Reason::FrameMismatch { definition: frame, element: f.frame }.into());
-            }
+        if let SectionKind::FromElement(f) = &kind
+            && f.frame != frame
+        {
+            return Err(Reason::FrameMismatch { definition: frame, element: f.frame }.into());
         }
         Ok(SectionDef { frame, kind })
     }

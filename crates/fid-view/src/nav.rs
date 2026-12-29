@@ -343,14 +343,15 @@ impl CameraController {
         match self.live.projection {
             Projection::Ortho { height_m } => {
                 let new_h = (height_m * scale).max(MIN_EYE_DIST_M);
-                if let Some([nx, ny]) = cursor_ndc {
-                    if nx.is_finite() && ny.is_finite() {
-                        let dh = height_m - new_h;
-                        let shift = vec_add(vec_scale(right, 0.5 * nx * aspect * dh), vec_scale(up, 0.5 * ny * dh));
-                        self.live.eye_m = vec_add(self.live.eye_m, shift);
-                        self.live.target_m = vec_add(self.live.target_m, shift);
-                        self.pivot_m = vec_add(self.pivot_m, shift);
-                    }
+                if let Some([nx, ny]) = cursor_ndc
+                    && nx.is_finite()
+                    && ny.is_finite()
+                {
+                    let dh = height_m - new_h;
+                    let shift = vec_add(vec_scale(right, 0.5 * nx * aspect * dh), vec_scale(up, 0.5 * ny * dh));
+                    self.live.eye_m = vec_add(self.live.eye_m, shift);
+                    self.live.target_m = vec_add(self.live.target_m, shift);
+                    self.pivot_m = vec_add(self.pivot_m, shift);
                 }
                 self.live.projection = Projection::Ortho { height_m: new_h };
             }
@@ -360,14 +361,15 @@ impl CameraController {
                 let new_dist = (cur_dist * scale).max(MIN_EYE_DIST_M);
                 let new_eye = vec_add(self.pivot_m, vec_scale(vec_norm_or(cur_off, vec_scale(fwd, -1.0)), new_dist));
                 self.live.eye_m = new_eye;
-                if let Some([nx, ny]) = cursor_ndc {
-                    if nx.is_finite() && ny.is_finite() {
-                        let half_h = (cur_dist - new_dist) * (0.5 * fov_y_rad).tan();
-                        let shift = vec_add(vec_scale(right, nx * aspect * half_h), vec_scale(up, ny * half_h));
-                        self.live.eye_m = vec_add(self.live.eye_m, shift);
-                        self.live.target_m = vec_add(self.live.target_m, shift);
-                        self.pivot_m = vec_add(self.pivot_m, shift);
-                    }
+                if let Some([nx, ny]) = cursor_ndc
+                    && nx.is_finite()
+                    && ny.is_finite()
+                {
+                    let half_h = (cur_dist - new_dist) * (0.5 * fov_y_rad).tan();
+                    let shift = vec_add(vec_scale(right, nx * aspect * half_h), vec_scale(up, ny * half_h));
+                    self.live.eye_m = vec_add(self.live.eye_m, shift);
+                    self.live.target_m = vec_add(self.live.target_m, shift);
+                    self.pivot_m = vec_add(self.pivot_m, shift);
                 }
             }
         }

@@ -137,10 +137,10 @@ fn pointset_small_vector_digest() -> ElementDigest {
     for line in text.lines() {
         if let Some(v) = value_of(line, "name") {
             name = Some(v.to_string());
-        } else if let Some(v) = value_of(line, "sha256") {
-            if name.as_deref() == Some("pointset_small") {
-                return ElementDigest(unhex32(v));
-            }
+        } else if let Some(v) = value_of(line, "sha256")
+            && name.as_deref() == Some("pointset_small")
+        {
+            return ElementDigest(unhex32(v));
         }
     }
     panic!("pointset_small vector missing")

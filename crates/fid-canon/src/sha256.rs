@@ -99,10 +99,10 @@ const fn build_k4() -> [W4; 64] {
 #[inline(never)]
 fn compress_v4(state: &mut [u32; 8], data: &[u8]) {
     let [mut s0, mut s1, mut s2, mut s3, mut s4, mut s5, mut s6, mut s7] = *state;
-    for block in data.chunks_exact(64) {
+    for block in data.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (dst, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-            *dst = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (dst, &chunk) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0) {
+            *dst = u32::from_be_bytes(chunk);
         }
         let mut i = 16usize;
         while i < 64 {
@@ -200,7 +200,7 @@ pub(crate) fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     }
 
     let mut out = [0u8; 32];
-    for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+    for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         chunk.copy_from_slice(&state[i].to_be_bytes());
     }
     out
@@ -287,7 +287,7 @@ impl Sha256Hasher {
         }
 
         let mut out = [0u8; 32];
-        for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+        for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&self.state[i].to_be_bytes());
         }
         out
@@ -361,7 +361,7 @@ fn compress4(state: &mut [W4; 8], w: &mut [W4; 16], wk: &mut [W4; 64]) {
         }};
     }
 
-    for quad in wk.chunks_exact(4) {
+    for quad in wk.as_chunks::<4>().0 {
         vround!(a, b, c, d, e, f, g, h, quad[0].0);
         vround!(h, a, b, c, d, e, f, g, quad[1].0);
         vround!(g, h, a, b, c, d, e, f, quad[2].0);
@@ -426,7 +426,7 @@ fn finish_scalar_lane(state: &[W4; 8], lane: usize, data: &[u8], job: LaneJob) -
     }
 
     let mut out = [0u8; 32];
-    for (i, chunk) in out.chunks_exact_mut(4).enumerate() {
+    for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         chunk.copy_from_slice(&h[i].to_be_bytes());
     }
     out
@@ -434,8 +434,8 @@ fn finish_scalar_lane(state: &[W4; 8], lane: usize, data: &[u8], job: LaneJob) -
 
 #[inline]
 fn write_be_words(block: &[u8; 64], w: &mut [W4; 16], lane: usize) {
-    for (slot, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
-        slot.0[lane] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (slot, &chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        slot.0[lane] = u32::from_be_bytes(chunk);
     }
 }
 
@@ -446,8 +446,8 @@ fn fill_lane_block(data: &[u8], job: &mut LaneJob, w: &mut [W4; 16], lane: usize
     let len = data.len();
     if job.pad_stage == 0 {
         if let Some(chunk) = data.get(job.offset..job.offset + 64) {
-            for (slot, b) in w.iter_mut().zip(chunk.chunks_exact(4)) {
-                slot.0[lane] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+            for (slot, &b) in w.iter_mut().zip(chunk.as_chunks::<4>().0) {
+                slot.0[lane] = u32::from_be_bytes(b);
             }
             job.offset += 64;
             return false;
@@ -483,7 +483,7 @@ fn fill_lane_block(data: &[u8], job: &mut LaneJob, w: &mut [W4; 16], lane: usize
 #[inline]
 fn extract_raw_digest(state: &[W4; 8], lane: usize) -> [u8; 32] {
     let mut bytes = [0u8; 32];
-    for (i, chunk) in bytes.chunks_exact_mut(4).enumerate() {
+    for (i, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         chunk.copy_from_slice(&state[i].0[lane].to_be_bytes());
     }
     bytes
@@ -583,10 +583,10 @@ pub(crate) fn digest_batch(slices: &[&[u8]], out: &mut [[u8; 32]]) {
 
         for lane in 0..4 {
             if finished[lane] {
-                if let Some(job) = jobs[lane] {
-                    if let Some(dst) = out.get_mut(job.msg_idx) {
-                        *dst = extract_raw_digest(&state, lane);
-                    }
+                if let Some(job) = jobs[lane]
+                    && let Some(dst) = out.get_mut(job.msg_idx)
+                {
+                    *dst = extract_raw_digest(&state, lane);
                 }
                 if next_pos < count {
                     reset_lane(&mut state, lane);

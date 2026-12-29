@@ -55,7 +55,7 @@ impl Date {
         if !(1900..=9999).contains(&year) || !(1..=12).contains(&month) || day == 0 {
             return None;
         }
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
         let max_day = match month {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
@@ -340,12 +340,12 @@ pub fn parse(bytes: &[u8]) -> Result<OsEol, Vec<EolError>> {
             None => None,
             Some(v) => match parse_toml_date(v) {
                 Some(d) => {
-                    if let Some(base) = eol {
-                        if d < base {
-                            errors.push(EolError::Parse {
-                                message: format!("entry {n}: `extended_until` ({d}) precedes `eol` ({base})"),
-                            });
-                        }
+                    if let Some(base) = eol
+                        && d < base
+                    {
+                        errors.push(EolError::Parse {
+                            message: format!("entry {n}: `extended_until` ({d}) precedes `eol` ({base})"),
+                        });
                     }
                     Some(d)
                 }

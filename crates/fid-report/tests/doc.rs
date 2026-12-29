@@ -385,7 +385,7 @@ fn ac6_thousand_blocks_added_and_removed_never_reuse_an_id() {
     let mut live: Vec<String> = Vec::new();
     let mut added = 0;
     while added < 1000 || !live.is_empty() {
-        let add = added < 1000 && (live.is_empty() || rng.next_u64() % 2 == 0);
+        let add = added < 1000 && (live.is_empty() || rng.next_u64().is_multiple_of(2));
         if add {
             let out = w.add_text(&rid, &page, &format!("b{added}")).unwrap();
             let id = str_of(get(&out, "block_id")).to_string();

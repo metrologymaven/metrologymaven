@@ -212,10 +212,10 @@ impl VersionRange {
         let (a, b) = s.split_once("..")?;
         let end = |x: &str| if x == "*" { Some(None) } else { Version::parse(x).map(Some) };
         let (lo, hi) = (end(a)?, end(b)?);
-        if let (Some(l), Some(h)) = (&lo, &hi) {
-            if l.0 > h.0 {
-                return None;
-            }
+        if let (Some(l), Some(h)) = (&lo, &hi)
+            && l.0 > h.0
+        {
+            return None;
         }
         Some(VersionRange { lo, hi, text: s.to_string() })
     }
@@ -865,15 +865,15 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<FormatCatalogue, Finding> {
 pub fn check_registered(reg: &SourceRegister, formats: &FormatCatalogue) -> Vec<Finding> {
     let mut out = Vec::new();
     for e in reg.entries() {
-        if let FormatRef::Registered(id) = &e.format {
-            if !formats.contains(id) {
-                out.push(schema(format!("{}.format_id: {id} is not a registered format", e.id)));
-            }
+        if let FormatRef::Registered(id) = &e.format
+            && !formats.contains(id)
+        {
+            out.push(schema(format!("{}.format_id: {id} is not a registered format", e.id)));
         }
-        if let Some(ExportRoute { format: Some(id), .. }) = &e.export_route {
-            if !formats.contains(id) {
-                out.push(schema(format!("{}.export_route.format: {id} is not a registered format", e.id)));
-            }
+        if let Some(ExportRoute { format: Some(id), .. }) = &e.export_route
+            && !formats.contains(id)
+        {
+            out.push(schema(format!("{}.export_route.format: {id} is not a registered format", e.id)));
         }
     }
     out
@@ -1167,10 +1167,10 @@ pub fn run_list_sources(register: &[u8], params: &CValue) -> Result<CValue, List
     let reg = load(register).map_err(ListError::Register)?;
     let list = list_sources(&reg, &params);
     let mut v = list.to_value();
-    if params.format == Some(OutputFormat::Md) {
-        if let CValue::Obj(o) = &mut v {
-            o.insert("page".to_string(), CValue::Str(list.render_md()));
-        }
+    if params.format == Some(OutputFormat::Md)
+        && let CValue::Obj(o) = &mut v
+    {
+        o.insert("page".to_string(), CValue::Str(list.render_md()));
     }
     Ok(v)
 }

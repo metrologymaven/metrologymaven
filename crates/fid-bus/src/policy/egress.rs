@@ -1543,15 +1543,15 @@ const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 fn encode_base64(input: &[u8]) -> String {
     let out_len = input.len().div_ceil(3).saturating_mul(4);
     let mut out = Vec::with_capacity(out_len);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, rem) = input.as_chunks::<3>();
+    for chunk in chunks {
         let n = ((chunk[0] as usize) << 16) | ((chunk[1] as usize) << 8) | (chunk[2] as usize);
         out.push(B64_TABLE[(n >> 18) & 0x3f]);
         out.push(B64_TABLE[(n >> 12) & 0x3f]);
         out.push(B64_TABLE[(n >> 6) & 0x3f]);
         out.push(B64_TABLE[n & 0x3f]);
     }
-    match chunks.remainder() {
+    match rem {
         [a] => {
             let n = (*a as usize) << 16;
             out.push(B64_TABLE[(n >> 18) & 0x3f]);

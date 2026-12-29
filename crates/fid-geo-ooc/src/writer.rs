@@ -311,10 +311,10 @@ impl<'s> ChunkWriter<'s> {
         if !p.iter().all(|v| v.is_finite()) {
             return Err(OocError::Geometry(GeoTypeError::NonFinite { index }));
         }
-        if let Some(nrm) = a.normal {
-            if !is_unit_normal(nrm) {
-                return Err(OocError::Geometry(GeoTypeError::BadNormal { index }));
-            }
+        if let Some(nrm) = a.normal
+            && !is_unit_normal(nrm)
+        {
+            return Err(OocError::Geometry(GeoTypeError::BadNormal { index }));
         }
         if !self.grid.inside(p) {
             return Err(OocError::OutOfBounds { index });
@@ -485,10 +485,10 @@ impl<'s> ChunkWriter<'s> {
         if n == 0 {
             return Err(OocError::EmptyCloud);
         }
-        if let Some((rows, cols)) = self.header.grid {
-            if rows.checked_mul(cols) != Some(n) {
-                return Err(OocError::Geometry(GeoTypeError::GridShape { rows, cols, count: n }));
-            }
+        if let Some((rows, cols)) = self.header.grid
+            && rows.checked_mul(cols) != Some(n)
+        {
+            return Err(OocError::Geometry(GeoTypeError::GridShape { rows, cols, count: n }));
         }
         let original_digest = self.original_digest(&cols)?;
         for (path, _) in &cols {

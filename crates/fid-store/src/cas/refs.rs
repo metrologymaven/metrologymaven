@@ -29,8 +29,8 @@ fn parse(bytes: &[u8]) -> Option<Vec<Digest>> {
         return None;
     }
     let mut objects = Vec::with_capacity(count);
-    for chunk in data.chunks_exact(32) {
-        let object = Digest::from_bytes(chunk.try_into().ok()?);
+    for &chunk in data.as_chunks::<32>().0 {
+        let object = Digest::from_bytes(chunk);
         if objects.last().is_some_and(|last| *last >= object) {
             return None;
         }

@@ -413,10 +413,10 @@ impl LocalPort {
                 Some(journal) => self.commit(confirmed, journal)?,
                 None => self.pending = Some(confirmed),
             }
-        } else if let Some(recorded) = &self.recorded_on {
-            if bus.upgrade_journal() != Some(recorded) {
-                return Err(BusError::Precondition(PreconditionReason::False, Detail::new(OTHER_JOURNAL)));
-            }
+        } else if let Some(recorded) = &self.recorded_on
+            && bus.upgrade_journal() != Some(recorded)
+        {
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(OTHER_JOURNAL)));
         }
         if let Some(channel) = &mut self.channel {
             channel.review_branch = None;

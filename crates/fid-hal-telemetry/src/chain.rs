@@ -412,10 +412,10 @@ impl TelemetryReplayLog {
             return Err(TelemetryError::BudgetExceeded { reason: "telemetry_log_entries" });
         }
         record.payload.validate()?;
-        if let Some(prev_ns) = self.last_host_ns {
-            if record.timestamp.t_host < prev_ns {
-                return Err(TelemetryError::ClockRegression { prev_ns, got_ns: record.timestamp.t_host });
-            }
+        if let Some(prev_ns) = self.last_host_ns
+            && record.timestamp.t_host < prev_ns
+        {
+            return Err(TelemetryError::ClockRegression { prev_ns, got_ns: record.timestamp.t_host });
         }
         let index = self.entries.len() as u64;
         let prev_digest = self.head_digest;
@@ -495,10 +495,10 @@ impl TelemetryReplayLog {
         let mut check_host = self.last_host_ns;
         for rec in &staged {
             rec.payload.validate()?;
-            if let Some(prev) = check_host {
-                if rec.timestamp.t_host < prev {
-                    return Err(TelemetryError::ClockRegression { prev_ns: prev, got_ns: rec.timestamp.t_host });
-                }
+            if let Some(prev) = check_host
+                && rec.timestamp.t_host < prev
+            {
+                return Err(TelemetryError::ClockRegression { prev_ns: prev, got_ns: rec.timestamp.t_host });
             }
             check_host = Some(rec.timestamp.t_host);
         }
@@ -525,10 +525,10 @@ impl TelemetryReplayLog {
             if entry.prev_digest != prev {
                 return Err(TelemetryError::ChainIntegrity { index: idx, reason: "prev_digest_mismatch" });
             }
-            if let Some(p_ns) = prev_host {
-                if entry.record.timestamp.t_host < p_ns {
-                    return Err(TelemetryError::ChainIntegrity { index: idx, reason: "host_clock_regression" });
-                }
+            if let Some(p_ns) = prev_host
+                && entry.record.timestamp.t_host < p_ns
+            {
+                return Err(TelemetryError::ChainIntegrity { index: idx, reason: "host_clock_regression" });
             }
             prev_host = Some(entry.record.timestamp.t_host);
             let recomputed_json = entry
@@ -561,10 +561,10 @@ impl TelemetryReplayLog {
     pub fn good_control_quantities(&self) -> Vec<(u64, &TelemetrySource, Quantity)> {
         let mut out = Vec::new();
         for entry in &self.entries {
-            if entry.record.quality.is_usable_for_control() {
-                if let TelemetryPayload::SiQuantity(q) = entry.record.payload {
-                    out.push((entry.index, &entry.record.source, q));
-                }
+            if entry.record.quality.is_usable_for_control()
+                && let TelemetryPayload::SiQuantity(q) = entry.record.payload
+            {
+                out.push((entry.index, &entry.record.source, q));
             }
         }
         out

@@ -145,10 +145,10 @@ pub fn point_pairs_rigid(
     if n < 3 {
         return Err(PairsError::TooFewPairs { count: n });
     }
-    if let Some(ws) = weights {
-        if ws.len() != n {
-            return Err(PairsError::InvalidWeight { index: u64::try_from(ws.len()).unwrap_or(u64::MAX) });
-        }
+    if let Some(ws) = weights
+        && ws.len() != n
+    {
+        return Err(PairsError::InvalidWeight { index: u64::try_from(ws.len()).unwrap_or(u64::MAX) });
     }
 
     // Validate coordinates & weights in fixed order.

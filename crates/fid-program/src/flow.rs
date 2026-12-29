@@ -551,11 +551,11 @@ impl<'a> Analysis<'a> {
     }
 
     fn want(&mut self, code: FlowCode, unit: SubId, step: Uuid7, slot: &str, want: &Type) {
-        if let Some(t) = self.type_at(step, slot) {
-            if t != want {
-                let found = t.to_string();
-                self.step_diag(code, unit, step, vec![slot.to_string(), found]);
-            }
+        if let Some(t) = self.type_at(step, slot)
+            && t != want
+        {
+            let found = t.to_string();
+            self.step_diag(code, unit, step, vec![slot.to_string(), found]);
         }
     }
 
@@ -808,10 +808,10 @@ fn cycles(units: &[SubId], edges: &BTreeSet<(SubId, SubId)>) -> Vec<Vec<SubId>> 
     let at: BTreeMap<SubId, usize> = units.iter().enumerate().map(|(i, s)| (*s, i)).collect();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (a, b) in edges {
-        if let (Some(&i), Some(&j)) = (at.get(a), at.get(b)) {
-            if let Some(v) = adj.get_mut(i) {
-                v.push(j);
-            }
+        if let (Some(&i), Some(&j)) = (at.get(a), at.get(b))
+            && let Some(v) = adj.get_mut(i)
+        {
+            v.push(j);
         }
     }
     let mut index: Vec<Option<usize>> = vec![None; n];
@@ -848,10 +848,10 @@ fn cycles(units: &[SubId], edges: &BTreeSet<(SubId, SubId)>) -> Vec<Vec<SubId>> 
             }
             call.pop();
             let lu = low.get(u).copied().unwrap_or(0);
-            if let Some(&(p, _)) = call.last() {
-                if let Some(lp) = low.get_mut(p) {
-                    *lp = (*lp).min(lu);
-                }
+            if let Some(&(p, _)) = call.last()
+                && let Some(lp) = low.get_mut(p)
+            {
+                *lp = (*lp).min(lu);
             }
             if Some(lu) == index.get(u).copied().flatten() {
                 let mut comp = Vec::new();

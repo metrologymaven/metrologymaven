@@ -282,7 +282,7 @@ fn welzl(points: &[V3], primitive: Primitive, seed: u64) -> Result<Enclosing, Fi
         });
     }
     let mut q: Vec<V3> = alloc(n)?;
-    for c in centred.xyz().chunks_exact(3) {
+    for c in centred.xyz().as_chunks::<3>().0 {
         q.push([c[0], c[1], c[2]]);
     }
 

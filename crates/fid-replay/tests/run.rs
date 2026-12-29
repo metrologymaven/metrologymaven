@@ -205,9 +205,9 @@ fn demo_set_v1_handler(ctx: fid_replay::ReplayHandlerCtx<'_, '_>) -> Result<Disp
     let quarter: u64 = st(&args["quarter_units"]).parse().unwrap();
     let out_val = (quarter as f64) * 0.25;
     let out_digest = sha_prefixed(b"demo.set@1:", ctx.args);
-    let decision = if ctx.seed % 7 == 0 {
+    let decision = if ctx.seed.is_multiple_of(7) {
         "NONCONFORMS"
-    } else if ctx.seed % 11 == 0 {
+    } else if ctx.seed.is_multiple_of(11) {
         "INDETERMINATE"
     } else {
         "CONFORMS"

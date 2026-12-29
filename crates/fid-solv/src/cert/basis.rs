@@ -831,10 +831,10 @@ impl Int {
             if let Some(slot) = d.get_mut(limbs) {
                 *slot = lo;
             }
-            if hi != 0 {
-                if let Some(slot) = d.get_mut(limbs + 1) {
-                    *slot = hi;
-                }
+            if hi != 0
+                && let Some(slot) = d.get_mut(limbs + 1)
+            {
+                *slot = hi;
             }
             return Int { neg, mag: Mag::Small { len: needed as u8, d } };
         }
@@ -842,10 +842,10 @@ impl Int {
         if let Some(slot) = mag.get_mut(limbs) {
             *slot = lo;
         }
-        if hi != 0 {
-            if let Some(slot) = mag.get_mut(limbs + 1) {
-                *slot = hi;
-            }
+        if hi != 0
+            && let Some(slot) = mag.get_mut(limbs + 1)
+        {
+            *slot = hi;
         }
         Int { neg, mag: Mag::Big(mag) }
     }

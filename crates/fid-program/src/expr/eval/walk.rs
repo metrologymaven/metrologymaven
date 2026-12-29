@@ -213,16 +213,16 @@ impl Ctx<'_> {
             Some(Kind::Named(k)) => Some(self.cat.kind(k).ok_or(Fail::Internal)?),
             _ => None,
         };
-        if let Some(info) = info {
-            if pis <= 1 {
-                let same = info.units.iter().find(|w| {
-                    w.factor.times_pi == (pis == 1)
-                        && u128::from(w.factor.ratio.num()) == p
-                        && u128::from(w.factor.ratio.den()) == q
-                });
-                if let Some(w) = same {
-                    return Ok(Some((Some(w.symbol.clone()), 0)));
-                }
+        if let Some(info) = info
+            && pis <= 1
+        {
+            let same = info.units.iter().find(|w| {
+                w.factor.times_pi == (pis == 1)
+                    && u128::from(w.factor.ratio.num()) == p
+                    && u128::from(w.factor.ratio.den()) == q
+            });
+            if let Some(w) = same {
+                return Ok(Some((Some(w.symbol.clone()), 0)));
             }
         }
         if pis != 0 {
@@ -321,11 +321,11 @@ impl Ctx<'_> {
                 (BinaryOp::Mul, None, None) => Some(None),
                 _ => None,
             };
-            if let (BinaryOp::Mul, Some(u), Some(v)) = (op, ux, uy) {
-                if let Some((unit, shift)) = self.unit_product(u, v)? {
-                    let d = x.mul_shift(&y, shift).map_err(dec_fail)?;
-                    return Ok(Value::of_dec(d, unit));
-                }
+            if let (BinaryOp::Mul, Some(u), Some(v)) = (op, ux, uy)
+                && let Some((unit, shift)) = self.unit_product(u, v)?
+            {
+                let d = x.mul_shift(&y, shift).map_err(dec_fail)?;
+                return Ok(Value::of_dec(d, unit));
             }
             if let Some(unit) = unit {
                 let d = match op {

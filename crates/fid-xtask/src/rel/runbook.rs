@@ -304,10 +304,10 @@ fn parse_step(t: &Table, index: usize) -> Result<Step, Finding> {
         None => return Err(Finding::parse(L, format!("{at}: missing `status`"))),
     };
     let tool = get_str(t, "tool", L, &at)?.map(String::from);
-    if let Some(tool) = &tool {
-        if tool.trim().is_empty() || tool.contains(['\n', '\r', '`', '|']) {
-            return Err(Finding::parse(L, format!("{at}: `tool` must be one non-empty line without ` or |")));
-        }
+    if let Some(tool) = &tool
+        && (tool.trim().is_empty() || tool.contains(['\n', '\r', '`', '|']))
+    {
+        return Err(Finding::parse(L, format!("{at}: `tool` must be one non-empty line without ` or |")));
     }
     let notes = get_str(t, "notes", L, &at)?.map(String::from);
     Ok(Step { id: id.to_string(), title: title.to_string(), performer, job, gates, channels, status, tool, notes })
@@ -523,11 +523,11 @@ pub fn check_consistency(steps: &[Step], jobs: &[String], gate_ids: &[String]) -
     let mut findings = Vec::new();
     // REQ-002: exactly one step is performed by a person, and it is sign-approval.
     for s in steps {
-        if let Performer::Role(role) = &s.performer {
-            if s.id != SIGN_APPROVAL {
-                let msg = format!("performed by role:{role}; only {SIGN_APPROVAL} may be performed by a person");
-                findings.push(Finding::new(Code::HumanStep, &s.id, msg));
-            }
+        if let Performer::Role(role) = &s.performer
+            && s.id != SIGN_APPROVAL
+        {
+            let msg = format!("performed by role:{role}; only {SIGN_APPROVAL} may be performed by a person");
+            findings.push(Finding::new(Code::HumanStep, &s.id, msg));
         }
     }
     let approval = steps.iter().find(|s| s.id == SIGN_APPROVAL);
@@ -542,10 +542,10 @@ pub fn check_consistency(steps: &[Step], jobs: &[String], gate_ids: &[String]) -
     }
     // An `available` step must name an existing `cargo xtask rel` subcommand as its tool.
     for s in steps {
-        if s.status == Status::Available {
-            if let Some(msg) = tool_problem(s.tool.as_deref()) {
-                findings.push(Finding::new(Code::UnknownTool, &s.id, msg));
-            }
+        if s.status == Status::Available
+            && let Some(msg) = tool_problem(s.tool.as_deref())
+        {
+            findings.push(Finding::new(Code::UnknownTool, &s.id, msg));
         }
     }
     // REQ-003: every named job exists, every job is named.

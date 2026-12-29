@@ -86,15 +86,15 @@ fn collect_relative_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, Ve
 fn max_mtime_in_tree(path: &Path) -> Option<SystemTime> {
     let meta = fs::metadata(path).ok()?;
     let mut best = meta.modified().ok();
-    if meta.is_dir() {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if let Some(child_t) = max_mtime_in_tree(&entry.path()) {
-                    best = Some(match best {
-                        Some(cur) if cur >= child_t => cur,
-                        _ => child_t,
-                    });
-                }
+    if meta.is_dir()
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            if let Some(child_t) = max_mtime_in_tree(&entry.path()) {
+                best = Some(match best {
+                    Some(cur) if cur >= child_t => cur,
+                    _ => child_t,
+                });
             }
         }
     }
@@ -131,28 +131,28 @@ fn sibling_bin_candidates(cur_exe: Option<&Path>, root: &Path, bin_stem: &str, e
             let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name == "build" || name == "deps" {
-                if let Some(profile_dir) = ancestor.parent() {
-                    push_unique(profile_dir.join(&bin_name));
-                    let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
-                    if let Some(target_base) = profile_dir.parent() {
-                        match profile_name {
-                            Some("release") => {
-                                detected_profile = Some("release");
-                                push_unique(target_base.join("debug").join(&bin_name));
-                            }
-                            Some("debug") => {
-                                detected_profile = Some("debug");
-                                push_unique(target_base.join("release").join(&bin_name));
-                            }
-                            _ => {
-                                push_unique(target_base.join("debug").join(&bin_name));
-                                push_unique(target_base.join("release").join(&bin_name));
-                            }
+            if (name == "build" || name == "deps")
+                && let Some(profile_dir) = ancestor.parent()
+            {
+                push_unique(profile_dir.join(&bin_name));
+                let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
+                if let Some(target_base) = profile_dir.parent() {
+                    match profile_name {
+                        Some("release") => {
+                            detected_profile = Some("release");
+                            push_unique(target_base.join("debug").join(&bin_name));
+                        }
+                        Some("debug") => {
+                            detected_profile = Some("debug");
+                            push_unique(target_base.join("release").join(&bin_name));
+                        }
+                        _ => {
+                            push_unique(target_base.join("debug").join(&bin_name));
+                            push_unique(target_base.join("release").join(&bin_name));
                         }
                     }
-                    break;
                 }
+                break;
             }
             if name == "debug" || name == "release" {
                 let primary = if name == "release" { "release" } else { "debug" };
@@ -848,23 +848,23 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
 
     // Neg (a): Strip ACTION_FOCUS from TreeItem `viz.tree/datum_a` -> NS-A11Y-NO-KB.
     assert_mutation_caught("strip-focus", "NS-A11Y-NO-KB", &|val| {
-        if let CValue::Obj(root_obj) = val {
-            if let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes") {
-                for entry in nodes.iter_mut() {
-                    if let CValue::Arr(pair) = entry {
-                        if let CValue::Obj(nobj) = &mut pair[1] {
-                            let is_target = nobj
-                                .get("properties")
-                                .and_then(|p| match p {
-                                    CValue::Obj(po) => po.get("authorId"),
-                                    _ => None,
-                                })
-                                .is_some_and(|v| v == &CValue::Str("viz.tree/datum_a".to_string()));
-                            if is_target {
-                                nobj.insert("actions".to_string(), CValue::Num(1.0));
-                                // Click only, no Focus!
-                            }
-                        }
+        if let CValue::Obj(root_obj) = val
+            && let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes")
+        {
+            for entry in nodes.iter_mut() {
+                if let CValue::Arr(pair) = entry
+                    && let CValue::Obj(nobj) = &mut pair[1]
+                {
+                    let is_target = nobj
+                        .get("properties")
+                        .and_then(|p| match p {
+                            CValue::Obj(po) => po.get("authorId"),
+                            _ => None,
+                        })
+                        .is_some_and(|v| v == &CValue::Str("viz.tree/datum_a".to_string()));
+                    if is_target {
+                        nobj.insert("actions".to_string(), CValue::Num(1.0));
+                        // Click only, no Focus!
                     }
                 }
             }
@@ -873,18 +873,16 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
 
     // Neg (b): Blank `label` on Table `viz.results/characteristics` -> NS-A11Y-NO-NAME.
     assert_mutation_caught("blank-table-name", "NS-A11Y-NO-NAME", &|val| {
-        if let CValue::Obj(root_obj) = val {
-            if let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes") {
-                for entry in nodes.iter_mut() {
-                    if let CValue::Arr(pair) = entry {
-                        if let CValue::Obj(nobj) = &mut pair[1] {
-                            if let Some(CValue::Obj(po)) = nobj.get_mut("properties") {
-                                if po.get("authorId") == Some(&CValue::Str("viz.results/characteristics".to_string())) {
-                                    po.insert("label".to_string(), CValue::Str(String::new()));
-                                }
-                            }
-                        }
-                    }
+        if let CValue::Obj(root_obj) = val
+            && let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes")
+        {
+            for entry in nodes.iter_mut() {
+                if let CValue::Arr(pair) = entry
+                    && let CValue::Obj(nobj) = &mut pair[1]
+                    && let Some(CValue::Obj(po)) = nobj.get_mut("properties")
+                    && po.get("authorId") == Some(&CValue::Str("viz.results/characteristics".to_string()))
+                {
+                    po.insert("label".to_string(), CValue::Str(String::new()));
                 }
             }
         }
@@ -893,36 +891,33 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
     // Neg (c): Move TreeItem `viz.tree/datum_a` out of Tree directly under Window -> NS-A11Y-ORPHAN-TREEITEM.
     assert_mutation_caught("orphan-treeitem", "NS-A11Y-ORPHAN-TREEITEM", &|val| {
         let mut item_id: Option<CValue> = None;
-        if let CValue::Obj(root_obj) = val {
-            if let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes") {
-                for entry in nodes.iter() {
-                    if let CValue::Arr(pair) = entry {
-                        if let CValue::Obj(nobj) = &pair[1] {
-                            if let Some(CValue::Obj(po)) = nobj.get("properties") {
-                                if po.get("authorId") == Some(&CValue::Str("viz.tree/datum_a".to_string())) {
-                                    item_id = Some(pair[0].clone());
-                                }
-                            }
-                        }
-                    }
+        if let CValue::Obj(root_obj) = val
+            && let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes")
+        {
+            for entry in nodes.iter() {
+                if let CValue::Arr(pair) = entry
+                    && let CValue::Obj(nobj) = &pair[1]
+                    && let Some(CValue::Obj(po)) = nobj.get("properties")
+                    && po.get("authorId") == Some(&CValue::Str("viz.tree/datum_a".to_string()))
+                {
+                    item_id = Some(pair[0].clone());
                 }
-                let target_id = item_id.expect("find datum_a id");
-                for entry in nodes.iter_mut() {
-                    if let CValue::Arr(pair) = entry {
-                        if let CValue::Obj(nobj) = &mut pair[1] {
-                            if let Some(CValue::Obj(po)) = nobj.get_mut("properties") {
-                                if po.get("authorId") == Some(&CValue::Str("viz.tree/elements".to_string())) {
-                                    if let Some(CValue::Arr(ch)) = po.get_mut("children") {
-                                        ch.retain(|c| c != &target_id);
-                                    }
-                                }
-                                if po.get("authorId") == Some(&CValue::Str("shell.window".to_string())) {
-                                    if let Some(CValue::Arr(ch)) = po.get_mut("children") {
-                                        ch.push(target_id.clone());
-                                    }
-                                }
-                            }
-                        }
+            }
+            let target_id = item_id.expect("find datum_a id");
+            for entry in nodes.iter_mut() {
+                if let CValue::Arr(pair) = entry
+                    && let CValue::Obj(nobj) = &mut pair[1]
+                    && let Some(CValue::Obj(po)) = nobj.get_mut("properties")
+                {
+                    if po.get("authorId") == Some(&CValue::Str("viz.tree/elements".to_string()))
+                        && let Some(CValue::Arr(ch)) = po.get_mut("children")
+                    {
+                        ch.retain(|c| c != &target_id);
+                    }
+                    if po.get("authorId") == Some(&CValue::Str("shell.window".to_string()))
+                        && let Some(CValue::Arr(ch)) = po.get_mut("children")
+                    {
+                        ch.push(target_id.clone());
                     }
                 }
             }
@@ -931,22 +926,22 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
 
     // Neg (d): Force a non-table node (`viz.viewport/hud_drf`) to role `"cell"` -> NS-A11Y-ORPHAN-TABLECELL.
     assert_mutation_caught("orphan-tablecell", "NS-A11Y-ORPHAN-TABLECELL", &|val| {
-        if let CValue::Obj(root_obj) = val {
-            if let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes") {
-                for entry in nodes.iter_mut() {
-                    if let CValue::Arr(pair) = entry {
-                        if let CValue::Obj(nobj) = &mut pair[1] {
-                            let is_hud = nobj
-                                .get("properties")
-                                .and_then(|p| match p {
-                                    CValue::Obj(po) => po.get("authorId"),
-                                    _ => None,
-                                })
-                                .is_some_and(|v| v == &CValue::Str("viz.viewport/hud_drf".to_string()));
-                            if is_hud {
-                                nobj.insert("role".to_string(), CValue::Str("cell".to_string()));
-                            }
-                        }
+        if let CValue::Obj(root_obj) = val
+            && let Some(CValue::Arr(nodes)) = root_obj.get_mut("nodes")
+        {
+            for entry in nodes.iter_mut() {
+                if let CValue::Arr(pair) = entry
+                    && let CValue::Obj(nobj) = &mut pair[1]
+                {
+                    let is_hud = nobj
+                        .get("properties")
+                        .and_then(|p| match p {
+                            CValue::Obj(po) => po.get("authorId"),
+                            _ => None,
+                        })
+                        .is_some_and(|v| v == &CValue::Str("viz.viewport/hud_drf".to_string()));
+                    if is_hud {
+                        nobj.insert("role".to_string(), CValue::Str("cell".to_string()));
                     }
                 }
             }

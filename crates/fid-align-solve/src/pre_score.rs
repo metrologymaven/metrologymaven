@@ -575,10 +575,10 @@ pub fn score(
     if params.threads == 0 || params.threads > MAX_THREADS {
         return Err(ScoreError::InvalidParams { field: "threads", detail: "must be in 1..=256" });
     }
-    if let Some(d) = params.max_corr_distance {
-        if !d.is_finite() || d <= 0.0 {
-            return Err(ScoreError::InvalidParams { field: "max_corr_distance", detail: "must be finite and > 0" });
-        }
+    if let Some(d) = params.max_corr_distance
+        && (!d.is_finite() || d <= 0.0)
+    {
+        return Err(ScoreError::InvalidParams { field: "max_corr_distance", detail: "must be finite and > 0" });
     }
 
     let meas_samples = measured.samples();

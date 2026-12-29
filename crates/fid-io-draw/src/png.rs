@@ -107,11 +107,11 @@ pub fn decode_png(bytes: &[u8]) -> Result<RasterPage, DrawError> {
                 ihdr = Some((w, h, bit_depth, color_type));
             }
             b"PLTE" => {
-                if cdata.is_empty() || cdata.len() % 3 != 0 || cdata.len() > 256 * 3 {
+                if cdata.is_empty() || !cdata.len().is_multiple_of(3) || cdata.len() > 256 * 3 {
                     return Err(DrawError::malformed("invalid PNG PLTE chunk", chunk_off));
                 }
                 let mut pal = Vec::with_capacity(cdata.len() / 3);
-                for rgb in cdata.chunks_exact(3) {
+                for rgb in cdata.as_chunks::<3>().0 {
                     pal.push([rgb[0], rgb[1], rgb[2]]);
                 }
                 palette = Some(pal);
@@ -206,7 +206,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<RasterPage, DrawError> {
         match (color_type, bit_depth, format) {
             (0, 8, PixelFormat::Gray8) => pixels.extend_from_slice(&cur_row),
             (0, 16, PixelFormat::Gray8) => {
-                for pair in cur_row.chunks_exact(2) {
+                for pair in cur_row.as_chunks::<2>().0 {
                     pixels.push(pair[0]);
                 }
             }
@@ -230,12 +230,12 @@ pub fn decode_png(bytes: &[u8]) -> Result<RasterPage, DrawError> {
                 }
             }
             (2, 8, _) => {
-                for px in cur_row.chunks_exact(3) {
+                for px in cur_row.as_chunks::<3>().0 {
                     pixels.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
             }
             (2, 16, _) => {
-                for px in cur_row.chunks_exact(6) {
+                for px in cur_row.as_chunks::<6>().0 {
                     pixels.extend_from_slice(&[px[0], px[2], px[4], 255]);
                 }
             }
@@ -250,18 +250,18 @@ pub fn decode_png(bytes: &[u8]) -> Result<RasterPage, DrawError> {
                 }
             }
             (4, 8, _) => {
-                for px in cur_row.chunks_exact(2) {
+                for px in cur_row.as_chunks::<2>().0 {
                     pixels.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
                 }
             }
             (4, 16, _) => {
-                for px in cur_row.chunks_exact(4) {
+                for px in cur_row.as_chunks::<4>().0 {
                     pixels.extend_from_slice(&[px[0], px[0], px[0], px[2]]);
                 }
             }
             (6, 8, _) => pixels.extend_from_slice(&cur_row),
             (6, 16, _) => {
-                for px in cur_row.chunks_exact(8) {
+                for px in cur_row.as_chunks::<8>().0 {
                     pixels.extend_from_slice(&[px[0], px[2], px[4], px[6]]);
                 }
             }
@@ -278,7 +278,7 @@ fn extract_subbyte(row: &[u8], x: usize, bit_depth: u8) -> u8 {
         8 => row[x],
         4 => {
             let b = row[x / 2];
-            if x % 2 == 0 {
+            if x.is_multiple_of(2) {
                 b >> 4
             } else {
                 b & 0x0F

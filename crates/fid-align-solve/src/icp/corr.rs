@@ -192,7 +192,7 @@ impl Reference<'_, '_, '_> {
     /// the second counts mesh triangles whose interior has a GEO.DIST.SIGN normal (CAD faces
     /// count as having one; theirs is decided per foot).
     fn searchable(&self, patches: Option<&[u64]>) -> (u64, u64) {
-        let allowed = |id: u64| patches.map_or(true, |p| p.binary_search(&id).is_ok());
+        let allowed = |id: u64| patches.is_none_or(|p| p.binary_search(&id).is_ok());
         match self {
             Reference::Mesh(t) => {
                 let normals = t.normals();
@@ -779,10 +779,10 @@ pub fn correspond(
     if opts.threads == 0 || opts.threads > MAX_THREADS {
         return Err(CorrError::InvalidThreads { threads: opts.threads });
     }
-    if let Some(d) = opts.max_distance {
-        if !(d.is_finite() && d >= MAX_DISTANCE_FLOOR_M) {
-            return Err(CorrError::InvalidMaxDistance);
-        }
+    if let Some(d) = opts.max_distance
+        && !(d.is_finite() && d >= MAX_DISTANCE_FLOOR_M)
+    {
+        return Err(CorrError::InvalidMaxDistance);
     }
     let subset = match opts.patches {
         None => None,
@@ -841,10 +841,10 @@ pub(crate) fn correspond_prepared(
     if threads == 0 || threads > MAX_THREADS {
         return Err(CorrError::InvalidThreads { threads });
     }
-    if let Some(d) = max_distance {
-        if !(d.is_finite() && d >= MAX_DISTANCE_FLOOR_M) {
-            return Err(CorrError::InvalidMaxDistance);
-        }
+    if let Some(d) = max_distance
+        && !(d.is_finite() && d >= MAX_DISTANCE_FLOOR_M)
+    {
+        return Err(CorrError::InvalidMaxDistance);
     }
     let n = points.len();
     if n == 0 {
@@ -1118,7 +1118,7 @@ where
                         first_error.fetch_min(idx, Ordering::AcqRel);
                         match error.lock() {
                             Ok(mut g) => {
-                                if g.as_ref().map_or(true, |(j, _)| idx < *j) {
+                                if g.as_ref().is_none_or(|(j, _)| idx < *j) {
                                     *g = Some((idx, e));
                                 }
                             }

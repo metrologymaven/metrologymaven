@@ -163,10 +163,10 @@ impl DatumEvent {
         if !pattern.matches(new.label()) {
             return Err(bad("label_not_in_pattern"));
         }
-        if let Some(old) = &old {
-            if !replace || old.label() != new.label() {
-                return Err(bad("bad_shape"));
-            }
+        if let Some(old) = &old
+            && (!replace || old.label() != new.label())
+        {
+            return Err(bad("bad_shape"));
         }
         Ok(DatumEvent { principal, branch, plan, pattern, replace, old, new })
     }

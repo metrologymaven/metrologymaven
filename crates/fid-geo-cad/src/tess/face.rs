@@ -1208,14 +1208,14 @@ fn polygons(
         let mut kinds: Vec<bool> = Vec::new();
         for (pi, part) in parts.iter().enumerate() {
             for (si, &(ix, uv)) in part.pts.iter().enumerate() {
-                if let Some(last) = poly.last_mut() {
-                    if same(last, ix, uv) {
-                        if last.tag.0 == pi && si > 0 {
-                            zero += 1;
-                        }
-                        last.tag = (pi, si);
-                        continue;
+                if let Some(last) = poly.last_mut()
+                    && same(last, ix, uv)
+                {
+                    if last.tag.0 == pi && si > 0 {
+                        zero += 1;
                     }
+                    last.tag = (pi, si);
+                    continue;
                 }
                 let kind = match poly.last() {
                     Some(prev) => prev.tag.0 == pi && prev.tag.1 + 1 == si,
@@ -1226,15 +1226,14 @@ fn polygons(
             }
         }
         // Closure: the last point is the first again, or a connector closes the loop.
-        if poly.len() >= 2 {
-            if let (Some(first), Some(last)) = (poly.first().copied(), poly.last().copied()) {
-                if same(&first, last.ix, last.uv) {
-                    let k = kinds.pop().unwrap_or(false);
-                    poly.pop();
-                    if let Some(k0) = kinds.first_mut() {
-                        *k0 = k;
-                    }
-                }
+        if poly.len() >= 2
+            && let (Some(first), Some(last)) = (poly.first().copied(), poly.last().copied())
+            && same(&first, last.ix, last.uv)
+        {
+            let k = kinds.pop().unwrap_or(false);
+            poly.pop();
+            if let Some(k0) = kinds.first_mut() {
+                *k0 = k;
             }
         }
         if poly.len() < 3 {
@@ -1319,12 +1318,12 @@ fn run(
         _ => Ordering::Equal,
     });
     for w in order.windows(2) {
-        if let [a, b] = w {
-            if let (Some(x), Some(y)) = (key(a), key(b)) {
-                if x.0 == y.0 && x.1 == y.1 {
-                    return Err(Fail::SelfIntersectingBoundary);
-                }
-            }
+        if let [a, b] = w
+            && let (Some(x), Some(y)) = (key(a), key(b))
+            && x.0 == y.0
+            && x.1 == y.1
+        {
+            return Err(Fail::SelfIntersectingBoundary);
         }
     }
 
@@ -1457,13 +1456,12 @@ fn run(
                                     break;
                                 }
                                 spend(&mut work, 1, params.max_work)?;
-                                if let Some(&(a, b, _)) = segs.get(sg as usize) {
-                                    if let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b)) {
-                                        if seg_dist2([x, y], *pa, *pb) < r {
-                                            near = true;
-                                            break 'cells;
-                                        }
-                                    }
+                                if let Some(&(a, b, _)) = segs.get(sg as usize)
+                                    && let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b))
+                                    && seg_dist2([x, y], *pa, *pb) < r
+                                {
+                                    near = true;
+                                    break 'cells;
                                 }
                                 k += 1;
                             }

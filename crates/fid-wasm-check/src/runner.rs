@@ -94,10 +94,11 @@ pub fn classify(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Outcome {
         Some(1) | Some(2) => stdout.starts_with(b"{\"error\":\""),
         _ => false,
     };
-    if shaped && stderr.is_empty() {
-        if let Some(c) = code.and_then(|c| u8::try_from(c).ok()) {
-            return Outcome::Shim { exit: c, stdout: stdout.to_vec() };
-        }
+    if shaped
+        && stderr.is_empty()
+        && let Some(c) = code.and_then(|c| u8::try_from(c).ok())
+    {
+        return Outcome::Shim { exit: c, stdout: stdout.to_vec() };
     }
     let cause = last_cause(stderr);
     let trap = code == Some(TRAP_EXIT) && RESOURCE_CAUSES.contains(&cause.as_str());

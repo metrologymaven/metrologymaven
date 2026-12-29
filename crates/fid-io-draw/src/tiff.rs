@@ -159,15 +159,16 @@ fn parse_ifd(bytes: &[u8], off: usize, endian: Endian) -> Result<(BTreeMap<u16, 
                 tags.insert(tag, TagVal::U32s(slice.iter().map(|&b| u32::from(b)).collect()));
             }
             3 => {
-                let vals = slice.chunks_exact(2).map(|c| u32::from(endian.u16(c))).collect();
+                let vals = slice.as_chunks::<2>().0.iter().map(|c| u32::from(endian.u16(c))).collect();
                 tags.insert(tag, TagVal::U32s(vals));
             }
             4 => {
-                let vals = slice.chunks_exact(4).map(|c| endian.u32(c)).collect();
+                let vals = slice.as_chunks::<4>().0.iter().map(|c| endian.u32(c)).collect();
                 tags.insert(tag, TagVal::U32s(vals));
             }
             5 => {
-                let vals = slice.chunks_exact(8).map(|c| (endian.u32(&c[0..4]), endian.u32(&c[4..8]))).collect();
+                let vals =
+                    slice.as_chunks::<8>().0.iter().map(|c| (endian.u32(&c[0..4]), endian.u32(&c[4..8]))).collect();
                 tags.insert(tag, TagVal::Rationals(vals));
             }
             _ => {}
@@ -391,13 +392,13 @@ fn unpack_tiff_row(
             }
         }
         (0 | 1, 1, 16) => {
-            for px in row[..width * 2].chunks_exact(2) {
+            for px in row[..width * 2].as_chunks::<2>().0 {
                 let g = px[0];
                 out.push(if photometric == 0 { 255 - g } else { g });
             }
         }
         (2, 3, 8) => {
-            for px in row[..width * 3].chunks_exact(3) {
+            for px in row[..width * 3].as_chunks::<3>().0 {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
         }
@@ -518,20 +519,20 @@ fn decode_tiff_lzw(src: &[u8], max_out: usize, offset: u64) -> Result<Vec<u8>, D
         }
         out.extend_from_slice(&entry);
 
-        if let Some(p) = prev.as_ref() {
-            if table.len() < 4096 {
-                let mut new_e = p.clone();
-                if let Some(&first) = entry.first() {
-                    new_e.push(first);
-                }
-                table.push(new_e);
-                if table.len() == 511 && code_width == 9 {
-                    code_width = 10;
-                } else if table.len() == 1023 && code_width == 10 {
-                    code_width = 11;
-                } else if table.len() == 2047 && code_width == 11 {
-                    code_width = 12;
-                }
+        if let Some(p) = prev.as_ref()
+            && table.len() < 4096
+        {
+            let mut new_e = p.clone();
+            if let Some(&first) = entry.first() {
+                new_e.push(first);
+            }
+            table.push(new_e);
+            if table.len() == 511 && code_width == 9 {
+                code_width = 10;
+            } else if table.len() == 1023 && code_width == 10 {
+                code_width = 11;
+            } else if table.len() == 2047 && code_width == 11 {
+                code_width = 12;
             }
         }
         prev = Some(entry);

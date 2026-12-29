@@ -368,15 +368,15 @@ pub fn parse_rules(text: &str, subject: &str, f: &mut Vec<LintFinding>) -> Vec<R
                 None
             }
         };
-        if let (false, Some(k)) = (id.is_empty(), kind) {
-            if !id.starts_with(k.required_prefix()) {
-                f.push(LintFinding::schema(
-                    RULES_SCHEMA,
-                    subj,
-                    format!("rule ID `{id}` must start with `{}` for kind", k.required_prefix()),
-                ));
-                ok = false;
-            }
+        if let (false, Some(k)) = (id.is_empty(), kind)
+            && !id.starts_with(k.required_prefix())
+        {
+            f.push(LintFinding::schema(
+                RULES_SCHEMA,
+                subj,
+                format!("rule ID `{id}` must start with `{}` for kind", k.required_prefix()),
+            ));
+            ok = false;
         }
         let mut globs = Vec::new();
         match t.get("globs") {
@@ -421,24 +421,22 @@ pub fn parse_rules(text: &str, subject: &str, f: &mut Vec<LintFinding>) -> Vec<R
                 None
             }
         };
-        if let Some(re) = &regex {
-            if value_group >= re.captures_len() {
-                f.push(LintFinding::schema(
-                    RULES_SCHEMA,
-                    subj,
-                    format!("`value_group` {value_group} exceeds capture count {}", re.captures_len()),
-                ));
-                ok = false;
-            }
+        if let Some(re) = &regex
+            && value_group >= re.captures_len()
+        {
+            f.push(LintFinding::schema(
+                RULES_SCHEMA,
+                subj,
+                format!("`value_group` {value_group} exceeds capture count {}", re.captures_len()),
+            ));
+            ok = false;
         }
         if !id.is_empty() && !seen_ids.insert(id.clone()) {
             f.push(LintFinding::schema(RULES_SCHEMA, &id, "duplicate rule id"));
             ok = false;
         }
-        if ok {
-            if let (Some(kind), Some(regex)) = (kind, regex) {
-                out.push(Rule { id, kind, globs, regex, value_group });
-            }
+        if ok && let (Some(kind), Some(regex)) = (kind, regex) {
+            out.push(Rule { id, kind, globs, regex, value_group });
         }
     }
     out
@@ -703,10 +701,10 @@ fn build_suggestions(pkg: &Package) -> Suggestions {
                 }
             }
             (Some("typography"), CValue::Obj(obj)) => {
-                if let Some(CValue::Str(sz)) = obj.get("fontSize") {
-                    if let Some(norm) = normalise_dimension(sz) {
-                        map.entry((Bucket::Dimension, norm)).or_default().insert(name.clone());
-                    }
+                if let Some(CValue::Str(sz)) = obj.get("fontSize")
+                    && let Some(norm) = normalise_dimension(sz)
+                {
+                    map.entry((Bucket::Dimension, norm)).or_default().insert(name.clone());
                 }
             }
             _ => {}

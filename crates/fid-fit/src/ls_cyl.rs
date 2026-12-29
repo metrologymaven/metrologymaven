@@ -324,7 +324,7 @@ impl NllsProblem for Problem<'_> {
         let full = self.layout.full(x).ok_or(NumError::Domain { op: OP, detail: "param_count" })?;
         let (pp, d, n, rad) = axis_of(&self.fr, &full)?;
         let np = self.layout.n();
-        for (i, qi) in self.q.chunks_exact(3).enumerate() {
+        for (i, qi) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let w = [qi[0] - pp[0], qi[1] - pp[1], qi[2] - pp[2]];
             let t = red::dot(&w, &d)?;
             let perp = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
@@ -540,10 +540,10 @@ fn eval_cost_only(soa: Soa<'_>, geom: CylGeom, sc: &mut EvalScratch) -> Result<O
         let by = &soa.y[idx..end];
         let bz = &soa.z[idx..end];
         let mut s = [0.0_f64; 2];
-        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
-        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
-        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
-        for ((sx, sy), sz) in cx.zip(cy).zip(cz) {
+        let (cx, rx) = bx.as_chunks::<2>();
+        let (cy, ry) = by.as_chunks::<2>();
+        let (cz, rz) = bz.as_chunks::<2>();
+        for ((sx, sy), sz) in cx.iter().zip(cy).zip(cz) {
             let wx0 = sx[0] - px;
             let wy0 = sy[0] - py;
             let wz0 = sz[0] - pz;
@@ -635,15 +635,15 @@ fn eval_normal_eq(
         let bri = &mut sc.buf_ri[..len];
 
         // Stage A: fused 2-wide projection + packed sqrtpd/divpd into L1 arrays.
-        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
-        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
-        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
-        let mut og1 = bg1.chunks_exact_mut(2);
-        let mut og2 = bg2.chunks_exact_mut(2);
-        let mut ot = bt.chunks_exact_mut(2);
-        let mut ori = bri.chunks_exact_mut(2);
+        let (cx, rx) = bx.as_chunks::<2>();
+        let (cy, ry) = by.as_chunks::<2>();
+        let (cz, rz) = bz.as_chunks::<2>();
+        let (og1, rem_g1) = bg1.as_chunks_mut::<2>();
+        let (og2, rem_g2) = bg2.as_chunks_mut::<2>();
+        let (ot, rem_t) = bt.as_chunks_mut::<2>();
+        let (ori, rem_ri) = bri.as_chunks_mut::<2>();
         for (((((sx, sy), sz), dg1), dg2), (dt, dri)) in
-            cx.zip(cy).zip(cz).zip(&mut og1).zip(&mut og2).zip((&mut ot).zip(&mut ori))
+            cx.iter().zip(cy).zip(cz).zip(og1.iter_mut()).zip(og2.iter_mut()).zip(ot.iter_mut().zip(ori.iter_mut()))
         {
             let wx0 = sx[0] - px;
             let wy0 = sy[0] - py;
@@ -696,16 +696,16 @@ fn eval_normal_eq(
             } else {
                 radial_unit_safe(u0, v0)?
             };
-            if let Some(slot) = og1.into_remainder().first_mut() {
+            if let Some(slot) = rem_g1.first_mut() {
                 *slot = g1_0;
             }
-            if let Some(slot) = og2.into_remainder().first_mut() {
+            if let Some(slot) = rem_g2.first_mut() {
                 *slot = g2_0;
             }
-            if let Some(slot) = ot.into_remainder().first_mut() {
+            if let Some(slot) = rem_t.first_mut() {
                 *slot = t0;
             }
-            if let Some(slot) = ori.into_remainder().first_mut() {
+            if let Some(slot) = rem_ri.first_mut() {
                 *slot = rho0 - rad;
             }
         }
@@ -716,11 +716,11 @@ fn eval_normal_eq(
         let (mut h04, mut h14) = ([0.0_f64; 2], [0.0_f64; 2]);
         let (mut gr0, mut gr1) = ([0.0_f64; 2], [0.0_f64; 2]);
 
-        let (cg1, rg1) = (bg1.chunks_exact(2), bg1.chunks_exact(2).remainder());
-        let (cg2, rg2) = (bg2.chunks_exact(2), bg2.chunks_exact(2).remainder());
-        let (ct, rt) = (bt.chunks_exact(2), bt.chunks_exact(2).remainder());
-        let (cri, rri) = (bri.chunks_exact(2), bri.chunks_exact(2).remainder());
-        for (((g1, g2), t), ri) in cg1.clone().zip(cg2.clone()).zip(ct).zip(cri.clone()) {
+        let (cg1, rg1) = bg1.as_chunks::<2>();
+        let (cg2, rg2) = bg2.as_chunks::<2>();
+        let (ct, rt) = bt.as_chunks::<2>();
+        let (cri, rri) = bri.as_chunks::<2>();
+        for (((g1, g2), t), ri) in cg1.iter().zip(cg2).zip(ct).zip(cri) {
             let tg1_0 = t[0] * g1[0];
             let tg1_1 = t[1] * g1[1];
             let tg2_0 = t[0] * g2[0];
@@ -765,7 +765,7 @@ fn eval_normal_eq(
         let (mut cost, mut h22, mut h23, mut h33) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
         let (mut h24, mut h34) = ([0.0_f64; 2], [0.0_f64; 2]);
         let (mut gr2, mut gr3, mut gr4) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
-        for ((g1, g2), ri) in cg1.zip(cg2).zip(cri) {
+        for ((g1, g2), ri) in cg1.iter().zip(cg2).zip(cri) {
             cost[0] += ri[0] * ri[0];
             cost[1] += ri[1] * ri[1];
             h22[0] += g1[0] * g1[0];
@@ -1313,35 +1313,29 @@ fn solve_fast_lm_multigrid(
         CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
     };
 
-    if let Some(soa_c) = grid.coarse {
-        if layout.dir {
-            let mut coarse_cfg = *cfg;
-            if coarse_cfg.max_iter > 20 {
-                coarse_cfg.max_iter = 20;
-            }
-            if let Ok(Some(c_out)) = solve_fast_lm_core(soa_c, geom0, layout, &coarse_cfg, None, None, None, sc) {
-                if c_out.cond <= COARSE_COND_LIMIT && c_out.r > 0.0 && c_out.r.is_finite() {
-                    if let Ok((e1, e2)) = crate::init::basis_fast(c_out.d) {
-                        let geom_warm = CylGeom { p: c_out.p, d: c_out.d, e1, e2, rad: c_out.r };
-                        if let Ok(Some(mut full_out)) = solve_fast_lm_core(
-                            grid.full,
-                            geom_warm,
-                            layout,
-                            cfg,
-                            Some(COARSE_WARM_LAMBDA),
-                            None,
-                            None,
-                            sc,
-                        ) {
-                            // Monotone descent guard: never accept a warm-started stationary point
-                            // whose full-cloud cost exceeds `geom0`'s initial full-cloud cost.
-                            let init_cost = eval_cost_only(grid.full, geom0, sc).ok().flatten();
-                            if init_cost.is_some_and(|c0| full_out.cost <= c0) {
-                                full_out.iterations = full_out.iterations.saturating_add(c_out.iterations);
-                                return Ok(Some(full_out));
-                            }
-                        }
-                    }
+    if let Some(soa_c) = grid.coarse
+        && layout.dir
+    {
+        let mut coarse_cfg = *cfg;
+        if coarse_cfg.max_iter > 20 {
+            coarse_cfg.max_iter = 20;
+        }
+        if let Ok(Some(c_out)) = solve_fast_lm_core(soa_c, geom0, layout, &coarse_cfg, None, None, None, sc)
+            && c_out.cond <= COARSE_COND_LIMIT
+            && c_out.r > 0.0
+            && c_out.r.is_finite()
+            && let Ok((e1, e2)) = crate::init::basis_fast(c_out.d)
+        {
+            let geom_warm = CylGeom { p: c_out.p, d: c_out.d, e1, e2, rad: c_out.r };
+            if let Ok(Some(mut full_out)) =
+                solve_fast_lm_core(grid.full, geom_warm, layout, cfg, Some(COARSE_WARM_LAMBDA), None, None, sc)
+            {
+                // Monotone descent guard: never accept a warm-started stationary point
+                // whose full-cloud cost exceeds `geom0`'s initial full-cloud cost.
+                let init_cost = eval_cost_only(grid.full, geom0, sc).ok().flatten();
+                if init_cost.is_some_and(|c0| full_out.cost <= c0) {
+                    full_out.iterations = full_out.iterations.saturating_add(c_out.iterations);
+                    return Ok(Some(full_out));
                 }
             }
         }
@@ -1429,23 +1423,22 @@ fn solve_fast_lm_core(
         // Jacobian-well-conditioned, lightly damped, nearly stationary, and within ~0.08 deg /
         // 1e-4 relative radius & foot of the unconstrained `first` optimum (never active for
         // `FixedRadius` or large sampled clouds).
-        if let Some((kp, kd, kr, kcost)) = known_basin {
-            if cur.cost >= 0.99 * kcost
-                && cond_ub <= 50.0
-                && lambda.is_some_and(|l| l <= 1.0e-3)
-                && gmax <= 1.0e-2 * rnorm
+        if let Some((kp, kd, kr, kcost)) = known_basin
+            && cur.cost >= 0.99 * kcost
+            && cond_ub <= 50.0
+            && lambda.is_some_and(|l| l <= 1.0e-3)
+            && gmax <= 1.0e-2 * rnorm
+        {
+            let adot = (geom.d[0] * kd[0] + geom.d[1] * kd[1] + geom.d[2] * kd[2]).abs();
+            let r_tol = 1.0e-4 * kr;
+            let p_tol = 1.0e-4 * (1.0 + kr);
+            if adot >= 0.999_999
+                && (geom.rad - kr).abs() <= r_tol
+                && (geom.p[0] - kp[0]).abs() <= p_tol
+                && (geom.p[1] - kp[1]).abs() <= p_tol
+                && (geom.p[2] - kp[2]).abs() <= p_tol
             {
-                let adot = (geom.d[0] * kd[0] + geom.d[1] * kd[1] + geom.d[2] * kd[2]).abs();
-                let r_tol = 1.0e-4 * kr;
-                let p_tol = 1.0e-4 * (1.0 + kr);
-                if adot >= 0.999_999
-                    && (geom.rad - kr).abs() <= r_tol
-                    && (geom.p[0] - kp[0]).abs() <= p_tol
-                    && (geom.p[1] - kp[1]).abs() <= p_tol
-                    && (geom.p[2] - kp[2]).abs() <= p_tol
-                {
-                    return Ok(None);
-                }
+                return Ok(None);
             }
         }
         // Two-tier undamped stalled-basin heuristic for Rule 9 search: only counts distinct
@@ -1456,29 +1449,29 @@ fn solve_fast_lm_core(
         // gradient (`gmax < prev_gmax`, excluding saddle turnaround), low damping
         // (`lambda <= 1e-6`), small scaled gradient (`gmax <= 1e-2 * rnorm`), and minimal cost
         // drop stuck strictly above `cut` for three consecutive accepted iterations.
-        if let Some(cut) = search_cutoff {
-            if last_accepted {
-                let contracting_non_saddle = last_rho <= 1.95 && gmax < prev_gmax;
-                let stalled_gross = iterations >= 2
-                    && contracting_non_saddle
-                    && cur.cost > 100.0 * cut
-                    && lambda.is_some_and(|l| l <= 1.0e-6)
-                    && gmax <= 1.0e-2 * rnorm
-                    && last_act <= 1.0e-2 * cur.cost;
-                let stalled_mod = iterations >= 2
-                    && contracting_non_saddle
-                    && cur.cost > 4.0 * cut
-                    && lambda.is_some_and(|l| l <= 1.0e-6)
-                    && gmax <= 1.0e-2 * rnorm
-                    && last_act <= 2.5e-3 * cur.cost;
-                if stalled_gross || stalled_mod {
-                    slow_undamped += 1;
-                    if slow_undamped >= 3 {
-                        return Ok(None);
-                    }
-                } else {
-                    slow_undamped = 0;
+        if let Some(cut) = search_cutoff
+            && last_accepted
+        {
+            let contracting_non_saddle = last_rho <= 1.95 && gmax < prev_gmax;
+            let stalled_gross = iterations >= 2
+                && contracting_non_saddle
+                && cur.cost > 100.0 * cut
+                && lambda.is_some_and(|l| l <= 1.0e-6)
+                && gmax <= 1.0e-2 * rnorm
+                && last_act <= 1.0e-2 * cur.cost;
+            let stalled_mod = iterations >= 2
+                && contracting_non_saddle
+                && cur.cost > 4.0 * cut
+                && lambda.is_some_and(|l| l <= 1.0e-6)
+                && gmax <= 1.0e-2 * rnorm
+                && last_act <= 2.5e-3 * cur.cost;
+            if stalled_gross || stalled_mod {
+                slow_undamped += 1;
+                if slow_undamped >= 3 {
+                    return Ok(None);
                 }
+            } else {
+                slow_undamped = 0;
             }
         }
 
@@ -1702,33 +1695,37 @@ fn solve_fast_lm_core(
             // floor and the exact scaled gradient norm strictly contracts by > 4x. Short arcs need
             // this most: the larger the condition (here at most `FAST_COND_LIMIT`), the further off
             // the parameters are that the same rounding of `cost` hides.
-            if !accepted && trial == 0 && lam_t <= POLISH_LAMBDA && max_delta <= 1e-6 && pred > 0.0 {
-                if let Some(ref ne) = trial_ne {
-                    let cost_noise = 1e-14 * (cur.cost + rnorm * sqrt_n * (1.0 + geom.rad));
-                    let cost_cap = 1e-6 * cur.cost;
-                    let cost_tol = if cost_noise < cost_cap { cost_noise } else { cost_cap };
-                    if cost_t <= cur.cost + cost_tol {
-                        let mut gmax_t = 0.0_f64;
-                        let mut ok_g = true;
-                        for j in 0..np {
-                            let hjj = ne.h[j][j];
-                            if !(hjj.is_finite() && hjj > 0.0) {
-                                ok_g = false;
-                                break;
-                            }
-                            let gj = (ne.g[j] / f::sqrt(hjj)?).abs();
-                            if !gj.is_finite() {
-                                ok_g = false;
-                                break;
-                            }
-                            if gj > gmax_t {
-                                gmax_t = gj;
-                            }
+            if !accepted
+                && trial == 0
+                && lam_t <= POLISH_LAMBDA
+                && max_delta <= 1e-6
+                && pred > 0.0
+                && let Some(ref ne) = trial_ne
+            {
+                let cost_noise = 1e-14 * (cur.cost + rnorm * sqrt_n * (1.0 + geom.rad));
+                let cost_cap = 1e-6 * cur.cost;
+                let cost_tol = if cost_noise < cost_cap { cost_noise } else { cost_cap };
+                if cost_t <= cur.cost + cost_tol {
+                    let mut gmax_t = 0.0_f64;
+                    let mut ok_g = true;
+                    for j in 0..np {
+                        let hjj = ne.h[j][j];
+                        if !(hjj.is_finite() && hjj > 0.0) {
+                            ok_g = false;
+                            break;
                         }
-                        if ok_g && gmax_t < 0.25 * gmax {
-                            accepted = true;
-                            lambda = Some(lam_t);
+                        let gj = (ne.g[j] / f::sqrt(hjj)?).abs();
+                        if !gj.is_finite() {
+                            ok_g = false;
+                            break;
                         }
+                        if gj > gmax_t {
+                            gmax_t = gj;
+                        }
+                    }
+                    if ok_g && gmax_t < 0.25 * gmax {
+                        accepted = true;
+                        lambda = Some(lam_t);
                     }
                 }
             }
@@ -1846,10 +1843,10 @@ fn final_residuals_metres(soa: Soa<'_>, p: V3, d: V3, r: f64, c: &Centred) -> Re
     let (px, py, pz) = (p[0], p[1], p[2]);
     let (e1x, e1y, e1z) = (e1[0], e1[1], e1[2]);
     let (e2x, e2y, e2z) = (e2[0], e2[1], e2[2]);
-    let (cx, rx) = (soa.x.chunks_exact(2), soa.x.chunks_exact(2).remainder());
-    let (cy, ry) = (soa.y.chunks_exact(2), soa.y.chunks_exact(2).remainder());
-    let (cz, rz) = (soa.z.chunks_exact(2), soa.z.chunks_exact(2).remainder());
-    for ((sx, sy), sz) in cx.zip(cy).zip(cz) {
+    let (cx, rx) = soa.x.as_chunks::<2>();
+    let (cy, ry) = soa.y.as_chunks::<2>();
+    let (cz, rz) = soa.z.as_chunks::<2>();
+    for ((sx, sy), sz) in cx.iter().zip(cy).zip(cz) {
         let wx0 = sx[0] - px;
         let wy0 = sy[0] - py;
         let wz0 = sz[0] - pz;
@@ -1959,7 +1956,7 @@ fn plane_rms_soa(c: &Centred, soa: Soa<'_>, normal: V3, sc: &mut EvalScratch) ->
         return Ok(f::sqrt(sum_sq / n as f64)?);
     }
     let mut r = alloc(n)?;
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         r.push(red::dot(q, &normal)?);
     }
     Ok(red::norm2(&r)? / f::sqrt(n as f64)?)
@@ -1970,7 +1967,7 @@ fn plane_rms_soa(c: &Centred, soa: Soa<'_>, normal: V3, sc: &mut EvalScratch) ->
 fn bound_with_direction(c: &Centred, e1: V3, e2: V3) -> Result<f64, FitError> {
     let n = c.len();
     let (mut u, mut v) = (alloc(n)?, alloc(n)?);
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         u.push(red::dot(q, &e1)?);
         v.push(red::dot(q, &e2)?);
     }
@@ -2070,10 +2067,10 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     };
     // Whatever goes wrong from here on, the first run stands.
     let Ok(Some((found, of_found))) = search(&prep, radius, scaled_threshold, known_first) else { return first };
-    if let Some(threshold) = scaled_threshold {
-        if f::total_cmp(of_found + SEARCH_EXACT, threshold)? != Ordering::Less {
-            return first;
-        }
+    if let Some(threshold) = scaled_threshold
+        && f::total_cmp(of_found + SEARCH_EXACT, threshold)? != Ordering::Less
+    {
+        return first;
     }
     let second = unit_direction(found.d)
         .and_then(|axis| crate::init::cylinder_start_on(&prep, seed, found.p, axis, found.r))
@@ -3368,23 +3365,23 @@ mod tests {
                 let frame = super::Frame { p0: [0.0; 3], a, e1, e2 };
                 let st = [0.0, 0.0, c[0], c[1], fixed_scaled.unwrap_or(r)];
                 let u = super::solve_fast_lm_search(soa, frame, layout, st, &cfg, None, None, &mut sc).unwrap();
-                if let Some(ref o) = u {
-                    if o.cost < best_u {
-                        best_u = o.cost;
-                    }
+                if let Some(ref o) = u
+                    && o.cost < best_u
+                {
+                    best_u = o.cost;
                 }
                 outcomes.push((frame, st, u));
             }
             let cut = if best_u * 5.0 > 1.0e-12 { best_u * 5.0 } else { 1.0e-12 };
             let mut false_prunes = 0usize;
             for (frame, st, u) in outcomes {
-                if let Some(uo) = u {
-                    if uo.cost < cut {
-                        let p = super::solve_fast_lm_search(soa, frame, layout, st, &cfg, Some(cut), None, &mut sc)
-                            .unwrap();
-                        if p.is_none() || p.as_ref().is_some_and(|po| po.cost > uo.cost + 1.0e-9 * (1.0 + uo.cost)) {
-                            false_prunes += 1;
-                        }
+                if let Some(uo) = u
+                    && uo.cost < cut
+                {
+                    let p =
+                        super::solve_fast_lm_search(soa, frame, layout, st, &cfg, Some(cut), None, &mut sc).unwrap();
+                    if p.is_none() || p.as_ref().is_some_and(|po| po.cost > uo.cost + 1.0e-9 * (1.0 + uo.cost)) {
+                        false_prunes += 1;
                     }
                 }
             }

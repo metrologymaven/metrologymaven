@@ -296,10 +296,10 @@ impl ValidityMask {
             return Err(LineScanError::MaskInvalid);
         }
         let used = (bits % 8) as u32;
-        if let (Some(last), true) = (bytes.last(), used != 0) {
-            if last >> used != 0 {
-                return Err(LineScanError::MaskInvalid);
-            }
+        if let (Some(last), true) = (bytes.last(), used != 0)
+            && last >> used != 0
+        {
+            return Err(LineScanError::MaskInvalid);
         }
         Ok(ValidityMask { bits, bytes })
     }
@@ -487,10 +487,10 @@ impl ProfileBatch {
         if self.frame.kind != FrameKind::Sensor {
             return Err(LineScanError::header("/frame/kind", "frame_not_sensor"));
         }
-        if let Some(p) = &self.pose {
-            if !is_stream_id(&p.stream_id) {
-                return Err(LineScanError::header("/pose_stream", "stream_id_invalid"));
-            }
+        if let Some(p) = &self.pose
+            && !is_stream_id(&p.stream_id)
+        {
+            return Err(LineScanError::header("/pose_stream", "stream_id_invalid"));
         }
         self.samples().ok_or_else(|| LineScanError::header("/profiles", "too_large"))
     }
@@ -772,14 +772,18 @@ impl<'a> Reader<'a> {
 
     fn i64s(&mut self, n: u64) -> Vec<i64> {
         self.take(n.saturating_mul(8))
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
             .collect()
     }
 
     fn u64s(&mut self, n: u64) -> Vec<u64> {
         self.take(n.saturating_mul(8))
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
             .collect()
     }
@@ -1162,12 +1166,12 @@ pub fn check_trigger_mode(settings: &LineScanSettings, batches: &[ProfileBatch])
         let Some(t) = &b.t_dev else {
             return fail("no_device_time", Some(k));
         };
-        if let (Some((last_seq, last_t)), Some(first)) = (prev, t.first()) {
-            if last_seq.checked_add(1) == Some(b.first_seq) {
-                checked += 1;
-                if !ok(i128::from(*first) - i128::from(last_t)) {
-                    return fail("interval_off_period", Some(k));
-                }
+        if let (Some((last_seq, last_t)), Some(first)) = (prev, t.first())
+            && last_seq.checked_add(1) == Some(b.first_seq)
+        {
+            checked += 1;
+            if !ok(i128::from(*first) - i128::from(last_t)) {
+                return fail("interval_off_period", Some(k));
             }
         }
         for w in t.windows(2) {

@@ -336,7 +336,7 @@ fn digits(rng: &mut Rng, max: usize) -> String {
     (0..1 + rng.below(max)).map(|_| char::from(b'0' + rng.below(10) as u8)).collect()
 }
 
-fn gen(rng: &mut Rng, depth: usize, budget: &mut usize) -> Expr {
+fn gen_expr(rng: &mut Rng, depth: usize, budget: &mut usize) -> Expr {
     let leaf = depth == 0 || *budget == 0 || rng.below(4) == 0;
     *budget = budget.saturating_sub(1);
     let span = Span::default();
@@ -358,7 +358,7 @@ fn gen(rng: &mut Rng, depth: usize, budget: &mut usize) -> Expr {
             _ => ExprKind::Ident(name(rng)),
         }
     } else {
-        let mut sub = |rng: &mut Rng| Box::new(gen(rng, depth - 1, budget));
+        let mut sub = |rng: &mut Rng| Box::new(gen_expr(rng, depth - 1, budget));
         match rng.below(6) {
             0 => ExprKind::Field(sub(rng), name(rng)),
             1 => ExprKind::Index(sub(rng), sub(rng)),
@@ -381,7 +381,7 @@ fn ac4_print_then_parse_identity() {
     let mut rng = Rng(7);
     for i in 0..10_000 {
         let mut budget = 40;
-        let e = gen(&mut rng, 6, &mut budget);
+        let e = gen_expr(&mut rng, 6, &mut budget);
         let printed = print_expr(&e);
         let back = parse_expr(&printed).unwrap_or_else(|err| panic!("case {i}: {printed:?}: {err}"));
         assert!(e.same_tree(&back), "case {i}: {printed:?} parses to another tree");

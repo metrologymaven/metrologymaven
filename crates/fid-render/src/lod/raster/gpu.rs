@@ -237,10 +237,10 @@ impl PointPassCache {
     }
 
     fn cells_buffer(&mut self, d: &g::Device, needed_bytes: u64) -> g::Buffer {
-        if let Some((cap, buf)) = &self.cells {
-            if *cap >= needed_bytes {
-                return buf.clone();
-            }
+        if let Some((cap, buf)) = &self.cells
+            && *cap >= needed_bytes
+        {
+            return buf.clone();
         }
         let buf = d.create_buffer(&g::BufferDescriptor {
             label: Some("per-pixel depth and index"),
@@ -459,13 +459,11 @@ impl Pass for Draw {
         if let Some(v) = &lut {
             entries.push(texture(4, v));
         }
-        if use_resolve {
-            if let Some(extra) = &aux {
-                match &p.material {
-                    Material::Rgb(_) => entries.push(buffer(5, extra)),
-                    Material::Continuous { .. } => entries.push(buffer(6, extra)),
-                    Material::Stepped(_) => {}
-                }
+        if use_resolve && let Some(extra) = &aux {
+            match &p.material {
+                Material::Rgb(_) => entries.push(buffer(5, extra)),
+                Material::Continuous { .. } => entries.push(buffer(6, extra)),
+                Material::Stepped(_) => {}
             }
         }
         let linear = cache.linear_view(d, targets.colour().size());

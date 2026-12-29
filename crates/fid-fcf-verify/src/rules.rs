@@ -538,14 +538,14 @@ pub(crate) fn verify_single_proposal(
             )));
         }
     }
-    if let Some(conf) = prop.ocr_confidence {
-        if !conf.is_finite() || !(0.0..=1.0).contains(&conf) {
-            return Err(mk_rej(err(
-                RejectionCode::InvalidProvenance,
-                "CONSTITUTION C6",
-                "advisory ocr_confidence must be finite and in [0, 1]",
-            )));
-        }
+    if let Some(conf) = prop.ocr_confidence
+        && (!conf.is_finite() || !(0.0..=1.0).contains(&conf))
+    {
+        return Err(mk_rej(err(
+            RejectionCode::InvalidProvenance,
+            "CONSTITUTION C6",
+            "advisory ocr_confidence must be finite and in [0, 1]",
+        )));
     }
 
     // 2. Closed characteristic vocabulary + dialect-edition rules.

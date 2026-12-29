@@ -182,7 +182,7 @@ impl RgbaCanvas {
             .ok_or_else(|| ShellError::Data(format!("canvas dimensions overflow: {width}x{height}")))?;
         let mut pixels = vec![0u8; len];
         let rgb = bg.to_array();
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px[0] = rgb[0];
             px[1] = rgb[1];
             px[2] = rgb[2];
@@ -353,10 +353,11 @@ impl RgbaCanvas {
                             let Some(dst_x_i64) = gx0.checked_add(px_x as i64) else {
                                 continue;
                             };
-                            if dst_x_i64 >= 0 && dst_x_i64 < w_i64 {
-                                if let Ok(dst_x) = usize::try_from(dst_x_i64) {
-                                    self.put_px(stride, dst_x, dst_y, rgb);
-                                }
+                            if dst_x_i64 >= 0
+                                && dst_x_i64 < w_i64
+                                && let Ok(dst_x) = usize::try_from(dst_x_i64)
+                            {
+                                self.put_px(stride, dst_x, dst_y, rgb);
                             }
                         }
                     }
@@ -441,10 +442,11 @@ impl RgbaCanvas {
                             let Some(dst_x_i64) = gx0.checked_add(px_x as i64) else {
                                 continue;
                             };
-                            if dst_x_i64 >= cx0 && dst_x_i64 < cx1 {
-                                if let Ok(dst_x) = usize::try_from(dst_x_i64) {
-                                    self.put_px(stride, dst_x, dst_y, rgb);
-                                }
+                            if dst_x_i64 >= cx0
+                                && dst_x_i64 < cx1
+                                && let Ok(dst_x) = usize::try_from(dst_x_i64)
+                            {
+                                self.put_px(stride, dst_x, dst_y, rgb);
                             }
                         }
                     }
@@ -484,15 +486,14 @@ impl RgbaCanvas {
     }
 
     fn put_px(&mut self, stride: usize, x: usize, y: usize, rgb: [u8; 3]) {
-        if let Some(idx) = y.checked_mul(stride).and_then(|o| o.checked_add(x)).and_then(|p| p.checked_mul(4)) {
-            if let Some(end) = idx.checked_add(4) {
-                if let Some(dst) = self.pixels.get_mut(idx..end) {
-                    dst[0] = rgb[0];
-                    dst[1] = rgb[1];
-                    dst[2] = rgb[2];
-                    dst[3] = 255;
-                }
-            }
+        if let Some(idx) = y.checked_mul(stride).and_then(|o| o.checked_add(x)).and_then(|p| p.checked_mul(4))
+            && let Some(end) = idx.checked_add(4)
+            && let Some(dst) = self.pixels.get_mut(idx..end)
+        {
+            dst[0] = rgb[0];
+            dst[1] = rgb[1];
+            dst[2] = rgb[2];
+            dst[3] = 255;
         }
     }
 }
@@ -2399,23 +2400,20 @@ pub fn render_panels_headless_with_l10n(
     ax_tree.verify_projection_parity()?;
 
     if opts.state == WidgetRenderState::Focus {
-        if let Some(requested) = &opts.focused_widget {
-            if ax_tree.get_str(requested).is_none() {
-                return Err(ShellError::Data(format!(
-                    "focused_widget {requested:?} does not exist in rendered panels"
-                )));
-            }
+        if let Some(requested) = &opts.focused_widget
+            && ax_tree.get_str(requested).is_none()
+        {
+            return Err(ShellError::Data(format!("focused_widget {requested:?} does not exist in rendered panels")));
         }
         let target_id = opts.focused_widget.as_deref().unwrap_or_else(|| ax_tree.focus_id().as_str());
         let suppressed = opts.suppress_focus_ring || opts.suppress_focus_widgets.contains(target_id);
-        if !suppressed {
-            if let Some(ax_node) = ax_tree.get_str(target_id) {
-                if ax_node.state.enabled && ax_node.state.keyboard_focusable {
-                    if let Some(meta) = widgets.get(target_id) {
-                        canvas.draw_focus_ring_2px(meta.bounds, tokens.color_of(UiStyleToken::FocusRing));
-                    }
-                }
-            }
+        if !suppressed
+            && let Some(ax_node) = ax_tree.get_str(target_id)
+            && ax_node.state.enabled
+            && ax_node.state.keyboard_focusable
+            && let Some(meta) = widgets.get(target_id)
+        {
+            canvas.draw_focus_ring_2px(meta.bounds, tokens.color_of(UiStyleToken::FocusRing));
         }
     }
 
@@ -2477,10 +2475,10 @@ fn leaf_display_text(node: &UiNode) -> Option<String> {
     if !node.children.is_empty() || node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
         return None;
     }
-    if node.ax.role_override == Some(AxRole::ValueOfRecord) {
-        if let Some(val) = node.ax.value.as_deref().filter(|s| !s.trim().is_empty()) {
-            return Some(val.to_string());
-        }
+    if node.ax.role_override == Some(AxRole::ValueOfRecord)
+        && let Some(val) = node.ax.value.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        return Some(val.to_string());
     }
     if node.label.trim().is_empty() {
         None

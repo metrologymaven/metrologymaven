@@ -570,23 +570,21 @@ pub(crate) fn plan_dock_snapshot_for_panels(
     // Preserve `LastViewport` invariant if at least one viewport panel is registered.
     let has_open_viewport = open.iter().any(|id| viewports.contains(id));
     let mut final_primary = filtered_primary;
-    if !has_open_viewport {
-        if let Some(vp_id) = viewports.iter().next().cloned() {
-            open.insert(vp_id.clone());
-            final_primary = match final_primary {
-                None => Some(DockTree::single(vp_id)),
-                Some(mut existing) if existing.max_depth() >= MAX_DOCK_DEPTH => {
-                    existing.append_to_first_leaf(vp_id);
-                    Some(existing)
-                }
-                Some(existing) => Some(DockTree::Split {
-                    axis: SplitAxis::Horizontal,
-                    ratio_bps: 5000,
-                    first: Box::new(existing),
-                    second: Box::new(DockTree::single(vp_id)),
-                }),
-            };
-        }
+    if !has_open_viewport && let Some(vp_id) = viewports.iter().next().cloned() {
+        open.insert(vp_id.clone());
+        final_primary = match final_primary {
+            None => Some(DockTree::single(vp_id)),
+            Some(mut existing) if existing.max_depth() >= MAX_DOCK_DEPTH => {
+                existing.append_to_first_leaf(vp_id);
+                Some(existing)
+            }
+            Some(existing) => Some(DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 5000,
+                first: Box::new(existing),
+                second: Box::new(DockTree::single(vp_id)),
+            }),
+        };
     }
 
     let next_window_id = if max_wid == u32::MAX { 1 } else { max_wid + 1 };
@@ -1120,10 +1118,10 @@ impl DockHost {
         }
         self.require_registered(id)?;
         self.require_registered(target)?;
-        if let RedockMode::Split(_, ratio_bps) = mode {
-            if !(1..=9999).contains(&ratio_bps) {
-                return Err(DockError::InvalidDockOperation(format!("ratio_bps {ratio_bps} must be in 1..=9999")));
-            }
+        if let RedockMode::Split(_, ratio_bps) = mode
+            && !(1..=9999).contains(&ratio_bps)
+        {
+            return Err(DockError::InvalidDockOperation(format!("ratio_bps {ratio_bps} must be in 1..=9999")));
         }
         if !self.primary_tree.as_ref().is_some_and(|t| t.contains(target)) {
             return Err(DockError::InvalidDockOperation(format!(
@@ -1484,10 +1482,10 @@ impl DockHost {
     }
 
     fn split_anywhere(&mut self, target: &PanelId, moved: &PanelId, axis: SplitAxis, ratio_bps: u16) -> bool {
-        if let Some(tree) = &mut self.primary_tree {
-            if tree.split_at(target, moved, axis, ratio_bps) {
-                return true;
-            }
+        if let Some(tree) = &mut self.primary_tree
+            && tree.split_at(target, moved, axis, ratio_bps)
+        {
+            return true;
         }
         for win in self.floating.values_mut() {
             if win.tree.split_at(target, moved, axis, ratio_bps) {
@@ -1498,10 +1496,10 @@ impl DockHost {
     }
 
     fn tab_anywhere(&mut self, target: &PanelId, moved: &PanelId) -> bool {
-        if let Some(tree) = &mut self.primary_tree {
-            if tree.insert_tab(target, moved) {
-                return true;
-            }
+        if let Some(tree) = &mut self.primary_tree
+            && tree.insert_tab(target, moved)
+        {
+            return true;
         }
         for win in self.floating.values_mut() {
             if win.tree.insert_tab(target, moved) {

@@ -549,10 +549,10 @@ pub(crate) fn eval_distance_for(
     if !is_id(req.a) || !is_id(req.b) {
         return Err(EvalError::BadParams { reason: "bad_element_id" });
     }
-    if let Some(v) = req.variant {
-        if !is_id(v) {
-            return Err(EvalError::BadParams { reason: "bad_variant" });
-        }
+    if let Some(v) = req.variant
+        && !is_id(v)
+    {
+        return Err(EvalError::BadParams { reason: "bad_variant" });
     }
     let Some(meas_spec) = req.measurand.clone() else {
         return Err(EvalError::MeasurandMissing);
@@ -692,10 +692,10 @@ pub(crate) fn eval_caliper_for(
     if !is_id(req.points) {
         return Err(EvalError::BadParams { reason: "bad_point_set_id" });
     }
-    if let Some(v) = req.variant {
-        if !is_id(v) {
-            return Err(EvalError::BadParams { reason: "bad_variant" });
-        }
+    if let Some(v) = req.variant
+        && !is_id(v)
+    {
+        return Err(EvalError::BadParams { reason: "bad_variant" });
     }
 
     let char_ref = chain_characteristic(&char, "caliper", req.variant)?;

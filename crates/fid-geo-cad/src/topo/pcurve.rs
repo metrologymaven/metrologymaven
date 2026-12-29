@@ -564,10 +564,10 @@ fn derive(
     };
     for (i, fu) in first_uv.iter_mut().enumerate() {
         let mut v = first.3[i];
-        if first.2[i] {
-            if let Some(r) = init.iter().find(|r| !r.sing[i]) {
-                v = r.uv[i];
-            }
+        if first.2[i]
+            && let Some(r) = init.iter().find(|r| !r.sing[i])
+        {
+            v = r.uv[i];
         }
         if let (Some(p), Some(r)) = (periods[i], reference) {
             v = nearest(v, r[i], p);
@@ -811,10 +811,10 @@ pub fn derive_pcurves(body: &Body, tol_m: f64) -> Result<Pcurves, PcurveError> {
         for &lx in face.loops() {
             let coedges = body.r#loop(lx).map(|l| l.coedges()).unwrap_or(&[]);
             let r = process_loop(body, s, coedges, tol_m, &mut curves);
-            if let Some(p) = r.periods {
-                if p != [0, 0] {
-                    wound.push((lx, p));
-                }
+            if let Some(p) = r.periods
+                && p != [0, 0]
+            {
+                wound.push((lx, p));
             }
             results.push(r);
         }

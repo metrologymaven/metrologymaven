@@ -61,11 +61,11 @@ fn write_object(
         if omit_key == Some(name.as_str()) {
             continue;
         }
-        if let Some(prev) = prev_name {
-            if cmp_utf16(prev, name) != std::cmp::Ordering::Less {
-                already_sorted = false;
-                break;
-            }
+        if let Some(prev) = prev_name
+            && cmp_utf16(prev, name) != std::cmp::Ordering::Less
+        {
+            already_sorted = false;
+            break;
         }
         prev_name = Some(name.as_str());
     }

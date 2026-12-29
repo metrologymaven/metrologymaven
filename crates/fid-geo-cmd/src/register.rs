@@ -346,10 +346,10 @@ fn sorted_inputs(inputs: &[(EntityId, Digest)]) -> Result<Vec<(EntityId, Digest)
     let mut v = inputs.to_vec();
     v.sort_by_key(|(id, _)| *id);
     for pair in v.windows(2) {
-        if let [a, b] = pair {
-            if a.0 == b.0 {
-                return Err(GeoCmdError::DuplicateInput(a.0));
-            }
+        if let [a, b] = pair
+            && a.0 == b.0
+        {
+            return Err(GeoCmdError::DuplicateInput(a.0));
         }
     }
     Ok(v)

@@ -190,10 +190,10 @@ pub fn classify(step: &StepComparison, table: &dyn ToleranceTable) -> Result<Ste
     }
     // Every tolerance the step can use must be finite and non-negative.
     for kind in step.outputs.iter().map(|o| &o.kind).chain(step.limits.iter().map(|l| &l.kind)) {
-        if let Some(t) = table.tolerance(kind) {
-            if !(t.abs.is_finite() && t.rel.is_finite() && t.abs >= 0.0 && t.rel >= 0.0) {
-                return Err(ClassifyError::ComparisonInvalid(format!("tolerance {kind} is not finite and >= 0")));
-            }
+        if let Some(t) = table.tolerance(kind)
+            && !(t.abs.is_finite() && t.rel.is_finite() && t.abs >= 0.0 && t.rel >= 0.0)
+        {
+            return Err(ClassifyError::ComparisonInvalid(format!("tolerance {kind} is not finite and >= 0")));
         }
     }
 

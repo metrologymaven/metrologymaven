@@ -74,15 +74,15 @@ pub(crate) fn report_step(
     reports: &mut BTreeMap<ReportId, (Report, Digest)>,
 ) -> Step {
     let Ok(ev) = ReportEvent::from_value(v) else { return Step::NotReplayable };
-    if let Op::AddBlock { kind, kind_version, .. } = ev.op() {
-        if kinds.get(kind).map(|(v, _)| v) != Some(*kind_version) {
-            return Step::NotReplayable;
-        }
+    if let Op::AddBlock { kind, kind_version, .. } = ev.op()
+        && kinds.get(kind).map(|(v, _)| v) != Some(*kind_version)
+    {
+        return Step::NotReplayable;
     }
-    if let Op::CreateReport { project: p, .. } = ev.op() {
-        if *p != project {
-            return Step::Divergent;
-        }
+    if let Op::CreateReport { project: p, .. } = ev.op()
+        && *p != project
+    {
+        return Step::Divergent;
     }
     let id = ev.report();
     let state = reports.get(&id).map(|(r, _)| r.clone());
@@ -110,10 +110,10 @@ pub(crate) fn apply_page(
     layouts: &mut BTreeMap<ReportId, ReportLayout>,
 ) -> Step {
     let Some((report, _)) = reports.get(&ev.report) else { return Step::Divergent };
-    if let Some(page) = ev.page {
-        if live_page(report, &page.uuid()) != Some(page) {
-            return Step::Divergent;
-        }
+    if let Some(page) = ev.page
+        && live_page(report, &page.uuid()) != Some(page)
+    {
+        return Step::Divergent;
     }
     if ev.layout.check().is_err() {
         return Step::Divergent;

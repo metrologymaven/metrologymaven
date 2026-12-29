@@ -137,10 +137,10 @@ pub fn render_human(env: &Envelope) -> String {
     if let Some(r) = &env.request_id {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
-    if let Some(r) = &env.result {
-        if let Ok(b) = to_canonical_bytes(r) {
-            s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
-        }
+    if let Some(r) = &env.result
+        && let Ok(b) = to_canonical_bytes(r)
+    {
+        s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
     }
     s
 }

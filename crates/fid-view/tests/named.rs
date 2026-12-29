@@ -36,10 +36,10 @@ fn next() -> impl FnMut() -> Result<Uuid, Error> {
     }
 }
 fn field<'a>(v: &'a V, k: &str) -> &'a str {
-    if let V::Obj(o) = v {
-        if let Some(V::Str(s)) = o.get(k) {
-            return s;
-        }
+    if let V::Obj(o) = v
+        && let Some(V::Str(s)) = o.get(k)
+    {
+        return s;
     }
     panic!("no {k}")
 }

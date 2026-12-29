@@ -491,30 +491,28 @@ fn production_source(raw: &str) -> String {
             continue;
         }
 
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(raw, i) {
-                if skipping {
-                    emit_newlines(&mut out, &raw[i..end]);
-                } else {
-                    out.push_str(&raw[i..end]);
-                }
-                i = end;
-                continue;
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(raw, i)
+        {
+            if skipping {
+                emit_newlines(&mut out, &raw[i..end]);
+            } else {
+                out.push_str(&raw[i..end]);
             }
+            i = end;
+            continue;
         }
 
-        if !skipping {
-            if let Some(end) = match_cfg_test_attr(bytes, i) {
-                emit_newlines(&mut out, &raw[i..end]);
-                skip = SkipState::AwaitingItem {
-                    kind: TargetKind::prefix(),
-                    brace_depth: 0,
-                    bracket_depth: 0,
-                    paren_depth: 0,
-                };
-                i = end;
-                continue;
-            }
+        if !skipping && let Some(end) = match_cfg_test_attr(bytes, i) {
+            emit_newlines(&mut out, &raw[i..end]);
+            skip = SkipState::AwaitingItem {
+                kind: TargetKind::prefix(),
+                brace_depth: 0,
+                bracket_depth: 0,
+                paren_depth: 0,
+            };
+            i = end;
+            continue;
         }
 
         if let SkipState::AwaitingItem {
@@ -523,14 +521,13 @@ fn production_source(raw: &str) -> String {
             bracket_depth: 0,
             paren_depth: 0,
         } = skip
+            && let Some(ident_end) = scan_ident_end(raw, i)
         {
-            if let Some(ident_end) = scan_ident_end(raw, i) {
-                let ident = &raw[i..ident_end];
-                let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
-                skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
-                i = ident_end;
-                continue;
-            }
+            let ident = &raw[i..ident_end];
+            let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
+            skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+            i = ident_end;
+            continue;
         }
 
         let ch = raw[i..].chars().next().expect("valid utf-8");
@@ -544,10 +541,8 @@ fn production_source(raw: &str) -> String {
                 let at_depth_zero = brace_depth == 0 && bracket_depth == 0 && paren_depth == 0;
                 match ch {
                     '[' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_hash, .. } = kind {
-                                kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_hash, .. } = kind {
+                            kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         bracket_depth += 1;
                     }
@@ -562,10 +557,8 @@ fn production_source(raw: &str) -> String {
                         }
                     }
                     '(' => {
-                        if at_depth_zero {
-                            if let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
-                                kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
-                            }
+                        if at_depth_zero && let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
+                            kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
                         }
                         paren_depth += 1;
                     }
@@ -740,11 +733,11 @@ fn extract_call_args(prod: &str, open_paren: usize) -> Option<Vec<(usize, &str)>
             i = scan_quoted_string_end(bytes, i);
             continue;
         }
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(prod, i) {
-                i = end;
-                continue;
-            }
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(prod, i)
+        {
+            i = end;
+            continue;
         }
         match bytes[i] {
             b'(' => paren_depth += 1,
@@ -787,10 +780,10 @@ fn starts_with_string_literal(expr: &str) -> bool {
 fn starts_with_format_macro(expr: &str) -> bool {
     let t = expr.trim_start();
     for prefix in ["format", "std::format", "::std::format", "alloc::format", "::alloc::format"] {
-        if let Some(rest) = t.strip_prefix(prefix) {
-            if rest.trim_start().starts_with('!') {
-                return true;
-            }
+        if let Some(rest) = t.strip_prefix(prefix)
+            && rest.trim_start().starts_with('!')
+        {
+            return true;
         }
     }
     false
@@ -811,16 +804,15 @@ fn is_forbidden_ui_text_expr(expr: &str) -> Option<&'static str> {
             && !t.as_bytes().get(after_ident).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_');
         if valid_boundary {
             let after = skip_ws(t.as_bytes(), after_ident);
-            if t.as_bytes().get(after) == Some(&b'(') {
-                if let Some(inner) = extract_call_args(t, after) {
-                    if let Some((_, a)) = inner.first() {
-                        if starts_with_string_literal(a) {
-                            return Some("literal UI text smuggled via UntrustedText::from_content(\"...\")");
-                        }
-                        if starts_with_format_macro(a) {
-                            return Some("formatted UI text smuggled via UntrustedText::from_content(format!(...))");
-                        }
-                    }
+            if t.as_bytes().get(after) == Some(&b'(')
+                && let Some(inner) = extract_call_args(t, after)
+                && let Some((_, a)) = inner.first()
+            {
+                if starts_with_string_literal(a) {
+                    return Some("literal UI text smuggled via UntrustedText::from_content(\"...\")");
+                }
+                if starts_with_format_macro(a) {
+                    return Some("formatted UI text smuggled via UntrustedText::from_content(format!(...))");
                 }
             }
         }
@@ -838,18 +830,15 @@ fn is_forbidden_ui_text_expr(expr: &str) -> Option<&'static str> {
                     let after_new = after_colons + "new".len();
                     if !t.as_bytes().get(after_new).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_') {
                         let open = skip_ws(t.as_bytes(), after_new);
-                        if t.as_bytes().get(open) == Some(&b'(') {
-                            if let Some(inner) = extract_call_args(t, open) {
-                                if let Some((_, a)) = inner.get(1) {
-                                    if starts_with_string_literal(a) {
-                                        return Some("literal UI text smuggled via LocalizedText::new(..., \"...\")");
-                                    }
-                                    if starts_with_format_macro(a) {
-                                        return Some(
-                                            "formatted UI text smuggled via LocalizedText::new(..., format!(...))",
-                                        );
-                                    }
-                                }
+                        if t.as_bytes().get(open) == Some(&b'(')
+                            && let Some(inner) = extract_call_args(t, open)
+                            && let Some((_, a)) = inner.get(1)
+                        {
+                            if starts_with_string_literal(a) {
+                                return Some("literal UI text smuggled via LocalizedText::new(..., \"...\")");
+                            }
+                            if starts_with_format_macro(a) {
+                                return Some("formatted UI text smuggled via LocalizedText::new(..., format!(...))");
                             }
                         }
                     }
@@ -876,11 +865,11 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
             i = scan_quoted_string_end(bytes, i);
             continue;
         }
-        if bytes[i] == b'\'' {
-            if let Some(end) = match_char_literal_end(&prod, i) {
-                i = end;
-                continue;
-            }
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal_end(&prod, i)
+        {
+            i = end;
+            continue;
         }
 
         // 1. Check `.method(...)` for every PanelUi text helper.
@@ -890,17 +879,12 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
                 let method = &prod[ident_start..ident_end];
                 if let Some(&(_, label_arg_idx)) = PANEL_UI_LABEL_METHODS.iter().find(|&&(m, _)| m == method) {
                     let open = skip_ws(bytes, ident_end);
-                    if bytes.get(open) == Some(&b'(') {
-                        if let Some(args) = extract_call_args(&prod, open) {
-                            if let Some(&(arg_byte, arg_expr)) = args.get(label_arg_idx) {
-                                if let Some(reason) = is_forbidden_ui_text_expr(arg_expr) {
-                                    out.push((
-                                        line_number_at(&prod, arg_byte),
-                                        format!("PanelUi::{method}(): {reason}"),
-                                    ));
-                                }
-                            }
-                        }
+                    if bytes.get(open) == Some(&b'(')
+                        && let Some(args) = extract_call_args(&prod, open)
+                        && let Some(&(arg_byte, arg_expr)) = args.get(label_arg_idx)
+                        && let Some(reason) = is_forbidden_ui_text_expr(arg_expr)
+                    {
+                        out.push((line_number_at(&prod, arg_byte), format!("PanelUi::{method}(): {reason}")));
                     }
                 }
             }
@@ -917,23 +901,22 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
                     let after_fn = after_colons + "from_content".len();
                     if !bytes.get(after_fn).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_') {
                         let open = skip_ws(bytes, after_fn);
-                        if bytes.get(open) == Some(&b'(') {
-                            if let Some(args) = extract_call_args(&prod, open) {
-                                if let Some(&(arg_byte, arg_expr)) = args.first() {
-                                    if starts_with_string_literal(arg_expr) {
-                                        out.push((
-                                            line_number_at(&prod, arg_byte),
-                                            "UntrustedText::from_content(\"...\") with string literal in shell chrome"
-                                                .to_string(),
-                                        ));
-                                    } else if starts_with_format_macro(arg_expr) {
-                                        out.push((
-                                            line_number_at(&prod, arg_byte),
-                                            "UntrustedText::from_content(format!(...)) with formatted literal in shell chrome"
-                                                .to_string(),
-                                        ));
-                                    }
-                                }
+                        if bytes.get(open) == Some(&b'(')
+                            && let Some(args) = extract_call_args(&prod, open)
+                            && let Some(&(arg_byte, arg_expr)) = args.first()
+                        {
+                            if starts_with_string_literal(arg_expr) {
+                                out.push((
+                                    line_number_at(&prod, arg_byte),
+                                    "UntrustedText::from_content(\"...\") with string literal in shell chrome"
+                                        .to_string(),
+                                ));
+                            } else if starts_with_format_macro(arg_expr) {
+                                out.push((
+                                    line_number_at(&prod, arg_byte),
+                                    "UntrustedText::from_content(format!(...)) with formatted literal in shell chrome"
+                                        .to_string(),
+                                ));
                             }
                         }
                     }
@@ -952,23 +935,20 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
                     let after_new = after_colons + "new".len();
                     if !bytes.get(after_new).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_') {
                         let open = skip_ws(bytes, after_new);
-                        if bytes.get(open) == Some(&b'(') {
-                            if let Some(args) = extract_call_args(&prod, open) {
-                                if let Some(&(arg_byte, arg_expr)) = args.get(1) {
-                                    if starts_with_string_literal(arg_expr) {
-                                        out.push((
-                                            line_number_at(&prod, arg_byte),
-                                            "LocalizedText::new(..., \"...\") called with hardcoded string literal"
-                                                .to_string(),
-                                        ));
-                                    } else if starts_with_format_macro(arg_expr) {
-                                        out.push((
-                                            line_number_at(&prod, arg_byte),
-                                            "LocalizedText::new(..., format!(...)) called with formatted literal"
-                                                .to_string(),
-                                        ));
-                                    }
-                                }
+                        if bytes.get(open) == Some(&b'(')
+                            && let Some(args) = extract_call_args(&prod, open)
+                            && let Some(&(arg_byte, arg_expr)) = args.get(1)
+                        {
+                            if starts_with_string_literal(arg_expr) {
+                                out.push((
+                                    line_number_at(&prod, arg_byte),
+                                    "LocalizedText::new(..., \"...\") called with hardcoded string literal".to_string(),
+                                ));
+                            } else if starts_with_format_macro(arg_expr) {
+                                out.push((
+                                    line_number_at(&prod, arg_byte),
+                                    "LocalizedText::new(..., format!(...)) called with formatted literal".to_string(),
+                                ));
                             }
                         }
                     }
@@ -986,21 +966,20 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
                         let after_new = after_colons + 3;
                         if !bytes.get(after_new).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_') {
                             let open = skip_ws(bytes, after_new);
-                            if bytes.get(open) == Some(&b'(') {
-                                if let Some(args) = extract_call_args(&prod, open) {
-                                    if let Some(&(arg_byte, arg_expr)) = args.get(2) {
-                                        if starts_with_string_literal(arg_expr) {
-                                            out.push((
-                                                line_number_at(&prod, arg_byte),
-                                                "AxNodeSpec::new() called with hardcoded literal UI name".to_string(),
-                                            ));
-                                        } else if starts_with_format_macro(arg_expr) {
-                                            out.push((
-                                                line_number_at(&prod, arg_byte),
-                                                "AxNodeSpec::new() called with format!(...) UI name".to_string(),
-                                            ));
-                                        }
-                                    }
+                            if bytes.get(open) == Some(&b'(')
+                                && let Some(args) = extract_call_args(&prod, open)
+                                && let Some(&(arg_byte, arg_expr)) = args.get(2)
+                            {
+                                if starts_with_string_literal(arg_expr) {
+                                    out.push((
+                                        line_number_at(&prod, arg_byte),
+                                        "AxNodeSpec::new() called with hardcoded literal UI name".to_string(),
+                                    ));
+                                } else if starts_with_format_macro(arg_expr) {
+                                    out.push((
+                                        line_number_at(&prod, arg_byte),
+                                        "AxNodeSpec::new() called with format!(...) UI name".to_string(),
+                                    ));
                                 }
                             }
                         }
@@ -1021,23 +1000,21 @@ fn scan_source_for_literal_ui_text(raw: &str, check_ax_constructors: bool) -> Ve
                         let after_ctor = after_colons + clen;
                         if !bytes.get(after_ctor).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_') {
                             let open = skip_ws(bytes, after_ctor);
-                            if bytes.get(open) == Some(&b'(') {
-                                if let Some(args) = extract_call_args(&prod, open) {
-                                    if let Some(&(arg_byte, arg_expr)) = args.first() {
-                                        if starts_with_string_literal(arg_expr) {
-                                            out.push((
-                                                line_number_at(&prod, arg_byte),
-                                                "AxTreeBuilder constructor called with hardcoded literal window title"
-                                                    .to_string(),
-                                            ));
-                                        } else if starts_with_format_macro(arg_expr) {
-                                            out.push((
-                                                line_number_at(&prod, arg_byte),
-                                                "AxTreeBuilder constructor called with format!(...) window title"
-                                                    .to_string(),
-                                            ));
-                                        }
-                                    }
+                            if bytes.get(open) == Some(&b'(')
+                                && let Some(args) = extract_call_args(&prod, open)
+                                && let Some(&(arg_byte, arg_expr)) = args.first()
+                            {
+                                if starts_with_string_literal(arg_expr) {
+                                    out.push((
+                                        line_number_at(&prod, arg_byte),
+                                        "AxTreeBuilder constructor called with hardcoded literal window title"
+                                            .to_string(),
+                                    ));
+                                } else if starts_with_format_macro(arg_expr) {
+                                    out.push((
+                                        line_number_at(&prod, arg_byte),
+                                        "AxTreeBuilder constructor called with format!(...) window title".to_string(),
+                                    ));
                                 }
                             }
                         }

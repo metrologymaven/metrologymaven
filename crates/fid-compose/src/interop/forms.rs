@@ -99,10 +99,10 @@ fn data<'a>(tree: &Tree, input: &'a records::Rows, run: &str) -> Result<Data<'a>
     let first = data.rows.first().ok_or_else(|| missing("run has no transcribed results"))?;
     for key in [Field::PartId, Field::TimestampText, Field::SourceSoftware, Field::SourceVersion] {
         let name = FieldId::new(key.as_str()).ok_or_else(|| bad("invalid report field"))?;
-        if let Some(v) = first.get(&name) {
-            if data.rows.iter().all(|r| r.get(&name) == Some(v)) {
-                data.headers.insert(name, v.clone());
-            }
+        if let Some(v) = first.get(&name)
+            && data.rows.iter().all(|r| r.get(&name) == Some(v))
+        {
+            data.headers.insert(name, v.clone());
         }
     }
     Ok(data)

@@ -978,10 +978,10 @@ impl StatusBar {
         }
         match bus.query(cmd, CValue::Obj(params)) {
             Ok(env) if env.outcome == Outcome::Computed => {
-                if let Some(ref val) = env.result {
-                    if let Ok(info) = RenderInfo::from_cvalue(val) {
-                        return self.apply_render_info(&info, now_ms);
-                    }
+                if let Some(ref val) = env.result
+                    && let Ok(info) = RenderInfo::from_cvalue(val)
+                {
+                    return self.apply_render_info(&info, now_ms);
                 }
                 self.last_counts_refresh_ms = Some(now_ms);
                 self.clear_render_info()

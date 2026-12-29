@@ -1461,14 +1461,14 @@ pub fn set_text_block(
     let CValue::Obj(mut merged) = new_payload.to_value() else {
         return Err(TextBlockError::InvalidBlockPayload(PayloadError::new("", "not_object")));
     };
-    if block_kind == RunBlockKind::Text {
-        if let CValue::Obj(prev) = existing.payload().value() {
-            if let Some(binding) = prev.get(BINDING_KEY) {
-                merged.insert(BINDING_KEY.to_string(), binding.clone());
-            }
-            if let Some(vals) = prev.get("values") {
-                merged.insert("values".to_string(), vals.clone());
-            }
+    if block_kind == RunBlockKind::Text
+        && let CValue::Obj(prev) = existing.payload().value()
+    {
+        if let Some(binding) = prev.get(BINDING_KEY) {
+            merged.insert(BINDING_KEY.to_string(), binding.clone());
+        }
+        if let Some(vals) = prev.get("values") {
+            merged.insert("values".to_string(), vals.clone());
         }
     }
     let payload = CanonicalJson::new(&CValue::Obj(merged))

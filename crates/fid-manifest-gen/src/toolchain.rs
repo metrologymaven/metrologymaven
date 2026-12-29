@@ -351,7 +351,7 @@ fn kernel_build_file(bytes: &[u8]) -> Result<KernelBuild, ToolchainError> {
 fn check_rustflags(flags: &[String], key: &str) -> Result<BTreeSet<String>, ToolchainError> {
     const F: &str = CARGO_CONFIG;
     let bad = || ToolchainError::BadValue { file: F, key: key.to_string() };
-    if flags.len() % 2 != 0 {
+    if !flags.len().is_multiple_of(2) {
         return Err(bad());
     }
     let mut disabled = BTreeSet::new();

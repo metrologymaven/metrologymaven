@@ -842,7 +842,7 @@ fn perceptual(pals: &BTreeMap<String, Colours>, tokens: &crate::tokens::Report, 
             let mut worst: Option<(f64, Vision, &str, usize)> = None;
             for (r, i, x) in &inrange {
                 let (d, v) = min_delta_e2000(c, *x);
-                if worst.map_or(true, |w| d < w.0) {
+                if worst.is_none_or(|w| d < w.0) {
                     worst = Some((d, v, r, *i));
                 }
             }
@@ -906,7 +906,7 @@ fn perceptual(pals: &BTreeMap<String, Colours>, tokens: &crate::tokens::Report, 
             for x in p.colors.iter().chain([&p.under, &p.over]) {
                 for (name, c) in claimed {
                     let d = delta_e_ok(*x, *c);
-                    if worst.map_or(true, |w| d < w.0) {
+                    if worst.is_none_or(|w| d < w.0) {
                         worst = Some((d, name));
                     }
                 }

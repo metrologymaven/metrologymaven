@@ -209,13 +209,13 @@ pub fn parse_problems(bytes: &[u8]) -> Result<Vec<XtestProblem>, XtestError> {
 
     for (idx, item) in items.iter().enumerate() {
         let p = parse_one_problem(item, idx)?;
-        if let Some(prev) = &prev_id {
-            if p.id <= *prev {
-                return Err(XtestError::Manifest(format!(
-                    "problems must be strictly sorted by id: {:?} after {:?}",
-                    p.id, prev
-                )));
-            }
+        if let Some(prev) = &prev_id
+            && p.id <= *prev
+        {
+            return Err(XtestError::Manifest(format!(
+                "problems must be strictly sorted by id: {:?} after {:?}",
+                p.id, prev
+            )));
         }
         prev_id = Some(p.id.clone());
         out.push(p);

@@ -164,10 +164,10 @@ fn load_package(dir: &Path, name: &str, out: &mut Vec<CheckFinding>) -> Option<J
             cx.err(k, "missing");
         }
     }
-    if let Some(f) = cx.string(m.get("format"), "format") {
-        if f != "acceptance-job@1" {
-            cx.err("format", "expected acceptance-job@1");
-        }
+    if let Some(f) = cx.string(m.get("format"), "format")
+        && f != "acceptance-job@1"
+    {
+        cx.err("format", "expected acceptance-job@1");
     }
     let job_id = cx.text(m.get("job_id"), "job_id");
     let journal = cx.obj(m.get("journal"), "journal", &["file", "digest"], &["file", "digest"]).and_then(|j| {
@@ -386,15 +386,15 @@ pub fn check_loaded(
                     format!("prompt names characteristic {c} together with its oracle outcome {}", item.outcome),
                 ));
             }
-            if let (Some(v), Some(tol)) = (&item.value, &item.tol) {
-                if value_in_prompt(prompt, v.amount, &v.unit, tol.amount, &t.task.given) {
-                    out.push(CheckFinding::new(
-                        Rule::OracleInPrompt,
-                        Some(&t.task.id),
-                        Some(&tfile),
-                        format!("prompt states the oracle value of characteristic {c}"),
-                    ));
-                }
+            if let (Some(v), Some(tol)) = (&item.value, &item.tol)
+                && value_in_prompt(prompt, v.amount, &v.unit, tol.amount, &t.task.given)
+            {
+                out.push(CheckFinding::new(
+                    Rule::OracleInPrompt,
+                    Some(&t.task.id),
+                    Some(&tfile),
+                    format!("prompt states the oracle value of characteristic {c}"),
+                ));
             }
         }
     }

@@ -93,14 +93,18 @@ impl ExtraValues {
         match self {
             ExtraValues::Raw(v) | ExtraValues::U8(v) => v.extend_from_slice(b),
             ExtraValues::I8(v) => v.extend(b.iter().map(|&x| x as i8)),
-            ExtraValues::U16(v) => v.extend(b.chunks_exact(2).map(|c| u16::from_le_bytes(arr(c, 0)))),
-            ExtraValues::I16(v) => v.extend(b.chunks_exact(2).map(|c| i16::from_le_bytes(arr(c, 0)))),
-            ExtraValues::U32(v) => v.extend(b.chunks_exact(4).map(|c| u32::from_le_bytes(arr(c, 0)))),
-            ExtraValues::I32(v) => v.extend(b.chunks_exact(4).map(|c| i32::from_le_bytes(arr(c, 0)))),
-            ExtraValues::U64(v) => v.extend(b.chunks_exact(8).map(|c| u64::from_le_bytes(arr(c, 0)))),
-            ExtraValues::I64(v) => v.extend(b.chunks_exact(8).map(|c| i64::from_le_bytes(arr(c, 0)))),
-            ExtraValues::F32(v) => v.extend(b.chunks_exact(4).map(|c| f32::from_bits(u32::from_le_bytes(arr(c, 0))))),
-            ExtraValues::F64(v) => v.extend(b.chunks_exact(8).map(|c| f64::from_bits(u64::from_le_bytes(arr(c, 0))))),
+            ExtraValues::U16(v) => v.extend(b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(arr(c, 0)))),
+            ExtraValues::I16(v) => v.extend(b.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(arr(c, 0)))),
+            ExtraValues::U32(v) => v.extend(b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(arr(c, 0)))),
+            ExtraValues::I32(v) => v.extend(b.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(arr(c, 0)))),
+            ExtraValues::U64(v) => v.extend(b.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(arr(c, 0)))),
+            ExtraValues::I64(v) => v.extend(b.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(arr(c, 0)))),
+            ExtraValues::F32(v) => {
+                v.extend(b.as_chunks::<4>().0.iter().map(|c| f32::from_bits(u32::from_le_bytes(arr(c, 0)))))
+            }
+            ExtraValues::F64(v) => {
+                v.extend(b.as_chunks::<8>().0.iter().map(|c| f64::from_bits(u64::from_le_bytes(arr(c, 0)))))
+            }
         }
     }
 

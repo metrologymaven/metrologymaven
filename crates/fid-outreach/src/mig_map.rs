@@ -247,11 +247,12 @@ fn execute(args: &[String]) -> Result<Vec<Finding>> {
         .and_then(|s| s.to_str())
         .filter(|s| permitted_name(s))
         .ok_or_else(|| invalid(source, "invalid inventory name"))?;
-    if let Some(bound) = binding(path, &guide.body)? {
-        if !bound.is_empty() && bound != name {
-            run.finding(&guide, "inventory_unknown", &bound)?;
-            return Ok(run.findings);
-        }
+    if let Some(bound) = binding(path, &guide.body)?
+        && !bound.is_empty()
+        && bound != name
+    {
+        run.finding(&guide, "inventory_unknown", &bound)?;
+        return Ok(run.findings);
     }
     let inventory = Inventory::read(source, name, &mut run)?;
     guide.process(&inventory, &evidence, generate, &mut run)?;

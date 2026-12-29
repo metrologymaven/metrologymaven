@@ -195,7 +195,7 @@ impl ObservationSource for Counter {
 
 #[test]
 fn registry_defs_and_bus_schemas_validate() {
-    let decls = fid_report::bind::gen::declarations();
+    let decls = fid_report::bind::r#gen::declarations();
     let raw: Vec<_> = decls.iter().map(|d| d.to_validation()).collect();
     let errs = validate_registry(&raw);
     assert!(errs.is_empty(), "registry validation errors: {errs:#?}");

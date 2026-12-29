@@ -170,12 +170,11 @@ fn binary_expected_len(header84: &[u8]) -> Option<(u32, u64)> {
 /// (`REQ-IO.MESH.STL-001`), or returns `truncated_file` / `malformed` (`REQ-002`).
 pub fn detect_stl_encoding(bytes: &[u8]) -> Result<StlEncoding, IoError> {
     let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if bytes.len() >= BINARY_PREAMBLE_LEN {
-        if let Some((_n, expected)) = binary_expected_len(bytes) {
-            if expected == len {
-                return Ok(StlEncoding::Binary);
-            }
-        }
+    if bytes.len() >= BINARY_PREAMBLE_LEN
+        && let Some((_n, expected)) = binary_expected_len(bytes)
+        && expected == len
+    {
+        return Ok(StlEncoding::Binary);
     }
     if is_ascii_solid_prefix(bytes) {
         return Ok(StlEncoding::Ascii);
@@ -254,7 +253,7 @@ fn parse_binary_body<R: Read>(
         let buf = chunk.get_mut(..need).ok_or(IoError::Malformed { at: Position::byte(byte_pos), reason: "chunk" })?;
         read_exact_io(reader, buf, byte_pos)?;
 
-        for rec in buf.chunks_exact(BINARY_RECORD_LEN) {
+        for rec in buf.as_chunks::<BINARY_RECORD_LEN>().0 {
             let rec_pos = Position::byte(byte_pos);
             let v0 = [read_le_f32(rec, 12, rec_pos)?, read_le_f32(rec, 16, rec_pos)?, read_le_f32(rec, 20, rec_pos)?];
             let v1 = [read_le_f32(rec, 24, rec_pos)?, read_le_f32(rec, 28, rec_pos)?, read_le_f32(rec, 32, rec_pos)?];
@@ -487,32 +486,32 @@ pub fn read_stl_stream<R: Read>(
         }
     }
 
-    if got == BINARY_PREAMBLE_LEN {
-        if let Some((tri_count, expected_len)) = binary_expected_len(&preamble) {
-            let stream_binary = match total_len {
-                Some(len) => len == expected_len,
-                None => expected_len > BUFFER_DETECT_LIMIT as u64 && !is_ascii_solid_prefix(&preamble),
-            };
-            if stream_binary {
-                let mut header80 = [0u8; BINARY_HEADER_LEN];
-                header80.copy_from_slice(&preamble[..BINARY_HEADER_LEN]);
-                let res = parse_binary_body(&header80, tri_count, reader, unit, frame, budget)?;
-                // Verify no unexpected trailing bytes if total_len wasn't known beforehand.
-                if total_len.is_none() {
-                    let mut extra = [0u8; 1];
-                    match reader.read(&mut extra) {
-                        Ok(0) => {}
-                        Ok(_) => {
-                            return Err(IoError::Malformed {
-                                at: Position::byte(expected_len),
-                                reason: "stl_trailing_bytes",
-                            });
-                        }
-                        Err(e) => return Err(IoError::from_io(e, expected_len)),
+    if got == BINARY_PREAMBLE_LEN
+        && let Some((tri_count, expected_len)) = binary_expected_len(&preamble)
+    {
+        let stream_binary = match total_len {
+            Some(len) => len == expected_len,
+            None => expected_len > BUFFER_DETECT_LIMIT as u64 && !is_ascii_solid_prefix(&preamble),
+        };
+        if stream_binary {
+            let mut header80 = [0u8; BINARY_HEADER_LEN];
+            header80.copy_from_slice(&preamble[..BINARY_HEADER_LEN]);
+            let res = parse_binary_body(&header80, tri_count, reader, unit, frame, budget)?;
+            // Verify no unexpected trailing bytes if total_len wasn't known beforehand.
+            if total_len.is_none() {
+                let mut extra = [0u8; 1];
+                match reader.read(&mut extra) {
+                    Ok(0) => {}
+                    Ok(_) => {
+                        return Err(IoError::Malformed {
+                            at: Position::byte(expected_len),
+                            reason: "stl_trailing_bytes",
+                        });
                     }
+                    Err(e) => return Err(IoError::from_io(e, expected_len)),
                 }
-                return Ok(res);
             }
+            return Ok(res);
         }
     }
 
@@ -998,15 +997,15 @@ impl Reader for StlReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, decoded.built.counts.vertices);
         }
-        if decoded.built.counts.degenerate_faces > 0 {
-            if let Ok(code) = Code::new("degenerate_faces") {
-                report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.degenerate_faces.to_string()));
-            }
+        if decoded.built.counts.degenerate_faces > 0
+            && let Ok(code) = Code::new("degenerate_faces")
+        {
+            report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.degenerate_faces.to_string()));
         }
-        if decoded.built.counts.non_manifold_edges > 0 {
-            if let Ok(code) = Code::new("non_manifold_edges") {
-                report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.non_manifold_edges.to_string()));
-            }
+        if decoded.built.counts.non_manifold_edges > 0
+            && let Ok(code) = Code::new("non_manifold_edges")
+        {
+            report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.non_manifold_edges.to_string()));
         }
 
         let entity_name =

@@ -339,20 +339,20 @@ impl ViewState {
     /// legend, labels, visibility entries, transparency entries (each in `Vec` order).
     pub fn unknown_references(&self, refs: &dyn References) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(d) = &self.colormap {
-            if !refs.has_colormap(d) {
-                out.push("colormap".to_string());
-            }
+        if let Some(d) = &self.colormap
+            && !refs.has_colormap(d)
+        {
+            out.push("colormap".to_string());
         }
-        if let Some(l) = &self.legend {
-            if !refs.has_legend_layout(l) {
-                out.push("legend".to_string());
-            }
+        if let Some(l) = &self.legend
+            && !refs.has_legend_layout(l)
+        {
+            out.push("legend".to_string());
         }
-        if let Some(id) = &self.labels {
-            if !refs.has_label_set(id) {
-                out.push("labels".to_string());
-            }
+        if let Some(id) = &self.labels
+            && !refs.has_label_set(id)
+        {
+            out.push("labels".to_string());
         }
         for (i, v) in self.visibility.iter().enumerate() {
             if !refs.has_entity(&v.entity) {

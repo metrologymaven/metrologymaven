@@ -71,7 +71,7 @@ fn distance(q: V3, p: V3, d: V3) -> Result<(f64, f64, V3), CertError> {
 pub(crate) fn distances(q: &[f64], p: V3, d: V3) -> Result<Vec<f64>, CertError> {
     let mut out = Vec::new();
     out.try_reserve_exact(q.len() / 3).map_err(|_| cb("allocation_failed"))?;
-    for x in q.chunks_exact(3) {
+    for x in q.as_chunks::<3>().0 {
         out.push(distance([x[0], x[1], x[2]], p, d)?.0);
     }
     Ok(out)

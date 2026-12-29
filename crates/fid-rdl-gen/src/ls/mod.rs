@@ -837,13 +837,10 @@ pub(crate) fn build_case(
 
     // Reach: every residual stays within a quarter of the local radius.
     for (j, (rj, lim)) in r.iter().zip(nom.reach.iter()).enumerate() {
-        if let (Some(lim), Some(first)) = (lim, rj.first()) {
-            if first.abs() > *lim {
-                return Err(degenerate(
-                    "rms",
-                    format!("the residual at point {j} exceeds a quarter of the local radius"),
-                ));
-            }
+        if let (Some(lim), Some(first)) = (lim, rj.first())
+            && first.abs() > *lim
+        {
+            return Err(degenerate("rms", format!("the residual at point {j} exceeds a quarter of the local radius")));
         }
     }
 

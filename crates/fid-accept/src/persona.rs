@@ -339,22 +339,18 @@ fn check_record(rec: &CValue, at: &str, app_ids: &BTreeSet<String>, out: &mut Ve
     }
 
     let entry_phase = text_field(m, "entry_phase", who, out);
-    if let Some(phase) = &entry_phase {
-        if !PHASES.contains(&phase.as_str()) {
-            out.push(Finding::new(Code::Schema, who, format!("entry_phase `{phase}` is not a CONSTITUTION §7 phase")));
-        }
+    if let Some(phase) = &entry_phase
+        && !PHASES.contains(&phase.as_str())
+    {
+        out.push(Finding::new(Code::Schema, who, format!("entry_phase `{phase}` is not a CONSTITUTION §7 phase")));
     }
 
     let governance_profile = text_field(m, "governance_profile", who, out);
-    if let Some(profile) = &governance_profile {
-        if !BUILTIN_PROFILES.contains(&profile.as_str()) {
-            // REQ-004.
-            out.push(Finding::new(
-                Code::Profile,
-                who,
-                format!("governance_profile `{profile}` is not a built-in profile"),
-            ));
-        }
+    if let Some(profile) = &governance_profile
+        && !BUILTIN_PROFILES.contains(&profile.as_str())
+    {
+        // REQ-004.
+        out.push(Finding::new(Code::Profile, who, format!("governance_profile `{profile}` is not a built-in profile")));
     }
 
     Some(Persona {

@@ -1112,8 +1112,8 @@ pub fn crc32(data: &[u8]) -> u32 {
 pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
     let t = &CRC_TABLES;
     let mut c = !crc;
-    let mut chunks = data.chunks_exact(16);
-    for b in &mut chunks {
+    let (chunks, rem16) = data.as_chunks::<16>();
+    for b in chunks {
         // Balanced XOR tree decouples bytes 4..15 from the loop-carried dependency on `c`.
         let a =
             (t[11][usize::from(b[4])] ^ t[10][usize::from(b[5])]) ^ (t[9][usize::from(b[6])] ^ t[8][usize::from(b[7])]);
@@ -1127,8 +1127,8 @@ pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
             ^ (t[13][((lo >> 16) & 0xff) as usize] ^ t[12][(lo >> 24) as usize]);
         c = low ^ hi;
     }
-    let mut rem8 = chunks.remainder().chunks_exact(8);
-    for b in &mut rem8 {
+    let (rem8, tail) = rem16.as_chunks::<8>();
+    for b in rem8 {
         let hi =
             (t[3][usize::from(b[4])] ^ t[2][usize::from(b[5])]) ^ (t[1][usize::from(b[6])] ^ t[0][usize::from(b[7])]);
         let lo = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
@@ -1136,7 +1136,7 @@ pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
             ^ (t[5][((lo >> 16) & 0xff) as usize] ^ t[4][(lo >> 24) as usize]);
         c = low ^ hi;
     }
-    for &b in rem8.remainder() {
+    for &b in tail {
         c = t[0][((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8);
     }
     !c

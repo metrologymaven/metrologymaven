@@ -71,16 +71,16 @@ pub fn require_user_layout_principal(principal: &Principal) -> Result<(), BusErr
             )),
         ));
     }
-    if let Some(obo) = principal.on_behalf_of() {
-        if !is_user_kind(obo.kind) {
-            return Err(BusError::Policy(
-                PolicyReason::AgentWriteForbidden,
-                Detail::new(&format!(
-                    "policy: principal acting on behalf of {} cannot save or apply user-scope layouts",
-                    obo.kind.as_str()
-                )),
-            ));
-        }
+    if let Some(obo) = principal.on_behalf_of()
+        && !is_user_kind(obo.kind)
+    {
+        return Err(BusError::Policy(
+            PolicyReason::AgentWriteForbidden,
+            Detail::new(&format!(
+                "policy: principal acting on behalf of {} cannot save or apply user-scope layouts",
+                obo.kind.as_str()
+            )),
+        ));
     }
     Ok(())
 }
@@ -567,13 +567,13 @@ impl CommitHook for LayoutCommitHook {
 
 impl StagedFold for StagedLayoutFold<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
-        if let Some(j) = record.journal() {
-            if !matches!(j.kind, PrincipalKind::Human | PrincipalKind::Script) {
-                return Err(BusError::Policy(
-                    PolicyReason::AgentWriteForbidden,
-                    Detail::new(&format!("policy: principal kind {} forbidden in layout commit hook", j.kind.as_str())),
-                ));
-            }
+        if let Some(j) = record.journal()
+            && !matches!(j.kind, PrincipalKind::Human | PrincipalKind::Script)
+        {
+            return Err(BusError::Policy(
+                PolicyReason::AgentWriteForbidden,
+                Detail::new(&format!("policy: principal kind {} forbidden in layout commit hook", j.kind.as_str())),
+            ));
         }
         for event in events {
             match event.type_id().as_str() {

@@ -540,10 +540,10 @@ pub(crate) fn eval_deviation_for(
     if !is_id(req.frame) {
         return Err(EvalError::FrameUnknown { frame: echo(req.frame) });
     }
-    if let Some(v) = req.variant {
-        if !is_id(v) {
-            return Err(EvalError::BadParams { reason: "bad_variant" });
-        }
+    if let Some(v) = req.variant
+        && !is_id(v)
+    {
+        return Err(EvalError::BadParams { reason: "bad_variant" });
     }
 
     // 1. Governing-spec gate and DMT chain resolution.

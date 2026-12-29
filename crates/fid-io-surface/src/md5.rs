@@ -17,8 +17,8 @@ const TABLE: [u32; 64] = [
 
 fn block(state: &mut [u32; 4], chunk: &[u8]) {
     let mut words = [0u32; 16];
-    for (w, b) in words.iter_mut().zip(chunk.chunks_exact(4)) {
-        *w = b.iter().rev().fold(0, |v, &x| (v << 8) | u32::from(x));
+    for (w, &b) in words.iter_mut().zip(chunk.as_chunks::<4>().0) {
+        *w = u32::from_le_bytes(b);
     }
     let [mut a, mut b, mut c, mut d] = *state;
     for (i, &k) in TABLE.iter().enumerate() {
@@ -40,15 +40,15 @@ fn block(state: &mut [u32; 4], chunk: &[u8]) {
 
 pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
     let mut state = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
-    let whole = data.chunks_exact(64);
-    let mut tail = whole.remainder().to_vec();
-    whole.for_each(|c| block(&mut state, c));
+    let (whole, rem) = data.as_chunks::<64>();
+    let mut tail = rem.to_vec();
+    whole.iter().for_each(|c| block(&mut state, c));
     tail.push(0x80);
     while tail.len() % 64 != 56 {
         tail.push(0);
     }
     tail.extend((data.len() as u64).wrapping_mul(8).to_le_bytes());
-    tail.chunks_exact(64).for_each(|c| block(&mut state, c));
+    tail.as_chunks::<64>().0.iter().for_each(|c| block(&mut state, c));
     let mut out = [0; 16];
     for (o, b) in out.iter_mut().zip(state.iter().flat_map(|w| w.to_le_bytes())) {
         *o = b;

@@ -226,10 +226,10 @@ impl ResolveInput {
                 return Err(ResolveError::bad("bad_profile_value"));
             }
         }
-        if let Some(o) = variant_override {
-            if !is_name(o, MAX_NAME_LEN) {
-                return Err(ResolveError::bad("bad_override"));
-            }
+        if let Some(o) = variant_override
+            && !is_name(o, MAX_NAME_LEN)
+        {
+            return Err(ResolveError::bad("bad_override"));
         }
         Ok(ResolveInput {
             dialect,

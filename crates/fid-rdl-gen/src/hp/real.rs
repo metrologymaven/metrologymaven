@@ -335,10 +335,8 @@ impl Hp {
         let mut x = self.abs();
         let pi_half = Hp::pi().scale_pow2(-1);
         let invert = x > Hp::ONE;
-        if invert {
-            if let Ok(inv) = Hp::ONE / x {
-                x = inv;
-            }
+        if invert && let Ok(inv) = Hp::ONE / x {
+            x = inv;
         }
         // Apply half-angle reduction 5 times: atan(t) = 2 * atan(t / (1 + sqrt(1 + t^2))).
         // After 5 steps, |x| <= tan(pi/128) < 0.0246, so Taylor converges in <= 25 terms.

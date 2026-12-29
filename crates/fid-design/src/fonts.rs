@@ -153,10 +153,10 @@ pub fn parse_px(s: &str) -> Option<f64> {
     if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) || (int.len() > 1 && int.starts_with('0')) {
         return None;
     }
-    if let Some(fr) = frac {
-        if fr.is_empty() || !fr.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
+    if let Some(fr) = frac
+        && (fr.is_empty() || !fr.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
     }
     let v: f64 = num.parse().ok()?;
     (v.is_finite() && v > 0.0).then_some(v)

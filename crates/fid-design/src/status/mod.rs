@@ -162,10 +162,10 @@ pub fn check(root: &Path) -> Result<Report, String> {
     let mut extra = BTreeSet::new();
     for t in tokens.themes.values() {
         for n in t.values.keys() {
-            if let Some(s) = n.strip_prefix("sem.status.") {
-                if !STATES.contains(&s) {
-                    extra.insert(n.clone());
-                }
+            if let Some(s) = n.strip_prefix("sem.status.")
+                && !STATES.contains(&s)
+            {
+                extra.insert(n.clone());
             }
         }
     }

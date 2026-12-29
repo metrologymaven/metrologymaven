@@ -880,12 +880,13 @@ fn dir_is_writable_without_mutation(
     }
     // In a sticky directory (e.g. /tmp, mode 0o1777), atomic rename over an existing file
     // requires owning either the existing file or the directory.
-    if (mode & 0o1000) != 0 && ancestor == parent_dir {
-        if let Ok(file_meta) = fs::symlink_metadata(target_path) {
-            if creds.fsuid != dir_uid && creds.fsuid != file_meta.uid() {
-                return false;
-            }
-        }
+    if (mode & 0o1000) != 0
+        && ancestor == parent_dir
+        && let Ok(file_meta) = fs::symlink_metadata(target_path)
+        && creds.fsuid != dir_uid
+        && creds.fsuid != file_meta.uid()
+    {
+        return false;
     }
     true
 }

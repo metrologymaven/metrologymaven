@@ -453,13 +453,13 @@ impl ActivityLog {
         }
         if !st.seq_known {
             let mut last = last_seq(&mut file, size);
-            if last.is_none() {
-                if let Some((_, p)) = rotated.last() {
-                    last = File::open(p).ok().and_then(|mut f| {
-                        let len = f.metadata().ok()?.len();
-                        last_seq(&mut f, len)
-                    });
-                }
+            if last.is_none()
+                && let Some((_, p)) = rotated.last()
+            {
+                last = File::open(p).ok().and_then(|mut f| {
+                    let len = f.metadata().ok()?.len();
+                    last_seq(&mut f, len)
+                });
             }
             st.next_seq = last.map_or(1, |s| s.saturating_add(1));
             st.seq_known = true;

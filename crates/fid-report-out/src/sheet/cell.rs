@@ -204,10 +204,10 @@ impl Grid {
             }
             let mut units: Vec<&'static str> = Vec::new();
             for raw in &column {
-                if let Raw::Number { unit, .. } = raw {
-                    if !units.contains(unit) {
-                        units.push(unit);
-                    }
+                if let Raw::Number { unit, .. } = raw
+                    && !units.contains(unit)
+                {
+                    units.push(unit);
                 }
             }
             let texts = column.iter().any(|raw| matches!(raw, Raw::Text(_)));

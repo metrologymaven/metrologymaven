@@ -582,7 +582,7 @@ fn a_ring_and_a_few_far_points_keep_the_cylinder() {
         let length = 0.01 * [1.0, 2.0, 4.0, 8.0][(k % 4) as usize];
         let turn = [PI, FRAC_PI_2, FRAC_PI_6][(k % 3) as usize];
         let (mut xyz, frame) = scattered(s, n, false, turn, 0.0, 4e-6);
-        for p in xyz.chunks_exact_mut(3).take(1 + (k % 5) as usize) {
+        for p in xyz.as_chunks_mut::<3>().0.iter_mut().take(1 + (k % 5) as usize) {
             p.iter_mut().zip(frame.axis).for_each(|(c, a)| *c += a * length);
         }
         not_worse_than_from_truth(&xyz, frame, 2e-6, &k.to_string());

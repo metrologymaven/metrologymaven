@@ -12,7 +12,7 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::CValue;
 use fid_io_reg::{FormatId, Principal, RootAccess, RootId, RootSet};
-use fid_mig::cover::gen::{
+use fid_mig::cover::r#gen::{
     self, check, command_def, generate, run_generate_coverage, Drift, GenError, Inputs, RowStatus, GENERATED_LINE,
     GENERATE_COVERAGE,
 };
@@ -72,7 +72,7 @@ fn format(f: &str) -> FormatId {
 }
 
 /// Generates from in-memory inputs of the csv-points fixture, with `reports` replaced.
-fn csv_with_reports(reports: &[u8]) -> Result<gen::CoverageTable, GenError> {
+fn csv_with_reports(reports: &[u8]) -> Result<r#gen::CoverageTable, GenError> {
     let f = format("csv-points");
     generate(&Inputs {
         format: &f,
@@ -86,10 +86,10 @@ fn csv_with_reports(reports: &[u8]) -> Result<gen::CoverageTable, GenError> {
 /// The csv-points report set, parsed, with `edit` applied to its `reports` array.
 fn edited_reports(edit: impl FnOnce(&mut Vec<CValue>)) -> Vec<u8> {
     let mut v = fid_canon::parse(&read("csv-points/reports.json")).unwrap();
-    if let CValue::Obj(o) = &mut v {
-        if let Some(CValue::Arr(items)) = o.get_mut("reports") {
-            edit(items);
-        }
+    if let CValue::Obj(o) = &mut v
+        && let Some(CValue::Arr(items)) = o.get_mut("reports")
+    {
+        edit(items);
     }
     fid_canon::to_canonical_bytes(&v).unwrap()
 }
@@ -252,14 +252,12 @@ fn private_corpus_sets_private_run() {
 }
 
 fn set_construct(r: &mut [CValue], construct: &str) {
-    if let Some(CValue::Obj(entry)) = r.first_mut() {
-        if let Some(CValue::Obj(report)) = entry.get_mut("report") {
-            if let Some(CValue::Arr(items)) = report.get_mut("items") {
-                if let Some(CValue::Obj(item)) = items.first_mut() {
-                    item.insert("construct_id".into(), CValue::Str(construct.into()));
-                }
-            }
-        }
+    if let Some(CValue::Obj(entry)) = r.first_mut()
+        && let Some(CValue::Obj(report)) = entry.get_mut("report")
+        && let Some(CValue::Arr(items)) = report.get_mut("items")
+        && let Some(CValue::Obj(item)) = items.first_mut()
+    {
+        item.insert("construct_id".into(), CValue::Str(construct.into()));
     }
 }
 
@@ -373,14 +371,12 @@ fn malformed_inputs_are_coverage_schema() {
     }
     // An item status outside MAPPED, PARTIAL and UNSUPPORTED.
     let err = csv_with_reports(&edited_reports(|r| {
-        if let Some(CValue::Obj(entry)) = r.first_mut() {
-            if let Some(CValue::Obj(report)) = entry.get_mut("report") {
-                if let Some(CValue::Arr(items)) = report.get_mut("items") {
-                    if let Some(CValue::Obj(item)) = items.first_mut() {
-                        item.insert("status".into(), CValue::Str("DONE".into()));
-                    }
-                }
-            }
+        if let Some(CValue::Obj(entry)) = r.first_mut()
+            && let Some(CValue::Obj(report)) = entry.get_mut("report")
+            && let Some(CValue::Arr(items)) = report.get_mut("items")
+            && let Some(CValue::Obj(item)) = items.first_mut()
+        {
+            item.insert("status".into(), CValue::Str("DONE".into()));
         }
     }))
     .unwrap_err();

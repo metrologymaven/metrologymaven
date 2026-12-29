@@ -237,10 +237,10 @@ impl ReplayDispatchTable {
         if validate_clean_id(principal.id(), MAX_REQUESTER_ID_BYTES, "principal id").is_err() {
             return Err(BusStepError::unauthenticated("principal id is invalid or empty"));
         }
-        if let Some(obo) = principal.on_behalf_of() {
-            if validate_clean_id(obo.id(), MAX_REQUESTER_ID_BYTES, "on_behalf_of requester id").is_err() {
-                return Err(BusStepError::unauthenticated("on_behalf_of requester id is invalid"));
-            }
+        if let Some(obo) = principal.on_behalf_of()
+            && validate_clean_id(obo.id(), MAX_REQUESTER_ID_BYTES, "on_behalf_of requester id").is_err()
+        {
+            return Err(BusStepError::unauthenticated("on_behalf_of requester id is invalid"));
         }
         if principal.kind() == PrincipalKind::System && principal.on_behalf_of().is_none() {
             return Err(BusStepError::unauthenticated("system principal requires on_behalf_of requester"));

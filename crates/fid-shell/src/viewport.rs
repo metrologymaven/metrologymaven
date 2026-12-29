@@ -560,7 +560,7 @@ fn render_software_viewport(
 ) {
     let w = width as usize;
     let h = height as usize;
-    for chunk in rgba.chunks_exact_mut(4) {
+    for chunk in rgba.as_chunks_mut::<4>().0 {
         chunk[0] = palette.clear_srgb[0];
         chunk[1] = palette.clear_srgb[1];
         chunk[2] = palette.clear_srgb[2];

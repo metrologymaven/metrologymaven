@@ -2197,7 +2197,7 @@ fn audit_ui_markdown_escaping_preserves_gfm_tables() {
             if ch == '\\' {
                 backslashes += 1;
             } else {
-                if ch == '|' && backslashes % 2 == 0 {
+                if ch == '|' && backslashes.is_multiple_of(2) {
                     unescaped_pipes += 1;
                 }
                 backslashes = 0;

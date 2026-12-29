@@ -41,7 +41,7 @@ impl Rows {
                 Gauge::Fixed(f) if f == scan => continue,
                 Gauge::Fixed(f) if scan > f => scan - 1,
                 Gauge::GroupFrame if scan * 6 == self.width => {
-                    for block in row.chunks_exact_mut(6) {
+                    for block in row.as_chunks_mut::<6>().0 {
                         for i in 0..6 {
                             block[i] -= sign * jac[i];
                         }
@@ -60,7 +60,7 @@ impl Rows {
     pub(super) fn solve(self) -> Result<Vec<[f64; 6]>> {
         let a = Mat::new(self.rhs.len(), self.width, self.flat).map_err(numeric)?;
         let sol = lstsq(&a, &self.rhs, 1e-13).map_err(numeric)?;
-        let mut steps = sol.x.chunks_exact(6).map(|s| std::array::from_fn(|i| s[i])).collect::<Vec<_>>();
+        let mut steps = sol.x.as_chunks::<6>().0.iter().map(|s| std::array::from_fn(|i| s[i])).collect::<Vec<_>>();
         match self.gauge {
             Gauge::Fixed(i) => steps.insert(i, [0.; 6]),
             Gauge::GroupFrame => steps.push(std::array::from_fn(|i| -steps.iter().map(|s| s[i]).sum::<f64>())),

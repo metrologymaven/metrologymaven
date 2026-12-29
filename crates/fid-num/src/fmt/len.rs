@@ -179,10 +179,10 @@ pub(crate) fn check_spec(op: &'static str, spec: &FormatSpec, allow_sig: bool) -
         _ => return Err(FmtError::PrecisionOutOfRange.at(op)),
     };
     let limits = spec.limits.unwrap_or_default();
-    if let (Some(lo), Some(hi)) = (&limits.lower, &limits.upper) {
-        if kdec::cmp_dec(lo, hi) == Ordering::Greater {
-            return Err(FmtError::LimitsInverted.at(op));
-        }
+    if let (Some(lo), Some(hi)) = (&limits.lower, &limits.upper)
+        && kdec::cmp_dec(lo, hi) == Ordering::Greater
+    {
+        return Err(FmtError::LimitsInverted.at(op));
     }
     Ok((prec, limits))
 }
@@ -355,35 +355,33 @@ pub(crate) fn format_with(op: &'static str, fac: &Factor, x: f64, spec: &FormatS
 
     let mut outcome = initial_outcome(&limits);
     let mut side = None;
-    if let Some(hi) = &limits.upper {
-        if kdec::cmp(x, hi)? == Ordering::Greater {
-            side = Some((*hi, Ordering::Greater));
-            outcome = SideOutcome::AboveUpper;
-        }
+    if let Some(hi) = &limits.upper
+        && kdec::cmp(x, hi)? == Ordering::Greater
+    {
+        side = Some((*hi, Ordering::Greater));
+        outcome = SideOutcome::AboveUpper;
     }
-    if side.is_none() {
-        if let Some(lo) = &limits.lower {
-            if kdec::cmp(x, lo)? == Ordering::Less {
-                side = Some((*lo, Ordering::Less));
-                outcome = SideOutcome::BelowLower;
-            }
-        }
+    if side.is_none()
+        && let Some(lo) = &limits.lower
+        && kdec::cmp(x, lo)? == Ordering::Less
+    {
+        side = Some((*lo, Ordering::Less));
+        outcome = SideOutcome::BelowLower;
     }
 
-    if side.is_none() {
-        if let Prec::Dec(p) = prec {
-            if let Some((neg, q)) = try_round_dec_u128(x, fac, p) {
-                return Ok(Reported {
-                    value: render_u128(neg, q, p),
-                    unit: spec.unit,
-                    exact_conversion: fac.conv,
-                    formatter: spec.formatter,
-                    digits_added: 0,
-                    tie_at_max_precision: false,
-                    side: outcome,
-                });
-            }
-        }
+    if side.is_none()
+        && let Prec::Dec(p) = prec
+        && let Some((neg, q)) = try_round_dec_u128(x, fac, p)
+    {
+        return Ok(Reported {
+            value: render_u128(neg, q, p),
+            unit: spec.unit,
+            exact_conversion: fac.conv,
+            formatter: spec.formatter,
+            digits_added: 0,
+            tie_at_max_precision: false,
+            side: outcome,
+        });
     }
 
     // Defer `decimal_exponent` unless `Prec::Sig` or a violated limit (`side_rule`) needs `v.k`.
@@ -714,19 +712,18 @@ mod tests {
         let out = round_at(op, &v, prec, Rnd::HalfEven)?;
         let mut outcome = initial_outcome(&limits);
         let mut side = None;
-        if let Some(hi) = &limits.upper {
-            if kdec::cmp(x, hi)? == Ordering::Greater {
-                side = Some((*hi, Ordering::Greater));
-                outcome = SideOutcome::AboveUpper;
-            }
+        if let Some(hi) = &limits.upper
+            && kdec::cmp(x, hi)? == Ordering::Greater
+        {
+            side = Some((*hi, Ordering::Greater));
+            outcome = SideOutcome::AboveUpper;
         }
-        if side.is_none() {
-            if let Some(lo) = &limits.lower {
-                if kdec::cmp(x, lo)? == Ordering::Less {
-                    side = Some((*lo, Ordering::Less));
-                    outcome = SideOutcome::BelowLower;
-                }
-            }
+        if side.is_none()
+            && let Some(lo) = &limits.lower
+            && kdec::cmp(x, lo)? == Ordering::Less
+        {
+            side = Some((*lo, Ordering::Less));
+            outcome = SideOutcome::BelowLower;
         }
         let (out, digits_added, tie) = match side {
             Some((lim, want)) => side_rule(

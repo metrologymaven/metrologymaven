@@ -135,10 +135,10 @@ impl EnvReading {
         };
         positive("temperature", self.temperature)?;
         positive("temperature_u", self.temperature_u)?;
-        if let Some(h) = self.humidity {
-            if !(0.0..=1.0).contains(&h.value()) {
-                return Err(ReadingError::range("humidity", "outside_0_1"));
-            }
+        if let Some(h) = self.humidity
+            && !(0.0..=1.0).contains(&h.value())
+        {
+            return Err(ReadingError::range("humidity", "outside_0_1"));
         }
         if let Some(p) = self.pressure {
             positive("pressure", p)?;
@@ -330,10 +330,10 @@ pub fn check_readings(settings: Option<&EnvironmentSettings>, readings: &[EnvRea
     let configured = settings.and_then(|s| s.sampling_time_s);
     for (k, r) in readings.iter().enumerate() {
         r.validate().map_err(|e| failure(&e, Some(k)))?;
-        if let Some(t) = configured {
-            if r.sampling_time.value().to_bits() != t.to_bits() {
-                return Err(failure(&ReadingError::Inconsistent { field: "sampling_time", index: k }, Some(k)));
-            }
+        if let Some(t) = configured
+            && r.sampling_time.value().to_bits() != t.to_bits()
+        {
+            return Err(failure(&ReadingError::Inconsistent { field: "sampling_time", index: k }, Some(k)));
         }
     }
     check_series(readings).map_err(|e| {

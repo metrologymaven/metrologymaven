@@ -435,10 +435,11 @@ impl Supersessions {
         for (_, n) in self.ancestry(at) {
             for (i, d) in [old, new].into_iter().enumerate() {
                 released[i] |= n.released.contains(d);
-                if let Some((o, s)) = n.superseded {
-                    if o == *d && superseded[i].is_none() {
-                        superseded[i] = Some(s.new);
-                    }
+                if let Some((o, s)) = n.superseded
+                    && o == *d
+                    && superseded[i].is_none()
+                {
+                    superseded[i] = Some(s.new);
                 }
             }
         }
@@ -468,10 +469,10 @@ impl Supersessions {
         if self.nodes.contains_key(&e.hash) {
             return Err(tampered(format!("{}: folded twice", at())));
         }
-        if let Some(p) = e.head_before {
-            if !self.nodes.contains_key(&p) {
-                return Err(tampered(format!("{}: its logical parent {p} is not an entry folded before", at())));
-            }
+        if let Some(p) = e.head_before
+            && !self.nodes.contains_key(&p)
+        {
+            return Err(tampered(format!("{}: its logical parent {p} is not an entry folded before", at())));
         }
         let mut node = Node { parent: e.head_before, released: Vec::new(), superseded: None };
         if e.promoted_from.is_some() {

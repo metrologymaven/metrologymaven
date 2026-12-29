@@ -164,10 +164,10 @@ impl MemoryJournal {
             (EntityKind::Statement, Some(_)) | (_, None) => return Err(BindError::StoreInvalid("entry key")),
             (_, Some(id)) => {
                 let versions = self.entities.entry(id).or_default();
-                if let Some(first) = versions.first() {
-                    if first.project != project || first.kind != kind {
-                        return Err(BindError::StoreInvalid("id reused"));
-                    }
+                if let Some(first) = versions.first()
+                    && (first.project != project || first.kind != kind)
+                {
+                    return Err(BindError::StoreInvalid("id reused"));
                 }
                 if versions.len() >= MAX_VERSIONS {
                     return Err(BindError::StoreInvalid("too many versions"));

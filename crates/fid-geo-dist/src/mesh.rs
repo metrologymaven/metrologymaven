@@ -196,7 +196,7 @@ impl<'a> TriangleSubset<'a> {
     pub fn new(ids: &'a [u64], triangle_count: u64) -> Result<TriangleSubset<'a>, DistError> {
         let mut prev: Option<u64> = None;
         for (i, &t) in ids.iter().enumerate() {
-            let ok = t < triangle_count && prev.map_or(true, |q| q < t);
+            let ok = t < triangle_count && prev.is_none_or(|q| q < t);
             if !ok {
                 return Err(DistError::InvalidSubset { position: i as u64 });
             }
@@ -674,10 +674,10 @@ impl<'m> MeshTarget<'m> {
             Some(d) if d.is_finite() && d >= 0.0 => Some(d * d),
             Some(_) => return Err(DistError::InvalidMaxDistance),
         };
-        if let Some(s) = q.subset {
-            if s.triangle_count != self.mesh.triangle_count() {
-                return Err(DistError::SubsetMismatch);
-            }
+        if let Some(s) = q.subset
+            && s.triangle_count != self.mesh.triangle_count()
+        {
+            return Err(DistError::SubsetMismatch);
         }
         Ok((limit2, q.subset))
     }
@@ -802,26 +802,27 @@ impl PreTri {
             scale,
             valid: false,
         };
-        if !degenerate && scale.is_finite() && scale <= 1e120 {
-            if let (Some(un), Some(u0), Some(u1), Some(u2)) =
+        if !degenerate
+            && scale.is_finite()
+            && scale <= 1e120
+            && let (Some(un), Some(u0), Some(u1), Some(u2)) =
                 (try_unit_v3(n), try_unit_v3(cross(&ab, &n)), try_unit_v3(cross(&bc, &n)), try_unit_v3(cross(&n, &ac)))
-            {
-                let pa = dot(&un, &a);
-                let pb = dot(&un, &b);
-                let pc = dot(&un, &c);
-                let p_lo = min3_f64(pa, pb, pc);
-                let p_hi = max3_f64(pa, pb, pc);
-                let d0 = max3_f64(dot(&u0, &a), dot(&u0, &b), dot(&u0, &c));
-                let d1 = max3_f64(dot(&u1, &a), dot(&u1, &b), dot(&u1, &c));
-                let d2 = max3_f64(dot(&u2, &a), dot(&u2, &b), dot(&u2, &c));
-                if p_lo.is_finite() && p_hi.is_finite() && d0.is_finite() && d1.is_finite() && d2.is_finite() {
-                    planes.unit_n = un;
-                    planes.plane_lo = p_lo;
-                    planes.plane_hi = p_hi;
-                    planes.edge_u = [u0, u1, u2];
-                    planes.edge_d = [d0, d1, d2];
-                    planes.valid = true;
-                }
+        {
+            let pa = dot(&un, &a);
+            let pb = dot(&un, &b);
+            let pc = dot(&un, &c);
+            let p_lo = min3_f64(pa, pb, pc);
+            let p_hi = max3_f64(pa, pb, pc);
+            let d0 = max3_f64(dot(&u0, &a), dot(&u0, &b), dot(&u0, &c));
+            let d1 = max3_f64(dot(&u1, &a), dot(&u1, &b), dot(&u1, &c));
+            let d2 = max3_f64(dot(&u2, &a), dot(&u2, &b), dot(&u2, &c));
+            if p_lo.is_finite() && p_hi.is_finite() && d0.is_finite() && d1.is_finite() && d2.is_finite() {
+                planes.unit_n = un;
+                planes.plane_lo = p_lo;
+                planes.plane_hi = p_hi;
+                planes.edge_u = [u0, u1, u2];
+                planes.edge_d = [d0, d1, d2];
+                planes.valid = true;
             }
         }
         (PreTri { a, b, c, ab, ac, bc, n, lo, hi, interior_eps, max_ap_sq, degenerate }, planes)
@@ -1155,10 +1156,10 @@ impl<'m> MeshAccel<'m> {
         if nt == 0 {
             return Ok(MeshProjection::NoHit);
         }
-        if let Some(sb) = &self.small_boxes {
-            if subset.is_none() {
-                return self.closest_small_unchecked(&p, sb, limit2, hint);
-            }
+        if let Some(sb) = &self.small_boxes
+            && subset.is_none()
+        {
+            return self.closest_small_unchecked(&p, sb, limit2, hint);
         }
         self.closest_bvh_unchecked(p, limit2, subset, hint)
     }
@@ -1179,10 +1180,10 @@ impl<'m> MeshAccel<'m> {
             Some(d) if d.is_finite() && d >= 0.0 => Some(d * d),
             Some(_) => return Err((0, DistError::InvalidMaxDistance)),
         };
-        if let Some(s) = q.subset {
-            if s.triangle_count != self.target.mesh.triangle_count() {
-                return Err((0, DistError::SubsetMismatch));
-            }
+        if let Some(s) = q.subset
+            && s.triangle_count != self.target.mesh.triangle_count()
+        {
+            return Err((0, DistError::SubsetMismatch));
         }
         for (i, p) in points.iter().enumerate() {
             if let Err(e) = check_query(p) {
@@ -1199,17 +1200,17 @@ impl<'m> MeshAccel<'m> {
             }
             return Ok(Ok(()));
         }
-        if let Some(sb) = &self.small_boxes {
-            if q.subset.is_none() {
-                for (i, p) in points.iter().enumerate() {
-                    let hint = valid_hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
-                    let proj = self.closest_small_unchecked(p, sb, limit2, hint).map_err(|e| (i, e))?;
-                    if let Err(e) = on_point(i, proj) {
-                        return Ok(Err(e));
-                    }
+        if let Some(sb) = &self.small_boxes
+            && q.subset.is_none()
+        {
+            for (i, p) in points.iter().enumerate() {
+                let hint = valid_hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
+                let proj = self.closest_small_unchecked(p, sb, limit2, hint).map_err(|e| (i, e))?;
+                if let Err(e) = on_point(i, proj) {
+                    return Ok(Err(e));
                 }
-                return Ok(Ok(()));
             }
+            return Ok(Ok(()));
         }
         for (i, p) in points.iter().enumerate() {
             let hint = valid_hints.and_then(|(e, v)| if v[i] { Some(e[i]) } else { None });
@@ -1232,36 +1233,35 @@ impl<'m> MeshAccel<'m> {
         let nt = self.boxes.len();
         let mut bound = limit2.unwrap_or(f64::INFINITY);
         let n4 = (nt + 3) & !3;
-        if let Some(ht_u64) = hint {
-            if let Ok(ht) = usize::try_from(ht_u64) {
-                if ht < nt {
-                    let foot_h = closest_pre(p, &self.tris[ht]);
-                    let mut best = Some((foot_h, ht_u64));
-                    if foot_h.dist2 < bound {
-                        bound = foot_h.dist2;
-                    }
-                    let mut base = 0usize;
-                    while base < n4 {
-                        let d4 = sb.dist2_4(p, base);
-                        // Fast 4-wide skip: when all 4 boxes exceed `bound`, zero scalar branches!
-                        if d4[0] <= bound || d4[1] <= bound || d4[2] <= bound || d4[3] <= bound {
-                            for (k, &d2) in d4.iter().enumerate() {
-                                let t = base + k;
-                                if t >= nt || t == ht || d2 > bound || can_prune_halfspaces(p, &self.planes[t], bound) {
-                                    continue;
-                                }
-                                let foot = closest_pre(p, &self.tris[t]);
-                                consider(&mut best, foot, t as u64);
-                                if foot.dist2 < bound {
-                                    bound = foot.dist2;
-                                }
-                            }
-                        }
-                        base += 4;
-                    }
-                    return conclude(best, limit2);
-                }
+        if let Some(ht_u64) = hint
+            && let Ok(ht) = usize::try_from(ht_u64)
+            && ht < nt
+        {
+            let foot_h = closest_pre(p, &self.tris[ht]);
+            let mut best = Some((foot_h, ht_u64));
+            if foot_h.dist2 < bound {
+                bound = foot_h.dist2;
             }
+            let mut base = 0usize;
+            while base < n4 {
+                let d4 = sb.dist2_4(p, base);
+                // Fast 4-wide skip: when all 4 boxes exceed `bound`, zero scalar branches!
+                if d4[0] <= bound || d4[1] <= bound || d4[2] <= bound || d4[3] <= bound {
+                    for (k, &d2) in d4.iter().enumerate() {
+                        let t = base + k;
+                        if t >= nt || t == ht || d2 > bound || can_prune_halfspaces(p, &self.planes[t], bound) {
+                            continue;
+                        }
+                        let foot = closest_pre(p, &self.tris[t]);
+                        consider(&mut best, foot, t as u64);
+                        if foot.dist2 < bound {
+                            bound = foot.dist2;
+                        }
+                    }
+                }
+                base += 4;
+            }
+            return conclude(best, limit2);
         }
 
         let mut d2s = [0.0f64; 32];
@@ -1315,17 +1315,17 @@ impl<'m> MeshAccel<'m> {
         let mut best: Option<(TriangleFoot, u64)> = None;
         let nt = self.boxes.len();
         let mut seeded: Option<usize> = None;
-        if let Some(ht_u64) = hint {
-            if let Ok(ht) = usize::try_from(ht_u64) {
-                if ht < nt && subset.map_or(true, |s| s.contains(ht_u64)) {
-                    let foot_h = closest_pre(&p, &self.tris[ht]);
-                    best = Some((foot_h, ht_u64));
-                    if foot_h.dist2 < bound {
-                        bound = foot_h.dist2;
-                    }
-                    seeded = Some(ht);
-                }
+        if let Some(ht_u64) = hint
+            && let Ok(ht) = usize::try_from(ht_u64)
+            && ht < nt
+            && subset.is_none_or(|s| s.contains(ht_u64))
+        {
+            let foot_h = closest_pre(&p, &self.tris[ht]);
+            best = Some((foot_h, ht_u64));
+            if foot_h.dist2 < bound {
+                bound = foot_h.dist2;
             }
+            seeded = Some(ht);
         }
 
         let mut fail: Option<DistError> = None;

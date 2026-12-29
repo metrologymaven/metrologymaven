@@ -109,7 +109,7 @@ fn consistent(name: &str, p: &[f64], m: &MzCylinder) {
     let (q, d, r) = cylinder(m);
     let size = p.iter().fold(0.0_f64, |s, x| s.max(x.abs()));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (x, res) in p.chunks_exact(3).zip(&m.residuals) {
+    for (x, res) in p.as_chunks::<3>().0.iter().zip(&m.residuals) {
         let h = norm(cross(sub([x[0], x[1], x[2]], q), d)) - r;
         assert!((h - res).abs() <= 4e-15 * size + 1e-16, "{name}: residual {res:e} against {h:e}");
         (lo, hi) = (lo.min(*res), hi.max(*res));
@@ -199,7 +199,7 @@ fn rings_without_a_certificate() {
             let mut v = [0.0; 6];
             v[k % 6] = if k < 6 { 1e-6 } else { -1e-6 };
             let (q, d) = (sub(q, [v[0], v[1], v[2]]), sub(d, [v[3] * 30.0, v[4] * 30.0, v[5] * 30.0]));
-            let rho = p.chunks_exact(3).map(|x| norm(cross(sub([x[0], x[1], x[2]], q), d)) / norm(d));
+            let rho = p.as_chunks::<3>().0.iter().map(|x| norm(cross(sub([x[0], x[1], x[2]], q), d)) / norm(d));
             let (lo, hi) = rho.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
             assert!(hi - lo >= m.width * (1.0 - 1e-9), "{name}: {:e} {:e}", hi - lo, m.width);
         }

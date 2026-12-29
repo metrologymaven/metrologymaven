@@ -432,11 +432,11 @@ fn unit<const K: usize>(d: [f64; K]) -> Result<[f64; K], FitError> {
 /// negated; then every component `x` becomes `x + 0.0`, which turns `-0.0` into `+0.0` and
 /// leaves every other value unchanged.
 fn sign_normalize<const K: usize>(mut u: [f64; K]) -> [f64; K] {
-    if let Some(first) = u.iter().copied().find(|x| *x != 0.0) {
-        if first < 0.0 {
-            for x in u.iter_mut() {
-                *x = -*x;
-            }
+    if let Some(first) = u.iter().copied().find(|x| *x != 0.0)
+        && first < 0.0
+    {
+        for x in u.iter_mut() {
+            *x = -*x;
         }
     }
     for x in u.iter_mut() {

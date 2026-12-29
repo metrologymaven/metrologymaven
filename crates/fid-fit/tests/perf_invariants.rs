@@ -102,7 +102,7 @@ fn plane_ls_large_offset_noisy_tilted_and_d0_repeatability() {
     assert!(off_m <= 1e-14, "metrology plane origin offset {off_m} m > 0.01 pm");
     // Independent residual recomputation from raw xyz_m (non-self-referential!).
     let mut indep_max_res = 0.0_f64;
-    for chunk in xyz_m.chunks_exact(3) {
+    for chunk in xyz_m.as_chunks::<3>().0 {
         let r_indep = ((chunk[0] - pm[0]) * nm[0] + (chunk[1] - pm[1]) * nm[1] + (chunk[2] - pm[2]) * nm[2]).abs();
         indep_max_res = indep_max_res.max(r_indep);
     }
@@ -142,7 +142,7 @@ fn plane_ls_large_offset_noisy_tilted_and_d0_repeatability() {
     let FittedFeature::Plane { p: pf, n: nf_out } = rf1.feature else { panic!("expected plane") };
     assert!(axis_angle_err(nf_out, n_fixed) <= 1e-14, "FixedAxisDirection normal drifted");
     let mut c_sum = [0.0; 3];
-    for chunk in xyz_n.chunks_exact(3) {
+    for chunk in xyz_n.as_chunks::<3>().0 {
         c_sum[0] += chunk[0];
         c_sum[1] += chunk[1];
         c_sum[2] += chunk[2];
@@ -320,7 +320,9 @@ fn cylinder_ls_exact_noisy_partial_arc_high_aspect_and_fixed_radius() {
         let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let d = [d[0] / dl, d[1] / dl, d[2] / dl];
         xyz_n2k
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|q| {
                 let w = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
                 let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];

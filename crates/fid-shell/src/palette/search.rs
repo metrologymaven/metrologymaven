@@ -730,15 +730,14 @@ impl RecencyList {
     /// corrupt, symlinked, or oversized files yield an empty list plus a diagnostic without
     /// blocking palette opening.
     pub fn load_or_empty(path: &Path) -> RecencyLoadReport {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if let Ok(parent_meta) = fs::symlink_metadata(parent) {
-                if parent_meta.file_type().is_symlink() {
-                    return RecencyLoadReport {
-                        list: Self::new(),
-                        diagnostic: Some("recency parent directory must not be a symlink".to_string()),
-                    };
-                }
-            }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Ok(parent_meta) = fs::symlink_metadata(parent)
+            && parent_meta.file_type().is_symlink()
+        {
+            return RecencyLoadReport {
+                list: Self::new(),
+                diagnostic: Some("recency parent directory must not be a symlink".to_string()),
+            };
         }
         match fs::symlink_metadata(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => RecencyLoadReport { list: Self::new(), diagnostic: None },
@@ -1985,16 +1984,16 @@ impl CommandPalette {
         };
         if self.cached_generation.is_none() {
             // Fail closed if context has not been evaluated (or was invalidated) for a command that declares preconditions.
-            if let Some(def) = self.index.commands.get(idx) {
-                if !def.preconditions.is_empty() {
-                    let ui = crate::theme::CatalogUiText::bundled_english();
-                    let reason = resolve_reason_message(
-                        &PreconditionFailure::Error(PreconditionError::EvaluatorMissing),
-                        &ui,
-                        &def.title_id,
-                    );
-                    return Ok(PaletteExecution::Disabled { command: command.clone(), reason });
-                }
+            if let Some(def) = self.index.commands.get(idx)
+                && !def.preconditions.is_empty()
+            {
+                let ui = crate::theme::CatalogUiText::bundled_english();
+                let reason = resolve_reason_message(
+                    &PreconditionFailure::Error(PreconditionError::EvaluatorMissing),
+                    &ui,
+                    &def.title_id,
+                );
+                return Ok(PaletteExecution::Disabled { command: command.clone(), reason });
             }
         } else if let Some(Err(reason)) = self.resolved_verdicts.get(idx) {
             return Ok(PaletteExecution::Disabled { command: command.clone(), reason: reason.clone() });
@@ -2030,16 +2029,16 @@ impl CommandPalette {
             return Err(PaletteError::UnknownCommand(command.as_str().to_string()));
         };
         if self.cached_generation.is_none() {
-            if let Some(def) = self.index.commands.get(idx) {
-                if !def.preconditions.is_empty() {
-                    let ui = crate::theme::CatalogUiText::bundled_english();
-                    let reason = resolve_reason_message(
-                        &PreconditionFailure::Error(PreconditionError::EvaluatorMissing),
-                        &ui,
-                        &def.title_id,
-                    );
-                    return Ok(PaletteExecution::Disabled { command: command.clone(), reason });
-                }
+            if let Some(def) = self.index.commands.get(idx)
+                && !def.preconditions.is_empty()
+            {
+                let ui = crate::theme::CatalogUiText::bundled_english();
+                let reason = resolve_reason_message(
+                    &PreconditionFailure::Error(PreconditionError::EvaluatorMissing),
+                    &ui,
+                    &def.title_id,
+                );
+                return Ok(PaletteExecution::Disabled { command: command.clone(), reason });
             }
         } else if let Some(Err(reason)) = self.resolved_verdicts.get(idx) {
             return Ok(PaletteExecution::Disabled { command: command.clone(), reason: reason.clone() });
@@ -2147,10 +2146,10 @@ impl CommandPalette {
     fn build_recency_ranks(&self) -> Vec<usize> {
         let mut ranks = vec![usize::MAX; self.index.len()];
         for (rank, cmd) in self.recency.entries().iter().enumerate() {
-            if let Some(&idx) = self.index.by_id.get(cmd) {
-                if let Some(slot) = ranks.get_mut(idx) {
-                    *slot = rank;
-                }
+            if let Some(&idx) = self.index.by_id.get(cmd)
+                && let Some(slot) = ranks.get_mut(idx)
+            {
+                *slot = rank;
             }
         }
         ranks

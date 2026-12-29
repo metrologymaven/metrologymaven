@@ -140,7 +140,7 @@ impl<'a> Line<'a> {
     }
 
     /// The fields between separators, with the position of each. Empty fields are left out.
-    pub fn fields(&self, is_sep: impl Fn(u8) -> bool + 'a) -> impl Iterator<Item = (Position, &'a [u8])> + 'a {
+    pub fn fields<F: Fn(u8) -> bool + 'a>(&self, is_sep: F) -> impl Iterator<Item = (Position, &'a [u8])> + use<'a, F> {
         let (offset, number) = (self.offset, self.number);
         let bytes = self.bytes;
         let mut pos = 0usize;
@@ -156,7 +156,7 @@ impl<'a> Line<'a> {
     }
 
     /// The fields between white space.
-    pub fn words(&self) -> impl Iterator<Item = (Position, &'a [u8])> + 'a {
+    pub fn words(&self) -> impl Iterator<Item = (Position, &'a [u8])> + use<'a> {
         self.fields(|b| b.is_ascii_whitespace())
     }
 }

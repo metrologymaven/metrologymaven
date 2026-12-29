@@ -1113,7 +1113,7 @@ fn canonical(basis: &[Twist], cands: [usize; 3], tau: f64, fallbacks: &mut usize
                 continue;
             }
             let (r, n) = residual(c, &out)?;
-            if best.as_ref().map_or(true, |b| n > b.2) {
+            if best.as_ref().is_none_or(|b| n > b.2) {
                 best = Some((k, r, n));
             }
         }
@@ -1145,10 +1145,10 @@ fn fmt9(x: f64) -> String {
 
 fn label(d: [f64; 3]) -> String {
     for (k, axis) in ["x", "y", "z"].iter().enumerate() {
-        let on = d.get(k).map_or(false, |x| x.abs() >= 1.0 - DOF_NAME_TOL);
+        let on = d.get(k).is_some_and(|x| x.abs() >= 1.0 - DOF_NAME_TOL);
         let off = d.iter().enumerate().all(|(j, x)| j == k || x.abs() <= DOF_NAME_TOL);
         if on && off {
-            let sign = if d.get(k).map_or(false, |&x| x > 0.0) { "+" } else { "-" };
+            let sign = if d.get(k).is_some_and(|&x| x > 0.0) { "+" } else { "-" };
             return format!("{sign}{axis}");
         }
     }
@@ -1158,7 +1158,7 @@ fn label(d: [f64; 3]) -> String {
 /// Negates `t` when the largest-magnitude component of `part` is negative.
 fn sign_fix(t: Twist, part: [f64; 3]) -> Twist {
     let k = largest(&part);
-    if part.get(k).map_or(false, |&x| x < 0.0) {
+    if part.get(k).is_some_and(|&x| x < 0.0) {
         t.map(|x| -x)
     } else {
         t
@@ -1168,10 +1168,11 @@ fn sign_fix(t: Twist, part: [f64; 3]) -> Twist {
 fn through(a: [f64; 3], q: [f64; 3], radius: f64, valid: &[Valid]) -> Result<Through, DofError> {
     let lim = DOF_NAME_TOL * radius;
     for (pair, v) in valid.iter().enumerate() {
-        if let (true, Some(ai)) = (v.ty.is_axial(), v.a) {
-            if norm(&cross(a, ai))? <= DOF_NAME_TOL && norm(&cross(sub(v.p, q), a))? <= lim {
-                return Ok(Through::Axis { pair, feature_type: v.ty });
-            }
+        if let (true, Some(ai)) = (v.ty.is_axial(), v.a)
+            && norm(&cross(a, ai))? <= DOF_NAME_TOL
+            && norm(&cross(sub(v.p, q), a))? <= lim
+        {
+            return Ok(Through::Axis { pair, feature_type: v.ty });
         }
     }
     for (pair, v) in valid.iter().enumerate() {

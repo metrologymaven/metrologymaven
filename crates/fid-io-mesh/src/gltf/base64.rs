@@ -12,17 +12,15 @@ const ENCODE_TABLE: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 pub(crate) fn encode_base64(input: &[u8]) -> String {
     let out_len = input.len().div_ceil(3).saturating_mul(4);
     let mut out = Vec::with_capacity(out_len);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
-        if let [b0, b1, b2] = *chunk {
-            let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-            push_b64(&mut out, ((n >> 18) & 0x3F) as usize);
-            push_b64(&mut out, ((n >> 12) & 0x3F) as usize);
-            push_b64(&mut out, ((n >> 6) & 0x3F) as usize);
-            push_b64(&mut out, (n & 0x3F) as usize);
-        }
+    let (chunks, rem) = input.as_chunks::<3>();
+    for &[b0, b1, b2] in chunks {
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        push_b64(&mut out, ((n >> 18) & 0x3F) as usize);
+        push_b64(&mut out, ((n >> 12) & 0x3F) as usize);
+        push_b64(&mut out, ((n >> 6) & 0x3F) as usize);
+        push_b64(&mut out, (n & 0x3F) as usize);
     }
-    match *chunks.remainder() {
+    match *rem {
         [] => {}
         [b0] => {
             let n = u32::from(b0) << 16;
@@ -95,7 +93,7 @@ pub(crate) fn decode_base64_exact(
     budget: &mut Budget,
     at: Position,
 ) -> Result<Vec<u8>, IoError> {
-    if expected_byte_len == 0 || encoded.is_empty() || encoded.len() % 4 != 0 {
+    if expected_byte_len == 0 || encoded.is_empty() || !encoded.len().is_multiple_of(4) {
         return Err(IoError::Malformed { at, reason: "invalid_base64" });
     }
 
@@ -128,11 +126,7 @@ pub(crate) fn decode_base64_exact(
 
     let full_groups = if pad == 0 { groups } else { groups - 1 };
     let full_bytes = encoded.get(..full_groups * 4).ok_or(IoError::Malformed { at, reason: "invalid_base64" })?;
-    for quad in full_bytes.chunks_exact(4) {
-        let [c0, c1, c2, c3] = match *quad {
-            [a, b, c, d] => [a, b, c, d],
-            _ => return Err(IoError::Malformed { at, reason: "invalid_base64" }),
-        };
+    for &[c0, c1, c2, c3] in full_bytes.as_chunks::<4>().0 {
         let v0 = decode_sextet(c0).ok_or(IoError::Malformed { at, reason: "invalid_base64" })?;
         let v1 = decode_sextet(c1).ok_or(IoError::Malformed { at, reason: "invalid_base64" })?;
         let v2 = decode_sextet(c2).ok_or(IoError::Malformed { at, reason: "invalid_base64" })?;

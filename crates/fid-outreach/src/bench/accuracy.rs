@@ -241,10 +241,10 @@ fn check_evidence(recipe: &toml::Table, id: &str, record: &Object, original: Opt
         .and_then(string)
         .and_then(recipe::parse_digest)
         .ok_or("field_malformed: invalid recipe_sha256")?;
-    if let Some(bytes) = original {
-        if digest.as_str() != fid_canon::digest_bytes(bytes).to_string() {
-            return Err("field_malformed: recipe_sha256 does not match the recipe file".into());
-        }
+    if let Some(bytes) = original
+        && digest.as_str() != fid_canon::digest_bytes(bytes).to_string()
+    {
+        return Err("field_malformed: recipe_sha256 does not match the recipe file".into());
     }
     let expected =
         recipe.get("dataset").and_then(toml::Value::as_table).ok_or("field_malformed: missing recipe dataset")?;

@@ -105,12 +105,12 @@ fn every_fixture_matches_the_reference_outcome() {
         let name = line.split(' ').next().unwrap();
         let (scan, res) = drain_fixture(name);
         assert_eq!(outcome(name, &res), line);
-        if let Ok(b) = &res {
-            if scan.points.records > 0 {
-                let stem = name.rsplit_once('.').unwrap().0;
-                let want = text(&format!("{stem}.expected"));
-                assert_eq!(rows(b), want.lines().collect::<Vec<_>>(), "{name}");
-            }
+        if let Ok(b) = &res
+            && scan.points.records > 0
+        {
+            let stem = name.rsplit_once('.').unwrap().0;
+            let want = text(&format!("{stem}.expected"));
+            assert_eq!(rows(b), want.lines().collect::<Vec<_>>(), "{name}");
         }
         if let Err(CvecError::Malformed { offset, .. }) = &res {
             assert_eq!(*offset, scan.points.offset, "{name}: the error names the section offset");

@@ -301,10 +301,10 @@ pub fn check(root: &Path, package: &Path) -> Result<Report, String> {
     }
     let mut ids: BTreeMap<&str, &str> = BTreeMap::new();
     for s in &specs {
-        if let Some(id) = &s.id {
-            if let Some(first) = ids.insert(id.as_str(), s.file.as_str()) {
-                f.push(Finding::new(SCHEMA, &s.file, format!("id {id} is also used by {first}")));
-            }
+        if let Some(id) = &s.id
+            && let Some(first) = ids.insert(id.as_str(), s.file.as_str())
+        {
+            f.push(Finding::new(SCHEMA, &s.file, format!("id {id} is also used by {first}")));
         }
     }
     f.sort();
@@ -818,10 +818,10 @@ fn check_density(c: &mut Ctx<'_>, v: Option<&toml::Value>, parts: &BTreeMap<Stri
             }
             keysets.push(props.keys().cloned().collect());
         }
-        if let [a, b] = keysets.as_slice() {
-            if a != b {
-                c.at_file(DENSITY, format!("{at}: compact and comfortable give different properties"));
-            }
+        if let [a, b] = keysets.as_slice()
+            && a != b
+        {
+            c.at_file(DENSITY, format!("{at}: compact and comfortable give different properties"));
         }
     }
 }
@@ -843,10 +843,10 @@ fn check_keyboard(c: &mut Ctx<'_>, v: Option<&toml::Value>, interactive: bool) -
         if let Some(a) = c.ident_field(t, "action", &at) {
             actions.insert(a);
         }
-        if let (Some(k), Some(x)) = (key, context) {
-            if !seen.insert((k.clone(), x)) {
-                c.schema(format!("{at}: key `{k}` is listed twice for the same context"));
-            }
+        if let (Some(k), Some(x)) = (key, context)
+            && !seen.insert((k.clone(), x))
+        {
+            c.schema(format!("{at}: key `{k}` is listed twice for the same context"));
         }
     }
     if interactive && seen.is_empty() {

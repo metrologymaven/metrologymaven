@@ -1314,10 +1314,10 @@ impl AcceptanceStore {
         fs::create_dir_all(&self.root)
             .map_err(|_| VerdictError::schema("store", "failed to create acceptance store directory"))?;
         let path = self.trend_path();
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.file_type().is_file() {
-                return Err(VerdictError::schema("trend", "trend path is not a regular file"));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && !meta.file_type().is_file()
+        {
+            return Err(VerdictError::schema("trend", "trend path is not a regular file"));
         }
         let mut f = OpenOptions::new()
             .create(true)

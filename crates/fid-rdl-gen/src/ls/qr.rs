@@ -88,7 +88,7 @@ impl Qr {
             if d > max_diag {
                 max_diag = d;
             }
-            if min_diag.map_or(true, |m| d < m) {
+            if min_diag.is_none_or(|m| d < m) {
                 min_diag = Some(d);
             }
         }

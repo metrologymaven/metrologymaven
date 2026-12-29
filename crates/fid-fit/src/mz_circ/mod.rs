@@ -183,7 +183,7 @@ fn flush(x: f64) -> f64 {
 fn project_circle2(pts: &PointsView<'_>, params: &FitParams) -> Result<Vec<f64>, FitError> {
     let (p0, e1, e2) = ls_lin::projection_frame(params)?;
     let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
+    for x in pts.xyz().as_chunks::<3>().0 {
         let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
         buf.push(flush(red::dot(&dx, &e1)?));
         buf.push(flush(red::dot(&dx, &e2)?));
@@ -256,7 +256,7 @@ fn fit_mz_circle2_inner(
     let mut u = alloc::<f64>(n)?;
     let mut v = alloc::<f64>(n)?;
     let mut data_scale = 0.0_f64;
-    for q in centred.xyz().chunks_exact(3) {
+    for q in centred.xyz().as_chunks::<3>().0 {
         u.push(q[0]);
         v.push(q[1]);
         data_scale = f::total_max(data_scale, q[0].abs())?;

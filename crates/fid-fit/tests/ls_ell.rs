@@ -706,7 +706,7 @@ fn invariant_to_in_plane_motion() {
     let pts = c.get("points").unwrap();
     let (rot, shift) = (2.3f64, [0.37, -1.25]);
     let mut moved = Vec::new();
-    for p in pts.chunks_exact(3) {
+    for p in pts.as_chunks::<3>().0 {
         moved.extend_from_slice(&[
             shift[0] + rot.cos() * p[0] - rot.sin() * p[1],
             shift[1] + rot.sin() * p[0] + rot.cos() * p[1],
@@ -751,7 +751,7 @@ fn residuals_one_per_point_in_input_order() {
         let (ct, st) = (e.angle().cos(), e.angle().sin());
         let res = &f.result().residuals;
         assert_eq!(res.len(), pts.len() / 3, "{}", c.name);
-        for (i, p) in pts.chunks_exact(3).enumerate() {
+        for (i, p) in pts.as_chunks::<3>().0.iter().enumerate() {
             let w = sub([p[0], p[1], p[2]], p0);
             let (du, dv) = (dot(w, e1) - e.centre()[0], dot(w, e2) - e.centre()[1]);
             let (x, y) = (ct * du + st * dv, ct * dv - st * du);

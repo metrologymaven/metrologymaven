@@ -87,20 +87,22 @@ fn main() -> ExitCode {
             }
         },
         ResolveOutcome::CommandHelp { domain, verb, major } => {
-            if let Some(cmd) = tree.find(&domain, &verb) {
-                if let Some(maj) = cmd.major(major) {
-                    print!("{}", tree.render_command_help(cmd, maj));
-                    if maj.command_id.as_str() == fid_report::doc::SET_CHART_BLOCK {
-                        println!("    --type KIND is an alias for --chart-type. Omitted titles and labels are empty. The legend defaults to false.");
-                    }
-                    if maj.command_id.as_str() == "stats.save_dataset@1" {
-                        println!("    --name NAME (--runs all|IDS [--stages IDS] | --query ID) --order ORDER [--chars IDS] [--id ID] (replaces --def)");
-                    }
-                    if maj.command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD {
-                        println!("    --file root:import/dashboard.json (approved import, up to 1 MiB, replaces --dashboard)");
-                    }
-                    return ExitCode::SUCCESS;
+            if let Some(cmd) = tree.find(&domain, &verb)
+                && let Some(maj) = cmd.major(major)
+            {
+                print!("{}", tree.render_command_help(cmd, maj));
+                if maj.command_id.as_str() == fid_report::doc::SET_CHART_BLOCK {
+                    println!("    --type KIND is an alias for --chart-type. Omitted titles and labels are empty. The legend defaults to false.");
                 }
+                if maj.command_id.as_str() == "stats.save_dataset@1" {
+                    println!("    --name NAME (--runs all|IDS [--stages IDS] | --query ID) --order ORDER [--chars IDS] [--id ID] (replaces --def)");
+                }
+                if maj.command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD {
+                    println!(
+                        "    --file root:import/dashboard.json (approved import, up to 1 MiB, replaces --dashboard)"
+                    );
+                }
+                return ExitCode::SUCCESS;
             }
             eprintln!("error: unknown command `{domain} {verb}`");
             Fx::Usage.into()
@@ -132,10 +134,11 @@ fn main() -> ExitCode {
             if let Err(error) = fid_stats_cmd::dispatch::prepare_dataset_args(command_id.as_str(), &mut args) {
                 return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &error.detail, None));
             }
-            if command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD && args.iter().any(|a| a == "--file") {
-                if let Err(msg) = dashboard_file(&mut args, &fid_compose::roots_from_settings()) {
-                    return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, msg, None));
-                }
+            if command_id.as_str() == fid_stats_cmd::dashboard::SAVE_DASHBOARD
+                && args.iter().any(|a| a == "--file")
+                && let Err(msg) = dashboard_file(&mut args, &fid_compose::roots_from_settings())
+            {
+                return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, msg, None));
             }
             invoke(&full, version, &args)
         }

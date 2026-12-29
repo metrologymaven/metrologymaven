@@ -155,15 +155,14 @@ pub fn normalize_report_media_type(raw: &str) -> Result<String, ReportExportErro
     if lower == "application/pdf" || lower == "text/html" {
         return Ok(lower);
     }
-    if let Some(suffix) = lower.strip_prefix(OOXML_PREFIX) {
-        if !suffix.is_empty()
-            && !suffix.starts_with('.')
-            && !suffix.ends_with('.')
-            && !suffix.contains("..")
-            && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-        {
-            return Ok(lower);
-        }
+    if let Some(suffix) = lower.strip_prefix(OOXML_PREFIX)
+        && !suffix.is_empty()
+        && !suffix.starts_with('.')
+        && !suffix.ends_with('.')
+        && !suffix.contains("..")
+        && suffix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+    {
+        return Ok(lower);
     }
     Err(bad())
 }

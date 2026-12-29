@@ -285,10 +285,10 @@ impl PassCache {
     }
 
     pub(super) fn k_buffer(&mut self, d: &g::Device, w: u32, h: u32, k: u8) -> (g::Buffer, g::Buffer) {
-        if let Some((cached_k, data, params)) = &self.kbuf {
-            if *cached_k == k {
-                return (data.clone(), params.clone());
-            }
+        if let Some((cached_k, data, params)) = &self.kbuf
+            && *cached_k == k
+        {
+            return (data.clone(), params.clone());
         }
         let data = d.create_buffer(&g::BufferDescriptor {
             label: Some("K-buffer"),
@@ -306,10 +306,10 @@ impl PassCache {
     }
 
     pub(super) fn indirect_index(&mut self, d: &g::Device, min_len: u32) -> g::Buffer {
-        if let Some((cap, buf)) = &self.indirect_index {
-            if *cap >= min_len {
-                return buf.clone();
-            }
+        if let Some((cap, buf)) = &self.indirect_index
+            && *cap >= min_len
+        {
+            return buf.clone();
         }
         let indices: Vec<u32> = (0..min_len).collect();
         let buf = d.create_buffer_init(&g::util::BufferInitDescriptor {

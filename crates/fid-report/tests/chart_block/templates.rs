@@ -77,7 +77,7 @@ fn repeated_provider_series_stop_at_one_budget_across_template_pages() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut providers = SeriesProviders::new();
     providers.register(ChartType::Trend, Box::new(Counted(series, calls.clone()))).unwrap();
-    let cap = fid_report::bind::gen::MAX_RESOLVED_BYTES / MIB;
+    let cap = fid_report::bind::r#gen::MAX_RESOLVED_BYTES / MIB;
     let error = copies(&Document::new(), 1, "null", providers, cap + 2).unwrap_err();
     assert!(matches!(error, GenError::LimitExceeded("resolved_report_too_large")));
     assert_eq!(calls.load(Ordering::Relaxed), cap);

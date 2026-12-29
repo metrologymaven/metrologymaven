@@ -843,10 +843,10 @@ fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
             (v, None) => v,
             _ => None,
         };
-        if let Some(CValue::Str(s)) = v {
-            if let Some(d) = parse_digest(s) {
-                out.insert(field, d);
-            }
+        if let Some(CValue::Str(s)) = v
+            && let Some(d) = parse_digest(s)
+        {
+            out.insert(field, d);
         }
     }
     out
@@ -1120,17 +1120,17 @@ where
             report.checked.blobs += 1;
         }
         // 18. checkpoints and the trusted head at this sequence.
-        if let Some(list) = at_seq.get(&p) {
-            if let Some((id, head)) = list.iter().find(|(_, head)| *head != hash) {
-                let f = Found {
-                    kind: FailureKind::Checkpoint,
-                    reason: "forked_head",
-                    checkpoint: Some(*id),
-                    detail: format!("checkpoint head {head}, entry hash {hash}"),
-                };
-                fail(&mut report, Some(p), f);
-                return Ok(report);
-            }
+        if let Some(list) = at_seq.get(&p)
+            && let Some((id, head)) = list.iter().find(|(_, head)| *head != hash)
+        {
+            let f = Found {
+                kind: FailureKind::Checkpoint,
+                reason: "forked_head",
+                checkpoint: Some(*id),
+                detail: format!("checkpoint head {head}, entry hash {hash}"),
+            };
+            fail(&mut report, Some(p), f);
+            return Ok(report);
         }
         if let Some(t) = opts.trusted.filter(|t| t.seq == p && t.head != hash) {
             let detail = format!("trusted head {}, entry hash {hash}", t.head);
@@ -1270,10 +1270,10 @@ fn parse_token(token: &str, filter: &str) -> Result<u64, ReadError> {
 /// Checks a list query against the journal's `stream` and its `tail` sequence (0 when
 /// empty): parameters, range and token.
 pub fn plan_list(stream: &str, tail: u64, q: &ListQuery) -> Result<ListPlan, ReadError> {
-    if let Some(s) = &q.stream {
-        if s != stream {
-            return Err(ReadError::UnknownStream(echo(s)));
-        }
+    if let Some(s) = &q.stream
+        && s != stream
+    {
+        return Err(ReadError::UnknownStream(echo(s)));
     }
     if let Some(b) = &q.branch {
         let ok = !b.is_empty()
@@ -1290,10 +1290,10 @@ pub fn plan_list(stream: &str, tail: u64, q: &ListQuery) -> Result<ListPlan, Rea
             parse_command(c).ok_or_else(|| ReadError::BadParam(format!("command {:?} is not name@major", echo(c))))?,
         ),
     };
-    if let Some(k) = &q.principal_kind {
-        if !PRINCIPAL_KINDS.contains(&k.as_str()) {
-            return Err(ReadError::BadParam(format!("principal_kind {:?} is unknown", echo(k))));
-        }
+    if let Some(k) = &q.principal_kind
+        && !PRINCIPAL_KINDS.contains(&k.as_str())
+    {
+        return Err(ReadError::BadParam(format!("principal_kind {:?} is unknown", echo(k))));
     }
     let from = q.from_seq.unwrap_or(FIRST_SEQ);
     let to = q.to_seq.unwrap_or(u64::MAX);
@@ -1334,10 +1334,10 @@ impl ListPlan {
     }
 
     fn matches(&self, o: &Obj) -> bool {
-        if let Some(b) = &self.branch {
-            if header_text(o, "branch") != b {
-                return false;
-            }
+        if let Some(b) = &self.branch
+            && header_text(o, "branch") != b
+        {
+            return false;
         }
         if let Some(k) = &self.principal_kind {
             match o.get("principal") {

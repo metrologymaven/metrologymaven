@@ -116,7 +116,7 @@ pub fn validate_rfc3339_utc(ts: &str) -> bool {
 }
 
 fn days_in_month(year: u32, month: u32) -> u32 {
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -263,10 +263,10 @@ pub fn list_sidecars(config_dir: &Path) -> Result<Vec<KeyInfo>, KeyStoreError> {
         let entry = item.map_err(|e| KeyStoreError::Backend(format!("sidecar_dirent:{e}")))?;
         let name = entry.file_name();
         let Some(s) = name.to_str() else { continue };
-        if let Some(stem) = s.strip_suffix(".json") {
-            if let Some(fp) = Fingerprint::parse(stem) {
-                names.push(fp);
-            }
+        if let Some(stem) = s.strip_suffix(".json")
+            && let Some(fp) = Fingerprint::parse(stem)
+        {
+            names.push(fp);
         }
     }
     names.sort();

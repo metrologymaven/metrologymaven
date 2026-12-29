@@ -315,10 +315,10 @@ impl RecordedSpan {
             if let Some(o) = s.observations.iter().find(|o| !o.kind.is_valid()) {
                 return Err(invalid(format!("step {}: invalid observation kind {:?}", s.seq, o.kind)));
             }
-            if let Some(p) = &s.payload {
-                if p.inline.values().any(|v| v.len() > MAX_INLINE_BYTES) {
-                    return Err(invalid(format!("step {}: inline value over {MAX_INLINE_BYTES} bytes", s.seq)));
-                }
+            if let Some(p) = &s.payload
+                && p.inline.values().any(|v| v.len() > MAX_INLINE_BYTES)
+            {
+                return Err(invalid(format!("step {}: inline value over {MAX_INLINE_BYTES} bytes", s.seq)));
             }
         }
         Ok(RecordedSpan { steps })
@@ -451,7 +451,7 @@ fn payload_from_value(v: &CValue, at: &str) -> Result<StepPayload, SubstError> {
 
 fn from_hex(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.len() % 2 != 0 || b.len() / 2 > MAX_INLINE_BYTES {
+    if !b.len().is_multiple_of(2) || b.len() / 2 > MAX_INLINE_BYTES {
         return None;
     }
     let nib = |c: u8| match c {
@@ -828,10 +828,10 @@ pub fn preflight(
         if !payload_ok {
             need(MissingKind::Payload, step.entry.to_string());
         }
-        if let Some(c) = &step.command {
-            if !*command_ok.entry(c.clone()).or_insert_with(|| commands.reachable(c)) {
-                need(MissingKind::Command, c.as_str().to_string());
-            }
+        if let Some(c) = &step.command
+            && !*command_ok.entry(c.clone()).or_insert_with(|| commands.reachable(c))
+        {
+            need(MissingKind::Command, c.as_str().to_string());
         }
         if let Some(k) = &step.kernel {
             // The reserved "no kernel attested" digest names no kernel, so no source can

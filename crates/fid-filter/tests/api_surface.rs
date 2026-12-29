@@ -381,10 +381,11 @@ fn aliases(t: &[String], targets: &[String]) -> Vec<String> {
                 out.push(t[k + 1].clone());
             }
         }
-        if targets.contains(tok) && t.get(k + 1).map(String::as_str) == Some("as") {
-            if let Some(a) = t.get(k + 2).filter(|a| is_ident(a) && *a != "_") {
-                out.push(a.clone());
-            }
+        if targets.contains(tok)
+            && t.get(k + 1).map(String::as_str) == Some("as")
+            && let Some(a) = t.get(k + 2).filter(|a| is_ident(a) && *a != "_")
+        {
+            out.push(a.clone());
         }
     }
     out.retain(|a| !targets.contains(a));

@@ -28,15 +28,14 @@ const B64_ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 pub fn base64_encode(bytes: &[u8]) -> String {
     let cap = bytes.len().div_ceil(3).saturating_mul(4);
     let mut out = String::with_capacity(cap);
-    let mut chunks = bytes.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         out.push(char::from(B64_ALPHA[((n >> 18) & 0x3f) as usize]));
         out.push(char::from(B64_ALPHA[((n >> 12) & 0x3f) as usize]));
         out.push(char::from(B64_ALPHA[((n >> 6) & 0x3f) as usize]));
         out.push(char::from(B64_ALPHA[(n & 0x3f) as usize]));
     }
-    let rem = chunks.remainder();
     match rem.len() {
         1 => {
             let n = u32::from(rem[0]) << 16;
@@ -68,7 +67,7 @@ pub fn base64_decode(input: &str, max_out_bytes: usize) -> Result<Vec<u8>, LabEr
     if clean.is_empty() {
         return Err(LabError::new("invalid_base64", "base64 payload is empty"));
     }
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return Err(LabError::new("invalid_base64", "base64 length must be a multiple of 4"));
     }
     let est = (clean.len() / 4).saturating_mul(3);
@@ -76,7 +75,7 @@ pub fn base64_decode(input: &str, max_out_bytes: usize) -> Result<Vec<u8>, LabEr
         return Err(LabError::new("payload_too_large", format!("decoded payload exceeds {max_out_bytes} byte limit")));
     }
     let mut out = Vec::with_capacity(est);
-    for (idx, q) in clean.chunks_exact(4).enumerate() {
+    for (idx, q) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (idx + 1) * 4 == clean.len();
         let a = b64_val(q[0])?;
         let b = b64_val(q[1])?;

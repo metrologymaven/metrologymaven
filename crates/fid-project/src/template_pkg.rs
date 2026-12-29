@@ -616,12 +616,12 @@ impl TemplateManifest {
         }
         let mut prev_blob: Option<Digest> = None;
         for &d in &self.blobs {
-            if let Some(prev) = prev_blob {
-                if d <= prev {
-                    return Err(TemplateError::Validation(
-                        "blobs must be strictly sorted ascending with no duplicates".into(),
-                    ));
-                }
+            if let Some(prev) = prev_blob
+                && d <= prev
+            {
+                return Err(TemplateError::Validation(
+                    "blobs must be strictly sorted ascending with no duplicates".into(),
+                ));
             }
             prev_blob = Some(d);
         }
@@ -820,10 +820,10 @@ impl TemplateManifest {
         let mut tags: BTreeMap<MetaTarget, BTreeSet<Tag>> = BTreeMap::new();
         for (target_str, val) in tags_obj {
             let target = parse_strict_meta_target(target_str, "tags")?;
-            if let MetaTarget::Element(eid) = target {
-                if !element_ids.contains(&eid) {
-                    return Err(TemplateError::Validation(format!("tags target references unknown element {eid}")));
-                }
+            if let MetaTarget::Element(eid) = target
+                && !element_ids.contains(&eid)
+            {
+                return Err(TemplateError::Validation(format!("tags target references unknown element {eid}")));
             }
             let CValue::Arr(items) = val else {
                 return Err(TemplateError::Validation(format!(
@@ -847,12 +847,12 @@ impl TemplateManifest {
                     return Err(TemplateError::Validation("tags in template.json must be NFC-normalised".into()));
                 }
                 let tag = Tag::parse(s).map_err(|e| TemplateError::Validation(e.detail().to_string()))?;
-                if let Some(p) = &prev {
-                    if &tag <= p {
-                        return Err(TemplateError::Validation(
-                            "tags arrays must be strictly sorted ascending with no duplicates".into(),
-                        ));
-                    }
+                if let Some(p) = &prev
+                    && &tag <= p
+                {
+                    return Err(TemplateError::Validation(
+                        "tags arrays must be strictly sorted ascending with no duplicates".into(),
+                    ));
                 }
                 prev = Some(tag.clone());
                 set.insert(tag);
@@ -870,10 +870,10 @@ impl TemplateManifest {
         let mut metadata: BTreeMap<MetaTarget, BTreeMap<MetaKey, Untrusted<String>>> = BTreeMap::new();
         for (target_str, val) in meta_obj {
             let target = parse_strict_meta_target(target_str, "metadata")?;
-            if let MetaTarget::Element(eid) = target {
-                if !element_ids.contains(&eid) {
-                    return Err(TemplateError::Validation(format!("metadata target references unknown element {eid}")));
-                }
+            if let MetaTarget::Element(eid) = target
+                && !element_ids.contains(&eid)
+            {
+                return Err(TemplateError::Validation(format!("metadata target references unknown element {eid}")));
             }
             let CValue::Obj(kv) = val else {
                 return Err(TemplateError::Validation(format!(
@@ -936,12 +936,12 @@ impl TemplateManifest {
             let d = Digest::parse(s).map_err(|_| {
                 TemplateError::Validation(format!("blobs[{idx}] must be a valid sha256:<64 hex> digest"))
             })?;
-            if let Some(prev) = prev_blob {
-                if d <= prev {
-                    return Err(TemplateError::Validation(
-                        "blobs must be strictly sorted ascending with no duplicates".into(),
-                    ));
-                }
+            if let Some(prev) = prev_blob
+                && d <= prev
+            {
+                return Err(TemplateError::Validation(
+                    "blobs must be strictly sorted ascending with no duplicates".into(),
+                ));
             }
             prev_blob = Some(d);
             blobs.push(d);
@@ -1213,16 +1213,16 @@ fn load_inner(
 
     let meta = ManifestMeta { id, label: manifest.label.clone(), created: manifest.created.clone() };
 
-    if let Some(exp) = expected_id {
-        if id != exp {
-            return Err(load_fail(
-                TemplateError::Integrity {
-                    item: MANIFEST_FILE.to_string(),
-                    detail: format!("manifest digest {id} does not match expected {exp}"),
-                },
-                Some(meta),
-            ));
-        }
+    if let Some(exp) = expected_id
+        && id != exp
+    {
+        return Err(load_fail(
+            TemplateError::Integrity {
+                item: MANIFEST_FILE.to_string(),
+                detail: format!("manifest digest {id} does not match expected {exp}"),
+            },
+            Some(meta),
+        ));
     }
 
     // Step 4: bounded directory listing and exact package membership check.
@@ -1593,7 +1593,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
             if leap {
                 29
             } else {

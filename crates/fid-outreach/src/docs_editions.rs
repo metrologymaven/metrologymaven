@@ -109,13 +109,13 @@ pub fn run(site: &Path, support_file: &Path) -> Result<Report, String> {
     for entry in fs::read_dir(site).map_err(io)? {
         let entry = entry.map_err(io)?;
         let tag = entry.file_name().to_string_lossy().into_owned();
-        if let Some(v) = version(&tag) {
-            if entry.file_type().map_err(io)?.is_dir() {
-                let status = support.remove(&tag).unwrap_or_default();
-                editions.push((v, tag, status));
-                if editions.len() > docs_build::MAX_FILES {
-                    return Err("site_unreadable: too many editions".into());
-                }
+        if let Some(v) = version(&tag)
+            && entry.file_type().map_err(io)?.is_dir()
+        {
+            let status = support.remove(&tag).unwrap_or_default();
+            editions.push((v, tag, status));
+            if editions.len() > docs_build::MAX_FILES {
+                return Err("site_unreadable: too many editions".into());
             }
         }
     }

@@ -672,16 +672,16 @@ fn multihop_broken_alias_names_leaf_missing_alias_cycle_and_depth_limit() {
         ("text", "muted"),
         ("text", "primary"),
     ];
-    if let CValue::Obj(ref mut root) = val {
-        if let Some(CValue::Obj(ref mut sem)) = root.get_mut("sem") {
-            for pair in chain.windows(2) {
-                let (g, k) = pair[0];
-                let (ng, nk) = pair[1];
-                if let Some(CValue::Obj(ref mut group)) = sem.get_mut(g) {
-                    if let Some(CValue::Obj(ref mut leaf)) = group.get_mut(k) {
-                        leaf.insert("$value".to_string(), CValue::Str(format!("{{sem.{ng}.{nk}}}")));
-                    }
-                }
+    if let CValue::Obj(ref mut root) = val
+        && let Some(CValue::Obj(sem)) = root.get_mut("sem")
+    {
+        for pair in chain.windows(2) {
+            let (g, k) = pair[0];
+            let (ng, nk) = pair[1];
+            if let Some(CValue::Obj(group)) = sem.get_mut(g)
+                && let Some(CValue::Obj(leaf)) = group.get_mut(k)
+            {
+                leaf.insert("$value".to_string(), CValue::Str(format!("{{sem.{ng}.{nk}}}")));
             }
         }
     }
@@ -888,16 +888,14 @@ fn negative_and_overflow_dimensions_fail_closed_while_signed_shadow_offsets_work
     copy_dir_recursive(&fx.join("pkg-ok"), &d_signed);
     let signed_elev_path = d_signed.join("tokens/elevation.tokens.json");
     let mut elev_val = fid_canon::parse_with_limits(elev_json.as_bytes(), 1024 * 1024, 32).unwrap();
-    if let CValue::Obj(ref mut root) = elev_val {
-        if let Some(CValue::Obj(ref mut elev)) = root.get_mut("elev") {
-            if let Some(CValue::Obj(ref mut e1)) = elev.get_mut("1") {
-                if let Some(CValue::Obj(ref mut val_obj)) = e1.get_mut("$value") {
-                    val_obj.insert("offsetX".to_string(), CValue::Str("-1px".to_string()));
-                    val_obj.insert("offsetY".to_string(), CValue::Str("-2px".to_string()));
-                    val_obj.insert("spread".to_string(), CValue::Str("-1px".to_string()));
-                }
-            }
-        }
+    if let CValue::Obj(ref mut root) = elev_val
+        && let Some(CValue::Obj(elev)) = root.get_mut("elev")
+        && let Some(CValue::Obj(e1)) = elev.get_mut("1")
+        && let Some(CValue::Obj(val_obj)) = e1.get_mut("$value")
+    {
+        val_obj.insert("offsetX".to_string(), CValue::Str("-1px".to_string()));
+        val_obj.insert("offsetY".to_string(), CValue::Str("-2px".to_string()));
+        val_obj.insert("spread".to_string(), CValue::Str("-1px".to_string()));
     }
     fs::write(&signed_elev_path, fid_canon::to_canonical_bytes(&elev_val).unwrap()).unwrap();
     let rt_signed = ThemeRuntime::load_or_fallback(Some(&d_signed), ThemeSetting::Light, ThemeId::Light);

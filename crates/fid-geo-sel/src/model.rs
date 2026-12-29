@@ -698,10 +698,10 @@ impl Selection {
                     if s >= e {
                         return Err(r.bad(at, "empty or reversed range"));
                     }
-                    if let Some(&(_, prev_end)) = ranges.last() {
-                        if s <= prev_end {
-                            return Err(r.bad(at, "ranges not ascending and coalesced"));
-                        }
+                    if let Some(&(_, prev_end)) = ranges.last()
+                        && s <= prev_end
+                    {
+                        return Err(r.bad(at, "ranges not ascending and coalesced"));
                     }
                     ranges.push((s, e));
                 }

@@ -523,14 +523,12 @@ fn orientation_signs_are_exact() {
 #[test]
 fn imported_period_jump_is_unwrapped() {
     let mut script = load("cylinder_window.json");
-    if let J::Obj(top) = &mut script {
-        if let Some(J::Arr(coedges)) = top.get_mut("coedges") {
-            if let Some(J::Obj(c)) = coedges.get_mut(0) {
-                if let Some(J::Obj(p)) = c.get_mut("pcurve") {
-                    p.insert("origin".into(), J::Arr(vec![J::Num(TAU), J::Num(0.0)]));
-                }
-            }
-        }
+    if let J::Obj(top) = &mut script
+        && let Some(J::Arr(coedges)) = top.get_mut("coedges")
+        && let Some(J::Obj(c)) = coedges.get_mut(0)
+        && let Some(J::Obj(p)) = c.get_mut("pcurve")
+    {
+        p.insert("origin".into(), J::Arr(vec![J::Num(TAU), J::Num(0.0)]));
     }
     let body = common::builder(&script).build().unwrap();
     let idx = index(&body, face(&body, "f-window"));

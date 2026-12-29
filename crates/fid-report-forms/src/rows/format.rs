@@ -7,7 +7,7 @@ use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{AlgorithmRef, EvaluationBasis};
 use fid_project::Uuid;
 use fid_report::balloon::register::Balloon;
-use fid_report::bind::gen::{outcome_text_to_value, value_text_to_value};
+use fid_report::bind::r#gen::{outcome_text_to_value, value_text_to_value};
 use fid_report::bind::{FormatterVersion, GenWarning};
 use fid_report::blocks::table::MISSING_TEXT;
 use fid_report::doc::{Text, Untrusted};

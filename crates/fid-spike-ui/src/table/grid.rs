@@ -568,10 +568,10 @@ impl Grid {
     /// changed.
     pub fn apply_mut(&mut self, table: &mut Table, a: &Action) -> bool {
         let out = self.apply(table, a);
-        if let Some(row) = out.edit {
-            if let Some(slot) = table.get_mut(row.id) {
-                *slot = row;
-            }
+        if let Some(row) = out.edit
+            && let Some(slot) = table.get_mut(row.id)
+        {
+            *slot = row;
         }
         out.query_changed
     }

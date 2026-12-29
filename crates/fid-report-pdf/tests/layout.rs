@@ -43,7 +43,7 @@ fn words(id: &str, text: &str) -> String {
     block(id, "text", &format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"literal","text":"{text}"}}]}}"#))
 }
 
-/// `fid_report::bind::gen::BlockFrame::to_value` writes decimal strings
+/// `fid_report::bind::r#gen::BlockFrame::to_value` writes decimal strings
 /// with the full dimension names. Coordinates start at the body origin.
 fn framed(block: String, x: i64, y: i64, width: i64, height: i64) -> String {
     let rect = format!(r#""frame":{{"height":"{height}","width":"{width}","x":"{x}","y":"{y}"}}"#);

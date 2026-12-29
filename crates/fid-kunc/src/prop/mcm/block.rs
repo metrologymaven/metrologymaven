@@ -519,7 +519,7 @@ impl BlockModel<'_> {
             if out.len() != op.outs * VALUE_BYTES {
                 return Err(TrialError::Fail(FAIL_BAD_OUTPUT, None));
             }
-            for (k, chunk) in out.chunks_exact(VALUE_BYTES).enumerate() {
+            for (k, chunk) in out.as_chunks::<VALUE_BYTES>().0.iter().enumerate() {
                 let mut b = [0u8; VALUE_BYTES];
                 b.copy_from_slice(chunk);
                 let x = f64::from_le_bytes(b);

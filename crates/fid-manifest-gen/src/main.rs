@@ -37,7 +37,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use fid_manifest_gen::gen::{self, Config, GenError, XartReporter};
+use fid_manifest_gen::r#gen::{self, Config, GenError, XartReporter};
 use fid_manifest_gen::toolchain::{
     self, Inputs, ToolchainError, CARGO_CONFIG, KERNEL_BUILD, LOCKFILE, MAX_LOCKFILE_BYTES, MAX_RUSTC_OUTPUT_BYTES,
     MAX_SETTINGS_BYTES, RUST_TOOLCHAIN, SETTINGS_DIR, WORKSPACE_CONFIG, WORKSPACE_MANIFEST,
@@ -102,7 +102,7 @@ fn core_command(rest: &[String]) -> Result<(), Failure> {
     let out = Path::new(required(&f, "--out")?);
     remove_stale(out)?;
     let config = Config::load(Path::new(required(&f, "--config")?))?;
-    let stage = gen::core(&config)?;
+    let stage = r#gen::core(&config)?;
     if let Some(c) = flag(&f, "--constant") {
         // Only the configured constant may be written: `--constant` must name
         // <workspace>/<constant> (core has checked that the file exists).
@@ -114,7 +114,7 @@ fn core_command(rest: &[String]) -> Result<(), Failure> {
         };
         if !same {
             return Err(Failure::Gen(GenError::SourceInvalid {
-                field: gen::field::CONFIG,
+                field: r#gen::field::CONFIG,
                 reason: format!("--constant must name {}", target.display()),
             }));
         }
@@ -134,7 +134,7 @@ fn finish_command(rest: &[String]) -> Result<(), Failure> {
         std::fs::read(p).map_err(|e| Failure::Usage(format!("{p}: {e}")))
     };
     let stage_one = read_all("--core")?;
-    let mut artifacts = gen::parse_artifacts(&read_all("--artifacts")?)?;
+    let mut artifacts = r#gen::parse_artifacts(&read_all("--artifacts")?)?;
     if let Some(p) = flag(&f, "--wasm-check") {
         artifacts.wasm_check = p.to_string();
     }
@@ -155,7 +155,7 @@ fn finish_command(rest: &[String]) -> Result<(), Failure> {
     };
     let mut reporter =
         XartReporter { program: flag(&f, "--xart").unwrap_or("fid-xart").to_string(), work_dir, timeout_ms };
-    let manifest = gen::finish(&stage_one, &artifacts, &mut reporter)?;
+    let manifest = r#gen::finish(&stage_one, &artifacts, &mut reporter)?;
     write(out, manifest.canonical_json())?;
     println!("{}", manifest.manifest_digest());
     Ok(())

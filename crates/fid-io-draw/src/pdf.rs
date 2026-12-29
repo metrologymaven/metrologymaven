@@ -329,16 +329,15 @@ fn detect_pdf_warnings(
             inspect_for_js(&resolved, loader, 0, &mut has_js);
         }
     }
-    if let Some(names_val) = catalog.get("Names") {
-        if let Ok(resolved) = loader.resolve_val(names_val, 0) {
-            if let Some(nd) = resolved.as_dict() {
-                if nd.contains_key("JavaScript") {
-                    has_js = true;
-                }
-                if nd.contains_key("EmbeddedFiles") {
-                    has_embedded = true;
-                }
-            }
+    if let Some(names_val) = catalog.get("Names")
+        && let Ok(resolved) = loader.resolve_val(names_val, 0)
+        && let Some(nd) = resolved.as_dict()
+    {
+        if nd.contains_key("JavaScript") {
+            has_js = true;
+        }
+        if nd.contains_key("EmbeddedFiles") {
+            has_embedded = true;
         }
     }
     if catalog.contains_key("AcroForm") && !matches!(catalog.get("AcroForm"), Some(PdfVal::Null)) {
@@ -349,26 +348,26 @@ fn detect_pdf_warnings(
     // markers inside indirect dictionaries.
     let obj_ids: Vec<u32> = loader.xref.keys().copied().take(4096).collect();
     for id in obj_ids {
-        if let Ok(val) = loader.load_indirect(id, 0) {
-            if let Some(d) = val.as_dict() {
-                if d.contains_key("JS")
-                    || d.contains_key("JavaScript")
-                    || d.get("S").and_then(PdfVal::as_name) == Some("JavaScript")
-                {
-                    has_js = true;
-                }
-                if d.contains_key("OpenAction")
-                    || d.contains_key("AA")
-                    || d.get("Type").and_then(PdfVal::as_name) == Some("Action")
-                {
-                    has_action = true;
-                }
-                if d.contains_key("EmbeddedFiles") || d.get("Type").and_then(PdfVal::as_name) == Some("EmbeddedFile") {
-                    has_embedded = true;
-                }
-                if d.contains_key("AcroForm") {
-                    has_forms = true;
-                }
+        if let Ok(val) = loader.load_indirect(id, 0)
+            && let Some(d) = val.as_dict()
+        {
+            if d.contains_key("JS")
+                || d.contains_key("JavaScript")
+                || d.get("S").and_then(PdfVal::as_name) == Some("JavaScript")
+            {
+                has_js = true;
+            }
+            if d.contains_key("OpenAction")
+                || d.contains_key("AA")
+                || d.get("Type").and_then(PdfVal::as_name) == Some("Action")
+            {
+                has_action = true;
+            }
+            if d.contains_key("EmbeddedFiles") || d.get("Type").and_then(PdfVal::as_name) == Some("EmbeddedFile") {
+                has_embedded = true;
+            }
+            if d.contains_key("AcroForm") {
+                has_forms = true;
             }
         }
     }
@@ -651,7 +650,7 @@ fn parse_xref_stream(
             return Err(DrawError::malformed("PDF /XRef /Index must have even length", offset as u64));
         }
         let mut r = Vec::new();
-        for pair in idx_arr.chunks_exact(2) {
+        for pair in idx_arr.as_chunks::<2>().0 {
             let start = pair[0].as_i64().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
             let count = pair[1].as_i64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
             r.push((start, count));
@@ -926,12 +925,13 @@ impl<'a> Lexer<'a> {
             if is_pdf_ws(b) || is_pdf_delim(b) {
                 break;
             }
-            if b == b'#' && self.pos + 2 < self.data.len() {
-                if let (Some(hi), Some(lo)) = (hex_val(self.data[self.pos + 1]), hex_val(self.data[self.pos + 2])) {
-                    out.push((hi << 4) | lo);
-                    self.pos += 3;
-                    continue;
-                }
+            if b == b'#'
+                && self.pos + 2 < self.data.len()
+                && let (Some(hi), Some(lo)) = (hex_val(self.data[self.pos + 1]), hex_val(self.data[self.pos + 2]))
+            {
+                out.push((hi << 4) | lo);
+                self.pos += 3;
+                continue;
             }
             out.push(b);
             self.pos += 1;
@@ -999,25 +999,24 @@ impl<'a> Lexer<'a> {
     fn parse_number_or_ref(&mut self) -> Result<PdfVal, DrawError> {
         let start = self.pos;
         let first_val = self.parse_single_number()?;
-        if let PdfVal::Int(obj_num) = first_val {
-            if obj_num >= 0 {
-                let save = self.pos;
+        if let PdfVal::Int(obj_num) = first_val
+            && obj_num >= 0
+        {
+            let save = self.pos;
+            self.skip_ws();
+            if matches!(self.data.get(self.pos), Some(b'0'..=b'9'))
+                && let Ok(PdfVal::Int(gen_num)) = self.parse_single_number()
+                && gen_num >= 0
+            {
                 self.skip_ws();
-                if matches!(self.data.get(self.pos), Some(b'0'..=b'9')) {
-                    if let Ok(PdfVal::Int(gen_num)) = self.parse_single_number() {
-                        if gen_num >= 0 {
-                            self.skip_ws();
-                            if self.data.get(self.pos) == Some(&b'R')
-                                && self.data.get(self.pos + 1).is_none_or(|&c| is_pdf_ws(c) || is_pdf_delim(c))
-                            {
-                                self.pos += 1;
-                                return Ok(PdfVal::Ref(obj_num as u32, gen_num as u16));
-                            }
-                        }
-                    }
+                if self.data.get(self.pos) == Some(&b'R')
+                    && self.data.get(self.pos + 1).is_none_or(|&c| is_pdf_ws(c) || is_pdf_delim(c))
+                {
+                    self.pos += 1;
+                    return Ok(PdfVal::Ref(obj_num as u32, gen_num as u16));
                 }
-                self.pos = save;
             }
+            self.pos = save;
         }
         let _ = start;
         Ok(first_val)

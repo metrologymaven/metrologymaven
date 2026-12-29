@@ -488,7 +488,7 @@ fn ac2_exact_decimal_and_unit_preserved_verbatim_no_float_conversion() {
     };
     // Optional fields untouched MUST be omitted (NOT null or empty string).
     assert_eq!(params.len(), 1, "omitted optional fields must not be emitted: {params:?}");
-    let CValue::Obj(ref tol) = params.get("tolerance").expect("tolerance") else {
+    let CValue::Obj(tol) = params.get("tolerance").expect("tolerance") else {
         panic!("expected literal object for x-quantity");
     };
     assert_eq!(tol.get("value"), Some(&CValue::Str("12.3450".to_string())));
@@ -1344,7 +1344,7 @@ fn regression_major5_multiple_of_enforced_locally_with_zero_bus_calls() {
     let recorded = calls.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     let CValue::Obj(ref pm) = recorded[0].1 else { panic!("obj") };
-    let CValue::Obj(ref sl) = pm.get("step_len").unwrap() else { panic!("lit") };
+    let CValue::Obj(sl) = pm.get("step_len").unwrap() else { panic!("lit") };
     assert_eq!(sl.get("value"), Some(&CValue::Str("12.500".to_string())));
 }
 

@@ -149,10 +149,10 @@ fn parse_face_corner(tok: &str, vertex_count: u64, normal_count: u64, at: Positi
     };
     let v_idx = resolve_obj_index(v_tok, vertex_count, at)?;
     let _vt_tok = parts.next(); // texture coordinate index ignored
-    if let Some(vn_tok) = parts.next() {
-        if !vn_tok.is_empty() {
-            let _ = resolve_obj_index(vn_tok, normal_count, at)?;
-        }
+    if let Some(vn_tok) = parts.next()
+        && !vn_tok.is_empty()
+    {
+        let _ = resolve_obj_index(vn_tok, normal_count, at)?;
     }
     if parts.next().is_some() {
         return Err(IoError::Malformed { at, reason: "malformed_face_corner" });
@@ -625,10 +625,10 @@ impl Reader for ObjReader {
         if let Ok(tn) = TypeName::new("mesh.vertex") {
             report.count(&tn, decoded.built.counts.vertices);
         }
-        if decoded.triangulated_faces > 0 {
-            if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
-                report.count(&tn, decoded.triangulated_faces);
-            }
+        if decoded.triangulated_faces > 0
+            && let Ok(tn) = TypeName::new("mesh.triangulated_face")
+        {
+            report.count(&tn, decoded.triangulated_faces);
         }
         // REQ-003: report ignored statements counted by keyword.
         for (kw, count) in &decoded.ignored_statements {
@@ -659,12 +659,11 @@ impl Reader for ObjReader {
         }
         // The staged payload carries coordinates and faces only: parsed `vn` normals (and
         // the faces' references to them) are reported as dropped, not lost silently.
-        if !decoded.normals.is_empty() {
-            if let (Ok(tn), Ok(pos), Ok(code)) =
+        if !decoded.normals.is_empty()
+            && let (Ok(tn), Ok(pos), Ok(code)) =
                 (TypeName::new("obj.vn"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
-            {
-                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("vn:{}", decoded.normals.len())));
-            }
+        {
+            report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("vn:{}", decoded.normals.len())));
         }
 
         let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new("obj-mesh"));

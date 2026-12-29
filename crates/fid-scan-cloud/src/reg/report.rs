@@ -710,13 +710,10 @@ impl RegistrationReport {
         let mut sorted: Vec<(ElementDigest, usize)> = digests.iter().copied().zip(0..).collect();
         sorted.sort();
         for w in sorted.windows(2) {
-            if let [(da, ia), (db, ib)] = w {
-                if da == db {
-                    return Err(RegError::invalid(
-                        "inputs",
-                        format!("inputs {ia} and {ib} are the same cloud version"),
-                    ));
-                }
+            if let [(da, ia), (db, ib)] = w
+                && da == db
+            {
+                return Err(RegError::invalid("inputs", format!("inputs {ia} and {ib} are the same cloud version")));
             }
         }
         // 6. Per-scan translation and rotation.
@@ -771,10 +768,10 @@ impl RegistrationReport {
         }
         pairs.sort_by_key(|x| (x.a, x.b));
         for w in pairs.windows(2) {
-            if let [x, y] = w {
-                if (x.a, x.b) == (y.a, y.b) {
-                    return Err(RegError::invalid("pairs", format!("pair ({}, {}) is given twice", x.a, x.b)));
-                }
+            if let [x, y] = w
+                && (x.a, x.b) == (y.a, y.b)
+            {
+                return Err(RegError::invalid("pairs", format!("pair ({}, {}) is given twice", x.a, x.b)));
             }
         }
         let edges = graph.edges();

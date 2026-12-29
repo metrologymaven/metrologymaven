@@ -570,7 +570,7 @@ fn read_frame_chain(v: (CValue, String)) -> Result<Vec<ProfileFrame>, ProfileErr
         let (k, kp) = r.take("kind")?;
         let kind = FrameKind::parse(&string(k, &kp)?).map_err(|_| ProfileError::new(K::ValueInvalid, &kp))?;
         let first_ok = i > 0 || kind == FrameKind::Sensor;
-        let order_ok = out.last().map_or(true, |prev| prev.kind <= kind);
+        let order_ok = out.last().is_none_or(|prev| prev.kind <= kind);
         if kind == FrameKind::Part || !first_ok || !order_ok {
             return Err(ProfileError::new(K::ValueInvalid, &kp));
         }
@@ -625,7 +625,7 @@ fn read_mpe_terms(v: (CValue, String)) -> Result<Vec<MpeTerm>, ProfileError> {
 /// with at most two `=` and only at the end.
 fn is_base64(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.is_empty() || b.len() % 4 != 0 || b.len() > MAX_SIG_CHARS {
+    if b.is_empty() || !b.len().is_multiple_of(4) || b.len() > MAX_SIG_CHARS {
         return false;
     }
     let body = s.trim_end_matches('=');

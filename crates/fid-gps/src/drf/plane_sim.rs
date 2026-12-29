@@ -527,7 +527,9 @@ pub(super) fn about_z(
     let e2 = cross(z, e1);
     let Some(o) = xyz.get(..3).map(|o| [o[0], o[1], o[2]]) else { return Err(ctx.fit_err("too_few_points")) };
     let uv: Vec<[f64; 2]> = xyz
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| {
             let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
             [dot(d, e1), dot(d, e2)]

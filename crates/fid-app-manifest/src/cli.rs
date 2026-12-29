@@ -15,10 +15,10 @@ const MAX_ARGS: usize = 7;
 /// stdout and stderr.
 pub fn run_cli(args: &[String]) -> (i32, String, String) {
     let usage = |why: &str| (2, String::new(), format!("fid-app-manifest: {why}\n{USAGE}"));
-    if let Some((sub, rest)) = args.split_first() {
-        if sub == "export-status" {
-            return crate::export::run(rest);
-        }
+    if let Some((sub, rest)) = args.split_first()
+        && sub == "export-status"
+    {
+        return crate::export::run(rest);
     }
     if args.len() > MAX_ARGS {
         return usage("too many arguments");

@@ -1033,15 +1033,15 @@ impl ThemeRuntime {
     fn query_single_setting_value(bus: &mut ShellBus, key: &str) -> Result<CValue, ThemeTokenError> {
         let rows = Self::query_settings_rows(bus, key)?;
         for row in rows {
-            if let CValue::Obj(obj) = row {
-                if obj.get("key") == Some(&CValue::Str(key.to_string())) {
-                    let Some(val) = obj.get("value") else {
-                        return Err(ThemeTokenError::SettingError(
-                            "settings.list_values@1 row missing `value`".to_string(),
-                        ));
-                    };
-                    return Ok(val.clone());
-                }
+            if let CValue::Obj(obj) = row
+                && obj.get("key") == Some(&CValue::Str(key.to_string()))
+            {
+                let Some(val) = obj.get("value") else {
+                    return Err(ThemeTokenError::SettingError(
+                        "settings.list_values@1 row missing `value`".to_string(),
+                    ));
+                };
+                return Ok(val.clone());
             }
         }
         Err(ThemeTokenError::SettingError(format!("setting {key} not found in settings.list_values@1 result")))
@@ -1161,12 +1161,12 @@ impl ThemeRuntime {
                 theme_changed = true;
             }
         }
-        if let Some(parsed) = next_scale {
-            if self.ui_scale != parsed {
-                self.ui_scale = parsed;
-                self.scale_epoch = self.scale_epoch.saturating_add(1);
-                scale_changed = true;
-            }
+        if let Some(parsed) = next_scale
+            && self.ui_scale != parsed
+        {
+            self.ui_scale = parsed;
+            self.scale_epoch = self.scale_epoch.saturating_add(1);
+            scale_changed = true;
         }
         if let Some(parsed) = next_motion {
             let prev_policy = self.motion_policy();
@@ -1485,20 +1485,20 @@ impl ThemeRuntime {
         // 2. Build candidate status/tolerance snapshot and ALWAYS invoke the VIZ.OVERLAY.STATUS guard.
         let mut candidate_snapshot = self.package.status_snapshot.clone();
         for (tok, val) in &raw.global_tokens {
-            if let Some(slot) = StatusPaletteSlot::parse_skin_key(tok) {
-                if let Ok(rgba) = Rgba::parse_hex(val) {
-                    for t in ThemeId::ALL {
-                        candidate_snapshot.colors.insert((t, slot), rgba.to_rgb8());
-                    }
+            if let Some(slot) = StatusPaletteSlot::parse_skin_key(tok)
+                && let Ok(rgba) = Rgba::parse_hex(val)
+            {
+                for t in ThemeId::ALL {
+                    candidate_snapshot.colors.insert((t, slot), rgba.to_rgb8());
                 }
             }
         }
         for (theme_id, tok_map) in &raw.per_theme_tokens {
             for (tok, val) in tok_map {
-                if let Some(slot) = StatusPaletteSlot::parse_skin_key(tok) {
-                    if let Ok(rgba) = Rgba::parse_hex(val) {
-                        candidate_snapshot.colors.insert((*theme_id, slot), rgba.to_rgb8());
-                    }
+                if let Some(slot) = StatusPaletteSlot::parse_skin_key(tok)
+                    && let Ok(rgba) = Rgba::parse_hex(val)
+                {
+                    candidate_snapshot.colors.insert((*theme_id, slot), rgba.to_rgb8());
                 }
             }
         }
@@ -1843,15 +1843,15 @@ fn select_primary_alias_finding(pkg: &Package) -> Option<&fid_design_pkg::Findin
 
 fn extract_alias_from_finding(pkg: &Package, finding: &fid_design_pkg::Finding) -> String {
     let detail = finding.detail.trim();
-    if let Some(target) = detail.strip_suffix(" is not a token") {
-        if !target.is_empty() {
-            return format!("{{{target}}}");
-        }
+    if let Some(target) = detail.strip_suffix(" is not a token")
+        && !target.is_empty()
+    {
+        return format!("{{{target}}}");
     }
-    if let Some(target) = detail.strip_prefix("alias cycle through ") {
-        if !target.is_empty() {
-            return format!("{{{target}}} (cycle)");
-        }
+    if let Some(target) = detail.strip_prefix("alias cycle through ")
+        && !target.is_empty()
+    {
+        return format!("{{{target}}} (cycle)");
     }
     if !detail.is_empty() {
         return detail.to_string();
@@ -2653,15 +2653,15 @@ fn resolve_cvalue_alias<'a>(
             return Ok(current_val);
         };
         let mut next_name = target.to_string();
-        if let Some(dep) = deprecations.get(&next_name) {
-            if let Some(repl) = &dep.replacement {
-                diagnostics.push(ThemeDiagnostic::new(
-                    "DeprecatedToken",
-                    next_name.clone(),
-                    format!("{next_name} is deprecated; redirected to {repl}"),
-                ));
-                next_name = repl.clone();
-            }
+        if let Some(dep) = deprecations.get(&next_name)
+            && let Some(repl) = &dep.replacement
+        {
+            diagnostics.push(ThemeDiagnostic::new(
+                "DeprecatedToken",
+                next_name.clone(),
+                format!("{next_name} is deprecated; redirected to {repl}"),
+            ));
+            next_name = repl.clone();
         }
         if !seen.insert(next_name.clone()) {
             return Err(ThemeTokenError::UnresolvedAlias {
@@ -2794,10 +2794,10 @@ fn build_token_package(
     // Record raw component aliases (`comp.* -> {target}`) so skin brand overrides re-resolve cleanly.
     let mut component_aliases = BTreeMap::new();
     for (name, tok) in dtcg_tokens {
-        if name.starts_with("comp.") {
-            if let Some(target) = tok.alias() {
-                component_aliases.insert(name.clone(), target.to_string());
-            }
+        if name.starts_with("comp.")
+            && let Some(target) = tok.alias()
+        {
+            component_aliases.insert(name.clone(), target.to_string());
         }
     }
 

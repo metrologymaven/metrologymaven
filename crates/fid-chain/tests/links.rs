@@ -131,15 +131,15 @@ fn check_conforms(schema: &fid_registry::decl::rt::CValue, value: &Value, path: 
             let Value::String(got) = value else {
                 return Err(format!("{path}: expected string, got {value:?}"));
             };
-            if let Some(CValue::Num(min)) = s.get("minLength") {
-                if (got.chars().count() as f64) < *min {
-                    return Err(format!("{path}: string shorter than {min}"));
-                }
+            if let Some(CValue::Num(min)) = s.get("minLength")
+                && (got.chars().count() as f64) < *min
+            {
+                return Err(format!("{path}: string shorter than {min}"));
             }
-            if let Some(CValue::Num(max)) = s.get("maxLength") {
-                if (got.chars().count() as f64) > *max {
-                    return Err(format!("{path}: string longer than {max}"));
-                }
+            if let Some(CValue::Num(max)) = s.get("maxLength")
+                && (got.chars().count() as f64) > *max
+            {
+                return Err(format!("{path}: string longer than {max}"));
             }
             if let Some(CValue::Str(pat)) = s.get("pattern") {
                 let ok = match pat.as_str() {
@@ -166,15 +166,15 @@ fn check_conforms(schema: &fid_registry::decl::rt::CValue, value: &Value, path: 
             if n.fract() != 0.0 {
                 return Err(format!("{path}: expected integer, got float {n}"));
             }
-            if let Some(CValue::Num(min)) = s.get("minimum") {
-                if *n < *min {
-                    return Err(format!("{path}: {n} < minimum {min}"));
-                }
+            if let Some(CValue::Num(min)) = s.get("minimum")
+                && *n < *min
+            {
+                return Err(format!("{path}: {n} < minimum {min}"));
             }
-            if let Some(CValue::Num(max)) = s.get("maximum") {
-                if *n > *max {
-                    return Err(format!("{path}: {n} > maximum {max}"));
-                }
+            if let Some(CValue::Num(max)) = s.get("maximum")
+                && *n > *max
+            {
+                return Err(format!("{path}: {n} > maximum {max}"));
             }
             Ok(())
         }

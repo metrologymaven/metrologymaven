@@ -85,10 +85,10 @@ impl LocaleRules {
         if reserved(decimal) || decimal == '-' {
             return Err(bad("decimal"));
         }
-        if let Some(g) = group {
-            if reserved(g) || g == '-' || g == decimal {
-                return Err(bad("group"));
-            }
+        if let Some(g) = group
+            && (reserved(g) || g == '-' || g == decimal)
+        {
+            return Err(bad("group"));
         }
         if !(1..=9).contains(&primary) || !(1..=9).contains(&secondary) {
             return Err(bad("grouping"));

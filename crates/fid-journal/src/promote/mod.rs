@@ -582,12 +582,11 @@ pub fn plan(
         PromoteOp::Protected if actor != Actor::Human => return Err(PromoteError::ClassForbidden),
         _ => {}
     }
-    if op == PromoteOp::Request {
-        if let Some(n) = &p.note {
-            if n.chars().count() > MAX_NOTE_CHARS {
-                return Err(PromoteError::Schema(format!("note has more than {MAX_NOTE_CHARS} characters")));
-            }
-        }
+    if op == PromoteOp::Request
+        && let Some(n) = &p.note
+        && n.chars().count() > MAX_NOTE_CHARS
+    {
+        return Err(PromoteError::Schema(format!("note has more than {MAX_NOTE_CHARS} characters")));
     }
     let source = known(table, &p.source)?;
     let target = known(table, &p.target)?;

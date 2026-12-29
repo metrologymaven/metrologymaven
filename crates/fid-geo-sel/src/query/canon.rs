@@ -99,7 +99,7 @@ fn sci_digits(sci: &str) -> Option<(String, i32)> {
 fn tie_to_even(a: f64, digits: &str, exp: i32) -> Option<String> {
     let k = digits.len();
     let last = *digits.as_bytes().last()?;
-    if (last - b'0') % 2 == 0 {
+    if (last - b'0').is_multiple_of(2) {
         return None;
     }
     let (near, near_exp) = sci_digits(&format!("{a:.k$e}"))?;

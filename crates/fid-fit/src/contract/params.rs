@@ -199,10 +199,10 @@ impl FitParams {
                 }
             }
         }
-        if let Weights::PerPoint(w) = &self.weights {
-            if w.len() != pts.len() || !w.iter().all(|x| x.is_finite() && x.is_normal() && *x > 0.0) {
-                return bad("weights");
-            }
+        if let Weights::PerPoint(w) = &self.weights
+            && (w.len() != pts.len() || !w.iter().all(|x| x.is_finite() && x.is_normal() && *x > 0.0))
+        {
+            return bad("weights");
         }
         let c = &self.nlls;
         if c.max_iter > MAX_ITER {

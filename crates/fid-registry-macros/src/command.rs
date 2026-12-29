@@ -259,15 +259,15 @@ pub fn expand_command(args: TokenStream, item: TokenStream) -> syn::Result<Token
             errors.at(web.span(), format!("#[fid_command] is missing required field `web_note` (web = {web})"));
         }
     }
-    if let Some(id) = &args.id {
-        if !is_command_name(&id.value()) {
-            errors.at(id.span(), "id must be a command name: [a-z0-9_.], starting and ending with a letter or digit");
-        }
+    if let Some(id) = &args.id
+        && !is_command_name(&id.value())
+    {
+        errors.at(id.span(), "id must be a command name: [a-z0-9_.], starting and ending with a letter or digit");
     }
-    if let Some(major) = &args.major {
-        if let Err(e) = major.base10_parse::<u32>() {
-            errors.push(e);
-        }
+    if let Some(major) = &args.major
+        && let Err(e) = major.base10_parse::<u32>()
+    {
+        errors.push(e);
     }
     for p in args.preconditions.iter().flatten() {
         match p.bound.base10_parse::<u32>() {

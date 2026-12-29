@@ -895,12 +895,12 @@ impl<T: Send + 'static> Drop for Jobs<T> {
         let st = &mut *st;
         let queued: Vec<JobId> = st.interactive.drain(..).chain(st.batch.drain(..)).collect();
         for id in queued {
-            if let Some(entry) = st.jobs.get_mut(&id) {
-                if entry.record.state == JobState::Queued {
-                    entry.progress.cancel();
-                    entry.handler = None;
-                    self.inner.transition(&mut st.ended, entry, JobState::Cancelled, Some(JobErrorCode::Cancelled));
-                }
+            if let Some(entry) = st.jobs.get_mut(&id)
+                && entry.record.state == JobState::Queued
+            {
+                entry.progress.cancel();
+                entry.handler = None;
+                self.inner.transition(&mut st.ended, entry, JobState::Cancelled, Some(JobErrorCode::Cancelled));
             }
         }
         for id in &st.running {

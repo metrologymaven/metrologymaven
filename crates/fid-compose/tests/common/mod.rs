@@ -183,15 +183,15 @@ pub fn smallest(schema: &CValue) -> CValue {
     if let Some(c) = s.get("const") {
         return c.clone();
     }
-    if let Some(CValue::Arr(e)) = s.get("enum") {
-        if let Some(v) = e.first() {
-            return v.clone();
-        }
+    if let Some(CValue::Arr(e)) = s.get("enum")
+        && let Some(v) = e.first()
+    {
+        return v.clone();
     }
-    if let Some(CValue::Arr(alts)) = s.get("oneOf").or_else(|| s.get("anyOf")) {
-        if let Some(a) = alts.first() {
-            return smallest(a);
-        }
+    if let Some(CValue::Arr(alts)) = s.get("oneOf").or_else(|| s.get("anyOf"))
+        && let Some(a) = alts.first()
+    {
+        return smallest(a);
     }
     let ty = match s.get("type") {
         Some(CValue::Str(t)) => t.clone(),

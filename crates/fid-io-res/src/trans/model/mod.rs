@@ -609,7 +609,7 @@ fn check_format(s: &str) -> bool {
 }
 
 fn blank(s: &Option<String>) -> bool {
-    s.as_deref().map_or(true, |t| t.trim().is_empty())
+    s.as_deref().is_none_or(|t| t.trim().is_empty())
 }
 
 fn text(s: &Option<String>) -> Option<SourceText> {
@@ -633,15 +633,15 @@ fn side_of(value: &Decimal, lower: &Option<String>, upper: &Option<String>) -> S
     let (lo, hi) = (parse(lower), parse(upper));
     // A violated readable limit is reported even when the other limit is unreadable, so a
     // violation is never shown inside the limit.
-    if let Some(Some(l)) = &lo {
-        if value.cmp_value(l) == Ordering::Less {
-            return Side::BelowLower;
-        }
+    if let Some(Some(l)) = &lo
+        && value.cmp_value(l) == Ordering::Less
+    {
+        return Side::BelowLower;
     }
-    if let Some(Some(h)) = &hi {
-        if value.cmp_value(h) == Ordering::Greater {
-            return Side::AboveUpper;
-        }
+    if let Some(Some(h)) = &hi
+        && value.cmp_value(h) == Ordering::Greater
+    {
+        return Side::AboveUpper;
     }
     // Inside needs at least one limit and every stated limit readable; otherwise the side
     // stays undecidable.

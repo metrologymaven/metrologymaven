@@ -458,7 +458,7 @@ impl DeviationProvider for Alternating<'_> {
         self.calls.set(c + 1);
         let round = c / self.hits.len();
         let h = self.hits[i];
-        let dz = if round % 2 == 0 { 0.0 } else { 1e-4 };
+        let dz = if round.is_multiple_of(2) { 0.0 } else { 1e-4 };
         Ok(Counterpart::At([h[0], h[1], h[2] + dz]))
     }
 }

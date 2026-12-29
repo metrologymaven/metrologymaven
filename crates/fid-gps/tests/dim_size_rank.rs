@@ -151,7 +151,7 @@ fn ac2_even_medians() {
     let m = |even| rank_statistic(&sizes, RankStat::Median { even }).unwrap();
     assert_eq!(m(MedianEven::Lower).to_bits(), a.to_bits());
     assert_eq!(m(MedianEven::Upper).to_bits(), b.to_bits());
-    let even = if a.to_bits() % 2 == 0 { a } else { b };
+    let even = if a.to_bits().is_multiple_of(2) { a } else { b };
     assert_eq!(m(MedianEven::MeanOfMiddle).to_bits(), even.to_bits());
 }
 

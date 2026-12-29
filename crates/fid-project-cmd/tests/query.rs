@@ -219,10 +219,10 @@ fn ac1_p1000_filtered_list_matches_tree_order_and_schema() {
             panic!();
         };
         for it in items {
-            if let CValue::Obj(em) = it {
-                if let Some(CValue::Str(id)) = em.get("id") {
-                    paged_ids.push(id.clone());
-                }
+            if let CValue::Obj(em) = it
+                && let Some(CValue::Str(id)) = em.get("id")
+            {
+                paged_ids.push(id.clone());
             }
         }
         match m.get("next") {

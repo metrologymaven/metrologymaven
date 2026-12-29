@@ -605,7 +605,7 @@ fn perturbed_parameters_never_panic_and_never_stop_the_mapping() {
         let file = parse(&bytes).unwrap();
         let header = resolve_header(&file, &HeaderOptions { unit, ..HeaderOptions::default() }).unwrap();
         let mut runs = 0;
-        for (&n, inst) in file.data.iter().filter(|(&n, _)| n < 9000) {
+        for (&n, inst) in file.data.iter().filter(|(n, _)| **n < 9000) {
             for (pi, (_, params)) in inst.parts.iter().enumerate() {
                 for i in 0..params.len() {
                     for rep in [

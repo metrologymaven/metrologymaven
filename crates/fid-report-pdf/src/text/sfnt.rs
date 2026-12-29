@@ -175,10 +175,10 @@ pub(crate) fn parse(d: &[u8]) -> R<Parsed> {
         } else {
             u32::from(need(rd16(lo, 2 * g), "bad_loca")?) * 2
         };
-        if let Some(&prev) = loca.last() {
-            if v < prev {
-                return Err("bad_loca");
-            }
+        if let Some(&prev) = loca.last()
+            && v < prev
+        {
+            return Err("bad_loca");
         }
         if v as usize > glyf.len {
             return Err("bad_loca");
@@ -215,7 +215,7 @@ fn parse_cmap(d: &[u8], s: Span) -> R<Cmap> {
             (0, e, 4) if e <= 2 => 4,
             _ => continue,
         };
-        if best.map_or(true, |(r, _)| rank < r) {
+        if best.is_none_or(|(r, _)| rank < r) {
             best = Some((rank, off));
         }
     }

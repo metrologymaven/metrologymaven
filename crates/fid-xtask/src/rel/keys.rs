@@ -246,7 +246,7 @@ fn b64_value(c: u8) -> Option<u32> {
 /// Strict standard base64 with padding (RFC 4648 section 4); non-zero trailing bits are refused.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.is_empty() || b.len() % 4 != 0 {
+    if b.is_empty() || !b.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(b.len() / 4 * 3);

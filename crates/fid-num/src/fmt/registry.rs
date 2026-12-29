@@ -193,17 +193,16 @@ fn hex_format(x: f64, spec: &FormatSpec) -> Result<Reported, NumError> {
     let (_, limits) = len::check_spec(HEX_OP, spec, false)?;
     let value = hexbits(x)?;
     let mut side = len::initial_outcome(&limits);
-    if let Some(hi) = &limits.upper {
-        if kdec::cmp(x, hi)? == Ordering::Greater {
-            side = SideOutcome::AboveUpper;
-        }
+    if let Some(hi) = &limits.upper
+        && kdec::cmp(x, hi)? == Ordering::Greater
+    {
+        side = SideOutcome::AboveUpper;
     }
-    if side != SideOutcome::AboveUpper {
-        if let Some(lo) = &limits.lower {
-            if kdec::cmp(x, lo)? == Ordering::Less {
-                side = SideOutcome::BelowLower;
-            }
-        }
+    if side != SideOutcome::AboveUpper
+        && let Some(lo) = &limits.lower
+        && kdec::cmp(x, lo)? == Ordering::Less
+    {
+        side = SideOutcome::BelowLower;
     }
     Ok(Reported {
         value,

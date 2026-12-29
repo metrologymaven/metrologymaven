@@ -762,13 +762,10 @@ fn validate_schema_fragment(
         }
     }
 
-    if let Some(ap_v) = obj.get("additionalProperties") {
-        if *ap_v != CValue::Bool(false) {
-            return Err(PackageError::invalid(
-                format!("{ptr}/additionalProperties"),
-                "additionalProperties must be false",
-            ));
-        }
+    if let Some(ap_v) = obj.get("additionalProperties")
+        && *ap_v != CValue::Bool(false)
+    {
+        return Err(PackageError::invalid(format!("{ptr}/additionalProperties"), "additionalProperties must be false"));
     }
 
     if let Some(props_v) = obj.get("properties") {
@@ -827,10 +824,10 @@ fn validate_schema_fragment(
         None => None,
         Some(v) => Some(as_finite_f64(v, &format!("{ptr}/maximum"))?),
     };
-    if let (Some(lo), Some(hi)) = (min_val, max_val) {
-        if lo > hi {
-            return Err(PackageError::invalid(format!("{ptr}/minimum"), "minimum exceeds maximum"));
-        }
+    if let (Some(lo), Some(hi)) = (min_val, max_val)
+        && lo > hi
+    {
+        return Err(PackageError::invalid(format!("{ptr}/minimum"), "minimum exceeds maximum"));
     }
 
     if let Some(ml_v) = obj.get("maxLength") {
@@ -887,10 +884,10 @@ fn dfs_ref_cycle<'a>(
 
 fn collect_refs<'a>(v: &'a CValue, out: &mut Vec<&'a str>) {
     if let CValue::Obj(m) = v {
-        if let Some(CValue::Str(r)) = m.get("$ref") {
-            if let Some(target) = r.strip_prefix("#/$defs/") {
-                out.push(target);
-            }
+        if let Some(CValue::Str(r)) = m.get("$ref")
+            && let Some(target) = r.strip_prefix("#/$defs/")
+        {
+            out.push(target);
         }
         if let Some(CValue::Obj(props)) = m.get("properties") {
             for sub in props.values() {

@@ -221,10 +221,10 @@ pub fn pick_adapter(
             (_, Some(_)) => Some(hardware_rank(info.device_type).unwrap_or(4)),
             (_, None) => hardware_rank(info.device_type),
         };
-        if let Some(r) = rank {
-            if best.is_none_or(|(b, _)| r < b) {
-                best = Some((r, i));
-            }
+        if let Some(r) = rank
+            && best.is_none_or(|(b, _)| r < b)
+        {
+            best = Some((r, i));
         }
     }
     best.map(|(_, i)| i).ok_or_else(|| {
@@ -505,10 +505,10 @@ impl FrameGraph {
         let uncaptured = Arc::new(Mutex::new(None));
         let u = Arc::clone(&uncaptured);
         s.adapter.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
-            if let Ok(mut g) = u.lock() {
-                if g.is_none() {
-                    *g = Some(e.to_string());
-                }
+            if let Ok(mut g) = u.lock()
+                && g.is_none()
+            {
+                *g = Some(e.to_string());
             }
         }));
         let capabilities = AdapterCapabilities::from_wgpu(
@@ -825,7 +825,7 @@ impl FrameGraph {
                 let _ = tx.send(r);
             });
             let bytes = self.finish_map(&id_readback, rx)?;
-            Ok(bytes.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
+            Ok(bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect())
         })
     }
 

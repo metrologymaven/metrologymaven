@@ -472,12 +472,14 @@ impl<'a> Reader<'a> {
                 // `12.0 ±50 µm`: the nominal is hardly in micrometres.
                 self.reasons.insert(Reason::UnitConflict);
             }
-            if d.form == Form::Linear && self.is_times(0) && self.peek(2) == Some(&Tok::Degree) {
-                if let Some(angle) = self.peek_number(1) {
-                    self.at += 3;
-                    d.form = Form::Chamfer;
-                    d.chamfer_angle = Some(angle.decimal.clone());
-                }
+            if d.form == Form::Linear
+                && self.is_times(0)
+                && self.peek(2) == Some(&Tok::Degree)
+                && let Some(angle) = self.peek_number(1)
+            {
+                self.at += 3;
+                d.form = Form::Chamfer;
+                d.chamfer_angle = Some(angle.decimal.clone());
             }
         }
         self.remarks(&mut d, count);

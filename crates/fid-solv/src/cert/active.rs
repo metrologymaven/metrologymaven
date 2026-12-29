@@ -174,10 +174,10 @@ impl<'a> LabelIndex<'a> {
         let mut idx: Vec<(RowLabel, usize)> = labels.iter().copied().zip(0..).collect();
         idx.sort_unstable();
         for w in idx.windows(2) {
-            if let [(a, _), (b, _)] = w {
-                if a == b {
-                    return Err(CertError::DuplicateLabel { label: *a });
-                }
+            if let [(a, _), (b, _)] = w
+                && a == b
+            {
+                return Err(CertError::DuplicateLabel { label: *a });
             }
         }
         Ok(LabelIndex::Indexed(idx))
@@ -381,13 +381,13 @@ impl ProposalIter<'_> {
     /// Advances to the next candidate active set, populating `buf`, or returns `false` when
     /// exhausted.
     pub(crate) fn next_into(&mut self, buf: &mut Vec<RowLabel>) -> bool {
-        if let Some(b) = self.basis {
-            if !self.yielded_basis {
-                self.yielded_basis = true;
-                buf.clear();
-                buf.extend_from_slice(b);
-                return true;
-            }
+        if let Some(b) = self.basis
+            && !self.yielded_basis
+        {
+            self.yielded_basis = true;
+            buf.clear();
+            buf.extend_from_slice(b);
+            return true;
         }
         let n = self.pool.len();
         let k = self.expected;
@@ -415,10 +415,10 @@ impl ProposalIter<'_> {
             if !advanced {
                 self.done = true;
             }
-            if let Some(b) = self.basis {
-                if buf.as_slice() == b {
-                    continue;
-                }
+            if let Some(b) = self.basis
+                && buf.as_slice() == b
+            {
+                continue;
             }
             return true;
         }
@@ -602,10 +602,10 @@ fn reduce_pool_rows(
     if m <= STACK_M && set.len() < usize::from(u8::MAX) && total <= STACK_ELEMS {
         let mut position = [u8::MAX; STACK_M];
         for (pos, l) in set.iter().enumerate() {
-            if let Some(r) = label_index.find(l) {
-                if let Some(slot) = position.get_mut(r) {
-                    *slot = pos as u8;
-                }
+            if let Some(r) = label_index.find(l)
+                && let Some(slot) = position.get_mut(r)
+            {
+                *slot = pos as u8;
             }
         }
         let mut rows = [0.0_f64; STACK_ELEMS];
@@ -622,10 +622,10 @@ fn reduce_pool_rows(
                     return Err(CertError::InvalidInput { field: "a" });
                 }
                 let at = position[r];
-                if at != u8::MAX {
-                    if let Some(slot) = rows.get_mut(usize::from(at) * n + col) {
-                        *slot = v;
-                    }
+                if at != u8::MAX
+                    && let Some(slot) = rows.get_mut(usize::from(at) * n + col)
+                {
+                    *slot = v;
                 }
             }
         }
@@ -634,10 +634,10 @@ fn reduce_pool_rows(
 
     let mut position: Vec<Option<usize>> = vec![None; m];
     for (pos, l) in set.iter().enumerate() {
-        if let Some(r) = label_index.find(l) {
-            if let Some(slot) = position.get_mut(r) {
-                *slot = Some(pos);
-            }
+        if let Some(r) = label_index.find(l)
+            && let Some(slot) = position.get_mut(r)
+        {
+            *slot = Some(pos);
         }
     }
     let mut rows = vec![0.0_f64; total];
@@ -651,10 +651,10 @@ fn reduce_pool_rows(
                 return Err(CertError::InvalidInput { field: "a" });
             };
             let at = position.get(r).copied().ok_or(CertError::InvalidInput { field: "a" })?;
-            if let Some(q) = at {
-                if let Some(slot) = rows.get_mut(q * n + col) {
-                    *slot = v;
-                }
+            if let Some(q) = at
+                && let Some(slot) = rows.get_mut(q * n + col)
+            {
+                *slot = v;
             }
         }
     }

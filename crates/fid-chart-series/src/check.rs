@@ -80,10 +80,10 @@ fn axis(a: &crate::Axis, at: &str) -> Res {
     if !label_key_ok(&a.label_key) {
         return bad(format!("{at}.label_key"), R::BadFormat);
     }
-    if let AxisKind::Quantity { quantity, unit } = a.kind {
-        if Quantity::of(unit) != quantity {
-            return bad(format!("{at}.unit"), R::UnitMismatch);
-        }
+    if let AxisKind::Quantity { quantity, unit } = a.kind
+        && Quantity::of(unit) != quantity
+    {
+        return bad(format!("{at}.unit"), R::UnitMismatch);
     }
     Ok(())
 }
@@ -103,10 +103,10 @@ fn point(p: &Point, at: &str, series: &ChartSeries) -> Res {
     if let Some(u) = p.x_upper {
         finite(u, format!("{at}.x_upper"))?;
     }
-    if let Some(l) = &p.x_label {
-        if !x_label_ok(l) {
-            return bad(format!("{at}.x_label"), R::BadFormat);
-        }
+    if let Some(l) = &p.x_label
+        && !x_label_ok(l)
+    {
+        return bad(format!("{at}.x_label"), R::BadFormat);
     }
     if p.record.as_deref().is_some_and(|s| !id_ok(s)) {
         return bad(format!("{at}.record"), R::BadFormat);

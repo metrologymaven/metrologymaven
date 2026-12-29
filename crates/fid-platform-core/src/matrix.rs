@@ -396,10 +396,10 @@ pub fn validate(bytes: &[u8]) -> Validation {
             if rb.os != ra.os || rb.arch != ra.arch {
                 break;
             }
-            if let Some(m) = &ra.version_max {
-                if *m <= rb.version_min {
-                    break;
-                }
+            if let Some(m) = &ra.version_max
+                && *m <= rb.version_min
+            {
+                break;
             }
             overlaps.push((na.min(nb), na.max(nb), ra.os, ra.arch));
             if errors.len() + overlaps.len() > MAX_ERRORS {
@@ -480,10 +480,10 @@ fn check_row(n: usize, t: &toml::Table, errors: &mut Vec<MatrixError>) -> Option
             None
         }
     };
-    if let (Ok(lo), Some(hi)) = (&vmin, &vmax) {
-        if hi <= lo {
-            errors.push(MatrixError::EmptyRange { row: n });
-        }
+    if let (Ok(lo), Some(hi)) = (&vmin, &vmax)
+        && hi <= lo
+    {
+        errors.push(MatrixError::EmptyRange { row: n });
     }
     if errors.len() != before {
         return None;

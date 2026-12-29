@@ -108,10 +108,10 @@ impl Content {
                 }
                 EventKind::End { .. } => {
                     depth = depth.checked_sub(1).ok_or_else(|| error("content"))?;
-                    if depth == 1 {
-                        if let Some(first) = start.take() {
-                            extensions.push(events.get(first..=i).ok_or_else(|| error("content"))?.to_vec());
-                        }
+                    if depth == 1
+                        && let Some(first) = start.take()
+                    {
+                        extensions.push(events.get(first..=i).ok_or_else(|| error("content"))?.to_vec());
                     }
                 }
                 EventKind::Text(t) | EventKind::CData(t) if depth == 1 => value.push_str(t.raw()),

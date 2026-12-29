@@ -127,13 +127,13 @@ impl KernelManifest {
             if target != WASM_TARGET {
                 continue;
             }
-            if let Some(CValue::Str(role)) = ao.get("role") {
-                if role != "wasm" {
-                    return Err(ManifestError {
-                        field: "artifacts.role",
-                        detail: format!("artifacts[{idx}] for {WASM_TARGET} has unexpected role {role:?}"),
-                    });
-                }
+            if let Some(CValue::Str(role)) = ao.get("role")
+                && role != "wasm"
+            {
+                return Err(ManifestError {
+                    field: "artifacts.role",
+                    detail: format!("artifacts[{idx}] for {WASM_TARGET} has unexpected role {role:?}"),
+                });
             }
             let sha_str = match ao.get("sha256") {
                 Some(CValue::Str(s)) => s.as_str(),

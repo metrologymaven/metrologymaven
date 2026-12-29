@@ -149,10 +149,10 @@ fn lint_violations(ws: &toml::Table, ex: &toml::Table, has_build_rs: bool) -> Ve
             bad.push(format!("lints.{group}.{k}: added or missing (D-048 allows no other change)"));
         }
         for (k, v) in &want {
-            if let Some(have) = ex_group.get(k) {
-                if have != v {
-                    bad.push(format!("lints.{group}.{k} = {have:?}, must be {v:?}"));
-                }
+            if let Some(have) = ex_group.get(k)
+                && have != v
+            {
+                bad.push(format!("lints.{group}.{k} = {have:?}, must be {v:?}"));
             }
         }
     }
@@ -291,13 +291,13 @@ fn walk(ts: TokenStream, place: Place, top: bool, s: &mut Scan) {
         if is_punct(Some(t), '#') {
             let inner = is_punct(toks.get(i + 1), '!');
             let at = if inner { i + 2 } else { i + 1 };
-            if let Some(TokenTree::Group(g)) = toks.get(at) {
-                if g.delimiter() == Delimiter::Bracket {
-                    let site = Site { line: line_of(t), inner, top, place };
-                    attribute(g.stream(), &toks[at + 1..], site, s);
-                    i = at + 1;
-                    continue;
-                }
+            if let Some(TokenTree::Group(g)) = toks.get(at)
+                && g.delimiter() == Delimiter::Bracket
+            {
+                let site = Site { line: line_of(t), inner, top, place };
+                attribute(g.stream(), &toks[at + 1..], site, s);
+                i = at + 1;
+                continue;
             }
         }
         match t {

@@ -310,10 +310,10 @@ fn zip_contains_protected_entry(prefix: &[u8]) -> bool {
         };
         if hdr.starts_with(b"PK\x03\x04") {
             let name_len = usize::from(u16::from_le_bytes([hdr[26], hdr[27]]));
-            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| scan.get(hdr_end..end)) {
-                if is_protected_zip_entry(name) {
-                    return true;
-                }
+            if let Some(name) = hdr_end.checked_add(name_len).and_then(|end| scan.get(hdr_end..end))
+                && is_protected_zip_entry(name)
+            {
+                return true;
             }
         }
 
@@ -332,12 +332,11 @@ fn zip_contains_protected_entry(prefix: &[u8]) -> bool {
     }
 
     // 2. Full central-directory scan when `prefix` contains a complete ZIP32 archive.
-    if let Ok(mut budget) = Budget::new(Principal::Agent, &LimitRequest::default()) {
-        if let Ok(archive) = Archive::open(prefix, &mut budget) {
-            if archive.files().any(is_protected_zip_entry) {
-                return true;
-            }
-        }
+    if let Ok(mut budget) = Budget::new(Principal::Agent, &LimitRequest::default())
+        && let Ok(archive) = Archive::open(prefix, &mut budget)
+        && archive.files().any(is_protected_zip_entry)
+    {
+        return true;
     }
     false
 }

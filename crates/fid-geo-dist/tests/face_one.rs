@@ -67,7 +67,7 @@ fn project_all(pr: &Prepared<'_>, p: [f64; 3], opts: FaceQueryOptions) -> Result
     for f in &pr.faces {
         match f.project(p, opts).map_err(|e| format!("{}: {e:?}", label(f.face_id())))? {
             FaceProjection::Hit(h) => {
-                if best.as_ref().map_or(true, |b| h.distance + FACE_TIE_WINDOW_M < b.distance) {
+                if best.as_ref().is_none_or(|b| h.distance + FACE_TIE_WINDOW_M < b.distance) {
                     best = Some(h);
                 }
             }
@@ -142,7 +142,7 @@ fn ac1_ac5_reference_fixtures_and_output_pin() {
             let h = match project_all(&pr, q.p, opts) {
                 Ok(h) => h.unwrap(),
                 Err(e) => {
-                    bad.push(format!("{} {} [{}]: error {e}", fx.file, q.id, q.gen));
+                    bad.push(format!("{} {} [{}]: error {e}", fx.file, q.id, q.generator));
                     continue;
                 }
             };
@@ -152,7 +152,7 @@ fn ac1_ac5_reference_fixtures_and_output_pin() {
                     "{} {} [{}]: got {} {:?} d={:e} foot={:?}; want {} {:?} d={:e} foot={:?}",
                     fx.file,
                     q.id,
-                    q.gen,
+                    q.generator,
                     hit.face,
                     hit.feature,
                     hit.distance,
@@ -189,7 +189,7 @@ fn ac2_annulus_trap() {
     let fx = load("annulus_trap.json");
     let mut n = 0;
     for (q, h) in run_file("annulus_trap.json", |_| FaceQueryOptions::default()) {
-        if q.gen != "trap" {
+        if q.generator != "trap" {
             continue;
         }
         let h = h.unwrap();

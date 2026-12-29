@@ -294,10 +294,10 @@ pub fn check(a: &Allowlist, g: &Graph) -> Vec<String> {
                 out.insert((rn.to_string(), rule, path.join(" -> ")));
             }
         }
-        if a.surfaces.contains(rn) {
-            if let Some(path) = first_path(g, &adj, root, &surface_targets, &bus_api) {
-                out.insert((rn.to_string(), RULE_SURFACE, path.join(" -> ")));
-            }
+        if a.surfaces.contains(rn)
+            && let Some(path) = first_path(g, &adj, root, &surface_targets, &bus_api)
+        {
+            out.insert((rn.to_string(), RULE_SURFACE, path.join(" -> ")));
         }
     }
     out.into_iter().map(|(c, r, p)| format!("{c}: {r} {p}")).collect()

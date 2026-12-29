@@ -338,7 +338,7 @@ fn parse_and_verify_cursor(
         return None;
     }
     let offset: usize = offset_str.parse().ok()?;
-    if offset == 0 || offset % MAX_SEARCH_PAGE_SIZE != 0 || offset >= matched.len() {
+    if offset == 0 || !offset.is_multiple_of(MAX_SEARCH_PAGE_SIZE) || offset >= matched.len() {
         return None;
     }
     if tag_hex.len() != CURSOR_TAG_BYTES * 2 || !tag_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -415,10 +415,10 @@ pub fn search_tools(
             .zip(haystacks.iter())
             .enumerate()
             .filter_map(|(idx, (entry, haystack))| {
-                if let Some(d) = domain {
-                    if domain_of(&entry.tool.command) != d {
-                        return None;
-                    }
+                if let Some(d) = domain
+                    && domain_of(&entry.tool.command) != d
+                {
+                    return None;
                 }
                 if !needle_str.is_empty() {
                     let hit = if !needle_has_nul {

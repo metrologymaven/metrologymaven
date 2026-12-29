@@ -207,10 +207,10 @@ fn validate_at(schema: &CValue, value: &CValue, ptr: &str, depth: usize) -> Resu
         return fail(ptr, "schema too deep");
     }
     let CValue::Obj(o) = schema else { return fail(ptr, "schema position is not an object") };
-    if let Some(n) = as_number(value) {
-        if !n.is_finite() {
-            return fail(ptr, "number is not finite");
-        }
+    if let Some(n) = as_number(value)
+        && !n.is_finite()
+    {
+        return fail(ptr, "number is not finite");
     }
     // Keywords in name order (BTreeMap), so the first failure is deterministic.
     for (k, kv) in o {
@@ -287,10 +287,10 @@ fn validate_at(schema: &CValue, value: &CValue, ptr: &str, depth: usize) -> Resu
             "required" => {
                 let (CValue::Obj(m), CValue::Arr(names)) = (value, kv) else { continue };
                 for n in names {
-                    if let CValue::Str(n) = n {
-                        if !m.contains_key(n) {
-                            return fail(ptr, format!("missing member {:?}", segment(n)));
-                        }
+                    if let CValue::Str(n) = n
+                        && !m.contains_key(n)
+                    {
+                        return fail(ptr, format!("missing member {:?}", segment(n)));
                     }
                 }
             }

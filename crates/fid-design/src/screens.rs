@@ -196,10 +196,10 @@ fn load_journeys(dir: &Path, f: &mut Vec<Finding>) -> Result<BTreeMap<String, Jo
         }
         let mut steps = BTreeSet::new();
         for s in steps_arr {
-            if let CValue::Obj(sm) = s {
-                if let Some(n) = json_u64(sm.get("n")) {
-                    steps.insert(n);
-                }
+            if let CValue::Obj(sm) = s
+                && let Some(n) = json_u64(sm.get("n"))
+            {
+                steps.insert(n);
             }
         }
         let digest = fid_canon::digest(&val)
@@ -296,13 +296,12 @@ fn load_approvals(root: &Path, f: &mut Vec<Finding>) -> Result<Vec<ApprovalRecor
                 None
             }
         };
-        if let (Some(scr), Some(art)) = (&screen, &artefact) {
-            if let (Some((sa, sn)), Some((_, aa, an, _))) = (parse_screen_id(scr), parse_artefact_id(art)) {
-                if sa != aa || sn != an {
-                    f.push(Finding::new(SCHEMA, &e.rel, format!("`artefact` `{art}` does not match `screen` `{scr}`")));
-                    ok = false;
-                }
-            }
+        if let (Some(scr), Some(art)) = (&screen, &artefact)
+            && let (Some((sa, sn)), Some((_, aa, an, _))) = (parse_screen_id(scr), parse_artefact_id(art))
+            && (sa != aa || sn != an)
+        {
+            f.push(Finding::new(SCHEMA, &e.rel, format!("`artefact` `{art}` does not match `screen` `{scr}`")));
+            ok = false;
         }
         match m.get("approver") {
             Some(CValue::Obj(ap)) => {
@@ -351,10 +350,8 @@ fn load_approvals(root: &Path, f: &mut Vec<Finding>) -> Result<Vec<ApprovalRecor
                 ok = false;
             }
         }
-        if ok {
-            if let (Some(screen), Some(artefact)) = (screen, artefact) {
-                out.push(ApprovalRecord { screen, artefact, journey_digests });
-            }
+        if ok && let (Some(screen), Some(artefact)) = (screen, artefact) {
+            out.push(ApprovalRecord { screen, artefact, journey_digests });
         }
     }
     Ok(out)
@@ -450,14 +447,14 @@ fn parse_inventory(text: &str, f: &mut Vec<Finding>) -> Vec<ScreenEntry> {
         };
         let app = match text_ok(e.get("app")) {
             Some(a) if valid_app_name(&a) => {
-                if let Some((_, ref code, _)) = parsed_id {
-                    if app_for_code(code) != Some(a.as_str()) {
-                        f.push(Finding::new(
-                            SCHEMA,
-                            subj,
-                            format!("`app` `{a}` does not match screen ID app code `{code}`"),
-                        ));
-                    }
+                if let Some((_, ref code, _)) = parsed_id
+                    && app_for_code(code) != Some(a.as_str())
+                {
+                    f.push(Finding::new(
+                        SCHEMA,
+                        subj,
+                        format!("`app` `{a}` does not match screen ID app code `{code}`"),
+                    ));
                 }
                 a
             }
@@ -509,14 +506,14 @@ fn parse_inventory(text: &str, f: &mut Vec<Finding>) -> Vec<ScreenEntry> {
                 Some(CValue::Str(s)) if s == "none" => None,
                 Some(CValue::Str(s)) => match parse_artefact_id(s) {
                     Some((k, aa, an, _)) if k == want_kind => {
-                        if let Some((_, ref sa, ref sn)) = parsed_id {
-                            if aa != sa || an != sn {
-                                f.push(Finding::new(
-                                    ID_SYNTAX,
-                                    subj,
-                                    format!("`{field}` `{s}` does not match screen `{subj}`"),
-                                ));
-                            }
+                        if let Some((_, ref sa, ref sn)) = parsed_id
+                            && (aa != sa || an != sn)
+                        {
+                            f.push(Finding::new(
+                                ID_SYNTAX,
+                                subj,
+                                format!("`{field}` `{s}` does not match screen `{subj}`"),
+                            ));
                         }
                         Some(s.clone())
                     }
@@ -560,10 +557,10 @@ pub fn check_screens(root: &Path, journeys_dir: &Path, ga_app: Option<&str>) -> 
     if root_md.file_type().is_symlink() || !root_md.is_dir() {
         return Err(format!("--root {} must be a plain directory", root.display()));
     }
-    if let Some(app) = ga_app {
-        if !valid_app_name(app) {
-            return Err(format!("unknown --ga app `{app}`"));
-        }
+    if let Some(app) = ga_app
+        && !valid_app_name(app)
+    {
+        return Err(format!("unknown --ga app `{app}`"));
     }
     let inv_text = match review::kind(root, INVENTORY_FILE)? {
         Kind::File => read_text(&root.join(INVENTORY_FILE), MAX_FILE_BYTES)?,
@@ -627,14 +624,15 @@ pub fn check_screens(root: &Path, journeys_dir: &Path, ga_app: Option<&str>) -> 
             }
         }
 
-        if let Some(app) = ga_app {
-            if scr.app == app && scr.mockup.is_none() {
-                f.push(Finding::new(
-                    GA_MOCKUP_MISSING,
-                    &scr.id,
-                    format!("primary screen `{}` of app `{app}` has no approved mockup", scr.id),
-                ));
-            }
+        if let Some(app) = ga_app
+            && scr.app == app
+            && scr.mockup.is_none()
+        {
+            f.push(Finding::new(
+                GA_MOCKUP_MISSING,
+                &scr.id,
+                format!("primary screen `{}` of app `{app}` has no approved mockup", scr.id),
+            ));
         }
     }
 

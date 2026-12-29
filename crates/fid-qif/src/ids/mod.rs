@@ -95,12 +95,11 @@ fn qpid(parent: &Element, events: &[XmlEvent], base: usize) -> Result<Option<Uui
                     break;
                 }
                 depth -= 1;
-                if depth == 0 {
-                    if let Some(t) = text.take() {
-                        if result.replace(uuid(&t)?).is_some() {
-                            return Err(Error::Invalid("duplicate QPId field"));
-                        }
-                    }
+                if depth == 0
+                    && let Some(t) = text.take()
+                    && result.replace(uuid(&t)?).is_some()
+                {
+                    return Err(Error::Invalid("duplicate QPId field"));
                 }
             }
             _ => {}

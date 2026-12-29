@@ -190,10 +190,10 @@ impl ConeOptions {
     /// `cone.cond_limit` or `cone.max_axis_u_rad`.
     pub fn validate(&self) -> Result<(), FitError> {
         let bad = |field| Err(FitError::InvalidParams { field });
-        if let Some(h) = self.fixed_half_angle {
-            if !(h.is_finite() && h > 0.0 && h < FRAC_PI_2) {
-                return bad("cone.fixed_half_angle");
-            }
+        if let Some(h) = self.fixed_half_angle
+            && !(h.is_finite() && h > 0.0 && h < FRAC_PI_2)
+        {
+            return bad("cone.fixed_half_angle");
         }
         if !(self.near_zero.is_finite() && self.near_zero >= 0.0) {
             return bad("cone.near_zero");
@@ -434,7 +434,7 @@ impl NllsProblem for Problem<'_> {
         let e1d = red::dot(&self.fr.e1, &d)?;
         let e2d = red::dot(&self.fr.e2, &d)?;
         let np = self.layout.n();
-        for (i, qi) in self.q.chunks_exact(3).enumerate() {
+        for (i, qi) in self.q.as_chunks::<3>().0.iter().enumerate() {
             let w = [qi[0] - pp[0], qi[1] - pp[1], qi[2] - pp[2]];
             let t = red::dot(&w, &d)?;
             let perp = [w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2]];
@@ -615,7 +615,7 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams, opts: &ConeOptions) ->
 fn plane_rms(c: &Centred) -> Result<f64, FitError> {
     let n = data_shape(c)?.axes[2];
     let mut r = alloc(c.len())?;
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         r.push(red::dot(q, &n)?);
     }
     Ok(red::norm2(&r)? / f::sqrt(c.len() as f64)?)
@@ -689,10 +689,10 @@ fn run(pts: &PointsView<'_>, params: &FitParams, opts: &ConeOptions, st: &AxialS
         Ok(o) => o,
         Err(MultiStartError::AllFailed(errs)) => {
             // Rule 7's probe: say why when the data is a near-plane cone.
-            if let Some((alpha, cond)) = plane_probe(&c, layout, &params.nlls)? {
-                if ill_posed(alpha, cond, opts, params.thresholds.cond_max)? {
-                    return Err(ill_posed_error(alpha, cond));
-                }
+            if let Some((alpha, cond)) = plane_probe(&c, layout, &params.nlls)?
+                && ill_posed(alpha, cond, opts, params.thresholds.cond_max)?
+            {
+                return Err(ill_posed_error(alpha, cond));
             }
             return Err(ms_error(MultiStartError::AllFailed(errs)));
         }
@@ -852,7 +852,7 @@ fn plane_probe(c: &Centred, layout: Layout, cfg: &NllsConfig) -> Result<Option<(
     let p0 = [cen[0] * e1[0] + cen[1] * e2[0], cen[0] * e1[1] + cen[1] * e2[1], cen[0] * e1[2] + cen[1] * e2[2]];
     let len = c.len();
     let (mut ts, mut rhos) = (alloc(len)?, alloc(len)?);
-    for q in c.xyz().chunks_exact(3) {
+    for q in c.xyz().as_chunks::<3>().0 {
         let w = [q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]];
         let t = red::dot(&w, &n)?;
         let perp = [w[0] - t * n[0], w[1] - t * n[1], w[2] - t * n[2]];

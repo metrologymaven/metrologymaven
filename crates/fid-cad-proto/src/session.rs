@@ -129,10 +129,10 @@ impl<R: Read> HostSession<R> {
         if self.table.len() as u64 >= cap {
             return Err(ProtoError::Harness(IoError::LimitExceeded { limit: LimitKind::Elements, value: cap, at }));
         }
-        if let RecordBody::Instance { parent, child, .. } = &r.body {
-            if parent == child {
-                return Err(ProtoError::InvalidMessage { frame, detail: "instance_self_reference" });
-            }
+        if let RecordBody::Instance { parent, child, .. } = &r.body
+            && parent == child
+        {
+            return Err(ProtoError::InvalidMessage { frame, detail: "instance_self_reference" });
         }
         let table = &self.table;
         r.body.try_for_each_reference(|index, allowed| {

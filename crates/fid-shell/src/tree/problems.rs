@@ -343,12 +343,11 @@ pub fn reason_code_for_not_decidable(wire: &str) -> ReasonCode {
 /// [`ReasonCode`]. Preserves any valid catalogued `details.reason_code` so catalogued bus
 /// failures automatically surface their catalogued fixes.
 pub fn reason_code_for_bus_error(code: &ErrorCode, details: Option<&CValue>) -> ReasonCode {
-    if let Some(CValue::Obj(map)) = details {
-        if let Some(CValue::Str(rc)) = map.get("reason_code") {
-            if let Ok(valid) = ReasonCode::parse(rc) {
-                return valid;
-            }
-        }
+    if let Some(CValue::Obj(map)) = details
+        && let Some(CValue::Str(rc)) = map.get("reason_code")
+        && let Ok(valid) = ReasonCode::parse(rc)
+    {
+        return valid;
     }
     normalize_domain_reason_code("bus", code.as_str(), "bus.unknown_error")
 }
@@ -826,12 +825,12 @@ impl FixService {
             {
                 needs_form_for_min_props = true;
             }
-        } else if let Some(proj) = bus.manifest() {
-            if let Some(sp) = proj.commands.iter().find(|c| c.command_id == resolved.command) {
-                for p in &sp.params {
-                    if p.required && !resolved.args.contains_key(&p.name) {
-                        missing_required.push(p.name.clone());
-                    }
+        } else if let Some(proj) = bus.manifest()
+            && let Some(sp) = proj.commands.iter().find(|c| c.command_id == resolved.command)
+        {
+            for p in &sp.params {
+                if p.required && !resolved.args.contains_key(&p.name) {
+                    missing_required.push(p.name.clone());
                 }
             }
         }
@@ -1265,10 +1264,8 @@ fn normalize_fix_label_key(raw: &str) -> MessageId {
         && bytes.len() <= 120
         && bytes[0].is_ascii_lowercase()
         && bytes[1..].iter().all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
-    if is_single_ident {
-        if let Ok(prefixed) = MessageId::parse(&format!("fix.{raw}")) {
-            return prefixed;
-        }
+    if is_single_ident && let Ok(prefixed) = MessageId::parse(&format!("fix.{raw}")) {
+        return prefixed;
     }
     parse_msg_id_const(MSG_PROBLEMS_FIX_RUN_FALLBACK)
 }
@@ -1869,10 +1866,10 @@ impl ProblemsPanel {
             };
             ProblemEntityId::from_untrusted(raw)
         });
-        if context.entity_id.is_none() {
-            if let Some(ent) = &derived_entity {
-                context.entity_id = Some(ent.as_str().to_string());
-            }
+        if context.entity_id.is_none()
+            && let Some(ent) = &derived_entity
+        {
+            context.entity_id = Some(ent.as_str().to_string());
         }
         if context.reason_detail.is_none() && !raw_detail.is_empty() {
             context.reason_detail = Some(raw_detail.to_string());
@@ -1985,29 +1982,29 @@ impl ProblemsPanel {
                 DisplayStatus::Error(code) => seen_kernel_err.insert((entity_uuid, code.as_str().to_string())),
                 DisplayStatus::NotEvaluated => false,
             };
-            if should_insert {
-                if let Some(problem) = problem_from_scene_status(entity_uuid, &node.status, ProblemOrigin::SceneGraph) {
-                    let _ = self.insert_problem_inner(problem);
-                }
+            if should_insert
+                && let Some(problem) = problem_from_scene_status(entity_uuid, &node.status, ProblemOrigin::SceneGraph)
+            {
+                let _ = self.insert_problem_inner(problem);
             }
 
-            if let Some(proj_err) = &node.proj_error {
-                if seen_proj_err.insert((entity_uuid, proj_err.code())) {
-                    let detail = proj_err.to_string();
-                    let problem = Problem::new(
-                        ProblemSeverity::Error,
-                        Some(ent),
-                        parse_reason_code_const("scene.projector_failed"),
-                        parse_msg_id_const(MSG_PROBLEMS_DIAGNOSTIC),
-                        Args::new().with_text("code", proj_err.code()).with_text("detail", &detail),
-                        ProblemSource::Diagnostic,
-                        FixContext::new().with_entity_id(ent_str).with_reason_detail(detail),
-                        None,
-                        false,
-                    )
-                    .with_origin(ProblemOrigin::SceneGraph);
-                    let _ = self.insert_problem_inner(problem);
-                }
+            if let Some(proj_err) = &node.proj_error
+                && seen_proj_err.insert((entity_uuid, proj_err.code()))
+            {
+                let detail = proj_err.to_string();
+                let problem = Problem::new(
+                    ProblemSeverity::Error,
+                    Some(ent),
+                    parse_reason_code_const("scene.projector_failed"),
+                    parse_msg_id_const(MSG_PROBLEMS_DIAGNOSTIC),
+                    Args::new().with_text("code", proj_err.code()).with_text("detail", &detail),
+                    ProblemSource::Diagnostic,
+                    FixContext::new().with_entity_id(ent_str).with_reason_detail(detail),
+                    None,
+                    false,
+                )
+                .with_origin(ProblemOrigin::SceneGraph);
+                let _ = self.insert_problem_inner(problem);
             }
         }
     }
@@ -2497,30 +2494,30 @@ impl ProblemsPanel {
     }
 
     fn insert_problem_inner(&mut self, mut problem: Problem) -> Result<String, ProblemsError> {
-        if let Some(existing_order_key) = self.by_stable_key.get(&problem.stable_key).cloned() {
-            if let Some(existing) = self.entries.get(&existing_order_key) {
-                let same_content = existing.severity == problem.severity
-                    && existing.entity == problem.entity
-                    && existing.reason_code == problem.reason_code
-                    && existing.message == problem.message
-                    && args_canonical_eq(&existing.args, &problem.args)
-                    && existing.source == problem.source
-                    && existing.context == problem.context
-                    && existing.state_kind == problem.state_kind;
-                if same_content {
-                    // Idempotent update in place (prevents duplicate widget IDs), preserving
-                    // Explicit origin so explicitly pushed diagnostics survive subsequent scene
-                    // graph sync cycles.
-                    if existing.origin == ProblemOrigin::Explicit {
-                        problem.origin = ProblemOrigin::Explicit;
-                    }
-                    let key = problem.stable_key.clone();
-                    self.entries.insert(existing_order_key, problem);
-                    return Ok(key);
+        if let Some(existing_order_key) = self.by_stable_key.get(&problem.stable_key).cloned()
+            && let Some(existing) = self.entries.get(&existing_order_key)
+        {
+            let same_content = existing.severity == problem.severity
+                && existing.entity == problem.entity
+                && existing.reason_code == problem.reason_code
+                && existing.message == problem.message
+                && args_canonical_eq(&existing.args, &problem.args)
+                && existing.source == problem.source
+                && existing.context == problem.context
+                && existing.state_kind == problem.state_kind;
+            if same_content {
+                // Idempotent update in place (prevents duplicate widget IDs), preserving
+                // Explicit origin so explicitly pushed diagnostics survive subsequent scene
+                // graph sync cycles.
+                if existing.origin == ProblemOrigin::Explicit {
+                    problem.origin = ProblemOrigin::Explicit;
                 }
-                // Hash prefix collision between two distinct problems: extend to 128-bit hex key.
-                problem = problem.with_extended_stable_key();
+                let key = problem.stable_key.clone();
+                self.entries.insert(existing_order_key, problem);
+                return Ok(key);
             }
+            // Hash prefix collision between two distinct problems: extend to 128-bit hex key.
+            problem = problem.with_extended_stable_key();
         }
 
         if self.entries.len() >= MAX_PROBLEMS {

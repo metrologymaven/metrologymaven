@@ -142,7 +142,7 @@ impl<S: LogicalSource> Ctx<'_, S> {
         loop {
             let from = (s.bit / 8) as usize;
             let rest = s.buf.get(from..).unwrap_or(&[]);
-            let first_ok = rest.first().map_or(true, |&b| (u32::from(b) >> (s.bit % 8)) == 0);
+            let first_ok = rest.first().is_none_or(|&b| (u32::from(b) >> (s.bit % 8)) == 0);
             if !first_ok || rest.iter().skip(1).any(|&b| b != 0) {
                 return Err(self.sec.malformed(s.packet, Some(field), "padding_not_zero"));
             }

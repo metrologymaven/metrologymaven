@@ -563,10 +563,10 @@ fn pin<'a>(ctx: &Ctx<'a>, fan_in: usize, pins: &mut Vec<Pin<'a>>, tick: &mut u64
         }
         return Ok(slot);
     }
-    if pins.len() >= fan_in {
-        if let Some(lru) = pins.iter().enumerate().min_by_key(|(_, p)| p.used).map(|(i, _)| i) {
-            pins.swap_remove(lru);
-        }
+    if pins.len() >= fan_in
+        && let Some(lru) = pins.iter().enumerate().min_by_key(|(_, p)| p.used).map(|(i, _)| i)
+    {
+        pins.swap_remove(lru);
     }
     // If the held pins leave the cache no room, drop them least recently used first.
     let handle = loop {

@@ -627,15 +627,17 @@ fn parse_label_kind(s: &str) -> Option<LabelKind> {
     if s == "none" {
         return Some(LabelKind::None);
     }
-    if let Some(p) = s.strip_prefix("required:") {
-        if !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Some(LabelKind::Required(p.to_ascii_uppercase().into_boxed_str()));
-        }
+    if let Some(p) = s.strip_prefix("required:")
+        && !p.is_empty()
+        && p.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Some(LabelKind::Required(p.to_ascii_uppercase().into_boxed_str()));
     }
-    if let Some(p) = s.strip_prefix("optional:") {
-        if !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Some(LabelKind::Optional(p.to_ascii_uppercase().into_boxed_str()));
-        }
+    if let Some(p) = s.strip_prefix("optional:")
+        && !p.is_empty()
+        && p.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Some(LabelKind::Optional(p.to_ascii_uppercase().into_boxed_str()));
     }
     None
 }

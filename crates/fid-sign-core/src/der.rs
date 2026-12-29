@@ -196,7 +196,7 @@ fn push_uint(out: &mut Vec<u8>, value: &[u8]) {
     let skip = value.iter().take_while(|&&b| b == 0).count();
     let magnitude = value.get(skip..).unwrap_or(&[]);
     let mut content = Vec::with_capacity(magnitude.len() + 1);
-    if magnitude.first().map_or(true, |&b| b & 0x80 != 0) {
+    if magnitude.first().is_none_or(|&b| b & 0x80 != 0) {
         content.push(0);
     }
     content.extend_from_slice(magnitude);

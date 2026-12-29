@@ -179,10 +179,10 @@ impl<'w, W: Write + Seek> CvecWriter<'w, W> {
                 }
                 _ => continue,
             };
-            if let Some((lo, hi)) = f.range() {
-                if let Some(j) = raw.iter().position(|v| !(lo..=hi).contains(v)) {
-                    return Err(invalid(Some(i), Some(self.written + j as u64), "value_out_of_range"));
-                }
+            if let Some((lo, hi)) = f.range()
+                && let Some(j) = raw.iter().position(|v| !(lo..=hi).contains(v))
+            {
+                return Err(invalid(Some(i), Some(self.written + j as u64), "value_out_of_range"));
             }
         }
         if self.per_packet == 0 {

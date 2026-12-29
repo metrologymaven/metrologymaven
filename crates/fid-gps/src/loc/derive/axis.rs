@@ -271,10 +271,10 @@ fn dot(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 pub fn axis_from_fit(points: &[[f64; 3]], nominal: Option<[f64; 3]>, fit: &AxialFit) -> Result<Produced, ImplError> {
     let c = fit.point;
     let mut d = fit.direction;
-    if let Some(n) = nominal {
-        if dot(&d, &n) < 0.0 {
-            d = [-d[0], -d[1], -d[2]];
-        }
+    if let Some(n) = nominal
+        && dot(&d, &n) < 0.0
+    {
+        d = [-d[0], -d[1], -d[2]];
     }
     let mut it = points.iter().map(|p| {
         let w = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];

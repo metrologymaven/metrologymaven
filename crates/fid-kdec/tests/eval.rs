@@ -163,15 +163,15 @@ fn run(r: &Row) -> Result<DecisionRecord, EvalError> {
     let mut stmt = statement(r);
     // Column `samples_digest`: what the MCM statement carries. Empty means the sample file's
     // own SHA-256, `wrong` another digest; a non-MCM statement carries none.
-    if let Some(b) = &bytes {
-        if stmt.method() == Some(Method::Mcm) {
-            let digest = match r.get("samples_digest") {
-                "" => fid_kci::kci::sha256_digest(b),
-                "wrong" => fid_kci::kci::sha256_digest(b"not the sample set"),
-                other => panic!("{other}"),
-            };
-            stmt = with_samples_digest(&stmt, digest);
-        }
+    if let Some(b) = &bytes
+        && stmt.method() == Some(Method::Mcm)
+    {
+        let digest = match r.get("samples_digest") {
+            "" => fid_kci::kci::sha256_digest(b),
+            "wrong" => fid_kci::kci::sha256_digest(b"not the sample set"),
+            other => panic!("{other}"),
+        };
+        stmt = with_samples_digest(&stmt, digest);
     }
     let input =
         EvalInput { value: r.f64("value").unwrap(), statement: &stmt, tolerance: &tol, rule: &rule, warn_ratio: warn };

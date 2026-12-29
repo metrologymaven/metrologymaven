@@ -47,15 +47,15 @@ pub fn replay_exact(events: &[CValue], kinds: &KindRegistry, project: Uuid) -> R
         let Ok(ev) = ReportEvent::from_value(v) else {
             return ReplayRun { reports, ..stop(ReplayOutcome::NotReplayable) };
         };
-        if let Op::AddBlock { kind, kind_version, .. } = ev.op() {
-            if kinds.get(kind).map(|(v, _)| v) != Some(*kind_version) {
-                return ReplayRun { reports, ..stop(ReplayOutcome::NotReplayable) };
-            }
+        if let Op::AddBlock { kind, kind_version, .. } = ev.op()
+            && kinds.get(kind).map(|(v, _)| v) != Some(*kind_version)
+        {
+            return ReplayRun { reports, ..stop(ReplayOutcome::NotReplayable) };
         }
-        if let Op::CreateReport { project: p, .. } = ev.op() {
-            if *p != project {
-                return ReplayRun { reports, ..stop(ReplayOutcome::Divergent) };
-            }
+        if let Op::CreateReport { project: p, .. } = ev.op()
+            && *p != project
+        {
+            return ReplayRun { reports, ..stop(ReplayOutcome::Divergent) };
         }
         let id = ev.report();
         let state = reports.get(&id).map(|(r, _)| r.clone());

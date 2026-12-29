@@ -100,7 +100,7 @@ fn hex(words: &str) -> Vec<f64> {
 }
 
 fn points(words: &str) -> Vec<[f64; 3]> {
-    hex(words).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
+    hex(words).as_chunks::<3>().0.iter().map(|p| [p[0], p[1], p[2]]).collect()
 }
 
 /// AC-1, AC-2, AC-3 for the point, the lines and the plane: the same bits as the reference, from

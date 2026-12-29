@@ -1376,14 +1376,14 @@ fn norm2_fast_64(xs: &[f64]) -> Result<f64, NumError> {
     let (mut sum, mut comp) = (0.0_f64, 0.0_f64);
     for blk in xs.chunks(64) {
         let (mut s0, mut s1, mut s2, mut s3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-        let mut ch = blk.chunks_exact(4);
-        for c in &mut ch {
+        let (ch, rem) = blk.as_chunks::<4>();
+        for c in ch {
             s0 += c[0] * c[0];
             s1 += c[1] * c[1];
             s2 += c[2] * c[2];
             s3 += c[3] * c[3];
         }
-        for &x in ch.remainder() {
+        for &x in rem {
             s0 += x * x;
         }
         two_sum_step(&mut sum, &mut comp, (s0 + s1) + (s2 + s3));
@@ -1420,14 +1420,14 @@ fn norm2_scaled_knp1(xs: &[f64]) -> Result<f64, NumError> {
     for blk in xs.chunks(64) {
         let (mut s0, mut s1) = (0.0_f64, 0.0_f64);
         if use_mul {
-            let mut ch = blk.chunks_exact(2);
-            for c in &mut ch {
+            let (ch, rem) = blk.as_chunks::<2>();
+            for c in ch {
                 let x0 = c[0] * inv;
                 let x1 = c[1] * inv;
                 s0 += x0 * x0;
                 s1 += x1 * x1;
             }
-            for &x in ch.remainder() {
+            for &x in rem {
                 let v = x * inv;
                 s0 += v * v;
             }
@@ -1463,15 +1463,15 @@ fn dot_fast_64(a: &[f64], b: &[f64]) -> Result<f64, NumError> {
         let ab = &a[off..end];
         let bb = &b[off..end];
         let (mut s0, mut s1, mut s2, mut s3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-        let mut ca = ab.chunks_exact(4);
-        let mut cb = bb.chunks_exact(4);
-        for (xa, xb) in (&mut ca).zip(&mut cb) {
+        let (ca, ra) = ab.as_chunks::<4>();
+        let (cb, rb) = bb.as_chunks::<4>();
+        for (xa, xb) in ca.iter().zip(cb) {
             s0 += xa[0] * xb[0];
             s1 += xa[1] * xb[1];
             s2 += xa[2] * xb[2];
             s3 += xa[3] * xb[3];
         }
-        for (&xa, &xb) in ca.remainder().iter().zip(cb.remainder()) {
+        for (&xa, &xb) in ra.iter().zip(rb) {
             s0 += xa * xb;
         }
         two_sum_step(&mut sum, &mut comp, (s0 + s1) + (s2 + s3));
@@ -1530,15 +1530,15 @@ fn qr_reduce_block_in_place(
             if !s.is_finite() {
                 return Err(num(NumError::Infinite { op: "la.qr", index: Some(k) }));
             }
-            let mut ch_c = col_j.chunks_exact_mut(4);
-            let mut ch_v = v.chunks_exact(4);
-            for (xc, xv) in (&mut ch_c).zip(&mut ch_v) {
+            let (ch_c, rem_c) = col_j.as_chunks_mut::<4>();
+            let (ch_v, rem_v) = v.as_chunks::<4>();
+            for (xc, xv) in ch_c.iter_mut().zip(ch_v) {
                 xc[0] -= s * xv[0];
                 xc[1] -= s * xv[1];
                 xc[2] -= s * xv[2];
                 xc[3] -= s * xv[3];
             }
-            for (ci, &vi) in ch_c.into_remainder().iter_mut().zip(ch_v.remainder()) {
+            for (ci, &vi) in rem_c.iter_mut().zip(rem_v) {
                 *ci -= s * vi;
             }
         }
@@ -1678,23 +1678,23 @@ fn check_observable(
     };
     // When all in-scope points are used in the parent frame (`used_l.is_none()`), a rigid motion
     // preserves RMS length scale (`|R(x - c0)| = |x - c0|`) and maps centroid to `R c0 + t`.
-    if st.used_l.is_none() {
-        if let Some((c0, len0)) = ctx.base_scale {
-            let r_mat = st.lin.pose().r();
-            let t_vec = st.lin.pose().t();
-            let ck = [
-                ((r_mat[0][0] * c0[0] + r_mat[0][1] * c0[1]) + r_mat[0][2] * c0[2]) + t_vec[0],
-                ((r_mat[1][0] * c0[0] + r_mat[1][1] * c0[1]) + r_mat[1][2] * c0[2]) + t_vec[1],
-                ((r_mat[2][0] * c0[0] + r_mat[2][1] * c0[1]) + r_mat[2][2] * c0[2]) + t_vec[2],
-            ];
-            if ck[0].is_finite() && ck[1].is_finite() && ck[2].is_finite() {
-                let res = check_observability_from_r(r_tri, m, cs.locks(), st.moved.len(), ck, len0, threshold)
-                    .map_err(|error| BestfitError::Cond { iteration, error })?;
-                return match res {
-                    Ok(warn) => Ok(warn),
-                    Err((count, weakest)) => Err(BestfitError::UnobservableStep { iteration, count, weakest }),
-                };
-            }
+    if st.used_l.is_none()
+        && let Some((c0, len0)) = ctx.base_scale
+    {
+        let r_mat = st.lin.pose().r();
+        let t_vec = st.lin.pose().t();
+        let ck = [
+            ((r_mat[0][0] * c0[0] + r_mat[0][1] * c0[1]) + r_mat[0][2] * c0[2]) + t_vec[0],
+            ((r_mat[1][0] * c0[0] + r_mat[1][1] * c0[1]) + r_mat[1][2] * c0[2]) + t_vec[1],
+            ((r_mat[2][0] * c0[0] + r_mat[2][1] * c0[1]) + r_mat[2][2] * c0[2]) + t_vec[2],
+        ];
+        if ck[0].is_finite() && ck[1].is_finite() && ck[2].is_finite() {
+            let res = check_observability_from_r(r_tri, m, cs.locks(), st.moved.len(), ck, len0, threshold)
+                .map_err(|error| BestfitError::Cond { iteration, error })?;
+            return match res {
+                Ok(warn) => Ok(warn),
+                Err((count, weakest)) => Err(BestfitError::UnobservableStep { iteration, count, weakest }),
+            };
         }
     }
     let d = diagnose_from_r(r_tri, m, cs.locks(), st.used_points(), threshold)

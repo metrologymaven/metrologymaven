@@ -312,10 +312,10 @@ impl Golden {
         if self.product_version.is_empty() {
             return Err(bad_params("product_version", "must not be empty"));
         }
-        if let Some(sup) = self.supersedes {
-            if sup == self.id {
-                return Err(bad_params("supersedes", "golden cannot supersede itself"));
-            }
+        if let Some(sup) = self.supersedes
+            && sup == self.id
+        {
+            return Err(bad_params("supersedes", "golden cannot supersede itself"));
         }
         Ok(())
     }
@@ -714,10 +714,10 @@ pub fn register_golden(
         return Err(bad_params("range", "requires 1 <= from_seq <= to_seq"));
     }
     let _ = Untrusted::label(call.label.as_str())?;
-    if let Some(old_id) = call.supersedes {
-        if !journal.goldens.contains_key(&old_id) {
-            return Err(GoldenError::GoldenUnknown { id: old_id });
-        }
+    if let Some(old_id) = call.supersedes
+        && !journal.goldens.contains_key(&old_id)
+    {
+        return Err(GoldenError::GoldenUnknown { id: old_id });
     }
 
     // 3. Compute expected_digest over committed ResultRecord digests in [from_seq, to_seq].
@@ -764,10 +764,10 @@ pub fn register_golden(
         to_canonical_bytes(&commit_obj).map_err(|_| internal("canonical encoding of golden commit failed"))?;
     let entry_hash = Digest::from_bytes(digest_bytes(&commit_bytes).0);
 
-    if let Some(old_id) = call.supersedes {
-        if let Some(old) = journal.goldens.get_mut(&old_id) {
-            old.retired = true;
-        }
+    if let Some(old_id) = call.supersedes
+        && let Some(old) = journal.goldens.get_mut(&old_id)
+    {
+        old.retired = true;
     }
     journal.goldens.insert(id, golden.clone());
     journal.registration_order.push(id);

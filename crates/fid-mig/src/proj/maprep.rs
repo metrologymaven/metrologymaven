@@ -1,7 +1,7 @@
 //! Canonical mapping reports (MIG.PROJ.MAPREP), also consumed by MIG.COVER.GEN.
 use super::profile::MappingProfile;
 use crate::{
-    cover::{gen::MAPREPORT_SCHEMA, taxo::is_valid_construct_id},
+    cover::{r#gen::MAPREPORT_SCHEMA, taxo::is_valid_construct_id},
     src::reg::{obj, s},
 };
 use fid_canon::CValue;

@@ -376,15 +376,14 @@ fn probe_ram_impl() -> Probed<RamInfo> {
     let mut avail_pages: u64 = 0;
     if let Ok(vm) = run_stdout("vm_stat", &[]) {
         for line in vm.lines() {
-            if line.starts_with("Pages free:")
+            if (line.starts_with("Pages free:")
                 || line.starts_with("Pages inactive:")
-                || line.starts_with("Pages speculative:")
+                || line.starts_with("Pages speculative:"))
+                && let Some((_, val)) = line.split_once(':')
             {
-                if let Some((_, val)) = line.split_once(':') {
-                    let digits: String = val.chars().filter(char::is_ascii_digit).collect();
-                    if let Ok(p) = digits.parse::<u64>() {
-                        avail_pages = avail_pages.saturating_add(p);
-                    }
+                let digits: String = val.chars().filter(char::is_ascii_digit).collect();
+                if let Ok(p) = digits.parse::<u64>() {
+                    avail_pages = avail_pages.saturating_add(p);
                 }
             }
         }
@@ -480,12 +479,12 @@ fn kill_and_reap(child: &mut std::process::Child) {
 
 #[cfg(target_os = "windows")]
 fn probe_os_impl() -> Probed<OsInfo> {
-    if let Ok(out) = std::process::Command::new("cmd").args(["/C", "ver"]).output() {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(ver) = parse_windows_ver(&text) {
-                return Probed::Known(OsInfo { family: "windows".to_string(), version: ver });
-            }
+    if let Ok(out) = std::process::Command::new("cmd").args(["/C", "ver"]).output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(ver) = parse_windows_ver(&text) {
+            return Probed::Known(OsInfo { family: "windows".to_string(), version: ver });
         }
     }
     match run_powershell("[System.Environment]::OSVersion.Version.ToString()") {

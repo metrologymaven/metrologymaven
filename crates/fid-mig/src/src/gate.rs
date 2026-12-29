@@ -111,10 +111,10 @@ impl<R: Reader> GatedReader<'_, R> {
         blobs: Option<&mut dyn BlobSink>,
     ) -> Result<PreparedImport, MigrationImportError> {
         prepare_import(env, command, self, params, blobs).map_err(|e| {
-            if matches!(e, ImportError::Reader(IoError::Malformed { reason: REFUSED, .. })) {
-                if let Err(refusal) = self.admission() {
-                    return MigrationImportError::Refused(refusal);
-                }
+            if matches!(e, ImportError::Reader(IoError::Malformed { reason: REFUSED, .. }))
+                && let Err(refusal) = self.admission()
+            {
+                return MigrationImportError::Refused(refusal);
             }
             MigrationImportError::Envelope(Box::new(e))
         })

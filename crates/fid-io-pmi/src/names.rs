@@ -168,10 +168,10 @@ impl Class {
 fn kind_of(names: &[&Ident]) -> PmiKind {
     let mut kinds: Vec<PmiKind> = Vec::new();
     for n in names {
-        if let Some(k) = supported_kind(n.as_str()) {
-            if !kinds.contains(&k) {
-                kinds.push(k);
-            }
+        if let Some(k) = supported_kind(n.as_str())
+            && !kinds.contains(&k)
+        {
+            kinds.push(k);
         }
     }
     if kinds.len() > 1 {

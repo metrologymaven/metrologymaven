@@ -256,10 +256,10 @@ impl<'a, R: Read> Stream<'a, R> {
             }
             let resolved =
                 (uri == XSI_NS && a.name.local == "type").then(|| resolve_qname(el, a.value.raw())).flatten();
-            if let Some((u, _)) = &resolved {
-                if !u.is_empty() {
-                    used.insert(u.clone());
-                }
+            if let Some((u, _)) = &resolved
+                && !u.is_empty()
+            {
+                used.insert(u.clone());
             }
             xsi_types.push(resolved);
         }

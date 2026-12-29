@@ -705,10 +705,10 @@ impl<'a> FaceProjector<'a> {
     /// classification is repeated with the band half that distance: Inside or OnBoundary
     /// (the band then meets only a boundary that is not an edge, a pole) keep it.
     fn inside(&self, uv: [f64; 2], x: [f64; 3], tol: f64) -> Result<bool, FaceError> {
-        if let Some((va, side)) = self.nappe {
-            if (uv[1] - va) * side < -tol {
-                return Ok(false);
-            }
+        if let Some((va, side)) = self.nappe
+            && (uv[1] - va) * side < -tol
+        {
+            return Ok(false);
         }
         match classify_uv(&self.trim, uv[0], uv[1], tol) {
             Ok(TrimClass::Inside) => Ok(true),
@@ -733,14 +733,14 @@ impl<'a> FaceProjector<'a> {
         for e in &self.edges {
             if let Some(f) = self.edge_foot(e, x)? {
                 let d = norm3(sub3(f.foot, x))?;
-                if near.as_ref().map_or(true, |n| d < n.0) {
+                if near.as_ref().is_none_or(|n| d < n.0) {
                     near = Some((d, Some(f)));
                 }
             }
         }
         for (_, pt) in &self.vertices {
             let d = norm3(sub3(*pt, x))?;
-            if near.as_ref().map_or(true, |n| d <= n.0) {
+            if near.as_ref().is_none_or(|n| d <= n.0) {
                 near = Some((d, None));
             }
         }
@@ -979,10 +979,10 @@ impl<'a> FaceProjector<'a> {
         if !(tol.is_finite() && tol > 0.0) {
             return Err(FaceError::BadOptions);
         }
-        if let Some(m) = opts.max_distance {
-            if m.is_nan() || m < 0.0 {
-                return Err(FaceError::BadOptions);
-            }
+        if let Some(m) = opts.max_distance
+            && (m.is_nan() || m < 0.0)
+        {
+            return Err(FaceError::BadOptions);
         }
         let mut best: Option<Cand> = None;
         let offer = |best: &mut Option<Cand>, c: Cand| {
@@ -1022,7 +1022,7 @@ impl<'a> FaceProjector<'a> {
                     let foot = s.eval(uv[0], uv[1], 0).map_err(|_| FaceError::NonFinite)?.p;
                     let c = Cand { distance: norm3(sub3(foot, p))?, foot, uv: Some(uv), feat: Feat::Interior };
                     // Only a point that could win is classified.
-                    let could_win = best.as_ref().map_or(true, |b| c.better_than(b));
+                    let could_win = best.as_ref().is_none_or(|b| c.better_than(b));
                     if could_win && self.inside(uv, foot, tol)? {
                         offer(&mut best, c);
                     }
@@ -1030,10 +1030,10 @@ impl<'a> FaceProjector<'a> {
             }
             SurfRef::Nurbs(s) => {
                 let mut bound = best.as_ref().map_or(f64::INFINITY, |b| b.distance);
-                if let Some(m) = opts.max_distance {
-                    if m < bound {
-                        bound = m;
-                    }
+                if let Some(m) = opts.max_distance
+                    && m < bound
+                {
+                    bound = m;
                 }
                 if let Some(pt) = &self.patches {
                     let mut accept = |uv: [f64; 2], x: [f64; 3]| self.inside(uv, x, tol);

@@ -98,10 +98,10 @@ pub fn orient(a: [Shifted; 2], b: [Shifted; 2], q: [Shifted; 2]) -> Option<Order
     if !all.iter().all(Shifted::ok) {
         return None;
     }
-    if all.iter().all(|s| s.k == 0) {
-        if let Some(o) = filter([a[0].x, a[1].x], [b[0].x, b[1].x], [q[0].x, q[1].x]) {
-            return Some(o);
-        }
+    if all.iter().all(|s| s.k == 0)
+        && let Some(o) = filter([a[0].x, a[1].x], [b[0].x, b[1].x], [q[0].x, q[1].x])
+    {
+        return Some(o);
     }
     let e0 = least_exponent(&all);
     let [ax, ay, bx, by, qx, qy] = all.map(|s| big(s, e0));

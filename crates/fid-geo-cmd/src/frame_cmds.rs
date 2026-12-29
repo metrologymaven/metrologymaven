@@ -1208,10 +1208,10 @@ fn resolve_frame_target(frames: &FrameTree, target: &str) -> Result<FrameId, Geo
             return Ok(fid);
         }
     }
-    if let Ok(fid) = FrameId::parse(target) {
-        if frames.get(fid).is_some() {
-            return Ok(fid);
-        }
+    if let Ok(fid) = FrameId::parse(target)
+        && frames.get(fid).is_some()
+    {
+        return Ok(fid);
     }
     Err(GeoCmdError::UnknownFrame(kept(target)))
 }

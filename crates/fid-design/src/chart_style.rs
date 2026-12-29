@@ -81,14 +81,14 @@ fn string(value: &CValue) -> Option<&str> {
 fn catalogue(root: &Path, findings: &mut Vec<Finding>) -> Result<BTreeSet<String>, String> {
     let mut refs = BTreeSet::new();
     let Some(fields) = read(root, CATALOGUE_FILE, findings)? else { return Ok(refs) };
-    if fields.get("format").and_then(string) == Some(CATALOGUE_FORMAT) {
-        if let Some(CValue::Arr(items)) = fields.get("palettes") {
-            for id in items.iter().filter_map(string).filter(|s| parse_ref(s).is_some()) {
-                refs.insert(id.to_owned());
-            }
-            if !refs.is_empty() && refs.len() == items.len() {
-                return Ok(refs);
-            }
+    if fields.get("format").and_then(string) == Some(CATALOGUE_FORMAT)
+        && let Some(CValue::Arr(items)) = fields.get("palettes")
+    {
+        for id in items.iter().filter_map(string).filter(|s| parse_ref(s).is_some()) {
+            refs.insert(id.to_owned());
+        }
+        if !refs.is_empty() && refs.len() == items.len() {
+            return Ok(refs);
         }
     }
     findings.push(Finding::new(SCHEMA, CATALOGUE_FILE, "expected a catalogue of distinct versioned palette IDs"));

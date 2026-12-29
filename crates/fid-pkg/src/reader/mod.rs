@@ -353,38 +353,35 @@ impl<R: Read + Seek> PackageReader<R> {
         cross_check(&entries, &manifest)?;
 
         let stmt_idx = entries.binary_search_by(|e| e.name.as_str().cmp(STATEMENT_PATH)).ok();
-        if let Some(si) = stmt_idx {
-            if let Some(se) = entries.get(si) {
-                if se.usize <= BATCH_ENTRY_MAX && manifest_bytes.len() <= BATCH_ARENA_MAX {
-                    let mut stmt_buf = Vec::with_capacity(se.usize as usize);
-                    let (decoded_len, decoded_crc) =
-                        decode_entry_no_hash(&mut src, se, limits.max_ratio, &mut scratch, &mut |chunk| {
-                            stmt_buf.extend_from_slice(chunk);
-                            Ok(())
-                        })?;
-                    if decoded_len != se.usize {
-                        return Err(malformed(
-                            "length",
-                            format!("{}: {} bytes, {} declared", se.name, decoded_len, se.usize),
-                        ));
-                    }
-                    if decoded_crc != se.crc {
-                        return Err(malformed("crc", se.name.clone()));
-                    }
-                    let mut digests = [Digest::from_bytes([0; 32]); 2];
-                    sha256x4::hash_batch(&[&manifest_bytes, &stmt_buf], &mut digests);
-                    return Ok(PackageReader {
-                        src,
-                        limits,
-                        entries,
-                        manifest,
-                        manifest_bytes,
-                        manifest_sha256: digests[0],
-                        statement_sha256: Some(digests[1]),
-                        scratch,
-                    });
-                }
+        if let Some(si) = stmt_idx
+            && let Some(se) = entries.get(si)
+            && se.usize <= BATCH_ENTRY_MAX
+            && manifest_bytes.len() <= BATCH_ARENA_MAX
+        {
+            let mut stmt_buf = Vec::with_capacity(se.usize as usize);
+            let (decoded_len, decoded_crc) =
+                decode_entry_no_hash(&mut src, se, limits.max_ratio, &mut scratch, &mut |chunk| {
+                    stmt_buf.extend_from_slice(chunk);
+                    Ok(())
+                })?;
+            if decoded_len != se.usize {
+                return Err(malformed("length", format!("{}: {} bytes, {} declared", se.name, decoded_len, se.usize)));
             }
+            if decoded_crc != se.crc {
+                return Err(malformed("crc", se.name.clone()));
+            }
+            let mut digests = [Digest::from_bytes([0; 32]); 2];
+            sha256x4::hash_batch(&[&manifest_bytes, &stmt_buf], &mut digests);
+            return Ok(PackageReader {
+                src,
+                limits,
+                entries,
+                manifest,
+                manifest_bytes,
+                manifest_sha256: digests[0],
+                statement_sha256: Some(digests[1]),
+                scratch,
+            });
         }
 
         let manifest_sha256 = hash_bytes(&manifest_bytes);
@@ -676,12 +673,11 @@ impl<R: Read + Seek> PackageReader<R> {
 
             for (p, &sha) in pending.iter().zip(digests.iter()) {
                 let e = entries.get(p.entry_idx).ok_or_else(|| malformed("missing_member", "entry index"))?;
-                if let Some(mi) = p.listed_idx {
-                    if let Some(m) = manifest.members.get(mi) {
-                        if sha != m.sha256 {
-                            return Err(ReadError::mismatch(&e.name, "sha256"));
-                        }
-                    }
+                if let Some(mi) = p.listed_idx
+                    && let Some(m) = manifest.members.get(mi)
+                    && sha != m.sha256
+                {
+                    return Err(ReadError::mismatch(&e.name, "sha256"));
                 }
                 let pinned = match e.name.as_str() {
                     MANIFEST_PATH => Some(manifest_sha256),
@@ -895,7 +891,7 @@ fn read_end_records<R: Read + Seek>(src: &mut R, eocd_off: u64, e: [u8; 22]) -> 
         return Err(malformed("zip64_locator", "the zip64 locator names another disk"));
     }
     let rec_off = le64(&l, 8);
-    if rec_off.checked_add(56).map_or(true, |end| end > loc_off) {
+    if rec_off.checked_add(56).is_none_or(|end| end > loc_off) {
         return Err(malformed("zip64_record", "the zip64 end record is out of place"));
     }
     let mut r = [0u8; 56];
@@ -1119,10 +1115,10 @@ fn parse_central_stream<R: Read>(
 fn check_names(entries: &mut [Entry]) -> Result<(), ReadError> {
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     for pair in entries.windows(2) {
-        if let [a, b] = pair {
-            if a.name == b.name {
-                return Err(malformed("duplicate_entry", a.name.clone()));
-            }
+        if let [a, b] = pair
+            && a.name == b.name
+        {
+            return Err(malformed("duplicate_entry", a.name.clone()));
         }
     }
     let all_ascii_lower = entries.iter().all(|e| !e.name.bytes().any(|b| b >= 0x80 || b.is_ascii_uppercase()));
@@ -1173,10 +1169,10 @@ fn check_layout<R: Read + Seek>(src: &mut R, dir: &Directory, entries: &mut [Ent
     };
     order.sort_by_key(|&i| (entries.get(i).map_or(0, |e| e.offset), i));
     for pair in order.windows(2) {
-        if let [a, b] = pair {
-            if entries.get(*a).map(|e| e.offset) == entries.get(*b).map(|e| e.offset) {
-                return Err(malformed("overlap", "two entries share one local header"));
-            }
+        if let [a, b] = pair
+            && entries.get(*a).map(|e| e.offset) == entries.get(*b).map(|e| e.offset)
+        {
+            return Err(malformed("overlap", "two entries share one local header"));
         }
     }
     let mut expected: u64 = 0;

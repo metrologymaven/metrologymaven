@@ -693,10 +693,10 @@ pub fn check_envelope(
             entry.notes.push("revoked_after_claimed_signing".to_owned());
         }
         let ended = candidate.trusted.and_then(|k| k.not_after.as_ref());
-        if let (Some(na), Some(now)) = (ended, inputs.as_of) {
-            if na < now {
-                entry.notes.push("key_validity_ended_as_of".to_owned());
-            }
+        if let (Some(na), Some(now)) = (ended, inputs.as_of)
+            && na < now
+        {
+            entry.notes.push("key_validity_ended_as_of".to_owned());
         }
         out.push(finish(entry, status, detail));
     }

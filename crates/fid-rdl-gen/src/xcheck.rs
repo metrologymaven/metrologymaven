@@ -292,10 +292,10 @@ fn generator_tool_matches(oracle_id: &str, generator_id: &str) -> bool {
         return true;
     }
     // Also catch scoped generator IDs like `fid-rdl-gen:lsnull@p256d50`.
-    if let Some((prefix, _)) = generator_id.split_once(':') {
-        if oracle_id == prefix {
-            return true;
-        }
+    if let Some((prefix, _)) = generator_id.split_once(':')
+        && oracle_id == prefix
+    {
+        return true;
     }
     false
 }
@@ -553,15 +553,15 @@ pub fn finalize_rdl_datasets(
         };
         if let Some(rdl_cc) = cc.to_rdl_cross_check()? {
             let mut val = ds.to_value();
-            if let CValue::Obj(ref mut root) = val {
-                if let Some(CValue::Arr(ref mut arr)) = root.get_mut("cross_check") {
-                    let mut entry = BTreeMap::new();
-                    entry.insert("max_deviation_hex".to_string(), CValue::Str(rdl_cc.max_deviation_hex.to_wire()));
-                    entry.insert("oracle".to_string(), CValue::Str(rdl_cc.oracle));
-                    entry.insert("outcome".to_string(), CValue::Str(rdl_cc.outcome.as_str().to_string()));
-                    entry.insert("version".to_string(), CValue::Str(rdl_cc.version));
-                    arr.push(CValue::Obj(entry));
-                }
+            if let CValue::Obj(ref mut root) = val
+                && let Some(CValue::Arr(arr)) = root.get_mut("cross_check")
+            {
+                let mut entry = BTreeMap::new();
+                entry.insert("max_deviation_hex".to_string(), CValue::Str(rdl_cc.max_deviation_hex.to_wire()));
+                entry.insert("oracle".to_string(), CValue::Str(rdl_cc.oracle));
+                entry.insert("outcome".to_string(), CValue::Str(rdl_cc.outcome.as_str().to_string()));
+                entry.insert("version".to_string(), CValue::Str(rdl_cc.version));
+                arr.push(CValue::Obj(entry));
             }
             let rebuilt = RdlDataset::from_value(&val)
                 .map_err(|e| invalid(format!("failed to rebuild RdlDataset {}: {e}", ds.id())))?;

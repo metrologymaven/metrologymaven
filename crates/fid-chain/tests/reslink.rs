@@ -66,7 +66,7 @@ fn walk_segment_and_link(zip_path: &Path) -> (Option<u64>, Vec<LinkResult>) {
             first_failing = Some(index);
             break;
         };
-        let Value::Object(ref header) = header_val else {
+        let Value::Object(header) = header_val else {
             first_failing = Some(index);
             break;
         };

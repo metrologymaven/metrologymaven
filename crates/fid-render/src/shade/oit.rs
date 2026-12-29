@@ -20,10 +20,10 @@ impl Quality {
             Self::Report(n) if !(1..=64).contains(&n) => return None,
             q => q,
         };
-        if let Self::KBuffer(n) = q {
-            if pixels.saturating_mul(4 + 20 * u64::from(n)) > max_bytes {
-                return Some(Self::Weighted);
-            }
+        if let Self::KBuffer(n) = q
+            && pixels.saturating_mul(4 + 20 * u64::from(n)) > max_bytes
+        {
+            return Some(Self::Weighted);
         }
         Some(q)
     }

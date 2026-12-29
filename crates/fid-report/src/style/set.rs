@@ -207,10 +207,10 @@ pub fn from_template(backend: &dyn TemplateBackend, reference: TemplateRef) -> R
 /// a journal must supply the default from the time of the original edit.
 pub fn saved_style(backend: &dyn TemplateBackend, reference: TemplateRef) -> Result<Option<StyleSet>, Error> {
     for event in backend.template_events().map_err(|_| Error::NotFound)? {
-        if let TemplateEvent::Save { template, source: SaveSource::Style { data } } = event {
-            if template == reference {
-                return StyleSet::decode(&data).map(Some);
-            }
+        if let TemplateEvent::Save { template, source: SaveSource::Style { data } } = event
+            && template == reference
+        {
+            return StyleSet::decode(&data).map(Some);
         }
     }
     Ok(None)

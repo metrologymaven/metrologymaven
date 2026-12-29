@@ -265,10 +265,10 @@ fn reversed_face_has_the_other_material_side() {
     let mut script = body_script("cylinder");
     if let J::Obj(m) = &mut script {
         let faces = m.get_mut("faces").unwrap();
-        if let J::Arr(fs) = faces {
-            if let J::Obj(f) = &mut fs[0] {
-                f.insert("sense".into(), J::Str("reversed".into()));
-            }
+        if let J::Arr(fs) = faces
+            && let J::Obj(f) = &mut fs[0]
+        {
+            f.insert("sense".into(), J::Str("reversed".into()));
         }
     }
     let b = common::builder(&script).build().unwrap();
@@ -584,19 +584,18 @@ fn degenerate_centre_skips_every_candidate() {
         }
         if let Some(J::Arr(es)) = m.get_mut("edges") {
             for e in es {
-                if let J::Obj(e) = e {
-                    if let Some(J::Obj(c)) = e.get_mut("curve") {
-                        c.insert("ctrl".into(), J::Arr(vec![pt(), pt()]));
-                    }
+                if let J::Obj(e) = e
+                    && let Some(J::Obj(c)) = e.get_mut("curve")
+                {
+                    c.insert("ctrl".into(), J::Arr(vec![pt(), pt()]));
                 }
             }
         }
-        if let Some(J::Arr(fs)) = m.get_mut("faces") {
-            if let J::Obj(f) = &mut fs[0] {
-                if let Some(J::Obj(s)) = f.get_mut("surface") {
-                    s.insert("ctrl".into(), J::Arr(vec![pt(), pt(), pt(), pt()]));
-                }
-            }
+        if let Some(J::Arr(fs)) = m.get_mut("faces")
+            && let J::Obj(f) = &mut fs[0]
+            && let Some(J::Obj(s)) = f.get_mut("surface")
+        {
+            s.insert("ctrl".into(), J::Arr(vec![pt(), pt(), pt(), pt()]));
         }
     }
     let b = common::builder(&script).build().unwrap();
@@ -632,12 +631,11 @@ fn even_grid_reports_the_centre_tie() {
 #[test]
 fn edge_outside_its_curve_domain_is_refused() {
     let mut script = body_script("plane");
-    if let J::Obj(m) = &mut script {
-        if let Some(J::Arr(es)) = m.get_mut("edges") {
-            if let J::Obj(e) = &mut es[0] {
-                e.insert("range".into(), J::Arr(vec![J::Num(0.0), J::Num(2.0)]));
-            }
-        }
+    if let J::Obj(m) = &mut script
+        && let Some(J::Arr(es)) = m.get_mut("edges")
+        && let J::Obj(e) = &mut es[0]
+    {
+        e.insert("range".into(), J::Arr(vec![J::Num(0.0), J::Num(2.0)]));
     }
     let b = common::builder(&script).build().unwrap();
     let ei = edge_ix(&b, "e.plane.0");
@@ -656,12 +654,11 @@ fn edge_outside_its_curve_domain_is_refused() {
 #[test]
 fn boundary_edge_without_curve_is_refused() {
     let mut script = body_script("plane");
-    if let J::Obj(m) = &mut script {
-        if let Some(J::Arr(es)) = m.get_mut("edges") {
-            if let J::Obj(e) = &mut es[1] {
-                e.insert("curve".into(), J::Null);
-            }
-        }
+    if let J::Obj(m) = &mut script
+        && let Some(J::Arr(es)) = m.get_mut("edges")
+        && let J::Obj(e) = &mut es[1]
+    {
+        e.insert("curve".into(), J::Null);
     }
     let b = common::builder(&script).build().unwrap();
     let f = face_ix(&b, "f.plane");
@@ -678,28 +675,27 @@ fn undecidable_trim_is_refused() {
     if let J::Obj(m) = &mut script {
         // Coedge 1 loses its imported pcurve and its edge is moved 1 mm off the surface, so
         // PCURVE cannot derive one.
-        if let Some(J::Arr(cs)) = m.get_mut("coedges") {
-            if let J::Obj(c) = &mut cs[1] {
-                c.insert("pcurve".into(), J::Null);
-            }
+        if let Some(J::Arr(cs)) = m.get_mut("coedges")
+            && let J::Obj(c) = &mut cs[1]
+        {
+            c.insert("pcurve".into(), J::Null);
         }
         let z = expected().get("faces").get("f.plane").get("axis").v3();
-        if let Some(J::Arr(es)) = m.get_mut("edges") {
-            if let J::Obj(e) = &mut es[1] {
-                if let Some(J::Obj(c)) = e.get_mut("curve") {
-                    let moved: Vec<J> = c
-                        .get("ctrl")
-                        .unwrap()
-                        .arr()
-                        .iter()
-                        .map(|p| {
-                            let q = p.v3();
-                            J::Arr((0..3).map(|k| J::Num(q[k] + 1e-3 * z[k])).collect())
-                        })
-                        .collect();
-                    c.insert("ctrl".into(), J::Arr(moved));
-                }
-            }
+        if let Some(J::Arr(es)) = m.get_mut("edges")
+            && let J::Obj(e) = &mut es[1]
+            && let Some(J::Obj(c)) = e.get_mut("curve")
+        {
+            let moved: Vec<J> = c
+                .get("ctrl")
+                .unwrap()
+                .arr()
+                .iter()
+                .map(|p| {
+                    let q = p.v3();
+                    J::Arr((0..3).map(|k| J::Num(q[k] + 1e-3 * z[k])).collect())
+                })
+                .collect();
+            c.insert("ctrl".into(), J::Arr(moved));
         }
     }
     let b = common::builder(&script).build().unwrap();

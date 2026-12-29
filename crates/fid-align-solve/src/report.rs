@@ -437,19 +437,19 @@ impl ReportBuilder {
         if !entry.residual_m.is_finite() {
             return Err(ReportError::NanResidual { index });
         }
-        if let Some(v) = entry.vector_m {
-            if v.iter().any(|c| !c.is_finite()) {
-                return Err(ReportError::NanResidual { index });
-            }
+        if let Some(v) = entry.vector_m
+            && v.iter().any(|c| !c.is_finite())
+        {
+            return Err(ReportError::NanResidual { index });
         }
         let has_weight = entry.weight.is_some();
         if self.weighted.is_some_and(|w| w != has_weight) {
             return Err(ReportError::MixedWeights { index });
         }
-        if let Some(w) = entry.weight {
-            if !(w.is_finite() && w > 0.0) {
-                return Err(ReportError::BadWeight { index });
-            }
+        if let Some(w) = entry.weight
+            && !(w.is_finite() && w > 0.0)
+        {
+            return Err(ReportError::BadWeight { index });
         }
         // The reason's number, and the name to add when it is new.
         let (reason, new_name) = match disposition {
@@ -519,10 +519,10 @@ impl ReportBuilder {
         if self.weighted.is_some_and(|w| w != has_weight) {
             return Err(ReportError::MixedWeights { index });
         }
-        if let Some(w) = weight {
-            if !(w.is_finite() && w > 0.0) {
-                return Err(ReportError::BadWeight { index });
-            }
+        if let Some(w) = weight
+            && !(w.is_finite() && w > 0.0)
+        {
+            return Err(ReportError::BadWeight { index });
         }
         let c = &mut self.cols;
         if c.inputs.len() == c.inputs.capacity() {

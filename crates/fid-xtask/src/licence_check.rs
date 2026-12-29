@@ -438,10 +438,10 @@ pub enum EvalOutcome {
 pub fn eval_spdx(expr: &SpdxExpr, allow: &Allowlist) -> EvalOutcome {
     match expr {
         SpdxExpr::Simple { id, plus, exception } => {
-            if let Some(exc) = exception {
-                if !allow.allows_exception(exc) {
-                    return EvalOutcome::DeniedException(exc.clone());
-                }
+            if let Some(exc) = exception
+                && !allow.allows_exception(exc)
+            {
+                return EvalOutcome::DeniedException(exc.clone());
             }
             if allow.allows_licence(id, *plus) {
                 EvalOutcome::Allowed
@@ -560,12 +560,12 @@ fn resolve_licence_file(pkg: &MetaPackage, lf: &str, root: &Path, metadata_dir: 
     if p.is_absolute() {
         return p.to_path_buf();
     }
-    if let Some(mp) = &pkg.manifest_path {
-        if let Some(parent) = Path::new(mp).parent() {
-            let candidate = parent.join(p);
-            if candidate.is_file() {
-                return candidate;
-            }
+    if let Some(mp) = &pkg.manifest_path
+        && let Some(parent) = Path::new(mp).parent()
+    {
+        let candidate = parent.join(p);
+        if candidate.is_file() {
+            return candidate;
         }
     }
     let under_meta = metadata_dir.join(p);

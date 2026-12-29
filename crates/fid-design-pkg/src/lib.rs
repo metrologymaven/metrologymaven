@@ -369,15 +369,13 @@ impl Package {
             if !seen.insert(cur.clone()) {
                 return Err(ResolveError::Cycle(cur));
             }
-            if follow_deprecations {
-                if let Some(d) = self.deprecations.get(&cur) {
-                    let Some(r) = &d.replacement else {
-                        return Err(ResolveError::NoReplacement(cur));
-                    };
-                    warnings.push(Warning::DeprecatedName { name: cur.clone(), replacement: r.clone() });
-                    cur = r.clone();
-                    continue;
-                }
+            if follow_deprecations && let Some(d) = self.deprecations.get(&cur) {
+                let Some(r) = &d.replacement else {
+                    return Err(ResolveError::NoReplacement(cur));
+                };
+                warnings.push(Warning::DeprecatedName { name: cur.clone(), replacement: r.clone() });
+                cur = r.clone();
+                continue;
             }
             let Some(t) = self.tokens.get(&cur) else {
                 return Err(ResolveError::Unknown(cur));
@@ -427,10 +425,10 @@ impl Package {
 
     fn check_aliases(&self, f: &mut Vec<Finding>) {
         for t in self.tokens.values() {
-            if t.alias().is_some() {
-                if let Err(e) = self.resolve_chain(&t.name, false) {
-                    f.push(Finding::new(Code::AliasUnresolved, &t.name, e.to_string()));
-                }
+            if t.alias().is_some()
+                && let Err(e) = self.resolve_chain(&t.name, false)
+            {
+                f.push(Finding::new(Code::AliasUnresolved, &t.name, e.to_string()));
             }
             for r in &t.nested_refs {
                 if !self.tokens.contains_key(r) {
@@ -465,14 +463,10 @@ impl Package {
                     ),
                 ));
             }
-            if let Some(v) = self.version() {
-                if d.since > v {
-                    f.push(Finding::new(
-                        Code::Schema,
-                        &d.name,
-                        format!("since {} is later than the package {v}", d.since),
-                    ));
-                }
+            if let Some(v) = self.version()
+                && d.since > v
+            {
+                f.push(Finding::new(Code::Schema, &d.name, format!("since {} is later than the package {v}", d.since)));
             }
         }
     }
