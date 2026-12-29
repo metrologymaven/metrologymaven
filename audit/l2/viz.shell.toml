@@ -1,0 +1,20 @@
+schema_version = 1
+subsystem = "VIZ.SHELL"
+source_tree_sha = "sha256:90e345e2ad42efe74540f050a2f716e2bf0609899763175ec3f9addd4b0310b5"
+depth_grade = "L3"
+author_model = "prior-wave-builders"
+reviewer_model = "antigravity-independent-audit"
+evidence_paths = [
+    "crates/fid-shell/src/lib.rs",
+    "crates/fid-desktop-host/src/cli.rs",
+    "crates/fid-desktop/src/main.rs",
+]
+verify_commands = [
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "info", "--json"],
+]
+switching_blockers = [
+    "CRITICAL (W1-M1): fid-desktop is currently a headless CLI/REPL/PNG renderer with NO live interactive native OS window (unblocked by D-073 §3).",
+    "CRITICAL (W1-M2): Needs 1-click 4K screenshot, MP4/GIF turntable/section video recorder, self-contained interactive 3D HTML report, and 1-click feedback packager.",
+    "fid-view-cmd and fid-capture are still unwired orphan crates.",
+]
+notes = "Honestly capped at L3 despite strong headless DockHost/themes/AccessKit/PNG plumbing because a consumer cannot yet open an interactive native desktop window."

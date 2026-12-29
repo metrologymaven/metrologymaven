@@ -1,0 +1,44 @@
+{
+  "all_passed": true,
+  "commands": [
+    {
+      "argv": [
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "fid-slice",
+        "--",
+        "--balloon",
+        "fixtures/slice/sample-drawing.pdf",
+        "--json"
+      ],
+      "elapsed_ms": 367,
+      "exit_code": 0,
+      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_sha256": "sha256:e3dbe2ef1e71a04a3849649e7b9240a4b6e7bacc5b7b04ab0ad404751acf0a9c",
+      "timed_out": false
+    },
+    {
+      "argv": [
+        "python3",
+        "-c",
+        "import shutil, subprocess, sys; shutil.rmtree('target/factory-smoke/rpt-balloon', ignore_errors=True); sys.exit(subprocess.call(['cargo', 'run', '-q', '-p', 'fid-slice', '--', '--balloon-demo', '--out', 'target/factory-smoke/rpt-balloon', '--json']))"
+      ],
+      "elapsed_ms": 441,
+      "exit_code": 0,
+      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout_sha256": "sha256:ea60914e7d360ff11ed24562e3ca52e26d640ab2b09fa1ee8cd6724c02fa251a",
+      "timed_out": false
+    }
+  ],
+  "evidence_digests": {
+    "crates/fid-slice/src/balloon.rs": "sha256:ee3c33902dd87357cc2eb55f05d436f38b37ed6542134fa17193109b26f186d6",
+    "crates/fid-slice/src/main.rs": "sha256:ef3a4147112ca183cdc49b6bc26c988e4397256e621ec7132279a2ce2ced0a6a",
+    "fixtures/slice/sample-drawing.pdf": "sha256:339708fc3de71bb6bbb08f57e830224ad7cf4f29b09bdfdf1af2304d4293ae8d"
+  },
+  "receipt_digest": "sha256:e7a50eb8ca1a89d34c82038d403fbe5772586dea84b0e2840339e205de017811",
+  "schema_version": 1,
+  "source_tree_sha": "sha256:4f5cf74fda2f1b0040d5726b8676fa03d759073b45f9c7367719476717dacb72",
+  "subsystem": "RPT.BALLOON"
+}

@@ -1,0 +1,22 @@
+schema_version = 1
+subsystem = "IO.CAD"
+source_tree_sha = "sha256:49b6d97b48b9cc26e1aa19754c1e4fa351db78d603edbfdf244550f83d158ef8"
+depth_grade = "L4"
+author_model = "prior-wave-builders"
+reviewer_model = "antigravity-independent-audit"
+evidence_paths = [
+    "crates/fid-desktop-host/src/ingest.rs",
+    "crates/fid-io-step/src/lib.rs",
+    "crates/fid-io-pmi/src/lib.rs",
+    "fixtures/io/cad/pmi/read/flatness_semantic.stp",
+    "fixtures/io/cad/step/geom/rational_bspline.stp",
+]
+verify_commands = [
+    ["cargo", "test", "-q", "-p", "fid-io-pmi"],
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "inspect", "--input", "fixtures/io/cad/pmi/read/flatness_semantic.stp", "--out", "target/factory-smoke/io-cad-stp", "--json"],
+]
+switching_blockers = [
+    "Must survive 20 ugly real-world CATIA/NX/SolidWorks trimmed-NURBS STEP AP242 assemblies (D-073 §5 / W1-M3) before L5.",
+    "fid-io-iges and fid-io-cad-ext exist as quarantined orphans and are not yet wired into fid-desktop-host.",
+]
+notes = "Verified STEP AP242 + semantic PMI ingest -> PMI plan -> QIF 3.0 -> 5-member verified Result Package end-to-end via fid-desktop inspect."

@@ -1,0 +1,20 @@
+schema_version = 1
+subsystem = "RPT.BALLOON"
+source_tree_sha = "sha256:4f5cf74fda2f1b0040d5726b8676fa03d759073b45f9c7367719476717dacb72"
+depth_grade = "L4"
+author_model = "prior-wave-builders"
+reviewer_model = "antigravity-independent-audit"
+evidence_paths = [
+    "crates/fid-slice/src/balloon.rs",
+    "crates/fid-slice/src/main.rs",
+    "fixtures/slice/sample-drawing.pdf",
+]
+verify_commands = [
+    ["cargo", "run", "-q", "-p", "fid-slice", "--", "--balloon", "fixtures/slice/sample-drawing.pdf", "--json"],
+    ["python3", "-c", "import shutil, subprocess, sys; shutil.rmtree('target/factory-smoke/rpt-balloon', ignore_errors=True); sys.exit(subprocess.call(['cargo', 'run', '-q', '-p', 'fid-slice', '--', '--balloon-demo', '--out', 'target/factory-smoke/rpt-balloon', '--json']))"],
+]
+switching_blockers = [
+    "Needs interactive GUI/Web click-to-correct balloon overlay and scanned/raster OCR fallback for messy multi-page shop-floor PDFs (W1-M5).",
+    "fid-fcf-verify is still an unwired orphan crate and should be wired into the ballooning verifier.",
+]
+notes = "Verified vector 2D PDF parsing, H2 human-in-the-loop proposal listing, ballooned.pdf export, and form3-starter.csv export end-to-end via fid-slice."

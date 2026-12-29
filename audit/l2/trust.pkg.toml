@@ -1,0 +1,20 @@
+schema_version = 1
+subsystem = "TRUST.PKG"
+source_tree_sha = "sha256:60e656249a418710993a5c106b8c754309242891a2a302d02dcba469a35fd28b"
+depth_grade = "L4"
+author_model = "prior-wave-builders"
+reviewer_model = "antigravity-independent-audit"
+evidence_paths = [
+    "crates/fid-pkg/src/lib.rs",
+    "crates/fid-desktop-host/src/session.rs",
+    "crates/fid-slice/src/main.rs",
+]
+verify_commands = [
+    ["cargo", "test", "-q", "-p", "fid-pkg"],
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "inspect", "--demo", "--out", "target/factory-smoke/trust-pkg", "--json"],
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "verify", "target/factory-smoke/trust-pkg/result-package.zip", "--json"],
+]
+switching_blockers = [
+    "Needs interactive drag-and-drop browser/desktop verification UI so external customers can inspect tamper-evident packages in 5 seconds (W1-M1/W1-M2).",
+]
+notes = "Verified deterministic D0 ZIP Result Package creation and fail-closed verification end-to-end through both fid-desktop and fid-pkg tests."
