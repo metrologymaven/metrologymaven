@@ -832,17 +832,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fid-ct-voxel"
-version = "0.0.1"
-dependencies = [
- "fid-fit",
- "fid-geo-types",
- "fid-kci",
- "fid-num",
- "fid-types",
-]
-
-[[package]]
 name = "fid-ctrl"
 version = "0.0.1"
 dependencies = [
@@ -1319,19 +1308,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fid-hal-ipp-dme"
-version = "0.0.1"
-dependencies = [
- "fid-canon",
- "fid-fit",
- "fid-hal-idl",
- "fid-kci",
- "fid-pkg",
- "fid-types",
- "fid-uuid",
-]
-
-[[package]]
 name = "fid-hal-runtime"
 version = "0.0.1"
 dependencies = [
@@ -1343,20 +1319,6 @@ dependencies = [
  "fid-testkit",
  "fid-types",
  "fid-uuid",
-]
-
-[[package]]
-name = "fid-hal-telemetry"
-version = "0.0.1"
-dependencies = [
- "fid-canon",
- "fid-hal-idl",
- "fid-io-reg",
- "fid-kci",
- "fid-pkg",
- "fid-types",
- "fid-uuid",
- "fid-xml",
 ]
 
 [[package]]
@@ -1430,19 +1392,6 @@ dependencies = [
  "fid-xml",
  "sha2 0.10.9",
  "toml",
-]
-
-[[package]]
-name = "fid-io-ct"
-version = "0.0.1"
-dependencies = [
- "fid-canon",
- "fid-ct-voxel",
- "fid-fit",
- "fid-geo-types",
- "fid-io-reg",
- "fid-kci",
- "fid-types",
 ]
 
 [[package]]
@@ -2591,13 +2540,6 @@ dependencies = [
  "fid-num",
  "fid-testkit",
  "fid-types",
-]
-
-[[package]]
-name = "fid-spike-ui"
-version = "0.0.1"
-dependencies = [
- "fid-hal-idl",
 ]
 
 [[package]]
