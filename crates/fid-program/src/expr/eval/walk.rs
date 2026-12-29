@@ -321,11 +321,17 @@ impl Ctx<'_> {
                 (BinaryOp::Mul, None, None) => Some(None),
                 _ => None,
             };
-            if let (BinaryOp::Mul, Some(u), Some(v)) = (op, ux, uy)
-                && let Some((unit, shift)) = self.unit_product(u, v)?
-            {
-                let d = x.mul_shift(&y, shift).map_err(dec_fail)?;
-                return Ok(Value::of_dec(d, unit));
+            if let (BinaryOp::Mul, Some(u), Some(v)) = (op, ux, uy) {
+                if let Some((unit, shift)) = self.unit_product(u, v)? {
+                    let d = x.mul_shift(&y, shift).map_err(dec_fail)?;
+                    return Ok(Value::of_dec(d, unit));
+                }
+                // Even when the catalogue cannot represent the squared unit, the
+                // authored same-unit product must satisfy the exact decimal limit
+                // before crossing into the SI representation.
+                if u == v {
+                    x.mul(&y).map_err(dec_fail)?;
+                }
             }
             if let Some(unit) = unit {
                 let d = match op {

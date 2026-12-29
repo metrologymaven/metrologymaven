@@ -3,6 +3,7 @@
 //! their spec rules, the checker's own part from an independent Python model of its rules);
 //! nothing here derives an expected value from this crate. The extra cases below are
 //! hand-labelled from the rules of spec/auto/prog/check/NODE.md.
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus::error::BusError;

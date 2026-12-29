@@ -68,6 +68,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
+use core::num::NonZeroU64;
 
 use crate::bigint::Big;
 
@@ -87,7 +88,8 @@ pub const PI_256_SHIFT: u32 = 254;
 /// A written exponent saturates here (far beyond any finite or non-zero result).
 const EXP_SATURATE: i64 = 1_000_000_000;
 /// Leading-digit positions outside this range overflow (above) or round to zero (below), for
-/// every unit: factors lie in [1e-9, 1], so `10^331 * 1e-9 > 2^1024` and `10^-345 < 2^-1075`.
+/// every unit, including catalogue factors in (1e-20, 1e20). At the cutoffs even the
+/// smallest product exceeds 1e311 or the largest is below 1e-325 respectively.
 const LEAD_MAX: i64 = 330;
 const LEAD_MIN: i64 = -345;
 
@@ -430,6 +432,29 @@ fn to_u32(v: i64) -> Result<u32, UnitsError> {
 /// Converts authored `text` in `unit` to the SI value with one rounding, without keeping the
 /// text. Same rules and errors as [`AuthoredQuantity::parse`].
 pub fn to_si(text: &str, unit: Unit) -> Result<f64, UnitsError> {
+    convert(text, factor(unit))
+}
+
+/// Convert a catalogue decimal by the exact positive ratio times optional Π.
+/// Accepting the ratio keeps the registry above the kernel and permits arbitrary
+/// dimensions without introducing a second rounding. Zero follows the sign of the input.
+pub fn to_si_with_factor(
+    text: &str,
+    numerator: NonZeroU64,
+    denominator: NonZeroU64,
+    times_pi: bool,
+) -> Result<f64, UnitsError> {
+    let mut num = Big::from_u64(numerator.get());
+    let den = Big::from_u64(denominator.get());
+    let mut b = 0;
+    if times_pi {
+        num = num.mul(&Big::from_limbs(&PI_256));
+        b = -i64::from(PI_256_SHIFT);
+    }
+    convert(text, Factor { num, den, b })
+}
+
+fn convert(text: &str, f: Factor) -> Result<f64, UnitsError> {
     let d = parse_decimal(text)?;
     if d.coeff.is_zero() {
         return Ok(signed_zero(d.neg));
@@ -442,9 +467,8 @@ pub fn to_si(text: &str, unit: Unit) -> Result<f64, UnitsError> {
     if lead < LEAD_MIN {
         return Ok(signed_zero(d.neg));
     }
-    // Here k is in [-385, 330]: N = c * 10^max(k,0) * num < 2^133 * 2^1097 * 2^256 = 2^1486 and
-    // D = 10^max(-k,0) * den < 2^1279 * 2^30 = 2^1309 (den is at most 10^9 < 2^30, for nm).
-    let f = factor(unit);
+    // k in [-385, 330]. With a u64 ratio and optional Π, N < 2^(133+1097+64+256),
+    // D < 2^(1279+64), both within the 2304-bit capacity.
     let mut n = d.coeff;
     let mut den = f.den;
     if d.exp10 >= 0 {
@@ -459,7 +483,7 @@ pub fn to_si(text: &str, unit: Unit) -> Result<f64, UnitsError> {
 ///
 /// Capacity: with `e = floor(log2 v)` and the unit in the last place `2^u`, `u = max(e - 52,
 /// -1074)`, the scaled operands satisfy `n' / d' < 2^53`. When `n` is shifted, `n' < 2^54 *
-/// d < 2^1363`; when `d` is shifted, `d' <= n / 2^52 < 2^1434`; the remainder is below `d'`.
+/// d < 2^1397`; when `d` is shifted, `d' <= n / 2^52 < 2^1498`; the remainder is below `d'`.
 fn round_rational(neg: bool, n: &Big, d: &Big, b: i64) -> Result<f64, UnitsError> {
     if n.overflowed() || d.overflowed() || d.is_zero() {
         return Err(UnitsError::Capacity);
@@ -591,6 +615,27 @@ mod tests {
     use super::*;
 
     const MM: Unit = Unit::Length(LengthUnit::Mm);
+
+    #[test]
+    fn catalogue_ratios_round_once() {
+        let one = NonZeroU64::MIN;
+        let max = NonZeroU64::MAX;
+        for text in ["0", "-0", "1e-321", "-1.23456789", "180", "1e310", "1e333"] {
+            for (unit, denominator, pi) in [(MM, 1000, false), (Unit::Angle(AngleUnit::Deg), 180, true)] {
+                let ratio = to_si_with_factor(text, one, NonZeroU64::new(denominator).unwrap(), pi);
+                assert_eq!(ratio.map(f64::to_bits), to_si(text, unit).map(f64::to_bits));
+            }
+        }
+        // Both endpoints of the wider catalogue range can return finite nonzero results.
+        assert!(to_si_with_factor("1e327", one, max, false).unwrap().is_normal());
+        assert!(to_si_with_factor("1e-343", max, one, true).unwrap().is_subnormal());
+        assert_eq!(to_si_with_factor("-1e-346", max, one, true).unwrap().to_bits(), 1 << 63);
+        assert_eq!(to_si_with_factor("1e331", one, max, false), Err(UnitsError::Overflow));
+        // Integer midpoints above 2^53 round both down and up to the even significand.
+        for (input, output) in [("9007199254740993", 9007199254740992.0), ("9007199254740995", 9007199254740996.0)] {
+            assert_eq!(to_si_with_factor(input, max, max, false), Ok(output));
+        }
+    }
 
     #[test]
     fn grammar() {

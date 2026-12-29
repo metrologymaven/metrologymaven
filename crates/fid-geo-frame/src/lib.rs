@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Coordinate frames, transforms and units for Metrology Maven (spec node `GEO.FRAME`).
 //!
 //! Pure Rust, `f64`, no I/O, no `unsafe`, kernel graph (KNP-1, CONSTITUTION §4). Modules land

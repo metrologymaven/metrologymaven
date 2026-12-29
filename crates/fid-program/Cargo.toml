@@ -12,11 +12,6 @@ fid-canon = { path = "../fid-canon" }
 # Quantity kinds and units (AUTO.PROG.FAMILY): the registry's QuantityCatalogue facade and EntityType.
 fid-registry = { path = "../fid-registry" }
 fid-types = { path = "../fid-types" }
-# AUTO.PROG.CHECK validates literal arguments with the bus's own JSON Schema validator and
-# quantity-literal normalisation (`fid_bus::validate::Compiled`, `fid_bus::unit`), so the static
-# check refuses what the bus would refuse at run time. Layer engine, below services; already in
-# the lock (no new crate).
-fid-bus = { path = "../fid-bus" }
 # AUTO.PROG.EXPR.EVAL: exact comparison of an f64 against a decimal (`kdec::cmp`,
 # KRN.NUM.KDEC) and the transcendental, sqrt and total-order functions (`fid_num::f`,
 # KRN.NUM.FN). Layer num; already in the lock.
@@ -25,6 +20,15 @@ fid-num = { path = "../fid-num" }
 # of a real with a decimal in an angle unit; also the family decimal cross-check in
 # tests/family.rs. Layer kernel; already in the lock (was a dev-dependency).
 fid-geo-frame = { path = "../fid-geo-frame" }
+
+# Only the static command checker needs the native bus + SQLite. The evaluator and
+# the other pure modules are also available to WASI guests.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# AUTO.PROG.CHECK validates literal arguments with the bus's own JSON Schema validator and
+# quantity-literal normalisation (`fid_bus::validate::Compiled`, `fid_bus::unit`), so the static
+# check refuses what the bus would refuse at run time. Layer engine, below services; already in
+# the lock (no new crate).
+fid-bus = { path = "../fid-bus" }
 
 [dev-dependencies]
 # Test-only: counting global allocator for the peak-memory test (tests/alloc_peak.rs).

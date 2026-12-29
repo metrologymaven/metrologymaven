@@ -12,21 +12,16 @@ use fid_program::{parse_expr, Kind, RecordType, Span, Type};
 use fid_registry::{Catalogue, QuantityCatalogue};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn table() -> BTreeMap<String, CValue> {
-    let v = parse(&std::fs::read(root().join("fixtures/program/eval/cases.json")).unwrap()).unwrap();
+    let v = parse(include_bytes!("../../../fixtures/program/eval/cases.json")).unwrap();
     let CValue::Obj(m) = v else { panic!("cases.json root") };
     m
 }
 
 fn catalogue() -> Catalogue {
-    Catalogue::from_json(&std::fs::read(root().join("fixtures/program/types/catalogue.json")).unwrap()).unwrap()
+    Catalogue::from_json(include_bytes!("../../../fixtures/program/types/catalogue.json")).unwrap()
 }
 
 fn field(v: &CValue, key: &str) -> CValue {
@@ -357,7 +352,6 @@ fn lint(name: &str, src: &str) -> Vec<String> {
         "Self",
         "std",
         "core",
-        "fid_bus",
         "fid_canon",
         "fid_geo_frame",
         "fid_num",
@@ -393,8 +387,7 @@ fn lint(name: &str, src: &str) -> Vec<String> {
         "std::fmt",
         "std::error::Error",
         "core::cmp",
-        "fid_bus::unit::{normalise, AuthoredLiteral}",
-        "fid_geo_frame::units::{PI_256, PI_256_SHIFT}",
+        "fid_geo_frame::units::{to_si_with_factor, PI_256, PI_256_SHIFT}",
         "fid_num::kdec",
         "fid_num::f",
         "fid_num::NumError",
@@ -437,18 +430,8 @@ fn lint(name: &str, src: &str) -> Vec<String> {
                 if is_mod || path.starts_with("super::super") {
                     problems.push(format!("{name}: path {path}"));
                 }
-            } else if [
-                "std",
-                "core",
-                "crate",
-                "fid_bus",
-                "fid_geo_frame",
-                "fid_num",
-                "fid_canon",
-                "fid_registry",
-                "fid_types",
-            ]
-            .contains(&word.as_str())
+            } else if ["std", "core", "crate", "fid_geo_frame", "fid_num", "fid_canon", "fid_registry", "fid_types"]
+                .contains(&word.as_str())
                 && !allowed_paths.iter().any(|p| path.starts_with(p))
             {
                 problems.push(format!("{name}: path {path}"));
@@ -461,22 +444,28 @@ fn lint(name: &str, src: &str) -> Vec<String> {
 }
 
 /// AC-5 (REQ-007): module `expr::eval` uses only an allowlist of paths: no I/O, time,
-/// environment, process, thread, network, randomness or bus API (only the pure
-/// `fid_bus::unit` conversion), no crate module outside `expr::{syntax, types}`, no macro
+/// environment, process, thread, network, randomness or bus API,
+/// no crate module outside `expr::{syntax, types}`, no macro
 /// that reads the build environment or prints, no `#[path]`, no `use` rename.
 #[test]
 fn ac5_eval_module_is_pure() {
-    let dir = root().join("crates/fid-program/src/expr/eval");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-    files.sort();
-    assert_eq!(
-        files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>(),
-        ["dec.rs", "func.rs", "mod.rs", "num.rs", "walk.rs"],
-        "a new file in expr::eval must be added to this lint"
-    );
-    for f in &files {
-        let name = f.file_name().unwrap().to_string_lossy().into_owned();
-        let problems = lint(&name, &std::fs::read_to_string(f).unwrap());
+    let sources = [
+        ("dec.rs", include_str!("../src/expr/eval/dec.rs")),
+        ("func.rs", include_str!("../src/expr/eval/func.rs")),
+        ("mod.rs", include_str!("../src/expr/eval/mod.rs")),
+        ("num.rs", include_str!("../src/expr/eval/num.rs")),
+        ("walk.rs", include_str!("../src/expr/eval/walk.rs")),
+    ];
+    // WASI guests can check the very same source without a preopened directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/expr/eval");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        assert_eq!(files, sources.map(|(name, _)| name), "a new file in expr::eval must be added to this lint");
+    }
+    for (name, src) in sources {
+        let problems = lint(name, src);
         assert!(problems.is_empty(), "{problems:?}");
     }
 }
@@ -488,6 +477,7 @@ fn ac5_lint_catches_evasions() {
     assert_eq!(lint("walk.rs", clean), Vec::<String>::new());
     let evasions = [
         ("whitespace around ::", "walk.rs", "fn a() { let _ = std :: fs :: read(\"x\"); }"),
+        ("bus conversion", "num.rs", "use fid_bus::unit::{normalise, AuthoredLiteral};"),
         ("leading ::", "walk.rs", "fn a() { let _ = ::std::fs::read(\"x\"); }"),
         ("#[path]", "walk.rs", "#[path = \"../../check.rs\"]\nmod c;"),
         ("use rename", "walk.rs", "use std as f;\nfn a() { let _ = f::fs::read(\"x\"); }"),
@@ -630,4 +620,40 @@ fn deterministic() {
     let a = bytes(&run(src, &Env::new(), &cat).unwrap().to_value());
     let b = bytes(&run(src, &Env::new(), &cat).unwrap().to_value());
     assert_eq!(a, b);
+}
+
+/// Cross-check the engine's catalogue conversion against the native bus, including
+/// non-geometry units, exponents near underflow, and decimals that expose double rounding.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn catalogue_conversion_agrees_with_bus() {
+    use fid_bus::unit::{normalise, AuthoredLiteral};
+    let cat = catalogue();
+    for (u, kind) in [("mm", "length"), ("in", "length"), ("deg", "angle"), ("s", "time"), ("mm^2", "area")] {
+        for text in ["2.675", "0.10000000000000001", "9.9999999999999999999999999999999999999", "1e-316", "1e305"] {
+            let lit = AuthoredLiteral::new(text, u).unwrap();
+            let expected = normalise(&lit, kind, &cat).unwrap();
+            let mut env = Env::new();
+            let k = Kind::Named(kind.into());
+            env.bind("r", Type::Quantity(k.clone()), Value::real(0.0, Some(k)).unwrap(), &cat).unwrap();
+            // The expression grammar spells decimals without an exponent.
+            let written = match text {
+                "1e-316" => format!("0.{}1", "0".repeat(315)),
+                "1e305" => format!("1{}", "0".repeat(305)),
+                _ => text.to_string(),
+            };
+            let v = run(&format!("r + {written}[{u}]"), &env, &cat).unwrap();
+            let V::Real(x, _) = v.v() else { panic!("expected real") };
+            assert_eq!(x.to_bits(), expected.si_bits(), "{text}[{u}]");
+        }
+    }
+}
+
+#[test]
+fn unlisted_square_units_cannot_bypass_decimal_overflow() {
+    let cat = catalogue();
+    for unit in ["in", "deg"] {
+        let src = format!("99999999999999999999999999999999999999[{unit}] * 3[{unit}]");
+        assert!(matches!(run(&src, &Env::new(), &cat), Err(EvalError::DecimalOverflow { .. })));
+    }
 }

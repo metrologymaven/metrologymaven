@@ -1,5 +1,9 @@
 //! Command Programs for Metrology Maven. Modules land one spec leaf at a time; see `spec/auto/prog/`.
 
+//! On wasm32 the native bus-backed static checker is unavailable.
+#![forbid(unsafe_code)]
+
+#[cfg(not(target_arch = "wasm32"))]
 pub mod check;
 pub mod expr;
 pub mod family;
@@ -31,6 +35,7 @@ pub use oper::{
     OperatorDescriptor, ResponseType, Rules, UntrustedText, ValidAnswer, OPERATOR_FORMAT,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use check::{
     check_in_force, check_program, class_rank, command_defs, ArgProblem, CheckDiag, CheckError, CheckResult, Module,
     StepClass, CLASS_ORDER,

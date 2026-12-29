@@ -4,8 +4,7 @@ use super::dec::{Big, Dec};
 use super::EvalKind;
 use crate::expr::types::infer::Kinds;
 use crate::expr::types::Kind;
-use fid_bus::unit::{normalise, AuthoredLiteral};
-use fid_geo_frame::units::{PI_256, PI_256_SHIFT};
+use fid_geo_frame::units::{to_si_with_factor, PI_256, PI_256_SHIFT};
 use fid_num::kdec;
 use fid_registry::QuantityCatalogue;
 use std::cmp::Ordering;
@@ -40,7 +39,7 @@ fn kdec_of(d: &Dec) -> Option<kdec::Decimal> {
 }
 
 /// One rounding of a decimal into SI (REQ-003). A plain decimal by `kdec`'s correctly
-/// rounded conversion; a decimal in a unit by `CORE.BUS.UNIT`. Beyond the finite range, or a
+/// rounded conversion; a decimal in a unit by `GEO.FRAME.UNITS`. Beyond the finite range, or a
 /// non-zero value that rounds to zero: [`EvalKind::Domain`].
 pub(crate) fn dec_to_f64(d: &Dec, unit: Option<&str>, kinds: &Kinds, cat: &dyn QuantityCatalogue) -> Result<f64, Fail> {
     let domain = Fail::Kind(EvalKind::Domain);
@@ -55,12 +54,22 @@ pub(crate) fn dec_to_f64(d: &Dec, unit: Option<&str>, kinds: &Kinds, cat: &dyn Q
         }
         Some(u) => {
             let kind = kinds.unit(u).ok_or(Fail::Internal)?;
-            // `<coef>e<-scale>`: trailing zeros of the written scale are not significant
-            // digits for the bus's digit limit.
+            if !cat.accepts(kind, u) {
+                return Err(domain);
+            }
+            let f = cat.factor(u).ok_or(domain)?;
             let text = format!("{}e{}", d.coef(), -d.scale());
-            let lit = AuthoredLiteral::new(&text, u).map_err(|_| domain)?;
-            let n = normalise(&lit, kind, cat).map_err(|_| domain)?;
-            finite(n.si()).map_err(|_| domain)
+            let x = to_si_with_factor(
+                &text,
+                f.ratio.num().try_into().map_err(|_| domain)?,
+                f.ratio.den().try_into().map_err(|_| domain)?,
+                f.times_pi,
+            )
+            .map_err(|_| domain)?;
+            if x == 0.0 && !d.is_zero() {
+                return Err(domain);
+            }
+            finite(x).map_err(|_| domain)
         }
     }
 }

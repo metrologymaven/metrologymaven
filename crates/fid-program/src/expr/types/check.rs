@@ -431,6 +431,7 @@ struct Value {
 /// of record, exactly as [`check_types`] judges an expression argument for it (for
 /// `AUTO.PROG.CHECK`). `None` when the catalogue gives one unit symbol to two kinds, in which
 /// case nothing is typed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn param_types(
     schema: &CValue,
     catalogue: &dyn QuantityCatalogue,

@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-program, fid-geo-frame]
+built_pr: 997
 satisfies: [REQ-AUTO.PROG.EXPR-003, REQ-AUTO.PROG.EXPR-004, REQ-AUTO.PROG.EXPR-005]
 covers: [PCD.PRG.02]
 depends_on: [AUTO.PROG.EXPR.TYPES, KRN.NUM.KDEC, KRN.NUM.FN, GEO.FRAME.UNITS]

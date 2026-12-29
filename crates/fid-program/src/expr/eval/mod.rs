@@ -39,8 +39,8 @@
 //! `+ - %`, a product with no exact unit (above), or any `/` (division is never exact) is
 //! converted once: a plain decimal by the correctly rounded
 //! `fid_num::kdec::Decimal::to_f64`, a decimal in a unit by the single-rounding conversion of
-//! `CORE.BUS.UNIT` (`fid_bus::unit::normalise`, the factors and Π of the catalogue, the same
-//! bits as `GEO.FRAME.UNITS` for its units). A conversion beyond the largest finite `f64`, or
+//! `GEO.FRAME.UNITS` (`fid_geo_frame::units::to_si_with_factor`, the factors and Π of the catalogue, the same
+//! bits as `CORE.BUS.UNIT` for its units). A conversion beyond the largest finite `f64`, or
 //! of a non-zero decimal that rounds to zero, fails with `eval_error` `domain`. An `int`
 //! meets a real as `i as f64` (round to nearest even); `int / int` is
 //! `(a as f64) / (b as f64)`. Real arithmetic is IEEE 754 binary64 `+ - * /` and the exact
