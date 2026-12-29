@@ -279,7 +279,7 @@ class FactoryTest(unittest.TestCase):
                 f'author_model = "model-a"\n'
                 f'reviewer_model = "model-a"\n'
                 f'evidence_paths = ["crates/core-lib/src/lib.rs"]\n'
-                f'verify_commands = [["{sys.executable}", "-c", "print(123)"]]\n'
+                f'verify_commands = [[{json.dumps(sys.executable)}, "-c", "print(123)"]]\n'
                 f'switching_blockers = []\n'
                 f'notes = "verified"\n',
                 encoding="utf-8",
