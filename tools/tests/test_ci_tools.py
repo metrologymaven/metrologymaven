@@ -221,12 +221,43 @@ checksum = "aaa"
         self.assertEqual(out["run_xart"], "false")
         self.assertEqual(out["run_kernel_repro"], "false")
 
+    def test_factory_audit_and_prompts_only_pr_skips_rust_workflows(self) -> None:
+        out = self._run(
+            "pull_request",
+            [
+                "factory.toml",
+                "audit/baseline.json",
+                "audit/l2/io.mesh.toml",
+                "audit/receipts/io.mesh.json",
+                "audit/oracles/manifest.json",
+                "prompts/audit-subsystem.md",
+                "tools/factory.py",
+                "tools/factory/gates.py",
+                "tools/tests/test_factory.py",
+                ".github/workflows/factory-gate.yml",
+            ],
+        )
+        self.assertEqual(out["rust"], "false")
+        self.assertEqual(out["mode"], "skip")
+        self.assertEqual(out["affected_count"], "0")
+        self.assertEqual(out["wasm_crates"], "NONE")
+        self.assertEqual(out["run_wasm32"], "false")
+        self.assertEqual(out["run_msrv"], "false")
+        self.assertEqual(out["run_deny"], "false")
+        self.assertEqual(out["run_xart"], "false")
+        self.assertEqual(out["run_kernel_repro"], "false")
+
     def test_other_tools_paths_still_fail_closed_to_full_mode(self) -> None:
         for path in (
             "tools/ci_scope.py",
             "tools/tests/test_ci_tools.py",
             "tools/scope.py",
             "tools/tests/test_guide_extra.py",
+            "tools/factory_extra.py",
+            "tools/factory/../ci_scope.py",
+            "audit_extra/baseline.json",
+            ".github/workflows/rust.yml",
+            ".github/workflows/factory-gate-extra.yml",
             "guide_extra/topics.json",
         ):
             out = self._run("pull_request", [path, "tools/tests/test_guide.py"])

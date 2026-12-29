@@ -41,6 +41,12 @@ NON_RUST_PREFIXES = (
     # tools/tests/test_guide.py, gated unconditionally by required workflow site.yml.
     "guide/",
     "community/",
+    # Anti-Hallucination Factory (D-073): stdlib-only governance CLI, reality cards,
+    # receipts, baseline, oracle manifest, and agent prompts; gated unconditionally
+    # by factory-gate.yml and never compiled by Rust crates.
+    "audit/",
+    "prompts/",
+    "tools/factory/",
 )
 NON_RUST_FILES = frozenset(
     {
@@ -53,6 +59,12 @@ NON_RUST_FILES = frozenset(
         "ATTRIBUTION.md",
         "LICENSE.md",
         ".gitignore",
+        # Anti-Hallucination Factory (D-073) charter, CLI, unit tests, and workflow,
+        # gated unconditionally by factory-gate.yml.
+        "factory.toml",
+        "tools/factory.py",
+        "tools/tests/test_factory.py",
+        ".github/workflows/factory-gate.yml",
         # Run unconditionally on every PR with FID_GUIDE_REQUIRE_WASM=1 by required
         # workflow site.yml; all other tools/** paths remain in FULL_MODE_PREFIXES.
         "tools/tests/test_guide.py",
