@@ -9,8 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-spike-ui]
-built_pr: 208
 satisfies: [REQ-VIZ.SHELL-009]
 covers: []
 depends_on: []
@@ -19,7 +17,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-28
 ---
 
 # VIZ.SHELL.SPKTREE: Toolkit spike - element tree with 10k items
@@ -27,6 +25,8 @@ updated: 2026-11-16
 ## Purpose
 
 One of the three prototype spikes that D-005 requires before egui + winit + wgpu is confirmed. It builds a throwaway element tree of 10 000 items in egui next to a wgpu viewport and measures frame time, interaction and accessibility against fixed pass criteria. Its output is a measured report that feeds a human decision on confirming or reopening D-005; the spike adopts nothing itself.
+
+**Retirement provenance (`D-073`):** This throwaway spike was completed in PR `#208` (`crates/fid-spike-ui`, `REPORT.md`), had its `egui` dependencies removed in PR `#735`, and is now retired outright under `D-073` (mirroring `D-072`'s retirement of `fid-spike-gpui`), clearing `built_in:`/`built_pr:` so `crates/fid-spike-ui` can be deleted cleanly from the workspace.
 
 ## Scope
 
