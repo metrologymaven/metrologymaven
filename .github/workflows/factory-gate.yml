@@ -1,0 +1,75 @@
+name: factory-gate
+# Anti-Hallucination Factory CI Gate (D-073):
+# - Verifies cross-OS unit tests (`tools/tests/test_factory.py`)
+# - Fails closed on new orphan crates, frozen-domain drift, protected charter/oracle/baseline
+#   tampering, tool-layer LOC bloat, non-test todo!/unimplemented!, stale/unreceipted L4/L5 cards,
+#   and monotonic baseline regressions (`tools/factory.py gate`)
+# - Publishes the live 1-page TRUTH.md dashboard to `$GITHUB_STEP_SUMMARY` on every PR and push.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
+
+jobs:
+  factory-tests:
+    name: factory-tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Anti-Hallucination Factory cross-platform tests
+        run: python -m unittest discover -s tools/tests -p "test_factory.py" -v
+
+  factory-gate:
+    name: factory-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: Run fail-closed Anti-Hallucination Factory gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            args+=(--base "$BASE_SHA" --head "$HEAD_SHA")
+          fi
+          if echo "$PR_LABELS" | grep -q '"allow-charter-edit"'; then
+            args+=(--allow-charter-edit)
+          fi
+          if echo "$PR_LABELS" | grep -q '"allow-frozen-domain"'; then
+            args+=(--allow-frozen-domain)
+          fi
+          python3 tools/factory.py gate "${args[@]}"
+      - name: Publish live 1-page TRUTH.md dashboard to job summary
+        if: always()
+        shell: bash
+        run: python3 tools/factory.py status >> "$GITHUB_STEP_SUMMARY"
