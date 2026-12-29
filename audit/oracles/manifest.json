@@ -1,0 +1,5 @@
+{
+  "fixtures": [],
+  "notes": "Lock real-world industrial STEP AP242, dense scan, messy 2D PDF, surface (.x3p/.sur), and independent math oracle fixtures here with SHA-256 digests. Builder PRs cannot modify or weaken entries (FACT-IMMUTABLE-TAMPER, FACT-ORACLE-TAMPER).",
+  "schema_version": 1
+}

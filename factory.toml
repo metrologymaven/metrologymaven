@@ -1,0 +1,196 @@
+# Metrology Maven Anti-Hallucination Factory Charter (`factory.toml`)
+#
+# Human-owned technical product direction and fail-closed AI engineering guardrails.
+# Designed explicitly for AI-agent-direct-to-consumer delivery (zero human code review
+# and zero human manual QA): every shipped capability must be deterministically wired,
+# verified by immutable external oracles, visually audited on real parts, and backed
+# by machine-generated execution receipts before promotion.
+#
+# Autonomous coding agents MUST NOT edit this file without explicit human authorization
+# (`FACT-CHARTER-UNAPPROVED`). Ratchets may only tighten monotonically (`tools/factory.py ratchet`).
+
+schema_version = 1
+
+[product]
+id = "metrologymaven"
+active_wedge = "wildfire-v1"
+summary = "100% free & open-source universal dimensional & surface metrology platform (WebGPU browser + cross-platform native desktop + CLI/MCP), built for viral sharing and hours-not-years format/hardware iteration."
+
+[direct_to_consumer]
+# Explicit operating posture: the founder does not manually review PRs or manually QA builds.
+# Therefore every safety guarantee must be deterministic, external-oracle-backed, and fail-closed.
+human_code_review = false
+human_manual_qa = false
+require_execution_receipt_for_l4_plus = true
+require_independent_reviewer_model = true
+require_visual_proof_for_ui_releases = true
+require_clean_env_consumer_smoke = true
+auto_rollback_on_canary_failure = true
+
+# Release promotion ladder: dev -> canary -> beta -> stable
+release_stages = ["dev", "canary", "beta", "stable"]
+
+[shipping]
+# Crates whose dependency closure counts as active shipping consumer surface.
+# Any new non-tool library crate NOT transitively reachable from at least one binary below
+# fails `tools/factory.py gate` (`FACT-NEW-ORPHAN`).
+binaries = [
+    "fid-desktop",
+    "fid-compose",
+    "fid-verify",
+    "fid-slice",
+    "fid-cli",
+    "fid-mcp",
+    "fid-kernel-wasm",
+]
+
+# Primary consumer visual + CLI surfaces tracked separately in TRUTH.md
+primary_desktop_bin = "fid-desktop"
+primary_cli_bin = "fid-compose"
+
+[scope]
+# Active L1 domains permitted to receive new specs/code during `wildfire-v1`.
+active_domains = [
+    "CORE",
+    "KRN",
+    "GEO",
+    "IO",
+    "ALN",
+    "GDT",
+    "UNC",
+    "SCAN",
+    "VIZ",
+    "RPT",
+    "TRUST",
+    "AUTO",
+    "PLAT",
+    "FLOW",
+    "UX",
+    "HAL",
+    "AGENT",
+    "QUAL",
+    "MIG",
+    "ECO",
+]
+
+# Frozen L1 domains: CI blocks PR edits under `spec/<domain>/` or new crates for these domains
+# until `wildfire-v1` exits (all Tier-0 + Tier-1 consumer journeys pass at L4+).
+# Prevents horizontal sprawl and off-wedge drift.
+frozen_domains = [
+    "OUTR",
+    "CMM",
+    "LVM",
+    "SURF",
+    "I18N",
+    "CAL",
+    "IND",
+    "ENT",
+]
+
+[budgets]
+# Hard ceiling on non-shipping `tool`-layer production LOC (strictly non-increasing while
+# active wedge journeys are incomplete). Current baseline measured deterministically via
+# `layers.toml` + `cargo metadata`.
+max_tool_layer_prod_loc = 157700
+
+# Zero `todo!()` or `unimplemented!()` macros permitted in non-test product code.
+max_todo_macros = 0
+
+# Legacy unwired product library crates present when the factory was installed.
+# ZERO new orphans are allowed; whenever a crate below is wired into a shipping binary
+# or retired, `tools/factory.py ratchet` shrinks this list monotonically toward [].
+legacy_orphan_quarantine = [
+    "fid-auto-segment",
+    "fid-cad-proto",
+    "fid-capture",
+    "fid-ct-voxel",
+    "fid-doctor",
+    "fid-eval-pred",
+    "fid-fcf-verify",
+    "fid-gpu-policy",
+    "fid-gpu-select",
+    "fid-hal-ipp-dme",
+    "fid-hal-telemetry",
+    "fid-io-cad-ext",
+    "fid-io-ct",
+    "fid-io-iges",
+    "fid-io-surface",
+    "fid-io-vendor-dim",
+    "fid-keystore",
+    "fid-net",
+    "fid-ooc-stream",
+    "fid-platform-core",
+    "fid-run",
+    "fid-scan-edge",
+    "fid-scan-sect",
+    "fid-spike-ui",
+    "fid-surf",
+    "fid-view-cmd",
+]
+
+[immutability]
+# Files that autonomous builder PRs are strictly forbidden from modifying or weakening
+# without an explicit human override (`FACT-IMMUTABLE-TAMPER`).
+protected_paths = [
+    "factory.toml",
+    "spec/CONSTITUTION.md",
+    "seeds/out-of-scope.md",
+    "benchmarks/baseline.json",
+    "audit/baseline.json",
+    "audit/oracles/manifest.json",
+]
+
+# Strategic decision classes that require explicit human approval (cannot be self-accepted
+# under D-052 autonomous mode).
+human_decision_categories = [
+    "scope_expansion",
+    "new_domain",
+    "ui_windowing",
+    "cad_kernel",
+    "licensing",
+    "oracle_relaxation",
+]
+
+# Ordered `wildfire-v1` consumer milestones (Tier 0 -> Tier 1).
+# Agents must pull work from the earliest incomplete milestone before starting later ones.
+[[priorities]]
+id = "W1-M0"
+tier = "Tier 0"
+title = "Anti-Hallucination Factory & Immutable Real-World Oracle Harness"
+target_grade = "L4"
+exit_signal = "tools/factory.py gate enforced in CI; real ugly STEP/STL/E57/PDF fixtures locked in audit/oracles/manifest.json."
+
+[[priorities]]
+id = "W1-M1"
+tier = "Tier 0"
+title = "Live Windowed Desktop + Browser WebGPU App (Zero-Install Try-In-5-Seconds)"
+target_grade = "L4"
+exit_signal = "Real interactive OS window (Win/Mac/Linux) + browser WebGPU/WASM app opening real STEP/STL/PLY/E57 with smooth orbit/zoom, verified by headless visual & behavioral smoke tests."
+
+[[priorities]]
+id = "W1-M2"
+tier = "Tier 0"
+title = "1-Click Show-Off & Share Engine + Rapid File/Driver Feedback Loop"
+target_grade = "L4"
+exit_signal = "1-click 4K screenshot, MP4/GIF turntable/section video export, self-contained interactive 3D HTML deviation report, and 1-click anonymized broken-file / adapter-request packager."
+
+[[priorities]]
+id = "W1-M3"
+tier = "Tier 1"
+title = "Bulletproof Real-World Ingest, No-CAD & CAD Alignments, and 5M+ Point GPU Scale"
+target_grade = "L5"
+exit_signal = "20 real industrial STEP AP242+PMI / IGES / STL / E57 / LAS files ingest cleanly; 3-2-1, DRF, ICP/Chebyshev, RPS, and No-CAD Quick Align pass independent math oracles."
+
+[[priorities]]
+id = "W1-M4"
+tier = "Tier 1"
+title = "Glass-Box ASME/ISO GD&T, Color Maps, Sections, Thickness & Thermal/Shrink Scaling"
+target_grade = "L5"
+exit_signal = "Core GD&T (with datum shift & SIM), hover color maps, dynamic 2D cross-sections, wall thickness, thermal/shrink scaling, and click-to-inspect Why? raw-point proof pass dual-oracle checks."
+
+[[priorities]]
+id = "W1-M5"
+tier = "Tier 1"
+title = "Dual-Mode Reporting, AI 2D PDF Ballooning, Multi-Piece SPC & Full CLI/Python/MCP SDK"
+target_grade = "L4"
+exit_signal = "Shop-floor 5s report + PDF/HTML/AS9102/QIF 3.0/AQDEF 6.0 exports + human-in-the-loop PDF ballooning + batch SPC + 100% GUI/CLI/MCP parity verified end-to-end."
