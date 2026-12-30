@@ -1162,6 +1162,136 @@ for (const preset of ["bore_cloud", "freeform_saddle", "multi_datum"]) {
                                cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(cproc.returncode, 0, cproc.stdout + cproc.stderr)
 
+    def test_ac13_w1_m2_studio_ingest_share_and_feedback(self) -> None:
+        """Verifies W1-M2 WebGPU 3D Studio local STL/OBJ/PLY/XYZ ingest, offline 3D HTML share, and feedback packager."""
+        proc = subprocess.run([sys.executable, str(ROOT / "site" / "build.py")], cwd=ROOT,
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        wb_html = (DIST / "guide" / "workbench" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="wb-issue-base"', wb_html)
+        self.assertIn('href="https://github.com/metrologymaven/metrologymaven/issues/new"', wb_html)
+        self.assertEqual(_third_party_loads(DIST), [])
+
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required for W1-M2 studio checks (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; W1-M2 studio checks SKIPPED")
+
+        w1m2_js = r"""
+const assert = require("assert");
+const fs = require("fs");
+const gpuMod = require("./site/src/workbench-webgpu.js");
+
+// 1. Parse all 3 locked real-world mesh oracle fixtures (binary STL, OBJ quads, binary_little_endian PLY).
+for (const [label, relPath] of [
+  ["STL binary oracle", "fixtures/io/mesh/stl/cube_bin.stl"],
+  ["OBJ quads oracle", "fixtures/io/mesh/obj/cube_quads.obj"],
+  ["PLY binary_le oracle", "fixtures/io/mesh/ply/cube_bin_le.ply"],
+]) {
+  const bytes = fs.readFileSync(relPath);
+  const parsed = gpuMod.parseGeometryFile(relPath, bytes);
+  assert.strictEqual(parsed.ok, true, label + " parse failed: " + parsed.errorMessage);
+  assert.strictEqual(parsed.totalTriangles, 12, label + " expected 12 tris, got " + parsed.totalTriangles);
+  assert.strictEqual(parsed.displayedTriangles, 12, label + " displayed tris mismatch");
+  for (let a = 0; a < 3; a++) {
+    assert(Math.abs(parsed.extent[a] - 10.0) < 1e-4, label + " extent[" + a + "]=" + parsed.extent[a]);
+  }
+  for (const mode of ["z_lut", "metal", "radial_lut"]) {
+    const sc = gpuMod.buildUserScene(parsed, mode);
+    assert.strictEqual(sc.triCount, 12);
+    assert.strictEqual(sc.mesh.length, 12 * 27);
+    assert(sc.lines.length > 0 && sc.radius > 0);
+  }
+}
+
+// 2. ASCII STL, ASCII PLY RGB point cloud, and CSV/XYZ point cloud parsing.
+const asciiStl = "solid tri\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 5 0 0\nvertex 0 5 0\nendloop\nendfacet\nendsolid tri\n";
+const pStl = gpuMod.parseGeometryFile("tri.stl", Buffer.from(asciiStl, "utf8"));
+assert.strictEqual(pStl.ok, true);
+assert.strictEqual(pStl.totalTriangles, 1);
+
+const asciiPly = [
+  "ply",
+  "format ascii 1.0",
+  "element vertex 3",
+  "property float x",
+  "property float y",
+  "property float z",
+  "property uchar red",
+  "property uchar green",
+  "property uchar blue",
+  "end_header",
+  "0 0 0 255 0 0",
+  "2 0 1 0 255 0",
+  "0 2 2 0 0 255",
+].join("\n");
+const pPly = gpuMod.parseGeometryFile("scan_rgb.ply", Buffer.from(asciiPly, "utf8"));
+assert.strictEqual(pPly.ok, true);
+assert.strictEqual(pPly.totalPoints, 3);
+assert(pPly.pointColors && pPly.pointColors.length === 9);
+const scPly = gpuMod.buildUserScene(pPly, "source_rgb");
+assert.strictEqual(scPly.pointCount, 3);
+assert.strictEqual(scPly.points[3], 1.0); // red channel preserved
+
+const xyzTxt = "# sample cloud\nx,y,z\n1.0,2.0,3.0\n4.0,5.0,6.0\n7.0,8.0,9.0\n";
+const pXyz = gpuMod.parseGeometryFile("probe.csv", Buffer.from(xyzTxt, "utf8"));
+assert.strictEqual(pXyz.ok, true);
+assert.strictEqual(pXyz.totalPoints, 3);
+
+// 3. Unsupported format fails closed with path redaction & 64-byte magic cap.
+const stpBytes = Buffer.from("ISO-10303-21;\nHEADER;\n/* " + "X".repeat(300) + " */\n", "utf8");
+const badRes = gpuMod.parseGeometryFile("C:\\Users\\secret\\gearbox_housing.stp", stpBytes);
+assert.strictEqual(badRes.ok, false);
+assert.strictEqual(badRes.errorCode, "UNSUPPORTED_FORMAT");
+assert.strictEqual(badRes.filename, "gearbox_housing.stp");
+assert(badRes.magic.hex.length === 128 && badRes.magic.ascii.length === 64);
+
+// 4. Self-contained offline 3D HTML share export: zero http(s) URLs, XSS-escaped, valid JSON payload.
+const stlScene = gpuMod.buildUserScene(
+  gpuMod.parseGeometryFile("cube_bin.stl", fs.readFileSync("fixtures/io/mesh/stl/cube_bin.stl")),
+  "z_lut"
+);
+const hostileTitle = "</script><script>alert(1)</script>_part.stl";
+const htmlDoc = gpuMod.buildShareable3dHtml(stlScene, {
+  title: hostileTitle,
+  digest: "sha256:abc123",
+  stats: "12 tris · 10x10x10",
+  timestampUtc: "2026-12-30T00:00:00Z",
+});
+assert(htmlDoc.startsWith("<!doctype html>"), "share HTML missing doctype");
+assert(!/https?:\/\//i.test(htmlDoc), "share HTML must contain zero external http(s) URLs");
+assert(!htmlDoc.includes("<script>alert(1)"), "share HTML failed XSS escaping");
+const mData = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(htmlDoc);
+assert(mData, "share HTML missing mm-scene-data payload");
+const parsedShare = JSON.parse(mData[1]);
+assert.strictEqual(parsedShare.schema, "mm-share-3d/v1");
+assert.strictEqual(parsedShare.tris.length, 12);
+
+// 5. Privacy-safe diagnostic & GitHub issue URL builder.
+const diag = gpuMod.buildFeedbackDiagnostic({
+  filename: "/home/alice/private/rotor.stp",
+  byteLength: stpBytes.length,
+  magic: badRes.magic,
+  errorCode: badRes.errorCode,
+  errorMessage: badRes.errorMessage,
+  category: "format_request",
+  backend: "webgpu",
+  adapterName: "Test GPU",
+});
+assert.strictEqual(diag.file_name_sanitized, "rotor.stp");
+assert.strictEqual(diag.privacy, "zero_geometry_uploaded_header_64B_only");
+assert.strictEqual(diag.magic_header_hex_64b.length, 128);
+assert.strictEqual(gpuMod.buildIssueUrl("javascript:alert(1)", diag, "test"), null);
+const issueUrl = gpuMod.buildIssueUrl("https://github.com/metrologymaven/metrologymaven/issues/new", diag, "Need browser STEP");
+assert(issueUrl && issueUrl.startsWith("https://github.com/metrologymaven/metrologymaven/issues/new?"));
+assert(issueUrl.includes("rotor.stp") && !issueUrl.includes("alice"));
+console.log("W1-M2 studio ingest, offline 3D HTML share, and feedback checks ok");
+"""
+        mproc = subprocess.run([node, "-e", w1m2_js], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(mproc.returncode, 0, mproc.stdout + mproc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
