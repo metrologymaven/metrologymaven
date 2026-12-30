@@ -102,12 +102,9 @@ max_todo_macros = 0
 legacy_orphan_quarantine = [
     "fid-auto-segment",
     "fid-cad-proto",
-    "fid-capture",
     "fid-doctor",
     "fid-eval-pred",
     "fid-fcf-verify",
-    "fid-gpu-policy",
-    "fid-gpu-select",
     "fid-io-cad-ext",
     "fid-io-iges",
     "fid-io-surface",
@@ -120,7 +117,6 @@ legacy_orphan_quarantine = [
     "fid-scan-edge",
     "fid-scan-sect",
     "fid-surf",
-    "fid-view-cmd",
 ]
 
 [immutability]
