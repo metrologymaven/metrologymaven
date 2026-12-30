@@ -78,10 +78,8 @@ APPS = [
 
 SHARED_CORE_DOMAINS = ["CORE", "KRN", "GEO", "AUTO", "FLOW", "AGENT", "PLAT", "ECO", "UX", "OUTR"]
 
-NAV = [("/", "Home"), ("/guide/workbench/", "Workbench"), ("/benchmarks/", "Benchmarks"),
-       ("/quickstart/", "Quickstart"), ("/guide/", "Field Guide"), ("/apps/", "Apps"),
-       ("/how-it-works/", "How it works"), ("/status/", "Status"), ("/roadmap/", "Roadmap"),
-       ("/contribute/", "Contribute"), ("/company/", "Company")]
+NAV = [("/", "Home"), ("/guide/workbench/", "3D Studio"), ("/guide/", "Field Guide"),
+       ("/quickstart/", "CLI & Quickstart"), ("/benchmarks/", "Benchmarks")]
 
 LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="4" fill="currentColor"/>'
         '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--s-sheet)" stroke-width="2"/>'
@@ -198,12 +196,16 @@ def _nav_current(h: str, path: str) -> bool:
     return path.startswith(h)
 
 
-def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "") -> tuple[str, str]:
+def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "",
+         main_class: str = "wrap", body_class: str = "") -> tuple[str, str]:
     nav = "".join(
         f'<a href="{h}"{" aria-current=page" if _nav_current(h, path) else ""}>{t}</a>'
         for h, t in NAV
-    )
+    ) + f'<a href="{REPO}" target="_blank" rel="noopener noreferrer">GitHub</a>'
     full = f"{title} · Metrology Maven" if path != "/" else "Metrology Maven: open-source dimensional metrology"
+    body_attr = f' class="{e(body_class)}"' if body_class else ""
+    main_attr = f' class="{e(main_class)}"' if main_class else ""
+    hdr_wrap = "studio-hdr-wrap" if body_class == "studio-page" else "wrap"
     out = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -219,13 +221,13 @@ def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "") -
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 {extra_head}</head>
-<body>
+<body{body_attr}>
 <a class="skip" href="#main">Skip to content</a>
-<header class="top"><div class="wrap">
+<header class="top"><div class="{hdr_wrap}">
 <a class="brand" href="/">{LOGO}<span>Metrology Maven</span></a>
 <nav class="main" aria-label="Main">{nav}</nav>
 </div></header>
-<main id="main" class="wrap">
+<main id="main"{main_attr}>
 {body}
 </main>
 <footer class="foot"><div class="wrap">
@@ -304,95 +306,131 @@ def app_card(a, d, heading="h3") -> str:
 def home(d):
     s = d
     ws = s["workspace_crates"]
-    acc = sum(1 for x in s["decisions"] if x.get("status") == "accepted")
-    sb = s.get("scoreboard") or {}
-    sb_metrics = sb.get("metrics") or []
-    sb_total = len(sb_metrics)
-    sb_floors = sb.get("floors_met", 0)
-    sb_moonshots = sb.get("moonshots_met", 0)
-    sb_by_id = {m["id"]: m for m in sb_metrics}
-    sb_wcag = sb_by_id.get("p2.tokens.wcag_violations", {}).get("value")
-    wcag_phrase = f" and {_fmt_bench_num(sb_wcag)} WCAG 2.2 violations" if sb_wcag is not None else ""
-    sb_summary = (
-        f"{sb_floors}/{sb_total} floors met, {sb_moonshots}/{sb_total} moonshots reached, "
-        f"sub-picometre analytical oracles{wcag_phrase} — audited locally with fid-northstar."
-        if sb_total else
-        "Automated Floors vs Moonshots benchmarks covering speed, perceptual contrast, accessibility and analytical oracles."
-    )
-    sb_pill = f"{sb_moonshots}/{sb_total} Moonshots" if sb_total else "D-056 Suite"
     n_chapters = len(s["topics"])
-    n_presets = sum(len(t.get("lab", {}).get("presets", [])) for t in s["topics"])
     n_glossary = len(pages_public.GLOSSARY_TERMS)
+    preview_svg = (
+        '<svg class="hero-svg" viewBox="0 0 460 300" role="img" '
+        'aria-label="Preview of Stepped Aerospace Housing 3D scan-to-CAD color map showing +0.030 mm out-of-tolerance crown vs ±0.025 mm limit">'
+        '<rect class="hsvg-bg" x="0" y="0" width="460" height="300" rx="2"/>'
+        '<line class="hsvg-grid" x1="36" y1="238" x2="210" y2="278"/>'
+        '<line class="hsvg-grid" x1="210" y1="278" x2="410" y2="220"/>'
+        '<line class="hsvg-grid" x1="90" y1="205" x2="264" y2="245"/>'
+        '<line class="hsvg-grid" x1="150" y1="264" x2="350" y2="206"/>'
+        '<polygon class="hsvg-face-side" points="92,168 205,204 205,248 92,210"/>'
+        '<polygon class="hsvg-face-side" points="205,204 342,164 342,208 205,248"/>'
+        '<polygon class="hsvg-face-top" points="92,120 198,154 270,134 164,100"/>'
+        '<polygon class="hsvg-face-front" points="92,120 198,154 198,202 92,168"/>'
+        '<polygon class="hsvg-face-step" points="198,154 270,134 270,180 198,202"/>'
+        '<polygon class="hsvg-face-low" points="198,176 270,156 342,164 268,194"/>'
+        '<circle class="hsvg-pt-hot" cx="176" cy="126" r="5.5"/>'
+        '<circle class="hsvg-pt-hot" cx="192" cy="131" r="4.5"/>'
+        '<circle class="hsvg-pt-warn" cx="160" cy="123" r="4"/>'
+        '<circle class="hsvg-pt-warn" cx="206" cy="136" r="4"/>'
+        '<circle class="hsvg-pt-ok" cx="144" cy="120" r="3.5"/>'
+        '<circle class="hsvg-pt-ok" cx="174" cy="138" r="3.5"/>'
+        '<circle class="hsvg-pt-ok" cx="228" cy="142" r="3.5"/>'
+        '<circle class="hsvg-pt-ok" cx="250" cy="176" r="3.5"/>'
+        '<circle class="hsvg-pt-cool" cx="282" cy="172" r="4.5"/>'
+        '<circle class="hsvg-pt-cool" cx="298" cy="168" r="5"/>'
+        '<circle class="hsvg-pt-ok" cx="316" cy="166" r="3.5"/>'
+        '<circle class="hsvg-pt-ok" cx="122" cy="154" r="3.5"/>'
+        '<circle class="hsvg-pt-ok" cx="156" cy="166" r="3.5"/>'
+        '<rect class="hsvg-card" x="14" y="14" width="210" height="74" rx="2"/>'
+        '<rect class="hsvg-badge-bad" x="24" y="24" width="136" height="18" rx="2"/>'
+        '<text class="hsvg-badge-txt" x="31" y="37">OUT OF TOLERANCE</text>'
+        '<text class="hsvg-val" x="24" y="60">Worst: +0.030 mm</text>'
+        '<text class="hsvg-sub" x="24" y="77">Limit: ±0.025 mm · ICP aligned</text>'
+        '<line class="hsvg-call" x1="181" y1="121" x2="232" y2="82"/>'
+        '<rect class="hsvg-card" x="232" y="64" width="138" height="26" rx="2"/>'
+        '<text class="hsvg-sub" x="240" y="81">Crown: +0.030 mm</text>'
+        '<rect class="hsvg-card" x="394" y="24" width="56" height="156" rx="2"/>'
+        '<rect class="hsvg-pt-hot" x="401" y="36" width="10" height="26"/>'
+        '<rect class="hsvg-pt-warn" x="401" y="62" width="10" height="24"/>'
+        '<rect class="hsvg-pt-ok" x="401" y="86" width="10" height="32"/>'
+        '<rect class="hsvg-pt-cool" x="401" y="118" width="10" height="48"/>'
+        '<text class="hsvg-tick" x="415" y="44">+0.05</text>'
+        '<text class="hsvg-tick" x="415" y="105">0 mm</text>'
+        '<text class="hsvg-tick" x="415" y="164">-0.05</text>'
+        '<text class="hsvg-foot" x="14" y="288">Illustrative preview · Stepped Housing · Local WASM · 0 B uploaded</text>'
+        '</svg>'
+    )
     body = f"""
-<section class="hero">
-{fcf("⌖", "OPEN SOURCE", "DIMENSIONAL METROLOGY")}
-<h1>Open-source inspection software for scanners, CMMs and laser trackers</h1>
-<p class="lead">Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It is free to use, local-first, and every result can be re-checked by anyone. People and AI agents drive it through the same typed commands.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch 3D WebGPU Studio (44 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Field Guide ({n_chapters} Chapters)</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
-{notice(d)}
+<section class="hero-split">
+<div class="hero-copy">
+<span class="pill ok">100% Free &amp; Open Source · Files Stay Local</span>
+<h1>See where your part is out of tolerance.</h1>
+<p class="lead">Compare a 3D scan to its CAD model right in your browser. Zero installs, zero accounts, zero dongles, and your part files never leave your computer.</p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Open 3D Studio</a><a class="btn" href="/quickstart/">CLI &amp; Quickstart</a></div>
+<p class="notice-slim"><b>Pre-release:</b> interactive 3D inspection, PDF/CSV reports and offline sharing work today; not yet qualified for final production part acceptance.</p>
+</div>
+<a class="hero-preview" href="/guide/workbench/" aria-label="Launch the interactive 3D Studio with the Stepped Aerospace Housing sample">
+{preview_svg}
+<span class="hero-preview-cta">Try this interactive sample part in 3D Studio →</span>
+</a>
 </section>
-<section class="sheet" aria-labelledby="live-h">
-{fcf("▶", "LIVE IN BROWSER", "44 RUST WASM TOOLS", "8 DISCIPLINES", "ZERO UPLOAD")}
-<h2 id="live-h">Run 44 real Rust metrology tools right now — nothing leaves your browser</h2>
-<p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> opens straight into the native WebGPU 3D Studio (drag-and-drop STL/OBJ/PLY/XYZ, 1-click PNG screenshot, 360° video capture, offline interactive 3D HTML share, and 1-click broken-file feedback) backed by {ws["wasm_total_count"]} pure-Rust workspace crates compiled to WebAssembly directly in browser RAM—with off-thread Web Worker offload, <code>Ctrl+K</code> cross-site search, 4 WCAG themes, a raw JSON kernel runner, snapshot diffing, and bit-identical D0 CLI parity.</p>
-<div class="grid">
-<a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">Inspection &amp; FAI · 4 tools</span><h3>Part Inspection, AS9102 FAI &amp; Verifier</h3><p>3-2-1 datum inspection, 50-balloon AS9102/PPAP multi-page PDF 1.7 + ZIP packs, exact minimum-zone form + SPC, and zero-upload tamper verification.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#webgpu3d"><span class="tag">3D Scan &amp; Mesh · 8 tools</span><h3>WebGPU 3D Studio, Scan ICP &amp; Mesh Audit</h3><p>Drop local STL/OBJ/PLY/XYZ files into the native WebGPU 3D viewport, capture PNGs, 360° turntable videos and offline interactive 3D HTML reports, run SE(3) ICP colour maps, audit watertightness, slice DXF sections and polygonize clouds.</p><span class="pill ok">Live WASM + WebGPU</span></a>
-<a class="wb-home-card" href="/guide/workbench/#dmt"><span class="tag">GD&amp;T &amp; Uncertainty · 5 tools</span><h3>ASME/ISO GD&amp;T, MMC, GUM &amp; Guard Bands</h3><p>Compare ASME Y14.5 vs ISO 1101 dialects, MMC/MMB bonus zones, PLTZF/FRTZF bolt patterns, GUM vs Philox Monte Carlo budgets and ISO 14253-1 PFA/PFR risk.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#primitives"><span class="tag">Geometry &amp; Alignment · 6 tools</span><h3>8-Primitive Studio, Filters, RPS, NURBS &amp; CAD Plan</h3><p>Gaussian LSQ + exact MZ/MIC/MCC fits across 8 primitives, robust MAD/Qn outlier disclosure, constructions, 3-2-1/Kabsch/RPS alignment, NURBS profiles and bounded CAD export.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#kernel"><span class="tag">Kernel, QIF &amp; Replay · 6 tools</span><h3>KCI Console, QIF 3.0 XML, NLLS &amp; Device HAL</h3><p>Inspect all 16 registered kernel algorithms, test fail-closed QIF 3.0 zero-DTD security, classify REP-1 replays, run LM/GN multi-start solvers and check HAL IDL FrameGraphs.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#dsse"><span class="tag">Crypto &amp; Governance · 5 tools</span><h3>DSSE v1.0, Hash Chains, Profiles &amp; UUIDv5</h3><p>Check Ed25519/P-256 DSSE envelopes, audit SHA-256 journal chains, inspect lean/regulated/assistive_only profiles, derive RFC 9562 QPIds and lint metrology claims.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#msa"><span class="tag">Shop-Floor MSA &amp; Cal · 5 tools</span><h3>Gage R&amp;R, Linearity, ISO 1 Thermal &amp; 10360-2</h3><p>Run Two-Way ANOVA Gage R&amp;R, bias/linearity regression, ISO 1 (20 °C) differential thermal compensation, 35-point CMM E0,MPE checks and 1D Philox stack-ups.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#thread"><span class="tag">Precision Calculators · 5 tools</span><h3>3-Wire Threads, ISO 16610-21, Tapers &amp; Nyquist</h3><p>Evaluate 3-wire pitch diameter with Vogel helix correction, Gaussian roughness &amp; BAC, over-two-balls tapers &amp; sine bars, Weibull non-normal Cpk and CMM stylus bridging.</p><span class="pill ok">Live WASM</span></a>
+
+<section class="sheet" aria-labelledby="how-h">
+<h2 id="how-h">From scan to shareable answer in under 30 seconds</h2>
+<div class="workflow-grid">
+<div class="card"><span class="tag">Step 1 · Open Locally</span><h3>Drop CAD &amp; scan — zero upload</h3><p>Open <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.xyz</code> or <code>.csv</code> right in browser RAM, or use the CLI &amp; native desktop viewer (in development) for STEP, E57 and LAS files.</p></div>
+<div class="card"><span class="tag">Step 2 · Align &amp; Inspect</span><h3>Real color maps &amp; clear pass/fail</h3><p>Run point-to-plane alignment, hover any point for exact millimetre deviation, inspect GD&amp;T callouts and check worst-point locations.</p></div>
+<div class="card"><span class="tag">Step 3 · Share Anywhere</span><h3>1-click PNG, video &amp; offline 3D HTML</h3><p>Send a machinist or quality engineer a screenshot, a 6-second turntable clip, or a self-contained interactive 3D HTML file that opens offline.</p></div>
 </div>
 </section>
-<section class="sheet" aria-labelledby="explore-h">
-{fcf("◈", "DEEP DIVES", f"{ws['total']} CRATES", f"{n_chapters} CHAPTERS", "ZERO JS")}
-<h2 id="explore-h">Explore the architecture, open standards &amp; field guide</h2>
-<p class="muted">Every reference page below is built directly from the live workspace and runs under strict <code>script-src 'none'</code> CSP (interactive WASM executes strictly under <code>/guide/</code>).</p>
-<div class="grid">
-<a class="wb-home-card" href="/benchmarks/"><span class="tag">North Star Verification · D-056</span><h3>Zero-Human Benchmarks &amp; Oracles</h3><p>{e(sb_summary)}</p><span class="pill p">{e(sb_pill)}</span></a>
-<a class="wb-home-card" href="/guide/"><span class="tag">Executable Field Guide · D-054</span><h3>{n_chapters} Live Chapters &amp; {n_presets} Verified Presets</h3><p>Interactive WASM chapters covering fits, GD&amp;T, alignment, 3D scanning, uncertainty, decisions, SPC/MSA, KNP-1 numerics and provenance, plus the 0.1 nm–100 m scope map.</p><span class="pill ok">Live Labs</span></a>
-<a class="wb-home-card" href="/crates/"><span class="tag">Workspace Atlas · layers.toml</span><h3>All {ws["total"]} Rust Crates &amp; {len(ws["ordered_layers"])} Layers</h3><p>Auto-generated dependency map across {len(ws["ordered_layers"])} ordered layers (plus dev-only test-support), including all {ws["wasm_total_count"]} crates in the browser WASM closure.</p><span class="pill p">{ws["total"]} Crates</span></a>
-<a class="wb-home-card" href="/formats/"><span class="tag">Interoperability · IO.*</span><h3>12 Open Metrology &amp; CAD Formats</h3><p>Native QIF 3.0, STEP AP242 + PMI, IGES, STL/OBJ, E57/LAS, DMIS 5.3, HAL IDL, DXF R12, AS9102 CSV, PDF 1.7 and ZIP Result Packages with zero lock-in.</p><span class="pill ok">Zero Lock-In</span></a>
-<a class="wb-home-card" href="/trust/"><span class="tag">Cryptographic Trust · CONSTITUTION §4</span><h3>Determinism, DSSE &amp; Runtime Gates</h3><p>Five determinism classes (D0–D3, N), Principle C2 (display-only GPU), RFC 8785 hash-chained journals, air-gapped <code>fid-verify</code> and H1/H2/H3 runtime gates.</p><span class="pill ok">KNP-1 / D0</span></a>
-<a class="wb-home-card" href="/mcp/"><span class="tag">Automation · CONSTITUTION §3</span><h3>AI Agents &amp; Typed MCP Surface</h3><p>Shared CLI/MCP command registry, 11 side-effect classes, never-projected M1/S1/A0 motion &amp; signing rules, and live AUTO/AGENT spec progress.</p><span class="pill p">H1 Safe</span></a>
-<a class="wb-home-card" href="/glossary/"><span class="tag">Clean-Room Reference · A–Z</span><h3>{n_glossary}-Term Metrology Glossary</h3><p>Clean-room definitions of core GD&amp;T, fitting, MSA, calibration and provenance terms—each linked directly to live browser WASM tools and Field Guide labs.</p><span class="pill p">{n_glossary} Terms</span></a>
-<a class="wb-home-card" href="/sitemap/"><span class="tag">Full Directory · Zero JS</span><h3>Complete Site Index &amp; Search Map</h3><p>Every public page, all {n_chapters} Field Guide chapters, and all 44 Workbench tools in one zero-JS directory—plus machine-readable <code>search-index.json</code>.</p><span class="pill p">Site Index</span></a>
-</div>
-</section>
-<section class="sheet" aria-labelledby="apps-h">
-{fcf("1", "FOUR APPS", "ONE CORE")}
-<h2 id="apps-h">Four focused apps on one shared core</h2>
-<p class="muted">Each app does one job people already understand. Under the hood they share one math kernel, one file format (QIF-native), one command list and one 3D viewer, so results move between them without conversion.</p>
-<div class="grid">{"".join(app_card(a, d) for a in APPS)}</div>
-</section>
+
 <section class="sheet" aria-labelledby="why-h">
-{fcf("2", "WHY", "DIFFERENT")}
-<h2 id="why-h">Designed around trust, not licences</h2>
+<h2 id="why-h">Built for trust, not per-seat licences</h2>
 <div class="grid">
-<div class="card"><h3>Free and open</h3><p>Code under MIT OR Apache-2.0. No locked features, no dongles, no per-seat fees.</p></div>
-<div class="card"><h3>Every number can be checked</h3><p>A free, independent verifier re-checks results from the recorded journal, bit for bit.</p></div>
-<div class="card"><h3>Agents first</h3><p>Every action is a typed command available from the CLI and MCP, designed so automation handles routine steps while shop-floor safety interlocks stay enforced.</p></div>
-<div class="card"><h3>Records everything</h3><p>Every step is journaled, screenshotted and replayable, which makes audits a matter of reading the record.</p></div>
+<div class="card"><h3>Free and open source</h3><p>Code licensed under MIT OR Apache-2.0. No hardware dongles, no annual maintenance lock-in, and no per-seat fees.</p></div>
+<div class="card"><h3>Zero cloud egress</h3><p>Inspection math runs locally on your CPU in Rust or WebAssembly. Your geometry stays on your machine — ready for air-gapped shop floors.</p></div>
+<div class="card"><h3>Re-checkable results</h3><p>Export deterministic PDF reports, AS9102 Form 3 CSVs, and SHA-256 hash-chained Result Packages that anyone can inspect offline.</p></div>
+<div class="card"><h3>GUI, CLI &amp; AI automation</h3><p>Run the exact same inspection engine interactively in the 3D Studio, from batch shell scripts, or through typed MCP tooling.</p></div>
 </div>
 </section>
-<section class="sheet" aria-labelledby="num-h">
-{fcf("3", "THE PLAN", "IN NUMBERS")}
-<h2 id="num-h">The whole product, written down and built in the open</h2>
-<p class="muted">The plan is a public tree of small specification files. Each piece is split until it is one pull request of work, with its requirements, tests and a self-contained build prompt verified by CI.</p>
-<div class="stats">
-<div class="stat"><b>{len(s['domains'])}</b><small>capability domains</small></div>
-<div class="stat"><b>{len(s['nodes']):,}</b><small>spec nodes</small></div>
-<div class="stat"><b>{s['leaves']:,}</b><small>ready-to-build work orders</small></div>
-<div class="stat"><b>{s['built']:,}</b><small>work orders built in code</small></div>
-<div class="stat"><b>{ws['total']}</b><small>Rust workspace crates</small></div>
-<div class="stat"><b>{acc}/{len(s['decisions'])}</b><small>decisions accepted</small></div>
+
+<section class="sheet" aria-labelledby="explore-h">
+<h2 id="explore-h">Learn metrology or dive into the full platform</h2>
+<div class="grid">
+<a class="wb-home-card" href="/guide/"><span class="tag">Interactive Learning</span><h3>Executable Field Guide ({n_chapters} Chapters)</h3><p>Hands-on fitting, GD&amp;T, alignment, uncertainty and SPC lessons backed by the live Rust engine.</p><span class="pill ok">Start Learning →</span></a>
+<a class="wb-home-card" href="/benchmarks/"><span class="tag">Public Evidence</span><h3>Automated Benchmarks &amp; Oracles</h3><p>Live speed, accuracy, contrast and memory checks regenerated from the workspace on every commit.</p><span class="pill p">View Scoreboard →</span></a>
+<a class="wb-home-card" href="/formats/"><span class="tag">Open Standards</span><h3>Open Formats &amp; Interoperability</h3><p>Native QIF 3.0, STEP AP242, STL/OBJ/PLY, E57/LAS, DXF R12, AS9102 CSV and PDF 1.7 support.</p><span class="pill ok">Format Matrix →</span></a>
+<a class="wb-home-card" href="/apps/"><span class="tag">Platform Roadmap</span><h3>Four Apps on One Shared Core</h3><p>Report, Inspect, Probe and Network built over {ws["total"]} open-source Rust crates.</p><span class="pill p">See App Family →</span></a>
 </div>
-<p><a href="/status/">See the full status, generated from the repository →</a></p>
+<details class="home-dir-details">
+<summary>Explore all 44 specialist browser tools &amp; technical reference pages</summary>
+<div class="home-dir-grid">
+<div>
+<p class="foot-h">Specialist Browser Labs</p>
+<ul class="clean">
+<li><a href="/guide/workbench/#webgpu3d">3D Scan-to-CAD Studio (WebGPU)</a></li>
+<li><a href="/guide/workbench/#inspect">Part Inspection, AS9102 FAI &amp; PDF</a></li>
+<li><a href="/guide/workbench/#scan">3D Scan-to-CAD &amp; ICP Diagnostics</a></li>
+<li><a href="/guide/workbench/#dmt">ASME Y14.5 vs ISO 1101 GD&amp;T</a></li>
+<li><a href="/guide/workbench/#primitives">8-Primitive Fitting &amp; Alignment</a></li>
+<li><a href="/guide/workbench/#kernel">Kernel Registry, QIF 3.0 &amp; Replay</a></li>
+<li><a href="/guide/workbench/#dsse">DSSE v1.0 Signatures &amp; Hash Chains</a></li>
+<li><a href="/guide/workbench/#msa">Gage R&amp;R MSA, Linearity &amp; Thermal</a></li>
+<li><a href="/guide/workbench/#thread">3-Wire Threads, Roughness &amp; Tapers</a></li>
+</ul>
+</div>
+<div>
+<p class="foot-h">Architecture, Trust &amp; Directory</p>
+<ul class="clean">
+<li><a href="/crates/">Workspace Crate Atlas ({ws["total"]} Crates)</a></li>
+<li><a href="/trust/">Determinism &amp; Provenance Architecture</a></li>
+<li><a href="/mcp/">AI Agents &amp; Typed MCP Surface</a></li>
+<li><a href="/glossary/">Metrology Glossary ({n_glossary} Terms)</a></li>
+<li><a href="/how-it-works/">How Metrology Maven Is Built</a></li>
+<li><a href="/status/">Live Project Status ({s["built"]:,}/{s["leaves"]:,} built)</a></li>
+<li><a href="/roadmap/">Phase Roadmap</a> · <a href="/contribute/">Contribute</a> · <a href="/company/">Open Core</a></li>
+<li><a href="/sitemap/">Complete Site Directory</a></li>
+</ul>
+</div>
+</div>
+</details>
 </section>
 """
-    return page("/", "Home", f"Open-source dimensional metrology software: 44 live Rust WASM browser tools (with WebGPU 3D Studio), {n_chapters} Executable Field Guide chapters, CMM programming, laser-tracker networks and verifiable reporting.", body, d)
+    return page("/", "Home", "Open-source 3D dimensional metrology in your browser: compare scans to CAD, view deviation color maps, and share offline 3D reports with zero file uploads.", body, d)
 
 
 def apps_index(d):
@@ -845,83 +883,26 @@ def workbench_page(d):
                   if d["wasm_sha256"] else "")
     wasm_attrs += ' data-worker-url="/guide/workbench-wasm-worker.js"'
     wasm_attrs += ' data-search-index="/search-index.json"'
-    wasm_pill = (f'<span id="wb-wasm-status" class="pill p">Loading Rust WASM kernel ({d["wasm_size"] // 1024} KB)…</span>'
-                 if d["wasm_sha256"] else '<span id="wb-wasm-status" class="pill spec">Static fallback (compile fid-guide-wasm for live WASM)</span>')
+    wasm_pill = (f'<span id="wb-wasm-status" class="pill p">Loading local engine ({d["wasm_size"] // 1024} KB)…</span>'
+                 if d["wasm_sha256"] else '<span id="wb-wasm-status" class="pill spec">Engine unavailable (compile fid-guide-wasm)</span>')
     body = f"""
-<section class="hero">
-{fcf("⌖", "LIVE WORKBENCH", "RUST WASM", "ZERO UPLOAD")}
-<h1>Metrology Maven Live Workbench</h1>
-<p class="lead">Run Metrology Maven's pure-Rust inspection, 3D SE(3) ICP scan-to-CAD, native WebGPU 3D viewport, exact minimum-zone form, SPC capability, deterministic PDF 1.7 report and cryptographic Result Package verifier crates directly in your browser. Zero installs, zero accounts, zero file uploads.</p>
-<div class="wb-status-bar">
-{wasm_pill}
-<span><span id="wb-runtime-pill" class="pill spec">3D: Probing… · Worker: Pending</span> <span class="pill p">100% client-side RAM</span> <span class="pill spec">D-045 provisional GD&amp;T / SPC rules</span> <a id="wb-issue-base" class="wb-mini-btn" href="{REPO}/issues/new" target="_blank" rel="noopener noreferrer">Report File / Request Format</a></span>
-</div>
-</section>
-<section class="sheet" aria-labelledby="wb-app-h">
-{fcf("▶", "INTERACTIVE", "D0 KERNEL")}
-<h2 id="wb-app-h">Browser metrology workspace</h2>
-<div id="workbench-root" class="wb"{wasm_attrs}>
-<p class="muted">Enable JavaScript and WebAssembly to run the live interactive 3D Workbench in your browser. Every operation below also runs bit-identically from the native CLI.</p>
-<div class="grid">
-<div class="card"><h3>1. Part Inspection &amp; Reports</h3><p>3-2-1 tangential planar datum frame (<code>fid-gps</code>), bore cylinder fit (<code>fid-fit</code>), AS9102 Form 3 CSV, deterministic PDF report (<code>fid-report-pdf</code>) and Result Package ZIP (<code>fid-pkg</code>).</p></div>
-<div class="card"><h3>2. 3D Scan-to-CAD + SE(3) ICP</h3><p>Signed mesh deviation fields (<code>fid-scan-cmp</code>) paired with deterministic point-to-plane and point-to-point ICP alignment and DoF locks (<code>fid-align-solve</code>).</p></div>
-<div class="card"><h3>3. Minimum-Zone Form &amp; SPC</h3><p>Paste 2D/3D CMM coordinates to compare LSQ vs exact minimum-zone roundness, flatness and cylindricity (<code>fid-fit</code>) with ISO 14253-1 guard bands (<code>fid-kdec</code>), plus Cp/Cpk and Nelson/Western Electric run rules (<code>fid-stats</code>).</p></div>
-<div class="card"><h3>4. Zero-Upload Package Verifier</h3><p>Drop any Result Package <code>.zip</code> to run fail-closed SHA-256 member, RFC 8785 manifest, in-toto statement and journal hash-chain verification locally via <code>fid-pkg</code>.</p></div>
-<div class="card"><h3>5. STL / OBJ Mesh Audit</h3><p>Drop any binary/ASCII <code>.stl</code> or <code>.obj</code> mesh to inspect watertightness, Euler characteristic, open loops, non-manifold edges and slivers via <code>fid-scan-mesh</code>.</p></div>
-<div class="card"><h3>6. 3D Cross-Section Slicer + DXF</h3><p>Slice meshes with single, parallel or radial planes via <code>fid-scan-sect</code> and export 2D contours directly as CAD R12 <code>.dxf</code> or <code>.csv</code>.</p></div>
-<div class="card"><h3>7. Trim-Edge &amp; Burr Lab (D-028)</h3><p>Compare Projected Silhouette vs Tangency Break edge estimators across rounded, chamfered and burred sheet edges via <code>fid-scan-edge</code>.</p></div>
-<div class="card"><h3>8. Point-Cloud → Mesh Polygonizer</h3><p>Triangulate 3D point clouds via tangent-plane Delaunay fans and manifold stitching (<code>fid-scan-poly</code>), then download <code>.stl</code> or <code>.obj</code>.</p></div>
-<div class="card"><h3>9. ASME vs ISO GD&amp;T</h3><p>Compare ASME Y14.5-2018 vs ISO 1101 / ISO 8015 semantics backed by the canonical Dialect Mapping Table (<code>fid-gps::dmt</code>).</p></div>
-<div class="card"><h3>10. FCF &amp; MMC Bonus</h3><p>Evaluate True Position under RFS, MMC or LMC with exact Virtual Condition, Resultant Condition, Datum B MMB shift and <code>fid-gps</code> cylindrical zones.</p></div>
-<div class="card"><h3>11. Bolt Patterns (PLTZF/FRTZF)</h3><p>Evaluate multi-hole bolt circles and grids for Datum-Locked PLTZF vs floating SE(2) best-fit FRTZF with per-hole MMC bonus and Form 3 CSV export.</p></div>
-<div class="card"><h3>12. GUM vs Monte Carlo</h3><p>Propagate thermal + CMM uncertainty via linear GUM LPU and 4,000-trial seeded Philox Monte Carlo with JCGM 101 validation (<code>fid-kunc</code>).</p></div>
-<div class="card"><h3>13. ISO 14253-1 Risk Lab</h3><p>Compare Simple Acceptance, ISO 14253-1 and ILAC G8 guard bands across global PFA/PFR risk and operating characteristic curves (<code>fid-kdec</code>).</p></div>
-<div class="card"><h3>14. 8-Primitive Fitting Studio</h3><p>Fit 3D lines, planes, 2D/3D circles, spheres, cylinders, cones and ellipses with Gaussian LSQ plus exact MZ, MIC and MCC solvers (<code>fid-fit</code>).</p></div>
-<div class="card"><h3>15. Outlier Filtering &amp; Disclosure</h3><p>Compare N-Sigma, Robust MAD and Rousseeuw-Croux Qn outlier filters with canonical <code>ExclusionRecord</code> impact disclosures (<code>fid-filter</code>).</p></div>
-<div class="card"><h3>16. Geometric Constructions</h3><p>Evaluate intersections, mid-planes, projections and relations with fail-closed singularity detection and canonical digests (<code>fid-construct</code>).</p></div>
-<div class="card"><h3>17. Multi-Method Alignment Lab</h3><p>Compare Classic 3-2-1, Kabsch rigid point-pairs and iterative RPS locked-vector alignment on a 6-pad datum fixture (<code>fid-align-solve</code>).</p></div>
-<div class="card"><h3>18. NURBS Freeform Profile</h3><p>Evaluate B-spline and rational NURBS profiles with exact curvature combs and global Bézier branch-and-bound closest-point inversion (<code>fid-geo-nurbs</code>).</p></div>
-<div class="card"><h3>19. Kernel Registry &amp; KCI Console</h3><p>Inspect all 16 registered <code>fid-kernel</code> algorithms and spec cards, and run live binary <code>fid-kci::evaluate</code> calls with fail-closed input-digest checking.</p></div>
-<div class="card"><h3>20. QIF 3.0 XML Security Audit</h3><p>Audit QIF 3.0 XML files in-browser under <code>IO.QIF.XML.PARSE</code> zero-DTD rules with structural QPId/feature/characteristic counts and immediate refusal of XXE, DTD and XInclude attacks.</p></div>
-<div class="card"><h3>21. REP-1 Replay Equivalence Diff</h3><p>Classify packaged vs recomputed Result Packages against the pinned production <code>rep-1@1.0.0</code> table across D0/D1/D2/D3/N determinism classes via <code>fid-vreplay</code>.</p></div>
-<div class="card"><h3>22. KNP-1 Rounding &amp; ISO 286 Fits</h3><p>Test <code>fid-num::fmt</code> side-preserving rounding, exact unit conversions and IEEE-754 hexbits alongside a clean-room ISO 286 Hole/Shaft fit calculator.</p></div>
-<div class="card"><h3>23. AS9102 / PPAP Batch FAI Pack</h3><p>Evaluate up to 50 ballooned characteristics and export deterministic multi-page PDF (<code>fid-report-pdf</code>), Form 3 CSV, canonical JSON and verified <code>fid-pkg</code> ZIPs.</p></div>
-<div class="card"><h3>24. DSSE v1.0 Cryptographic Signatures</h3><p>Verify strict Ed25519 and low-S ECDSA P-256 DSSE v1.0 attestation envelopes and test 1-bit tamper and high-S malleability refusal via <code>fid-sign-core</code>.</p></div>
-<div class="card"><h3>25. Journal Hash-Chain Auditor</h3><p>Walk <code>journal/segment.jsonl</code> with <code>fid-chain</code> and independent RFC 8785 canonicalizer <code>fid-trust-canon</code> to catch header edits, deletions, sequence repeats and unanchored slices.</p></div>
-<div class="card"><h3>26. Regulated Governance Profiles</h3><p>Instantiate built-in <code>lean</code>, <code>regulated</code> and <code>assistive_only</code> profiles with tenant parameter overrides and fail-closed policy checks via <code>fid-profile</code>.</p></div>
-<div class="card"><h3>27. QIF UUIDv5 / QPId Generator</h3><p>Derive reproducible RFC 9562 UUIDv5 document and feature QPIds and inspect arbitrary UUID strings via <code>fid-uuid</code>.</p></div>
-<div class="card"><h3>28. Metrology Claim &amp; Vocabulary Audit</h3><p>Lint inspection reports and SOP prose for unqualified regulated claim wording and preferred metrology terminology via <code>fid-vocab</code>.</p></div>
-<div class="card"><h3>29. Gage R&amp;R (MSA)</h3><p>Run crossed Parts &times; Operators &times; Trials Gage R&amp;R via Two-Way ANOVA and X-bar/R constants (<code>fid-stats::spc::constants</code>) with %Tolerance, %SV, ndc and variance CSV export.</p></div>
-<div class="card"><h3>30. Gage Bias &amp; Linearity</h3><p>Fit OLS bias-vs-reference regression across Grade 0 gauge blocks with Student-t 95% confidence bands and repeatability analysis.</p></div>
-<div class="card"><h3>31. ISO 1 Thermal Expansion</h3><p>Compute ISO 1 (20 °C) workpiece-vs-scale differential thermal expansion and exact GUM partial derivatives via <code>fid-kunc::contrib::thermal</code> across 16–28 °C.</p></div>
-<div class="card"><h3>32. CMM ISO 10360-2 E0,MPE</h3><p>Verify 35-point CMM length errors across 7 spatial orientations against <code>E0,MPE = A + L/K</code> with <code>fid-kdec</code> guard-band zones and CSV export.</p></div>
-<div class="card"><h3>33. 1D Tolerance Stack-Up</h3><p>Compare Worst-Case, analytical RSS and 5,000-trial deterministic Philox4x32-10 Monte Carlo stack-ups via <code>fid-kunc</code> and <code>fid-stats::histogram</code>.</p></div>
-<div class="card"><h3>34. Multi-Scan Global Registration</h3><p>Build pairwise scan overlap graphs and run joint SE(3) point-to-plane registration with gauge fixing and fail-closed disconnected-graph refusal via <code>fid-scan-cloud</code>.</p></div>
-<div class="card"><h3>35. 3D Point-Cloud Selection Algebra</h3><p>Evaluate canonical half-open range boolean sets, 3D KD-tree radius growth and element-digest stale-selection guards via <code>fid-geo-sel</code> and <code>fid-geo-index</code>.</p></div>
-<div class="card"><h3>36. Bounded CAD Export Planner</h3><p>Resolve multi-frame rigid transforms, bound unbounded planes/cylinders/cones and export CAD R12 <code>.dxf</code> with fail-closed apex and BiDi name checks via <code>fid-io-cad-export</code>.</p></div>
-<div class="card"><h3>37. Deterministic NLLS &amp; Multi-Start Lab</h3><p>Compare Levenberg-Marquardt vs Gauss-Newton nonlinear least squares across Philox-seeded starts with global agreement and local-optimum detection via <code>fid-solv</code>.</p></div>
-<div class="card"><h3>38. Device HAL IDL &amp; Health FSM</h3><p>Decode raw encoder counts to bit-exact SI quantities, negotiate capabilities, check acyclic kinematic FrameGraphs and test closed <code>SAFETY_STOPPED</code> health transitions via <code>fid-hal-idl</code>.</p></div>
-<div class="card"><h3>39. 3-Wire Thread Pitch Diameter</h3><p>Compute ISO 965 / ASME B1.1 external thread pitch diameter from 3-wire readings with best-wire bounds and multi-start Vogel lead-angle helix correction via <code>fid-num</code>.</p></div>
-<div class="card"><h3>40. Surface Roughness &amp; ISO 16610-21 Filter</h3><p>Separate waviness and 1D roughness via discrete ISO 16610-21 Gaussian L-filtering and evaluate <code>Ra, Rq, Rz, Rt, Rsk, Rku</code> plus the Abbott-Firestone Bearing Area Curve.</p></div>
-<div class="card"><h3>41. Taper Over-Two-Balls &amp; Sine Bar</h3><p>Check ISO 7/24, Morse and Jacobs tapers over two gauge balls and compute sine-bar gauge-block stacks with GUM <code>sec(alpha)</code> angular uncertainty propagation.</p></div>
-<div class="card"><h3>42. Non-Normal GD&amp;T Capability</h3><p>Compare naive Normal <code>Cpk</code> against ISO 22514-2 percentile and 2-parameter Weibull MLE capability on unilateral skewed GD&amp;T readings via <code>fid-stats::histogram</code>.</p></div>
-<div class="card"><h3>43. CMM Sampling, Nyquist &amp; Stylus Dilation</h3><p>Expose Nyquist lobing blind spots and 2D morphological stylus valley bridging on lobed bores using <code>fid-fit</code> LSQ and Minimum-Zone roundness solvers.</p></div>
-<div class="card"><h3>44. WebGPU 3D Studio, File Drop &amp; 1-Click Share</h3><p>Drop local binary/ASCII <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.xyz</code>/<code>.asc</code>/<code>.csv</code> files into the native WebGPU 3D viewport (reversed-Z depth, Studio GGX, Z-section clipping, automatic Canvas2D fallback), capture PNGs with D0 HUD stamps, record 360° or live videos, export offline interactive 3D HTML reports, and submit zero-upload broken-file or format requests in 1 click (<code>D-069</code>, <code>D-073</code>).</p></div>
+<section class="studio-shell" aria-labelledby="wb-studio-h">
+<h1 id="wb-studio-h" class="sr-only">Metrology Maven 3D Studio</h1>
+<div id="workbench-root" class="wb wb-studio-root"{wasm_attrs}>
+<div class="studio-loading">
+<p class="studio-loading-title">Loading 3D Studio…</p>
+<p class="muted">Starting the local inspection engine in browser memory. Nothing is uploaded.</p>
+<p class="muted"><small>Enable JavaScript and WebAssembly to inspect parts locally, or run the same engine via the <a href="/quickstart/">CLI &amp; Quickstart</a>.</small></p>
 </div>
 </div>
-</section>
-<section class="sheet" aria-labelledby="wb-cli-h">
-{fcf("CLI", "REPRODUCE", "BIT-EXACT D0")}
-<h2 id="wb-cli-h">Run the exact same binary natively from the command line</h2>
-<p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
-<pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.thread_3wire","params":{{"preset":"m10x1_5_6g"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.surface_roughness","params":{{"preset":"honed_plateau_bore"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.cmm_sampling","params":{{"preset":"trilobe_under_sampled"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Powered by {ws["wasm_total_count"]} pure-Rust crates in the <code>fid-guide-wasm</code> wasm32 closure (see the complete graph on <a href="/crates/">Crate Atlas →</a>). Explore more: <a href="/quickstart/">CLI &amp; MCP Quickstart →</a> · <a href="/benchmarks/">North Star Benchmarks →</a> · <a href="/guide/">Executable Field Guide →</a> · <a href="/glossary/">Glossary →</a></p>
+<div class="studio-foot-bar">
+<span class="studio-foot-meta">Files stay on your computer · Pre-release (not for final production sign-off)</span>
+<span class="studio-foot-right">{wasm_pill} <span id="wb-runtime-pill" class="pill spec">3D: Probing…</span> <a id="wb-issue-base" class="wb-mini-btn" href="{REPO}/issues/new" target="_blank" rel="noopener noreferrer">Report Issue / Request Format</a></span>
+</div>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", f"Zero-upload browser metrology workbench: 44 live Rust WASM tools (including native WebGPU 3D Studio + off-thread Web Worker) across {ws['wasm_total_count']} workspace crates and 8 disciplines covering 3D inspection, AS9102 FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, multi-scan global registration, 3D selection algebra, DXF cross-sections, bounded CAD export, GD&T & MMC, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, alignment, NURBS, NLLS multi-start solvers, Device HAL IDL, kernel registry, QIF 3.0 XML security, REP-1 replay, DSSE v1.0 signatures, hash-chain audit, governance profiles, RFC 9562 UUIDv5, vocab lint, Gage R&R MSA, bias & linearity, ISO 1 thermal expansion, CMM ISO 10360-2 MPE, 1D Philox stack-up, 3-wire threads, ISO 16610-21 roughness, tapers & sine bars, non-normal Weibull Cpk, and CMM Nyquist sampling.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-ux.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n<script src="/workbench-calc.js" defer></script>\n<script src="/workbench-webgpu.js" defer></script>\n')
+    return page("/guide/workbench/", "3D Studio & Workbench", f"Zero-upload browser 3D metrology studio and 44 specialist Rust WASM tools across {ws['wasm_total_count']} workspace crates: scan-to-CAD color maps, ICP alignment, GD&T, AS9102 PDF/CSV reports, and offline interactive 3D HTML sharing.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-ux.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n<script src="/workbench-trust.js" defer></script>\n<script src="/workbench-msa.js" defer></script>\n<script src="/workbench-adv3d.js" defer></script>\n<script src="/workbench-calc.js" defer></script>\n<script src="/workbench-webgpu.js" defer></script>\n',
+                main_class="studio-main", body_class="studio-page")
 
 
 PILLAR_META = [

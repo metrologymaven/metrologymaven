@@ -51,6 +51,8 @@ struct Out {
   let px_ndc = (vec2<f32>(u.screen_clip.z) / max(u.screen_clip.xy, vec2<f32>(1.0))) * clip.w;
   clip.x += c.x * px_ndc.x;
   clip.y += c.y * px_ndc.y;
+  // Reversed-Z (near=1, far=0): nudge points slightly toward camera to avoid z-fighting on coincident CAD faces.
+  clip.z = min(clip.w, clip.z + 0.0005 * clip.w);
   o.pos = clip;
   return o;
 }
@@ -497,6 +499,7 @@ struct Out {
     constructor(canvas, opts) {
       this.canvas = canvas;
       this.opts = opts || {};
+      this.hudCanvas = this.opts.hudCanvas || null;
       this.backend = "pending";
       this.adapterName = "Probing GPU…";
       this.device = null;
@@ -514,7 +517,7 @@ struct Out {
       this.lineBuf = null;
       this.scene = null;
       this.clipZ = 1000.0;
-      this.pointPx = 3.2;
+      this.pointPx = 5.5;
       this.lastFrameMs = 0;
       this.rafId = null;
       this.cam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: 64, target: [0, 0, 0] };
@@ -552,7 +555,10 @@ struct Out {
       }, sig);
       c.addEventListener("contextmenu", (ev) => ev.preventDefault(), sig);
       c.addEventListener("pointermove", (ev) => {
-        if (!this.dragging) return;
+        if (!this.dragging) {
+          this._handleHover(ev);
+          return;
+        }
         const dx = ev.clientX - this.lastX;
         const dy = ev.clientY - this.lastY;
         this.lastX = ev.clientX;
@@ -569,7 +575,18 @@ struct Out {
         }
         this.requestRender();
       }, sig);
-      const stop = () => { this.dragging = false; this.panning = false; };
+      c.addEventListener("pointerleave", () => {
+        if (this.opts.onHover) this.opts.onHover(null);
+      }, sig);
+      c.addEventListener("dblclick", () => {
+        this.setPreset("iso");
+      }, sig);
+      const stop = () => {
+        const wasDrag = this.dragging;
+        this.dragging = false;
+        this.panning = false;
+        if (wasDrag && this.backend !== "webgpu") this.requestRender();
+      };
       c.addEventListener("pointerup", stop, sig);
       c.addEventListener("pointercancel", stop, sig);
       c.addEventListener("wheel", (ev) => {
@@ -737,11 +754,68 @@ struct Out {
       return this.backend;
     }
 
-    setScene(scene) {
+    _handleHover(ev) {
+      if (!this.opts.onHover || !this.scene || !this.scene.hoverPoints || !this.scene.hoverPoints.length) return;
+      const rect = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : null;
+      if (!rect || rect.width < 10 || rect.height < 10) return;
+      const mx = ev.clientX - rect.left;
+      const my = ev.clientY - rect.top;
+      const { mvp } = buildCameraUniforms(this.cam, rect.width, rect.height, this.clipZ, this.pointPx);
+      const hp = this.scene.hoverPoints;
+      let best = null;
+      let bestD2 = 16 * 16;
+      for (let i = 0; i < hp.length; i++) {
+        const pt = hp[i];
+        if (pt.z > this.clipZ) continue;
+        const cx = mvp[0] * pt.x + mvp[4] * pt.y + mvp[8] * pt.z + mvp[12];
+        const cy = mvp[1] * pt.x + mvp[5] * pt.y + mvp[9] * pt.z + mvp[13];
+        const cw = mvp[3] * pt.x + mvp[7] * pt.y + mvp[11] * pt.z + mvp[15];
+        if (cw <= 0.05) continue;
+        const sx = (cx / cw * 0.5 + 0.5) * rect.width;
+        const sy = (0.5 - cy / cw * 0.5) * rect.height;
+        const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = pt;
+        }
+      }
+      this.opts.onHover(best);
+    }
+
+    zoomBy(factor) {
+      this.cam.zoom = Math.max(0.35, Math.min(6.0, this.cam.zoom * factor));
+      this.requestRender();
+    }
+
+    panBy(dxPx, dyPx) {
+      const step = (this.cam.radius / Math.max(0.25, this.cam.zoom)) * 0.004;
+      const cy = Math.cos(this.cam.yaw), sy = Math.sin(this.cam.yaw);
+      this.cam.target[0] -= dxPx * cy * step;
+      this.cam.target[1] -= dxPx * sy * step;
+      this.cam.target[2] += dyPx * step;
+      this.requestRender();
+    }
+
+    setScene(scene, opts) {
+      if (!scene) {
+        this.scene = null;
+        if (this.hudCanvas) {
+          const hctx = this.hudCanvas.getContext("2d");
+          if (hctx) hctx.clearRect(0, 0, this.hudCanvas.width, this.hudCanvas.height);
+        }
+        if (this.backend === "canvas2d") {
+          const cctx = this.canvas.getContext("2d");
+          if (cctx) cctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        }
+        return;
+      }
+      const preserve = Boolean(opts && opts.preserveView && this.scene);
       this.scene = scene;
-      this.cam.target = scene.target.slice();
-      this.cam.radius = scene.radius;
-      this.clipZ = scene.zRange[1] + 2.0;
+      if (!preserve) {
+        this.cam.target = scene.target.slice();
+        this.cam.radius = scene.radius;
+        this.clipZ = scene.zRange[1] + 2.0;
+      }
       if (this.backend === "webgpu" && this.device) this._uploadSceneGpu();
       this.requestRender();
     }
@@ -793,7 +867,7 @@ struct Out {
     }
 
     render() {
-      if (!this.scene) return;
+      if (!this.scene || this.backend === "pending") return;
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : { width: 640, height: 420 };
@@ -811,11 +885,83 @@ struct Out {
 
       if (this.backend === "webgpu" && this.device && this.context) {
         this._renderWebGpu(w, h, dpr, theme);
+        this._renderCalloutOverlay(cssW, cssH, dpr);
       } else {
         this._renderCanvas2d(cssW, cssH, dpr, theme);
+        this._renderCalloutOverlay(cssW, cssH, dpr);
       }
       this.lastFrameMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
       if (this.opts.onFrame) this.opts.onFrame(this.lastFrameMs);
+    }
+
+    _drawCalloutsOnCtx(ctx, cssW, cssH) {
+      if (!this.scene) return;
+      const { mvp } = buildCameraUniforms(this.cam, cssW, cssH, this.clipZ, this.pointPx);
+      const proj = (x, y, z) => {
+        const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
+        const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
+        const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+        if (cw <= 0.05) return null;
+        return [(cx / cw * 0.5 + 0.5) * cssW, (0.5 - cy / cw * 0.5) * cssH, cw];
+      };
+      const drawTag = (baseP, tipP, tag, accent) => {
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(baseP[0], baseP[1]);
+        ctx.lineTo(tipP[0], tipP[1]);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(baseP[0], baseP[1], 6.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.font = "700 11.5px ui-monospace, Consolas, monospace";
+        const tw = ctx.measureText(tag).width;
+        const bx = Math.max(12, Math.min(cssW - tw - 26, tipP[0] + 8));
+        const by = Math.max(12, Math.min(cssH - 32, tipP[1] - 12));
+        ctx.fillStyle = "rgba(15,20,28,0.92)";
+        ctx.fillRect(bx, by, tw + 14, 22);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(bx, by, tw + 14, 22);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(tag, bx + 7, by + 15);
+      };
+      if (this.scene.axisCallout && this.scene.axisCallout.z <= this.clipZ) {
+        const ac = this.scene.axisCallout;
+        const baseP = proj(ac.x, ac.y, ac.z);
+        const tipP = proj(ac.x, ac.y, ac.z + (ac.pinH || 6));
+        if (baseP && tipP) {
+          drawTag(baseP, tipP, ac.label, ac.bad ? "#f43f5e" : "#10b981");
+        }
+        return;
+      }
+      if (this.scene.worstPoint && this.scene.worstPoint.valid && this.scene.worstPoint.z <= this.clipZ) {
+        const wp = this.scene.worstPoint;
+        const pinH = this.scene.worstPinHeight || Math.max(3.0, (this.scene.radius || 40) * 0.06);
+        const baseP = proj(wp.x, wp.y, wp.z);
+        const tipP = proj(wp.x, wp.y, wp.z + pinH);
+        if (baseP && tipP) {
+          const sgn = wp.devMm >= 0 ? "+" : "";
+          drawTag(baseP, tipP, `Worst ${sgn}${wp.devMm.toFixed(3)} mm`, !wp.inTol ? "#f43f5e" : "#10b981");
+        }
+      }
+    }
+
+    _renderCalloutOverlay(cssW, cssH, dpr) {
+      if (!this.hudCanvas) return;
+      const w = Math.round(cssW * dpr);
+      const h = Math.round(cssH * dpr);
+      if (this.hudCanvas.width !== w || this.hudCanvas.height !== h) {
+        this.hudCanvas.width = w;
+        this.hudCanvas.height = h;
+      }
+      const ctx = this.hudCanvas.getContext("2d");
+      if (!ctx) return;
+      ctx.save();
+      ctx.clearRect(0, 0, w, h);
+      ctx.scale(dpr, dpr);
+      this._drawCalloutsOnCtx(ctx, cssW, cssH);
+      ctx.restore();
     }
 
     _renderWebGpu(w, h, dpr, theme) {
@@ -901,11 +1047,12 @@ struct Out {
         ctx.stroke();
       }
 
-      // Shaded mesh triangles (painter-sorted back-to-front in Canvas2D fallback)
+      // Shaded mesh triangles (painter-sorted back-to-front in Canvas2D fallback; throttled while dragging)
       if (this.scene.triCount > 0) {
         const m = this.scene.mesh;
         const tris = [];
-        const step = this.scene.triCount > 4500 ? 2 : 1;
+        const triBudget = this.dragging ? 5000 : 18000;
+        const step = Math.max(1, Math.ceil(this.scene.triCount / triBudget));
         for (let t = 0; t < this.scene.triCount; t += step) {
           const o = t * 27;
           if (m[o + 2] > this.clipZ && m[o + 11] > this.clipZ && m[o + 20] > this.clipZ) continue;
@@ -938,7 +1085,8 @@ struct Out {
       if (this.scene.pointCount > 0) {
         const pts = this.scene.points;
         const stride = Math.max(1, Math.ceil(this.scene.pointCount / 20000));
-        const sz = Math.max(1.5, this.pointPx * 0.75);
+        const crispCircles = this.scene.isEvaluated && this.scene.pointCount <= 4000;
+        const rad = crispCircles ? Math.max(3.0, this.pointPx * 0.65) : Math.max(1.8, this.pointPx * 0.78);
         for (let i = 0; i < this.scene.pointCount; i += stride) {
           const o = i * 6;
           if (pts[o + 2] > this.clipZ) continue;
@@ -948,8 +1096,22 @@ struct Out {
           const g = Math.round(pts[o + 4] * 255);
           const b = Math.round(pts[o + 5] * 255);
           ctx.fillStyle = `rgb(${r},${g},${b})`;
-          ctx.fillRect(p[0] - sz * 0.5, p[1] - sz * 0.5, sz, sz);
+          if (crispCircles) {
+            ctx.beginPath();
+            ctx.arc(p[0], p[1], rad, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "rgba(12,16,22,0.72)";
+            ctx.lineWidth = 1.0;
+            ctx.stroke();
+          } else {
+            ctx.fillRect(p[0] - rad * 0.5, p[1] - rad * 0.5, rad, rad);
+          }
         }
+      }
+
+      // Callouts draw on hudCanvas when mounted (so WebGPU and Canvas2D share identical tags); fallback inline here if no hudCanvas.
+      if (!this.hudCanvas) {
+        this._drawCalloutsOnCtx(ctx, cssW, cssH);
       }
       ctx.restore();
     }
@@ -964,7 +1126,7 @@ struct Out {
 
     capturePngBlob(hudMeta) {
       this.renderSync();
-      const outCanvas = compositeFrameWithHud(this.canvas, hudMeta);
+      const outCanvas = compositeFrameWithHud(this.canvas, hudMeta, null, this.hudCanvas);
       return new Promise((resolve, reject) => {
         if (outCanvas && typeof outCanvas.toBlob === "function") {
           outCanvas.toBlob((blob) => {
@@ -1029,12 +1191,14 @@ struct Out {
       return new Promise((resolve, reject) => {
         const state = {
           active: true,
+          discarded: false,
           mode,
           timerId: null,
           mr,
-          stop: () => {
+          stop: (discard) => {
             if (!state.active) return;
             state.active = false;
+            if (discard) state.discarded = true;
             if (state.timerId != null) {
               clearInterval(state.timerId);
               state.timerId = null;
@@ -1055,6 +1219,10 @@ struct Out {
         mr.onstop = () => {
           if (state.timerId != null) clearInterval(state.timerId);
           this._recorder = null;
+          if (state.discarded) {
+            reject(new Error("recording_aborted"));
+            return;
+          }
           const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - startTime;
           if (mode === "turntable") {
             this.cam.yaw = startYaw;
@@ -1068,6 +1236,10 @@ struct Out {
 
         const stepFrame = () => {
           if (!state.active) return;
+          if (!this.scene) {
+            state.stop(true);
+            return;
+          }
           const now = typeof performance !== "undefined" ? performance.now() : Date.now();
           const elapsed = now - startTime;
           if (mode === "turntable") {
@@ -1075,11 +1247,11 @@ struct Out {
             this.cam.yaw = startYaw + frac * Math.PI * 2;
           }
           this.renderSync();
-          compositeFrameWithHud(this.canvas, getHud(), recCanvas);
+          compositeFrameWithHud(this.canvas, getHud(), recCanvas, this.hudCanvas);
           frames += 1;
           if (onTick) onTick(elapsed, mode === "turntable" ? durationMs : null);
           if (mode === "turntable" && elapsed >= durationMs) {
-            state.stop();
+            state.stop(false);
           }
         };
 
@@ -1089,9 +1261,9 @@ struct Out {
       });
     }
 
-    stopVideoRecording() {
+    stopVideoRecording(discard) {
       if (this._recorder && this._recorder.active) {
-        this._recorder.stop();
+        this._recorder.stop(Boolean(discard));
         return true;
       }
       return false;
@@ -1099,12 +1271,12 @@ struct Out {
   }
 
   // ---------------------------------------------------------------- W1-M2 Proof HUD Compositor
-  function compositeFrameWithHud(sourceCanvas, hudMeta, targetCanvas) {
+  function compositeFrameWithHud(sourceCanvas, hudMeta, targetCanvas, overlayCanvas) {
     if (typeof document === "undefined") return null;
     const meta = hudMeta || {};
     const sw = Math.max(320, sourceCanvas.width || 960);
     const sh = Math.max(240, sourceCanvas.height || 540);
-    const barH = 56;
+    const barH = 68;
     const out = targetCanvas || document.createElement("canvas");
     if (out.width !== sw || out.height !== sh + barH) {
       out.width = sw;
@@ -1116,58 +1288,80 @@ struct Out {
     ctx.fillRect(0, 0, out.width, out.height);
     try {
       ctx.drawImage(sourceCanvas, 0, 0, sw, sh);
+      if (overlayCanvas) ctx.drawImage(overlayCanvas, 0, 0, sw, sh);
     } catch (_) { /* ignore unavailable drawImage source */ }
 
-    // High-contrast bottom Proof HUD strip (always legible in light or dark studio theme)
+    // High-contrast bottom HUD strip (always legible in light or dark studio theme)
     ctx.fillStyle = "#11161f";
     ctx.fillRect(0, sh, sw, barH);
-    ctx.fillStyle = "#e03e52";
-    ctx.fillRect(0, sh, sw, 2);
+    const toneColor = meta.verdictTone === "ok"
+      ? "#2fb36d"
+      : (meta.verdictTone === "bad" ? "#e03e52" : (meta.verdictTone === "warn" ? "#e2a233" : "#569cd6"));
+    ctx.fillStyle = toneColor;
+    ctx.fillRect(0, sh, sw, 3);
 
-    const title = String(meta.title || "Metrology Maven 3D Studio").slice(0, 56);
-    const stats = String(meta.stats || "").slice(0, 72);
-    const digest = String(meta.digest || "D0 local").slice(0, 32);
-    const backend = String(meta.backend || "WebGPU").slice(0, 28);
+    const title = String(meta.title || "Metrology Maven 3D Studio").slice(0, 48);
+    const verdict = String(meta.verdict || "VIEW ONLY — NO TOLERANCE").slice(0, 34);
+    const stats = String(meta.stats || "").slice(0, 76);
+    const sampleTag = meta.isSample ? " [SAMPLE DATA]" : "";
+    const digest = meta.digest ? String(meta.digest).slice(0, 28) : "";
     const stamp = String(meta.timestampUtc || new Date().toISOString().slice(0, 19) + "Z");
 
     const padX = Math.max(12, Math.round(sw * 0.015));
     const fontBig = Math.max(12, Math.min(16, Math.round(sw / 64)));
-    const fontSmall = Math.max(10, Math.min(13, Math.round(sw / 82)));
+    const fontSmall = Math.max(10, Math.min(12.5, Math.round(sw / 84)));
 
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     ctx.fillStyle = "#f6f5f0";
     ctx.font = `700 ${fontBig}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.fillText(`METROLOGY MAVEN  |  ${title}`, padX, sh + 18);
+    const headTxt = `${verdict}  |  ${title}${sampleTag}`;
+    ctx.fillText(headTxt, padX, sh + 21);
 
     ctx.fillStyle = "#b8c4d4";
     ctx.font = `500 ${fontSmall}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.fillText(stats || "0 B uploaded · local browser RAM", padX, sh + 39);
+    ctx.fillText(stats || "Files stayed local · Pre-release", padX, sh + 46);
 
-    // Compact perceptual deviation LUT legend on the right side when space permits
-    const legendW = sw >= 680 ? 110 : 0;
+    // Numbered signed deviation color legend (unified with signedDevColor hard step at ±tol)
+    const tolMm = Number(meta.tolMm);
+    const hasScale = Number.isFinite(tolMm) && tolMm > 0;
+    const legendW = hasScale ? Math.min(150, Math.max(88, Math.round(sw * 0.16))) : 0;
     if (legendW > 0) {
       const lx = sw - padX - legendW;
-      const ly = sh + 10;
+      const ly = sh + 11;
       const lh = 10;
+      const tolUmScale = tolMm * 1000;
       for (let i = 0; i < legendW; i++) {
-        const c = deviationColor((i / (legendW - 1)) * 2 - 1);
+        const frac = (i / (legendW - 1)) * 2 - 1;
+        const c = signedDevColor(frac * 2 * tolUmScale, tolUmScale);
         ctx.fillStyle = `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
         ctx.fillRect(lx + i, ly, 1, lh);
       }
       ctx.strokeStyle = "#4c566a";
       ctx.strokeRect(lx, ly, legendW, lh);
+      ctx.fillStyle = "#d8e0ec";
+      ctx.font = `600 ${Math.max(9, fontSmall - 1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.textAlign = "left";
+      ctx.fillText(`-${(tolMm * 2).toFixed(3)}`, lx, sh + 30);
+      ctx.textAlign = "center";
+      ctx.fillText("0 mm", lx + legendW * 0.5, sh + 30);
+      ctx.textAlign = "right";
+      ctx.fillText(`+${(tolMm * 2).toFixed(3)}`, lx + legendW, sh + 30);
     }
 
     ctx.textAlign = "right";
     ctx.fillStyle = "#8fd9a8";
     ctx.font = `600 ${fontSmall}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.fillText(`${digest} · ${backend} · ${stamp}`, sw - padX, sh + 39);
+    const rightFoot = digest
+      ? `${digest} · metrologymaven.io/guide/workbench/ · ${stamp}`
+      : `metrologymaven.io/guide/workbench/ · ${stamp}`;
+    ctx.fillText(rightFoot, sw - padX, sh + 52);
     return out;
   }
 
-  // ---------------------------------------------------------------- W1-M2 Multi-Format Local Geometry Parsers
+  // ---------------------------------------------------------------- W1-M2 Multi-Format Local Geometry Parsers (f64 exact bounds & origin rebasing)
   const SUPPORTED_BROWSER_EXTS = ["stl", "obj", "ply", "xyz", "asc", "pts", "csv", "txt"];
+  const MAX_BROWSER_BYTES = 64 * 1024 * 1024; // 64 MiB fail-closed preflight cap
 
   function sanitizeFilename(rawName) {
     const base = String(rawName || "unnamed").replace(/^.*[\\/]/, "");
@@ -1176,21 +1370,23 @@ struct Out {
   }
 
   function fileExtension(name) {
-    const clean = sanitizeFilename(name);
-    const idx = clean.lastIndexOf(".");
-    return idx >= 0 ? clean.slice(idx + 1).toLowerCase() : "";
+    // Extract extension from untruncated basename so long filenames never slice mid-token into a fake extension.
+    const base = String(name == null ? "" : name).replace(/^.*[\\/]/, "").trim();
+    const idx = base.lastIndexOf(".");
+    if (idx < 0 || idx === base.length - 1) return "";
+    return base.slice(idx + 1).toLowerCase().replace(/[^a-z0-9]/g, "");
   }
 
-  function magicHeaderSummary(u8) {
-    const slice = u8.subarray(0, Math.min(64, u8.length));
-    let hex = "";
-    let ascii = "";
-    for (let i = 0; i < slice.length; i++) {
-      const b = slice[i];
-      hex += (b < 16 ? "0" : "") + b.toString(16);
-      ascii += (b >= 32 && b <= 126) ? String.fromCharCode(b) : ".";
-    }
-    return { hex, ascii };
+  function sizeBucketLabel(byteLength) {
+    const n = Number(byteLength);
+    if (!Number.isFinite(n) || n <= 0) return "0B";
+    if (n < 1024) return "<1KB";
+    if (n < 10 * 1024) return "1KB-10KB";
+    if (n < 100 * 1024) return "10KB-100KB";
+    if (n < 1024 * 1024) return "100KB-1MB";
+    if (n < 10 * 1024 * 1024) return "1MB-10MB";
+    if (n < 64 * 1024 * 1024) return "10MB-64MB";
+    return ">64MB";
   }
 
   function toUint8Array(data) {
@@ -1211,6 +1407,33 @@ struct Out {
     return len > 1e-12 ? [nx / len, ny / len, nz / len] : [0, 0, 1];
   }
 
+  function newF64Box() {
+    return { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+  }
+
+  function expandF64Box(box, x, y, z) {
+    if (x < box.minX) box.minX = x; if (x > box.maxX) box.maxX = x;
+    if (y < box.minY) box.minY = y; if (y > box.maxY) box.maxY = y;
+    if (z < box.minZ) box.minZ = z; if (z > box.maxZ) box.maxZ = z;
+  }
+
+  function finalizeBox(box) {
+    if (!Number.isFinite(box.minX)) throw new Error("Geometry contained no finite coordinates");
+    const cx = (box.minX + box.maxX) * 0.5;
+    const cy = (box.minY + box.maxY) * 0.5;
+    const cz = (box.minZ + box.maxZ) * 0.5;
+    const ex = box.maxX - box.minX;
+    const ey = box.maxY - box.minY;
+    const ez = box.maxZ - box.minZ;
+    return {
+      bboxMin: [box.minX, box.minY, box.minZ],
+      bboxMax: [box.maxX, box.maxY, box.maxZ],
+      center: [cx, cy, cz],
+      extent: [ex, ey, ez],
+      diag: Math.hypot(ex, ey, ez) || 1.0,
+    };
+  }
+
   function parseStlBytes(u8, maxTriangles) {
     const cap = maxTriangles || 160000;
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -1222,7 +1445,6 @@ struct Out {
       if (binCount > 0 && expected === u8.byteLength) {
         isBinary = true;
       } else if (binCount > 0 && expected <= u8.byteLength && expected > 84) {
-        // Check if header starts with "solid" AND body actually contains "facet normal"
         const headTxt = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(512, u8.byteLength)));
         if (!/^\s*solid\b/i.test(headTxt) || !/\bfacet\s+normal\b/i.test(headTxt)) {
           isBinary = true;
@@ -1230,10 +1452,28 @@ struct Out {
       }
     }
 
+    const box = newF64Box();
     if (isBinary) {
+      // Pass 1: exact f64 bounds across ALL source triangles; fail closed on non-finite coordinates.
+      for (let t = 0; t < binCount; t++) {
+        const off = 84 + t * 50;
+        const ax = dv.getFloat32(off + 12, true), ay = dv.getFloat32(off + 16, true), az = dv.getFloat32(off + 20, true);
+        const bx = dv.getFloat32(off + 24, true), by = dv.getFloat32(off + 28, true), bz = dv.getFloat32(off + 32, true);
+        const cx = dv.getFloat32(off + 36, true), cy = dv.getFloat32(off + 40, true), cz = dv.getFloat32(off + 44, true);
+        if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)
+            || !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)
+            || !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
+          throw new Error("Binary STL contains non-finite vertex coordinate");
+        }
+        expandF64Box(box, ax, ay, az);
+        expandF64Box(box, bx, by, bz);
+        expandF64Box(box, cx, cy, cz);
+      }
+      const bInfo = finalizeBox(box);
+      const [ox, oy, oz] = bInfo.center;
       const stride = Math.max(1, Math.ceil(binCount / cap));
       const kept = Math.ceil(binCount / stride);
-      const tris = new Float32Array(kept * 18); // 3 * (x,y,z,nx,ny,nz)
+      const tris = new Float32Array(kept * 18);
       let outIdx = 0;
       for (let t = 0; t < binCount; t += stride) {
         const off = 84 + t * 50;
@@ -1243,7 +1483,6 @@ struct Out {
         const ax = dv.getFloat32(off + 12, true), ay = dv.getFloat32(off + 16, true), az = dv.getFloat32(off + 20, true);
         const bx = dv.getFloat32(off + 24, true), by = dv.getFloat32(off + 28, true), bz = dv.getFloat32(off + 32, true);
         const cx = dv.getFloat32(off + 36, true), cy = dv.getFloat32(off + 40, true), cz = dv.getFloat32(off + 44, true);
-        if (!Number.isFinite(ax) || !Number.isFinite(bx) || !Number.isFinite(cx)) continue;
         const nLen = Math.hypot(nx, ny, nz);
         if (!Number.isFinite(nLen) || nLen < 1e-6) {
           const cn = computeTriNormal(ax, ay, az, bx, by, bz, cx, cy, cz);
@@ -1251,11 +1490,11 @@ struct Out {
         } else {
           nx /= nLen; ny /= nLen; nz /= nLen;
         }
-        tris[outIdx++] = ax; tris[outIdx++] = ay; tris[outIdx++] = az; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
-        tris[outIdx++] = bx; tris[outIdx++] = by; tris[outIdx++] = bz; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
-        tris[outIdx++] = cx; tris[outIdx++] = cy; tris[outIdx++] = cz; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
+        tris[outIdx++] = ax - ox; tris[outIdx++] = ay - oy; tris[outIdx++] = az - oz; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
+        tris[outIdx++] = bx - ox; tris[outIdx++] = by - oy; tris[outIdx++] = bz - oz; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
+        tris[outIdx++] = cx - ox; tris[outIdx++] = cy - oy; tris[outIdx++] = cz - oz; tris[outIdx++] = nx; tris[outIdx++] = ny; tris[outIdx++] = nz;
       }
-      return {
+      return Object.assign({
         format: "STL (binary)",
         tris: tris.subarray(0, outIdx),
         totalTriangles: binCount,
@@ -1264,12 +1503,13 @@ struct Out {
         pointColors: null,
         totalPoints: 0,
         displayedPoints: 0,
-      };
+        sampleWorldPointsF64: null,
+      }, bInfo);
     }
 
-    // ASCII STL fallback
+    // ASCII STL: exact f64 bounds across ALL vertices, subtract origin in f64 before f32.
     const text = new TextDecoder("utf-8", { fatal: false }).decode(u8);
-    const verts = [];
+    const vertsF64 = [];
     const lines = text.split(/\r?\n/);
     let curTri = [];
     let totalTris = 0;
@@ -1280,12 +1520,13 @@ struct Out {
       if (parts.length < 4) continue;
       const x = Number(parts[1]), y = Number(parts[2]), z = Number(parts[3]);
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      expandF64Box(box, x, y, z);
       curTri.push(x, y, z);
       if (curTri.length === 9) {
         totalTris += 1;
-        if (verts.length / 18 < cap) {
+        if (vertsF64.length / 18 < cap) {
           const n = computeTriNormal(curTri[0], curTri[1], curTri[2], curTri[3], curTri[4], curTri[5], curTri[6], curTri[7], curTri[8]);
-          verts.push(
+          vertsF64.push(
             curTri[0], curTri[1], curTri[2], n[0], n[1], n[2],
             curTri[3], curTri[4], curTri[5], n[0], n[1], n[2],
             curTri[6], curTri[7], curTri[8], n[0], n[1], n[2]
@@ -1295,57 +1536,82 @@ struct Out {
       }
     }
     if (totalTris === 0) throw new Error("No triangles found in STL payload");
-    return {
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
+    const tris = new Float32Array(vertsF64.length);
+    for (let i = 0; i < vertsF64.length; i += 6) {
+      tris[i] = vertsF64[i] - ox;
+      tris[i + 1] = vertsF64[i + 1] - oy;
+      tris[i + 2] = vertsF64[i + 2] - oz;
+      tris[i + 3] = vertsF64[i + 3];
+      tris[i + 4] = vertsF64[i + 4];
+      tris[i + 5] = vertsF64[i + 5];
+    }
+    return Object.assign({
       format: "STL (ASCII)",
-      tris: new Float32Array(verts),
+      tris,
       totalTriangles: totalTris,
-      displayedTriangles: Math.floor(verts.length / 18),
+      displayedTriangles: Math.floor(tris.length / 18),
       points: new Float32Array(0),
       pointColors: null,
       totalPoints: 0,
       displayedPoints: 0,
-    };
+      sampleWorldPointsF64: null,
+    }, bInfo);
   }
 
   function parseObjText(text, maxTriangles, maxPoints) {
     const triCap = maxTriangles || 160000;
     const ptCap = maxPoints || 250000;
     const pos = [];
-    const tris = [];
+    const trisF64 = [];
     let totalTris = 0;
+    const box = newF64Box();
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      const ln = lines[i].trim();
-      if (!ln || ln.startsWith("#")) continue;
+      const ln = lines[i].replace(/#.*$/, "").trim();
+      if (!ln) continue;
       if (ln.startsWith("v ") || ln.startsWith("v\t")) {
         const parts = ln.split(/\s+/);
-        if (parts.length >= 4) {
-          const x = Number(parts[1]), y = Number(parts[2]), z = Number(parts[3]);
-          if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-            pos.push(x, y, z);
-          }
+        if (parts.length < 4) throw new Error("OBJ vertex row missing coordinates");
+        const x = Number(parts[1]), y = Number(parts[2]), z = Number(parts[3]);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+          throw new Error("OBJ vertex contains non-finite coordinate");
         }
+        pos.push(x, y, z);
+        expandF64Box(box, x, y, z);
       } else if (ln.startsWith("f ") || ln.startsWith("f\t")) {
         const parts = ln.split(/\s+/).slice(1);
-        if (parts.length < 3) continue;
+        if (parts.length < 3) {
+          throw new Error("OBJ face must reference at least 3 vertices");
+        }
         const vCount = pos.length / 3;
         const idxs = [];
         for (let k = 0; k < parts.length; k++) {
-          const raw = parseInt(parts[k].split("/")[0], 10);
-          if (!Number.isFinite(raw) || raw === 0) continue;
+          const headTok = parts[k].split("/")[0];
+          if (!/^-?\d+$/.test(headTok)) {
+            throw new Error("OBJ face contains non-integer vertex index");
+          }
+          const raw = Number(headTok);
+          if (!Number.isSafeInteger(raw) || raw === 0) {
+            throw new Error("OBJ face contains invalid vertex index");
+          }
           const idx = raw > 0 ? raw - 1 : vCount + raw;
-          if (idx >= 0 && idx < vCount) idxs.push(idx);
+          if (idx < 0 || idx >= vCount) {
+            throw new Error("OBJ face references out-of-range vertex index");
+          }
+          idxs.push(idx);
         }
         for (let k = 1; k + 1 < idxs.length; k++) {
           totalTris += 1;
-          if (tris.length / 18 < triCap) {
+          if (trisF64.length / 18 < triCap) {
             const i0 = idxs[0] * 3, i1 = idxs[k] * 3, i2 = idxs[k + 1] * 3;
             const n = computeTriNormal(
               pos[i0], pos[i0 + 1], pos[i0 + 2],
               pos[i1], pos[i1 + 1], pos[i1 + 2],
               pos[i2], pos[i2 + 1], pos[i2 + 2]
             );
-            tris.push(
+            trisF64.push(
               pos[i0], pos[i0 + 1], pos[i0 + 2], n[0], n[1], n[2],
               pos[i1], pos[i1 + 1], pos[i1 + 2], n[0], n[1], n[2],
               pos[i2], pos[i2 + 1], pos[i2 + 2], n[0], n[1], n[2]
@@ -1358,16 +1624,23 @@ struct Out {
     if (totalTris === 0 && vTotal === 0) {
       throw new Error("No vertices or faces found in OBJ file");
     }
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
     if (totalTris === 0) {
-      // Vertex-only OBJ -> render as point cloud
       const stride = Math.max(1, Math.ceil(vTotal / ptCap));
       const kept = Math.ceil(vTotal / stride);
       const pts = new Float32Array(kept * 3);
       let oi = 0;
       for (let v = 0; v < vTotal; v += stride) {
-        pts[oi++] = pos[v * 3]; pts[oi++] = pos[v * 3 + 1]; pts[oi++] = pos[v * 3 + 2];
+        pts[oi++] = pos[v * 3] - ox; pts[oi++] = pos[v * 3 + 1] - oy; pts[oi++] = pos[v * 3 + 2] - oz;
       }
-      return {
+      const sampleWorld = [];
+      const sCount = Math.min(600, vTotal);
+      for (let i = 0; i < sCount; i++) {
+        const idx = Math.floor((i * vTotal) / sCount) * 3;
+        sampleWorld.push([pos[idx], pos[idx + 1], pos[idx + 2]]);
+      }
+      return Object.assign({
         format: "OBJ (point cloud)",
         tris: new Float32Array(0),
         totalTriangles: 0,
@@ -1376,18 +1649,29 @@ struct Out {
         pointColors: null,
         totalPoints: vTotal,
         displayedPoints: oi / 3,
-      };
+        sampleWorldPointsF64: sampleWorld,
+      }, bInfo);
     }
-    return {
+    const tris = new Float32Array(trisF64.length);
+    for (let i = 0; i < trisF64.length; i += 6) {
+      tris[i] = trisF64[i] - ox;
+      tris[i + 1] = trisF64[i + 1] - oy;
+      tris[i + 2] = trisF64[i + 2] - oz;
+      tris[i + 3] = trisF64[i + 3];
+      tris[i + 4] = trisF64[i + 4];
+      tris[i + 5] = trisF64[i + 5];
+    }
+    return Object.assign({
       format: "OBJ (mesh)",
-      tris: new Float32Array(tris),
+      tris,
       totalTriangles: totalTris,
       displayedTriangles: Math.floor(tris.length / 18),
       points: new Float32Array(0),
       pointColors: null,
       totalPoints: 0,
       displayedPoints: 0,
-    };
+      sampleWorldPointsF64: null,
+    }, bInfo);
   }
 
   function plyScalarSize(t) {
@@ -1401,6 +1685,9 @@ struct Out {
   }
 
   function readPlyScalar(dv, off, t, le) {
+    const sz = plyScalarSize(t);
+    if (sz <= 0) throw new Error("Unsupported PLY scalar type: " + t);
+    if (off + sz > dv.byteLength) throw new Error("Truncated PLY file: unexpected end of binary payload");
     switch (t) {
       case "char": case "int8": return [dv.getInt8(off), 1];
       case "uchar": case "uint8": return [dv.getUint8(off), 1];
@@ -1417,9 +1704,11 @@ struct Out {
   function parsePlyBytes(u8, maxTriangles, maxPoints) {
     const triCap = maxTriangles || 160000;
     const ptCap = maxPoints || 250000;
+    const MAX_PLY_VERTS = 4_000_000;
     const probeLen = Math.min(u8.byteLength, 32768);
     const headerProbe = new TextDecoder("latin1").decode(u8.subarray(0, probeLen));
-    const endMatch = /end_header\r?\n/.exec(headerProbe);
+    // Require end_header on its own line (never inside a comment line).
+    const endMatch = /(?:^|\r?\n)end_header(?:\r?\n|$)/.exec(headerProbe);
     if (!endMatch) throw new Error("PLY header missing end_header marker");
     const headerEndByte = endMatch.index + endMatch[0].length;
     const headerLines = headerProbe.slice(0, endMatch.index).split(/\r?\n/);
@@ -1437,7 +1726,9 @@ struct Out {
       if (parts[0] === "format") {
         format = parts[1];
       } else if (parts[0] === "element") {
-        curEl = { name: parts[1], count: parseInt(parts[2], 10) || 0, props: [] };
+        const cnt = parseInt(parts[2], 10);
+        if (!Number.isFinite(cnt) || cnt < 0) throw new Error("Invalid PLY element count");
+        curEl = { name: parts[1], count: cnt, props: [] };
         elements.push(curEl);
       } else if (parts[0] === "property" && curEl) {
         if (parts[1] === "list") {
@@ -1450,13 +1741,30 @@ struct Out {
 
     const vEl = elements.find((elDef) => elDef.name === "vertex");
     if (!vEl || vEl.count <= 0) throw new Error("PLY has zero vertices");
-    const vPos = new Float32Array(vEl.count * 3);
+    if (vEl.count > MAX_PLY_VERTS) throw new Error("PLY vertex count exceeds browser limit");
+    // Fail closed if vertex schema lacks explicit scalar x, y, and z coordinates.
+    const hasScalarAxis = (axis) => vEl.props.some((p) => !p.isList && p.name === axis);
+    if (!hasScalarAxis("x") || !hasScalarAxis("y") || !hasScalarAxis("z")) {
+      throw new Error("PLY vertex element must declare scalar x, y, and z properties");
+    }
+    // Preflight minimum binary size before allocating large buffers
+    if (format === "binary_little_endian" || format === "binary_big_endian") {
+      let minVertBytes = 0;
+      for (const p of vEl.props) {
+        minVertBytes += p.isList ? plyScalarSize(p.countType) : plyScalarSize(p.type);
+      }
+      if (headerEndByte + vEl.count * minVertBytes > u8.byteLength) {
+        throw new Error("Truncated PLY file: byte length smaller than declared vertices");
+      }
+    }
+    const vPos = new Float64Array(vEl.count * 3);
     const hasRgb = vEl.props.some((p) => p.name === "red" || p.name === "r") &&
       vEl.props.some((p) => p.name === "green" || p.name === "g") &&
       vEl.props.some((p) => p.name === "blue" || p.name === "b");
     const vCol = hasRgb ? new Float32Array(vEl.count * 3) : null;
-    const tris = [];
+    const trisF64 = [];
     let totalTris = 0;
+    const box = newF64Box();
 
     if (format === "ascii") {
       const body = new TextDecoder("utf-8", { fatal: false }).decode(u8.subarray(headerEndByte));
@@ -1471,45 +1779,86 @@ struct Out {
       };
       for (const elDef of elements) {
         if (elDef.name === "vertex") {
-          const ix = elDef.props.findIndex((p) => p.name === "x");
-          const iy = elDef.props.findIndex((p) => p.name === "y");
-          const iz = elDef.props.findIndex((p) => p.name === "z");
-          const ir = elDef.props.findIndex((p) => p.name === "red" || p.name === "r");
-          const ig = elDef.props.findIndex((p) => p.name === "green" || p.name === "g");
-          const ib = elDef.props.findIndex((p) => p.name === "blue" || p.name === "b");
-          const rScale = (ir >= 0 && (elDef.props[ir].type === "float" || elDef.props[ir].type === "double")) ? 1 : 1 / 255;
+          const rProp = elDef.props.find((p) => !p.isList && (p.name === "red" || p.name === "r"));
+          const rScale = (rProp && (rProp.type === "float" || rProp.type === "float32" || rProp.type === "double" || rProp.type === "float64")) ? 1 : 1 / 255;
           for (let i = 0; i < elDef.count; i++) {
             const s = nextLine();
-            if (!s) break;
+            if (!s) throw new Error("Truncated PLY file: missing vertex rows");
             const tok = s.split(/\s+/);
-            vPos[i * 3] = ix >= 0 ? Number(tok[ix]) : 0;
-            vPos[i * 3 + 1] = iy >= 0 ? Number(tok[iy]) : 0;
-            vPos[i * 3 + 2] = iz >= 0 ? Number(tok[iz]) : 0;
-            if (vCol && ir >= 0 && ig >= 0 && ib >= 0) {
-              vCol[i * 3] = Math.max(0, Math.min(1, Number(tok[ir]) * rScale));
-              vCol[i * 3 + 1] = Math.max(0, Math.min(1, Number(tok[ig]) * rScale));
-              vCol[i * 3 + 2] = Math.max(0, Math.min(1, Number(tok[ib]) * rScale));
+            let ti = 0;
+            let vx = NaN, vy = NaN, vz = NaN, vr = 0.6, vg = 0.65, vb = 0.72;
+            let gotR = false, gotG = false, gotB = false;
+            for (const p of elDef.props) {
+              if (p.isList) {
+                if (ti >= tok.length || !/^\d+$/.test(tok[ti])) {
+                  throw new Error("Malformed PLY vertex list count");
+                }
+                const cnt = Number(tok[ti++]);
+                if (!Number.isSafeInteger(cnt) || cnt < 0 || ti + cnt > tok.length) {
+                  throw new Error("Truncated PLY vertex list property");
+                }
+                ti += cnt;
+              } else {
+                if (ti >= tok.length) throw new Error("Truncated PLY vertex row");
+                const val = Number(tok[ti++]);
+                if (!Number.isFinite(val)) throw new Error("PLY vertex contains non-finite value");
+                if (p.name === "x") vx = val;
+                else if (p.name === "y") vy = val;
+                else if (p.name === "z") vz = val;
+                else if (p.name === "red" || p.name === "r") { vr = val * rScale; gotR = true; }
+                else if (p.name === "green" || p.name === "g") { vg = val * rScale; gotG = true; }
+                else if (p.name === "blue" || p.name === "b") { vb = val * rScale; gotB = true; }
+              }
+            }
+            if (ti !== tok.length) {
+              throw new Error("PLY vertex row has unexpected trailing tokens");
+            }
+            if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+              throw new Error("PLY vertex missing finite x, y, or z coordinate");
+            }
+            vPos[i * 3] = vx; vPos[i * 3 + 1] = vy; vPos[i * 3 + 2] = vz;
+            expandF64Box(box, vx, vy, vz);
+            if (vCol) {
+              if (!gotR || !gotG || !gotB || !Number.isFinite(vr) || !Number.isFinite(vg) || !Number.isFinite(vb)) {
+                throw new Error("PLY vertex contains non-finite color channel");
+              }
+              vCol[i * 3] = Math.max(0, Math.min(1, vr));
+              vCol[i * 3 + 1] = Math.max(0, Math.min(1, vg));
+              vCol[i * 3 + 2] = Math.max(0, Math.min(1, vb));
             }
           }
         } else if (elDef.name === "face") {
           for (let i = 0; i < elDef.count; i++) {
             const s = nextLine();
-            if (!s) break;
+            if (!s) throw new Error("Truncated PLY file: missing face rows");
             const tok = s.split(/\s+/);
-            const n = parseInt(tok[0], 10) || 0;
-            if (n < 3) continue;
-            const i0 = (parseInt(tok[1], 10) || 0) * 3;
+            if (!/^\d+$/.test(tok[0])) throw new Error("Malformed PLY face count");
+            const n = Number(tok[0]);
+            if (!Number.isSafeInteger(n) || n < 3 || tok.length < 1 + n) {
+              throw new Error("Malformed PLY face row");
+            }
+            if (!/^\d+$/.test(tok[1])) throw new Error("Malformed PLY face index");
+            const idx0 = Number(tok[1]);
+            if (idx0 < 0 || idx0 >= vEl.count) throw new Error("PLY face index out of range");
+            const i0 = idx0 * 3;
             for (let k = 1; k + 1 < n; k++) {
+              if (!/^\d+$/.test(tok[1 + k]) || !/^\d+$/.test(tok[2 + k])) {
+                throw new Error("Malformed PLY face index");
+              }
+              const idx1 = Number(tok[1 + k]);
+              const idx2 = Number(tok[2 + k]);
+              if (idx1 < 0 || idx1 >= vEl.count || idx2 < 0 || idx2 >= vEl.count) {
+                throw new Error("PLY face index out of range");
+              }
               totalTris += 1;
-              if (tris.length / 18 < triCap) {
-                const i1 = (parseInt(tok[1 + k], 10) || 0) * 3;
-                const i2 = (parseInt(tok[2 + k], 10) || 0) * 3;
+              if (trisF64.length / 18 < triCap) {
+                const i1 = idx1 * 3, i2 = idx2 * 3;
                 const nm = computeTriNormal(
                   vPos[i0], vPos[i0 + 1], vPos[i0 + 2],
                   vPos[i1], vPos[i1 + 1], vPos[i1 + 2],
                   vPos[i2], vPos[i2 + 1], vPos[i2 + 2]
                 );
-                tris.push(
+                trisF64.push(
                   vPos[i0], vPos[i0 + 1], vPos[i0 + 2], nm[0], nm[1], nm[2],
                   vPos[i1], vPos[i1 + 1], vPos[i1 + 2], nm[0], nm[1], nm[2],
                   vPos[i2], vPos[i2 + 1], vPos[i2 + 2], nm[0], nm[1], nm[2]
@@ -1518,7 +1867,9 @@ struct Out {
             }
           }
         } else {
-          for (let i = 0; i < elDef.count; i++) nextLine();
+          for (let i = 0; i < elDef.count; i++) {
+            if (!nextLine()) throw new Error("Truncated PLY file");
+          }
         }
       }
     } else if (format === "binary_little_endian" || format === "binary_big_endian") {
@@ -1534,7 +1885,9 @@ struct Out {
             for (const p of elDef.props) {
               if (p.isList) {
                 const [cnt, cs] = readPlyScalar(dv, off, p.countType, le);
+                if (!Number.isSafeInteger(cnt) || cnt < 0) throw new Error("PLY list property has negative or invalid count");
                 off += cs + cnt * plyScalarSize(p.itemType);
+                if (off > dv.byteLength) throw new Error("Truncated PLY file");
               } else {
                 const [val, sz] = readPlyScalar(dv, off, p.type, le);
                 off += sz;
@@ -1546,7 +1899,11 @@ struct Out {
                 else if (p.name === "blue" || p.name === "b") vb = val * rScale;
               }
             }
+            if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+              throw new Error("PLY vertex contains non-finite coordinate");
+            }
             vPos[i * 3] = vx; vPos[i * 3 + 1] = vy; vPos[i * 3 + 2] = vz;
+            expandF64Box(box, vx, vy, vz);
             if (vCol) {
               vCol[i * 3] = Math.max(0, Math.min(1, vr));
               vCol[i * 3 + 1] = Math.max(0, Math.min(1, vg));
@@ -1559,6 +1916,7 @@ struct Out {
             for (const p of elDef.props) {
               if (p.isList) {
                 const [cnt, cs] = readPlyScalar(dv, off, p.countType, le);
+                if (!Number.isSafeInteger(cnt) || cnt < 0) throw new Error("PLY face list has negative or invalid count");
                 off += cs;
                 const isIdx = p.name === "vertex_indices" || p.name === "vertex_index" || !faceIdx;
                 if (isIdx) {
@@ -1566,27 +1924,30 @@ struct Out {
                   for (let k = 0; k < cnt; k++) {
                     const [val, sz] = readPlyScalar(dv, off, p.itemType, le);
                     off += sz;
+                    if (val < 0 || val >= vEl.count) throw new Error("PLY face index out of range");
                     faceIdx.push(val);
                   }
                 } else {
                   off += cnt * plyScalarSize(p.itemType);
+                  if (off > dv.byteLength) throw new Error("Truncated PLY file");
                 }
               } else {
                 off += plyScalarSize(p.type);
+                if (off > dv.byteLength) throw new Error("Truncated PLY file");
               }
             }
             if (faceIdx && faceIdx.length >= 3) {
               const i0 = faceIdx[0] * 3;
               for (let k = 1; k + 1 < faceIdx.length; k++) {
                 totalTris += 1;
-                if (tris.length / 18 < triCap) {
+                if (trisF64.length / 18 < triCap) {
                   const i1 = faceIdx[k] * 3, i2 = faceIdx[k + 1] * 3;
                   const nm = computeTriNormal(
                     vPos[i0], vPos[i0 + 1], vPos[i0 + 2],
                     vPos[i1], vPos[i1 + 1], vPos[i1 + 2],
                     vPos[i2], vPos[i2 + 1], vPos[i2 + 2]
                   );
-                  tris.push(
+                  trisF64.push(
                     vPos[i0], vPos[i0 + 1], vPos[i0 + 2], nm[0], nm[1], nm[2],
                     vPos[i1], vPos[i1 + 1], vPos[i1 + 2], nm[0], nm[1], nm[2],
                     vPos[i2], vPos[i2 + 1], vPos[i2 + 2], nm[0], nm[1], nm[2]
@@ -1600,10 +1961,12 @@ struct Out {
             for (const p of elDef.props) {
               if (p.isList) {
                 const [cnt, cs] = readPlyScalar(dv, off, p.countType, le);
+                if (!Number.isSafeInteger(cnt) || cnt < 0) throw new Error("PLY list property has negative or invalid count");
                 off += cs + cnt * plyScalarSize(p.itemType);
               } else {
                 off += plyScalarSize(p.type);
               }
+              if (off > dv.byteLength) throw new Error("Truncated PLY file");
             }
           }
         }
@@ -1612,17 +1975,29 @@ struct Out {
       throw new Error("Unsupported PLY encoding: " + format);
     }
 
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
     if (totalTris > 0) {
-      return {
+      const tris = new Float32Array(trisF64.length);
+      for (let i = 0; i < trisF64.length; i += 6) {
+        tris[i] = trisF64[i] - ox;
+        tris[i + 1] = trisF64[i + 1] - oy;
+        tris[i + 2] = trisF64[i + 2] - oz;
+        tris[i + 3] = trisF64[i + 3];
+        tris[i + 4] = trisF64[i + 4];
+        tris[i + 5] = trisF64[i + 5];
+      }
+      return Object.assign({
         format: `PLY (${format}, mesh)`,
-        tris: new Float32Array(tris),
+        tris,
         totalTriangles: totalTris,
         displayedTriangles: Math.floor(tris.length / 18),
         points: new Float32Array(0),
         pointColors: null,
         totalPoints: 0,
         displayedPoints: 0,
-      };
+        sampleWorldPointsF64: null,
+      }, bInfo);
     }
 
     const stride = Math.max(1, Math.ceil(vEl.count / ptCap));
@@ -1631,13 +2006,19 @@ struct Out {
     const pCol = vCol ? new Float32Array(kept * 3) : null;
     let oi = 0;
     for (let i = 0; i < vEl.count; i += stride) {
-      pts[oi] = vPos[i * 3]; pts[oi + 1] = vPos[i * 3 + 1]; pts[oi + 2] = vPos[i * 3 + 2];
+      pts[oi] = vPos[i * 3] - ox; pts[oi + 1] = vPos[i * 3 + 1] - oy; pts[oi + 2] = vPos[i * 3 + 2] - oz;
       if (pCol && vCol) {
         pCol[oi] = vCol[i * 3]; pCol[oi + 1] = vCol[i * 3 + 1]; pCol[oi + 2] = vCol[i * 3 + 2];
       }
       oi += 3;
     }
-    return {
+    const sampleWorld = [];
+    const sCount = Math.min(600, vEl.count);
+    for (let i = 0; i < sCount; i++) {
+      const idx = Math.floor((i * vEl.count) / sCount) * 3;
+      sampleWorld.push([vPos[idx], vPos[idx + 1], vPos[idx + 2]]);
+    }
+    return Object.assign({
       format: `PLY (${format}, cloud)`,
       tris: new Float32Array(0),
       totalTriangles: 0,
@@ -1646,7 +2027,8 @@ struct Out {
       pointColors: pCol ? pCol.subarray(0, oi) : null,
       totalPoints: vEl.count,
       displayedPoints: oi / 3,
-    };
+      sampleWorldPointsF64: sampleWorld,
+    }, bInfo);
   }
 
   function parsePointCloudText(text, ext, maxPoints) {
@@ -1656,14 +2038,28 @@ struct Out {
     const cols = [];
     let hasRgb = false;
     let totalPts = 0;
+    const box = newF64Box();
+    let sawHeader = false;
     for (let i = 0; i < rawLines.length; i++) {
       const ln = rawLines[i].trim();
       if (!ln || ln.startsWith("#") || ln.startsWith("//") || ln.startsWith(";")) continue;
-      const parts = ln.split(/[\s,;]+/).filter(Boolean);
-      if (parts.length < 3) continue;
+      // Preserve empty columns in comma/semicolon-delimited CSV so `5,,11,42` fails closed instead of shifting or dropping.
+      const parts = /[,;]/.test(ln)
+        ? ln.split(/[,;]/).map((s) => s.trim())
+        : ln.split(/\s+/).filter(Boolean);
+      const has3Nums = parts.length >= 3 && parts[0] && parts[1] && parts[2]
+        && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1])) && Number.isFinite(Number(parts[2]));
+      // Only treat row 1 as a header when it is NOT already 3 valid numbers (so `5e0,5,11` is never skipped as a header).
+      if (!has3Nums && totalPts === 0 && !sawHeader && /[a-zA-Z]/.test(ln) && parts.every((s) => s !== "")) {
+        sawHeader = true;
+        continue;
+      }
+      if (!has3Nums) {
+        throw new Error(`Malformed point cloud row at line ${i + 1}: expected numeric X, Y, Z coordinates`);
+      }
       const x = Number(parts[0]), y = Number(parts[1]), z = Number(parts[2]);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
       totalPts += 1;
+      expandF64Box(box, x, y, z);
       xs.push(x, y, z);
       if (parts.length >= 6) {
         const r = Number(parts[3]), g = Number(parts[4]), b = Number(parts[5]);
@@ -1679,6 +2075,8 @@ struct Out {
     }
     if (totalPts === 0) throw new Error("No numeric X Y Z coordinates found in " + (ext || "text") + " file");
 
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
     const stride = Math.max(1, Math.ceil(totalPts / ptCap));
     const kept = Math.ceil(totalPts / stride);
     const pts = new Float32Array(kept * 3);
@@ -1692,7 +2090,8 @@ struct Out {
     const pCol = hasRgb ? new Float32Array(kept * 3) : null;
     let oi = 0;
     for (let i = 0; i < totalPts; i += stride) {
-      pts[oi] = xs[i * 3]; pts[oi + 1] = xs[i * 3 + 1]; pts[oi + 2] = xs[i * 3 + 2];
+      // Subtract f64 origin BEFORE Float32Array conversion to preserve sub-micrometre precision at 50 m+
+      pts[oi] = xs[i * 3] - ox; pts[oi + 1] = xs[i * 3 + 1] - oy; pts[oi + 2] = xs[i * 3 + 2] - oz;
       if (pCol) {
         const r = cols[i * 3], g = cols[i * 3 + 1], b = cols[i * 3 + 2];
         pCol[oi] = r >= 0 ? Math.max(0, Math.min(1, r / rgbDiv)) : 0.6;
@@ -1701,7 +2100,13 @@ struct Out {
       }
       oi += 3;
     }
-    return {
+    const sampleWorld = [];
+    const sCount = Math.min(600, totalPts);
+    for (let i = 0; i < sCount; i++) {
+      const idx = Math.floor((i * totalPts) / sCount) * 3;
+      sampleWorld.push([xs[idx], xs[idx + 1], xs[idx + 2]]);
+    }
+    return Object.assign({
       format: `Point Cloud (.${ext || "xyz"})`,
       tris: new Float32Array(0),
       totalTriangles: 0,
@@ -1710,7 +2115,8 @@ struct Out {
       pointColors: pCol ? pCol.subarray(0, oi) : null,
       totalPoints: totalPts,
       displayedPoints: oi / 3,
-    };
+      sampleWorldPointsF64: sampleWorld,
+    }, bInfo);
   }
 
   function parseGeometryFile(filename, data, opts) {
@@ -1719,7 +2125,6 @@ struct Out {
     const u8 = toUint8Array(data);
     const maxTris = (opts && opts.maxTriangles) || 160000;
     const maxPts = (opts && opts.maxPoints) || 250000;
-    const magic = magicHeaderSummary(u8);
 
     if (u8.byteLength === 0) {
       return {
@@ -1729,14 +2134,25 @@ struct Out {
         byteLength: 0,
         errorCode: "EMPTY_FILE",
         errorMessage: "File is empty (0 bytes).",
-        magic,
+      };
+    }
+
+    if (u8.byteLength > MAX_BROWSER_BYTES) {
+      return {
+        ok: false,
+        filename: cleanName,
+        ext,
+        byteLength: u8.byteLength,
+        errorCode: "FILE_TOO_LARGE",
+        errorMessage: "File exceeds the 64 MiB browser preview limit. Open larger scans natively with the desktop app.",
       };
     }
 
     if (!SUPPORTED_BROWSER_EXTS.includes(ext)) {
-      const desktopHint = ["stp", "step", "igs", "iges", "e57", "las", "laz", "qif", "gltf", "glb", "off"].includes(ext)
-        ? `Browser WebGPU studio ingests STL/OBJ/PLY/XYZ directly; .${ext} is supported natively via the fid-desktop CLI today and can be requested for browser preview below.`
-        : `Format .${ext || "(none)"} is not yet supported in the browser studio (currently supports .stl, .obj, .ply, .xyz, .asc, .pts, .csv). Click Report File / Request Format below to prioritize it.`;
+      // Only advertise formats fid-desktop actually ingests today (STL, OBJ, PLY, STEP, E57, LAS, glTF/GLB, OFF).
+      const desktopHint = ["stp", "step", "e57", "las", "gltf", "glb", "off"].includes(ext)
+        ? `Browser Studio opens STL, OBJ, PLY and XYZ/CSV directly; .${ext} files are planned for the native desktop app (in development, fid-desktop).`
+        : `Format .${ext || "(none)"} is not supported yet (browser supports .stl, .obj, .ply, .xyz, .asc, .pts, .csv). Use Report Issue to request support.`;
       return {
         ok: false,
         filename: cleanName,
@@ -1744,7 +2160,6 @@ struct Out {
         byteLength: u8.byteLength,
         errorCode: "UNSUPPORTED_FORMAT",
         errorMessage: desktopHint,
-        magic,
       };
     }
 
@@ -1760,22 +2175,6 @@ struct Out {
         raw = parsePointCloudText(new TextDecoder("utf-8", { fatal: false }).decode(u8), ext, maxPts);
       }
 
-      // Compute exact bounding box over parsed coordinates
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      const updateBox = (x, y, z) => {
-        if (x < minX) minX = x; if (x > maxX) maxX = x;
-        if (y < minY) minY = y; if (y > maxY) maxY = y;
-        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-      };
-      for (let i = 0; i < raw.tris.length; i += 6) updateBox(raw.tris[i], raw.tris[i + 1], raw.tris[i + 2]);
-      for (let i = 0; i < raw.points.length; i += 3) updateBox(raw.points[i], raw.points[i + 1], raw.points[i + 2]);
-      if (!Number.isFinite(minX)) throw new Error("Geometry contained no finite coordinates");
-
-      const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
-      const ex = maxX - minX, ey = maxY - minY, ez = maxZ - minZ;
-      const diag = Math.hypot(ex, ey, ez) || 1.0;
-
       return {
         ok: true,
         filename: cleanName,
@@ -1789,12 +2188,13 @@ struct Out {
         pointColors: raw.pointColors,
         totalPoints: raw.totalPoints,
         displayedPoints: raw.displayedPoints,
-        bboxMin: [minX, minY, minZ],
-        bboxMax: [maxX, maxY, maxZ],
-        extent: [ex, ey, ez],
-        center: [cx, cy, cz],
-        diag,
-        magic,
+        sampleWorldPointsF64: raw.sampleWorldPointsF64,
+        bboxMin: raw.bboxMin,
+        bboxMax: raw.bboxMax,
+        extent: raw.extent,
+        center: raw.center,
+        origin: raw.center.slice(),
+        diag: raw.diag,
       };
     } catch (err) {
       return {
@@ -1804,28 +2204,30 @@ struct Out {
         byteLength: u8.byteLength,
         errorCode: "PARSE_ERROR",
         errorMessage: String(err && err.message ? err.message : err),
-        magic,
       };
     }
   }
 
   function buildUserScene(parsed, colorMode) {
-    const mode = colorMode || "z_lut";
+    // Default to neutral studio metal on single uncompared uploads so height never masquerades as deviation.
+    const mode = colorMode || "metal";
     const [cx, cy, cz] = parsed.center;
     const [minX, minY, minZ] = parsed.bboxMin;
     const [maxX, maxY, maxZ] = parsed.bboxMax;
-    const zSpan = Math.max(1e-6, maxZ - minZ);
+    const zMinRel = minZ - cz;
+    const zMaxRel = maxZ - cz;
+    const zSpan = Math.max(1e-6, zMaxRel - zMinRel);
     const halfR = Math.max(1e-6, parsed.diag * 0.5);
 
-    const pickColor = (x, y, z, srcRgb) => {
+    // Coordinates in parsed.tris and parsed.points are already origin-rebased in f64 before Float32Array storage.
+    const pickColor = (rx, ry, rz, srcRgb) => {
       if (mode === "source_rgb" && srcRgb) return srcRgb;
       if (mode === "metal") return [0.68, 0.72, 0.78];
       if (mode === "radial_lut") {
-        const r = Math.hypot(x - cx, y - cy, z - cz);
+        const r = Math.hypot(rx, ry, rz);
         return deviationColor((r / halfR) * 2.0 - 1.0);
       }
-      // Default: z_lut perceptual height/deviation ramp
-      return deviationColor(((z - minZ) / zSpan) * 2.0 - 1.0);
+      return deviationColor(((rz - zMinRel) / zSpan) * 2.0 - 1.0);
     };
 
     const triCount = parsed.displayedTriangles;
@@ -1833,11 +2235,11 @@ struct Out {
     for (let t = 0; t < triCount; t++) {
       for (let v = 0; v < 3; v++) {
         const si = (t * 3 + v) * 6;
-        const x = parsed.tris[si], y = parsed.tris[si + 1], z = parsed.tris[si + 2];
+        const rx = parsed.tris[si], ry = parsed.tris[si + 1], rz = parsed.tris[si + 2];
         const nx = parsed.tris[si + 3], ny = parsed.tris[si + 4], nz = parsed.tris[si + 5];
-        const col = pickColor(x, y, z, null);
+        const col = pickColor(rx, ry, rz, null);
         const di = (t * 3 + v) * 9;
-        mesh[di] = x - cx; mesh[di + 1] = y - cy; mesh[di + 2] = z - cz;
+        mesh[di] = rx; mesh[di + 1] = ry; mesh[di + 2] = rz;
         mesh[di + 3] = nx; mesh[di + 4] = ny; mesh[di + 5] = nz;
         mesh[di + 6] = col[0]; mesh[di + 7] = col[1]; mesh[di + 8] = col[2];
       }
@@ -1847,17 +2249,15 @@ struct Out {
     const pts = new Float32Array(ptCount * 6);
     for (let i = 0; i < ptCount; i++) {
       const si = i * 3;
-      const x = parsed.points[si], y = parsed.points[si + 1], z = parsed.points[si + 2];
+      const rx = parsed.points[si], ry = parsed.points[si + 1], rz = parsed.points[si + 2];
       const srcRgb = parsed.pointColors ? [parsed.pointColors[si], parsed.pointColors[si + 1], parsed.pointColors[si + 2]] : null;
-      const col = pickColor(x, y, z, srcRgb);
+      const col = pickColor(rx, ry, rz, srcRgb);
       const di = i * 6;
-      pts[di] = x - cx; pts[di + 1] = y - cy; pts[di + 2] = z - cz;
+      pts[di] = rx; pts[di + 1] = ry; pts[di + 2] = rz;
       pts[di + 3] = col[0]; pts[di + 4] = col[1]; pts[di + 5] = col[2];
     }
 
     const halfSpan = Math.max(parsed.extent[0], parsed.extent[1], parsed.extent[2], 1.0) * 0.72;
-    const zMinRel = minZ - cz;
-    const zMaxRel = maxZ - cz;
     const zFloor = zMinRel - Math.max(0.05 * parsed.diag, 0.2);
 
     return {
@@ -1865,12 +2265,265 @@ struct Out {
       pointCount: ptCount,
       mesh,
       triCount,
+      totalSourceTriangles: parsed.totalTriangles,
+      totalSourcePoints: parsed.totalPoints,
       lines: buildAxesAndGridLines(halfSpan, zFloor),
       target: [0, 0, 0],
       radius: Math.max(parsed.diag * 1.45, 2.0),
       zRange: [zMinRel, zMaxRel],
       bboxExtent: parsed.extent.slice(),
       sourceLabel: parsed.filename,
+      hoverPoints: [],
+      isEvaluated: false,
+    };
+  }
+
+  // ---------------------------------------------------------------- Real Rust Kernel Scene Builders (zero fabricated geometry)
+  function signedDevColor(devUm, tolUm) {
+    if (devUm == null || !Number.isFinite(devUm)) return [0.52, 0.56, 0.62]; // unmatched / null -> neutral grey
+    const tol = Math.max(1e-6, tolUm || 25);
+    const ratio = devUm / tol;
+    // Step sharply outside tolerance limits so out-of-spec zones stand out clearly even in CVD viewing.
+    if (ratio > 1.0) return [0.88, 0.14, 0.20];
+    if (ratio < -1.0) return [0.08, 0.22, 0.84];
+    return deviationColor(Math.max(-0.85, Math.min(0.85, ratio * 0.75)));
+  }
+
+  function buildScanCompareScene(res, opts) {
+    const cfg = opts || {};
+    const stage = cfg.stage === "before" ? "before" : "after";
+    const cad = (res && res.cad) || {};
+    const verts = Array.isArray(cad.vertices_mm) ? cad.vertices_mm : [];
+    const triIdx = Array.isArray(cad.triangles) ? cad.triangles : [];
+    const edges = Array.isArray(cad.edges) ? cad.edges : [];
+    const ptsRaw = stage === "before" ? (res.before_points_mm || []) : (res.after_points_mm || []);
+    const devsUm = stage === "before" ? (res.before_dev_um || []) : (res.after_dev_um || []);
+    const tolUm = Number(res && res.tol_um) || 25.0;
+
+    const box = newF64Box();
+    for (let i = 0; i < verts.length; i++) expandF64Box(box, verts[i][0], verts[i][1], verts[i][2]);
+    for (let i = 0; i < ptsRaw.length; i++) expandF64Box(box, ptsRaw[i][0], ptsRaw[i][1], ptsRaw[i][2]);
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
+
+    const cadCol = [0.62, 0.67, 0.74];
+    const mesh = new Float32Array(triIdx.length * 27);
+    let mi = 0;
+    for (let t = 0; t < triIdx.length; t++) {
+      const tr = triIdx[t];
+      const a = verts[tr[0]], b = verts[tr[1]], c = verts[tr[2]];
+      if (!a || !b || !c) continue;
+      const n = computeTriNormal(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      mesh[mi++] = a[0] - ox; mesh[mi++] = a[1] - oy; mesh[mi++] = a[2] - oz;
+      mesh[mi++] = n[0]; mesh[mi++] = n[1]; mesh[mi++] = n[2];
+      mesh[mi++] = cadCol[0]; mesh[mi++] = cadCol[1]; mesh[mi++] = cadCol[2];
+      mesh[mi++] = b[0] - ox; mesh[mi++] = b[1] - oy; mesh[mi++] = b[2] - oz;
+      mesh[mi++] = n[0]; mesh[mi++] = n[1]; mesh[mi++] = n[2];
+      mesh[mi++] = cadCol[0]; mesh[mi++] = cadCol[1]; mesh[mi++] = cadCol[2];
+      mesh[mi++] = c[0] - ox; mesh[mi++] = c[1] - oy; mesh[mi++] = c[2] - oz;
+      mesh[mi++] = n[0]; mesh[mi++] = n[1]; mesh[mi++] = n[2];
+      mesh[mi++] = cadCol[0]; mesh[mi++] = cadCol[1]; mesh[mi++] = cadCol[2];
+    }
+
+    const pts = new Float32Array(ptsRaw.length * 6);
+    const hoverPoints = [];
+    let worstPoint = null;
+    for (let i = 0; i < ptsRaw.length; i++) {
+      const p = ptsRaw[i];
+      const dUm = i < devsUm.length ? devsUm[i] : null;
+      const valid = dUm != null && Number.isFinite(dUm);
+      const inTol = valid && Math.abs(dUm) <= tolUm;
+      const col = signedDevColor(valid ? dUm : null, tolUm);
+      const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
+      const o = i * 6;
+      pts[o] = rx; pts[o + 1] = ry; pts[o + 2] = rz;
+      pts[o + 3] = col[0]; pts[o + 4] = col[1]; pts[o + 5] = col[2];
+      const hp = {
+        idx: i + 1,
+        x: rx,
+        y: ry,
+        z: rz,
+        worldX: p[0],
+        worldY: p[1],
+        worldZ: p[2],
+        devUm: valid ? dUm : null,
+        devMm: valid ? dUm * 0.001 : null,
+        valid,
+        inTol,
+      };
+      hoverPoints.push(hp);
+      if (valid && (!worstPoint || Math.abs(dUm) > Math.abs(worstPoint.devUm))) {
+        worstPoint = hp;
+      }
+    }
+
+    const halfSpan = Math.max(bInfo.extent[0], bInfo.extent[1], bInfo.extent[2], 1.0) * 0.72;
+    const zMinRel = bInfo.bboxMin[2] - oz;
+    const zMaxRel = bInfo.bboxMax[2] - oz;
+    const zFloor = zMinRel - Math.max(0.06 * bInfo.diag, 0.5);
+    const baseLines = Array.from(buildAxesAndGridLines(halfSpan, zFloor));
+    // Crisp CAD wireframe edges
+    const edgeCol = [0.22, 0.28, 0.36];
+    for (let e = 0; e < edges.length; e++) {
+      const a = verts[edges[e][0]], b = verts[edges[e][1]];
+      if (!a || !b) continue;
+      baseLines.push(
+        a[0] - ox, a[1] - oy, a[2] - oz, edgeCol[0], edgeCol[1], edgeCol[2],
+        b[0] - ox, b[1] - oy, b[2] - oz, edgeCol[0], edgeCol[1], edgeCol[2]
+      );
+    }
+    // Highlight worst point with a vertical ruby callout pin
+    const worstPinHeight = Math.max(3.5, bInfo.diag * 0.11);
+    if (worstPoint) {
+      const pinCol = worstPoint.inTol ? [0.16, 0.74, 0.42] : [0.92, 0.16, 0.24];
+      baseLines.push(
+        worstPoint.x, worstPoint.y, worstPoint.z, pinCol[0], pinCol[1], pinCol[2],
+        worstPoint.x, worstPoint.y, worstPoint.z + worstPinHeight, pinCol[0], pinCol[1], pinCol[2]
+      );
+    }
+
+    return {
+      points: pts,
+      pointCount: ptsRaw.length,
+      mesh: mesh.subarray(0, mi),
+      triCount: Math.floor(mi / 27),
+      totalSourceTriangles: triIdx.length,
+      totalSourcePoints: ptsRaw.length,
+      lines: new Float32Array(baseLines),
+      target: [0, 0, 0],
+      radius: Math.max(bInfo.diag * 1.4, 10.0),
+      zRange: [zMinRel, zMaxRel],
+      bboxExtent: bInfo.extent.slice(),
+      sourceLabel: res.title || res.preset || "Scan-to-CAD",
+      hoverPoints,
+      worstPoint,
+      worstPinHeight,
+      tolUm,
+      tolMm: tolUm * 0.001,
+      stage,
+      mode: "scan_compare",
+      hasDevScale: true,
+      isEvaluated: true,
+    };
+  }
+
+  function buildInspectPartScene(res) {
+    const geom = (res && res.geometry) || {};
+    const datumA = Array.isArray(geom.datum_a_mm) ? geom.datum_a_mm : [];
+    const datumB = Array.isArray(geom.datum_b_mm) ? geom.datum_b_mm : [];
+    const datumC = Array.isArray(geom.datum_c_mm) ? geom.datum_c_mm : [];
+    const borePts = Array.isArray(geom.bore_points_mm) ? geom.bore_points_mm : [];
+    const boreRes = Array.isArray(geom.bore_residuals_um) ? geom.bore_residuals_um : [];
+    const box = newF64Box();
+    for (const grp of [datumA, datumB, datumC, borePts]) {
+      for (let i = 0; i < grp.length; i++) expandF64Box(box, grp[i][0], grp[i][1], grp[i][2]);
+    }
+    const bInfo = finalizeBox(box);
+    const [ox, oy, oz] = bInfo.center;
+
+    const totalPts = datumA.length + datumB.length + datumC.length + borePts.length;
+    const pts = new Float32Array(totalPts * 6);
+    const hoverPoints = [];
+    let pi = 0;
+    const pushDatum = (arr, col, lbl) => {
+      for (let i = 0; i < arr.length; i++) {
+        const p = arr[i];
+        const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
+        pts[pi++] = rx; pts[pi++] = ry; pts[pi++] = rz;
+        pts[pi++] = col[0]; pts[pi++] = col[1]; pts[pi++] = col[2];
+        hoverPoints.push({ idx: i + 1, label: lbl, x: rx, y: ry, z: rz, worldX: p[0], worldY: p[1], worldZ: p[2], devUm: null, devMm: null, valid: false, inTol: null });
+      }
+    };
+    pushDatum(datumA, [0.24, 0.56, 0.86], "Datum A");
+    pushDatum(datumB, [0.22, 0.72, 0.60], "Datum B");
+    pushDatum(datumC, [0.56, 0.58, 0.84], "Datum C");
+    const boreFail = !Boolean(res && res.all_conforms);
+    const boreCol = boreFail ? [0.92, 0.34, 0.24] : [0.22, 0.78, 0.48];
+    for (let i = 0; i < borePts.length; i++) {
+      const p = borePts[i];
+      const dUm = i < boreRes.length ? boreRes[i] : 0;
+      const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
+      pts[pi++] = rx; pts[pi++] = ry; pts[pi++] = rz;
+      pts[pi++] = boreCol[0]; pts[pi++] = boreCol[1]; pts[pi++] = boreCol[2];
+      hoverPoints.push({
+        idx: i + 1,
+        label: "Bore",
+        x: rx,
+        y: ry,
+        z: rz,
+        worldX: p[0],
+        worldY: p[1],
+        worldZ: p[2],
+        devUm: dUm,
+        devMm: dUm * 0.001,
+        valid: true,
+        inTol: null,
+        isFitResidual: true,
+      });
+    }
+
+    const halfSpan = Math.max(bInfo.extent[0], bInfo.extent[1], bInfo.extent[2], 1.0) * 0.72;
+    const zMinRel = bInfo.bboxMin[2] - oz;
+    const zMaxRel = bInfo.bboxMax[2] - oz;
+    const zFloor = zMinRel - Math.max(0.08 * bInfo.diag, 1.0);
+    const baseLines = Array.from(buildAxesAndGridLines(halfSpan, zFloor));
+    // Nominal bracket wireframe envelope + Datum A cross-grid (no opaque top plate occluding bore points)
+    const x0 = bInfo.bboxMin[0] - ox, x1 = bInfo.bboxMax[0] - ox;
+    const y0 = bInfo.bboxMin[1] - oy, y1 = bInfo.bboxMax[1] - oy;
+    const z0 = zMinRel, z1 = zMaxRel;
+    const bCol = [0.38, 0.46, 0.56];
+    const boxEdges = [
+      [[x0, y0, z0], [x1, y0, z0]], [[x1, y0, z0], [x1, y1, z0]], [[x1, y1, z0], [x0, y1, z0]], [[x0, y1, z0], [x0, y0, z0]],
+      [[x0, y0, z1], [x1, y0, z1]], [[x1, y0, z1], [x1, y1, z1]], [[x1, y1, z1], [x0, y1, z1]], [[x0, y1, z1], [x0, y0, z1]],
+      [[x0, y0, z0], [x0, y0, z1]], [[x1, y0, z0], [x1, y0, z1]], [[x1, y1, z0], [x1, y1, z1]], [[x0, y1, z0], [x0, y1, z1]],
+    ];
+    for (const [a, b] of boxEdges) {
+      baseLines.push(a[0], a[1], a[2], bCol[0], bCol[1], bCol[2], b[0], b[1], b[2], bCol[0], bCol[1], bCol[2]);
+    }
+    let axisCallout = null;
+    if (Array.isArray(geom.bore_axis_lo_mm) && Array.isArray(geom.bore_axis_hi_mm)) {
+      const lo = geom.bore_axis_lo_mm, hi = geom.bore_axis_hi_mm;
+      const axCol = boreFail ? [0.92, 0.20, 0.26] : [0.18, 0.74, 0.44];
+      baseLines.push(
+        lo[0] - ox, lo[1] - oy, lo[2] - oz, axCol[0], axCol[1], axCol[2],
+        hi[0] - ox, hi[1] - oy, hi[2] - oz, axCol[0], axCol[1], axCol[2]
+      );
+      const chars = Array.isArray(res && res.characteristics) ? res.characteristics : [];
+      const failChar = chars.find((c) => String(c.outcome || "").toLowerCase() !== "conforms") || chars[0];
+      if (failChar) {
+        const topEnd = hi[2] >= lo[2] ? hi : lo;
+        const shortReq = String(failChar.requirement || "").replace(/^Pos Dia /i, "limit ");
+        axisCallout = {
+          x: topEnd[0] - ox,
+          y: topEnd[1] - oy,
+          z: topEnd[2] - oz,
+          pinH: Math.max(4.5, bInfo.diag * 0.09),
+          label: `${failChar.label.replace(/\s*\[.*\]/, "")}: ${failChar.formatted_mm} (${shortReq})`,
+          bad: String(failChar.outcome || "").toLowerCase() !== "conforms",
+        };
+      }
+    }
+    return {
+      points: pts,
+      pointCount: totalPts,
+      mesh: new Float32Array(0),
+      triCount: 0,
+      totalSourceTriangles: 0,
+      totalSourcePoints: totalPts,
+      lines: new Float32Array(baseLines),
+      target: [0, 0, 0],
+      radius: Math.max(bInfo.diag * 1.45, 20.0),
+      zRange: [zMinRel, zMaxRel],
+      bboxExtent: bInfo.extent.slice(),
+      sourceLabel: `${res.part_number || "Part"} Rev ${res.revision || ""}`.trim(),
+      hoverPoints,
+      worstPoint: null,
+      axisCallout,
+      tolUm: null,
+      tolMm: null,
+      mode: "inspect",
+      hasDevScale: false,
+      isEvaluated: true,
     };
   }
 
@@ -1897,16 +2550,29 @@ struct Out {
     return Math.round(v * 1000) / 1000;
   }
 
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
+  }
+
   function buildShareable3dHtml(scene, meta) {
     const info = meta || {};
     const title = sanitizeFilename(info.title || "Metrology Maven 3D Share");
-    const digest = String(info.digest || "D0 local");
+    const verdict = String(info.verdict || "VIEW ONLY — NO TOLERANCE EVALUATED");
+    const verdictTone = String(info.verdictTone || "neutral");
+    const tolLabel = String(info.toleranceLabel || "");
+    const worstLabel = String(info.worstLabel || "");
+    const ruleLabel = String(info.ruleLabel || "");
+    const digest = info.digest ? String(info.digest) : "View only (no inspection digest)";
     const stats = String(info.stats || "");
     const timestamp = String(info.timestampUtc || new Date().toISOString().slice(0, 19) + "Z");
+    const isSample = Boolean(info.isSample);
+    const hasScale = info.tolMm != null && Number.isFinite(Number(info.tolMm)) && Number(info.tolMm) > 0;
+    const tolMm = hasScale ? Number(info.tolMm) : (scene.hasDevScale && Number.isFinite(Number(scene.tolMm)) ? Number(scene.tolMm) : null);
 
-    // Decimate cleanly for snappy email/Slack-friendly standalone HTML payloads
     const maxShareTris = 7500;
     const maxSharePts = 18000;
+    const srcTris = scene.totalSourceTriangles || scene.triCount || 0;
+    const srcPts = scene.totalSourcePoints || scene.pointCount || 0;
     const tStride = Math.max(1, Math.ceil((scene.triCount || 0) / maxShareTris));
     const shareTris = [];
     for (let t = 0; t < (scene.triCount || 0); t += tStride) {
@@ -1927,23 +2593,61 @@ struct Out {
     }
     const pStride = Math.max(1, Math.ceil((scene.pointCount || 0) / maxSharePts));
     const sharePts = [];
+    const hp = Array.isArray(scene.hoverPoints) ? scene.hoverPoints : [];
     for (let i = 0; i < (scene.pointCount || 0); i += pStride) {
       const o = i * 6;
       const p = scene.points;
+      const hItem = i < hp.length ? hp[i] : null;
+      // Preserve 4-decimal mm precision (0.1 um) and original feature/point identity (e.g. Bore #16, Pt #19)
+      const devMm = (hItem && hItem.valid && Number.isFinite(hItem.devMm)) ? round4(hItem.devMm) : null;
+      const ptId = hItem ? `${hItem.label ? hItem.label + " #" : "Pt #"}${hItem.idx}` : `Pt #${i + 1}`;
       sharePts.push([
         round3(p[o]), round3(p[o + 1]), round3(p[o + 2]),
         Math.round(p[o + 3] * 255), Math.round(p[o + 4] * 255), Math.round(p[o + 5] * 255),
+        devMm,
+        ptId,
       ]);
     }
+    const simplifiedParts = [];
+    if (info.sampledNote) simplifiedParts.push(String(info.sampledNote));
+    if (srcTris > shareTris.length) {
+      simplifiedParts.push(`Display proxy: ${shareTris.length.toLocaleString()} of ${srcTris.toLocaleString()} tris`);
+    }
+    if (srcPts > sharePts.length) {
+      simplifiedParts.push(`Display proxy: ${sharePts.length.toLocaleString()} of ${srcPts.toLocaleString()} pts`);
+    }
+    const simplificationNote = simplifiedParts.join(" · ");
+    const camIn = info.camera || {};
+    const targetOut = Array.isArray(camIn.target) && camIn.target.length === 3
+      ? camIn.target.map(round3)
+      : (scene.target || [0, 0, 0]).map(round3);
+    const zRangeArr = (scene.zRange || [-10, 10]).map(round3);
+    const clipZOut = Number.isFinite(camIn.clipZ) ? round3(camIn.clipZ) : null;
     const payload = {
       schema: "mm-share-3d/v1",
       title,
+      verdict,
+      verdictTone,
+      toleranceLabel: tolLabel,
+      worstLabel,
+      ruleLabel,
+      isSample,
+      simplificationNote,
+      tolMm,
       digest,
       stats,
       timestamp,
-      radius: round3(scene.radius || 64),
-      target: (scene.target || [0, 0, 0]).map(round3),
-      zRange: (scene.zRange || [-10, 10]).map(round3),
+      radius: round3(Number.isFinite(camIn.radius) ? camIn.radius : (scene.radius || 64)),
+      target: targetOut,
+      zRange: zRangeArr,
+      camera: {
+        yaw: round3(Number.isFinite(camIn.yaw) ? camIn.yaw : -0.68),
+        pitch: round3(Number.isFinite(camIn.pitch) ? camIn.pitch : 0.48),
+        zoom: round3(Number.isFinite(camIn.zoom) ? camIn.zoom : 1),
+        target: targetOut,
+        clipPct: Math.max(0, Math.min(100, Math.round(Number.isFinite(camIn.clipPct) ? camIn.clipPct : 100))),
+        clipZ: clipZOut,
+      },
       tris: shareTris,
       pts: sharePts,
     };
@@ -1952,11 +2656,16 @@ struct Out {
       "(function(){'use strict';",
       "var D=JSON.parse(document.getElementById('mm-scene-data').textContent);",
       "var cv=document.getElementById('cv'),ctx=cv.getContext('2d');",
-      "var clipR=document.getElementById('clip'),clipL=document.getElementById('clipl');",
-      "var cam={yaw:-0.68,pitch:0.48,zoom:1,radius:D.radius||64,target:(D.target||[0,0,0]).slice()};",
-      "var clipZ=(D.zRange?D.zRange[1]:10)+2,drag=false,pan=false,lx=0,ly=0;",
+      "var clipR=document.getElementById('clip'),clipL=document.getElementById('clipl'),probeL=document.getElementById('probe');",
+      "var initTarget=(D.camera&&Array.isArray(D.camera.target)?D.camera.target:(D.target||[0,0,0])).slice();",
+      "var cam={yaw:D.camera?D.camera.yaw:-0.68,pitch:D.camera?D.camera.pitch:0.48,zoom:D.camera?D.camera.zoom:1,radius:D.radius||64,target:initTarget.slice()};",
+      "var initPct=D.camera&&typeof D.camera.clipPct==='number'?D.camera.clipPct:100;clipR.value=String(initPct);",
+      "var z0=D.zRange?D.zRange[0]:-10,z1=D.zRange?D.zRange[1]:10;",
+      "var hasInitClipZ=D.camera&&typeof D.camera.clipZ==='number'&&isFinite(D.camera.clipZ);",
+      "var clipZ=hasInitClipZ?D.camera.clipZ:(initPct>=99.5?z1+2:z0+(z1-z0)*(initPct/100));",
+      "clipL.textContent=(clipZ>=z1+0.5)?'Z-Clip: off':'Z <= '+clipZ.toFixed(2);",
+      "var drag=false,pan=false,lx=0,ly=0,projPts=[];",
       "function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}",
-      "function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}",
       "function norm(v){var l=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/l,v[1]/l,v[2]/l];}",
       "function draw(){",
       "var dpr=Math.min(window.devicePixelRatio||1,2);",
@@ -1977,28 +2686,39 @@ struct Out {
       "out.push([(p0[2]+p1[2]+p2[2])/3,p0,p1,p2,'rgb('+Math.min(255,Math.round(t[12]*nd))+','+Math.min(255,Math.round(t[13]*nd))+','+Math.min(255,Math.round(t[14]*nd))+')']);}",
       "out.sort(function(a,b){return b[0]-a[0];});",
       "for(var j=0;j<out.length;j++){var q=out[j];ctx.fillStyle=q[4];ctx.beginPath();ctx.moveTo(q[1][0],q[1][1]);ctx.lineTo(q[2][0],q[2][1]);ctx.lineTo(q[3][0],q[3][1]);ctx.closePath();ctx.fill();}}",
-      "if(D.pts.length){for(var k=0;k<D.pts.length;k++){var pt=D.pts[k];if(pt[2]>clipZ)continue;var pp=pr(pt[0],pt[1],pt[2]);if(!pp)continue;",
-      "ctx.fillStyle='rgb('+pt[3]+','+pt[4]+','+pt[5]+')';ctx.fillRect(pp[0]-1.3,pp[1]-1.3,2.6,2.6);}}",
+      "projPts=[];if(D.pts.length){for(var k=0;k<D.pts.length;k++){var pt=D.pts[k];if(pt[2]>clipZ)continue;var pp=pr(pt[0],pt[1],pt[2]);if(!pp)continue;",
+      "ctx.fillStyle='rgb('+pt[3]+','+pt[4]+','+pt[5]+')';ctx.fillRect(pp[0]-2.0,pp[1]-2.0,4.0,4.0);",
+      "if(pt.length>=7&&pt[6]!==null)projPts.push([pp[0],pp[1],pt[7]||('Pt #'+(k+1)),pt[6]]);}}",
       "ctx.restore();}",
       "function setView(v){cam.target=(D.target||[0,0,0]).slice();if(v==='iso'){cam.yaw=-0.68;cam.pitch=0.48;cam.zoom=1;}",
       "else if(v==='top'){cam.yaw=0;cam.pitch=1.47;cam.zoom=1.05;}else if(v==='front'){cam.yaw=0;cam.pitch=0.03;cam.zoom=1.05;}",
       "else if(v==='side'){cam.yaw=-1.57;cam.pitch=0.03;cam.zoom=1.05;}draw();}",
       "cv.addEventListener('pointerdown',function(e){drag=true;pan=e.shiftKey||e.button===2;lx=e.clientX;ly=e.clientY;if(cv.setPointerCapture)cv.setPointerCapture(e.pointerId);});",
       "cv.addEventListener('contextmenu',function(e){e.preventDefault();});",
-      "cv.addEventListener('pointermove',function(e){if(!drag)return;var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;",
+      "cv.addEventListener('pointermove',function(e){if(!drag){if(!projPts.length)return;var r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,best=null,bd=196;",
+      "for(var i=0;i<projPts.length;i++){var q=projPts[i],d=(q[0]-mx)*(q[0]-mx)+(q[1]-my)*(q[1]-my);if(d<bd){bd=d;best=q;}}",
+      "probeL.textContent=best?(best[2]+': '+(best[3]>=0?'+':'')+best[3].toFixed(4)+' mm'):'Hover a colored point to inspect deviation';return;}",
+      "var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;",
       "if(pan){var st=(cam.radius/Math.max(0.25,cam.zoom))*0.0022;cam.target[0]-=dx*Math.cos(cam.yaw)*st;cam.target[1]-=dx*Math.sin(cam.yaw)*st;cam.target[2]+=dy*st;}",
       "else{cam.yaw+=dx*0.0085;cam.pitch=Math.max(-1.48,Math.min(1.48,cam.pitch+dy*0.0085));}draw();});",
       "cv.addEventListener('pointerup',function(){drag=false;pan=false;});",
       "cv.addEventListener('wheel',function(e){e.preventDefault();cam.zoom=Math.max(0.35,Math.min(5,cam.zoom*(e.deltaY<0?1.12:0.89)));draw();},{passive:false});",
-      "clipR.addEventListener('input',function(){var pct=Number(clipR.value)/100,z0=D.zRange[0],z1=D.zRange[1];",
+      "clipR.addEventListener('input',function(){var pct=Number(clipR.value)/100;",
       "clipZ=pct>=0.995?z1+2:z0+(z1-z0)*pct;clipL.textContent=pct>=0.995?'Z-Clip: off':'Z <= '+clipZ.toFixed(2);draw();});",
       "document.getElementById('b-iso').onclick=function(){setView('iso');};",
       "document.getElementById('b-top').onclick=function(){setView('top');};",
       "document.getElementById('b-front').onclick=function(){setView('front');};",
       "document.getElementById('b-side').onclick=function(){setView('side');};",
+      "document.getElementById('b-copy').onclick=function(){if(navigator.clipboard)navigator.clipboard.writeText(D.digest);};",
       "document.getElementById('b-png').onclick=function(){draw();var a=document.createElement('a');a.href=cv.toDataURL('image/png');a.download='metrologymaven-3d.png';a.click();};",
       "window.addEventListener('resize',draw);draw();})();",
     ].join("\n");
+
+    const badgeCls = verdictTone === "ok" ? "ok" : (verdictTone === "bad" ? "bad" : (verdictTone === "warn" ? "warn" : "neu"));
+    const scaleBarHtml = tolMm != null && tolMm > 0
+      ? `<div class="scale"><span class="lo">-${(tolMm * 2).toFixed(3)} mm (- Matl · limit -${tolMm.toFixed(3)})</span><span class="grad"></span><span class="hi">+${(tolMm * 2).toFixed(3)} mm (+ Matl · limit +${tolMm.toFixed(3)})</span></div>`
+      : "";
+    const metaLine = [worstLabel, tolLabel, ruleLabel, stats, simplificationNote].filter(Boolean).join(" · ");
 
     return [
       "<!doctype html>",
@@ -2010,23 +2730,29 @@ struct Out {
       "<style>",
       "*{box-sizing:border-box}body{margin:0;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:#0b0f16;color:#f4f4ef;display:flex;flex-direction:column;min-height:100vh}",
       "header{padding:10px 14px;border-bottom:2px solid #e03e52;background:#11161f;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}",
-      "h1{margin:0;font-size:15px}header small{color:#9fb0c7}",
+      "h1{margin:0;font-size:15px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.sub{color:#b6c3d6;font-size:12px}",
+      ".bdg{padding:2px 8px;border:1px solid #6b7d99;font-size:12px}.bdg.ok{border-color:#2fb36d;color:#8fd9a8}.bdg.bad{border-color:#e03e52;color:#ff8a98}.bdg.warn{border-color:#e2a233;color:#ffd27d}.bdg.neu{border-color:#569cd6;color:#9cd1ff}",
       ".bar{padding:8px 14px;background:#161d29;border-bottom:1px solid #2a3446;display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
+      ".scale{padding:6px 14px;background:#11161f;border-bottom:1px solid #2a3446;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px}",
+      ".scale .grad{flex:1 1 160px;height:10px;border:1px solid #4c566a;background:linear-gradient(90deg,#1438d6 0 25%,#206bd6 25%,#29a3c2 37.5%,#33c266 50%,#bdba30 62.5%,#e67026 75%,#e02433 75% 100%)}",
+      ".scale .lo{color:#9cd1ff}.scale .hi{color:#ff8a98}",
       "button{font:600 12px inherit;padding:5px 10px;border:1px solid #6b7d99;background:#1e2736;color:#f4f4ef;cursor:pointer}",
       "button:hover{border-color:#e03e52;color:#fff}",
-      "canvas{flex:1 1 auto;width:100%;height:74vh;min-height:360px;display:block;cursor:grab;touch-action:none}",
+      "canvas{flex:1 1 auto;width:100%;height:70vh;min-height:360px;display:block;cursor:grab;touch-action:none}",
       "footer{padding:8px 14px;background:#11161f;border-top:1px solid #2a3446;color:#8fd9a8;font-size:12px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}",
       "</style>",
       "</head>",
       "<body>",
-      `<header><h1>METROLOGY MAVEN 3D SHARE · ${escHtml(title)}</h1><small>${escHtml(stats || "Offline self-contained 3D report · 0 external requests")}</small></header>`,
+      `<header><h1><span class="bdg ${badgeCls}">${escHtml(verdict)}</span><span>${escHtml(title)}</span>${isSample ? '<span class="bdg warn">SAMPLE DATA</span>' : ""}</h1><div class="sub">${escHtml(metaLine || "Offline self-contained 3D report · 0 external requests")}</div></header>`,
+      scaleBarHtml,
       "<div class=\"bar\">",
       "<button id=\"b-iso\" type=\"button\">Iso</button><button id=\"b-top\" type=\"button\">Top</button><button id=\"b-front\" type=\"button\">Front</button><button id=\"b-side\" type=\"button\">Side</button>",
       "<label>Section: <input id=\"clip\" type=\"range\" min=\"0\" max=\"100\" value=\"100\"></label><span id=\"clipl\">Z-Clip: off</span>",
-      "<button id=\"b-png\" type=\"button\">Save PNG</button>",
+      "<button id=\"b-png\" type=\"button\">Save PNG</button><button id=\"b-copy\" type=\"button\">Copy Digest</button>",
+      "<span id=\"probe\" class=\"sub\">Hover a colored point to inspect deviation</span>",
       "</div>",
       "<canvas id=\"cv\" aria-label=\"Interactive offline 3D metrology viewer (drag to orbit, Shift+drag to pan, scroll to zoom)\"></canvas>",
-      `<footer><span>Digest: ${escHtml(digest)} · Generated: ${escHtml(timestamp)}</span><span>Drag: Orbit · Shift+Drag: Pan · Scroll: Zoom · Offline HTML (zero network calls)</span></footer>`,
+      `<footer><span>Digest: ${escHtml(digest)} · Generated: ${escHtml(timestamp)}</span><span>Checked with Metrology Maven (free &amp; open source) · Open your own part at metrologymaven.io/guide/workbench/</span></footer>`,
       `<script id="mm-scene-data" type="application/json">${safeJsonForScript(payload)}</script>`,
       `<script>${viewerLines}</script>`,
       "</body>",
@@ -2034,27 +2760,57 @@ struct Out {
     ].join("\n");
   }
 
-  // ---------------------------------------------------------------- W1-M2 Privacy-Safe Feedback & Format-Request Packager
+  // ---------------------------------------------------------------- Privacy-Safe Feedback Packager (ZERO filenames, ZERO file bytes)
+  const ALLOWED_ERROR_CODES = new Set([
+    "USER_FEEDBACK", "EMPTY_FILE", "FILE_TOO_LARGE", "UNSUPPORTED_FORMAT", "PARSE_ERROR", "WASM_ERROR",
+  ]);
+  const ALLOWED_FEEDBACK_EXTS = new Set([
+    "stl", "obj", "ply", "xyz", "asc", "pts", "csv", "txt",
+    "step", "stp", "iges", "igs", "e57", "las", "laz", "qif",
+    "3mf", "glb", "gltf", "off", "zip",
+  ]);
+  const ALLOWED_SIZE_BUCKETS = new Set([
+    "0B", "<1KB", "1KB-10KB", "10KB-100KB", "100KB-1MB", "1MB-10MB", "10MB-64MB", ">64MB",
+  ]);
+
+  function normalizeFeedbackExt(raw) {
+    const cleaned = String(raw == null ? "" : raw).replace(/^\.+/, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!cleaned) return "(none)";
+    return ALLOWED_FEEDBACK_EXTS.has(cleaned) ? "." + cleaned : "other";
+  }
+
   function buildFeedbackDiagnostic(info) {
     const src = info || {};
-    const cleanName = sanitizeFilename(src.filename || "none");
-    const ext = src.ext != null ? String(src.ext).toLowerCase() : fileExtension(cleanName);
-    const magic = src.magic || { hex: "", ascii: "" };
-    const hexTrim = String(magic.hex || "").slice(0, 128);
-    const asciiTrim = String(magic.ascii || "").slice(0, 64);
+    if (src.schema === "mm-feedback-diag/v2") {
+      const extVal = src.file_extension === "(none)" || src.file_extension === "other"
+        ? src.file_extension
+        : normalizeFeedbackExt(src.file_extension);
+      const bucketVal = ALLOWED_SIZE_BUCKETS.has(src.size_bucket) ? src.size_bucket : "0B";
+      const codeVal = ALLOWED_ERROR_CODES.has(src.error_code) ? src.error_code : "USER_FEEDBACK";
+      const beVal = src.renderer_backend === "webgpu" ? "webgpu" : (src.renderer_backend === "canvas2d" ? "canvas2d" : "unknown");
+      return {
+        schema: "mm-feedback-diag/v2",
+        privacy: "metadata_only_no_filename_no_file_bytes",
+        category: String(src.category || "format_request").replace(/[^a-z0-9_]/gi, "").slice(0, 32) || "format_request",
+        file_extension: extVal,
+        size_bucket: bucketVal,
+        error_code: codeVal,
+        renderer_backend: beVal,
+        timestamp_utc: String(src.timestamp_utc || new Date().toISOString().slice(0, 19) + "Z"),
+      };
+    }
+    const rawExt = src.ext != null ? String(src.ext) : (src.filename ? fileExtension(src.filename) : "");
+    const rawCode = String(src.errorCode || "USER_FEEDBACK");
+    const safeCode = ALLOWED_ERROR_CODES.has(rawCode) ? rawCode : "USER_FEEDBACK";
+    const safeBackend = src.backend === "webgpu" ? "webgpu" : (src.backend === "canvas2d" ? "canvas2d" : "unknown");
     return {
-      schema: "mm-feedback-diag/v1",
-      privacy: "zero_geometry_uploaded_header_64B_only",
-      category: String(src.category || "format_request"),
-      file_extension: ext ? "." + ext : "(none)",
-      file_name_sanitized: cleanName,
-      byte_length: Number.isFinite(src.byteLength) ? src.byteLength : 0,
-      magic_header_hex_64b: hexTrim,
-      magic_header_ascii_64b: asciiTrim,
-      error_code: String(src.errorCode || "USER_FEEDBACK"),
-      error_message: String(src.errorMessage || "").slice(0, 320),
-      renderer_backend: String(src.backend || "unknown"),
-      adapter_name: String(src.adapterName || "unknown").slice(0, 120),
+      schema: "mm-feedback-diag/v2",
+      privacy: "metadata_only_no_filename_no_file_bytes",
+      category: String(src.category || "format_request").replace(/[^a-z0-9_]/gi, "").slice(0, 32) || "format_request",
+      file_extension: normalizeFeedbackExt(rawExt),
+      size_bucket: sizeBucketLabel(src.byteLength),
+      error_code: safeCode,
+      renderer_backend: safeBackend,
       timestamp_utc: String(src.timestampUtc || new Date().toISOString().slice(0, 19) + "Z"),
     };
   }
@@ -2069,21 +2825,21 @@ struct Out {
       return null;
     }
     if (urlObj.protocol !== "https:" && urlObj.protocol !== "http:") return null;
-    const d = diag || buildFeedbackDiagnostic({});
+    const d = buildFeedbackDiagnostic(diag || {});
     const extLabel = d.file_extension && d.file_extension !== "(none)" ? d.file_extension : "file/driver";
     const catTitles = {
-      broken_file: `[W1-M2] Broken / parse issue for ${extLabel}`,
-      format_request: `[W1-M2] Format support request: ${extLabel}`,
-      device_driver: `[W1-M2] Hardware / device driver request`,
-      ux_feedback: `[W1-M2] WebGPU 3D Studio feedback`,
+      broken_file: `[Studio] File parse issue (${extLabel})`,
+      format_request: `[Studio] Format support request (${extLabel})`,
+      device_driver: `[Studio] Hardware / scanner driver request`,
+      ux_feedback: `[Studio] 3D Studio feedback`,
     };
-    const title = catTitles[d.category] || `[W1-M2] Studio feedback (${extLabel})`;
+    const title = catTitles[d.category] || `[Studio] Feedback (${extLabel})`;
     const noteClean = String(userNote || "").trim().slice(0, 600) || "(describe what happened or which format/hardware you need)";
     const body = [
       "### Summary",
       noteClean,
       "",
-      "### Privacy-Safe Sanitized Diagnostic (0 geometry bytes included)",
+      "### Sanitized Metadata (no filenames, no file bytes, no coordinates)",
       "```json",
       JSON.stringify(d, null, 2),
       "```",
@@ -2093,13 +2849,15 @@ struct Out {
     return urlObj.toString();
   }
 
-  // Register Tab 44 onto window.MMWorkbench if running in browser workbench.
+  // Register Studio (Tab 44) onto window.MMWorkbench if running in browser workbench.
   const WB = typeof window !== "undefined" ? window.MMWorkbench : null;
   if (WB) {
     WB.WebGpuViewport = WebGpuViewport;
     WB.probeWebGpu = probeWebGpu;
     WB.parseGeometryFile = parseGeometryFile;
     WB.buildUserScene = buildUserScene;
+    WB.buildScanCompareScene = buildScanCompareScene;
+    WB.buildInspectPartScene = buildInspectPartScene;
     WB.buildShareable3dHtml = buildShareable3dHtml;
     WB.buildFeedbackDiagnostic = buildFeedbackDiagnostic;
     WB.buildIssueUrl = buildIssueUrl;
@@ -2112,59 +2870,89 @@ struct Out {
       id: "webgpu3d",
       label: "44. WebGPU 3D Studio",
       category: "scan3d",
-      cli: 'echo \'{"op":"workbench.inspect_part","params":{"preset":"manifold_pass"}}\' | cargo run -q -p fid-guide-wasm',
-      mount(panel) {
-        const { el, callKernelAsync, callKernel, renderKV, triggerDownload, bytesToBase64 } = WB;
-        let curPreset = "bore_cloud";
-        let curPoints = 25000;
-        let colorMode = "z_lut";
-        let loadedParsed = null;
-        let loadedFileSha = null;
-        let loadedMeshAudit = null;
-        let lastKernelDigest = "—";
+      cli: 'echo \'{"op":"workbench.scan_compare","params":{"preset":"stepped_block","metric":"point_to_plane"}}\' | cargo run -q -p fid-guide-wasm',
+      mount(panel, hostApi) {
+        const { el, callKernelAsync, callKernel, triggerDownload, bytesToBase64, base64ToBytes } = WB;
+        // Studio state — always driven by real Rust WASM output or real dropped user files
+        let modeKind = "sample_scan"; // "sample_scan" | "sample_inspect" | "user_single" | "user_compare" | "user_needs_units" | "user_error"
+        let activeSample = "stepped_block";
+        let alignStage = "after"; // "after" | "before"
+        let tolUm = 25.0;
+        let colorMode = "metal"; // used for single uncompared user files
+        let loadedNominal = null; // { parsed, bytes }
+        let loadedScan = null; // { parsed, bytes }
+        let userCadUnit = null; // null until explicitly confirmed ("mm" | "in" | "m")
+        let userScanUnit = null; // null until explicitly confirmed ("mm" | "in" | "m")
+        let userScanTotalPts = 0;
+        let userScanEvaluatedPts = 0;
+        let compareError = null;
+        let isBusy = false;
+        let lastScanRes = null;
+        let lastInspectRes = null;
+        let lastVerifiedDigest = null;
         let lastKernelMs = 0;
-        let lastThreadLabel = "Main thread";
+        let lastViaWorker = false;
         let lastDiag = null;
         let isRecording = false;
         let runSeq = 0;
         let lastScene = null;
-        let lastViaWorker = false;
+        let currentClipPct = 100;
+
+        const SAMPLES = [
+          { id: "stepped_block", kind: "sample_scan", label: "Machined Housing (Scan-to-CAD)", defaultTolUm: 25 },
+          { id: "tapered_rib", kind: "sample_scan", label: "Tapered Rib (Scan-to-CAD)", defaultTolUm: 30 },
+          { id: "housing_fail_pos", kind: "sample_inspect", label: "Bored Bracket (GD&T + PDF Report)", defaultTolUm: 25 },
+        ];
 
         const fileInput = el("input", {
           type: "file",
+          multiple: "multiple",
           className: "wb-file-input",
           accept: ".stl,.obj,.ply,.xyz,.asc,.pts,.csv,.txt",
           tabindex: "-1",
-          "aria-label": "Open local 3D mesh or point cloud file (STL, OBJ, PLY, XYZ, ASC, CSV)",
+          "aria-label": "Open 1 or 2 local 3D files (STL, OBJ, PLY, XYZ, CSV)",
         });
-        const dropZone = el("div", {
-          className: "wb-drop-compact",
-          id: "wb-gpu-drop",
-          tabindex: "0",
-          role: "button",
-          "aria-label": "Drop or pick a local 3D file (.stl, .obj, .ply, .xyz, .asc, .csv) — 0 bytes uploaded",
+
+        // --- 7-Control Clean Top Studio Bar ---
+        const openBtn = el("button", {
+          type: "button",
+          className: "studio-ctrl-btn primary",
+          id: "wb-gpu-open",
+          textContent: "Open File\u2026",
+          onclick: () => fileInput.click(),
+        });
+
+        const sampleSel = el("select", {
+          className: "studio-ctrl-select",
+          id: "wb-sample-select",
+          "aria-label": "Select built-in real sample part",
+        }, SAMPLES.map((s) => el("option", { value: s.id, textContent: s.label })));
+
+        const tolSel = el("select", {
+          className: "studio-ctrl-select",
+          id: "wb-tol-select",
+          "aria-label": "Bilateral tolerance limit",
         }, [
-          el("div", {}, [
-            el("strong", { textContent: "Drop any .STL, .OBJ, .PLY, .XYZ, .ASC or .CSV file here (or click to open)" }),
-            el("p", { className: "muted", textContent: "Runs 100% locally in browser RAM (0 bytes uploaded). Drop unsupported formats to file a 1-click format request." }),
-          ]),
-          el("span", { className: "wb-btn primary", textContent: "Open 3D File…" }),
-          fileInput,
+          el("option", { value: "15", textContent: "\u00b10.015 mm" }),
+          el("option", { value: "25", textContent: "\u00b10.025 mm", selected: "selected" }),
+          el("option", { value: "30", textContent: "\u00b10.030 mm" }),
+          el("option", { value: "50", textContent: "\u00b10.050 mm" }),
+          el("option", { value: "100", textContent: "\u00b10.100 mm" }),
         ]);
 
-        const presetBar = el("div", { className: "lab-bar" });
-        const densityBar = el("div", { className: "lab-bar" });
-        const shareBar = el("div", { className: "wb-share-bar", id: "wb-share-bar" });
-        const viewBar = el("div", { className: "wb-gpu-bar" });
-        const hudBar = el("div", { className: "wb-gpu-hud" });
-        const canvas = el("canvas", {
-          className: "wb-gpu-canvas",
-          id: "wb-gpu-canvas",
-          "aria-label": "Native WebGPU 3D metrology viewport (orbit with drag, pan with Shift+drag, zoom with scroll, rotate with Arrow keys)",
+        const btnBefore = el("button", { type: "button", id: "wb-align-before", textContent: "Before Align" });
+        const btnAfter = el("button", { type: "button", id: "wb-align-after", className: "active", textContent: "After Align" });
+        const alignSeg = el("div", { className: "studio-seg", role: "group", "aria-label": "Alignment stage" }, [btnBefore, btnAfter]);
+
+        // View Popover (Views 1-4, Fit, Z-Clip, Color, Point Size, Theme)
+        const viewPopBtn = el("button", {
+          type: "button",
+          className: "studio-ctrl-btn",
+          id: "wb-view-menu-btn",
+          "aria-expanded": "false",
+          textContent: "View \u25be",
         });
-        const stageWrap = el("div", { className: "wb-gpu-stage-wrap" }, [canvas]);
-        const kpiWrap = el("div");
-        const clipLabel = el("span", { className: "mono", textContent: "Z-Clip: off" });
+        const clipLabel = el("span", { className: "mono", textContent: "Section: off" });
         const clipRange = el("input", {
           type: "range",
           className: "wb-gpu-range",
@@ -2174,124 +2962,190 @@ struct Out {
           "aria-label": "Z-axis section clip plane",
         });
         const ptSizeSel = el("select", { className: "wb-select-inline", "aria-label": "Point size" }, [
-          el("option", { value: "2.0", textContent: "Pt 2px" }),
-          el("option", { value: "3.2", textContent: "Pt 3.2px", selected: "selected" }),
-          el("option", { value: "5.0", textContent: "Pt 5px" }),
-          el("option", { value: "7.5", textContent: "Pt 7.5px" }),
+          el("option", { value: "3.0", textContent: "Small (3.0 px)" }),
+          el("option", { value: "5.5", textContent: "Medium (5.5 px)", selected: "selected" }),
+          el("option", { value: "7.5", textContent: "Large (7.5 px)" }),
+          el("option", { value: "9.5", textContent: "Shop-Floor (9.5 px)" }),
         ]);
-        const colorSel = el("select", { className: "wb-select-inline", "aria-label": "Shading color mode" }, [
-          el("option", { value: "z_lut", textContent: "Color: Z-Height LUT" }),
-          el("option", { value: "metal", textContent: "Color: Studio Metal" }),
-          el("option", { value: "radial_lut", textContent: "Color: Radial Dev LUT" }),
-          el("option", { value: "source_rgb", textContent: "Color: Source RGB" }),
+        const colorSel = el("select", { className: "wb-select-inline", "aria-label": "Uncompared file shading" }, [
+          el("option", { value: "metal", textContent: "Neutral Metal", selected: "selected" }),
+          el("option", { value: "z_lut", textContent: "Height Color (visual)" }),
+          el("option", { value: "radial_lut", textContent: "Radial Distance (visual)" }),
+          el("option", { value: "source_rgb", textContent: "Source RGB" }),
         ]);
-
-        const backendPill = el("span", { className: "pill p", textContent: "3D: Probing WebGPU…" });
-        const workerPill = el("span", { className: "pill spec", textContent: "WASM: Initializing…" });
-        const fpsPill = el("span", { className: "pill spec", textContent: "Frame: — ms" });
-        const recPill = el("span", { className: "wb-rec-pill", textContent: "● REC 0.0s" });
-        recPill.hidden = true;
-        hudBar.append(
-          el("div", { className: "wb-gpu-hud-group" }, [backendPill, workerPill, fpsPill]),
-          recPill
-        );
-
-        const toastEl = el("span", { className: "wb-studio-toast", id: "wb-studio-toast", "aria-live": "polite", textContent: "" });
-        let toastTimer = null;
-        function showToast(msg, isErr) {
-          toastEl.textContent = msg;
-          toastEl.className = isErr ? "wb-studio-toast err" : "wb-studio-toast";
-          if (toastTimer != null) window.clearTimeout(toastTimer);
-          toastTimer = window.setTimeout(() => { toastEl.textContent = ""; }, 4200);
+        const themeRow = el("div", { className: "studio-pop-row" });
+        for (const [tid, tlbl] of [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"], ["hc", "HC"], ["floor", "Floor (Glove)"]]) {
+          themeRow.appendChild(el("button", {
+            type: "button",
+            className: "wb-mini-btn",
+            textContent: tlbl,
+            onclick: () => {
+              if (typeof WB.setTheme === "function") WB.setTheme(tid);
+              viewport.requestRender();
+              drawColorScale();
+            },
+          }));
         }
-
-        function currentSlug() {
-          const base = loadedParsed ? loadedParsed.filename.replace(/\.[^.]+$/, "") : curPreset;
-          return base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "metrology-scene";
+        const viewPresetRow = el("div", { className: "studio-pop-row" });
+        for (const [id, lbl] of [["iso", "Iso (1)"], ["top", "Top (2)"], ["front", "Front (3)"], ["side", "Side (4)"]]) {
+          viewPresetRow.appendChild(el("button", {
+            type: "button",
+            className: "wb-mini-btn",
+            textContent: lbl,
+            onclick: () => viewport.setPreset(id),
+          }));
         }
+        const viewPop = el("div", { className: "studio-popover", id: "wb-view-popover" }, [
+          el("div", {}, [el("span", { className: "studio-pop-label", textContent: "Camera Preset" }), viewPresetRow]),
+          el("div", {}, [el("span", { className: "studio-pop-label", textContent: "Cross-Section Clip" }), el("div", { className: "studio-pop-row" }, [clipRange, clipLabel])]),
+          el("div", {}, [el("span", { className: "studio-pop-label", textContent: "Point Size & File Shading" }), el("div", { className: "studio-pop-row" }, [ptSizeSel, colorSel])]),
+          el("div", {}, [el("span", { className: "studio-pop-label", textContent: "Display Theme" }), themeRow]),
+        ]);
+        viewPop.hidden = true;
+        const viewPopHost = el("div", { className: "studio-popover-host" }, [viewPopBtn, viewPop]);
 
-        function buildHudMeta() {
-          const title = loadedParsed ? loadedParsed.filename : (presets.find((p) => p.id === curPreset) || { label: curPreset }).label;
-          let stats = "";
-          if (lastScene) {
-            const parts = [];
-            if (lastScene.triCount > 0) parts.push(`${lastScene.triCount.toLocaleString()} tris`);
-            if (lastScene.pointCount > 0) parts.push(`${lastScene.pointCount.toLocaleString()} pts`);
-            if (loadedParsed && loadedParsed.extent) {
-              const ex = loadedParsed.extent;
-              parts.push(`BBox ${ex[0].toFixed(2)} x ${ex[1].toFixed(2)} x ${ex[2].toFixed(2)}`);
-            }
-            stats = parts.join(" · ");
-          }
-          const digest = loadedFileSha
-            ? `SHA ${loadedFileSha.slice(0, 16)}`
-            : (lastKernelDigest && lastKernelDigest !== "—" ? `D0 ${lastKernelDigest.slice(0, 16)}` : "D0 local");
-          return {
-            title,
-            stats,
-            digest,
-            backend: viewport.backend === "webgpu" ? "WebGPU" : "Canvas2D",
-            timestampUtc: new Date().toISOString().slice(0, 19) + "Z",
-          };
-        }
+        // Share Popover (Copy PNG, Save PNG, 360° Video, Live Video, Offline 3D HTML, Report Issue)
+        const sharePopBtn = el("button", {
+          type: "button",
+          className: "studio-ctrl-btn ok",
+          id: "wb-share-menu-btn",
+          "aria-expanded": "false",
+          textContent: "Share \u25be",
+        });
+        const copyPngBtn = el("button", { type: "button", className: "studio-ctrl-btn primary", id: "wb-btn-copy-png", textContent: "Copy Screenshot PNG" });
+        const pngBtn = el("button", { type: "button", className: "studio-ctrl-btn", id: "wb-btn-png", textContent: "Download PNG" });
+        const spinVideoBtn = el("button", { type: "button", className: "studio-ctrl-btn", id: "wb-btn-video-360", textContent: "Record 360\u00b0 Video (6s)" });
+        const liveVideoBtn = el("button", { type: "button", className: "studio-ctrl-btn", id: "wb-btn-video-live", textContent: "Record Live Video" });
+        const shareHtmlBtn = el("button", { type: "button", className: "studio-ctrl-btn ok", id: "wb-btn-share-html", textContent: "Download 3D HTML Report" });
+        const feedbackBtn = el("button", { type: "button", className: "studio-ctrl-btn", id: "wb-btn-feedback", textContent: "Report Issue / Request Format" });
+        const sharePop = el("div", { className: "studio-popover right", id: "wb-share-popover" }, [
+          el("span", { className: "studio-pop-label", textContent: "1-Click Share (Generated Locally)" }),
+          copyPngBtn, pngBtn, shareHtmlBtn, spinVideoBtn, liveVideoBtn, feedbackBtn,
+        ]);
+        sharePop.hidden = true;
+        const sharePopHost = el("div", { className: "studio-popover-host" }, [sharePopBtn, sharePop]);
 
-        function updateKpi() {
-          if (!lastScene) return;
-          const rows = [
-            ["3D Backend", viewport.backend === "webgpu" ? "WebGPU (Reversed-Z + Studio GGX)" : "Canvas2D Software Fallback", viewport.backend === "webgpu" ? "ok" : ""],
-            ["Source", loadedParsed ? `${loadedParsed.filename} (${loadedParsed.format} · 0 B uploaded)` : `Built-in preset (${curPreset})`, loadedParsed ? "ok" : ""],
-            ["Scene Primitives", `${lastScene.pointCount.toLocaleString()} pts · ${lastScene.triCount.toLocaleString()} tris`],
-          ];
-          if (loadedParsed) {
-            const ex = loadedParsed.extent;
-            rows.push(["Bounding Box", `${ex[0].toFixed(3)} x ${ex[1].toFixed(3)} x ${ex[2].toFixed(3)} (diag ${loadedParsed.diag.toFixed(3)})`]);
-            if (loadedParsed.totalTriangles > loadedParsed.displayedTriangles || loadedParsed.totalPoints > loadedParsed.displayedPoints) {
-              rows.push(["GPU Stride Cap", `Showing ${lastScene.triCount.toLocaleString()} / ${loadedParsed.totalTriangles.toLocaleString()} tris · ${lastScene.pointCount.toLocaleString()} / ${loadedParsed.totalPoints.toLocaleString()} pts`, "warn"]);
-            }
-            if (loadedMeshAudit && loadedMeshAudit.quality) {
-              const q = loadedMeshAudit.quality;
-              rows.push([
-                "Rust WASM Mesh Audit (D0)",
-                `${q.watertight ? "Watertight" : "Open / defects"} · Euler ${q.euler_characteristic != null ? q.euler_characteristic : "—"} · ${q.boundary_loops || 0} open loops`,
-                q.watertight ? "ok" : "warn",
-              ]);
-            }
-            rows.push(["Local File SHA-256", loadedFileSha ? loadedFileSha.slice(0, 26) + "…" : "computing…"]);
-          } else {
-            rows.push(["WASM Execution", lastThreadLabel, lastViaWorker ? "ok" : ""]);
-            rows.push(["Kernel Latency", `${lastKernelMs.toFixed(1)} ms (D0)`]);
-            rows.push(["D0 Result Digest", lastKernelDigest.length > 26 ? lastKernelDigest.slice(0, 26) + "…" : lastKernelDigest]);
-          }
-          rows.push(["Determinism Class", "C1/C2: Visual N · Kernel D0"]);
-          renderKV(kpiWrap, rows);
-        }
-
-        const viewport = new WebGpuViewport(canvas, {
-          onStatus(backend, adapterName) {
-            backendPill.className = backend === "webgpu" ? "pill ok" : "pill spec";
-            backendPill.textContent = backend === "webgpu" ? `3D: WebGPU (${adapterName})` : `3D: ${adapterName}`;
-            if (typeof WB.setGpuStatus === "function") WB.setGpuStatus({ backend, adapterName });
-            updateKpi();
-          },
-          onFrame(ms) {
-            fpsPill.textContent = `Frame: ${ms.toFixed(2)} ms`;
+        const allToolsBtn = el("button", {
+          type: "button",
+          className: "studio-ctrl-btn",
+          id: "wb-open-all-labs",
+          textContent: "All 44 Tools",
+          onclick: () => {
+            if (hostApi && typeof hostApi.activate === "function") hostApi.activate("inspect");
+            else if (typeof WB.openLab === "function") WB.openLab("inspect");
           },
         });
-        viewport.init();
+        const recPill = el("span", { className: "wb-rec-pill", textContent: "\u25cf REC 0.0s" });
+        recPill.hidden = true;
+        const toastEl = el("span", { className: "wb-studio-toast", id: "wb-studio-toast", "aria-live": "polite", textContent: "" });
 
-        // 1-Click Broken-File / Format-Request Feedback Drawer
+        const topBar = el("div", { className: "studio-topbar", role: "toolbar", "aria-label": "3D Studio controls" }, [
+          el("div", { className: "studio-bar-group" }, [openBtn, sampleSel, tolSel, alignSeg, viewPopHost, fileInput]),
+          el("div", { className: "studio-bar-group" }, [recPill, toastEl, sharePopHost, allToolsBtn]),
+        ]);
+
+        function closePopovers() {
+          viewPop.hidden = true;
+          viewPopBtn.setAttribute("aria-expanded", "false");
+          sharePop.hidden = true;
+          sharePopBtn.setAttribute("aria-expanded", "false");
+        }
+        viewPopBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          const open = viewPop.hidden;
+          closePopovers();
+          viewPop.hidden = !open;
+          viewPopBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        };
+        sharePopBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          const open = sharePop.hidden;
+          closePopovers();
+          sharePop.hidden = !open;
+          sharePopBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        };
+        if (typeof document !== "undefined") {
+          document.addEventListener("click", (ev) => {
+            if (!viewPopHost.contains(ev.target) && !sharePopHost.contains(ev.target)) closePopovers();
+          });
+        }
+
+        // --- Full-Bleed 3D Canvas + Unified WebGPU/Canvas2D Callout Overlay ---
+        const canvas = el("canvas", {
+          className: "studio-canvas",
+          id: "wb-gpu-canvas",
+          "aria-label": "Interactive 3D metrology viewport (drag to orbit, Shift+drag to pan, scroll to zoom, hover colored points for deviation)",
+        });
+        const hudCanvas = el("canvas", {
+          className: "studio-hud-canvas",
+          id: "wb-gpu-hud",
+          "aria-hidden": "true",
+        });
+
+        // Floating Result Card (top-left)
+        const verdictBadge = el("span", { className: "studio-verdict-badge neutral", id: "wb-studio-verdict", textContent: "LOADING\u2026" });
+        const sampleTagEl = el("span", { className: "pill spec", textContent: "Sample Data" });
+        const partTitleEl = el("div", { className: "studio-part-title", id: "wb-studio-part", textContent: "Machined Housing" });
+        const metricBigEl = el("div", { className: "studio-metric-big", id: "wb-studio-metric", textContent: "\u2014" });
+        const metricSubEl = el("div", { className: "studio-metric-sub", id: "wb-studio-sub", textContent: "" });
+        const cardActions = el("div", { className: "studio-card-actions" });
+        const detailsBody = el("div", { className: "studio-details-body", id: "wb-studio-details" });
+        const detailsEl = el("details", { className: "studio-details" }, [
+          el("summary", { textContent: "Inspection & Technical Details" }),
+          detailsBody,
+        ]);
+        const overlayCard = el("aside", { className: "studio-overlay-card", "aria-label": "Inspection summary" }, [
+          el("div", { className: "studio-verdict-row" }, [verdictBadge, sampleTagEl]),
+          partTitleEl,
+          metricBigEl,
+          metricSubEl,
+          cardActions,
+          detailsEl,
+        ]);
+
+        // Numbered Signed Color Scale Overlay (top-right, canvas-drawn, no inline styles)
+        const scaleCanvas = el("canvas", {
+          className: "studio-scale-canvas",
+          width: "96",
+          height: "184",
+          "aria-label": "Signed deviation color scale in millimetres",
+        });
+        const scaleCard = el("div", { className: "studio-scale-card", id: "wb-studio-scale" }, [scaleCanvas]);
+
+        // Live Hover Readout Pill (bottom-center)
+        const hoverPill = el("div", { className: "studio-hover-pill", id: "wb-hover-pill", textContent: "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover colored points to read deviation" });
+
+        // Gloved-Touch / Floor-Mode Pan, Zoom & Fit Controls (bottom-right)
+        const touchPad = el("div", { className: "studio-touch-pad", role: "group", "aria-label": "Touch viewport controls" }, [
+          el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Zoom in", textContent: "+", onclick: () => viewport.zoomBy(1.22) }),
+          el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Zoom out", textContent: "\u2212", onclick: () => viewport.zoomBy(0.82) }),
+          el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Pan left", textContent: "\u2190", onclick: () => viewport.panBy(24, 0) }),
+          el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Pan right", textContent: "\u2192", onclick: () => viewport.panBy(-24, 0) }),
+          el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Fit view", textContent: "Fit", onclick: () => viewport.setPreset("iso") }),
+        ]);
+
+        const stageWrap = el("div", { className: "studio-stage-shell", id: "wb-gpu-drop" }, [
+          canvas,
+          hudCanvas,
+          overlayCard,
+          scaleCard,
+          hoverPill,
+          touchPad,
+        ]);
+
+        // Privacy-Safe Feedback Drawer (only opened when explicitly clicked by user)
         const fbCatSel = el("select", { className: "wb-feedback-input", id: "wb-fb-cat", "aria-label": "Feedback category" }, [
           el("option", { value: "broken_file", textContent: "Broken / garbled file parse" }),
-          el("option", { value: "format_request", textContent: "Request file format (STEP, IGES, E57, LAS, 3MF...)" }),
-          el("option", { value: "device_driver", textContent: "Request hardware / device driver" }),
-          el("option", { value: "ux_feedback", textContent: "WebGPU Studio UX / feature feedback" }),
+          el("option", { value: "format_request", textContent: "Request file format (STEP, E57, LAS, 3MF...)" }),
+          el("option", { value: "device_driver", textContent: "Request scanner / CMM hardware driver" }),
+          el("option", { value: "ux_feedback", textContent: "3D Studio UX / feature feedback" }),
         ]);
         const fbNoteInput = el("input", {
           type: "text",
           className: "wb-feedback-input",
           id: "wb-fb-note",
-          placeholder: "Optional: format, scanner/CMM model, or what looked wrong...",
-          "aria-label": "Optional note for issue report",
+          placeholder: "Optional: format, scanner model, or issue summary (do not paste private part info)...",
+          "aria-label": "Optional public note for issue report",
         });
         const fbPre = el("pre", { className: "wb-pre", id: "wb-fb-diag" });
         const fbIssueLink = el("a", {
@@ -2299,39 +3153,41 @@ struct Out {
           id: "wb-fb-open-issue",
           target: "_blank",
           rel: "noopener noreferrer",
-          textContent: "Open Pre-Filled GitHub Issue",
+          textContent: "Open Public GitHub Issue",
         });
         const fbDlBtn = el("button", {
           type: "button",
           className: "wb-btn",
           id: "wb-fb-dl-json",
-          textContent: "Download Diagnostic JSON",
+          textContent: "Download Metadata JSON",
           onclick: () => {
             const d = currentFeedbackDiag();
-            triggerDownload("metrologymaven-diagnostic.json", JSON.stringify(d, null, 2) + "\n", "application/json");
-            showToast("Saved sanitized diagnostic JSON (0 geometry bytes)");
+            triggerDownload("metrologymaven-metadata.json", JSON.stringify(d, null, 2) + "\n", "application/json");
+            showToast("Saved metadata JSON (no filename or file bytes)");
           },
-        });
-        const fbCloseBtn = el("button", {
-          type: "button",
-          className: "wb-mini-btn",
-          textContent: "Close",
-          onclick: () => { feedbackBox.hidden = true; },
         });
         const feedbackBox = el("div", { className: "wb-feedback-box", id: "wb-feedback-drawer" }, [
           el("div", { className: "wb-drawer-head" }, [
-            el("strong", { textContent: "1-Click Broken-File & Format-Request Packager (Zero Geometry Uploaded)" }),
-            fbCloseBtn,
+            el("strong", { textContent: "Report Issue or Request Format (Metadata Only)" }),
+            el("button", { type: "button", className: "wb-mini-btn", textContent: "Close", onclick: () => { feedbackBox.hidden = true; } }),
           ]),
-          el("p", { className: "muted", textContent: "Only sanitized metadata (extension, byte size, first 64-byte magic header, parser error, GPU backend) is included — never your CAD or scan coordinates." }),
+          el("p", { className: "muted", textContent: "This opens a public GitHub issue. Review the exact JSON below first — zero filenames, zero file bytes, and zero coordinates are included." }),
           el("div", { className: "wb-feedback-grid" }, [
             el("label", {}, [el("span", { className: "wb-cat-lbl", textContent: "Category" }), fbCatSel]),
-            el("label", {}, [el("span", { className: "wb-cat-lbl", textContent: "Note / Format or Hardware Name" }), fbNoteInput]),
+            el("label", {}, [el("span", { className: "wb-cat-lbl", textContent: "Public Note" }), fbNoteInput]),
           ]),
           fbPre,
           el("div", { className: "wb-actions" }, [fbIssueLink, fbDlBtn]),
         ]);
         feedbackBox.hidden = true;
+
+        let toastTimer = null;
+        function showToast(msg, isErr) {
+          toastEl.textContent = msg;
+          toastEl.className = isErr ? "wb-studio-toast err" : "wb-studio-toast";
+          if (toastTimer != null) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => { toastEl.textContent = ""; }, 4800);
+        }
 
         function getIssueBaseHref() {
           const anchor = typeof document !== "undefined" ? document.getElementById("wb-issue-base") : null;
@@ -2340,23 +3196,16 @@ struct Out {
 
         function currentFeedbackDiag() {
           const base = lastDiag || {
-            filename: loadedParsed ? loadedParsed.filename : curPreset,
-            ext: loadedParsed ? loadedParsed.ext : "",
-            byteLength: loadedParsed ? loadedParsed.byteLength : 0,
-            magic: loadedParsed ? loadedParsed.magic : { hex: "", ascii: "" },
+            ext: loadedNominal ? loadedNominal.parsed.ext : (loadedScan ? loadedScan.parsed.ext : ""),
+            byteLength: loadedNominal ? loadedNominal.parsed.byteLength : (loadedScan ? loadedScan.parsed.byteLength : 0),
             errorCode: "USER_FEEDBACK",
-            errorMessage: "",
           };
           return buildFeedbackDiagnostic({
-            filename: base.filename,
             ext: base.ext,
             byteLength: base.byteLength,
-            magic: base.magic,
             errorCode: base.errorCode,
-            errorMessage: base.errorMessage,
             category: fbCatSel.value,
             backend: viewport.backend,
-            adapterName: viewport.adapterName,
           });
         }
 
@@ -2374,65 +3223,619 @@ struct Out {
         fbCatSel.addEventListener("change", refreshFeedbackPreview);
         fbNoteInput.addEventListener("input", refreshFeedbackPreview);
 
-        // 1-Click Share & Capture Action Bar buttons
-        const pngBtn = el("button", {
-          type: "button",
-          className: "wb-btn primary",
-          id: "wb-btn-png",
-          textContent: "Screenshot PNG",
-          onclick: async () => {
-            try {
-              const blob = await viewport.capturePngBlob(buildHudMeta());
-              triggerDownload(`${currentSlug()}-metrologymaven.png`, blob, "image/png");
-              showToast("Saved PNG screenshot with D0 proof HUD");
-            } catch (err) {
-              showToast("PNG capture failed: " + String(err && err.message ? err.message : err), true);
-            }
-          },
-        });
-        const copyPngBtn = el("button", {
-          type: "button",
-          className: "wb-btn",
-          id: "wb-btn-copy-png",
-          textContent: "Copy PNG",
-          onclick: async () => {
-            try {
-              if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
-                throw new Error("Clipboard image API unavailable");
+        function drawColorScale() {
+          const hasEval = Boolean(lastScene && lastScene.hasDevScale && Number.isFinite(lastScene.tolMm) && lastScene.tolMm > 0);
+          scaleCard.hidden = !hasEval;
+          if (!hasEval) return;
+          const ctx = scaleCanvas.getContext("2d");
+          if (!ctx) return;
+          const w = scaleCanvas.width, h = scaleCanvas.height;
+          const theme = (WB.getThemeColors && WB.getThemeColors()) || { sheet: "#ffffff", ink: "#12151a", rule: "#cccccc" };
+          ctx.fillStyle = theme.sheet;
+          ctx.fillRect(0, 0, w, h);
+          const bx = 8, by = 22, bw = 16, bh = 136;
+          const tMm = lastScene.tolMm;
+          const tUm = tMm * 1000;
+          for (let y = 0; y < bh; y++) {
+            const frac = 1.0 - (y / (bh - 1)) * 2.0; // +1 top (+2*tol) -> -1 bottom (-2*tol)
+            const c = signedDevColor(frac * 2 * tUm, tUm);
+            ctx.fillStyle = `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})`;
+            ctx.fillRect(bx, by + y, bw, 1);
+          }
+          ctx.strokeStyle = theme.ink;
+          ctx.strokeRect(bx, by, bw, bh);
+          ctx.fillStyle = theme.ink;
+          ctx.font = "700 10px ui-monospace, Menlo, monospace";
+          ctx.textBaseline = "middle";
+          ctx.fillText("+ Matl", bx, 10);
+          ctx.fillText("- Matl", bx, h - 10);
+          ctx.font = "600 10px ui-monospace, Menlo, monospace";
+          const ticks = [
+            [0.0, `+${(tMm * 2).toFixed(3)}`],
+            [0.25, `+${tMm.toFixed(3)}*`],
+            [0.5, "0.000"],
+            [0.75, `-${tMm.toFixed(3)}*`],
+            [1.0, `-${(tMm * 2).toFixed(3)}`],
+          ];
+          for (const [pos, txt] of ticks) {
+            const ty = by + pos * bh;
+            ctx.beginPath();
+            ctx.moveTo(bx + bw, ty);
+            ctx.lineTo(bx + bw + 4, ty);
+            ctx.stroke();
+            ctx.fillText(txt, bx + bw + 6, ty);
+          }
+        }
+
+        function setShareEnabled(enabled) {
+          const off = !enabled;
+          copyPngBtn.disabled = off;
+          pngBtn.disabled = off;
+          shareHtmlBtn.disabled = off;
+          spinVideoBtn.disabled = off || isRecording;
+          liveVideoBtn.disabled = off && !isRecording;
+        }
+
+        function currentSlug() {
+          const base = loadedNominal
+            ? loadedNominal.parsed.filename.replace(/\.[^.]+$/, "")
+            : (loadedScan ? loadedScan.parsed.filename.replace(/\.[^.]+$/, "") : activeSample);
+          return base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "metrology-scene";
+        }
+
+        function formatPlainCompareError(rawErr) {
+          const s = String(rawErr || "comparison failed");
+          if (/UnobservableStep|rank|singular/i.test(s)) {
+            return "Alignment could not lock all 6 degrees of freedom (part geometry is unconstrained along at least one axis).";
+          }
+          if (/manifold|watertight|degenerate|empty/i.test(s)) {
+            return "CAD mesh could not be evaluated (must be a valid closed triangle mesh).";
+          }
+          if (/512|too_large|limit/i.test(s)) {
+            return "CAD mesh exceeds the 512 KiB browser WASM compare limit.";
+          }
+          return s.slice(0, 160);
+        }
+
+        function buildCombinedUserPreviewScene(nomEntry, scanEntry) {
+          const primary = nomEntry || scanEntry;
+          if (!primary) return null;
+          const base = buildUserScene(primary.parsed, colorMode);
+          if (nomEntry && scanEntry) {
+            const sp = scanEntry.parsed;
+            const np = nomEntry.parsed;
+            const dx = sp.origin[0] - np.origin[0];
+            const dy = sp.origin[1] - np.origin[1];
+            const dz = sp.origin[2] - np.origin[2];
+            const nPts = sp.displayedPoints || 0;
+            if (nPts > 0) {
+              const pts = new Float32Array(nPts * 6);
+              for (let i = 0; i < nPts; i++) {
+                pts[i * 6] = sp.points[i * 3] + dx;
+                pts[i * 6 + 1] = sp.points[i * 3 + 1] + dy;
+                pts[i * 6 + 2] = sp.points[i * 3 + 2] + dz;
+                pts[i * 6 + 3] = 0.90; pts[i * 6 + 4] = 0.64; pts[i * 6 + 5] = 0.20;
               }
-              const blob = await viewport.capturePngBlob(buildHudMeta());
-              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-              showToast("Copied PNG screenshot to clipboard");
-            } catch (err) {
-              showToast("Clipboard PNG unavailable — use Screenshot PNG instead", true);
+              base.points = pts;
+              base.pointCount = nPts;
+              base.totalSourcePoints = sp.totalPoints;
+            }
+            base.sourceLabel = `${np.filename} + ${sp.filename}`;
+          }
+          return base;
+        }
+
+        function computeCurrentSummary() {
+          if (isBusy) {
+            return {
+              verdict: "COMPUTING\u2026",
+              tone: "neutral",
+              title: loadedNominal && loadedScan
+                ? `${loadedNominal.parsed.filename} vs ${loadedScan.parsed.filename}`
+                : (loadedNominal ? loadedNominal.parsed.filename : (loadedScan ? loadedScan.parsed.filename : activeSample)),
+              bigText: "Running local Rust engine\u2026",
+              subText: "0 bytes uploaded \u2014 exports unlock when finished",
+              statsLine: "Computing locally",
+              tolLabel: "",
+              worstLabel: "",
+              ruleLabel: "",
+              sampledNote: "",
+              tolMm: null,
+              isSample: modeKind === "sample_scan" || modeKind === "sample_inspect",
+              digest: null,
+            };
+          }
+          if (modeKind === "user_needs_units" && loadedNominal && loadedScan) {
+            return {
+              verdict: "CONFIRM UNITS",
+              tone: "warn",
+              title: `${loadedNominal.parsed.filename} vs ${loadedScan.parsed.filename}`,
+              bigText: "Select source units to compare",
+              subText: "STL/OBJ/XYZ files do not carry units — pick mm, in, or m below before running tolerance checks.",
+              statsLine: "Waiting for unit confirmation (mm / in / m)",
+              tolLabel: "Units not confirmed",
+              worstLabel: "",
+              ruleLabel: "Unit confirmation required",
+              sampledNote: "",
+              tolMm: null,
+              isSample: false,
+              digest: null,
+            };
+          }
+          if (modeKind === "user_error") {
+            return {
+              verdict: "COULD NOT COMPARE",
+              tone: "warn",
+              title: loadedNominal && loadedScan
+                ? `${loadedNominal.parsed.filename} vs ${loadedScan.parsed.filename}`
+                : (loadedNominal ? loadedNominal.parsed.filename : (loadedScan ? loadedScan.parsed.filename : "Uploaded File")),
+              bigText: "Comparison did not complete",
+              subText: compareError || "Showing uploaded geometry in visual preview only.",
+              statsLine: "Comparison failed — visual preview only (no tolerance evaluated)",
+              tolLabel: "Not evaluated",
+              worstLabel: "",
+              ruleLabel: "Comparison failed",
+              sampledNote: "",
+              tolMm: null,
+              isSample: false,
+              digest: null,
+            };
+          }
+          if ((modeKind === "sample_scan" || modeKind === "user_compare") && lastScanRes) {
+            const st = alignStage === "before" ? lastScanRes.before_stats : lastScanRes.after_stats;
+            const icp = lastScanRes.icp || {};
+            const tMm = (lastScanRes.tol_um || tolUm) * 0.001;
+            const outCount = Math.max(0, (st.valid || 0) - (st.in_tol_count || 0));
+            const worstUm = Math.abs(st.max_um || 0) >= Math.abs(st.min_um || 0) ? (st.max_um || 0) : (st.min_um || 0);
+            const worstMm = worstUm * 0.001;
+            const isSampled = modeKind === "user_compare" && userScanTotalPts > userScanEvaluatedPts && userScanEvaluatedPts > 0;
+            const sampledNote = isSampled
+              ? `Sampled ${userScanEvaluatedPts.toLocaleString()} of ${userScanTotalPts.toLocaleString()} scan pts (full scan not checked)`
+              : "";
+            const allGood = Boolean(!isSampled && alignStage === "after" && icp.converged && st.no_match === 0 && st.valid > 0 && outCount === 0);
+            let verdict = "OUT OF TOLERANCE";
+            let tone = "bad";
+            if (alignStage === "before") {
+              verdict = "BEFORE ALIGNMENT";
+              tone = "warn";
+            } else if (!icp.converged) {
+              verdict = "ALIGNMENT NOT CONVERGED";
+              tone = "warn";
+            } else if (st.no_match > 0) {
+              verdict = outCount > 0 ? "OUT OF TOLERANCE (PARTIAL)" : "PARTIAL COVERAGE";
+              tone = outCount > 0 ? "bad" : "warn";
+            } else if (isSampled && outCount === 0) {
+              verdict = "SAMPLED \u2014 0 OUT IN SUBSET";
+              tone = "warn";
+            } else if (allGood) {
+              verdict = "IN TOLERANCE";
+              tone = "ok";
+            }
+            const title = modeKind === "user_compare"
+              ? `${loadedNominal ? loadedNominal.parsed.filename : "CAD"} vs ${loadedScan ? loadedScan.parsed.filename : "Scan"}`
+              : (lastScanRes.title || activeSample);
+            const worstStr = `${worstMm >= 0 ? "+" : ""}${worstMm.toFixed(4)} mm`;
+            const unitTag = modeKind === "user_compare" && userCadUnit && userScanUnit
+              ? (userCadUnit === userScanUnit ? ` · Source: ${userCadUnit}` : ` · CAD: ${userCadUnit}, Scan: ${userScanUnit}`)
+              : "";
+            const subText = isSampled
+              ? (outCount === 0
+                ? `No issues in ${userScanEvaluatedPts.toLocaleString()} of ${userScanTotalPts.toLocaleString()} pts checked (\u00b1${tMm.toFixed(3)} mm — full scan not verified)`
+                : `${outCount} of ${st.valid} checked pts outside \u00b1${tMm.toFixed(3)} mm (sampled from ${userScanTotalPts.toLocaleString()} pts)`)
+              : `${outCount} of ${st.valid} pts outside \u00b1${tMm.toFixed(3)} mm${st.no_match > 0 ? ` (${st.no_match} unmatched)` : ""}`;
+            return {
+              verdict,
+              tone,
+              title,
+              bigText: `Worst: ${worstStr}`,
+              subText,
+              statsLine: `Worst ${worstStr} \u00b7 Limit \u00b1${tMm.toFixed(3)} mm \u00b7 ${st.in_tol_count}/${st.valid} checked in tol${unitTag}`,
+              tolLabel: `Limit: \u00b1${tMm.toFixed(3)} mm${unitTag}`,
+              worstLabel: `Worst: ${worstStr}`,
+              ruleLabel: alignStage === "after" ? `ICP aligned (${icp.iterations || 0} iters)` : "Unaligned raw pose",
+              sampledNote,
+              tolMm: tMm,
+              isSample: modeKind === "sample_scan",
+              digest: lastVerifiedDigest,
+            };
+          }
+          if (modeKind === "sample_inspect" && lastInspectRes) {
+            const chars = lastInspectRes.characteristics || [];
+            const fails = chars.filter((c) => String(c.outcome || "").toLowerCase() !== "conforms");
+            const ok = Boolean(lastInspectRes.all_conforms);
+            const worst = fails[0] || chars[0];
+            return {
+              verdict: ok ? "IN TOLERANCE" : "OUT OF TOLERANCE",
+              tone: ok ? "ok" : "bad",
+              title: `${lastInspectRes.part_number || "Bored Bracket"} (Rev ${lastInspectRes.revision || "C"})`,
+              bigText: ok ? `All ${chars.length} checks pass` : `${fails.length} of ${chars.length} checks failed`,
+              subText: worst ? `${worst.label}: ${worst.formatted_mm} (limit ${worst.requirement})` : "",
+              statsLine: `${chars.length - fails.length}/${chars.length} GD&T checks pass · Simple acceptance (provisional rules)`,
+              tolLabel: "ASME Y14.5-2018 (provisional)",
+              worstLabel: worst ? `${worst.label}: ${worst.formatted_mm}` : "",
+              ruleLabel: "Simple acceptance (provisional GD&T rules)",
+              sampledNote: "",
+              tolMm: null,
+              isSample: true,
+              digest: lastVerifiedDigest,
+            };
+          }
+          const active = loadedNominal || loadedScan;
+          const p = active ? active.parsed : null;
+          const ex = p && p.extent ? p.extent : [0, 0, 0];
+          return {
+            verdict: "VIEW ONLY \u2014 NO TOLERANCE",
+            tone: "neutral",
+            title: p ? p.filename : "3D Viewer",
+            bigText: p ? `${ex[0].toFixed(2)} \u00d7 ${ex[1].toFixed(2)} \u00d7 ${ex[2].toFixed(2)}` : "\u2014",
+            subText: p
+              ? `${p.totalTriangles > 0 ? p.totalTriangles.toLocaleString() + " tris" : p.totalPoints.toLocaleString() + " pts"} \u00b7 ${p.format} (unitless raw coordinates)`
+              : "Drop a local STL, OBJ, PLY, or XYZ file",
+            statsLine: p ? `BBox ${ex[0].toFixed(2)}x${ex[1].toFixed(2)}x${ex[2].toFixed(2)} \u00b7 View only (no tolerance evaluated)` : "View only",
+            tolLabel: "No tolerance evaluated",
+            worstLabel: "",
+            ruleLabel: "Visual preview only",
+            sampledNote: "",
+            tolMm: null,
+            isSample: false,
+            digest: null,
+          };
+        }
+
+        function buildHudMeta() {
+          const sum = computeCurrentSummary();
+          return {
+            title: sum.title,
+            verdict: sum.verdict,
+            verdictTone: sum.tone,
+            stats: sum.statsLine,
+            toleranceLabel: sum.tolLabel,
+            worstLabel: sum.worstLabel,
+            ruleLabel: sum.ruleLabel,
+            sampledNote: sum.sampledNote || "",
+            tolMm: sum.tolMm,
+            isSample: sum.isSample,
+            digest: sum.digest || "",
+            backend: viewport.backend === "webgpu" ? "WebGPU" : "Canvas2D",
+            timestampUtc: new Date().toISOString().slice(0, 19) + "Z",
+            camera: {
+              yaw: viewport.cam.yaw,
+              pitch: viewport.cam.pitch,
+              zoom: viewport.cam.zoom,
+              radius: viewport.cam.radius,
+              target: viewport.cam.target.slice(),
+              clipPct: currentClipPct,
+              clipZ: viewport.clipZ,
+            },
+          };
+        }
+
+        function renderOverlayCard() {
+          const sum = computeCurrentSummary();
+          setShareEnabled(!isBusy && modeKind !== "user_needs_units" && Boolean(lastScene));
+          verdictBadge.className = "studio-verdict-badge " + sum.tone;
+          verdictBadge.textContent = sum.verdict;
+          sampleTagEl.hidden = !sum.isSample;
+          partTitleEl.textContent = sum.title;
+          metricBigEl.textContent = sum.bigText;
+          metricSubEl.textContent = sum.subText;
+
+          // Contextual actions inside the card
+          cardActions.textContent = "";
+          if (modeKind === "user_needs_units" && loadedNominal && loadedScan) {
+            const uBtns = el("div", { className: "studio-unit-btns" }, [
+              ["mm", "Both mm"],
+              ["in", "Both in"],
+              ["m", "Both m"],
+            ].map(([uVal, uLbl]) => el("button", {
+              type: "button",
+              className: "wb-mini-btn",
+              id: "wb-confirm-unit-" + uVal,
+              textContent: uLbl,
+              onclick: () => {
+                userCadUnit = uVal;
+                userScanUnit = uVal;
+                runUserCompare(false);
+              },
+            })));
+            const cadUSel = el("select", { className: "wb-select-inline", id: "wb-cad-unit-pick", "aria-label": "CAD file unit" },
+              [["mm", "CAD: mm"], ["in", "CAD: in"], ["m", "CAD: m"]].map(([v, t]) =>
+                el("option", Object.assign({ value: v, textContent: t }, v === (userCadUnit || "mm") ? { selected: "selected" } : {}))
+              ));
+            const scanUSel = el("select", { className: "wb-select-inline", id: "wb-scan-unit-pick", "aria-label": "Scan file unit" },
+              [["mm", "Scan: mm"], ["in", "Scan: in"], ["m", "Scan: m"]].map(([v, t]) =>
+                el("option", Object.assign({ value: v, textContent: t }, v === (userScanUnit || "mm") ? { selected: "selected" } : {}))
+              ));
+            const mixBtn = el("button", {
+              type: "button",
+              className: "wb-mini-btn",
+              id: "wb-confirm-unit-custom",
+              textContent: "Compare Mixed Units",
+              onclick: () => {
+                userCadUnit = cadUSel.value || "mm";
+                userScanUnit = scanUSel.value || "mm";
+                runUserCompare(false);
+              },
+            });
+            cardActions.appendChild(el("div", { className: "studio-unit-prompt" }, [
+              el("span", { textContent: "Confirm source file units to compare:" }),
+              uBtns,
+              el("div", { className: "studio-unit-btns" }, [cadUSel, scanUSel, mixBtn]),
+            ]));
+          } else if (modeKind === "sample_inspect" && lastInspectRes) {
+            if (lastInspectRes.pdf_base64 && typeof base64ToBytes === "function") {
+              cardActions.appendChild(el("button", {
+                type: "button",
+                className: "wb-mini-btn",
+                textContent: "Download PDF Report",
+                onclick: () => {
+                  triggerDownload(`${currentSlug()}-report.pdf`, base64ToBytes(lastInspectRes.pdf_base64), "application/pdf");
+                  showToast("Downloaded deterministic PDF inspection report");
+                },
+              }));
+            }
+            if (lastInspectRes.form3_csv) {
+              cardActions.appendChild(el("button", {
+                type: "button",
+                className: "wb-mini-btn",
+                textContent: "AS9102 Form 3 CSV",
+                onclick: () => {
+                  triggerDownload(`${currentSlug()}-form3.csv`, lastInspectRes.form3_csv, "text/csv");
+                  showToast("Downloaded AS9102 Form 3 CSV");
+                },
+              }));
+            }
+          } else if (modeKind === "user_single") {
+            const needLabel = loadedNominal ? "Add a scan (.xyz/.csv/.ply) to compare" : "Add a CAD mesh (.stl/.obj) to compare";
+            cardActions.appendChild(el("div", { className: "studio-drop-hint", textContent: needLabel }));
+            cardActions.appendChild(el("button", {
+              type: "button",
+              className: "wb-mini-btn",
+              textContent: "Add 2nd File\u2026",
+              onclick: () => fileInput.click(),
+            }));
+          } else if (modeKind === "user_compare") {
+            const cadSelInline = el("select", {
+              className: "wb-select-inline",
+              id: "wb-user-cad-unit-select",
+              "aria-label": "CAD file units",
+              onchange: (ev) => {
+                userCadUnit = ev.target.value;
+                runUserCompare(true);
+              },
+            }, [["mm", "CAD: mm"], ["in", "CAD: in"], ["m", "CAD: m"]].map(([v, t]) =>
+              el("option", Object.assign({ value: v, textContent: t }, v === userCadUnit ? { selected: "selected" } : {}))
+            ));
+            const scanSelInline = el("select", {
+              className: "wb-select-inline",
+              id: "wb-user-scan-unit-select",
+              "aria-label": "Scan file units",
+              onchange: (ev) => {
+                userScanUnit = ev.target.value;
+                runUserCompare(true);
+              },
+            }, [["mm", "Scan: mm"], ["in", "Scan: in"], ["m", "Scan: m"]].map(([v, t]) =>
+              el("option", Object.assign({ value: v, textContent: t }, v === userScanUnit ? { selected: "selected" } : {}))
+            ));
+            cardActions.append(cadSelInline, scanSelInline);
+          }
+
+          // Technical details (hidden cleanly behind Details disclosure)
+          detailsBody.textContent = "";
+          const addRow = (k, v) => {
+            detailsBody.appendChild(el("div", {}, [
+              el("strong", { textContent: k + ": " }),
+              el("span", { className: "mono", textContent: v }),
+            ]));
+          };
+          addRow("3D Renderer", viewport.backend === "webgpu" ? `WebGPU (${viewport.adapterName})` : viewport.adapterName);
+          if (lastScanRes && (modeKind === "sample_scan" || modeKind === "user_compare")) {
+            const icp = lastScanRes.icp || {};
+            const a = lastScanRes.after_stats || {};
+            const b = lastScanRes.before_stats || {};
+            addRow("RMS Before \u2192 After", `${(b.rms_um * 0.001).toFixed(4)} \u2192 ${(a.rms_um * 0.001).toFixed(4)} mm`);
+            addRow("ICP Status", `${icp.status || "\u2014"} (${icp.iterations || 0} iters, ${lastKernelMs.toFixed(1)} ms)`);
+            const ptSummary = modeKind === "user_compare" && userScanTotalPts > lastScanRes.point_count
+              ? `${lastScanRes.point_count} of ${userScanTotalPts.toLocaleString()} source pts (${a.no_match || 0} unmatched)`
+              : `${lastScanRes.point_count} pts (${a.no_match || 0} unmatched)`;
+            addRow("Points Evaluated", ptSummary);
+            if (modeKind === "user_compare" && userCadUnit && userScanUnit) {
+              addRow("Confirmed Units", userCadUnit === userScanUnit ? userCadUnit : `CAD ${userCadUnit}, Scan ${userScanUnit}`);
+            }
+            addRow("Engine Thread", lastViaWorker ? "Off-thread Web Worker" : "Main thread");
+            if (lastVerifiedDigest) addRow("Result SHA-256", lastVerifiedDigest);
+          } else if (lastInspectRes && modeKind === "sample_inspect") {
+            for (const c of (lastInspectRes.characteristics || [])) {
+              addRow(`#${c.balloon} ${c.label}`, `${c.formatted_mm} (${c.outcome})`);
+            }
+            addRow("Rules", "Provisional GD&T interpretation (not independently reviewed)");
+            if (lastVerifiedDigest) addRow("Result SHA-256", lastVerifiedDigest);
+          } else if (loadedNominal || loadedScan) {
+            const p = (loadedNominal || loadedScan).parsed;
+            addRow("Format", p.format);
+            addRow("Source Counts", `${p.totalTriangles.toLocaleString()} tris \u00b7 ${p.totalPoints.toLocaleString()} pts`);
+            if (p.totalTriangles > p.displayedTriangles || p.totalPoints > p.displayedPoints) {
+              addRow("Preview Display", `${p.displayedTriangles.toLocaleString()} tris \u00b7 ${p.displayedPoints.toLocaleString()} pts (bounds exact over 100%)`);
+            }
+            addRow("Origin Offset (f64)", `(${p.origin[0].toFixed(3)}, ${p.origin[1].toFixed(3)}, ${p.origin[2].toFixed(3)})`);
+          }
+          if (WB.TAB_CLI_SNIPPETS && WB.TAB_CLI_SNIPPETS.webgpu3d) {
+            detailsBody.appendChild(el("button", {
+              type: "button",
+              className: "wb-mini-btn",
+              id: "wb-studio-copy-cli",
+              textContent: "Copy Reproducible CLI Command",
+              onclick: () => {
+                if (typeof WB.copyText === "function") WB.copyText(WB.TAB_CLI_SNIPPETS.webgpu3d, "Copied CLI command");
+                showToast("Copied CLI command");
+              },
+            }));
+          }
+          drawColorScale();
+        }
+
+        const viewport = new WebGpuViewport(canvas, {
+          hudCanvas,
+          onStatus(backend, adapterName) {
+            if (typeof WB.setGpuStatus === "function") WB.setGpuStatus({ backend, adapterName });
+            renderOverlayCard();
+          },
+          onHover(pt) {
+            if (!pt) {
+              hoverPill.className = "studio-hover-pill";
+              hoverPill.textContent = lastScene && lastScene.isEvaluated
+                ? (lastScene.mode === "inspect"
+                  ? "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover bore points for cylinder fit residuals"
+                  : "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover colored points to read deviation")
+                : "Drag to orbit \u00b7 Shift+drag to pan \u00b7 Scroll to zoom \u00b7 Double-click to fit";
+              return;
+            }
+            if (pt.isFitResidual && pt.devMm != null) {
+              const s = pt.devMm >= 0 ? "+" : "";
+              hoverPill.className = "studio-hover-pill";
+              hoverPill.textContent = `Bore #${pt.idx} \u00b7 fit residual ${s}${pt.devMm.toFixed(4)} mm (cylinder form only)`;
+            } else if (pt.valid && pt.devMm != null) {
+              const s = pt.devMm >= 0 ? "+" : "";
+              hoverPill.className = "studio-hover-pill " + (pt.inTol ? "ok" : "bad");
+              hoverPill.textContent = `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm (${pt.inTol ? "IN TOLERANCE" : "OUT OF TOLERANCE"})`;
+            } else {
+              hoverPill.className = "studio-hover-pill";
+              hoverPill.textContent = `${pt.label || "Pt #" + pt.idx} \u00b7 (${pt.worldX.toFixed(2)}, ${pt.worldY.toFixed(2)}, ${pt.worldZ.toFixed(2)}) mm`;
             }
           },
         });
-        const spinVideoBtn = el("button", {
-          type: "button",
-          className: "wb-btn",
-          id: "wb-btn-video-360",
-          textContent: "Record 360° Video (6s)",
-        });
-        const liveVideoBtn = el("button", {
-          type: "button",
-          className: "wb-btn",
-          id: "wb-btn-video-live",
-          textContent: "Record Live Video",
+        viewport.setPointSize(5.5);
+        viewport.init();
+
+        // Sync Align Before/After toggle buttons
+        function syncAlignButtons() {
+          const showAlign = modeKind === "sample_scan" || modeKind === "user_compare";
+          alignSeg.hidden = !showAlign;
+          tolSel.hidden = !showAlign;
+          btnBefore.classList.toggle("active", alignStage === "before");
+          btnAfter.classList.toggle("active", alignStage === "after");
+        }
+        btnBefore.onclick = () => {
+          alignStage = "before";
+          syncAlignButtons();
+          if (lastScanRes) {
+            lastScene = buildScanCompareScene(lastScanRes, { stage: "before" });
+            viewport.setScene(lastScene, { preserveView: true });
+            renderOverlayCard();
+          }
+        };
+        btnAfter.onclick = () => {
+          alignStage = "after";
+          syncAlignButtons();
+          if (lastScanRes) {
+            lastScene = buildScanCompareScene(lastScanRes, { stage: "after" });
+            viewport.setScene(lastScene, { preserveView: true });
+            renderOverlayCard();
+          }
+        };
+
+        sampleSel.addEventListener("change", () => {
+          viewport.stopVideoRecording(true);
+          const pick = SAMPLES.find((s) => s.id === sampleSel.value) || SAMPLES[0];
+          activeSample = pick.id;
+          modeKind = pick.kind;
+          loadedNominal = null;
+          loadedScan = null;
+          userCadUnit = null;
+          userScanUnit = null;
+          userScanTotalPts = 0;
+          userScanEvaluatedPts = 0;
+          compareError = null;
+          lastDiag = null;
+          lastScene = null;
+          lastScanRes = null;
+          lastInspectRes = null;
+          lastVerifiedDigest = null;
+          viewport.setScene(null);
+          setShareEnabled(false);
+          fileInput.value = "";
+          if (pick.defaultTolUm) {
+            tolUm = pick.defaultTolUm;
+            tolSel.value = String(tolUm);
+          }
+          alignStage = "after";
+          syncAlignButtons();
+          runActive();
         });
 
+        tolSel.addEventListener("change", () => {
+          tolUm = Number(tolSel.value) || 25;
+          if (modeKind === "user_compare") runUserCompare(true);
+          else if (modeKind === "sample_scan") runSampleScan(true);
+        });
+
+        clipRange.addEventListener("input", () => {
+          if (!viewport.scene) return;
+          const [z0, z1] = viewport.scene.zRange;
+          currentClipPct = Number(clipRange.value);
+          const pct = currentClipPct / 100;
+          const z = pct >= 0.995 ? z1 + 2.0 : z0 + (z1 - z0) * pct;
+          clipLabel.textContent = pct >= 0.995 ? "Section: off" : `Z \u2264 ${z.toFixed(2)}`;
+          viewport.setClipZ(z);
+        });
+        ptSizeSel.addEventListener("change", () => {
+          viewport.setPointSize(Number(ptSizeSel.value) || 4.5);
+        });
+        colorSel.addEventListener("change", () => {
+          colorMode = colorSel.value;
+          if (modeKind === "user_single") {
+            const active = loadedNominal || loadedScan;
+            if (active) {
+              const sc = buildUserScene(active.parsed, colorMode);
+              lastScene = sc;
+              viewport.setScene(sc, { preserveView: true });
+              renderOverlayCard();
+            }
+          }
+        });
+
+        // Share Actions
+        copyPngBtn.onclick = async () => {
+          closePopovers();
+          try {
+            const blob = await viewport.capturePngBlob(buildHudMeta());
+            if (navigator.clipboard && typeof ClipboardItem !== "undefined") {
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+              showToast("Copied PNG screenshot to clipboard");
+            } else {
+              triggerDownload(`${currentSlug()}-metrologymaven.png`, blob, "image/png");
+              showToast("Downloaded PNG screenshot");
+            }
+          } catch (err) {
+            showToast("Screenshot failed: " + String(err && err.message ? err.message : err), true);
+          }
+        };
+        pngBtn.onclick = async () => {
+          closePopovers();
+          try {
+            const blob = await viewport.capturePngBlob(buildHudMeta());
+            triggerDownload(`${currentSlug()}-metrologymaven.png`, blob, "image/png");
+            showToast("Downloaded PNG screenshot");
+          } catch (err) {
+            showToast("PNG export failed: " + String(err && err.message ? err.message : err), true);
+          }
+        };
         async function runVideoMode(mode) {
+          closePopovers();
           if (isRecording) {
-            viewport.stopVideoRecording();
+            viewport.stopVideoRecording(false);
             return;
           }
+          if (!lastScene || isBusy || modeKind === "user_needs_units") return;
+          const recSeq = runSeq;
+          const recSlug = currentSlug();
           isRecording = true;
           recPill.hidden = false;
-          recPill.textContent = mode === "turntable" ? "● REC 360° 0.0 / 6.0s" : "● REC LIVE 0.0s";
+          recPill.textContent = mode === "turntable" ? "\u25cf REC 360\u00b0 0.0 / 6.0s" : "\u25cf REC LIVE 0.0s";
           spinVideoBtn.disabled = mode !== "turntable";
           liveVideoBtn.textContent = mode === "live" ? "Stop & Save Video" : "Record Live Video";
-          liveVideoBtn.className = mode === "live" ? "wb-btn danger" : "wb-btn";
-          if (mode === "turntable") spinVideoBtn.textContent = "Stop 360° Early";
+          liveVideoBtn.className = mode === "live" ? "studio-ctrl-btn danger" : "studio-ctrl-btn";
+          if (mode === "turntable") spinVideoBtn.textContent = "Stop 360\u00b0 Early";
           try {
             const res = await viewport.startVideoRecording({
               mode,
@@ -2440,273 +3843,364 @@ struct Out {
               getHudMeta: buildHudMeta,
               onTick(ms, total) {
                 recPill.textContent = total
-                  ? `● REC 360° ${(ms / 1000).toFixed(1)} / ${(total / 1000).toFixed(1)}s`
-                  : `● REC LIVE ${(ms / 1000).toFixed(1)}s`;
+                  ? `\u25cf REC 360\u00b0 ${(ms / 1000).toFixed(1)} / ${(total / 1000).toFixed(1)}s`
+                  : `\u25cf REC LIVE ${(ms / 1000).toFixed(1)}s`;
               },
             });
-            triggerDownload(`${currentSlug()}-${mode === "turntable" ? "360" : "live"}.${res.ext}`, res.blob, res.mimeType);
-            showToast(`Saved ${res.ext.toUpperCase()} video (${res.frames} frames, ${(res.durationMs / 1000).toFixed(1)}s)`);
+            if (runSeq !== recSeq || !lastScene) return;
+            triggerDownload(`${recSlug}-${mode === "turntable" ? "360" : "live"}.${res.ext}`, res.blob, res.mimeType);
+            showToast(`Saved ${res.ext.toUpperCase()} video (${(res.durationMs / 1000).toFixed(1)}s)`);
           } catch (err) {
-            showToast("Video recording unavailable: " + String(err && err.message ? err.message : err), true);
+            if (err && err.message === "recording_aborted") {
+              showToast("Video recording cancelled (scene changed)");
+            } else {
+              showToast("Video unavailable: " + String(err && err.message ? err.message : err), true);
+            }
           } finally {
             isRecording = false;
             recPill.hidden = true;
-            spinVideoBtn.disabled = false;
-            spinVideoBtn.textContent = "Record 360° Video (6s)";
+            spinVideoBtn.textContent = "Record 360\u00b0 Video (6s)";
             liveVideoBtn.textContent = "Record Live Video";
-            liveVideoBtn.className = "wb-btn";
+            liveVideoBtn.className = "studio-ctrl-btn";
+            setShareEnabled(!isBusy && modeKind !== "user_needs_units" && Boolean(lastScene));
           }
         }
         spinVideoBtn.onclick = () => runVideoMode("turntable");
         liveVideoBtn.onclick = () => runVideoMode("live");
+        shareHtmlBtn.onclick = () => {
+          closePopovers();
+          if (!lastScene) return;
+          const htmlDoc = buildShareable3dHtml(lastScene, buildHudMeta());
+          triggerDownload(`${currentSlug()}-3d-report.html`, htmlDoc, "text/html");
+          showToast(`Saved offline 3D HTML (${(htmlDoc.length / 1024).toFixed(0)} KB)`);
+        };
+        feedbackBtn.onclick = () => {
+          closePopovers();
+          feedbackBox.hidden = !feedbackBox.hidden;
+          if (!feedbackBox.hidden) refreshFeedbackPreview();
+        };
 
-        const shareHtmlBtn = el("button", {
-          type: "button",
-          className: "wb-btn ok",
-          id: "wb-btn-share-html",
-          textContent: "Share Interactive 3D HTML",
-          onclick: () => {
-            if (!lastScene) return;
-            const htmlDoc = buildShareable3dHtml(lastScene, buildHudMeta());
-            triggerDownload(`${currentSlug()}-3d-share.html`, htmlDoc, "text/html");
-            showToast(`Saved offline interactive 3D HTML (${(htmlDoc.length / 1024).toFixed(0)} KB)`);
-          },
-        });
-        const feedbackBtn = el("button", {
-          type: "button",
-          className: "wb-btn",
-          id: "wb-btn-feedback",
-          textContent: "Report File / Request Format",
-          onclick: () => {
-            feedbackBox.hidden = !feedbackBox.hidden;
-            if (!feedbackBox.hidden) refreshFeedbackPreview();
-          },
-        });
-        shareBar.append(
-          el("span", { className: "wb-cat-lbl", textContent: "Share & Capture:" }),
-          pngBtn,
-          copyPngBtn,
-          spinVideoBtn,
-          liveVideoBtn,
-          shareHtmlBtn,
-          feedbackBtn,
-          toastEl
-        );
-
-        const presets = [
-          { id: "bore_cloud", label: "Aerospace Bore Cloud (Deviation LUT)" },
-          { id: "freeform_saddle", label: "Freeform Saddle & Pocket (Studio GGX)" },
-          { id: "multi_datum", label: "Multi-Datum CMM Assembly (Mesh + Cloud)" },
-        ];
-        const densities = [2000, 25000, 100000, 250000];
-
-        function rebuildBars() {
-          presetBar.textContent = "";
-          presetBar.appendChild(el("span", { className: "wb-cat-lbl", textContent: "Sample Scene:" }));
-          for (const p of presets) {
-            presetBar.appendChild(el("button", {
-              type: "button",
-              className: "lab-btn" + (!loadedParsed && p.id === curPreset ? " active" : ""),
-              textContent: p.label,
-              onclick: () => {
-                loadedParsed = null;
-                loadedFileSha = null;
-                loadedMeshAudit = null;
-                lastDiag = null;
-                fileInput.value = "";
-                curPreset = p.id;
-                rebuildBars();
-                runScene();
-              },
-            }));
-          }
-          if (loadedParsed) {
-            presetBar.appendChild(el("span", { className: "pill ok", textContent: `Loaded: ${loadedParsed.filename}` }));
-          }
-          densityBar.textContent = "";
-          densityBar.appendChild(el("span", { className: "wb-cat-lbl", textContent: "Sample Points:" }));
-          for (const n of densities) {
-            densityBar.appendChild(el("button", {
-              type: "button",
-              className: "lab-btn" + (!loadedParsed && n === curPoints ? " active" : ""),
-              textContent: n.toLocaleString() + " pts",
-              onclick: () => {
-                loadedParsed = null;
-                loadedFileSha = null;
-                loadedMeshAudit = null;
-                curPoints = n;
-                rebuildBars();
-                runScene();
-              },
-            }));
-          }
-        }
-
-        for (const [id, lbl] of [["iso", "Iso (1)"], ["top", "Top (2)"], ["front", "Front (3)"], ["side", "Side (4)"]]) {
-          viewBar.appendChild(el("button", {
-            type: "button",
-            className: "wb-mini-btn",
-            textContent: lbl,
-            onclick: () => viewport.setPreset(id),
-          }));
-        }
-        viewBar.append(
-          el("span", { className: "wb-cat-lbl", textContent: "Section:" }),
-          clipRange,
-          clipLabel,
-          colorSel,
-          ptSizeSel
-        );
-        clipRange.addEventListener("input", () => {
-          if (!viewport.scene) return;
-          const [z0, z1] = viewport.scene.zRange;
-          const pct = Number(clipRange.value) / 100;
-          const z = pct >= 0.995 ? z1 + 2.0 : z0 + (z1 - z0) * pct;
-          clipLabel.textContent = pct >= 0.995 ? "Z-Clip: off" : `Z <= ${z.toFixed(2)}`;
-          viewport.setClipZ(z);
-        });
-        ptSizeSel.addEventListener("change", () => {
-          viewport.setPointSize(Number(ptSizeSel.value) || 3.2);
-        });
-        colorSel.addEventListener("change", () => {
-          colorMode = colorSel.value;
-          if (loadedParsed) {
-            const sc = buildUserScene(loadedParsed, colorMode);
-            lastScene = sc;
-            viewport.setScene(sc);
-            updateKpi();
-          }
-        });
-
-        async function handleDroppedFile(file) {
-          if (!file) return;
+        // --- Real Rust Sample & 2-File Compare Runners ---
+        async function runSampleScan(preserveView) {
           const seq = ++runSeq;
-          showToast(`Loading ${sanitizeFilename(file.name)} locally…`);
-          const buf = await file.arrayBuffer();
-          if (seq !== runSeq) return;
-          const u8 = new Uint8Array(buf);
-          const parsed = parseGeometryFile(file.name, u8);
-          if (!parsed.ok) {
-            lastDiag = parsed;
-            fbCatSel.value = parsed.errorCode === "UNSUPPORTED_FORMAT" ? "format_request" : "broken_file";
-            feedbackBox.hidden = false;
-            refreshFeedbackPreview();
-            showToast(parsed.errorMessage, true);
-            return;
+          isBusy = true;
+          compareError = null;
+          lastVerifiedDigest = null;
+          lastInspectRes = null;
+          if (!preserveView) {
+            lastScene = null;
+            lastScanRes = null;
           }
-
-          loadedParsed = parsed;
-          loadedFileSha = null;
-          loadedMeshAudit = null;
-          lastDiag = parsed;
-          if (parsed.pointColors && colorMode === "z_lut") {
-            colorMode = "source_rgb";
-            colorSel.value = "source_rgb";
-          }
-          const scene = buildUserScene(parsed, colorMode);
-          lastScene = scene;
-          clipRange.value = "100";
-          clipLabel.textContent = "Z-Clip: off";
-          viewport.setScene(scene);
-          rebuildBars();
-          updateKpi();
-          showToast(`Loaded ${parsed.filename} (${parsed.format}) · 0 B uploaded`);
-
-          // Compute exact local SHA-256 digest in WebCrypto
-          if (typeof crypto !== "undefined" && crypto.subtle && typeof crypto.subtle.digest === "function") {
-            crypto.subtle.digest("SHA-256", u8).then((dig) => {
-              if (seq !== runSeq) return;
-              loadedFileSha = "sha256:" + Array.from(new Uint8Array(dig)).map((b) => b.toString(16).padStart(2, "0")).join("");
-              updateKpi();
-            }).catch(() => {});
-          }
-
-          // When local .stl or .obj <= 512 KiB, also run real Rust WASM fid-scan-mesh D0 audit off-thread
-          if ((parsed.ext === "stl" || parsed.ext === "obj") && u8.byteLength <= 512 * 1024 && typeof bytesToBase64 === "function") {
-            const req = {
-              op: "workbench.mesh_inspect",
-              params: { mesh_base64: bytesToBase64(u8), unit: "mm", file_name: parsed.filename, include_stl: false },
-            };
-            const exec = typeof callKernelAsync === "function"
-              ? await callKernelAsync(req, { tabId: "webgpu3d", source: "webgpu3d-file" })
-              : callKernel(req, { tabId: "webgpu3d", source: "webgpu3d-file" });
-            if (seq !== runSeq) return;
-            if (exec && exec.ok && exec.result) {
-              loadedMeshAudit = exec.result;
-              lastKernelDigest = exec.digest || lastKernelDigest;
-              updateKpi();
-            }
-          }
-        }
-
-        function bindDropTarget(node) {
-          node.addEventListener("dragover", (ev) => { ev.preventDefault(); node.classList.add("dragover"); });
-          node.addEventListener("dragleave", () => node.classList.remove("dragover"));
-          node.addEventListener("drop", (ev) => {
-            ev.preventDefault();
-            node.classList.remove("dragover");
-            const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-            if (f) handleDroppedFile(f);
-          });
-        }
-        bindDropTarget(dropZone);
-        bindDropTarget(stageWrap);
-        dropZone.addEventListener("click", (ev) => { if (ev.target !== fileInput) fileInput.click(); });
-        dropZone.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); fileInput.click(); }
-        });
-        fileInput.addEventListener("change", () => {
-          const f = fileInput.files && fileInput.files[0];
-          if (f) handleDroppedFile(f);
-        });
-
-        async function runScene() {
-          if (loadedParsed) {
-            viewport.requestRender();
-            return;
-          }
-          const seq = ++runSeq;
-          const req = { op: "workbench.inspect_part", params: { preset: curPreset === "freeform_saddle" ? "valve_tight" : "manifold_pass" } };
+          renderOverlayCard();
+          const req = {
+            op: "workbench.scan_compare",
+            params: { preset: activeSample, metric: "point_to_plane", tol_um: tolUm },
+          };
           const exec = typeof callKernelAsync === "function"
             ? await callKernelAsync(req, { tabId: "webgpu3d", source: "webgpu3d" })
             : callKernel(req, { tabId: "webgpu3d", source: "webgpu3d" });
           if (seq !== runSeq) return;
-
-          const caps = typeof WB.getRuntimeCaps === "function" ? WB.getRuntimeCaps() : {};
-          lastViaWorker = Boolean(exec && exec.viaWorker);
-          lastThreadLabel = lastViaWorker ? "Off-thread Web Worker" : (caps.workerMode || "Main thread");
-          workerPill.className = lastViaWorker ? "pill ok" : "pill spec";
-          workerPill.textContent = "WASM: " + lastThreadLabel;
-
-          lastKernelMs = exec && typeof exec.ms === "number" ? exec.ms : 0;
-          lastKernelDigest = (exec && exec.digest) || "—";
-          const scene = buildSceneGeometry(curPreset, curPoints, { dx: 6, dy: 3, dr: 2, saddle: 3 });
-          lastScene = scene;
-          clipRange.value = "100";
-          clipLabel.textContent = "Z-Clip: off";
-          viewport.setScene(scene);
-          updateKpi();
+          isBusy = false;
+          if (!exec || !exec.ok || !exec.result) {
+            lastScene = null;
+            lastScanRes = null;
+            lastVerifiedDigest = null;
+            compareError = "Sample engine call failed: " + ((exec && exec.error) || "timeout");
+            modeKind = "user_error";
+            showToast(compareError, true);
+            renderOverlayCard();
+            return;
+          }
+          lastViaWorker = Boolean(exec.viaWorker);
+          lastKernelMs = typeof exec.ms === "number" ? exec.ms : 0;
+          lastScanRes = exec.result;
+          lastVerifiedDigest = exec.digest || null;
+          lastScene = buildScanCompareScene(exec.result, { stage: alignStage });
+          if (!preserveView) {
+            currentClipPct = 100;
+            clipRange.value = "100";
+            clipLabel.textContent = "Section: off";
+          }
+          viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          renderOverlayCard();
         }
 
-        rebuildBars();
-        panel.append(
-          el("p", {
-            className: "muted",
-            textContent: "Zero-install native WebGPU 3D metrology studio (reversed-Z depth, circular instanced point splats, 3-point linear Studio GGX mesh shading, Canvas2D fallback) with local STL/OBJ/PLY/XYZ drag-and-drop, 1-click PNG/video/offline-3D-HTML sharing, and zero-upload format feedback (D-069, D-073). Values of record remain 100% deterministic CPU/WASM.",
-          }),
-          dropZone,
-          shareBar,
-          feedbackBox,
-          presetBar,
-          densityBar,
-          hudBar,
-          viewBar,
-          stageWrap,
-          kpiWrap
-        );
+        async function runSampleInspect(preserveView) {
+          const seq = ++runSeq;
+          isBusy = true;
+          compareError = null;
+          lastVerifiedDigest = null;
+          lastScanRes = null;
+          if (!preserveView) {
+            lastScene = null;
+            lastInspectRes = null;
+          }
+          renderOverlayCard();
+          const req = { op: "workbench.inspect_part", params: { preset: activeSample, include_artifacts: true } };
+          const exec = typeof callKernelAsync === "function"
+            ? await callKernelAsync(req, { tabId: "webgpu3d", source: "webgpu3d" })
+            : callKernel(req, { tabId: "webgpu3d", source: "webgpu3d" });
+          if (seq !== runSeq) return;
+          isBusy = false;
+          if (!exec || !exec.ok || !exec.result) {
+            lastScene = null;
+            lastInspectRes = null;
+            lastVerifiedDigest = null;
+            compareError = "Sample inspection failed: " + ((exec && exec.error) || "timeout");
+            modeKind = "user_error";
+            showToast(compareError, true);
+            renderOverlayCard();
+            return;
+          }
+          lastViaWorker = Boolean(exec.viaWorker);
+          lastKernelMs = typeof exec.ms === "number" ? exec.ms : 0;
+          lastInspectRes = exec.result;
+          lastVerifiedDigest = exec.digest || null;
+          lastScene = buildInspectPartScene(exec.result);
+          if (!preserveView) {
+            currentClipPct = 100;
+            clipRange.value = "100";
+            clipLabel.textContent = "Section: off";
+          }
+          viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          renderOverlayCard();
+        }
+
+        function showUserCompareFailure(nomSnap, scanSnap, reason) {
+          modeKind = "user_error";
+          compareError = reason;
+          lastScanRes = null;
+          lastInspectRes = null;
+          lastVerifiedDigest = null;
+          syncAlignButtons();
+          lastScene = buildCombinedUserPreviewScene(nomSnap, scanSnap);
+          if (lastScene) {
+            currentClipPct = 100;
+            clipRange.value = "100";
+            clipLabel.textContent = "Section: off";
+            viewport.setScene(lastScene, { preserveView: false });
+          }
+          renderOverlayCard();
+          showToast(reason, true);
+        }
+
+        async function runUserCompare(preserveView) {
+          const nomSnap = loadedNominal;
+          const scanSnap = loadedScan;
+          if (!nomSnap || !scanSnap) return;
+          const seq = ++runSeq;
+          compareError = null;
+          lastVerifiedDigest = null;
+          lastInspectRes = null;
+          lastScanRes = null;
+          if (!userCadUnit || !userScanUnit) {
+            modeKind = "user_needs_units";
+            syncAlignButtons();
+            lastScene = buildCombinedUserPreviewScene(nomSnap, scanSnap);
+            if (lastScene) viewport.setScene(lastScene, { preserveView: false });
+            renderOverlayCard();
+            showToast("Confirm source units (mm, in, or m) before comparing");
+            return;
+          }
+          const cadUnitSnap = userCadUnit;
+          const scanUnitSnap = userScanUnit;
+          if (nomSnap.bytes.byteLength > 512 * 1024) {
+            showUserCompareFailure(nomSnap, scanSnap, "CAD mesh exceeds 512 KiB browser WASM compare limit — showing uploaded geometry in visual preview only.");
+            return;
+          }
+          const scanPts = scanSnap.parsed.sampleWorldPointsF64;
+          if (!Array.isArray(scanPts) || scanPts.length < 12) {
+            showUserCompareFailure(nomSnap, scanSnap, "Need a point cloud with at least 12 points for scan-to-CAD comparison.");
+            return;
+          }
+          isBusy = true;
+          renderOverlayCard();
+          const req = {
+            op: "workbench.scan_compare",
+            params: {
+              cad_mesh_base64: bytesToBase64(nomSnap.bytes),
+              cad_unit: cadUnitSnap,
+              cad_file_name: nomSnap.parsed.filename.slice(0, 120),
+              scan_points: scanPts,
+              unit: scanUnitSnap,
+              metric: "point_to_plane",
+              tol_um: tolUm,
+            },
+          };
+          showToast("Running local Rust scan-to-CAD alignment\u2026");
+          const exec = typeof callKernelAsync === "function"
+            ? await callKernelAsync(req, { tabId: "webgpu3d", source: "webgpu3d-compare" })
+            : callKernel(req, { tabId: "webgpu3d", source: "webgpu3d-compare" });
+          if (seq !== runSeq || loadedNominal !== nomSnap || loadedScan !== scanSnap) return;
+          isBusy = false;
+          if (!exec || !exec.ok || !exec.result) {
+            showUserCompareFailure(nomSnap, scanSnap, formatPlainCompareError(exec && exec.error));
+            return;
+          }
+          modeKind = "user_compare";
+          userScanTotalPts = scanSnap.parsed.totalPoints || scanPts.length;
+          userScanEvaluatedPts = exec.result.point_count || scanPts.length;
+          syncAlignButtons();
+          lastViaWorker = Boolean(exec.viaWorker);
+          lastKernelMs = typeof exec.ms === "number" ? exec.ms : 0;
+          lastScanRes = exec.result;
+          lastVerifiedDigest = exec.digest || null;
+          lastScene = buildScanCompareScene(exec.result, { stage: alignStage });
+          if (!preserveView) {
+            currentClipPct = 100;
+            clipRange.value = "100";
+            clipLabel.textContent = "Section: off";
+          }
+          viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          renderOverlayCard();
+          const sampledTag = userScanTotalPts > userScanEvaluatedPts ? ` (sampled from ${userScanTotalPts.toLocaleString()})` : "";
+          const unitDisp = cadUnitSnap === scanUnitSnap ? cadUnitSnap : `CAD:${cadUnitSnap}/Scan:${scanUnitSnap}`;
+          showToast(`Compared ${exec.result.point_count} scan pts${sampledTag} against ${nomSnap.parsed.filename} (${unitDisp})`);
+        }
+
+        async function handleDroppedFiles(fileList) {
+          const files = Array.from(fileList || []).filter(Boolean).slice(0, 2);
+          if (!files.length) return;
+          const startSeq = runSeq;
+          // Preflight size and parse BEFORE wiping active view so dropping an unsupported file (e.g. .step) leaves the current view intact.
+          const entries = [];
+          for (const f of files) {
+            if (typeof f.size === "number" && f.size > MAX_BROWSER_BYTES) {
+              if (runSeq !== startSeq) return;
+              lastDiag = {
+                ok: false,
+                filename: sanitizeFilename(f.name),
+                ext: fileExtension(f.name),
+                byteLength: f.size,
+                errorCode: "FILE_TOO_LARGE",
+                errorMessage: "File exceeds the 64 MiB browser preview limit. Larger files are planned for the native desktop app (in development).",
+              };
+              fbCatSel.value = "format_request";
+              showToast(lastDiag.errorMessage, true);
+              return;
+            }
+            const buf = await f.arrayBuffer();
+            if (runSeq !== startSeq) return;
+            const u8 = new Uint8Array(buf);
+            const parsed = parseGeometryFile(f.name, u8);
+            if (!parsed.ok) {
+              lastDiag = parsed;
+              fbCatSel.value = parsed.errorCode === "UNSUPPORTED_FORMAT" ? "format_request" : "broken_file";
+              showToast(parsed.errorMessage, true);
+              return;
+            }
+            entries.push({ parsed, bytes: u8 });
+          }
+          if (runSeq !== startSeq) return;
+
+          // All dropped files parsed cleanly: NOW atomically abort any active recording, invalidate in-flight compares, and clear prior state.
+          viewport.stopVideoRecording(true);
+          ++runSeq;
+          isBusy = false;
+          compareError = null;
+          lastVerifiedDigest = null;
+          lastScanRes = null;
+          lastInspectRes = null;
+          setShareEnabled(false);
+
+          if (entries.length === 2) {
+            const meshEntry = entries.find((x) => x.parsed.totalTriangles > 0 && (x.parsed.ext === "stl" || x.parsed.ext === "obj"));
+            const scanEntry = entries.find((x) => x !== meshEntry && x.parsed.sampleWorldPointsF64 && x.parsed.sampleWorldPointsF64.length >= 12);
+            if (meshEntry && scanEntry) {
+              loadedNominal = meshEntry;
+              loadedScan = scanEntry;
+              userCadUnit = null;
+              userScanUnit = null;
+              alignStage = "after";
+              await runUserCompare(false);
+              return;
+            }
+            const bothMeshes = entries.every((x) => x.parsed.totalTriangles > 0);
+            if (bothMeshes) {
+              modeKind = "user_single";
+              loadedNominal = entries[0];
+              loadedScan = null;
+              userCadUnit = null;
+              userScanUnit = null;
+              lastDiag = entries[0].parsed;
+              colorMode = "metal";
+              colorSel.value = colorMode;
+              syncAlignButtons();
+              lastScene = buildUserScene(entries[0].parsed, colorMode);
+              viewport.setScene(lastScene, { preserveView: false });
+              renderOverlayCard();
+              showToast("Dropped 2 meshes: Studio compares a CAD mesh (.stl/.obj) against a point cloud scan (.ply/.xyz/.csv). Showing 1st mesh.", true);
+              return;
+            }
+          }
+
+          const one = entries[0];
+          const isMesh = one.parsed.totalTriangles > 0 && (one.parsed.ext === "stl" || one.parsed.ext === "obj");
+          const isCloud = one.parsed.sampleWorldPointsF64 && one.parsed.sampleWorldPointsF64.length >= 12;
+          // Pair CAD + scan cleanly; replacing a scan ALWAYS resets userScanUnit so units must be reconfirmed.
+          if ((modeKind === "user_single" || modeKind === "user_compare" || modeKind === "user_needs_units" || modeKind === "user_error")
+              && loadedNominal && isCloud && !isMesh) {
+            loadedScan = one;
+            userScanUnit = null;
+            alignStage = "after";
+            await runUserCompare(false);
+            return;
+          }
+          if (modeKind === "user_single" && loadedScan && !loadedNominal && isMesh) {
+            loadedNominal = one;
+            userCadUnit = null;
+            alignStage = "after";
+            await runUserCompare(false);
+            return;
+          }
+
+          // Single-file local preview (neutral Studio Metal shading, View Only — never fake deviation!)
+          modeKind = "user_single";
+          loadedNominal = isMesh ? one : null;
+          loadedScan = isMesh ? null : one;
+          userCadUnit = null;
+          userScanUnit = null;
+          userScanTotalPts = 0;
+          userScanEvaluatedPts = 0;
+          lastDiag = one.parsed;
+          colorMode = one.parsed.pointColors ? "source_rgb" : "metal";
+          colorSel.value = colorMode;
+          syncAlignButtons();
+          lastScene = buildUserScene(one.parsed, colorMode);
+          currentClipPct = 100;
+          clipRange.value = "100";
+          clipLabel.textContent = "Section: off";
+          viewport.setScene(lastScene, { preserveView: false });
+          renderOverlayCard();
+          showToast(`Opened ${one.parsed.filename} locally (0 B uploaded)`);
+        }
+
+        stageWrap.addEventListener("dragover", (ev) => { ev.preventDefault(); stageWrap.classList.add("dragover"); });
+        stageWrap.addEventListener("dragleave", () => stageWrap.classList.remove("dragover"));
+        stageWrap.addEventListener("drop", (ev) => {
+          ev.preventDefault();
+          stageWrap.classList.remove("dragover");
+          if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+            handleDroppedFiles(ev.dataTransfer.files);
+          }
+        });
+        fileInput.addEventListener("change", () => {
+          if (fileInput.files && fileInput.files.length) handleDroppedFiles(fileInput.files);
+          fileInput.value = "";
+        });
+
+        async function runActive() {
+          if (modeKind === "sample_scan") await runSampleScan(false);
+          else if (modeKind === "sample_inspect") await runSampleInspect(false);
+          else if (modeKind === "user_compare") await runUserCompare(false);
+          else viewport.requestRender();
+        }
+
+        syncAlignButtons();
+        panel.append(topBar, feedbackBox, stageWrap);
         return {
-          run: () => { runScene(); },
-          renderCanvas: () => viewport.requestRender(),
+          run: () => { runActive(); },
+          renderCanvas: () => { viewport.requestRender(); drawColorScale(); },
         };
       },
     });
@@ -2718,10 +4212,14 @@ struct Out {
       MESH_WGSL,
       LINE_WGSL,
       SUPPORTED_BROWSER_EXTS,
+      sizeBucketLabel,
       deviationColor,
+      signedDevColor,
       cssColorToRgba,
       buildCameraUniforms,
       buildSceneGeometry,
+      buildScanCompareScene,
+      buildInspectPartScene,
       probeWebGpu,
       WebGpuViewport,
       compositeFrameWithHud,

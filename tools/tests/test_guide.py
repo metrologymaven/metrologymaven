@@ -1240,54 +1240,487 @@ const pXyz = gpuMod.parseGeometryFile("probe.csv", Buffer.from(xyzTxt, "utf8"));
 assert.strictEqual(pXyz.ok, true);
 assert.strictEqual(pXyz.totalPoints, 3);
 
-// 3. Unsupported format fails closed with path redaction & 64-byte magic cap.
+// 3. Unsupported format fails closed with accurate desktop format referrals (no false IGES/LAZ/QIF claims).
 const stpBytes = Buffer.from("ISO-10303-21;\nHEADER;\n/* " + "X".repeat(300) + " */\n", "utf8");
 const badRes = gpuMod.parseGeometryFile("C:\\Users\\secret\\gearbox_housing.stp", stpBytes);
 assert.strictEqual(badRes.ok, false);
 assert.strictEqual(badRes.errorCode, "UNSUPPORTED_FORMAT");
 assert.strictEqual(badRes.filename, "gearbox_housing.stp");
-assert(badRes.magic.hex.length === 128 && badRes.magic.ascii.length === 64);
+assert(badRes.errorMessage.includes("fid-desktop"));
+const igesRes = gpuMod.parseGeometryFile("bracket.iges", Buffer.from("S      1\n", "utf8"));
+assert.strictEqual(igesRes.ok, false);
+assert(!igesRes.errorMessage.includes("fid-desktop"), "must not falsely claim IGES is supported in fid-desktop");
 
-// 4. Self-contained offline 3D HTML share export: zero http(s) URLs, XSS-escaped, valid JSON payload.
+// 3b. P0 precision & security regressions:
+//   - f64 origin rebasing preserves 1 um separation at 50,000 mm (50 m laser tracker coordinates)
+const trackerTxt = "50000.000 0 0\n50000.001 0 0\n50000.002 0 0\n";
+const pTrack = gpuMod.parseGeometryFile("tracker_50m.xyz", Buffer.from(trackerTxt, "utf8"));
+assert.strictEqual(pTrack.ok, true);
+assert(Math.abs((pTrack.points[3] - pTrack.points[0]) - 0.001) < 1e-6, "50m f64 rebasing lost 1 um spacing");
+assert(Math.abs(pTrack.extent[0] - 0.002) < 1e-9, "50m f64 extent mismatch");
+//   - Full-resolution f64 bounding box survives >250k preview stride cap
+const bigLines = [];
+for (let i = 0; i < 250005; i++) bigLines.push("0 0 0");
+bigLines.push("100 100 100");
+const pBig = gpuMod.parseGeometryFile("dense.xyz", Buffer.from(bigLines.join("\n"), "utf8"));
+assert.strictEqual(pBig.ok, true);
+assert.strictEqual(pBig.totalPoints, 250006);
+assert(Math.abs(pBig.bboxMax[0] - 100) < 1e-9, "decimated bbox missed true max 100");
+//   - Truncated PLY & end_header-in-comment PLY & bad ASCII PLY fail closed
+const truncPly = "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\n";
+assert.strictEqual(gpuMod.parseGeometryFile("trunc.ply", Buffer.from(truncPly, "utf8")).ok, false);
+const commentEndPly = Buffer.concat([
+  Buffer.from("ply\nformat binary_little_endian 1.0\ncomment fake end_header\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n", "latin1"),
+  Buffer.from([0x01]),
+]);
+assert.strictEqual(gpuMod.parseGeometryFile("comment_trunc.ply", commentEndPly).ok, false);
+const badAsciiPly = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 255 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 x\n";
+assert.strictEqual(gpuMod.parseGeometryFile("bad_ascii.ply", Buffer.from(badAsciiPly, "utf8")).ok, false);
+//   - Binary STL with NaN Y fails closed
+const nanStl = Buffer.alloc(84 + 50, 0);
+nanStl.writeUInt32LE(1, 80);
+nanStl.writeFloatLE(Number.NaN, 84 + 16);
+assert.strictEqual(gpuMod.parseGeometryFile("nan_y.stl", nanStl).ok, false);
+//   - OBJ strict validation: out-of-range, 3.5, 3x, 2-index face fail closed; inline # comment succeeds
+assert.strictEqual(gpuMod.parseGeometryFile("bad.obj", Buffer.from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 999 3\n", "utf8")).ok, false);
+assert.strictEqual(gpuMod.parseGeometryFile("bad_float.obj", Buffer.from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3.5\n", "utf8")).ok, false);
+assert.strictEqual(gpuMod.parseGeometryFile("bad_tok.obj", Buffer.from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3x\n", "utf8")).ok, false);
+assert.strictEqual(gpuMod.parseGeometryFile("bad_2v.obj", Buffer.from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2\n", "utf8")).ok, false);
+const commentObj = gpuMod.parseGeometryFile("comment.obj", Buffer.from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3 # triangle\n", "utf8"));
+assert.strictEqual(commentObj.ok, true);
+assert.strictEqual(commentObj.totalTriangles, 1);
+//   - PLY missing Z axis fails closed; ASCII PLY with preceding vertex list property preserves true XYZ
+const noZPly = Buffer.concat([
+  Buffer.from("ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nend_header\n", "latin1"),
+  Buffer.alloc(8, 0),
+]);
+assert.strictEqual(gpuMod.parseGeometryFile("no_z.ply", noZPly).ok, false, "PLY without Z must fail closed");
+const listBeforeXyzPly = [
+  "ply",
+  "format ascii 1.0",
+  "element vertex 2",
+  "property list uchar int tags",
+  "property float x",
+  "property float y",
+  "property float z",
+  "end_header",
+  "2 10 20 0 0 0",
+  "3 7 8 9 5 5 11",
+].join("\n");
+const pListPly = gpuMod.parseGeometryFile("list_before_xyz.ply", Buffer.from(listBeforeXyzPly, "utf8"));
+assert.strictEqual(pListPly.ok, true, "ASCII PLY with preceding list property failed: " + pListPly.errorMessage);
+assert.deepStrictEqual(pListPly.sampleWorldPointsF64[1], [5, 5, 11], "ASCII PLY list shifted XYZ coordinates");
+//   - Understated ASCII PLY list count and negative binary PLY list count MUST fail closed
+const underListPly = "ply\nformat ascii 1.0\nelement vertex 1\nproperty list uchar int tags\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 10 20 5 5 11\n";
+assert.strictEqual(gpuMod.parseGeometryFile("under_list.ply", Buffer.from(underListPly, "utf8")).ok, false, "understated ASCII PLY list must fail closed");
+const negListPly = Buffer.concat([
+  Buffer.from("ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty list char int tags\nproperty float x\nproperty float y\nproperty float z\nend_header\n", "latin1"),
+  Buffer.from([0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+]);
+assert.strictEqual(gpuMod.parseGeometryFile("neg_list.ply", negListPly).ok, false, "negative binary PLY list count must fail closed");
+//   - Scientific notation on row 1 (`5e0,5,11`) must NOT be mistaken for a header; malformed CSV fails closed!
+const sciCsv = gpuMod.parseGeometryFile("sci.csv", Buffer.from("5e0,5,11\n0,0,0\n", "utf8"));
+assert.strictEqual(sciCsv.ok, true, "scientific notation first row must parse");
+assert.strictEqual(sciCsv.totalPoints, 2, "scientific notation first row was skipped as header");
+assert.deepStrictEqual(sciCsv.sampleWorldPointsF64[0], [5, 5, 11]);
+assert.strictEqual(gpuMod.parseGeometryFile("bad_col.csv", Buffer.from("1,,3,42\n", "utf8")).ok, false);
+assert.strictEqual(gpuMod.parseGeometryFile("mixed_bad.csv", Buffer.from("0,0,0\n1,1,1\n5,,11,42\n", "utf8")).ok, false, "mixed CSV with malformed row must fail closed");
+
+// 4. Self-contained offline 3D HTML share export: zero http(s) URLs, XSS-escaped, pan/clip/precision/sampling preserved.
 const stlScene = gpuMod.buildUserScene(
   gpuMod.parseGeometryFile("cube_bin.stl", fs.readFileSync("fixtures/io/mesh/stl/cube_bin.stl")),
-  "z_lut"
+  "metal"
 );
+stlScene.points = new Float32Array([0, 0, 0, 0.88, 0.14, 0.20]);
+stlScene.pointCount = 1;
+stlScene.hoverPoints = [{ idx: 16, label: "Bore", valid: true, devMm: 0.025273 }];
 const hostileTitle = "</script><script>alert(1)</script>_part.stl";
 const htmlDoc = gpuMod.buildShareable3dHtml(stlScene, {
   title: hostileTitle,
+  verdict: "SAMPLED — 0 OUT IN SUBSET",
+  verdictTone: "warn",
+  toleranceLabel: "Limit: +-0.025 mm",
+  worstLabel: "Worst: +0.0253 mm",
+  sampledNote: "Sampled 600 of 601 scan pts (full scan not checked)",
+  tolMm: 0.025,
   digest: "sha256:abc123",
   stats: "12 tris · 10x10x10",
   timestampUtc: "2026-12-30T00:00:00Z",
+  camera: { yaw: -0.5, pitch: 0.4, zoom: 1.2, target: [-1.81, 1.464, 0], clipPct: 80, clipZ: 6.614 },
 });
 assert(htmlDoc.startsWith("<!doctype html>"), "share HTML missing doctype");
 assert(!/https?:\/\//i.test(htmlDoc), "share HTML must contain zero external http(s) URLs");
 assert(!htmlDoc.includes("<script>alert(1)"), "share HTML failed XSS escaping");
+assert(htmlDoc.includes("Sampled 600 of 601"), "share HTML missing sampled scan disclosure");
+assert(htmlDoc.includes("metrologymaven.io/guide/workbench/"), "share HTML missing site attribution");
 const mData = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(htmlDoc);
 assert(mData, "share HTML missing mm-scene-data payload");
 const parsedShare = JSON.parse(mData[1]);
 assert.strictEqual(parsedShare.schema, "mm-share-3d/v1");
 assert.strictEqual(parsedShare.tris.length, 12);
+assert.strictEqual(parsedShare.camera.clipPct, 80);
+assert.strictEqual(parsedShare.camera.clipZ, 6.614);
+assert.deepStrictEqual(parsedShare.camera.target, [-1.81, 1.464, 0]);
+assert.strictEqual(parsedShare.pts[0][6], 0.0253, "offline HTML must preserve 0.0001 mm precision past +-0.025");
+assert.strictEqual(parsedShare.pts[0][7], "Bore #16", "offline HTML must preserve original point label/id");
 
-// 5. Privacy-safe diagnostic & GitHub issue URL builder.
+// 5. Privacy-safe diagnostic & GitHub issue URL builder: ZERO customer filenames, strict ext allowlist, no double-normalization.
+const secretCoord = "12.345 67.890 1.234";
 const diag = gpuMod.buildFeedbackDiagnostic({
-  filename: "/home/alice/private/rotor.stp",
-  byteLength: stpBytes.length,
-  magic: badRes.magic,
-  errorCode: badRes.errorCode,
-  errorMessage: badRes.errorMessage,
-  category: "format_request",
+  filename: "/home/alice/private/" + "A".repeat(115) + ".PART12345678.stl",
+  byteLength: 42000,
+  magic: { hex: "deadbeef", ascii: secretCoord },
+  errorCode: "PARSE_ERROR",
+  errorMessage: "failed near " + secretCoord,
+  category: "broken_file",
   backend: "webgpu",
-  adapterName: "Test GPU",
+  adapterName: "Secret Workstation GPU",
 });
-assert.strictEqual(diag.file_name_sanitized, "rotor.stp");
-assert.strictEqual(diag.privacy, "zero_geometry_uploaded_header_64B_only");
-assert.strictEqual(diag.magic_header_hex_64b.length, 128);
+assert.strictEqual(diag.schema, "mm-feedback-diag/v2");
+assert.strictEqual(diag.privacy, "metadata_only_no_filename_no_file_bytes");
+assert.strictEqual(diag.file_extension, ".stl", "long filename must not leak mid-name token as extension");
+assert.strictEqual(diag.size_bucket, "10KB-100KB");
+const weirdExtDiag = gpuMod.buildFeedbackDiagnostic({ filename: "secret.part12345678", byteLength: 500 });
+assert.strictEqual(weirdExtDiag.file_extension, "other", "unlisted extension must map to 'other'");
+const diagStr = JSON.stringify(diag);
+assert(!diagStr.includes("PART12345678") && !diagStr.includes("alice"), "filename leaked into diag");
+assert(!diagStr.includes("12.345") && !diagStr.includes("deadbeef"), "raw bytes/coords leaked into diag");
 assert.strictEqual(gpuMod.buildIssueUrl("javascript:alert(1)", diag, "test"), null);
-const issueUrl = gpuMod.buildIssueUrl("https://github.com/metrologymaven/metrologymaven/issues/new", diag, "Need browser STEP");
+const issueUrl = gpuMod.buildIssueUrl("https://github.com/metrologymaven/metrologymaven/issues/new", diag, "Need format support");
 assert(issueUrl && issueUrl.startsWith("https://github.com/metrologymaven/metrologymaven/issues/new?"));
-assert(issueUrl.includes("rotor.stp") && !issueUrl.includes("alice"));
-console.log("W1-M2 studio ingest, offline 3D HTML share, and feedback checks ok");
+const issueBody = new URL(issueUrl).searchParams.get("body") || "";
+assert(!issueBody.includes("PART12345678") && !issueBody.includes("12.345"), "customer data leaked into issue URL");
+assert(issueBody.includes('"file_extension": ".stl"') && issueBody.includes('"size_bucket": "10KB-100KB"') && issueBody.includes('"error_code": "PARSE_ERROR"') && issueBody.includes('"renderer_backend": "webgpu"'), "issue URL double-normalized diagnostic fields");
+
+// 5b. Worker pool cap === 3 in both main & worker scripts; Tab 4 never claims SIGNED on unsigned packages.
+const workerSrc = fs.readFileSync("site/src/workbench-wasm-worker.js", "utf8");
+const wbSrc = fs.readFileSync("site/src/workbench.js", "utf8");
+assert(workerSrc.includes("const WASM_POOL_TARGET = 3;"), "worker pool target must be 3");
+assert(wbSrc.includes("const WASM_POOL_TARGET = 3;"), "main pool target must be 3");
+assert(!wbSrc.includes("PACKAGE SIGNED & INTACT"), "Tab 4 must never claim SIGNED & INTACT without signature verification");
+assert(gpuMod.signedDevColor(26, 25)[0] > 0.8 && gpuMod.signedDevColor(-26, 25)[2] > 0.8, "signedDevColor hard tolerance step");
+
+// 6. Real Rust WASM scan_compare + inspect_part + Studio behavioral harness (units, 601-pt sampling, 64 MiB preflight, failure isolation)
+const wasmPath = "site/dist/guide/fid-guide-wasm.wasm";
+if (fs.existsSync(wasmPath)) {
+  const wb = require("./site/src/workbench.js");
+  const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));
+  const scOut = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { preset: "stepped_block", metric: "point_to_plane", tol_um: 25 } });
+  assert.strictEqual(scOut.exitCode, 0);
+  assert.strictEqual(scOut.response.ok, true);
+  const realScene = gpuMod.buildScanCompareScene(scOut.response.result, { stage: "after" });
+  assert.strictEqual(realScene.isEvaluated, true);
+  assert.strictEqual(realScene.hasDevScale, true);
+  assert(realScene.triCount === 20 && realScene.pointCount === scOut.response.result.point_count);
+  assert(realScene.hoverPoints.length === realScene.pointCount && realScene.worstPoint && realScene.worstPoint.valid);
+
+  // Bored Bracket inspect_part: no contradictory green Worst pin, no signed color bar, bore axis callout shows 0.1156 mm failure, no opaque occluding plate
+  const insOut = wb.runKernelWasm(mod, { op: "workbench.inspect_part", params: { preset: "housing_fail_pos" } });
+  assert.strictEqual(insOut.response.ok, true);
+  const brkScene = gpuMod.buildInspectPartScene(insOut.response.result);
+  assert.strictEqual(brkScene.hasDevScale, false, "inspect_part must not display signed deviation scale");
+  assert.strictEqual(brkScene.worstPoint, null, "inspect_part must not display misleading bore-form Worst pin");
+  assert.strictEqual(brkScene.triCount, 0, "inspect_part must not place opaque plate over bore points");
+  assert(brkScene.axisCallout && brkScene.axisCallout.bad && brkScene.axisCallout.label.includes("0.1156"), "inspect_part missing True Position axis callout");
+
+  // Inch vs mm parity check in real WASM: 0.010 in defect fails in inches at +-25 um
+  const cubeBytes = fs.readFileSync("fixtures/io/mesh/obj/cube_quads.obj");
+  const goodPts = [];
+  for (let i = 0; i < 60; i++) {
+    const a = 1 + (i % 10) * 0.8;
+    const b = 1 + Math.floor(i / 10) * 1.4;
+    goodPts.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6]);
+  }
+  const inchPts = goodPts.concat([[5, 5, 10.010]]);
+  const inchRes = wb.runKernelWasm(mod, {
+    op: "workbench.scan_compare",
+    params: { cad_mesh_base64: cubeBytes.toString("base64"), cad_unit: "in", scan_points: inchPts, unit: "in", metric: "point_to_plane", tol_um: 25 },
+  });
+  assert.strictEqual(inchRes.response.ok, true);
+  assert(inchRes.response.result.after_stats.max_um > 200, "0.010 in defect must exceed 200 um when unit='in'");
+
+  // 7. End-to-end Studio mount behavioral tests (64 MiB preflight, unit confirm, 601-pt sampled non-green, failed compare isolation, stale async drop)
+  const vm = require("vm");
+  function makeStubEl(tag, attrs, kids) {
+    const node = {
+      tagName: String(tag || "div").toUpperCase(),
+      children: [],
+      listeners: {},
+      attrs: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      className: "",
+      id: "",
+      value: "",
+      textContent: "",
+      hidden: false,
+      disabled: false,
+      width: 640,
+      height: 420,
+      append(...xs) { for (const x of xs) if (x && typeof x === "object") this.children.push(x); },
+      appendChild(x) { if (x && typeof x === "object") this.children.push(x); return x; },
+      setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); },
+      getAttribute(k) { return this.attrs[k] || null; },
+      addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+      contains() { return false; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; },
+      getContext() {
+        return new Proxy({}, { get: (t, k) => (k === "measureText" ? () => ({ width: 50 }) : () => {}) });
+      },
+      click() { if (typeof this.onclick === "function") this.onclick({ stopPropagation() {} }); },
+    };
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "onclick") node.onclick = v;
+        else if (k === "onchange") node.onchange = v;
+        else if (k === "className") node.className = v;
+        else if (k === "textContent") node.textContent = v;
+        else if (k === "value") node.value = v;
+        else if (k === "id") node.id = v;
+        else node.attrs[k] = String(v);
+      }
+    }
+    if (Array.isArray(kids)) {
+      for (const k of kids) if (k && typeof k === "object") node.children.push(k);
+    }
+    return node;
+  }
+  function findById(root, id) {
+    if (!root || typeof root !== "object") return null;
+    if (root.id === id) return root;
+    for (const c of (root.children || [])) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  let registeredTab = null;
+  let lastDownloaded = null;
+  let customKernelHook = null;
+  const stubWin = {
+    devicePixelRatio: 1,
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+    MMWorkbench: {
+      el: makeStubEl,
+      callKernel: (req) => {
+        const out = wb.runKernelWasm(mod, req);
+        if (!out.response || !out.response.ok) return { ok: false, error: (out.response && out.response.message) || "err", ms: 1 };
+        return { ok: true, result: out.response.result, digest: out.response.result_digest, ms: 1 };
+      },
+      callKernelAsync: async (req) => {
+        if (customKernelHook) return customKernelHook(req);
+        const out = wb.runKernelWasm(mod, req);
+        if (!out.response || !out.response.ok) return { ok: false, error: (out.response && out.response.message) || "err", ms: 1, viaWorker: true };
+        return { ok: true, result: out.response.result, digest: out.response.result_digest, ms: 1, viaWorker: true };
+      },
+      triggerDownload: (name, content) => { lastDownloaded = { name, content: String(content) }; },
+      bytesToBase64: (u8) => Buffer.from(u8).toString("base64"),
+      base64ToBytes: (b64) => new Uint8Array(Buffer.from(b64, "base64")),
+      registerTab: (t) => { registeredTab = t; },
+      registerCanvasInstance() {},
+      setGpuStatus() {},
+      getThemeColors: () => ({ paper: "#11161f", sheet: "#171d27", ink: "#f4f4ef", rule: "#2a3446" }),
+    },
+  };
+  const stubDoc = {
+    createElement: (t) => makeStubEl(t),
+    addEventListener() {},
+    getElementById: () => null,
+  };
+  const ctxObj = {
+    window: stubWin,
+    document: stubDoc,
+    navigator: {},
+    TextDecoder,
+    TextEncoder,
+    Uint8Array,
+    Float32Array,
+    Float64Array,
+    Int32Array,
+    Uint32Array,
+    DataView,
+    ArrayBuffer,
+    URL,
+    Set,
+    Map,
+    Promise,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    JSON,
+    Date,
+    RegExp,
+    Error,
+    console,
+    setTimeout,
+    clearTimeout,
+    performance: { now: () => Date.now() },
+  };
+  vm.runInNewContext(fs.readFileSync("site/src/workbench-webgpu.js", "utf8"), ctxObj);
+  assert(registeredTab && typeof registeredTab.mount === "function", "webgpu3d failed to register in stub");
+  const panel = makeStubEl("section");
+  const ctrl = registeredTab.mount(panel, {});
+  const dropEl = findById(panel, "wb-gpu-drop");
+  const verdictEl = findById(panel, "wb-studio-verdict");
+  const shareHtmlBtn = findById(panel, "wb-btn-share-html");
+
+  (async () => {
+    await ctrl.run();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE");
+
+    // 7a. Oversized File.size rejected BEFORE calling arrayBuffer()
+    let readCalled = false;
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: { files: [{ name: "huge.ply", size: 70 * 1024 * 1024, arrayBuffer() { readCalled = true; throw new Error("MUST_NOT_READ"); } }] },
+    });
+    assert.strictEqual(readCalled, false, "oversized file must be rejected before arrayBuffer()");
+
+    // 7b. 601-point scan (600 good + 1 defective at end) -> CONFIRM UNITS -> click mm -> SAMPLED non-green verdict + HTML disclosure
+    const scan601 = [];
+    for (let i = 0; i < 600; i++) {
+      const a = 1 + Math.floor(i / 6) % 10 * 0.85, b = 1 + Math.floor(i / 60) * 0.85;
+      scan601.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6].join(" "));
+    }
+    scan601.push("5 5 11");
+    const scan601Buf = Buffer.from(scan601.join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: {
+        files: [
+          { name: "cube.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
+          { name: "scan601.xyz", size: scan601Buf.length, arrayBuffer: async () => scan601Buf.buffer.slice(scan601Buf.byteOffset, scan601Buf.byteOffset + scan601Buf.byteLength) },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(verdictEl.textContent, "CONFIRM UNITS", "unitless user pair must ask for unit confirmation");
+    assert.strictEqual(shareHtmlBtn.disabled, true, "share must stay disabled while units are unconfirmed");
+    const mmBtn = findById(panel, "wb-confirm-unit-mm");
+    assert(mmBtn, "missing mm unit confirm button");
+    mmBtn.click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert(!verdictEl.className.includes(" ok"), "sampled 600/601 scan must NEVER render green ok verdict");
+    assert(verdictEl.textContent.includes("SAMPLED"), "sampled scan must display SAMPLED verdict, got: " + verdictEl.textContent);
+    shareHtmlBtn.click();
+    assert(lastDownloaded && lastDownloaded.content.includes("Sampled 600 of 601"), "offline HTML missing sampled count disclosure");
+
+    // 7c. Failed compare (one-sided plate -> UnobservableStep) replaces sample/prior scene with COULD NOT COMPARE and zero prior digest
+    const flatPts = [];
+    for (let i = 0; i < 30; i++) flatPts.push(`${(i % 6) + 1} ${Math.floor(i / 6) + 1} 10`);
+    const flatBuf = Buffer.from(flatPts.join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: {
+        files: [
+          { name: "plate.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
+          { name: "flat.xyz", size: flatBuf.length, arrayBuffer: async () => flatBuf.buffer.slice(flatBuf.byteOffset, flatBuf.byteOffset + flatBuf.byteLength) },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    findById(panel, "wb-confirm-unit-mm").click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(verdictEl.textContent, "COULD NOT COMPARE", "failed compare must show COULD NOT COMPARE");
+    shareHtmlBtn.click();
+    assert(lastDownloaded && lastDownloaded.content.includes("COULD NOT COMPARE") && !lastDownloaded.content.includes("Stepped Aerospace Housing"), "failed compare leaked prior sample");
+
+    // 7d. Delayed async compare interrupted by a new single-file drop must NOT overwrite the new file with stale result/digest
+    let releaseDelayed;
+    const delayedGate = new Promise((res) => { releaseDelayed = res; });
+    customKernelHook = async (req) => {
+      await delayedGate;
+      const out = wb.runKernelWasm(mod, req);
+      return { ok: true, result: out.response.result, digest: out.response.result_digest, ms: 5, viaWorker: true };
+    };
+    const scanSmallBuf = Buffer.from(goodPts.map((p) => p.join(" ")).join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: {
+        files: [
+          { name: "first.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
+          { name: "first.xyz", size: scanSmallBuf.length, arrayBuffer: async () => scanSmallBuf.buffer.slice(scanSmallBuf.byteOffset, scanSmallBuf.byteOffset + scanSmallBuf.byteLength) },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    findById(panel, "wb-confirm-unit-mm").click(); // now waiting on delayedGate
+    await new Promise((r) => setTimeout(r, 15));
+    const singleTri = Buffer.from("v 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n", "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: { files: [{ name: "second.obj", size: singleTri.length, arrayBuffer: async () => singleTri.buffer.slice(singleTri.byteOffset, singleTri.byteOffset + singleTri.byteLength) }] },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    releaseDelayed();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(verdictEl.textContent, "VIEW ONLY — NO TOLERANCE", "delayed compare overwrote replacement file");
+    shareHtmlBtn.click();
+    assert(lastDownloaded && lastDownloaded.content.includes("second.obj") && lastDownloaded.content.includes("View only (no inspection digest)"), "stale digest leaked onto replacement part");
+
+    // 7e. Replacing ONLY the scan on a confirmed mm comparison MUST re-prompt CONFIRM UNITS (and mixed CAD mm / Scan in catches 0.010 in bump)
+    customKernelHook = null;
+    const scanMmBuf = Buffer.from(goodPts.map((p) => p.join(" ")).join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: {
+        files: [
+          { name: "housing.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
+          { name: "scan_mm.xyz", size: scanMmBuf.length, arrayBuffer: async () => scanMmBuf.buffer.slice(scanMmBuf.byteOffset, scanMmBuf.byteOffset + scanMmBuf.byteLength) },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    findById(panel, "wb-confirm-unit-mm").click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(verdictEl.textContent, "IN TOLERANCE");
+    const inchScanBuf = Buffer.from(inchPts.map((p) => p.join(" ")).join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: { files: [{ name: "scan_in.xyz", size: inchScanBuf.length, arrayBuffer: async () => inchScanBuf.buffer.slice(inchScanBuf.byteOffset, inchScanBuf.byteOffset + inchScanBuf.byteLength) }] },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(verdictEl.textContent, "CONFIRM UNITS", "replacing scan must require unit reconfirmation");
+    findById(panel, "wb-cad-unit-pick").value = "in";
+    findById(panel, "wb-scan-unit-pick").value = "in";
+    findById(panel, "wb-confirm-unit-custom").click();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE", "0.010 in scan bump must fail when confirmed as inches");
+
+    // 7f. Failed sample switch after customer compare must NEVER export previous customer geometry as SAMPLE DATA
+    const sampleSelEl = findById(panel, "wb-sample-select");
+    customKernelHook = async () => ({ ok: false, error: "worker_timeout", code: "worker_timeout", ms: 15000, viaWorker: true });
+    lastDownloaded = null;
+    sampleSelEl.value = "tapered_rib";
+    await sampleSelEl.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(shareHtmlBtn.disabled, true, "share must stay disabled after failed sample switch");
+    shareHtmlBtn.click();
+    assert.strictEqual(lastDownloaded, null, "failed sample switch must never export prior customer geometry");
+
+    // 7g. Dropping an unsupported .step file on an active sample leaves the sample view and Sample Data tag intact
+    customKernelHook = null;
+    sampleSelEl.value = "stepped_block";
+    await sampleSelEl.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE");
+    const stepBuf = Buffer.from("ISO-10303-21;\nHEADER;\nEND-ISO-10303-21;\n", "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: { files: [{ name: "fixture.step", size: stepBuf.length, arrayBuffer: async () => stepBuf.buffer.slice(stepBuf.byteOffset, stepBuf.byteOffset + stepBuf.byteLength) }] },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE", "rejected .step drop must not wipe active sample");
+    assert.strictEqual(shareHtmlBtn.disabled, false);
+    console.log("W1-M2 studio ingest, f64 precision, privacy, offline 3D HTML share, and full Studio behavioral checks ok");
+  })().catch((e) => { console.error(e); process.exit(1); });
+} else {
+  console.log("W1-M2 studio ingest, f64 precision, privacy, and offline 3D HTML share checks ok");
+}
 """
         mproc = subprocess.run([node, "-e", w1m2_js], cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(mproc.returncode, 0, mproc.stdout + mproc.stderr)
