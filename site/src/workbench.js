@@ -2642,7 +2642,8 @@
     } else if (tabsMeta.some((t) => t.id === hash)) {
       activate(hash, true, { syncHash: false });
     } else {
-      activate("inspect", true, { syncHash: false });
+      const defaultTab = tabsMeta.some((t) => t.id === "webgpu3d") ? "webgpu3d" : "inspect";
+      activate(defaultTab, true, { syncHash: false });
     }
   }
 
