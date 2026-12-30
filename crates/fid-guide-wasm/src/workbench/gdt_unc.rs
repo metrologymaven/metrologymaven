@@ -385,14 +385,6 @@ pub fn gdt_fcf(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError> {
     let actual_pos_mm = usage.size_m * 1e3;
     let radial_dev_mm = 0.5 * actual_pos_mm;
 
-    // Bonus only applies if actual size is inside limits (out-of-size part always fails overall!).
-    let clamped_bonus_mm = if size_conforms { bonus_mm } else { 0.0 };
-    let effective_tol_mm = geo_tol_mm + clamped_bonus_mm;
-    let rfs_pos_conforms = actual_pos_mm <= geo_tol_mm + 1e-12;
-    let mod_pos_conforms = actual_pos_mm <= effective_tol_mm + 1e-12;
-    let overall_conforms = size_conforms && mod_pos_conforms;
-    let rescued_by_bonus = size_conforms && !rfs_pos_conforms && mod_pos_conforms;
-
     if datum_b_mmc_mm <= 0.0 || datum_b_mmc_mm > 3000.0 || datum_b_actual_mm <= 0.0 || datum_b_actual_mm > 3000.0 {
         return Err(LabError::new("param_out_of_range", "datum B diameters must be in (0, 3000] mm"));
     }
@@ -404,6 +396,15 @@ pub fn gdt_fcf(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError> {
             return Err(LabError::new("invalid_param", format!("unknown datum_b_modifier `{other}` (use RMB or MMB)")))
         }
     };
+
+    // Bonus only applies if actual size is inside limits (out-of-size part always fails overall!).
+    // A Datum B MMB boundary violation also fails overall conformance.
+    let clamped_bonus_mm = if size_conforms { bonus_mm } else { 0.0 };
+    let effective_tol_mm = geo_tol_mm + clamped_bonus_mm;
+    let rfs_pos_conforms = actual_pos_mm <= geo_tol_mm + 1e-12;
+    let mod_pos_conforms = actual_pos_mm <= effective_tol_mm + 1e-12;
+    let overall_conforms = size_conforms && mod_pos_conforms && !datum_b_violates_mmb;
+    let rescued_by_bonus = size_conforms && !rfs_pos_conforms && mod_pos_conforms && !datum_b_violates_mmb;
 
     let mod_sym = match modifier {
         "MMC" => " \u{24c2}",
@@ -435,7 +436,8 @@ pub fn gdt_fcf(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError> {
     out.insert("radial_dev_mm".to_string(), c_f64(radial_dev_mm)?);
     out.insert("actual_pos_mm".to_string(), c_f64(actual_pos_mm)?);
     out.insert("actual_pos_formatted".to_string(), c_str(fmt_mm4(usage.size_m)?));
-    out.insert("rfs_conforms".to_string(), c_bool(size_conforms && rfs_pos_conforms));
+    out.insert("position_conforms".to_string(), c_bool(mod_pos_conforms));
+    out.insert("rfs_conforms".to_string(), c_bool(size_conforms && rfs_pos_conforms && !datum_b_violates_mmb));
     out.insert("overall_conforms".to_string(), c_bool(overall_conforms));
     out.insert("rescued_by_bonus".to_string(), c_bool(rescued_by_bonus));
     out.insert("margin_mm".to_string(), c_f64(effective_tol_mm - actual_pos_mm)?);

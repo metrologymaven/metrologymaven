@@ -26,7 +26,7 @@ use fid_shell::{
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use fid_view_cmd::{RenderInfoSource, ViewportRegistry, DEFAULT_VIEWPORT};
-use fid_view_state::draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex};
+use fid_view_state::draw::{opacity, Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex};
 use fid_view_state::state::{Camera, Projection, ViewState, Viewport, SCHEMA_VERSION};
 use std::io::BufWriter;
 use std::path::Path;
@@ -174,7 +174,7 @@ pub struct DesktopViewportHost {
     renderer_probed: bool,
     renderer_force_software: bool,
     cached_scene: Option<(SceneCacheKey, Scene, Digest)>,
-    cached_frame: Option<(RenderFrameKey, ViewportRenderOutput)>,
+    cached_frame: Option<(RenderFrameKey, ViewportRenderOutput, Option<RenderInfo>)>,
     last_render_size: Option<(u32, u32)>,
     streaming_epoch: u64,
     scene_builds: u64,
@@ -228,6 +228,7 @@ impl DesktopViewportHost {
     pub fn invalidate_geometry(&mut self) {
         self.cached_scene = None;
         self.cached_frame = None;
+        self.viewport_registry.clear_device(DEFAULT_VIEWPORT);
         self.streaming_epoch = self.streaming_epoch.saturating_add(1);
     }
 
@@ -279,37 +280,41 @@ impl DesktopViewportHost {
         Ok(())
     }
 
-    fn record_render_info(&mut self, backend_label: &str, geom: &ImportedGeometry) {
-        let is_gpu = backend_label.starts_with("fid-render(wgpu)");
-        let (tier, backend, adapter, driver) = if is_gpu {
-            (
-                CapabilityTier::T2,
-                if cfg!(target_os = "windows") { RenderBackend::Dx12 } else { RenderBackend::Vulkan },
-                "wgpu-adapter".to_string(),
-                "wgpu-27".to_string(),
-            )
-        } else {
-            (
-                CapabilityTier::T3,
-                RenderBackend::Software,
-                "fid-render-oracle-cpu".to_string(),
-                "deterministic-software".to_string(),
-            )
-        };
-        let profile = RenderProfile {
-            tier,
-            backend,
-            adapter,
-            driver,
-            point_raster: PointRasterPath::Sprites,
-            transparency: TransparencyPath::Sorted,
+    fn record_render_info(
+        &mut self,
+        gpu_snapshot: Option<(RenderProfile, RenderBudgets, u64, u64)>,
+        geom: &ImportedGeometry,
+        fallback_tri_displayed: u64,
+        fallback_pts_displayed: u64,
+    ) {
+        let tri_total = u64::try_from(geom.triangles_m.len()).unwrap_or(u64::MAX);
+        let pt_total = u64::try_from(geom.points_m.len()).unwrap_or(u64::MAX);
+        let (profile, budgets, tri_displayed, pts_displayed) = match gpu_snapshot {
+            Some((mut profile, budgets, tri_displayed, pts_displayed)) => {
+                // `fid-render::headless` always draws point sprites via the `Surface` pass
+                // and selects depth peeling under `Quality::REPORT`.
+                profile.point_raster = PointRasterPath::Sprites;
+                profile.transparency = TransparencyPath::Peel;
+                (profile, budgets, tri_displayed, pts_displayed)
+            }
+            None => (
+                RenderProfile {
+                    tier: CapabilityTier::T3,
+                    backend: RenderBackend::Software,
+                    adapter: "fid-render-oracle-cpu".to_string(),
+                    driver: "deterministic-software".to_string(),
+                    point_raster: PointRasterPath::Sprites,
+                    transparency: TransparencyPath::Sorted,
+                },
+                RenderBudgets::for_tier(CapabilityTier::T3, 0),
+                fallback_tri_displayed,
+                fallback_pts_displayed,
+            ),
         };
         let mut stats = FrameStats::default();
-        let tri_u64 = u64::try_from(geom.triangles_m.len()).unwrap_or(u64::MAX);
-        let pt_u64 = u64::try_from(geom.points_m.len()).unwrap_or(u64::MAX);
-        stats.add_triangles(tri_u64, tri_u64);
-        stats.add_points(pt_u64.min(50_000), pt_u64);
-        let info = RenderInfo::new(&profile, RenderBudgets::for_tier(tier, 0), stats);
+        stats.add_triangles(tri_displayed, tri_total.max(tri_displayed));
+        stats.add_points(pts_displayed.min(pt_total), pt_total);
+        let info = RenderInfo::new(&profile, budgets, stats);
         let _ = self.viewport_registry.set_ready(DEFAULT_VIEWPORT, info);
     }
 
@@ -333,23 +338,50 @@ impl DesktopViewportHost {
         let Some((_, scene, _)) = self.cached_scene.as_ref() else {
             return Err(DesktopError::Render("cached presentation scene missing".to_string()));
         };
+        let fallback_tri_displayed: u64 = scene
+            .meshes
+            .iter()
+            .filter(|m| opacity(view, m.entity) > 0.0)
+            .map(|m| u64::try_from(m.triangles.len()).unwrap_or(u64::MAX))
+            .sum();
+        let fallback_pts_displayed: u64 = scene
+            .points
+            .iter()
+            .filter(|(entity, _)| opacity(view, *entity) > 0.0)
+            .map(|(_, sprites)| u64::try_from(sprites.len()).unwrap_or(u64::MAX))
+            .sum();
         let size = [width, height];
         let effects =
             RenderEffects { ssao: if ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
-        let opts = Options { force_software, ..Options::default() };
+        // Interactive live frames do not consume per-pixel pick IDs; skipping ID readback
+        // eliminates 8 B/px (66%) of GPU->CPU readback bandwidth per frame.
+        let opts = Options { force_software, read_ids: false, ..Options::default() };
 
-        let (backend, rgba) = match self.renderer.as_mut() {
+        let (backend, rgba, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
             Some(renderer) => match renderer.render_with_effects(scene, view, size, opts, effects) {
-                Ok(img) => ("fid-render(wgpu)".to_string(), img.rgba),
+                Ok(img) => {
+                    let frame_stats = renderer.last_frame_stats();
+                    let snap = Some((
+                        renderer.render_profile().clone(),
+                        renderer.budgets(),
+                        img.stats.tri_displayed,
+                        frame_stats.points.displayed,
+                    ));
+                    ("fid-render(wgpu)".to_string(), img.rgba, img.manifest.image_sha256, snap)
+                }
                 Err(HeadlessError::MeshTooLarge) => {
                     let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba)
+                    let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
+                    let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
+                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba, frame_digest, None)
                 }
                 Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
             },
             None => {
                 let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba)
+                let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
+                let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
+                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba, frame_digest, None)
             }
         };
 
@@ -358,14 +390,12 @@ impl DesktopViewportHost {
             self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
             self.last_render_size = Some((width, height));
         }
-        self.record_render_info(&backend, geom);
+        self.record_render_info(gpu_snapshot, geom, fallback_tri_displayed, fallback_pts_displayed);
 
         const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
         let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
         let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
         let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
-        let flat: Vec<u8> = rgba.iter().flat_map(|px| *px).collect();
-        let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         Ok(LiveFrame {
@@ -400,15 +430,20 @@ impl DesktopViewportHost {
             ssao: cfg.ssao,
             force_software: cfg.force_software,
         };
-        if let Some((_, cached_out)) = self.cached_frame.as_ref().filter(|(k, _)| *k == key) {
+        if let Some((_, cached_out, cached_info)) = self.cached_frame.as_ref().filter(|(k, _, _)| *k == key) {
+            let cached_out = cached_out.clone();
+            if let Some(info) = cached_info.clone() {
+                let _ = self.viewport_registry.set_ready(DEFAULT_VIEWPORT, info);
+            }
             self.metrics.ui_only_cache_hits = self.metrics.ui_only_cache_hits.saturating_add(1);
-            return Ok(cached_out.clone());
+            return Ok(cached_out);
         }
 
         let t0 = Instant::now();
         let live = self.render_live_view(geom, &view, cfg.ssao, cfg.force_software)?;
         let output = finish_render_output(live.backend, cfg.width, cfg.height, live.rgba, scene_digest, t0)?;
-        self.cached_frame = Some((key, output.clone()));
+        let cached_info = self.render_info();
+        self.cached_frame = Some((key, output.clone(), cached_info));
         Ok(output)
     }
 
@@ -680,7 +715,7 @@ pub fn render_viewport(
 
     let effects =
         RenderEffects { ssao: if cfg.ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
-    let opts = Options { force_software: cfg.force_software, ..Options::default() };
+    let opts = Options { force_software: cfg.force_software, read_ids: false, ..Options::default() };
 
     let (backend, rgba) = match render_offscreen_with_effects(&scene, &view, size, opts, effects) {
         Ok(img) => ("fid-render(wgpu)".to_string(), img.rgba),

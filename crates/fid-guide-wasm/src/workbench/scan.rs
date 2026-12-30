@@ -31,7 +31,7 @@ use crate::workbench::mesh_io::{parse_mesh_base64, parse_mesh_bytes, ParsedMesh}
 use crate::workbench::unit_scale_m;
 use crate::LabError;
 
-const MAX_SCAN_POINTS: usize = 600;
+const MAX_SCAN_POINTS: usize = 5000;
 
 struct CadScene {
     id: String,

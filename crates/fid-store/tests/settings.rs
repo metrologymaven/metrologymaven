@@ -898,8 +898,36 @@ fn config_locations() {
     );
     assert_eq!(s(machine_config_dir("linux", env)).as_deref(), Some("/etc/fiducial/settings.json"));
     assert_eq!(s(machine_config_dir("windows", env)).as_deref(), Some("C:/ProgramData/fiducial/settings.json"));
-    // A relative XDG_CONFIG_HOME is ignored.
+    // Redirected corporate UNC %APPDATA% is accepted for user scope, while machine scope requires a local drive.
+    let unc_env = |k: &str| -> Option<OsString> {
+        matches!(k, "ProgramData" | "APPDATA").then(|| r"\\filesrv\users\alice\AppData\Roaming".into())
+    };
+    assert_eq!(
+        s(user_config_dir("windows", unc_env)).as_deref(),
+        Some("//filesrv/users/alice/AppData/Roaming/fiducial/settings.json")
+    );
+    assert_eq!(machine_config_dir("windows", unc_env), None, "machine scope must reject UNC ProgramData");
+    // A relative XDG_CONFIG_HOME is ignored, and relative, malformed UNC, or traversal Windows paths are refused.
     let rel = |k: &str| -> Option<OsString> { (k == "XDG_CONFIG_HOME").then(|| "rel".into()) };
     assert_eq!(user_config_dir("linux", rel), None);
+    for bad in [
+        "rel",
+        "relative\\dir",
+        "C:rel",
+        r"\\",
+        r"\\server",
+        r"\\?\C:\ProgramData",
+        r"\\server\share\..\evil",
+        r"C:\ProgramData\..\evil",
+    ] {
+        let win_bad = |k: &str| -> Option<OsString> { matches!(k, "ProgramData" | "APPDATA").then(|| bad.into()) };
+        assert_eq!(machine_config_dir("windows", win_bad), None, "must reject Windows machine path {bad:?}");
+        assert_eq!(user_config_dir("windows", win_bad), None, "must reject Windows user path {bad:?}");
+    }
+    assert_eq!(
+        machine_config_dir("windows", |k| (k == "ProgramData").then(|| r"\\server\share".into())),
+        None,
+        "must reject UNC ProgramData"
+    );
     assert!(FileStore::new(Scope::Project, PathBuf::from("/x")).is_err());
 }

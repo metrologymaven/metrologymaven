@@ -1442,6 +1442,7 @@ if (fs.existsSync(wasmPath)) {
   // 7. End-to-end Studio mount behavioral tests (64 MiB preflight, unit confirm, 601-pt sampled non-green, failed compare isolation, stale async drop)
   const vm = require("vm");
   function makeStubEl(tag, attrs, kids) {
+    let _txt = "";
     const node = {
       tagName: String(tag || "div").toUpperCase(),
       children: [],
@@ -1451,7 +1452,8 @@ if (fs.existsSync(wasmPath)) {
       className: "",
       id: "",
       value: "",
-      textContent: "",
+      get textContent() { return _txt; },
+      set textContent(v) { _txt = String(v == null ? "" : v); this.children.length = 0; },
       hidden: false,
       disabled: false,
       width: 640,
@@ -1466,7 +1468,11 @@ if (fs.existsSync(wasmPath)) {
       getContext() {
         return new Proxy({}, { get: (t, k) => (k === "measureText" ? () => ({ width: 50 }) : () => {}) });
       },
-      click() { if (typeof this.onclick === "function") this.onclick({ stopPropagation() {} }); },
+      click() {
+        const ev = { target: this, stopPropagation() {}, preventDefault() {} };
+        if (typeof this.onclick === "function") this.onclick(ev);
+        for (const fn of (this.listeners.click || [])) fn(ev);
+      },
     };
     if (attrs) {
       for (const [k, v] of Object.entries(attrs)) {
@@ -1716,13 +1722,477 @@ if (fs.existsSync(wasmPath)) {
     await new Promise((r) => setTimeout(r, 25));
     assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE", "rejected .step drop must not wipe active sample");
     assert.strictEqual(shareHtmlBtn.disabled, false);
-    console.log("W1-M2 studio ingest, f64 precision, privacy, offline 3D HTML share, and full Studio behavioral checks ok");
+
+    // 7h. Behavioral DOM test of real Tab 1 (mountInspectTab) + Tab 4 (mountVerifyTab) + Tab 10 (workbench-gdt.js)
+    //     executed against the real compiled fid-guide-wasm.wasm binary!
+    const cryptoMod = require("crypto");
+    const wasmBytes = fs.readFileSync(wasmPath);
+    const wasmSha = "sha256:" + cryptoMod.createHash("sha256").update(wasmBytes).digest("hex");
+    const wbRoot = makeStubEl("div");
+    wbRoot.id = "workbench-root";
+    wbRoot.attrs["data-wasm-url"] = "/guide/fid-guide-wasm.wasm";
+    wbRoot.attrs["data-wasm-sha256"] = wasmSha;
+    const wbStatus = makeStubEl("span");
+    wbStatus.id = "wb-wasm-status";
+    const wbDoc = {
+      readyState: "complete",
+      documentElement: makeStubEl("html"),
+      body: makeStubEl("body"),
+      createElement: (tag) => makeStubEl(tag),
+      createElementNS: (_ns, tag) => makeStubEl(tag),
+      createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+      getElementById: (id) => (id === "workbench-root" ? wbRoot : id === "wb-wasm-status" ? wbStatus : findById(wbRoot, id)),
+      addEventListener() {},
+    };
+    const wbWin = {
+      location: { hash: "#inspect", href: "https://metrologymaven.io/guide/workbench/#inspect" },
+      history: { replaceState() {} },
+      devicePixelRatio: 1,
+      addEventListener() {},
+      setTimeout,
+      clearTimeout,
+      getComputedStyle: () => ({ getPropertyValue: () => "#222222" }),
+      crypto: { subtle: { digest: async (_a, b) => new Uint8Array(cryptoMod.createHash("sha256").update(Buffer.from(b)).digest()).buffer } },
+    };
+    const wbCtx = {
+      window: wbWin,
+      document: wbDoc,
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength) }),
+      WebAssembly,
+      crypto: wbWin.crypto,
+      getComputedStyle: wbWin.getComputedStyle,
+      requestAnimationFrame: (fn) => setTimeout(fn, 0),
+      TextEncoder,
+      TextDecoder,
+      Uint8Array,
+      Uint16Array,
+      Uint32Array,
+      Int32Array,
+      Float32Array,
+      Float64Array,
+      DataView,
+      ArrayBuffer,
+      Map,
+      WeakMap,
+      Set,
+      Promise,
+      FileReader: class StubFileReader {
+        readAsText(file) {
+          if (file && typeof file._startRead === "function") {
+            file._startRead(this);
+          } else {
+            this.result = file && file._text != null ? file._text : "";
+            if (typeof this.onload === "function") this.onload();
+          }
+        }
+      },
+      URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} },
+      Blob,
+      Math,
+      Number,
+      String,
+      Array,
+      Object,
+      JSON,
+      Date,
+      RegExp,
+      Error,
+      btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+      atob: (s) => Buffer.from(s, "base64").toString("binary"),
+      console,
+      setTimeout,
+      clearTimeout,
+      performance: { now: () => Date.now() },
+      navigator: {},
+    };
+    vm.runInNewContext(fs.readFileSync("site/src/workbench.js", "utf8"), wbCtx);
+    for (let wait = 0; wait < 200 && !findById(wbRoot, "wb-panel-verify"); wait++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const findAll = (node, pred, acc = []) => {
+      if (!node) return acc;
+      if (pred(node)) acc.push(node);
+      for (const ch of node.children || []) findAll(ch, pred, acc);
+      return acc;
+    };
+    const textOf = (node) => {
+      if (!node) return "";
+      let s = node.textContent || "";
+      for (const ch of node.children || []) s += " " + textOf(ch);
+      return s;
+    };
+    const inspPanel = findById(wbRoot, "wb-panel-inspect");
+    const verPanel = findById(wbRoot, "wb-panel-verify");
+    assert(inspPanel && verPanel, "workbench.js failed to mount inspect & verify panels: " + wbStatus.textContent);
+    const dlBar = findAll(inspPanel, (n) => n.className === "wb-downloads")[0];
+    const customTa = findAll(inspPanel, (n) => n.tagName === "TEXTAREA")[0];
+    const runPastedBtn = findAll(inspPanel, (n) => n.tagName === "BUTTON" && n.textContent === "Run on Pasted Points")[0];
+    const verVerdict = findAll(verPanel, (n) => String(n.className || "").startsWith("wb-verdict"))[0];
+    const verMembers = findAll(verPanel, (n) => n.className === "tbl")[0];
+    const verFileInp = findAll(verPanel, (n) => n.tagName === "INPUT" && n.attrs.type === "file")[0];
+    const loadSampleBtn = () => findAll(verPanel, (n) => n.tagName === "BUTTON" && n.textContent === "Load Sample Aerospace Package")[0];
+    const dlZipBtn = () => findAll(verPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes(".zip"))[0];
+
+    // Capture a valid sample ZIP before testing invalidation paths.
+    wbWin.MMWorkbench.activate("verify", true);
+    assert(textOf(verVerdict).includes("PACKAGE INTACT"), "initial verify tab must show PACKAGE INTACT");
+    assert(findAll(verMembers, (n) => n.tagName === "TR").length >= 7, "verify member table must list package members");
+    assert(dlBar.children.length >= 4, "valid inspect must render download buttons");
+
+    // 7h-1. Pasting 1 row (< 6) clears downloads, tables, AND Verify tab's PACKAGE INTACT / members!
+    customTa.value = "50, 40, -5";
+    runPastedBtn.click();
+    assert.strictEqual(dlBar.children.length, 0, "1-row paste failure must clear Tab 1 download buttons");
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "1-row paste failure must clear stale Verify verdict");
+    assert.strictEqual(findAll(verMembers, (n) => n.tagName === "TR").length, 0, "1-row paste failure must clear Verify member table");
+    assert.strictEqual(dlZipBtn().disabled, true, "Verify download zip button must be disabled after inspect invalidation");
+
+    // Recover cleanly via Load Sample Aerospace Package (must reset stale customBorePts too!).
+    loadSampleBtn().click();
+    assert(textOf(verVerdict).includes("PACKAGE INTACT"), "Load Sample button must recover after failed paste");
+
+    const verTabBtn = findById(wbRoot, "wb-tab-verify");
+    const housingBtn = findAll(inspPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Bearing Housing"))[0];
+    const manifoldBtn = findAll(inspPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Aerospace Manifold"))[0];
+    const tamperBtn = () => findAll(verPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Simulate 1-Byte Tamper"))[0];
+    assert(verTabBtn && housingBtn && manifoldBtn, "missing preset/verify tab buttons");
+
+    // 7h-2. Malformed first-row measurements (`61,4O,-5`, `61,NaN,-5`, `;1;2;3`), swapped/wrong-unit
+    //       headers, AND mixed decimal-comma + semicolon delimiters (`60,40;-5,00;40,00`) MUST fail closed!
+    const valid48 = [];
+    for (const z of [-5, -15, -25]) {
+      for (let k = 0; k < 16; k++) {
+        const th = (k * Math.PI * 2) / 16;
+        valid48.push(`${(50 + 10 * Math.cos(th)).toFixed(5)}, ${(40 + 10 * Math.sin(th)).toFixed(5)}, ${z}`);
+      }
+    }
+    for (const badRow of ["61,4O,-5", "61,NaN,-5", ";1;2;3", "Y (mm),X (mm),Z (mm)", "X (in),Y (in),Z (in)", "R,G,B"]) {
+      manifoldBtn.click();
+      verTabBtn.click();
+      customTa.value = [badRow].concat(valid48).join("\n");
+      runPastedBtn.click();
+      assert.strictEqual(dlBar.children.length, 0, `malformed/unsupported header or row ${badRow} must fail closed and clear downloads`);
+      assert(!textOf(verVerdict).includes("PACKAGE INTACT"), `malformed/unsupported header or row ${badRow} must clear Verify tab`);
+    }
+    // Mixed semicolon + decimal-comma CSV MUST fail closed on BOTH workbench.js AND workbench-webgpu.js!
+    const decCommaText = "X (mm);Y (mm);Z (mm)\n" + Array.from({ length: 8 }, () => "60,40;-5,00;40,00").join("\n");
+    manifoldBtn.click();
+    customTa.value = decCommaText;
+    runPastedBtn.click();
+    assert.strictEqual(dlBar.children.length, 0, "mixed decimal-comma + semicolon CSV must fail closed in workbench.js");
+    const pDecCommaGpu = gpuMod.parseGeometryFile("eu_comma.csv", Buffer.from(decCommaText, "utf8"));
+    assert.strictEqual(pDecCommaGpu.ok, false, "mixed decimal-comma + semicolon CSV must fail closed in workbench-webgpu.js");
+
+    // Also verify workbench-webgpu.js rejects swapped Y,X,Z, R,G,B, mixed units, and inconsistent column counts.
+    for (const badGpuHdr of [
+      "Y (mm),X (mm),Z (mm)\n1,2,3\n",
+      "R,G,B\n1,2,3\n",
+      "X (mm),Y (in),Z (mm)\n1,2,3\n",
+      "X (mm),Y (mm),Z (mm)\n1,2,3,4\n",
+    ]) {
+      const pBad = gpuMod.parseGeometryFile("bad.csv", Buffer.from(badGpuHdr, "utf8"));
+      assert.strictEqual(pBad.ok, false, "workbench-webgpu.js must reject unsupported/inconsistent CSV: " + badGpuHdr.trim());
+    }
+    const pInHdr = gpuMod.parseGeometryFile("in_pts.csv", Buffer.from("X (in),Y (in),Z (in)\n1,2,3\n", "utf8"));
+    assert.strictEqual(pInHdr.ok, true);
+    assert.strictEqual(pInHdr.headerUnit, "in");
+
+    manifoldBtn.click();
+    customTa.value = ["X (mm), Y (mm), Z (mm)"].concat(valid48).join("\n");
+    runPastedBtn.click();
+    assert(dlBar.children.length >= 4, "explicit ordered X,Y,Z (mm) header row must be accepted");
+
+    // 7h-2a. Adjusting Position Tol slider MUST preserve loaded custom points (never silently swap back to synthetic)
+    //        AND preserve rejected custom-input state until explicit Clear / preset / valid paste!
+    //        AND Simulate Tamper MUST stay disabled when no package exists (never resetting Tab 1!).
+    const shifted48 = [];
+    for (const z of [-5, -15, -25]) {
+      for (let k = 0; k < 16; k++) {
+        const th = (k * Math.PI * 2) / 16;
+        shifted48.push(`${(50.5 + 10 * Math.cos(th)).toFixed(5)}, ${(40 + 10 * Math.sin(th)).toFixed(5)}, ${z}`);
+      }
+    }
+    const inspVerdict = findAll(inspPanel, (n) => String(n.className || "").startsWith("wb-verdict"))[0];
+    const posTolSlider = findAll(inspPanel, (n) => n.tagName === "INPUT" && n.attrs["aria-label"] === "Position Tol")[0];
+    assert(inspVerdict && posTolSlider, "missing inspect verdict or Position Tol slider");
+    customTa.value = shifted48.join("\n");
+    runPastedBtn.click();
+    assert(textOf(inspVerdict).includes("NONCONFORMS"), "0.5 mm shifted custom bore must NONCONFORMS");
+    posTolSlider.value = "0.045";
+    for (const fn of (posTolSlider.listeners.input || [])) fn({ target: posTolSlider });
+    assert(textOf(inspVerdict).includes("NONCONFORMS"), "tightening Position Tol slider must preserve shifted custom points (never revert to synthetic CONFORMS)");
+
+    customTa.value = valid48.concat(["50, malformed_y, -15"]).join("\n");
+    runPastedBtn.click();
+    assert.strictEqual(dlBar.children.length, 0, "48 valid + 1 malformed row must fail closed and clear downloads");
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "malformed row must clear Verify tab");
+    assert.strictEqual(tamperBtn().disabled, true, "Simulate Tamper MUST be disabled when no package exists");
+    tamperBtn().click();
+    assert.strictEqual(dlBar.children.length, 0, "Simulate Tamper on empty Verify state MUST NOT restore Tab 1 downloads or CONFORMS");
+    posTolSlider.value = "0.040";
+    for (const fn of (posTolSlider.listeners.input || [])) fn({ target: posTolSlider });
+    assert.strictEqual(dlBar.children.length, 0, "adjusting Position Tol after rejected paste must keep rejected state");
+
+    // 7h-2b. Ordinary tab navigation (clicking Tab 4 button WITHOUT forceRun) MUST re-verify when
+    //        active package changes from Preset A to Preset B, AND after recovery from a failed inspect!
+    manifoldBtn.click();
+    verTabBtn.click();
+    assert(textOf(verVerdict).includes("MM-BRKT-001"), "Verify tab must show MM-BRKT-001 initially");
+    housingBtn.click();
+    verTabBtn.click();
+    assert(
+      textOf(verVerdict).includes("BH-4402-B") && !textOf(verVerdict).includes("MM-BRKT-001"),
+      "ordinary Tab 4 click after inspecting Preset B must update Verify view to BH-4402-B, got: " + textOf(verVerdict)
+    );
+    customTa.value = "50, 40, -5";
+    runPastedBtn.click();
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "failed paste clears Verify tab");
+    housingBtn.click();
+    verTabBtn.click();
+    assert(
+      textOf(verVerdict).includes("PACKAGE INTACT") && textOf(verVerdict).includes("BH-4402-B"),
+      "ordinary Tab 4 click after recovering from failed inspect must show BH-4402-B intact"
+    );
+
+    // 7h-2c. Immutable Inspect handoff + Batch FAI ownership & failure clearing + async upload race & empty-ZIP clearing!
+    const pkgABytes = wb.base64ToBytes(wb.runKernelWasm(mod, { op: "workbench.inspect_part", params: { preset: "manifold_pass" } }).response.result.package_zip_base64);
+    const pkgBBytes = wb.base64ToBytes(wb.runKernelWasm(mod, { op: "workbench.inspect_part", params: { preset: "housing_fail_pos" } }).response.result.package_zip_base64);
+    manifoldBtn.click();
+    // Upload B in Tab 4, then click A's Verify button in Tab 1 -> MUST verify A (MM-BRKT-001), NOT B!
+    verFileInp.files = [{ name: "uploaded-B.zip", size: pkgBBytes.length, arrayBuffer: async () => pkgBBytes.buffer.slice(pkgBBytes.byteOffset, pkgBBytes.byteOffset + pkgBBytes.byteLength) }];
+    verFileInp.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 25));
+    assert(textOf(verVerdict).includes("uploaded-B.zip"), "uploaded B must verify");
+    const verifyFromInspectBtn = findAll(dlBar, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Verify & Tamper-Test"))[0];
+    verifyFromInspectBtn.click();
+    assert(textOf(verVerdict).includes("MM-BRKT-001"), "clicking Inspect A's Verify button after uploading B must re-activate and verify A");
+
+    // Slow upload A superseded by fast upload B must NOT overwrite B when A resolves!
+    let releaseSlowUpload;
+    const slowGate = new Promise((res) => { releaseSlowUpload = res; });
+    verFileInp.files = [{ name: "slow-A.zip", size: pkgABytes.length, arrayBuffer: async () => { await slowGate; return pkgABytes.buffer.slice(pkgABytes.byteOffset, pkgABytes.byteOffset + pkgABytes.byteLength); } }];
+    verFileInp.listeners.change[0]();
+    verFileInp.files = [{ name: "fast-B.zip", size: pkgBBytes.length, arrayBuffer: async () => pkgBBytes.buffer.slice(pkgBBytes.byteOffset, pkgBBytes.byteOffset + pkgBBytes.byteLength) }];
+    verFileInp.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 25));
+    assert(textOf(verVerdict).includes("fast-B.zip"), "fast upload B must verify");
+    releaseSlowUpload();
+    await new Promise((r) => setTimeout(r, 25));
+    assert(textOf(verVerdict).includes("fast-B.zip") && !textOf(verVerdict).includes("slow-A.zip"), "superseded slow upload A must NEVER overwrite fast upload B");
+
+    // Uploading an empty 0-byte ZIP must clear previous table rows & CSV AND disable Simulate Tamper!
+    verFileInp.files = [{ name: "empty.zip", size: 0, arrayBuffer: async () => new ArrayBuffer(0) }];
+    verFileInp.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 25));
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "empty ZIP must fail cleanly");
+    assert.strictEqual(findAll(verMembers, (n) => n.tagName === "TR").length, 0, "empty ZIP must clear prior member table rows");
+    assert.strictEqual(tamperBtn().disabled, true, "empty ZIP must disable Simulate Tamper");
+
+    // Batch FAI package verified in Tab 4 survives a rejected Tab 1 inspect, AND a failed Batch FAI
+    // evaluation disables deliverables & clears its FAI-owned Verify state!
+    vm.runInNewContext(fs.readFileSync("site/src/workbench-dev.js", "utf8"), wbCtx);
+    wbWin.MMWorkbench.activate("fai", true);
+    const faiPanel = findById(wbRoot, "wb-panel-fai");
+    const faiVerifyBtn = findAll(faiPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Verify FAI .zip"))[0];
+    const faiCsvTa = findAll(faiPanel, (n) => n.tagName === "TEXTAREA")[0];
+    const faiRunBtn = findAll(faiPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Evaluate Batch"))[0];
+    const faiPnInp = findById(faiPanel, "wb-fai-pn");
+    const faiSnInp = findById(faiPanel, "wb-fai-sn");
+    const faiFileInp = findById(faiPanel, "wb-fai-file");
+    const faiMedPresetBtn = findAll(faiPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Medical"))[0];
+    assert(faiVerifyBtn && faiCsvTa && faiRunBtn && faiPnInp && faiSnInp && faiFileInp && faiMedPresetBtn, "missing Batch FAI controls");
+    faiVerifyBtn.click();
+    assert(textOf(verVerdict).includes("PACKAGE INTACT") && textOf(verVerdict).includes("-fai-package.zip"), "Batch FAI package must verify in Tab 4");
+    customTa.value = "50, 40, -5";
+    runPastedBtn.click();
+    assert(textOf(verVerdict).includes("PACKAGE INTACT") && textOf(verVerdict).includes("-fai-package.zip"), "rejected Tab 1 inspect must NEVER wipe an independently verified Batch FAI package");
+    faiCsvTa.value = "1,Bad Bore,20.0,19.98,20.02,not_a_number,1.0";
+    faiRunBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "failed Batch FAI evaluation must disable Verify FAI button");
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "failed Batch FAI evaluation must clear its FAI-owned Verify tab state");
+
+    // 7h-2c-ii. Empty custom CSV & zero-byte CSV import MUST NOT silently fall back to synthetic preset!
+    faiMedPresetBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, false, "Medical preset must succeed");
+    faiPnInp.value = "CUST-PART-99";
+    faiSnInp.value = "SN-999";
+    faiCsvTa.value = "   \n  ";
+    faiRunBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "empty custom CSV must fail closed and disable deliverables (zero preset fallback)");
+    faiMedPresetBtn.click();
+    faiFileInp.files = [{ name: "empty.csv", size: 0, _text: "" }];
+    faiFileInp.listeners.change[0]();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "zero-byte CSV import must fail closed and disable deliverables");
+
+    // 7h-2c-iii. Delayed FileReader import superseded by a newer invalid eval MUST NOT resurrect old rows under NEW-PART!
+    //            And FileReader.onerror MUST invalidate previous deliverables!
+    faiMedPresetBtn.click();
+    let finishDelayedFaiReader = null;
+    faiPnInp.value = "OLD-PART";
+    faiSnInp.value = "OLD-SN";
+    faiFileInp.files = [{
+      name: "old.csv",
+      size: 64,
+      _startRead(r) {
+        finishDelayedFaiReader = () => {
+          r.result = "1,OLD-DIAMETER,20.0,19.98,20.02,20.001,1.0";
+          r.onload();
+        };
+      },
+    }];
+    faiFileInp.listeners.change[0]();
+    faiPnInp.value = "NEW-PART";
+    faiSnInp.value = "NEW-SN";
+    faiCsvTa.value = "1,BAD-ROW,20.0,19.98,20.02,not_num,1.0";
+    faiRunBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "invalid NEW-PART eval must disable deliverables");
+    finishDelayedFaiReader();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "superseded delayed FAI CSV import MUST NOT resurrect deliverables under NEW-PART");
+    faiMedPresetBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, false);
+    faiFileInp.files = [{ name: "err.csv", size: 32, _startRead(r) { r.onerror(); } }];
+    faiFileInp.listeners.change[0]();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "FileReader onerror must clear and disable previous FAI deliverables");
+    assert.strictEqual(faiCsvTa.value, "", "FileReader onerror must clear textarea so Evaluate cannot resurrect prior rows");
+    faiRunBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "clicking Evaluate after failed import must stay disabled (never resurrect prior preset)");
+
+    // Pending import clears textarea & blocks Evaluate AND decision-rule clicks until import finishes!
+    faiMedPresetBtn.click();
+    let finishPendingNonconform = null;
+    faiPnInp.value = "PEND-PART";
+    faiSnInp.value = "PEND-SN";
+    faiFileInp.files = [{
+      name: "pending-fail.csv",
+      size: 64,
+      _startRead(r) {
+        finishPendingNonconform = () => {
+          r.result = "1,Bore,10.000,9.990,10.010,10.500,1.0";
+          r.onload();
+        };
+      },
+    }];
+    faiFileInp.listeners.change[0]();
+    assert.strictEqual(faiCsvTa.value, "", "pending import must clear textarea immediately");
+    assert.strictEqual(faiVerifyBtn.disabled, true, "pending import must disable deliverables immediately");
+    const simpleAccBtn = findAll(faiPanel, (n) => n.tagName === "BUTTON" && String(n.textContent || "").includes("Simple Acceptance"))[0];
+    assert(simpleAccBtn, "missing Simple Acceptance button");
+    simpleAccBtn.click();
+    assert.strictEqual(faiVerifyBtn.disabled, true, "decision rule click during pending import must stay blocked");
+    finishPendingNonconform();
+    assert.strictEqual(faiVerifyBtn.disabled, false, "completed nonconforming import should finish evaluating");
+    const faiVerdictEl = findAll(faiPanel, (n) => String(n.className || "").startsWith("wb-verdict"))[0];
+    assert(textOf(faiVerdictEl).includes("NONCONFORMS"), "pending nonconforming CSV must evaluate as NONCONFORMS");
+
+    // 7h-2c-iv. Editing textarea CSV and clicking Simple Acceptance MUST evaluate the edited CSV (never stale values)!
+    faiCsvTa.value = "1,Bore,10.000,9.990,10.010,10.001,1.0";
+    faiRunBtn.click();
+    assert(textOf(faiVerdictEl).includes("CONFORMS"), "in-spec 10.001 row must CONFORMS");
+    faiCsvTa.value = "1,Bore,10.000,9.990,10.010,10.500,1.0";
+    simpleAccBtn.click();
+    assert(textOf(faiVerdictEl).includes("NONCONFORMS"), "clicking Simple Acceptance after editing CSV to 10.500 MUST evaluate live CSV as NONCONFORMS");
+
+    // 7h-2d. Tab 2 Scan async upload race: delayed valid scan must NOT overwrite newer rejected/defective scan,
+    //        and rejection clears stale charts & digest!
+    wbWin.MMWorkbench.activate("scan", true);
+    const scanPanel = findById(wbRoot, "wb-panel-scan");
+    const scanFileInputs = findAll(scanPanel, (n) => n.tagName === "INPUT" && n.attrs.type === "file");
+    const tab2ScanInp = scanFileInputs[1];
+    const tab2Digest = findAll(scanPanel, (n) => String(n.className || "").includes("lab-digest"))[0];
+    assert(tab2ScanInp && tab2Digest, "missing Tab 2 scan upload input or digest");
+    let releaseSlowScan;
+    const slowScanGate = new Promise((res) => { releaseSlowScan = res; });
+    const goodScanTxt = goodPts.map((p) => p.join(" ")).join("\n");
+    tab2ScanInp.files = [{ name: "slow-good.xyz", size: goodScanTxt.length, text: async () => { await slowScanGate; return goodScanTxt; } }];
+    tab2ScanInp.listeners.change[0]();
+    const badUnitTxt = "X (in),Y (in),Z (in)\n" + goodPts.map((p) => p.join(",")).join("\n");
+    tab2ScanInp.files = [{ name: "fast-bad-unit.csv", size: badUnitTxt.length, text: async () => badUnitTxt }];
+    tab2ScanInp.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(tab2Digest.textContent, "", "rejected Tab 2 scan must clear stale digest");
+    releaseSlowScan();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(tab2Digest.textContent, "", "superseded delayed Tab 2 scan MUST NOT overwrite newer rejected scan");
+
+    // 7h-3. Real kernel rejection on 48 alternating-radius (7 mm / 13 mm) bore points clears downloads & Verify tab,
+    //       and activating Verify tab does NOT resurrect the stale package.
+    manifoldBtn.click();
+    verTabBtn.click();
+    const bad48 = [];
+    for (const z of [-5, -15, -25]) {
+      for (let k = 0; k < 16; k++) {
+        const th = (k * Math.PI * 2) / 16;
+        const r = k % 2 === 0 ? 7.0 : 13.0;
+        bad48.push(`${(50 + r * Math.cos(th)).toFixed(5)}, ${(40 + r * Math.sin(th)).toFixed(5)}, ${z}`);
+      }
+    }
+    customTa.value = bad48.join("\n");
+    runPastedBtn.click();
+    assert.strictEqual(dlBar.children.length, 0, "flagged alternating-radius bore must clear Tab 1 downloads");
+    wbWin.MMWorkbench.activate("verify", true);
+    assert(!textOf(verVerdict).includes("PACKAGE INTACT"), "switching to Verify after rejected inspect must NOT show stale PACKAGE INTACT");
+
+    // 7h-4. User-uploaded ZIP with the EXACT SAME FILENAME as the preset package MUST survive a later Tab 1 failure!
+    const freshPkgB64 = wb.runKernelWasm(mod, { op: "workbench.inspect_part", params: { preset: "manifold_pass" } }).response.result.package_zip_base64;
+    const freshPkgBytes = wb.base64ToBytes(freshPkgB64);
+    verFileInp.files = [{
+      name: "MM-BRKT-001-SN-2026-0001-package.zip",
+      size: freshPkgBytes.length,
+      arrayBuffer: async () => freshPkgBytes.buffer.slice(freshPkgBytes.byteOffset, freshPkgBytes.byteOffset + freshPkgBytes.byteLength),
+    }];
+    verFileInp.listeners.change[0]();
+    await new Promise((r) => setTimeout(r, 25));
+    assert(textOf(verVerdict).includes("PACKAGE INTACT"), "uploaded same-filename ZIP must verify intact, got: " + textOf(verVerdict));
+    customTa.value = bad48.join("\n");
+    runPastedBtn.click();
+    assert(textOf(verVerdict).includes("PACKAGE INTACT"), "rejected Tab 1 inspect must NEVER wipe a user-uploaded ZIP even with same filename");
+    assert.strictEqual(dlZipBtn().disabled, false, "uploaded ZIP download button must remain enabled");
+
+    // 7h-5. Behavioral DOM test of workbench-gdt.js on inclusive RFS boundary with Datum B MMB violation.
+    let gdtTabs = [];
+    const origRegister = wbWin.MMWorkbench.registerTab;
+    wbWin.MMWorkbench.registerTab = (spec) => { gdtTabs.push(spec); origRegister(spec); };
+    vm.runInNewContext(fs.readFileSync("site/src/workbench-gdt.js", "utf8"), wbCtx);
+    const fcfSpec = gdtTabs.find((t) => t.id === "fcf");
+    assert(fcfSpec, "workbench-gdt.js failed to register fcf tab");
+    const inclGdt = wb.runKernelWasm(mod, {
+      op: "workbench.gdt_fcf",
+      params: { feature_kind: "hole", modifier: "RFS", actual_dia_mm: 10.0, geo_tol_mm: 0.120, dx_mm: 0.048, dy_mm: 0.036, datum_b_modifier: "MMB", datum_b_mmc_mm: 20.0, datum_b_actual_mm: 19.98 },
+    }).response;
+    assert.strictEqual(inclGdt.ok, true);
+    assert.strictEqual(inclGdt.result.position_conforms, true, "inclusive RFS boundary must report position_conforms=true");
+    assert.strictEqual(inclGdt.result.overall_conforms, false, "Datum B MMB violation must fail overall_conforms");
+    const fcfPanel = findById(wbRoot, "wb-panel-fcf");
+    const fcfSelects = findAll(fcfPanel, (n) => n.tagName === "SELECT");
+    const findCtrlByAria = (arr, sub) => arr.find((n) => String(n.attrs["aria-label"] || "").toLowerCase().includes(sub));
+    const modSel = findCtrlByAria(fcfSelects, "material condition");
+    const dbModSel = findCtrlByAria(fcfSelects, "datum b");
+    const diaInp = findById(fcfPanel, "wb-fcf-dia");
+    const tolInp = findById(fcfPanel, "wb-fcf-tol");
+    const dxInp = findById(fcfPanel, "wb-fcf-dx");
+    const dyInp = findById(fcfPanel, "wb-fcf-dy");
+    const dbActInp = findById(fcfPanel, "wb-fcf-db");
+    assert(modSel && dbModSel && diaInp && tolInp && dxInp && dyInp && dbActInp, "missing expected FCF DOM controls");
+    const setAndFire = (ctrl, val, evName) => {
+      ctrl.value = String(val);
+      for (const fn of (ctrl.listeners[evName] || [])) fn({ target: ctrl });
+    };
+    setAndFire(modSel, "RFS", "change");
+    setAndFire(dbModSel, "MMB", "change");
+    setAndFire(diaInp, "10.0", "input");
+    setAndFire(tolInp, "0.120", "input");
+    setAndFire(dxInp, "0.048", "input");
+    setAndFire(dyInp, "0.036", "input");
+    setAndFire(dbActInp, "19.98", "input");
+    const fcfText = textOf(fcfPanel);
+    assert(fcfText.includes("NONCONFORMS — DATUM B VIOLATES MMB"), "FCF UI must display Datum B MMB failure on inclusive RFS pass, got: " + fcfText.slice(0, 300));
+    console.log("W1-M2 studio ingest, f64 precision, privacy, offline 3D HTML share, and full Studio+Inspect+Verify+FCF behavioral checks ok");
   })().catch((e) => { console.error(e); process.exit(1); });
 } else {
   console.log("W1-M2 studio ingest, f64 precision, privacy, and offline 3D HTML share checks ok");
 }
 """
-        mproc = subprocess.run([node, "-e", w1m2_js], cwd=ROOT, capture_output=True, text=True, check=False)
+        mproc = subprocess.run([node], input=w1m2_js, cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(mproc.returncode, 0, mproc.stdout + mproc.stderr)
 
 

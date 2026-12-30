@@ -36,6 +36,7 @@ pub(super) struct Draw {
     pub caps: Vec<Vec<Batch>>,
     pub stats: ShadeStats,
     pub points: u64,
+    pub points_total: u64,
     pub transparent: bool,
 }
 fn vector(p: Point, w: f32) -> [f32; 4] {
@@ -95,7 +96,14 @@ pub(super) fn prepare(
     studio_ggx: bool,
     edges: &mut EdgeCache,
 ) -> Result<Draw, HeadlessError> {
-    let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
+    let mut draw = Draw {
+        batches: vec![],
+        caps: vec![],
+        stats: ShadeStats::default(),
+        points: 0,
+        points_total: 0,
+        transparent: false,
+    };
     for mesh in &scene.meshes {
         draw.stats.tri_total += mesh.triangles.len() as u64;
         let alpha = opacity(view, mesh.entity);
@@ -239,6 +247,7 @@ pub(super) fn prepare(
         }
     }
     for (entity, points) in &scene.points {
+        draw.points_total = draw.points_total.saturating_add(points.len() as u64);
         let alpha = opacity(view, *entity);
         if alpha == 0. {
             continue;

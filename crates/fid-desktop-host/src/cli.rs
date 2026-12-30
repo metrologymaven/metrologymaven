@@ -332,9 +332,26 @@ fn cmd_inspect(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError>
 
     let out_dir = out_dir.ok_or_else(|| DesktopError::Usage("--out <dir> is required for inspect".to_string()))?;
     let mut session = DesktopSession::new()?;
+    run_inspect_with_session(&mut session, input_path.as_deref(), unit, theme, scale_pct, cfg, &out_dir, json, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inspect_with_session(
+    session: &mut DesktopSession,
+    input_path: Option<&Path>,
+    unit: Option<LengthUnit>,
+    theme: ThemeId,
+    scale_pct: u8,
+    cfg: ViewportRenderConfig,
+    out_dir: &Path,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), DesktopError> {
+    // Enforce fail-closed machine screenshot policy before rendering or writing any artifacts.
+    session.check_capture_allowed(MediaKind::Screenshot)?;
     session.set_theme(theme);
     session.set_scale_pct(scale_pct)?;
-    if let Some(p) = &input_path {
+    if let Some(p) = input_path {
         let resolved_unit = unit.unwrap_or_else(|| default_unit_for_path(p));
         session.load_file(p, resolved_unit)?;
     }
@@ -452,12 +469,26 @@ fn cmd_render(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> 
     let out_file =
         out_file.ok_or_else(|| DesktopError::Usage("--out <file.png> is required for render".to_string()))?;
     let mut session = DesktopSession::new()?;
-    if let Some(p) = &input_path {
+    run_render_with_session(&mut session, input_path.as_deref(), unit, cfg, &out_file, json, out)
+}
+
+fn run_render_with_session(
+    session: &mut DesktopSession,
+    input_path: Option<&Path>,
+    unit: Option<LengthUnit>,
+    cfg: ViewportRenderConfig,
+    out_file: &Path,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<(), DesktopError> {
+    // Enforce fail-closed machine screenshot policy before rendering or writing PNG output.
+    session.check_capture_allowed(MediaKind::Screenshot)?;
+    if let Some(p) = input_path {
         let resolved_unit = unit.unwrap_or_else(|| default_unit_for_path(p));
         session.load_file(p, resolved_unit)?;
     }
     let vp = session.render_3d(cfg)?;
-    write_regular_file(&out_file, &vp.png_bytes)?;
+    write_regular_file(out_file, &vp.png_bytes)?;
 
     if json {
         let mut obj = BTreeMap::new();
@@ -917,4 +948,193 @@ fn default_repo_root() -> Result<PathBuf, DesktopError> {
     Err(DesktopError::Usage(
         "cannot locate design/tokens directory from current working directory; pass --repo-root <dir>".to_string(),
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::window::{WindowAction, WindowConfig, WindowSessionState};
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct TempGuard(PathBuf);
+
+    impl TempGuard {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU32 = AtomicU32::new(0);
+            let id = SEQ.fetch_add(1, Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!("fid-desktop-cli-cap-{tag}-{}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn forbidden_machine_policy_blocks_window_and_cli_render_and_inspect_with_zero_files() {
+        let dir = TempGuard::new("forbid-all");
+        let user_settings = dir.0.join("user-settings.json");
+        let machine_settings = dir.0.join("machine-settings.json");
+        fs::write(&machine_settings, r#"{"format":"fid-settings/1","values":{"capture.screenshots":"forbidden"}}"#)
+            .expect("write machine settings");
+
+        // 1. WindowAction::CaptureScreenshot fails closed with zero file created.
+        let cfg = WindowConfig {
+            width: 320,
+            height: 240,
+            force_software: true,
+            screenshot_dir: dir.0.clone(),
+            ..WindowConfig::default()
+        };
+        let mut win = WindowSessionState::new(cfg).expect("window state");
+        win.session_mut().set_capture_policy_paths(user_settings.clone(), machine_settings.clone());
+        let win_png = dir.0.join("window-blocked.png");
+        let err = win
+            .apply_action(WindowAction::CaptureScreenshot { out_path: Some(win_png.clone()) })
+            .expect_err("CaptureScreenshot must fail closed when forbidden");
+        assert!(matches!(err, DesktopError::Capture(_)));
+        assert!(!win_png.exists(), "window screenshot must not write any file when forbidden");
+
+        // 2. CLI `render` fails closed before writing any PNG.
+        let mut render_session = DesktopSession::new().expect("session");
+        render_session.set_capture_policy_paths(user_settings.clone(), machine_settings.clone());
+        let render_png = dir.0.join("render-blocked.png");
+        let mut out = Vec::new();
+        let err = run_render_with_session(
+            &mut render_session,
+            None,
+            None,
+            ViewportRenderConfig { width: 160, height: 120, force_software: true, ..ViewportRenderConfig::default() },
+            &render_png,
+            true,
+            &mut out,
+        )
+        .expect_err("CLI render must fail closed when capture.screenshots=forbidden");
+        assert!(matches!(err, DesktopError::Capture(_)));
+        assert!(!render_png.exists(), "CLI render must not write PNG when forbidden");
+
+        // 3. CLI `inspect` fails closed before writing any partial outputs (records/csv/zip/pngs).
+        let mut inspect_session = DesktopSession::new().expect("session");
+        inspect_session.set_capture_policy_paths(user_settings.clone(), machine_settings.clone());
+        let inspect_dir = dir.0.join("inspect-blocked");
+        let mut out2 = Vec::new();
+        let err = run_inspect_with_session(
+            &mut inspect_session,
+            None,
+            None,
+            ThemeId::Dark,
+            100,
+            ViewportRenderConfig { width: 160, height: 120, force_software: true, ..ViewportRenderConfig::default() },
+            &inspect_dir,
+            true,
+            &mut out2,
+        )
+        .expect_err("CLI inspect must fail closed when capture.screenshots=forbidden");
+        assert!(matches!(err, DesktopError::Capture(_)));
+        assert!(!inspect_dir.exists(), "CLI inspect must write zero partial artifacts when forbidden");
+
+        // 4. Corrupted machine settings JSON also fails closed.
+        fs::write(&machine_settings, b"{corrupt").expect("write corrupt settings");
+        assert!(inspect_session.check_capture_allowed(MediaKind::Screenshot).is_err());
+
+        // 5. Missing, relative, or UNC Windows `%ProgramData%` fail closed on every OS, and an
+        //    absent explicit machine settings file resolves cleanly to Allow default.
+        let policy_no_root = DesktopSession::capture_policy_from_env_for_test("windows", |_| None, None);
+        assert!(!policy_no_root.check(MediaKind::Screenshot).is_allowed());
+
+        let policy_rel = DesktopSession::capture_policy_from_env_for_test(
+            "windows",
+            |k| (k == "ProgramData").then(|| std::ffi::OsString::from("relative\\pd")),
+            None,
+        );
+        assert!(!policy_rel.check(MediaKind::Screenshot).is_allowed());
+
+        let policy_unc = DesktopSession::capture_policy_from_env_for_test(
+            "windows",
+            |k| (k == "ProgramData").then(|| std::ffi::OsString::from(r"\\evil\share")),
+            None,
+        );
+        assert!(!policy_unc.check(MediaKind::Screenshot).is_allowed());
+
+        let absent_machine = dir.0.join("absent-machine").join("settings.json");
+        let policy_absent_explicit = DesktopSession::capture_policy_from_paths(user_settings.clone(), absent_machine);
+        assert!(policy_absent_explicit.check(MediaKind::Screenshot).is_allowed());
+
+        // 6. Registry ProfileList parser supports default & relocated ProgramData and rejects spoofs.
+        let reg_default = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\r\n    ProgramData    REG_EXPAND_SZ    %SystemDrive%\\ProgramData\r\n";
+        assert_eq!(
+            DesktopSession::parse_windows_profilelist_program_data_for_test(reg_default, "C:"),
+            Some(PathBuf::from(r"C:\ProgramData"))
+        );
+        let reg_relocated = "    ProgramData    REG_SZ    D:\\EnterpriseData\n";
+        assert_eq!(
+            DesktopSession::parse_windows_profilelist_program_data_for_test(reg_relocated, "C:"),
+            Some(PathBuf::from(r"D:\EnterpriseData"))
+        );
+        for bad_reg in [
+            "    ProgramData    REG_EXPAND_SZ    %CUSTOM%\\ProgramData\n",
+            "    ProgramData    REG_SZ    \\\\server\\share\\ProgramData\n",
+            "    ProgramData    REG_SZ    relative\\ProgramData\n",
+            "    ProgramData    REG_SZ    C:\\ProgramData\\..\\evil\n",
+        ] {
+            assert_eq!(
+                DesktopSession::parse_windows_profilelist_program_data_for_test(bad_reg, "C:"),
+                None,
+                "must reject malformed registry value: {bad_reg:?}"
+            );
+        }
+
+        // 7. Windows-filesystem authoritative root matching, redirection refusal, and junction refusal.
+        #[cfg(target_os = "windows")]
+        {
+            let auth_dir = dir.0.join("auth-programdata");
+            let spoof_dir = dir.0.join("spoof-programdata");
+            fs::create_dir_all(&auth_dir).expect("create auth dir");
+            fs::create_dir_all(&spoof_dir).expect("create spoof dir");
+
+            let policy_redirect = DesktopSession::capture_policy_from_env_for_test(
+                "windows",
+                |k| (k == "ProgramData").then(|| spoof_dir.as_os_str().to_os_string()),
+                Some(&auth_dir),
+            );
+            assert!(
+                !policy_redirect.check(MediaKind::Screenshot).is_allowed(),
+                "redirected absolute ProgramData must fail closed"
+            );
+
+            let policy_absent = DesktopSession::capture_policy_from_env_for_test(
+                "windows",
+                |k| (k == "ProgramData").then(|| auth_dir.as_os_str().to_os_string()),
+                Some(&auth_dir),
+            );
+            assert!(policy_absent.check(MediaKind::Screenshot).is_allowed());
+
+            // NTFS directory junction pointing at auth_dir must be caught BEFORE canonicalize and fail closed.
+            let junction_dir = dir.0.join("junction-programdata");
+            let mk_status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junction_dir)
+                .arg(&auth_dir)
+                .status()
+                .expect("create NTFS directory junction");
+            assert!(mk_status.success(), "mklink /J should succeed without elevation");
+            let policy_junction = DesktopSession::capture_policy_from_env_for_test(
+                "windows",
+                |k| (k == "ProgramData").then(|| junction_dir.as_os_str().to_os_string()),
+                Some(&auth_dir),
+            );
+            assert!(
+                !policy_junction.check(MediaKind::Screenshot).is_allowed(),
+                "NTFS junction ProgramData root must fail closed before canonicalize"
+            );
+            let _ = fs::remove_dir(&junction_dir);
+        }
+    }
 }

@@ -141,14 +141,50 @@ fn hostile_wave3_inputs_fail_closed() {
 
 #[test]
 fn gdt_fcf_pin_lmc_out_of_size_and_datum_b_mmb_violation() {
-    // Pin at LMC: nominal 10 +/- 0.1 -> MMC=10.1, LMC=9.9; actual 10.04 -> bonus = 10.04 - 9.90 = 0.14.
-    let (pin, _) = run_ok(
+    // Pin at LMC with Datum B violating MMB (19.98 < 20.00): bonus = 0.14, zero datum shift,
+    // AND overall_conforms MUST be false because Datum B violates MMB!
+    let (pin_viol, _) = run_ok(
         r#"{"op":"workbench.gdt_fcf","params":{"feature_kind":"pin","modifier":"LMC","nominal_dia_mm":10.0,"size_tol_plus_mm":0.1,"size_tol_minus_mm":0.1,"actual_dia_mm":10.04,"geo_tol_mm":0.08,"dx_mm":0.048,"dy_mm":0.036,"datum_b_modifier":"MMB","datum_b_mmc_mm":20.0,"datum_b_actual_mm":19.98}}"#,
     );
-    assert!((get_f64(&pin, "bonus_tol_mm") - 0.14).abs() < 1e-9);
-    assert!(get_bool(&pin, "overall_conforms"));
-    assert_eq!(get_f64(&pin, "datum_shift_mm"), 0.0, "datum B below MMB must grant zero shift");
-    assert!(get_bool(&pin, "datum_b_violates_mmb"));
+    assert!((get_f64(&pin_viol, "bonus_tol_mm") - 0.14).abs() < 1e-9);
+    assert_eq!(get_f64(&pin_viol, "datum_shift_mm"), 0.0, "datum B below MMB must grant zero shift");
+    assert!(get_bool(&pin_viol, "datum_b_violates_mmb"));
+    assert!(!get_bool(&pin_viol, "overall_conforms"), "Datum B MMB violation must fail overall conformance");
+    assert!(!get_bool(&pin_viol, "rfs_conforms"), "Datum B MMB violation must also fail rfs_conforms");
+    assert!(!get_bool(&pin_viol, "rescued_by_bonus"), "Datum B MMB violation must not report rescued_by_bonus");
+
+    // Zero positional deviation with Datum B violating MMB must still fail both rfs_conforms and overall_conforms.
+    let (zero_viol, _) = run_ok(
+        r#"{"op":"workbench.gdt_fcf","params":{"feature_kind":"hole","modifier":"MMC","actual_dia_mm":10.05,"dx_mm":0.0,"dy_mm":0.0,"datum_b_modifier":"MMB","datum_b_mmc_mm":20.0,"datum_b_actual_mm":19.98}}"#,
+    );
+    assert!(get_bool(&zero_viol, "datum_b_violates_mmb"));
+    assert!(get_bool(&zero_viol, "position_conforms"));
+    assert!(!get_bool(&zero_viol, "rfs_conforms"));
+    assert!(!get_bool(&zero_viol, "overall_conforms"));
+
+    // Inclusive RFS position boundary (dx=0.048, dy=0.036 => pos=0.1200 vs geo_tol=0.120) must expose
+    // position_conforms=true even when raw f64 margin_mm is -1.39e-17 mm.
+    let (incl_ok, _) = run_ok(
+        r#"{"op":"workbench.gdt_fcf","params":{"feature_kind":"hole","modifier":"RFS","actual_dia_mm":10.0,"geo_tol_mm":0.120,"dx_mm":0.048,"dy_mm":0.036,"datum_b_modifier":"RMB","datum_b_mmc_mm":20.0,"datum_b_actual_mm":20.0}}"#,
+    );
+    assert!(get_bool(&incl_ok, "position_conforms"));
+    assert!(get_bool(&incl_ok, "overall_conforms"));
+
+    let (incl_db_fail, _) = run_ok(
+        r#"{"op":"workbench.gdt_fcf","params":{"feature_kind":"hole","modifier":"RFS","actual_dia_mm":10.0,"geo_tol_mm":0.120,"dx_mm":0.048,"dy_mm":0.036,"datum_b_modifier":"MMB","datum_b_mmc_mm":20.0,"datum_b_actual_mm":19.98}}"#,
+    );
+    assert!(get_bool(&incl_db_fail, "position_conforms"));
+    assert!(get_bool(&incl_db_fail, "datum_b_violates_mmb"));
+    assert!(!get_bool(&incl_db_fail, "overall_conforms"));
+
+    // Same pin with Datum B inside MMB (20.02 >= 20.00): datum shift = 0.02, overall_conforms = true.
+    let (pin_ok, _) = run_ok(
+        r#"{"op":"workbench.gdt_fcf","params":{"feature_kind":"pin","modifier":"LMC","nominal_dia_mm":10.0,"size_tol_plus_mm":0.1,"size_tol_minus_mm":0.1,"actual_dia_mm":10.04,"geo_tol_mm":0.08,"dx_mm":0.048,"dy_mm":0.036,"datum_b_modifier":"MMB","datum_b_mmc_mm":20.0,"datum_b_actual_mm":20.02}}"#,
+    );
+    assert!(!get_bool(&pin_ok, "datum_b_violates_mmb"));
+    assert!((get_f64(&pin_ok, "datum_shift_mm") - 0.02).abs() < 1e-9);
+    assert!(get_bool(&pin_ok, "overall_conforms"));
+    assert!(get_bool(&pin_ok, "rescued_by_bonus"));
 
     // Out-of-size hole gets zero bonus and fails overall even if position is small.
     let (oos, _) = run_ok(

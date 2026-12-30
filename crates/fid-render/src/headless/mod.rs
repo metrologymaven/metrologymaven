@@ -115,6 +115,37 @@ impl Renderer {
             tier,
         })
     }
+
+    /// The selected graphics backend for this renderer.
+    pub fn backend(&self) -> Backend {
+        self.graph.backend()
+    }
+
+    /// The live `wgpu::AdapterInfo` for the selected adapter.
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        self.graph.adapter_info()
+    }
+
+    /// The classified capability tier for this renderer.
+    pub fn capability_tier(&self) -> CapabilityTier {
+        self.tier
+    }
+
+    /// The classified `RenderProfile` (tier, backend, adapter, driver, raster paths).
+    pub fn render_profile(&self) -> &crate::frame::tier::RenderProfile {
+        self.graph.render_profile()
+    }
+
+    /// Active frame-time and GPU memory budgets for this renderer.
+    pub fn budgets(&self) -> crate::frame::tier::RenderBudgets {
+        self.graph.budgets()
+    }
+
+    /// Primitive counts recorded by the last successfully presented frame.
+    pub fn last_frame_stats(&self) -> crate::frame::tier::FrameStats {
+        self.graph.last_frame_stats()
+    }
+
     pub fn render(
         &mut self,
         scene: &Scene,
@@ -147,6 +178,8 @@ impl Renderer {
         let view_digest = view.digest().map_err(|_| HeadlessError::InvalidView)?;
         let draw = upload::prepare(scene, view, size, opts, effects.studio_ggx, &mut self.edge_cache)?;
         let mut stats = draw.stats;
+        let pts_displayed = draw.points;
+        let pts_total = draw.points_total;
         let visibility = pass::culling::Visibility::default();
         if self.targets.as_ref().is_none_or(|t| [t.width(), t.height()] != size) {
             self.targets = Some(FrameTargets::new_srgb(&self.graph, width, height)?);
@@ -190,6 +223,7 @@ impl Renderer {
             }
         }
         self.graph.set_displayed_triangles(stats.tri_displayed);
+        self.graph.set_point_counts(pts_displayed, pts_total);
         let mut rgba = Vec::new();
         let mut ids = Vec::new();
         // Keep every staging allocation below both the graph and adapter limits.

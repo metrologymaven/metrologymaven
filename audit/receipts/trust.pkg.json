@@ -9,10 +9,10 @@
         "-p",
         "fid-pkg"
       ],
-      "elapsed_ms": 14887,
+      "elapsed_ms": 18357,
       "exit_code": 0,
       "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:3d545e773beb8eefb77aa09c354b9a808589ab5c143888e56c13f4391a95470d",
+      "stdout_sha256": "sha256:52bdd996428dfec632cce6becc2fabbc2b4df8cbdd9901589e83ad00cf38bcb3",
       "timed_out": false
     },
     {
@@ -29,10 +29,10 @@
         "target/factory-smoke/trust-pkg",
         "--json"
       ],
-      "elapsed_ms": 2364,
+      "elapsed_ms": 3801,
       "exit_code": 0,
       "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:175067ff1d852dce3add2b90a7de3899f857448d68f16b177cf6862646143c11",
+      "stdout_sha256": "sha256:d1f0e4c0cd580c7e8129da76d78e8016d0f1c58a8e3a18016231b808145e6dd6",
       "timed_out": false
     },
     {
@@ -47,7 +47,7 @@
         "target/factory-smoke/trust-pkg/result-package.zip",
         "--json"
       ],
-      "elapsed_ms": 799,
+      "elapsed_ms": 647,
       "exit_code": 0,
       "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_sha256": "sha256:d0443fb77beae818ca26b57717fcd92ac14b1eef14774693fc2ba70f3fd8a858",
@@ -55,11 +55,11 @@
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/session.rs": "sha256:c199d16e595d6346a3b13bdcdea9278c5351421ad57dbb90b3dc643f91e55308",
+    "crates/fid-desktop-host/src/session.rs": "sha256:d415668fe091951af86c29de02fd8ca679ac6ea90839474d348e4ecb3045621d",
     "crates/fid-pkg/src/lib.rs": "sha256:54f21985accd22c2d526461da9617dec942c27cbea03489ccf58adc3223ce1ef",
     "crates/fid-slice/src/main.rs": "sha256:ef3a4147112ca183cdc49b6bc26c988e4397256e621ec7132279a2ce2ced0a6a"
   },
-  "receipt_digest": "sha256:361b5c00bc72fa628494fbaeaec019e504822c076b296ab3e77a11557747c013",
+  "receipt_digest": "sha256:804f8c87b47cfc745bc8d4c99f3408fe353f4341afbdce06ad012bcce349b040",
   "schema_version": 1,
   "source_tree_sha": "sha256:60e656249a418710993a5c106b8c754309242891a2a302d02dcba469a35fd28b",
   "subsystem": "TRUST.PKG"

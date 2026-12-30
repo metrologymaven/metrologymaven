@@ -16,8 +16,16 @@ use fid_shell::ThemeId;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+
+/// Serializes headless wgpu/WARP tests within one process so Windows `d3d10warp.dll` never hits
+/// concurrent COM teardown access violations under default multi-threaded `cargo test`.
+fn lock_gpu_test() -> MutexGuard<'static, ()> {
+    static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+    GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct TempDirGuard(PathBuf);
 
@@ -91,6 +99,7 @@ fn orbit_pan_zoom_presets_and_z_clip_stay_finite_and_update_view_state() {
 
 #[test]
 fn headless_window_smoke_verifies_real_locked_oracle_fixtures() {
+    let _gpu = lock_gpu_test();
     let dir = TempDirGuard::new("oracles");
     let cases = [
         ("stl", "fixtures/io/mesh/stl/cube_bin.stl"),
@@ -118,6 +127,10 @@ fn headless_window_smoke_verifies_real_locked_oracle_fixtures() {
         assert!(report.orbit_changed_pixels, "{rel}: orbiting camera must visibly change rendered pixels");
         assert!(report.render_info_recorded, "{rel}: fid-view-cmd ViewportRegistry must record RenderInfo");
         assert!(report.capture_policy_allowed, "{rel}: default fid-capture policy must allow screenshots");
+        assert!(
+            !report.inspection_conforms,
+            "{rel}: untoleranced mesh/unmeasured CAD must never falsely report conforming"
+        );
         let bytes = fs::read(&report.screenshot_path).expect("screenshot PNG must exist on disk");
         assert!(bytes.starts_with(&PNG_SIG), "{rel}: output must be a valid PNG file");
         assert!(bytes.len() > 1_000, "{rel}: PNG payload unexpectedly small ({} B)", bytes.len());
@@ -126,6 +139,7 @@ fn headless_window_smoke_verifies_real_locked_oracle_fixtures() {
 
 #[test]
 fn interactive_window_session_handles_drop_theme_ssao_hud_and_xrgb_packing() {
+    let _gpu = lock_gpu_test();
     let dir = TempDirGuard::new("interactive");
     let cfg = WindowConfig {
         width: 480,
@@ -157,11 +171,29 @@ fn interactive_window_session_handles_drop_theme_ssao_hud_and_xrgb_packing() {
         .expect("drop STL");
     assert!(state.window_title().contains("cube_bin"));
 
-    // Toggle SSAO, slice Z-clip, clear Z-clip, run D0 inspection, and save auto-named PNG.
+    // Toggle help overlay, confirm Esc closes help first, then clears active Z-clip without quitting.
+    assert!(!state.is_help_visible());
+    state.apply_action(WindowAction::ToggleHelp).expect("open help");
+    assert!(state.is_help_visible());
+    let help_frame = state.render_composited_frame().expect("frame with help overlay").to_vec();
+    assert_eq!(help_frame.len(), 480 * 360);
+    state.apply_action(WindowAction::DismissOverlay).expect("Esc closes help");
+    assert!(!state.is_help_visible());
+
+    // Toggle SSAO, slice Z-clip, Esc clears Z-clip, run D0 inspection, and save auto-named PNG.
     state.apply_action(WindowAction::ToggleSsao).expect("toggle ssao");
     state.apply_action(WindowAction::AdjustZClip { delta: -0.30 }).expect("z-clip");
-    state.apply_action(WindowAction::ClearZClip).expect("clear z-clip");
+    assert!(state.camera().z_clip_frac < 0.99);
+    state.apply_action(WindowAction::DismissOverlay).expect("Esc clears Z-clip");
+    assert!((state.camera().z_clip_frac - 1.0).abs() < 1e-9);
     state.apply_action(WindowAction::RunInspection).expect("D0 inspection");
+    assert!(
+        state.status_line().contains("no tol limits"),
+        "untoleranced STL status must report no tol limits, got: {}",
+        state.status_line()
+    );
+    let render_info = state.session().render_info().expect("RenderInfo recorded");
+    assert_ne!(render_info.adapter, "wgpu-adapter", "RenderInfo must report real adapter telemetry, not placeholder");
     let saved_path = state
         .apply_action(WindowAction::CaptureScreenshot { out_path: None })
         .expect("screenshot capture")
@@ -174,7 +206,183 @@ fn interactive_window_session_handles_drop_theme_ssao_hud_and_xrgb_packing() {
 }
 
 #[test]
+fn machine_capture_policy_settings_file_forbids_screenshots_and_fails_closed() {
+    let dir = TempDirGuard::new("capture-policy");
+    let user_settings = dir.path().join("user-settings.json");
+    let machine_settings = dir.path().join("machine-settings.json");
+
+    // 1. OS config path helpers already terminate in `settings.json` (never doubled).
+    let sample_user = fid_store::settings::user_config_dir("linux", |k| {
+        if k == "XDG_CONFIG_HOME" {
+            Some(std::ffi::OsString::from("/tmp/mm-cfg"))
+        } else {
+            None
+        }
+    })
+    .expect("linux user settings path");
+    assert_eq!(sample_user.file_name().and_then(|s| s.to_str()), Some("settings.json"));
+    assert_ne!(sample_user.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()), Some("settings.json"));
+
+    // 2. Machine settings forbidding screenshots MUST resolve to Forbid via capture_policy_from_paths.
+    fs::write(&machine_settings, r#"{"format":"fid-settings/1","values":{"capture.screenshots":"forbidden"}}"#)
+        .expect("write machine settings");
+    let forbidden =
+        fid_desktop_host::DesktopSession::capture_policy_from_paths(user_settings.clone(), machine_settings.clone());
+    assert!(
+        !forbidden.check(MediaKind::Screenshot).is_allowed(),
+        "machine capture.screenshots=forbidden must forbid screenshots"
+    );
+
+    // 3. Corrupted machine settings JSON must fail closed (never silently revert to allow).
+    fs::write(&machine_settings, b"{not-valid-json").expect("write corrupted machine settings");
+    let corrupt =
+        fid_desktop_host::DesktopSession::capture_policy_from_paths(user_settings.clone(), machine_settings.clone());
+    assert!(!corrupt.check(MediaKind::Screenshot).is_allowed(), "corrupted machine settings.json must fail closed");
+}
+
+#[test]
+fn step_pmi_hud_reports_not_evaluated_and_render_info_tracks_visibility_and_cache() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("step-hud-vis");
+    let cfg = WindowConfig {
+        input_path: Some(repo_fixture("fixtures/io/cad/pmi/read/datums_dims.stp")),
+        width: 480,
+        height: 360,
+        force_software: true,
+        screenshot_dir: dir.path().to_path_buf(),
+        ..WindowConfig::default()
+    };
+    let mut state = WindowSessionState::new(cfg).expect("STEP window state");
+    state.apply_action(WindowAction::RunInspection).expect("STEP D0 inspection");
+    assert!(
+        state.status_line().contains("not evaluated"),
+        "nominal-only STEP PMI HUD must report not evaluated, got: {}",
+        state.status_line()
+    );
+    assert!(
+        !state.status_line().contains("no tol limits"),
+        "nominal-only STEP PMI HUD must NOT claim 'no tol limits': {}",
+        state.status_line()
+    );
+
+    // Hidden entities via ViewState.visibility must report 0 displayed triangles & 0 displayed points,
+    // cache hits must restore cached RenderInfo, and geometry reload must clear stale RenderInfo.
+    let mut session = fid_desktop_host::DesktopSession::new().expect("session");
+    let cfg_sw = fid_desktop_host::ViewportRenderConfig {
+        width: 160,
+        height: 120,
+        preset: ViewPreset::Iso,
+        ssao: false,
+        force_software: true,
+    };
+    let _ = session.render_3d(cfg_sw).expect("initial cached render");
+    let info_visible = session.render_info().expect("visible RenderInfo");
+    assert!(info_visible.triangles.displayed > 0);
+    assert!(info_visible.points.displayed > 0);
+
+    let scene = fid_desktop_host::build_scene(session.geometry());
+    let mut hidden_view = fid_desktop_host::build_view_state(session.geometry(), cfg_sw);
+    for m in &scene.meshes {
+        hidden_view.visibility.push(fid_view_state::state::VisibilityRule { entity: m.entity, visible: false });
+    }
+    for (entity, _) in &scene.points {
+        hidden_view.visibility.push(fid_view_state::state::VisibilityRule { entity: *entity, visible: false });
+    }
+    let hidden_frame = session.render_3d_view(&hidden_view, false, true).expect("hidden frame");
+    assert_eq!(hidden_frame.non_bg_pixels, 0);
+    let info_hidden = session.render_info().expect("hidden RenderInfo");
+    assert_eq!(info_hidden.triangles.displayed, 0, "hidden meshes must report 0 displayed triangles");
+    assert_eq!(info_hidden.points.displayed, 0, "hidden points must report 0 displayed points");
+
+    // Re-fetching the cached visible frame must restore the visible RenderInfo (not leave 0/0 stale).
+    let _ = session.render_3d(cfg_sw).expect("cached visible hit");
+    let info_restored = session.render_info().expect("restored RenderInfo");
+    assert!(info_restored.triangles.displayed > 0, "cache hit must restore cached RenderInfo triangles");
+    assert!(info_restored.points.displayed > 0, "cache hit must restore cached RenderInfo points");
+
+    // Geometry invalidation clears stale RenderInfo until a new frame is rendered.
+    session.load_demo();
+    assert!(session.render_info().is_none(), "geometry reload must clear stale RenderInfo");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_programdata_env_redirection_fails_closed_in_subprocess() {
+    // Subprocess entry point when invoked by the parent test below.
+    if std::env::var_os("FID_TEST_PROGRAMDATA_CHILD").is_some() {
+        let out_dir = PathBuf::from(std::env::var_os("FID_TEST_OUT_DIR").expect("FID_TEST_OUT_DIR"));
+        let session = fid_desktop_host::DesktopSession::new().expect("child session");
+        assert!(
+            session.check_capture_allowed(MediaKind::Screenshot).is_err(),
+            "child process with spoofed/missing ProgramData MUST forbid screenshots"
+        );
+        let render_png = out_dir.join("render-spoof.png");
+        let mut buf = Vec::new();
+        let err_r = dispatch_cli(
+            &[
+                "render".to_string(),
+                "--demo".to_string(),
+                "--out".to_string(),
+                render_png.display().to_string(),
+                "--size".to_string(),
+                "160x120".to_string(),
+            ],
+            &mut buf,
+        )
+        .expect_err("CLI render must fail closed under spoofed ProgramData");
+        assert!(matches!(err_r, DesktopError::Capture(_)));
+        assert!(!render_png.exists(), "refused CLI render must not write PNG");
+
+        let inspect_dir = out_dir.join("inspect-spoof");
+        let err_i = dispatch_cli(
+            &[
+                "inspect".to_string(),
+                "--demo".to_string(),
+                "--out".to_string(),
+                inspect_dir.display().to_string(),
+                "--size".to_string(),
+                "160x120".to_string(),
+            ],
+            &mut buf,
+        )
+        .expect_err("CLI inspect must fail closed under spoofed ProgramData");
+        assert!(matches!(err_i, DesktopError::Capture(_)));
+        assert!(!inspect_dir.exists(), "refused CLI inspect must write zero partial artifacts");
+        return;
+    }
+
+    let dir = TempDirGuard::new("win-pd-subproc");
+    let spoof_abs = dir.path().join("fake-programdata");
+    fs::create_dir_all(&spoof_abs).expect("create fake ProgramData dir");
+    let exe = std::env::current_exe().expect("test binary path");
+
+    for (tag, val) in [
+        ("unset", None),
+        ("relative", Some(std::ffi::OsString::from("relative\\pd"))),
+        ("redirected_abs", Some(spoof_abs.as_os_str().to_os_string())),
+    ] {
+        let child_out = dir.path().join(tag);
+        fs::create_dir_all(&child_out).expect("child out dir");
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["--exact", "windows_programdata_env_redirection_fails_closed_in_subprocess", "--nocapture"])
+            .env("FID_TEST_PROGRAMDATA_CHILD", "1")
+            .env("FID_TEST_OUT_DIR", &child_out);
+        match val {
+            Some(v) => {
+                cmd.env("ProgramData", v);
+            }
+            None => {
+                cmd.env_remove("ProgramData");
+            }
+        }
+        let status = cmd.status().expect("spawn child test");
+        assert!(status.success(), "child test failed for ProgramData case `{tag}`");
+    }
+}
+
+#[test]
 fn cli_open_headless_smoke_and_info_json_expose_w1_m1_window_and_policies() {
+    let _gpu = lock_gpu_test();
     let dir = TempDirGuard::new("cli-open");
 
     let mut info_out = Vec::new();

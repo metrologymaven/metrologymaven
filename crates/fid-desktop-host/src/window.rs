@@ -35,8 +35,8 @@ pub const DEFAULT_WINDOW_WIDTH: u32 = 1280;
 /// Default native window height in physical pixels.
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
 
-const TOP_HUD_HEIGHT: u32 = 28;
-const BOTTOM_HUD_HEIGHT: u32 = 28;
+const TOP_HUD_HEIGHT: u32 = 34;
+const BOTTOM_HUD_HEIGHT: u32 = 34;
 
 /// Launch configuration for `fid-desktop open` / [`WindowSessionState`].
 #[derive(Debug, Clone)]
@@ -241,6 +241,8 @@ pub enum WindowAction {
     ClearZClip,
     ToggleSsao,
     CycleTheme,
+    ToggleHelp,
+    DismissOverlay,
     RunInspection,
     CaptureScreenshot { out_path: Option<PathBuf> },
     LoadFile { path: PathBuf, unit: Option<LengthUnit> },
@@ -287,6 +289,7 @@ pub struct WindowSessionState {
     height: u32,
     ssao: bool,
     force_software: bool,
+    show_help: bool,
     screenshot_dir: PathBuf,
     gpu_policy_backend: String,
     gpu_fallback: bool,
@@ -317,8 +320,8 @@ impl WindowSessionState {
         let gpu_fallback = gpu_sel.fallback;
         let camera = OrbitCamera::from_geometry(session.geometry(), cfg.preset);
         let status_line = format!(
-            "Ready ({}) | Drop STL/OBJ/PLY/STEP/E57/LAS or press [I] Inspect, [S] PNG",
-            if gpu_fallback { "software-safe" } else { gpu_policy_backend.as_str() }
+            "Ready ({}) - Drop STL/OBJ/PLY/STEP/E57/LAS",
+            if gpu_fallback { "software" } else { gpu_policy_backend.as_str() }
         );
 
         Ok(Self {
@@ -328,6 +331,7 @@ impl WindowSessionState {
             height,
             ssao: cfg.ssao,
             force_software: cfg.force_software,
+            show_help: false,
             screenshot_dir: cfg.screenshot_dir,
             gpu_policy_backend,
             gpu_fallback,
@@ -344,6 +348,21 @@ impl WindowSessionState {
     /// Underlying [`DesktopSession`].
     pub fn session(&self) -> &DesktopSession {
         &self.session
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_mut(&mut self) -> &mut DesktopSession {
+        &mut self.session
+    }
+
+    /// Whether the interactive shortcut help overlay is currently visible.
+    pub const fn is_help_visible(&self) -> bool {
+        self.show_help
+    }
+
+    /// Current bottom HUD status message.
+    pub fn status_line(&self) -> &str {
+        &self.status_line
     }
 
     /// Current interactive [`OrbitCamera`].
@@ -429,45 +448,100 @@ impl WindowSessionState {
                 self.status_line = format!("Theme: {}", next.as_str());
                 self.dirty = true;
             }
+            WindowAction::ToggleHelp => {
+                self.show_help = !self.show_help;
+                self.status_line = if self.show_help {
+                    "Shortcuts open (Esc or H to close)".to_string()
+                } else {
+                    "Shortcuts closed".to_string()
+                };
+                self.dirty = true;
+            }
+            WindowAction::DismissOverlay => {
+                if self.show_help {
+                    self.show_help = false;
+                    self.status_line = "Shortcuts closed".to_string();
+                } else if self.camera.z_clip_frac < 0.999 {
+                    self.camera.z_clip_frac = 1.0;
+                    self.status_line = "Z-clip cleared".to_string();
+                } else {
+                    self.status_line = "Press [Q] to quit, [H] for shortcuts".to_string();
+                }
+                self.dirty = true;
+            }
             WindowAction::RunInspection => {
                 let insp = self.session.run_inspection()?;
+                let total = insp.characteristics.len();
+                let measured = insp.characteristics.iter().filter(|c| c.measured_mm != "-").count();
+                let has_limits = insp.characteristics.iter().any(|c| c.lower_mm.is_some() || c.upper_mm.is_some());
                 let pass =
                     insp.characteristics.iter().filter(|c| matches!(c.outcome, fid_kdec::Outcome::Conforms)).count();
-                self.status_line = format!(
-                    "D0 Inspect: {}/{} conform | pkg {}",
-                    pass,
-                    insp.characteristics.len(),
-                    &insp.package_digest.as_str()[..20.min(insp.package_digest.as_str().len())]
-                );
+                let fail =
+                    insp.characteristics.iter().filter(|c| matches!(c.outcome, fid_kdec::Outcome::Nonconforms)).count();
+                let short_pkg = &insp.package_digest.as_str()[..16.min(insp.package_digest.as_str().len())];
+                self.status_line = if total == 0 {
+                    format!("D0 Inspect: 0 chars | {short_pkg}")
+                } else if measured == 0 {
+                    format!("D0 Inspect: {total} PMI (not evaluated) | {short_pkg}")
+                } else if pass == 0 && fail == 0 && !has_limits {
+                    format!("D0 Inspect: {measured} measured (no tol limits) | {short_pkg}")
+                } else if pass == 0 && fail == 0 {
+                    format!("D0 Inspect: {measured}/{total} indeterminate | {short_pkg}")
+                } else {
+                    format!("D0 Inspect: {pass}/{total} pass, {fail} fail | {short_pkg}")
+                };
                 self.dirty = true;
             }
             WindowAction::CaptureScreenshot { out_path } => {
                 self.session.check_capture_allowed(MediaKind::Screenshot)?;
-                if self.dirty || self.last_rgba.is_empty() {
-                    self.render_composited_frame()?;
-                }
-                let path = match out_path {
-                    Some(p) => p,
-                    None => {
-                        let safe_label: String = self
-                            .session
-                            .geometry()
-                            .label
-                            .chars()
-                            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-                            .take(40)
-                            .collect();
-                        let idx = self.screenshots_saved.saturating_add(1);
-                        self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{idx:03}.png"))
+                // Never burn the interactive shortcut help modal or its status text into exported PNGs,
+                // and always restore help overlay state even if encoding or writing fails.
+                let help_was_open = self.show_help;
+                let prev_status = self.status_line.clone();
+                let capture_res: Result<(PathBuf, usize), DesktopError> = (|| {
+                    if help_was_open {
+                        self.show_help = false;
+                        if self.status_line.starts_with("Shortcuts ") {
+                            self.status_line = "Ready".to_string();
+                        }
+                        self.render_composited_frame()?;
+                    } else if self.dirty || self.last_rgba.is_empty() {
+                        self.render_composited_frame()?;
                     }
-                };
-                let flat: Vec<u8> = self.last_rgba.iter().flat_map(|px| *px).collect();
-                let png_bytes = encode_rgba_png(&flat, self.width, self.height)?;
-                write_regular_file(&path, &png_bytes)?;
-                self.screenshots_saved = self.screenshots_saved.saturating_add(1);
-                self.status_line = format!("Saved PNG ({} KB): {}", png_bytes.len() / 1024, path.display());
-                self.dirty = true;
-                return Ok(Some(path));
+                    let path = match out_path {
+                        Some(p) => p,
+                        None => {
+                            let safe_label: String = self
+                                .session
+                                .geometry()
+                                .label
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                                .take(40)
+                                .collect();
+                            let idx = self.screenshots_saved.saturating_add(1);
+                            self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{idx:03}.png"))
+                        }
+                    };
+                    let flat: Vec<u8> = self.last_rgba.iter().flat_map(|px| *px).collect();
+                    let png_bytes = encode_rgba_png(&flat, self.width, self.height)?;
+                    write_regular_file(&path, &png_bytes)?;
+                    Ok((path, png_bytes.len()))
+                })();
+                self.show_help = help_was_open;
+                match capture_res {
+                    Ok((path, nbytes)) => {
+                        self.screenshots_saved = self.screenshots_saved.saturating_add(1);
+                        self.status_line = format!("Saved PNG ({} KB): {}", nbytes / 1024, path.display());
+                        self.dirty = true;
+                        return Ok(Some(path));
+                    }
+                    Err(err) => {
+                        self.status_line = prev_status;
+                        self.dirty = true;
+                        return Err(err);
+                    }
+                }
             }
             WindowAction::LoadFile { path, unit } => {
                 let resolved_unit = unit.unwrap_or_else(|| default_unit_for_ext(&path));
@@ -508,8 +582,8 @@ impl WindowSessionState {
             (g.bbox_max[1] - g.bbox_min[1]) * 1000.0,
             (g.bbox_max[2] - g.bbox_min[2]) * 1000.0,
         ];
-        let short_backend = if live.backend.starts_with("fid-render(wgpu)") { "WGPU" } else { "CPU-ORACLE" };
-        let short_label: String = g.label.chars().take(34).collect();
+        let short_backend = if live.backend.starts_with("fid-render(wgpu)") { "WGPU" } else { "CPU" };
+        let short_label = truncate_ascii(&g.label, 36);
         let top_text = format!(
             "METROLOGY MAVEN | {} | {}T {}P | {:.1}x{:.1}x{:.1}mm | {} {:.0}ms",
             short_label,
@@ -521,13 +595,14 @@ impl WindowSessionState {
             short_backend,
             live.elapsed_ms
         );
-        let bottom_text = format!(
-            "{} | [Drag] Orbit [RDrag] Pan [Wheel] Zoom [1-4] Views [R] Fit [I] Inspect [S] PNG [O] SSAO [T] Theme",
-            self.status_line
-        );
+        let short_status = truncate_ascii(&self.status_line, 58);
+        let bottom_text = format!("{short_status} | [I] Inspect [S] PNG [H/?] Help [Q] Quit");
 
         let palette = hud_palette(self.session.active_theme());
         composite_hud_bars(&mut rgba, self.width, self.height, &top_text, &bottom_text, palette);
+        if self.show_help {
+            composite_help_overlay(&mut rgba, self.width, self.height, palette);
+        }
 
         self.last_backend = live.backend.clone();
         self.last_raw_frame = Some(live);
@@ -735,6 +810,67 @@ fn composite_hud_bars(
     draw_ascii_text(rgba, (w, h), (10, bot_y), bot_scale, bottom_text, palette.text);
 }
 
+fn composite_help_overlay(rgba: &mut [[u8; 4]], width: u32, height: u32, palette: HudPalette) {
+    const LINES: [&str; 6] = [
+        "SHORTCUTS (ESC OR H TO CLOSE)",
+        "DRAG: ORBIT | R-DRAG / SHIFT+DRAG: PAN | WHEEL: ZOOM",
+        "1 ISO  2 TOP  3 FRONT  4 SIDE | R / HOME: FIT PART",
+        "I: RUN D0 INSPECT | S: SAVE PNG | O: SSAO | T: THEME",
+        "[ / ]: Z-CLIP SLICE | \\: CLEAR CLIP | +/-: ZOOM | Q: QUIT",
+        "DROP FILE: STL OBJ PLY STEP E57 LAS GLB OFF",
+    ];
+    let w = width as usize;
+    let h = height as usize;
+    let top_h = TOP_HUD_HEIGHT as usize;
+    let bot_h = BOTTOM_HUD_HEIGHT as usize;
+    if rgba.len() != w.saturating_mul(h) || h < top_h + bot_h + 40 {
+        return;
+    }
+    let scale = if w >= 760 { 2 } else { 1 };
+    let max_chars = LINES.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let pad_x = 16 * scale;
+    let pad_y = 12 * scale;
+    let line_h = 11 * scale;
+    let box_w = max_chars.saturating_mul(6 * scale).saturating_add(pad_x * 2).min(w.saturating_sub(24));
+    let box_h = LINES.len().saturating_mul(line_h).saturating_add(pad_y * 2).min(h.saturating_sub(top_h + bot_h + 16));
+    let x0 = w.saturating_sub(box_w) / 2;
+    let y0 = top_h + h.saturating_sub(top_h + bot_h + box_h) / 2;
+    let x1 = (x0 + box_w).min(w);
+    let y1 = (y0 + box_h).min(h.saturating_sub(bot_h));
+
+    for y in y0..y1 {
+        let row = y * w;
+        let is_border_y = y == y0 || y + 1 == y1;
+        for x in x0..x1 {
+            let is_border = is_border_y || x == x0 || x + 1 == x1;
+            rgba[row + x] = if is_border { palette.border } else { palette.bar_bg };
+        }
+    }
+    let inner_w = x1.saturating_sub(x0).saturating_sub(pad_x * 2);
+    let max_fit_chars = inner_w / (6 * scale).max(1);
+    for (idx, line) in LINES.iter().enumerate() {
+        let ly = y0 + pad_y + idx * line_h;
+        if ly + 7 * scale >= y1 {
+            break;
+        }
+        let clipped = truncate_ascii(line, max_fit_chars);
+        draw_ascii_text(rgba, (w, h), (x0 + pad_x, ly), scale, &clipped, palette.text);
+    }
+}
+
+fn truncate_ascii(raw: &str, max_chars: usize) -> String {
+    let count = raw.chars().count();
+    if count <= max_chars {
+        return raw.to_string();
+    }
+    if max_chars <= 2 {
+        return raw.chars().take(max_chars).collect();
+    }
+    let mut out: String = raw.chars().take(max_chars - 2).collect();
+    out.push_str("..");
+    out
+}
+
 fn draw_ascii_text(
     rgba: &mut [[u8; 4]],
     (width, height): (usize, usize),
@@ -825,6 +961,7 @@ const fn glyph_5x7(ch: char) -> [u8; 7] {
         ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
         '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
         '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '?' => [0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100],
         _ => [0b00000; 7],
     }
 }
@@ -983,19 +1120,20 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                 }
                 WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                     match event.logical_key.as_ref() {
-                        Key::Named(NamedKey::Escape) => event_loop.exit(),
+                        Key::Named(NamedKey::Escape) if !event.repeat => self.dispatch(WindowAction::DismissOverlay),
                         Key::Named(NamedKey::Home) => self.dispatch(WindowAction::ResetView),
                         Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
-                            "q" => event_loop.exit(),
+                            "q" if !event.repeat => event_loop.exit(),
+                            "h" | "?" if !event.repeat => self.dispatch(WindowAction::ToggleHelp),
                             "1" => self.dispatch(WindowAction::Preset(ViewPreset::Iso)),
                             "2" => self.dispatch(WindowAction::Preset(ViewPreset::Top)),
                             "3" => self.dispatch(WindowAction::Preset(ViewPreset::Front)),
                             "4" => self.dispatch(WindowAction::Preset(ViewPreset::Side)),
                             "r" => self.dispatch(WindowAction::ResetView),
-                            "o" => self.dispatch(WindowAction::ToggleSsao),
-                            "t" => self.dispatch(WindowAction::CycleTheme),
-                            "i" => self.dispatch(WindowAction::RunInspection),
-                            "s" => self.dispatch(WindowAction::CaptureScreenshot { out_path: None }),
+                            "o" if !event.repeat => self.dispatch(WindowAction::ToggleSsao),
+                            "t" if !event.repeat => self.dispatch(WindowAction::CycleTheme),
+                            "i" if !event.repeat => self.dispatch(WindowAction::RunInspection),
+                            "s" if !event.repeat => self.dispatch(WindowAction::CaptureScreenshot { out_path: None }),
                             "[" => self.dispatch(WindowAction::AdjustZClip { delta: -0.05 }),
                             "]" => self.dispatch(WindowAction::AdjustZClip { delta: 0.05 }),
                             "\\" => self.dispatch(WindowAction::ClearZClip),
