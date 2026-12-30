@@ -17,6 +17,7 @@ pub mod error;
 pub mod ingest;
 pub mod session;
 pub mod viewport;
+pub mod window;
 
 pub use cli::{dispatch_cli, run_cli, run_repl};
 pub use error::DesktopError;
@@ -26,6 +27,10 @@ pub use ingest::{
 };
 pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
 pub use viewport::{
-    build_scene, build_view_state, encode_rgba_png, render_viewport, DesktopViewportHost, ViewPreset,
+    build_scene, build_view_state, encode_rgba_png, render_viewport, DesktopViewportHost, LiveFrame, ViewPreset,
     ViewportRenderConfig, ViewportRenderOutput,
+};
+pub use window::{
+    pack_rgba_to_xrgb, run_headless_window_smoke, run_native_window, OrbitCamera, WindowAction, WindowConfig,
+    WindowRunSummary, WindowSessionState, WindowSmokeReport,
 };

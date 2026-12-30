@@ -19,6 +19,10 @@ pub enum DesktopError {
     Render(String),
     /// `fid-shell` state or headless export failure (exit code 2).
     Shell(String),
+    /// Native OS window creation or presentation failure (exit code 2).
+    Window(String),
+    /// Capture policy refusal (`fid-capture` fail-closed) or screenshot write failure (exit code 2).
+    Capture(String),
     /// Result Package build or offline verification failure (exit code 1).
     Package(String),
 }
@@ -33,6 +37,8 @@ impl DesktopError {
             DesktopError::Metrology(_) => "desktop.metrology",
             DesktopError::Render(_) => "desktop.render",
             DesktopError::Shell(_) => "desktop.shell",
+            DesktopError::Window(_) => "desktop.window",
+            DesktopError::Capture(_) => "desktop.capture",
             DesktopError::Package(_) => "desktop.package",
         }
     }
@@ -46,7 +52,9 @@ impl DesktopError {
             | DesktopError::Import(_)
             | DesktopError::Metrology(_)
             | DesktopError::Render(_)
-            | DesktopError::Shell(_) => 2,
+            | DesktopError::Shell(_)
+            | DesktopError::Window(_)
+            | DesktopError::Capture(_) => 2,
         }
     }
 }
@@ -60,6 +68,8 @@ impl fmt::Display for DesktopError {
             | DesktopError::Metrology(s)
             | DesktopError::Render(s)
             | DesktopError::Shell(s)
+            | DesktopError::Window(s)
+            | DesktopError::Capture(s)
             | DesktopError::Package(s) => s,
         };
         write!(f, "{}: {}", self.code(), msg)

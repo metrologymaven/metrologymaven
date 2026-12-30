@@ -12,8 +12,9 @@ use crate::error::DesktopError;
 use crate::ingest::{
     demo_aerospace_bracket, import_geometry_file, read_regular_bounded, ImportedGeometry, MAX_IMPORT_BYTES,
 };
-use crate::viewport::{encode_rgba_png, DesktopViewportHost, ViewportRenderConfig, ViewportRenderOutput};
+use crate::viewport::{encode_rgba_png, DesktopViewportHost, LiveFrame, ViewportRenderConfig, ViewportRenderOutput};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
+use fid_capture::rec::policy::{Decision as CaptureDecision, MediaKind, RecordingPolicy};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cyl::CylinderLs;
 use fid_fit::ls_lin::PlaneLs;
@@ -21,6 +22,9 @@ use fid_geo_frame::LengthUnit;
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::plane_sim::{build_measured_planar_drf, MeasuredPlane};
 use fid_gps::zone::shape::{Pose, ZoneInput, ZoneShape as GpsZoneShape};
+use fid_gpu_policy::policy::{known_bad_or_empty, validate_policy, Backend as GpuBackend, GpuOs, PolicyRow};
+use fid_gpu_policy::Arch as GpuArch;
+use fid_gpu_select::{select as select_gpu, GpuSelection, Probe as GpuProbe};
 use fid_io_pmi::context::Dialect;
 use fid_kdec::Outcome;
 use fid_kunc::EvidenceClass;
@@ -29,6 +33,7 @@ use fid_num::kdec::Decimal;
 use fid_pkg::reader::PackageReader;
 use fid_pkg::{build_package, EvidenceTier, MemberInput, PackageInput, PkgPath};
 use fid_pmi_plan::{DimTolerance, PmiPlanBundle, ZoneShape as PmiZoneShape};
+use fid_render::frame::tier::RenderInfo;
 use fid_shell::theme::scale::{EffectiveScale, MotionPolicy, OsScaleFactor, PanelScaleContext};
 use fid_shell::theme::tokens::TokenPackage;
 use fid_shell::{
@@ -42,13 +47,16 @@ use fid_shell::{
     ViewportCacheState, ViewportMetrics, ViewportPalette, WidgetRenderState, BUILTIN_LAYOUT_INSPECTOR,
     BUILTIN_LAYOUT_PROGRAMMER, BUILTIN_LAYOUT_REVIEWER, DEMO_PANEL_VIEWPORT,
 };
+use fid_store::settings::Sources as SettingsSources;
 use fid_types::{CommandId, Digest, SideEffect};
 use fid_uuid::{uuid_v5, Uuid};
+use fid_view_state::state::ViewState;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 const DATUM_SIM_ALG: &str = "fit.plane.tan_minimax@1.0.0";
 const DATUM_DMT_KEY: &str = "dmt:asme/datum_plane/rmb@1";
@@ -874,6 +882,79 @@ impl DesktopSession {
     /// (cached `(Scene, Digest)` + cached frame + persistent `Renderer` / CPU oracle fallback).
     pub fn render_3d(&mut self, cfg: ViewportRenderConfig) -> Result<ViewportRenderOutput, DesktopError> {
         self.viewport.render_cached(&self.geometry, cfg)
+    }
+
+    /// Renders the active geometry with an interactive [`ViewState`] (orbit, pan, zoom, Z-clip)
+    /// without PNG encoding overhead (`W1-M1`).
+    pub fn render_3d_view(
+        &mut self,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+    ) -> Result<LiveFrame, DesktopError> {
+        self.viewport.render_live_view(&self.geometry, view, ssao, force_software)
+    }
+
+    /// Latest `RenderInfo` snapshot recorded in `fid-view-cmd::ViewportRegistry`.
+    pub fn render_info(&self) -> Option<RenderInfo> {
+        self.viewport.render_info()
+    }
+
+    /// Evaluates the fail-closed `fid-capture` recording and screenshot policy snapshot
+    /// (`VIZ.CAPTURE.REC.POLICY`) from OS machine/user settings files (or defaults when absent).
+    pub fn capture_policy(&self) -> RecordingPolicy {
+        let os = std::env::consts::OS;
+        let user_path = fid_store::settings::user_config_dir(os, |k| std::env::var_os(k))
+            .unwrap_or_else(|| std::env::temp_dir().join("metrologymaven-user"))
+            .join("settings.json");
+        let machine_path = fid_store::settings::machine_config_dir(os, |k| std::env::var_os(k))
+            .unwrap_or_else(|| std::env::temp_dir().join("metrologymaven-machine"))
+            .join("settings.json");
+        let Ok(user_store) = fid_store::settings::FileStore::new(fid_store::settings::Scope::User, user_path) else {
+            return RecordingPolicy::default();
+        };
+        let Ok(machine_store) = fid_store::settings::FileStore::new(fid_store::settings::Scope::Machine, machine_path)
+        else {
+            return RecordingPolicy::default();
+        };
+        let sources = SettingsSources { project: None, user: &user_store, machine: &machine_store };
+        let (policy, _warnings) = RecordingPolicy::from_settings(&sources);
+        policy
+    }
+
+    /// Enforces the fail-closed `fid-capture` policy before any screenshot or video export.
+    pub fn check_capture_allowed(&self, kind: MediaKind) -> Result<(), DesktopError> {
+        match self.capture_policy().check(kind) {
+            CaptureDecision::Allow => Ok(()),
+            CaptureDecision::Forbid { key, cause } => {
+                Err(DesktopError::Capture(format!("{kind} refused by capture policy ({key}: {})", cause.code())))
+            }
+        }
+    }
+
+    /// Probes host GPU adapters through `fid-gpu-select` against the bundled `fid-gpu-policy`
+    /// policy and known-bad driver list (`PLAT.GPU.DETECT`, `PLAT.GPU.POLICY`, `CONSTITUTION C2`).
+    pub fn probe_gpu_selection(&self, force_software: bool) -> GpuSelection {
+        const BUNDLED_POLICY: &[u8] = include_bytes!("../../../platform/gpu-policy.toml");
+        const BUNDLED_KNOWN_BAD: &[u8] = include_bytes!("../../../platform/gpu-known-bad.toml");
+        let host_os = if cfg!(target_os = "windows") {
+            GpuOs::Windows
+        } else if cfg!(target_os = "macos") {
+            GpuOs::Macos
+        } else {
+            GpuOs::Linux
+        };
+        let host_arch = if cfg!(target_arch = "aarch64") { GpuArch::Aarch64 } else { GpuArch::X86_64 };
+        let fallback_row =
+            PolicyRow { os: host_os, arch: host_arch, backends: vec![GpuBackend::Software], min: BTreeMap::new() };
+        let row = validate_policy(BUNDLED_POLICY)
+            .value
+            .and_then(|p| p.row(host_os, host_arch).cloned())
+            .unwrap_or(fallback_row);
+        let (known_bad, _diag) = known_bad_or_empty(fid_gpu_policy::policy::validate_known_bad(BUNDLED_KNOWN_BAD));
+        let override_backend = force_software.then_some(GpuBackend::Software);
+        let probe = GpuProbe::wgpu().run_with_override(&row, override_backend, Duration::from_secs(2));
+        select_gpu(&probe.adapters, &probe.rejections, &row, &known_bad, override_backend)
     }
 
     /// Renders the active `fid-shell` UI panels headlessly at the current theme & scale to PNG.
