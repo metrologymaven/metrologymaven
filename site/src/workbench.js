@@ -22,7 +22,7 @@
     "fd_prestat_dir_name", "path_open", "proc_exit",
   ];
   const wasmPools = new WeakMap();
-  const WASM_POOL_TARGET = 12;
+  const WASM_POOL_TARGET = 3;
 
   async function spawnPooledInstance(wasmModule) {
     let active = null;
@@ -427,7 +427,7 @@
     taper: `echo '{"op":"workbench.taper_sine","params":{"preset":"iso_7_24_cat40"}}' | cargo run -q -p fid-guide-wasm`,
     nonnormal: `echo '{"op":"workbench.cap_nonnormal","params":{"preset":"unilateral_true_pos"}}' | cargo run -q -p fid-guide-wasm`,
     sampling: `echo '{"op":"workbench.cmm_sampling","params":{"preset":"trilobe_under_sampled"}}' | cargo run -q -p fid-guide-wasm`,
-    webgpu3d: `echo '{"op":"workbench.inspect_part","params":{"preset":"manifold_pass"}}' | cargo run -q -p fid-guide-wasm`,
+    webgpu3d: `echo '{"op":"workbench.scan_compare","params":{"preset":"stepped_block","metric":"point_to_plane"}}' | cargo run -q -p fid-guide-wasm`,
   };
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
@@ -541,7 +541,11 @@
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || line.startsWith("#") || line.startsWith("//")) continue;
-      const parts = line.split(/[\s,;]+/).filter(Boolean);
+      // Preserve empty columns on comma/semicolon-delimited rows so `5,,5,10` never collapses into `[5,5,10]`.
+      const parts = /[,;]/.test(line)
+        ? line.split(/[,;]/).map((s) => s.trim())
+        : line.split(/\s+/).filter(Boolean);
+      if (parts.some((s) => s === "")) continue;
       const nums = parts.map(Number);
       if (nums.some((x) => !Number.isFinite(x))) continue; // skip header lines gracefully
       if (expectedCols === 1) {
@@ -551,6 +555,34 @@
       }
     }
     return rows;
+  }
+
+  function parseStrictPointCloudRows(text) {
+    const rows = [];
+    const lines = String(text || "").split(/\r?\n/);
+    let sawHeader = false;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith(";")) continue;
+      const parts = /[,;]/.test(line)
+        ? line.split(/[,;]/).map((s) => s.trim())
+        : line.split(/\s+/).filter(Boolean);
+      const has3Nums = parts.length >= 3 && parts[0] && parts[1] && parts[2]
+        && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1])) && Number.isFinite(Number(parts[2]));
+      // Only treat row 1 as a header when it is NOT already 3 valid numbers (so `5e0,5,11` is never skipped as a header).
+      if (!has3Nums && rows.length === 0 && !sawHeader && /[a-zA-Z]/.test(line) && parts.every((s) => s !== "")) {
+        sawHeader = true;
+        continue;
+      }
+      if (!has3Nums) {
+        return { ok: false, error: `Malformed point cloud row at line ${i + 1}: expected numeric X, Y, Z coordinates.` };
+      }
+      rows.push([Number(parts[0]), Number(parts[1]), Number(parts[2])]);
+    }
+    if (rows.length < 12) {
+      return { ok: false, error: "Need at least 12 valid numeric X Y Z rows." };
+    }
+    return { ok: true, rows };
   }
 
   // ---------------------------------------------------------------- Interactive 3D Orbit Canvas
@@ -746,16 +778,18 @@
     return true;
   }
 
-  function disableWasmWorker(reason) {
+  let lastWorkerUrl = null;
+  function disableWasmWorker(reason, isTimeout) {
     runtimeCaps.workerReady = false;
     runtimeCaps.workerMode = reason || "Main thread";
     if (wasmWorker) {
       try { wasmWorker.terminate(); } catch (_) { /* ignore */ }
       wasmWorker = null;
     }
+    const rejectMsg = isTimeout ? "worker_timeout" : runtimeCaps.workerMode;
     for (const [, pending] of workerPending) {
       clearTimeout(pending.timer);
-      pending.reject(new Error(runtimeCaps.workerMode));
+      pending.reject(new Error(rejectMsg));
     }
     workerPending.clear();
     updateRuntimePill();
@@ -768,6 +802,7 @@
       updateRuntimePill();
       return Promise.resolve(false);
     }
+    lastWorkerUrl = workerUrl;
     runtimeCaps.workerMode = "Warming up…";
     updateRuntimePill();
     workerReadyPromise = new Promise((resolve) => {
@@ -780,7 +815,7 @@
       };
       const initTimer = setTimeout(() => {
         if (!runtimeCaps.workerReady) {
-          disableWasmWorker("Main thread (worker timeout)");
+          disableWasmWorker("Main thread (worker init timeout)", false);
           done(false);
         }
       }, 4000);
@@ -800,7 +835,7 @@
           }
           if (msg.type === "init_error") {
             clearTimeout(initTimer);
-            disableWasmWorker("Main thread");
+            disableWasmWorker("Main thread", false);
             done(false);
             return;
           }
@@ -814,13 +849,13 @@
         };
         w.onerror = () => {
           clearTimeout(initTimer);
-          disableWasmWorker("Main thread");
+          disableWasmWorker("Main thread", false);
           done(false);
         };
         w.postMessage({ type: "init", wasmModule: compiled });
       } catch (_) {
         clearTimeout(initTimer);
-        disableWasmWorker("Main thread");
+        disableWasmWorker("Main thread", false);
         done(false);
       }
     });
@@ -830,6 +865,9 @@
   async function callKernelAsync(req, meta) {
     if (!wasmModule) {
       return { ok: false, error: "WASM kernel is still loading", ms: 0, viaWorker: false };
+    }
+    if (!wasmWorker && lastWorkerUrl && runtimeCaps.workerMode === "Worker reset (timed out)") {
+      initWasmWorker(lastWorkerUrl, wasmModule);
     }
     if (!runtimeCaps.workerReady && workerReadyPromise) {
       await Promise.race([
@@ -844,7 +882,7 @@
         const out = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             workerPending.delete(id);
-            disableWasmWorker("Main thread (worker timeout)");
+            disableWasmWorker("Worker reset (timed out)", true);
             reject(new Error("worker_timeout"));
           }, 15000);
           workerPending.set(id, { resolve, reject, timer });
@@ -866,8 +904,17 @@
           ts: Date.now(),
         });
         return res;
-      } catch (_) {
-        // Fall through cleanly to synchronous main-thread WASI pool.
+      } catch (err) {
+        if (err && err.message === "worker_timeout") {
+          return {
+            ok: false,
+            error: "Background computation timed out after 15 s — try a smaller input or reset.",
+            code: "worker_timeout",
+            ms: performance.now() - t0,
+            viaWorker: true,
+          };
+        }
+        // Fall through to main-thread pool only when worker transport failed to start.
       }
     }
     return Object.assign({ viaWorker: false }, callKernel(req, meta));
@@ -1447,6 +1494,9 @@
     let customCadUnit = "mm";
     let customScanPts = null;
     let customScanName = null;
+    let customScanOrigCount = 0;
+    let cadRejected = false;
+    let scanRejected = false;
     const uploadNote = el("p", { className: "muted", textContent: "Optional: load your own watertight .stl/.obj CAD mesh (<= 512 KiB) and/or .xyz/.csv scan cloud locally." });
 
     const cadFileInp = el("input", { type: "file", accept: ".stl,.obj", className: "wb-file-input", "aria-label": "Load local STL or OBJ CAD mesh" });
@@ -1454,12 +1504,33 @@
       const f = cadFileInp.files && cadFileInp.files[0];
       if (!f) return;
       if (f.size > 512 * 1024) {
+        cadRejected = true;
+        customCadB64 = null; customCadName = null; lastRes = null;
+        uploadNote.textContent = "CAD upload rejected (>512 KiB) — choose a valid file or click Clear Custom Files / a preset.";
         renderKV(kpiWrap, [["CAD Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
         return;
       }
-      customCadB64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
+      let u8;
+      try {
+        u8 = new Uint8Array(await f.arrayBuffer());
+      } catch (_) {
+        cadRejected = true;
+        customCadB64 = null; customCadName = null; lastRes = null;
+        uploadNote.textContent = "CAD upload failed to read — choose a valid file or click Clear Custom Files / a preset.";
+        renderKV(kpiWrap, [["CAD Upload", "Could not read CAD file.", "bad"]]);
+        return;
+      }
+      if (u8.byteLength === 0) {
+        cadRejected = true;
+        customCadB64 = null; customCadName = null; lastRes = null;
+        uploadNote.textContent = "CAD upload rejected (empty file) — choose a valid file or click Clear Custom Files / a preset.";
+        renderKV(kpiWrap, [["CAD Upload", "CAD file is empty (0 bytes).", "bad"]]);
+        return;
+      }
+      cadRejected = false;
+      customCadB64 = bytesToBase64(u8);
       customCadName = f.name;
-      uploadNote.textContent = `Loaded local CAD: ${f.name} (${(f.size / 1024).toFixed(1)} KiB)${customScanName ? " + scan: " + customScanName : " (synthetic misaligned scan auto-sampled)"}`;
+      uploadNote.textContent = `Loaded local CAD: ${f.name} (${(u8.byteLength / 1024).toFixed(1)} KiB)${customScanName ? " + scan: " + customScanName : (scanRejected ? " (waiting for valid scan or Clear Custom Files)" : " (synthetic misaligned scan auto-sampled)")}`;
       renderBar();
       runScan();
     });
@@ -1469,17 +1540,43 @@
       const f = scanFileInp.files && scanFileInp.files[0];
       if (!f) return;
       if (f.size > 512 * 1024) {
+        scanRejected = true;
+        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        uploadNote.textContent = "Scan upload rejected (>512 KiB) — choose a valid file or click Clear Custom Files / a preset.";
         renderKV(kpiWrap, [["Scan Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
         return;
       }
-      const txt = await f.text();
-      const pts = parseNumericTable(txt, 3).slice(0, 600);
-      if (pts.length < 12) {
-        renderKV(kpiWrap, [["Scan Upload", "Need at least 12 valid numeric X Y Z rows.", "bad"]]);
+      let txt;
+      try {
+        txt = await f.text();
+      } catch (_) {
+        scanRejected = true;
+        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        uploadNote.textContent = "Scan upload failed to read — choose a valid file or click Clear Custom Files / a preset.";
+        renderKV(kpiWrap, [["Scan Upload", "Could not read scan file.", "bad"]]);
         return;
       }
+      const parsed = parseStrictPointCloudRows(txt);
+      if (!parsed.ok) {
+        scanRejected = true;
+        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        uploadNote.textContent = `Scan upload rejected (${parsed.error}) — choose a valid file or click Clear Custom Files / a preset.`;
+        renderKV(kpiWrap, [["Scan Upload", parsed.error, "bad"]]);
+        return;
+      }
+      scanRejected = false;
+      const allPts = parsed.rows;
+      let pts = allPts;
+      if (allPts.length > 600) {
+        pts = [];
+        const step = allPts.length / 600;
+        for (let i = 0; i < 600; i++) pts.push(allPts[Math.floor(i * step)]);
+      }
       customScanPts = pts;
-      customScanName = `${f.name} (${pts.length} pts)`;
+      customScanOrigCount = allPts.length;
+      customScanName = allPts.length > 600
+        ? `${f.name} (sampled ${pts.length} of ${allPts.length} pts evenly)`
+        : `${f.name} (${pts.length} pts)`;
       uploadNote.textContent = `${customCadName ? "CAD: " + customCadName + " + " : ""}Loaded local scan: ${customScanName}`;
       runScan();
     });
@@ -1533,7 +1630,8 @@
           className: "wb-mini-btn",
           textContent: "Clear Custom Files",
           onclick: () => {
-            customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null;
+            cadRejected = false; scanRejected = false;
+            customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanOrigCount = 0;
             cadFileInp.value = ""; scanFileInp.value = "";
             uploadNote.textContent = "Cleared — back to built-in CAD preset.";
             renderBar(); runScan();
@@ -1572,7 +1670,9 @@
             className: "lab-btn" + (!customCadB64 && cur.id === p.id ? " active" : ""),
             textContent: p.label,
             onclick: () => {
-              customCadB64 = null; customCadName = null; cadFileInp.value = "";
+              cadRejected = false; scanRejected = false;
+              customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanOrigCount = 0;
+              cadFileInp.value = ""; scanFileInp.value = "";
               cur = Object.assign({}, p); syncSliders(); renderBar(); runScan();
             },
           })
@@ -1634,6 +1734,11 @@
     }
 
     function runScan() {
+      if (cadRejected || scanRejected) {
+        lastRes = null;
+        renderKV(kpiWrap, [["Scan Blocked", "Previous upload failed validation — choose a valid file or click Clear Custom Files / a preset.", "bad"]]);
+        return;
+      }
       const scanParams = {
         preset: cur.id,
         metric,
@@ -1655,6 +1760,8 @@
       }
       const res = callKernel({ op: "workbench.scan_compare", params: scanParams });
       if (!res.ok) {
+        lastRes = null;
+        if (customCadB64) { cadRejected = true; customCadB64 = null; customCadName = null; }
         renderKV(kpiWrap, [["Scan Error", res.error, "bad"]]);
         return;
       }
@@ -1662,9 +1769,14 @@
       lastRes = r;
       const b = r.before_stats, a = r.after_stats, icp = r.icp;
       const drop = a.rms_um > 1e-6 ? (b.rms_um / a.rms_um) : 1;
+      const isSampled = Boolean(customScanPts && customScanOrigCount > customScanPts.length);
+      const allInTol = Boolean(!isSampled && icp.converged && a.no_match === 0 && a.valid > 0 && a.in_tol_count === a.valid);
+      const tolClass = allInTol ? "ok" : (isSampled && a.in_tol_count === a.valid && icp.converged && a.no_match === 0 ? "warn" : (!icp.converged || a.no_match > 0 ? "warn" : "bad"));
+      const coverageNote = a.no_match > 0 ? `, ${a.no_match} unmatched` : "";
+      const sampleNote = isSampled ? ` · sampled ${customScanPts.length} of ${customScanOrigCount} pts` : "";
       renderKV(kpiWrap, [
         ["RMS Before \u2192 After", `${fmt(b.rms_um, 1)} \u2192 ${fmt(a.rms_um, 2)} \u00b5m (${drop.toFixed(1)}\u00d7)`, icp.converged ? "ok" : "warn"],
-        ["In Tolerance", `${fmt(a.in_tol_pct, 1)}% (${a.in_tol_count}/${a.valid} within \u00b1${fmt(r.tol_um, 0)} \u00b5m)`, a.in_tol_pct >= 85 ? "ok" : "warn"],
+        ["Tolerance Check", `${a.in_tol_count}/${a.valid} within \u00b1${fmt(r.tol_um, 0)} \u00b5m (${fmt(a.in_tol_pct, 1)}%${coverageNote}${sampleNote})`, tolClass],
         ["Min / Max Signed Dev", `${fmt(a.min_um, 1)} / ${a.max_um >= 0 ? "+" : ""}${fmt(a.max_um, 1)} \u00b5m`],
         ["P5 / Mean / P95", `${fmt(a.p5_um, 1)} / ${fmt(a.mean_um, 1)} / ${fmt(a.p95_um, 1)} \u00b5m`],
         ["SE(3) ICP Status", `${icp.status} (${icp.iterations} iters, ${res.ms.toFixed(1)} ms)`, icp.converged ? "ok" : "bad"],
@@ -2204,32 +2316,50 @@
       if (r.form3_csv_preview && !sharedState.isTampered) {
         sharedState.originalForm3Csv = r.form3_csv_preview;
       }
-      verdictBox.className = "wb-verdict " + (r.verified ? "ok" : "bad");
+      const sigCount = Number(r.signature_count || 0);
+      const hasSig = sigCount > 0;
+      const journalChecked = Boolean(r.journal_checked);
+      const journalText = journalChecked
+        ? (r.journal_valid ? `${r.journal_entries}-step journal hash chain checked` : `journal hash chain failed`)
+        : "no journal present";
+      const verdictTone = !r.verified ? "bad" : "warn";
+      const integrityHeadline = !r.verified
+        ? `PACKAGE REJECTED \u00b7 ${sharedState.isTampered ? "TAMPERED " : ""}${sharedState.activeZipName}`
+        : (hasSig
+          ? `PACKAGE INTACT \u00b7 SIGNATURE NOT CHECKED HERE \u00b7 ${sharedState.activeZipName}`
+          : `PACKAGE INTACT (UNSIGNED) \u00b7 ${sharedState.activeZipName}`);
+      const badgeLabel = !r.verified
+        ? (r.error_code || "REJECTED")
+        : (hasSig ? "INTACT \u00b7 SIG UNCHECKED" : "INTACT \u00b7 UNSIGNED");
+      verdictBox.className = "wb-verdict " + verdictTone;
       verdictBox.textContent = "";
       verdictBox.append(
         el("div", {}, [
-          el("strong", { textContent: `${r.verdict} \u00b7 ${sharedState.isTampered ? "TAMPERED " : ""}${sharedState.activeZipName}` }),
+          el("strong", { textContent: integrityHeadline }),
           el("div", {
             className: "mono",
             textContent: r.verified
-              ? `All ${r.member_count} members, ${r.statement_status === "absent" ? "manifest (unsigned)" : "in-toto statement"}, and ${r.journal_entries}-step journal hash chain checked in ${res.ms.toFixed(1)} ms.`
-              : `Caught ${r.error_code || "pkg.invalid"}: ${r.error_message || "archive failed verification"} (${res.ms.toFixed(1)} ms)`,
+              ? (hasSig
+                ? `All ${r.member_count} file digests checked (${journalText}), and ${sigCount} DSSE signature(s) present; cryptographic key trust is not checked in this view (use fid-verify --trust-root or Tab 24 DSSE). Checked in ${res.ms.toFixed(1)} ms.`
+                : `All ${r.member_count} file digests checked (${journalText}), with 0 cryptographic signatures attached (sender identity not proven; check CSV below for part pass/fail). Checked in ${res.ms.toFixed(1)} ms.`)
+              : `Caught ${r.error_code || "pkg.invalid"}: ${r.error_message || "archive failed integrity check"} (${res.ms.toFixed(1)} ms)`,
           }),
         ]),
-        el("span", { className: r.verified ? "pill ok" : "pill red", textContent: r.verified ? "FAIL-CLOSED PASS" : (r.error_code || "REJECTED") })
+        el("span", { className: !r.verified ? "pill red" : "pill spec", textContent: badgeLabel })
       );
 
       const stLabel = r.statement_status === "matched"
-        ? "MATCHES MANIFEST"
+        ? `MATCHES MANIFEST (${sigCount} sig${sigCount === 1 ? "" : "s"})`
         : r.statement_status === "absent"
-          ? "ABSENT (UNSIGNED)"
+          ? "ABSENT (0 sigs)"
           : "MISMATCH";
-      const stClass = r.statement_status === "matched" ? "ok" : r.statement_status === "absent" ? "warn" : "bad";
+      const stClass = r.statement_status === "matched" ? (hasSig ? "warn" : "warn") : r.statement_status === "absent" ? "warn" : "bad";
+      const jClass = journalChecked ? (r.journal_valid ? "ok" : "bad") : "warn";
       renderKV(kpiWrap, [
         ["Archive SHA-256", (r.archive_sha256 || "").slice(0, 28) + "\u2026"],
         ["Format / Evidence Tier", `${r.format_version || "\u2014"} \u00b7 ${r.evidence_tier || "\u2014"}`],
-        ["in-toto Statement Binding", stLabel, stClass],
-        ["Journal Hash Chain", r.journal_note || "\u2014", r.journal_valid ? "ok" : "bad"],
+        ["Statement & Signatures", stLabel, stClass],
+        ["Journal Hash Chain", journalChecked ? (r.journal_note || "\u2014") : "Not present (not checked)", jClass],
       ]);
 
       const tb = el("tbody");
@@ -2336,7 +2466,7 @@
       initWasmWorker(workerUrl, compiled);
       if (statusPill) {
         statusPill.className = "pill ok";
-        statusPill.textContent = `Live Rust WASM kernel ready (${(bytes.byteLength / 1024).toFixed(0)} KB \u00b7 ${expectedSha.slice(0, 19)}\u2026 \u00b7 0 B uploaded)`;
+        statusPill.textContent = `Local engine ready (${(bytes.byteLength / 1024).toFixed(0)} KB · 0 B uploaded)`;
       }
     } catch (err) {
       if (statusPill) {
@@ -2443,7 +2573,25 @@
       ]),
     ]);
 
-    root.append(catBar, tabBar, panelsHost, toolBar);
+    const studioHost = el("div", { className: "studio-host", id: "wb-studio-host" });
+    const labHost = el("div", { className: "studio-lab-host", id: "wb-lab-host" });
+    labHost.hidden = true;
+    const labBanner = el("div", { className: "studio-lab-banner" }, [
+      el("div", {}, [
+        el("strong", { textContent: "All 44 Specialist Metrology & Developer Tools" }),
+        el("span", { className: "muted", textContent: " — Deep-linked labs running the exact same local Rust engine." }),
+      ]),
+      el("button", {
+        type: "button",
+        className: "studio-ctrl-btn primary",
+        id: "wb-back-to-studio",
+        textContent: "\u2190 Back to 3D Studio",
+        onclick: () => activate("webgpu3d"),
+      }),
+    ]);
+
+    labHost.append(labBanner, catBar, tabBar, panelsHost, toolBar);
+    root.append(studioHost, labHost);
 
     function refreshCategoryCounts() {
       for (const cat of TAB_CATEGORIES) {
@@ -2507,7 +2655,11 @@
       });
       tabBtns[tm.id] = b;
       tabBar.appendChild(b);
-      panelsHost.appendChild(p);
+      if (tm.id === "webgpu3d") {
+        studioHost.appendChild(p);
+      } else {
+        panelsHost.appendChild(p);
+      }
       refreshCategoryCounts();
       const cat = TAB_CATEGORIES.find((c) => c.id === activeCategory);
       if (cat && cat.tabs !== null && !cat.tabs.includes(tm.id)) {
@@ -2576,6 +2728,9 @@
       activeTabId = target;
       currentTabIdRef = target;
       activeHash = options.hashOverride || (target === "form" && formSubMode === "spc" ? "spc" : target);
+      const inStudio = target === "webgpu3d";
+      studioHost.hidden = !inStudio;
+      labHost.hidden = inStudio;
       for (const tm of tabsMeta) {
         const on = tm.id === target;
         panels[tm.id].hidden = !on;
@@ -2601,6 +2756,8 @@
 
     platformUxCtx = {
       root,
+      studioHost,
+      labHost,
       catBar,
       tabBar,
       panelsHost,
@@ -2611,17 +2768,26 @@
       getActiveTabId: () => activeTabId,
       getActiveHash: () => activeHash,
       activate,
+      openLab: (id) => activate(id && id !== "webgpu3d" ? id : "inspect"),
       applyCategory,
       rerenderCanvases,
       onActivate: (fn) => { if (typeof fn === "function") activateListeners.push(fn); },
     };
+    window.MMWorkbench.activate = activate;
+    window.MMWorkbench.openLab = (id) => activate(id && id !== "webgpu3d" ? id : "inspect");
+    window.MMWorkbench.copyText = copyText;
+    window.MMWorkbench.TAB_CLI_SNIPPETS = TAB_CLI_SNIPPETS;
     for (const hook of platformUxHooks) {
       try { hook(platformUxCtx); } catch (_) { /* keep platform UX hook fault-isolated */ }
     }
 
     window.addEventListener("hashchange", () => {
       const h = (window.location.hash || "").replace(/^#/, "").toLowerCase();
-      if (h === "spc") {
+      if (h === "studio" || h === "" || h === "webgpu3d") {
+        if (activeTabId !== "webgpu3d" && tabsMeta.some((t) => t.id === "webgpu3d")) {
+          activate("webgpu3d", false, { syncHash: false });
+        }
+      } else if (h === "spc") {
         ran.form = true;
         activate("form", false, { syncHash: false, hashOverride: "spc" });
         if (ctrls.form && typeof ctrls.form.setSubMode === "function") ctrls.form.setSubMode("spc", { syncHash: false });
@@ -2639,6 +2805,9 @@
       ran.form = true;
       activate("form", false, { syncHash: false, hashOverride: "spc" });
       ctrls.form.setSubMode("spc", { syncHash: false });
+    } else if (hash === "studio") {
+      const defaultTab = tabsMeta.some((t) => t.id === "webgpu3d") ? "webgpu3d" : "inspect";
+      activate(defaultTab, true, { syncHash: false });
     } else if (tabsMeta.some((t) => t.id === hash)) {
       activate(hash, true, { syncHash: false });
     } else {

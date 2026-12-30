@@ -16,7 +16,7 @@
     "fd_seek", "fd_fdstat_get", "fd_filestat_get", "fd_prestat_get",
     "fd_prestat_dir_name", "path_open", "proc_exit",
   ];
-  const WASM_POOL_TARGET = 4;
+  const WASM_POOL_TARGET = 3;
 
   let wasmModule = null;
   const pool = { ready: [], inflight: 0, lastError: null };

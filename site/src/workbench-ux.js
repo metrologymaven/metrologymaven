@@ -982,8 +982,18 @@
     });
 
     // ---------------------------------------------------------------- Wire DOM + Kernel Telemetry
-    ctx.root.insertBefore(utilBar, ctx.catBar);
-    ctx.root.append(diffDrawer, runnerDrawer, historyDrawer, cmdkWrap, helpWrap);
+    if (ctx.catBar && ctx.catBar.parentNode) {
+      ctx.catBar.parentNode.insertBefore(utilBar, ctx.catBar);
+    } else {
+      ctx.root.prepend(utilBar);
+    }
+    const drawerHost = ctx.labHost || ctx.root;
+    drawerHost.append(diffDrawer, runnerDrawer, historyDrawer);
+    ctx.root.append(cmdkWrap, helpWrap);
+    wb.openCommandPalette = openCmdk;
+    wb.openShortcutsHelp = openHelp;
+    wb.setTheme = setTheme;
+    wb.getActiveTheme = () => activeTheme;
 
     onKernelCall((ev) => {
       historySeq += 1;
