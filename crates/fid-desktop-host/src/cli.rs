@@ -6,7 +6,9 @@ use crate::error::DesktopError;
 use crate::ingest::{read_regular_bounded, MAX_IMPORT_BYTES};
 use crate::session::{verify_package_bytes, DesktopSession};
 use crate::viewport::{write_regular_file, ViewPreset, ViewportRenderConfig};
+use crate::window::{run_headless_window_smoke, run_native_window, WindowConfig};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_capture::rec::policy::MediaKind;
 use fid_geo_frame::LengthUnit;
 use fid_shell::{ThemeId, UiScale};
 use std::collections::BTreeMap;
@@ -14,8 +16,9 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-Metrology Maven Native Desktop Studio (fid-desktop, D-070)
+Metrology Maven Native Desktop Studio (fid-desktop, D-070 / D-073 W1-M1)
 usage:
+  fid-desktop open [<path> | --input <path> | --demo] [--unit m|mm|in] [--theme light|dark|hc|floor] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--software] [--out-dir <dir>] [--headless-smoke --out <file.png>] [--json]
   fid-desktop info [--json]
   fid-desktop inspect [--input <path> | --demo] --out <dir> [--unit m|mm|in] [--theme light|dark|hc|floor] [--scale 75|100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--json]
   fid-desktop render [--input <path> | --demo] --out <file.png> [--unit m|mm|in] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--json]
@@ -47,6 +50,7 @@ pub fn dispatch_cli(args: &[String], out: &mut dyn Write) -> Result<(), DesktopE
             writeln!(out, "{USAGE}")?;
             Ok(())
         }
+        "open" | "gui" | "studio" => cmd_open(&args[1..], out),
         "info" => cmd_info(&args[1..], out),
         "inspect" => cmd_inspect(&args[1..], out),
         "render" => cmd_render(&args[1..], out),
@@ -60,6 +64,147 @@ pub fn dispatch_cli(args: &[String], out: &mut dyn Write) -> Result<(), DesktopE
     }
 }
 
+fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
+    let mut cfg = WindowConfig::default();
+    let mut headless_smoke = false;
+    let mut out_png: Option<PathBuf> = None;
+    let mut json = false;
+
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--demo" => {
+                cfg.input_path = None;
+                i += 1;
+            }
+            "--input" => {
+                cfg.input_path = Some(PathBuf::from(next_arg(args, i, "--input")?));
+                i += 2;
+            }
+            "--unit" => {
+                cfg.unit = Some(parse_unit(next_arg(args, i, "--unit")?)?);
+                i += 2;
+            }
+            "--theme" => {
+                cfg.theme = parse_theme(next_arg(args, i, "--theme")?)?;
+                i += 2;
+            }
+            "--view" => {
+                let raw = next_arg(args, i, "--view")?;
+                cfg.preset =
+                    ViewPreset::parse(raw).ok_or_else(|| DesktopError::Usage(format!("invalid --view '{raw}'")))?;
+                i += 2;
+            }
+            "--size" => {
+                let (w, h) = parse_size(next_arg(args, i, "--size")?)?;
+                cfg.width = w;
+                cfg.height = h;
+                i += 2;
+            }
+            "--ssao" => {
+                cfg.ssao = parse_on_off(next_arg(args, i, "--ssao")?)?;
+                i += 2;
+            }
+            "--software" => {
+                cfg.force_software = true;
+                i += 1;
+            }
+            "--out-dir" => {
+                cfg.screenshot_dir = PathBuf::from(next_arg(args, i, "--out-dir")?);
+                i += 2;
+            }
+            "--headless-smoke" => {
+                headless_smoke = true;
+                i += 1;
+            }
+            "--out" => {
+                out_png = Some(PathBuf::from(next_arg(args, i, "--out")?));
+                i += 2;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            other if !other.starts_with('-') && cfg.input_path.is_none() => {
+                cfg.input_path = Some(PathBuf::from(other));
+                i += 1;
+            }
+            other => return Err(DesktopError::Usage(format!("unknown flag '{other}' for open"))),
+        }
+    }
+
+    if headless_smoke {
+        let png_path = out_png
+            .ok_or_else(|| DesktopError::Usage("open --headless-smoke requires --out <file.png>".to_string()))?;
+        let report = run_headless_window_smoke(cfg, &png_path)?;
+        if json {
+            let mut obj = BTreeMap::new();
+            obj.insert("ok".to_string(), CValue::Bool(true));
+            obj.insert("mode".to_string(), CValue::Str("headless_smoke".to_string()));
+            obj.insert("geometry".to_string(), CValue::Str(report.geometry_label));
+            obj.insert("format".to_string(), CValue::Str(report.geometry_format));
+            obj.insert("backend".to_string(), CValue::Str(report.backend));
+            obj.insert("gpu_policy_backend".to_string(), CValue::Str(report.gpu_policy_backend));
+            obj.insert("gpu_fallback".to_string(), CValue::Bool(report.gpu_fallback));
+            obj.insert("capture_policy_allowed".to_string(), CValue::Bool(report.capture_policy_allowed));
+            obj.insert(
+                "initial_frame_digest".to_string(),
+                CValue::Str(report.initial_frame_digest.as_str().to_string()),
+            );
+            obj.insert(
+                "orbited_frame_digest".to_string(),
+                CValue::Str(report.orbited_frame_digest.as_str().to_string()),
+            );
+            obj.insert("orbit_changed_pixels".to_string(), CValue::Bool(report.orbit_changed_pixels));
+            obj.insert("non_bg_pixels".to_string(), CValue::I64(i64::try_from(report.non_bg_pixels).unwrap_or(0)));
+            obj.insert("coverage_pct".to_string(), CValue::Num(report.coverage_pct));
+            obj.insert("inspection_conforms".to_string(), CValue::Bool(report.inspection_conforms));
+            obj.insert(
+                "inspection_characteristics".to_string(),
+                CValue::I64(i64::try_from(report.inspection_characteristics).unwrap_or(0)),
+            );
+            obj.insert("render_info_recorded".to_string(), CValue::Bool(report.render_info_recorded));
+            obj.insert("screenshot_path".to_string(), CValue::Str(report.screenshot_path.display().to_string()));
+            obj.insert("screenshot_digest".to_string(), CValue::Str(report.screenshot_digest.as_str().to_string()));
+            obj.insert("width".to_string(), CValue::I64(i64::from(report.width)));
+            obj.insert("height".to_string(), CValue::I64(i64::from(report.height)));
+            write_cvalue_line(out, &CValue::Obj(obj))?;
+        } else {
+            writeln!(
+                out,
+                "headless window smoke OK: {} ({}) backend={} orbit_changed={} coverage={:.1}% d0_conforms={} png={}",
+                report.geometry_label,
+                report.geometry_format,
+                report.backend,
+                report.orbit_changed_pixels,
+                report.coverage_pct,
+                report.inspection_conforms,
+                report.screenshot_path.display()
+            )?;
+        }
+        return Ok(());
+    }
+
+    let summary = run_native_window(cfg)?;
+    if json {
+        let mut obj = BTreeMap::new();
+        obj.insert("ok".to_string(), CValue::Bool(true));
+        obj.insert("mode".to_string(), CValue::Str("native_window".to_string()));
+        obj.insert("frames_presented".to_string(), CValue::I64(i64::try_from(summary.frames_presented).unwrap_or(0)));
+        obj.insert("screenshots_saved".to_string(), CValue::I64(i64::try_from(summary.screenshots_saved).unwrap_or(0)));
+        obj.insert("geometry".to_string(), CValue::Str(summary.final_geometry_label));
+        obj.insert("backend".to_string(), CValue::Str(summary.final_backend));
+        write_cvalue_line(out, &CValue::Obj(obj))?;
+    } else {
+        writeln!(
+            out,
+            "native window closed cleanly: {} ({} frames, {} screenshots, backend={})",
+            summary.final_geometry_label, summary.frames_presented, summary.screenshots_saved, summary.final_backend
+        )?;
+    }
+    Ok(())
+}
+
 fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     let mut json = false;
     for a in args {
@@ -69,6 +214,8 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         }
     }
     let session = DesktopSession::new()?;
+    let gpu_sel = session.probe_gpu_selection(false);
+    let capture_screenshots = session.capture_policy().check(MediaKind::Screenshot).to_string();
     if json {
         let mut obj = BTreeMap::new();
         obj.insert("ok".to_string(), CValue::Bool(true));
@@ -76,8 +223,12 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         obj.insert("version".to_string(), CValue::Str(env!("CARGO_PKG_VERSION").to_string()));
         obj.insert(
             "architecture".to_string(),
-            CValue::Str("D-070 (fid-shell + fid-render + fid-render-oracle)".to_string()),
+            CValue::Str("D-070/D-073 (winit + softbuffer + fid-shell + fid-render + fid-render-oracle)".to_string()),
         );
+        obj.insert("window_backend".to_string(), CValue::Str("winit+softbuffer".to_string()));
+        obj.insert("gpu_policy_backend".to_string(), CValue::Str(gpu_sel.backend.as_str().to_string()));
+        obj.insert("gpu_fallback".to_string(), CValue::Bool(gpu_sel.fallback));
+        obj.insert("capture_screenshots_policy".to_string(), CValue::Str(capture_screenshots));
         obj.insert(
             "formats".to_string(),
             CValue::Arr(
@@ -102,8 +253,11 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     } else {
         writeln!(
             out,
-            "fid-desktop {} (D-070)\n  formats: stl, obj, ply, las, e57, step, gltf, off\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, palette_commands: {}, layout: {}",
+            "fid-desktop {} (D-070 / D-073 W1-M1)\n  window: winit+softbuffer (Win/macOS/Linux)\n  gpu_policy: {} (fallback={})\n  capture_screenshots: {}\n  formats: stl, obj, ply, las, e57, step, gltf, off\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, palette_commands: {}, layout: {}",
             env!("CARGO_PKG_VERSION"),
+            gpu_sel.backend,
+            gpu_sel.fallback,
+            capture_screenshots,
             session.panel_count(),
             session.gui_action_count(),
             session.palette_index().len(),
