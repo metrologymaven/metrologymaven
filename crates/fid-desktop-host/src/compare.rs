@@ -213,7 +213,7 @@ impl RayBvh {
             return false;
         }
         let t_eps = (target_dist * 1.0e-7).max(1.0e-15);
-        let max_t = (target_dist * (1.0 - 2.0e-3)).max(t_eps);
+        let max_t = (target_dist * (1.0 - 1.0e-5)).max(t_eps);
         let mut stack = [0usize; 64];
         let mut sp = 1usize;
         stack[0] = 0;

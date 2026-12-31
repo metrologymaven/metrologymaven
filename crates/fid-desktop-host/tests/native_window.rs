@@ -2006,6 +2006,58 @@ endsolid tetra
     assert_eq!(cmp_exp.cad_label, "dense_192.obj", "explicit --input MUST remain CAD even with more triangles");
     assert_eq!(cmp_exp.scan_label, "sparse_108.obj", "explicit --scan MUST remain Scan even with fewer triangles");
 
+    // Positional CLI `open <cad> <scan> --unit mm` MUST ALSO preserve ordered <cad> <scan> roles!
+    let err_pos_roles = dispatch_cli(
+        &[
+            "open".to_string(),
+            cube_obj_path.display().to_string(),
+            tetra_path.display().to_string(),
+            "--unit".to_string(),
+            "mm".to_string(),
+            "--headless-smoke".to_string(),
+            "--out".to_string(),
+            dir.path().join("pos_roles.png").display().to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("positional cube + tetra fails ICP");
+    assert!(
+        !err_pos_roles.to_string().contains("Scan 'cube_quads.obj'"),
+        "positional CLI <cad> <scan> MUST NOT reverse cube_quads.obj into Scan! got: {err_pos_roles}"
+    );
+
+    // Replacement scan mesh dropped onto active dense CAD comparison MUST keep dense CAD as CAD!
+    let mut st_rep_mesh = st_explicit;
+    let sparser_drop = dir.path().join("replacement_48.obj");
+    fs::write(&sparser_drop, build_subdivided_box_obj(60.0, 44.0, 22.0, 2)).expect("write 48-tri replacement");
+    st_rep_mesh
+        .apply_action(WindowAction::DropFiles { paths: vec![sparser_drop] })
+        .expect("drop replacement mesh onto active dense CAD");
+    let pv_rep = st_rep_mesh.pending_units_view().expect("replacement mesh enters ConfirmUnits");
+    assert_eq!(pv_rep.cad_label, "dense_192.obj", "replacement mesh drop MUST preserve established CAD!");
+    assert_eq!(pv_rep.scan_label, "replacement_48.obj", "dropped replacement mesh MUST take Scan role!");
+
+    // WindowAction::StepTolerance from 25.000000000000004 MUST step cleanly to 25.0, then 15.0 (no 1e-9 stall)!
+    let mut st_ulp = WindowSessionState::new(WindowConfig {
+        tol_um: 25.000000000000004,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("1-ulp tol studio");
+    st_ulp.apply_action(WindowAction::StepTolerance(-1)).expect("step 1-ulp down to 25");
+    assert_eq!(st_ulp.tolerance_um(), 25.0, "1-ULP step down must reach 25.0 without 1e-9 stall");
+    st_ulp.apply_action(WindowAction::StepTolerance(-1)).expect("step 25 down to 15");
+    assert_eq!(st_ulp.tolerance_um(), 15.0, "second tighten step must reach 15.0");
+
+    // Thin-wall BVH occlusion: face at 80.0 mm MUST occlude a target at 80.1 mm (no 0.2% tail exclusion)!
+    let sample_bvh = build_stepped_housing_sample().expect("sample bvh");
+    // Top plateau of housing is at z = 0.022 m; from eye at z = 0.102 m, surface is 0.0800 m away,
+    // target 0.1 mm behind top plateau (z = 0.0219 m) is 0.0801 m away -> MUST be occluded!
+    assert!(
+        sample_bvh.ray_occluded([0.014, 0.022, 0.102], [0.0, 0.0, -1.0], 0.0801, &[]),
+        "surface at 80.0 mm MUST occlude target 0.1 mm behind it at 80.1 mm!"
+    );
+
     // 3. Codex P1 #2: Single-file `--unit mm` preserves spec-metre glTF, AND magic-byte LAS under `.xyz`
     //    extension preserves exact applied_unit (`M`) with 60.0 mm display (NOT 60,000 mm!).
     let off_bytes = b"OFF\n4 4 0\n0 0 0\n0.02 0 0\n0 0.02 0\n0 0 0.02\n3 0 2 1\n3 0 1 3\n3 0 3 2\n3 1 2 3\n";

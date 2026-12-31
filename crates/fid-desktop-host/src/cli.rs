@@ -236,6 +236,10 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         ));
     }
 
+    if cfg.input_path.is_some() && cfg.scan_path.is_some() {
+        cfg.explicit_roles = true;
+    }
+
     if headless_smoke {
         cfg.require_resolved_units = true;
         let png_path = out_png

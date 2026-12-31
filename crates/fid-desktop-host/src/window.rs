@@ -1003,7 +1003,7 @@ impl WindowSessionState {
             }
             WindowAction::SetToleranceUm(new_tol) => {
                 let valid = validate_tol_um(new_tol)?;
-                if (valid - self.tol_um).abs() > 1e-9 {
+                if valid != self.tol_um {
                     self.tol_um = valid;
                     // Never re-runs ICP; clears focus/hover so zero stale defect readout survives.
                     self.focused_point_idx = None;
@@ -1364,7 +1364,7 @@ impl WindowSessionState {
                 self.scene_dirty = true;
             }
             WindowAction::LoadComparePair { cad_path, scan_path, cad_unit, scan_unit } => {
-                self.load_or_prompt_pair(&cad_path, &scan_path, cad_unit, scan_unit)?;
+                self.load_or_prompt_pair(&cad_path, &scan_path, cad_unit, scan_unit, false)?;
             }
             WindowAction::DropFiles { paths } => {
                 self.handle_dropped_paths(&paths)?;
@@ -1427,7 +1427,7 @@ impl WindowSessionState {
         }
         // Transactional: never cancel an in-flight worker until the replacement drop actually parses & validates!
         if paths.len() == 2 {
-            if let Err(err) = self.load_or_prompt_pair(&paths[0], &paths[1], None, None) {
+            if let Err(err) = self.load_or_prompt_pair(&paths[0], &paths[1], None, None, false) {
                 self.error_banner = Some(err.to_string());
                 self.hud_dirty = true;
             }
@@ -1453,14 +1453,15 @@ impl WindowSessionState {
             }
         };
 
-        // 1. Active user CAD+Scan comparison: route replacement scan (cloud OR mesh!) through
-        //    `load_or_prompt_pair` so unitless scans ALWAYS confirm units instead of inheriting old scale!
+        // 1. Active user CAD+Scan comparison: preserve the established CAD role (`explicit_roles = true`)
+        //    and route the dropped replacement scan (cloud OR mesh!) through `load_or_prompt_pair` so
+        //    unitless scans ALWAYS confirm units without ever reversing CAD and Scan!
         if let StudioMode::Compared { comparison, cad_path: Some(cp), .. } = self.mode.clone()
             && !comparison.is_sample
         {
             let cad_u = comparison.cad_unit;
             let scan_u_opt = parsed.declared_unit;
-            if let Err(err) = self.load_or_prompt_pair(&cp, path, Some(cad_u), scan_u_opt) {
+            if let Err(err) = self.load_or_prompt_pair(&cp, path, Some(cad_u), scan_u_opt, true) {
                 self.error_banner = Some(err.to_string());
                 self.hud_dirty = true;
             }
@@ -1473,7 +1474,7 @@ impl WindowSessionState {
             let existing_has_tris = !self.session.geometry().triangles_m.is_empty();
             let new_has_tris = !parsed.triangles_m.is_empty();
             if existing_has_tris || new_has_tris {
-                if let Err(err) = self.load_or_prompt_pair(&existing_path, path, None, None) {
+                if let Err(err) = self.load_or_prompt_pair(&existing_path, path, None, None, false) {
                     self.error_banner = Some(err.to_string());
                     self.hud_dirty = true;
                 }
@@ -1492,6 +1493,7 @@ impl WindowSessionState {
         p2: &Path,
         cad_unit_explicit: Option<LengthUnit>,
         scan_unit_explicit: Option<LengthUnit>,
+        explicit_roles: bool,
     ) -> Result<(), DesktopError> {
         // Transactional: validate, read, parse, and role-check BOTH files BEFORE touching state or cancelling workers!
         let b1 = read_regular_bounded(p1, MAX_IMPORT_BYTES)?;
@@ -1500,9 +1502,16 @@ impl WindowSessionState {
         let l2 = file_label(p2);
         let g1 = import_geometry_bytes_with_explicit_unit(&l1, p1, &b1, None)?;
         let g2 = import_geometry_bytes_with_explicit_unit(&l2, p2, &b2, None)?;
-        let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
-        let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) =
-            if cad_i == 0 { (p1, b1, g1, p2, b2, g2) } else { (p2, b2, g2, p1, b1, g1) };
+        let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) = if explicit_roles {
+            (p1, b1, g1, p2, b2, g2)
+        } else {
+            let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
+            if cad_i == 0 {
+                (p1, b1, g1, p2, b2, g2)
+            } else {
+                (p2, b2, g2, p1, b1, g1)
+            }
+        };
         if cad_g.format == GeometryFormat::Step || scan_g.format == GeometryFormat::Step {
             return Err(DesktopError::Metrology(
                 "STEP is view-only preview for now — export an STL or OBJ mesh to compare".to_string(),
