@@ -27,7 +27,8 @@ use crate::ingest::ImportedGeometry;
 use crate::window::OrbitCamera;
 use fid_canon::digest_bytes;
 use fid_types::Digest;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt::Write as _;
 
 /// Maximum CAD triangles embedded in a standalone shareable 3D HTML report.
@@ -112,143 +113,205 @@ fn tri_normal(t: &[[f64; 3]; 3]) -> [f64; 3] {
     }
 }
 
-/// Computes an orthonormal 3×3 principal-axis basis (PCA / OBB frame) from mesh vertices via
-/// deterministic 3×3 symmetric Jacobi rotations so clustering is invariant to 3D part orientation
-/// (preventing 45°-rotated thin rods from collapsing their cross-section).
-fn principal_axes_obb(triangles_m: &[[[f64; 3]; 3]]) -> [[f64; 3]; 3] {
-    let mut mean = [0.0_f64; 3];
-    let mut count = 0u64;
-    for t in triangles_m {
-        for &v in t {
-            if v.iter().all(|c| c.is_finite()) {
-                mean[0] += v[0];
-                mean[1] += v[1];
-                mean[2] += v[2];
-                count += 1;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MeshTopologySummary {
+    boundary_edges: usize,
+    nonmanifold_edges: usize,
+    pinch_vertices: usize,
+    components: usize,
+}
+
+/// Audits edge incidence, vertex manifoldness (single edge-connected umbrella per vertex),
+/// and edge-connected shell component count for an indexed triangle mesh.
+fn audit_mesh_topology(tris: &[[usize; 3]]) -> MeshTopologySummary {
+    if tris.is_empty() {
+        return MeshTopologySummary { boundary_edges: 0, nonmanifold_edges: 0, pinch_vertices: 0, components: 0 };
+    }
+    let mut edge_tris: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut vert_tris: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        for v in [a, b, c] {
+            vert_tris.entry(v).or_default().push(ti);
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u <= v { (u, v) } else { (v, u) };
+            edge_tris.entry(key).or_default().push(ti);
+        }
+    }
+
+    let mut boundary_edges = 0usize;
+    let mut nonmanifold_edges = 0usize;
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); tris.len()];
+    for inc in edge_tris.values() {
+        if inc.len() == 1 {
+            boundary_edges += 1;
+        } else if inc.len() > 2 {
+            nonmanifold_edges += 1;
+        }
+        if let Some(&first) = inc.first() {
+            for &other in &inc[1..] {
+                adj[first].push(other);
+                adj[other].push(first);
             }
         }
     }
-    if count == 0 {
-        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    }
-    let inv = 1.0 / (count as f64);
-    mean[0] *= inv;
-    mean[1] *= inv;
-    mean[2] *= inv;
 
-    let mut a = [[0.0_f64; 3]; 3];
-    for t in triangles_m {
-        for &v in t {
-            if v.iter().all(|c| c.is_finite()) {
-                let d = [v[0] - mean[0], v[1] - mean[1], v[2] - mean[2]];
-                for r in 0..3 {
-                    for c in 0..3 {
-                        a[r][c] += d[r] * d[c];
-                    }
+    // Count edge-connected triangle components.
+    let mut visited = vec![false; tris.len()];
+    let mut components = 0usize;
+    let mut stack = Vec::new();
+    for start in 0..tris.len() {
+        if visited[start] {
+            continue;
+        }
+        components += 1;
+        visited[start] = true;
+        stack.push(start);
+        while let Some(cur) = stack.pop() {
+            for &nxt in &adj[cur] {
+                if !visited[nxt] {
+                    visited[nxt] = true;
+                    stack.push(nxt);
                 }
             }
         }
     }
-    let mut vmat = [[1.0_f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..24 {
-        let mut p = 0usize;
-        let mut q = 1usize;
-        let mut max_off = a[0][1].abs();
-        if a[0][2].abs() > max_off {
-            max_off = a[0][2].abs();
-            p = 0;
-            q = 2;
+
+    // Check vertex manifoldness: each vertex's incident triangles must form a single
+    // neighbor-connected umbrella (fan or closed cycle) around that vertex.
+    let mut pinch_vertices = 0usize;
+    for (&v, inc) in &vert_tris {
+        if inc.len() <= 1 {
+            continue;
         }
-        if a[1][2].abs() > max_off {
-            max_off = a[1][2].abs();
-            p = 1;
-            q = 2;
+        let mut link_edges: Vec<(usize, usize)> = Vec::with_capacity(inc.len());
+        for &ti in inc {
+            let [a, b, c] = tris[ti];
+            let pair = if a == v {
+                (b, c)
+            } else if b == v {
+                (c, a)
+            } else {
+                (a, b)
+            };
+            link_edges.push(pair);
         }
-        if max_off <= 1e-24 {
-            break;
+        let mut seen_t = vec![false; link_edges.len()];
+        let mut q = vec![0usize];
+        seen_t[0] = true;
+        let mut reached = 1usize;
+        while let Some(cur) = q.pop() {
+            let (p0, p1) = link_edges[cur];
+            for (j, &(q0, q1)) in link_edges.iter().enumerate() {
+                if !seen_t[j] && (q0 == p0 || q0 == p1 || q1 == p0 || q1 == p1) {
+                    seen_t[j] = true;
+                    reached += 1;
+                    q.push(j);
+                }
+            }
         }
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-        let tau = (aqq - app) / (2.0 * apq);
-        let t_val =
-            if tau >= 0.0 { 1.0 / (tau + (1.0 + tau * tau).sqrt()) } else { -1.0 / (-tau + (1.0 + tau * tau).sqrt()) };
-        let c = 1.0 / (1.0 + t_val * t_val).sqrt();
-        let s = t_val * c;
-        let r = 3 - p - q;
-        let arp = a[r][p];
-        let arq = a[r][q];
-        a[p][p] = app - t_val * apq;
-        a[q][q] = aqq + t_val * apq;
-        a[p][q] = 0.0;
-        a[q][p] = 0.0;
-        a[r][p] = c * arp - s * arq;
-        a[p][r] = a[r][p];
-        a[r][q] = s * arp + c * arq;
-        a[q][r] = a[r][q];
-        for row in &mut vmat {
-            let vp = row[p];
-            let vq = row[q];
-            row[p] = c * vp - s * vq;
-            row[q] = s * vp + c * vq;
+        if reached != link_edges.len() {
+            pinch_vertices += 1;
         }
     }
-    let mut axes = [[0.0_f64; 3]; 3];
-    for (col, axis) in axes.iter_mut().enumerate() {
-        let len = (vmat[0][col].powi(2) + vmat[1][col].powi(2) + vmat[2][col].powi(2)).sqrt();
-        if len.is_finite() && len > 1e-12 {
-            *axis = [vmat[0][col] / len, vmat[1][col] / len, vmat[2][col] / len];
-        } else {
-            *axis =
-                [if col == 0 { 1.0 } else { 0.0 }, if col == 1 { 1.0 } else { 0.0 }, if col == 2 { 1.0 } else { 0.0 }];
-        }
-    }
-    axes
+
+    MeshTopologySummary { boundary_edges, nonmanifold_edges, pinch_vertices, components }
 }
 
-fn count_edge_defects<K: Ord + Copy>(tris: &[[K; 3]]) -> (usize, usize) {
-    let mut edges: BTreeMap<(K, K), u32> = BTreeMap::new();
-    for &[a, b, c] in tris {
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            let key = if u <= v { (u, v) } else { (v, u) };
-            *edges.entry(key).or_insert(0) += 1;
-        }
-    }
-    let mut boundary = 0usize;
-    let mut nonmanifold = 0usize;
-    for cnt in edges.into_values() {
-        if cnt == 1 {
-            boundary += 1;
-        } else if cnt > 2 {
-            nonmanifold += 1;
-        }
-    }
-    (boundary, nonmanifold)
+/// Garland-Heckbert symmetric 4×4 quadric error matrix `[a², ab, ac, ad, b², bc, bd, c², cd, d²]`.
+type Quadric = [f64; 10];
+
+#[inline]
+fn quadric_from_plane(a: f64, b: f64, c: f64, d: f64) -> Quadric {
+    [a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d]
 }
 
-fn input_mesh_is_closed_manifold(triangles_m: &[[[f64; 3]; 3]]) -> bool {
-    let q = |v: [f64; 3]| -> [i64; 3] {
-        [(v[0] * 1.0e9).round() as i64, (v[1] * 1.0e9).round() as i64, (v[2] * 1.0e9).round() as i64]
+#[inline]
+fn quadric_add(p: Quadric, q: Quadric) -> Quadric {
+    [
+        p[0] + q[0],
+        p[1] + q[1],
+        p[2] + q[2],
+        p[3] + q[3],
+        p[4] + q[4],
+        p[5] + q[5],
+        p[6] + q[6],
+        p[7] + q[7],
+        p[8] + q[8],
+        p[9] + q[9],
+    ]
+}
+
+#[inline]
+fn quadric_eval(q: &Quadric, p: [f64; 3]) -> f64 {
+    let (x, y, z) = (p[0], p[1], p[2]);
+    let val = q[0] * x * x
+        + 2.0 * q[1] * x * y
+        + 2.0 * q[2] * x * z
+        + 2.0 * q[3] * x
+        + q[4] * y * y
+        + 2.0 * q[5] * y * z
+        + 2.0 * q[6] * y
+        + q[7] * z * z
+        + 2.0 * q[8] * z
+        + q[9];
+    if val.is_finite() {
+        val.max(0.0)
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn tri_normal_and_area_sq(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> ([f64; 3], f64) {
+    let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let nx = e1[1] * e2[2] - e1[2] * e2[1];
+    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+    let nz = e1[0] * e2[1] - e1[1] * e2[0];
+    let len_sq = nx * nx + ny * ny + nz * nz;
+    if len_sq.is_finite() && len_sq > 1e-30 {
+        let inv = 1.0 / len_sq.sqrt();
+        ([nx * inv, ny * inv, nz * inv], len_sq)
+    } else {
+        ([0.0, 0.0, 0.0], 0.0)
+    }
+}
+
+fn edge_target_and_cost(
+    verts: &[[f64; 3]],
+    quadrics: &[Quadric],
+    u: usize,
+    v: usize,
+    scale_inv_sq: f64,
+) -> ([f64; 3], f64) {
+    let pu = verts[u];
+    let pv = verts[v];
+    let pm = [0.5 * (pu[0] + pv[0]), 0.5 * (pu[1] + pv[1]), 0.5 * (pu[2] + pv[2])];
+    let q = quadric_add(quadrics[u], quadrics[v]);
+    let cu = quadric_eval(&q, pu);
+    let cv = quadric_eval(&q, pv);
+    let cm = quadric_eval(&q, pm);
+    let edge_sq = ((pv[0] - pu[0]).powi(2) + (pv[1] - pu[1]).powi(2) + (pv[2] - pu[2]).powi(2)) * scale_inv_sq;
+    let (best_p, best_q) = if cm <= cu && cm <= cv {
+        (pm, cm)
+    } else if cu <= cv {
+        (pu, cu)
+    } else {
+        (pv, cv)
     };
-    let mut key_tris = Vec::with_capacity(triangles_m.len());
-    for t in triangles_m {
-        let a = q(t[0]);
-        let b = q(t[1]);
-        let c = q(t[2]);
-        if a != b && b != c && c != a {
-            key_tris.push([a, b, c]);
-        }
-    }
-    if key_tris.is_empty() {
-        return false;
-    }
-    let (boundary, nonmanifold) = count_edge_defects(&key_tris);
-    boundary == 0 && nonmanifold == 0
+    // Normalized QEM error + tiny length tie-breaker so flat interior edges collapse cleanly first.
+    (best_p, best_q * scale_inv_sq + 1.0e-12 * edge_sq)
 }
 
-/// Deterministic PCA-OBB Rossignac-Borrel 3D vertex-grid clustering simplification for CAD meshes
-/// exceeding `max_tris`. Quantizes in principal-axis OBB coordinates (invariant to 3D rotation)
-/// and validates manifold/watertight topology, failing closed rather than emitting broken geometry.
+/// Deterministic topology-preserving Garland-Heckbert QEM edge-collapse decimation with strict
+/// Dey-Edelsbrunner-Guha Link-Condition enforcement.
+///
+/// Guarantees:
+/// - **Rotation-invariant**: uses Euclidean edge quadrics & normals (identical at 0°, 45°, or any 3D angle).
+/// - **Homeomorphism-preserving**: every edge collapse checks `|N(u) ∩ N(v)| == shared_tris.len()` and
+///   normal consistency (`dot > 0.25`), structurally preventing boundary tears, non-manifold edges,
+///   pinch vertices, hole collapse, and shell disconnection (even across thin Ø1 mm necks!).
+/// - **Fail-closed**: audits final `(boundary, nonmanifold, pinch_vertices, components)` before returning.
 fn simplify_triangles_for_share(
     triangles_m: &[[[f64; 3]; 3]],
     max_tris: usize,
@@ -256,117 +319,279 @@ fn simplify_triangles_for_share(
     if triangles_m.len() <= max_tris {
         return Ok(triangles_m.to_vec());
     }
-    let input_closed = input_mesh_is_closed_manifold(triangles_m);
-    let axes = principal_axes_obb(triangles_m);
-    let proj = |p: [f64; 3]| -> [f64; 3] {
-        [
-            p[0] * axes[0][0] + p[1] * axes[0][1] + p[2] * axes[0][2],
-            p[0] * axes[1][0] + p[1] * axes[1][1] + p[2] * axes[1][2],
-            p[0] * axes[2][0] + p[1] * axes[2][1] + p[2] * axes[2][2],
-        ]
-    };
 
+    // 1. Weld vertices at 1 nm into a deterministic indexed mesh.
+    let mut vert_map: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+    let mut verts: Vec<[f64; 3]> = Vec::new();
+    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(triangles_m.len());
     let mut bmin = [f64::INFINITY; 3];
     let mut bmax = [f64::NEG_INFINITY; 3];
     for t in triangles_m {
-        for &v in t {
-            if v.iter().all(|c| c.is_finite()) {
-                let pv = proj(v);
-                for k in 0..3 {
-                    if pv[k] < bmin[k] {
-                        bmin[k] = pv[k];
-                    }
-                    if pv[k] > bmax[k] {
-                        bmax[k] = pv[k];
-                    }
+        let mut idx = [0usize; 3];
+        for (slot, &v) in t.iter().enumerate() {
+            if !v.iter().all(|c| c.is_finite()) {
+                return Err(DesktopError::Metrology("CAD mesh contains non-finite coordinates".to_string()));
+            }
+            for k in 0..3 {
+                if v[k] < bmin[k] {
+                    bmin[k] = v[k];
                 }
+                if v[k] > bmax[k] {
+                    bmax[k] = v[k];
+                }
+            }
+            let key = [(v[0] * 1.0e9).round() as i64, (v[1] * 1.0e9).round() as i64, (v[2] * 1.0e9).round() as i64];
+            idx[slot] = *vert_map.entry(key).or_insert_with(|| {
+                let id = verts.len();
+                verts.push(v);
+                id
+            });
+        }
+        if idx[0] != idx[1] && idx[1] != idx[2] && idx[2] != idx[0] {
+            tris.push(idx);
+        }
+    }
+    if tris.len() <= max_tris {
+        return Ok(tris.into_iter().map(|[a, b, c]| [verts[a], verts[b], verts[c]]).collect());
+    }
+
+    let diag = (bmax[0] - bmin[0]).hypot(bmax[1] - bmin[1]).hypot(bmax[2] - bmin[2]).max(1e-12);
+    let scale_inv_sq = 1.0 / (diag * diag);
+    let input_topo = audit_mesh_topology(&tris);
+    let input_closed_manifold =
+        input_topo.boundary_edges == 0 && input_topo.nonmanifold_edges == 0 && input_topo.pinch_vertices == 0;
+
+    // 2. Build vertex -> incident triangle lists, boundary vertex flags, and Garland-Heckbert quadrics.
+    let n_verts = verts.len();
+    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
+    let mut quadrics: Vec<Quadric> = vec![[0.0; 10]; n_verts];
+    let mut edge_counts: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        for v in [a, b, c] {
+            vert_tris[v].push(ti);
+        }
+        let (n, area_sq) = tri_normal_and_area_sq(verts[a], verts[b], verts[c]);
+        if area_sq > 0.0 {
+            let d = -(n[0] * verts[a][0] + n[1] * verts[a][1] + n[2] * verts[a][2]);
+            let q = quadric_from_plane(n[0], n[1], n[2], d);
+            for v in [a, b, c] {
+                quadrics[v] = quadric_add(quadrics[v], q);
+            }
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u <= v { (u, v) } else { (v, u) };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut is_boundary_vert = vec![false; n_verts];
+    if !input_closed_manifold {
+        for (&(u, v), &cnt) in &edge_counts {
+            if cnt == 1 {
+                is_boundary_vert[u] = true;
+                is_boundary_vert[v] = true;
             }
         }
     }
-    if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
-        return Err(DesktopError::Metrology("CAD mesh contains non-finite coordinates".to_string()));
-    }
-    let spans = [(bmax[0] - bmin[0]).max(1e-12), (bmax[1] - bmin[1]).max(1e-12), (bmax[2] - bmin[2]).max(1e-12)];
 
-    for grid in [96_i32, 72, 56, 44, 40, 34, 26, 20, 14, 10, 6] {
-        let scales = [f64::from(grid) / spans[0], f64::from(grid) / spans[1], f64::from(grid) / spans[2]];
-        let quant = |p: [f64; 3]| -> (i32, i32, i32) {
-            let pv = proj(p);
-            let q = |axis: usize| -> i32 {
-                // Round (never floor) so vertices on the OBB boundary `1.0 ± 1e-15` after PCA
-                // rotation always snap cleanly to the same `0` or `grid` plane without tearing!
-                let v = ((pv[axis] - bmin[axis]) * scales[axis]).round();
-                if v.is_finite() {
-                    v.clamp(0.0, f64::from(grid)) as i32
-                } else {
-                    0
-                }
-            };
-            (q(0), q(1), q(2))
+    let mut vert_alive = vec![true; n_verts];
+    let mut vert_ver = vec![0u32; n_verts];
+    let mut tri_alive = vec![true; tris.len()];
+    let mut alive_tris = tris.len();
+
+    // 3. Seed deterministic min-heap with every unique mesh edge.
+    type EdgeCollapseEntry = Reverse<(u64, usize, usize, u32, u32)>;
+    let mut heap: BinaryHeap<EdgeCollapseEntry> = BinaryHeap::with_capacity(edge_counts.len());
+    for &(u, v) in edge_counts.keys() {
+        let (_, cost) = edge_target_and_cost(&verts, &quadrics, u, v, scale_inv_sq);
+        if cost.is_finite() {
+            heap.push(Reverse((cost.max(0.0).to_bits(), u, v, 0, 0)));
+        }
+    }
+
+    let mut nu_buf: Vec<usize> = Vec::with_capacity(32);
+    let mut nv_buf: Vec<usize> = Vec::with_capacity(32);
+    let mut shared_buf: Vec<usize> = Vec::with_capacity(4);
+    let mut u_surv_sorted: Vec<[usize; 3]> = Vec::with_capacity(32);
+
+    while alive_tris > max_tris {
+        let Some(Reverse((_, u, v, vu, vv))) = heap.pop() else {
+            break;
         };
+        if !vert_alive[u] || !vert_alive[v] || vert_ver[u] != vu || vert_ver[v] != vv {
+            continue;
+        }
+        shared_buf.clear();
+        for &ti in &vert_tris[u] {
+            if tri_alive[ti] && (tris[ti][0] == v || tris[ti][1] == v || tris[ti][2] == v) {
+                shared_buf.push(ti);
+            }
+        }
+        if input_closed_manifold {
+            if shared_buf.len() != 2 {
+                continue;
+            }
+        } else {
+            if shared_buf.is_empty() || shared_buf.len() > 2 {
+                continue;
+            }
+            if is_boundary_vert[u] && is_boundary_vert[v] && shared_buf.len() != 1 {
+                continue;
+            }
+        }
 
-        let mut sums: BTreeMap<(i32, i32, i32), ([f64; 3], u64)> = BTreeMap::new();
-        for t in triangles_m {
-            for &v in t {
-                if v.iter().all(|c| c.is_finite()) {
-                    let key = quant(v);
-                    let entry = sums.entry(key).or_insert(([0.0; 3], 0));
-                    entry.0[0] += v[0];
-                    entry.0[1] += v[1];
-                    entry.0[2] += v[2];
-                    entry.1 += 1;
+        // Exact Dey-Edelsbrunner-Guha Link Condition: |N(u) ∩ N(v)| == shared_tris.len()!
+        nu_buf.clear();
+        for &ti in &vert_tris[u] {
+            if !tri_alive[ti] {
+                continue;
+            }
+            for &w in &tris[ti] {
+                if w != u && w != v && !nu_buf.contains(&w) {
+                    nu_buf.push(w);
                 }
             }
         }
-        let mut centroids: BTreeMap<(i32, i32, i32), [f64; 3]> = BTreeMap::new();
-        for (k, (s, n)) in sums {
-            let inv = 1.0 / (n.max(1) as f64);
-            centroids.insert(k, [s[0] * inv, s[1] * inv, s[2] * inv]);
+        nv_buf.clear();
+        for &ti in &vert_tris[v] {
+            if !tri_alive[ti] {
+                continue;
+            }
+            for &w in &tris[ti] {
+                if w != u && w != v && !nv_buf.contains(&w) {
+                    nv_buf.push(w);
+                }
+            }
         }
-
-        let mut seen: BTreeSet<[(i32, i32, i32); 3]> = BTreeSet::new();
-        let mut key_tris: Vec<[(i32, i32, i32); 3]> = Vec::new();
-        let mut out: Vec<[[f64; 3]; 3]> = Vec::new();
-        let mut exceeded = false;
-        for t in triangles_m {
-            let k0 = quant(t[0]);
-            let k1 = quant(t[1]);
-            let k2 = quant(t[2]);
-            if k0 == k1 || k1 == k2 || k2 == k0 {
-                continue;
+        let common_count = nu_buf.iter().filter(|w| nv_buf.contains(w)).count();
+        if common_count != shared_buf.len() {
+            continue;
+        }
+        if input_closed_manifold && (nu_buf.len() < 3 || nv_buf.len() < 3 || alive_tris <= 4) {
+            continue;
+        }
+        u_surv_sorted.clear();
+        for &ti in &vert_tris[u] {
+            if tri_alive[ti] && !shared_buf.contains(&ti) {
+                let mut s = tris[ti];
+                s.sort_unstable();
+                u_surv_sorted.push(s);
             }
-            let canon = if k0 <= k1 && k0 <= k2 {
-                [k0, k1, k2]
-            } else if k1 <= k0 && k1 <= k2 {
-                [k1, k2, k0]
-            } else {
-                [k2, k0, k1]
-            };
-            if !seen.insert(canon) {
-                continue;
-            }
-            if let (Some(&c0), Some(&c1), Some(&c2)) = (centroids.get(&k0), centroids.get(&k1), centroids.get(&k2)) {
-                key_tris.push([k0, k1, k2]);
-                out.push([c0, c1, c2]);
-                if out.len() > max_tris {
-                    exceeded = true;
+        }
+        let mut creates_duplicate = false;
+        for &ti in &vert_tris[v] {
+            if tri_alive[ti] && !shared_buf.contains(&ti) {
+                let mut s = tris[ti];
+                for x in &mut s {
+                    if *x == v {
+                        *x = u;
+                    }
+                }
+                s.sort_unstable();
+                if u_surv_sorted.contains(&s) {
+                    creates_duplicate = true;
                     break;
                 }
             }
         }
-        if exceeded || out.is_empty() {
+        if creates_duplicate {
             continue;
         }
-        let (boundary, nonmanifold) = count_edge_defects(&key_tris);
-        if nonmanifold == 0 && (!input_closed || boundary == 0) {
-            return Ok(out);
+
+        // Compute QEM target position and verify zero normal inversions or zero-area slivers.
+        let (target_p, _) = edge_target_and_cost(&verts, &quadrics, u, v, scale_inv_sq);
+        let mut normal_ok = true;
+        for &ti in vert_tris[u].iter().chain(vert_tris[v].iter()) {
+            if !tri_alive[ti] || shared_buf.contains(&ti) {
+                continue;
+            }
+            let [a, b, c] = tris[ti];
+            let (old_n, old_area) = tri_normal_and_area_sq(verts[a], verts[b], verts[c]);
+            let pa = if a == u || a == v { target_p } else { verts[a] };
+            let pb = if b == u || b == v { target_p } else { verts[b] };
+            let pc = if c == u || c == v { target_p } else { verts[c] };
+            let (new_n, new_area) = tri_normal_and_area_sq(pa, pb, pc);
+            if new_area <= 1.0e-26 {
+                normal_ok = false;
+                break;
+            }
+            if old_area > 0.0 && (old_n[0] * new_n[0] + old_n[1] * new_n[1] + old_n[2] * new_n[2]) < 0.25 {
+                normal_ok = false;
+                break;
+            }
+        }
+        if !normal_ok {
+            continue;
+        }
+
+        // Execute topology-preserving collapse v -> u.
+        verts[u] = target_p;
+        quadrics[u] = quadric_add(quadrics[u], quadrics[v]);
+        is_boundary_vert[u] = is_boundary_vert[u] || is_boundary_vert[v];
+        vert_alive[v] = false;
+        for &ti in &shared_buf {
+            if tri_alive[ti] {
+                tri_alive[ti] = false;
+                alive_tris = alive_tris.saturating_sub(1);
+            }
+        }
+        let v_inc = std::mem::take(&mut vert_tris[v]);
+        for ti in v_inc {
+            if !tri_alive[ti] {
+                continue;
+            }
+            for x in &mut tris[ti] {
+                if *x == v {
+                    *x = u;
+                }
+            }
+            vert_tris[u].push(ti);
+        }
+        vert_tris[u].retain(|&ti| tri_alive[ti]);
+        vert_ver[u] = vert_ver[u].wrapping_add(1);
+
+        // Re-score updated incident edges (u, w) deterministically.
+        nu_buf.clear();
+        for &ti in &vert_tris[u] {
+            for &w in &tris[ti] {
+                if w != u && vert_alive[w] && !nu_buf.contains(&w) {
+                    nu_buf.push(w);
+                }
+            }
+        }
+        for &w in &nu_buf {
+            let (e0, e1) = if u < w { (u, w) } else { (w, u) };
+            let (_, cost) = edge_target_and_cost(&verts, &quadrics, e0, e1, scale_inv_sq);
+            if cost.is_finite() {
+                heap.push(Reverse((cost.max(0.0).to_bits(), e0, e1, vert_ver[e0], vert_ver[e1])));
+            }
         }
     }
 
-    Err(DesktopError::Metrology(format!(
-        "CAD mesh ({} tris) exceeds the standalone offline 3D HTML limit ({max_tris} tris) and could not be simplified without topology defects — save a PNG screenshot (S) or simplify the CAD mesh before HTML sharing",
-        triangles_m.len()
-    )))
+    // 4. Collect final live triangles and strictly audit topology before returning!
+    let final_idx_tris: Vec<[usize; 3]> =
+        tris.iter().enumerate().filter(|&(i, _)| tri_alive[i]).map(|(_, &t)| t).collect();
+    if final_idx_tris.is_empty() || final_idx_tris.len() > max_tris {
+        return Err(DesktopError::Metrology(format!(
+            "CAD mesh ({} tris) exceeds the standalone offline 3D HTML limit ({max_tris} tris) and could not be simplified without topology defects — save a PNG screenshot (S) or simplify the CAD mesh before HTML sharing",
+            triangles_m.len()
+        )));
+    }
+    let out_topo = audit_mesh_topology(&final_idx_tris);
+    let topo_valid = if input_closed_manifold {
+        out_topo.boundary_edges == 0
+            && out_topo.nonmanifold_edges == 0
+            && out_topo.pinch_vertices == 0
+            && out_topo.components == input_topo.components
+    } else {
+        out_topo.nonmanifold_edges == 0
+    };
+    if !topo_valid {
+        return Err(DesktopError::Metrology(format!(
+            "CAD mesh ({} tris) exceeds the standalone offline 3D HTML limit ({max_tris} tris) and failed watertight/manifold topology verification after simplification — save a PNG screenshot (S) or simplify the CAD mesh before HTML sharing",
+            triangles_m.len()
+        )));
+    }
+    Ok(final_idx_tris.into_iter().map(|[a, b, c]| [verts[a], verts[b], verts[c]]).collect())
 }
 
 fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> Result<(String, usize), DesktopError> {

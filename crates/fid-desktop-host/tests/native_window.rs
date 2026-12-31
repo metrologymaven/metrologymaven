@@ -2810,6 +2810,91 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         rot_html.exported_tris
     );
 
+    // 7b3. Claude's 58,800-tri subdivided 50 mm cube + Codex's 26,624-tri stepped shaft with Ø1 mm neck
+    //      (both 0.5 mm and 20 mm neck lengths) MUST all simplify via QEM link-condition collapse to
+    //      <= 24,000 tris with 0 boundary edges, 0 non-manifold edges, 0 pinch vertices, and 1 component!
+    let cube58k_obj = build_subdivided_box_obj(50.0, 50.0, 50.0, 70); // 6 * 2 * 70^2 = 58,800 tris
+    let cube58k = import_geometry_bytes_with_explicit_unit(
+        "cube_58k.obj",
+        Path::new("cube_58k.obj"),
+        cube58k_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("import 58k cube");
+    assert_eq!(cube58k.triangles_m.len(), 58_800);
+    let cube58k_html = build_single_share_html(&cube58k, &OrbitCamera::from_geometry(&cube58k, ViewPreset::Iso), None)
+        .expect("58,800-tri subdivided cube MUST simplify cleanly to watertight manifold proxy!");
+    assert!(cube58k_html.exported_tris > 10_000 && cube58k_html.exported_tris <= MAX_SHARE_TRIS);
+
+    for &neck_len_mm in &[0.5_f64, 20.0_f64] {
+        // Exact Codex reproducer: 128 circumferential segments, two Ø100×50 mm ends, 5 mm tapers, Ø1 mm neck
+        let segs = 128usize;
+        let mut rings: Vec<(f64, f64)> = Vec::new(); // (z_mm, radius_mm)
+        for i in 0..=40 {
+            rings.push((50.0 * (i as f64) / 40.0, 50.0));
+        }
+        for i in 1..=10 {
+            let t = i as f64 / 10.0;
+            rings.push((50.0 + 5.0 * t, 50.0 * (1.0 - t) + 0.5 * t));
+        }
+        for i in 1..=4 {
+            let t = i as f64 / 4.0;
+            rings.push((55.0 + neck_len_mm * t, 0.5));
+        }
+        let z_t2 = 55.0 + neck_len_mm;
+        for i in 1..=10 {
+            let t = i as f64 / 10.0;
+            rings.push((z_t2 + 5.0 * t, 0.5 * (1.0 - t) + 50.0 * t));
+        }
+        let z_end = z_t2 + 5.0;
+        for i in 1..=40 {
+            rings.push((z_end + 50.0 * (i as f64) / 40.0, 50.0));
+        }
+        let mut shaft_obj = String::with_capacity(1_200_000);
+        // Bottom cap center (v 1) and top cap center (v 2)
+        shaft_obj.push_str("v 0.000000 0.000000 0.000000\n");
+        shaft_obj.push_str(&format!("v 0.000000 0.000000 {:.6}\n", z_end + 50.0));
+        for &(z, r) in &rings {
+            for s in 0..segs {
+                let ang = 2.0 * std::f64::consts::PI * (s as f64) / (segs as f64);
+                shaft_obj.push_str(&format!("v {:.6} {:.6} {:.6}\n", r * ang.cos(), r * ang.sin(), z));
+            }
+        }
+        let ring_v = |ri: usize, s: usize| -> usize { 3 + ri * segs + (s % segs) };
+        for s in 0..segs {
+            shaft_obj.push_str(&format!("f 1 {} {}\n", ring_v(0, s + 1), ring_v(0, s)));
+        }
+        for ri in 0..(rings.len() - 1) {
+            for s in 0..segs {
+                let a = ring_v(ri, s);
+                let b = ring_v(ri, s + 1);
+                let c = ring_v(ri + 1, s + 1);
+                let d = ring_v(ri + 1, s);
+                shaft_obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+            }
+        }
+        let last_r = rings.len() - 1;
+        for s in 0..segs {
+            shaft_obj.push_str(&format!("f 2 {} {}\n", ring_v(last_r, s), ring_v(last_r, s + 1)));
+        }
+        let shaft_geom = import_geometry_bytes_with_explicit_unit(
+            &format!("stepped_shaft_neck_{neck_len_mm}mm.obj"),
+            Path::new("stepped_shaft.obj"),
+            shaft_obj.as_bytes(),
+            Some(LengthUnit::Mm),
+        )
+        .expect("import stepped shaft");
+        assert!(shaft_geom.triangles_m.len() > MAX_SHARE_TRIS);
+        let shaft_html =
+            build_single_share_html(&shaft_geom, &OrbitCamera::from_geometry(&shaft_geom, ViewPreset::Iso), None)
+                .expect("stepped shaft with Ø1 mm neck MUST simplify to single connected manifold solid!");
+        assert!(
+            shaft_html.exported_tris > 15_000 && shaft_html.exported_tris <= MAX_SHARE_TRIS,
+            "stepped shaft neck={neck_len_mm}mm exported {} tris",
+            shaft_html.exported_tris
+        );
+    }
+
     // 7c. 9,999-point view-only cloud MUST stride evenly across the full file (div_ceil), NOT truncate at 5,000!
     let mut cloud9999 = String::from("X(mm),Y(mm),Z(mm)\n");
     for idx in 0..9_999usize {

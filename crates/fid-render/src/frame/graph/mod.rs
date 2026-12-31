@@ -782,8 +782,10 @@ impl FrameGraph {
         })
     }
 
-    /// Read only presentation colour targets into `dst`, reusing `colour_readback_cache` across
-    /// frames and stripping WebGPU row padding with contiguous `bytemuck` row copies.
+    /// Appends presentation colour pixels for `rect` into `dst`, reusing `colour_readback_cache`
+    /// across stripes and frames while stripping WebGPU row padding with contiguous `bytemuck`
+    /// copies. Callers reading multi-stripe renders (> `MAX_READBACK_PIXELS`) MUST clear `dst`
+    /// once before the stripe loop rather than clearing per stripe.
     pub fn read_colour_into(
         &self,
         targets: &FrameTargets,
@@ -828,7 +830,6 @@ impl FrameGraph {
             let bpr = layout.bytes_per_row as usize;
             let row_bytes = (rect.width as usize) * 4;
             let h = rect.height as usize;
-            dst.clear();
             dst.reserve((rect.width as usize).saturating_mul(h));
             if bpr == row_bytes {
                 let exact = row_bytes.saturating_mul(h);
@@ -1004,4 +1005,75 @@ fn rows<'a>(bytes: &'a [u8], rect: Rect, layout: Layout, texel: u32) -> impl Ite
         .chunks(bpr)
         .take(rect.height as usize)
         .flat_map(move |row| row.get(..row_len).unwrap_or(&[]).chunks_exact(texel))
+}
+
+#[cfg(test)]
+mod readback_stripe_tests {
+    use super::*;
+    use crate::headless::{HeadlessError, Options, Renderer};
+    use crate::shade::pbr::RenderEffects;
+    use fid_view_state::draw::Scene;
+    use fid_view_state::state::{Camera, Projection, ViewState, Viewport, SCHEMA_VERSION};
+
+    #[test]
+    fn read_colour_into_appends_multiple_stripes_without_truncating() {
+        let graph = match FrameGraph::create(&WgpuSource::new(), &[Backend::Software], None) {
+            Ok(g) => g,
+            Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => return,
+            Err(e) => panic!("software graph failed: {e:?}"),
+        };
+        let targets = FrameTargets::new_srgb(&graph, 64, 64).expect("targets");
+        let mut cache = None;
+        let mut striped = Vec::new();
+        graph
+            .read_colour_into(&targets, Rect { x: 0, y: 0, width: 64, height: 32 }, &mut cache, &mut striped)
+            .expect("stripe 1");
+        graph
+            .read_colour_into(&targets, Rect { x: 0, y: 32, width: 64, height: 32 }, &mut cache, &mut striped)
+            .expect("stripe 2");
+        assert_eq!(striped.len(), 64 * 64, "two 64x32 stripes MUST accumulate all 4096 pixels!");
+        let full = graph.read_colour(&targets, Rect { x: 0, y: 0, width: 64, height: 64 }).expect("full read");
+        assert_eq!(striped, full, "striped read_colour_into must match full read_colour byte-for-byte");
+    }
+
+    #[test]
+    fn headless_render_exceeding_max_readback_pixels_returns_all_stripes() {
+        let mut renderer = match Renderer::new(true) {
+            Ok(r) => r,
+            Err(HeadlessError::NoAdapter) if !cfg!(windows) => return,
+            Err(e) => panic!("software renderer failed: {e:?}"),
+        };
+        let scene = Scene::default();
+        let w = 4200u32;
+        let h = 4096u32;
+        assert!(u64::from(w) * u64::from(h) > MAX_READBACK_PIXELS, "test must trigger >= 2 stripes");
+        let view = ViewState {
+            schema: SCHEMA_VERSION,
+            camera: Camera {
+                eye_m: [1.0, 1.0, 1.0],
+                target_m: [0.0, 0.0, 0.0],
+                up: [0.0, 0.0, 1.0],
+                projection: Projection::Perspective { fov_y_rad: 0.7 },
+                near_m: 0.01,
+                far_m: 100.0,
+            },
+            viewport: Viewport { width_px: w, height_px: h },
+            clips: Vec::new(),
+            visibility: Vec::new(),
+            transparency: Vec::new(),
+            colormap: None,
+            legend: None,
+            labels: None,
+        };
+        let mut dst = Vec::new();
+        let opts = Options { force_software: true, read_ids: false, ..Options::default() };
+        let _meta = renderer
+            .render_live_into(&scene, &view, [w, h], opts, RenderEffects::default(), false, &mut dst)
+            .expect("multi-stripe live");
+        assert_eq!(
+            dst.len(),
+            (w as usize) * (h as usize),
+            "multi-stripe render (>16.8M px) MUST return all {w}x{h} pixels without truncating earlier stripes!"
+        );
+    }
 }
