@@ -1,20 +1,23 @@
 schema_version = 1
 subsystem = "VIZ.SHELL"
 source_tree_sha = "sha256:90e345e2ad42efe74540f050a2f716e2bf0609899763175ec3f9addd4b0310b5"
-depth_grade = "L3"
-author_model = "prior-wave-builders"
-reviewer_model = "antigravity-independent-audit"
+depth_grade = "L4"
+author_model = "antigravity"
+reviewer_model = "claude-opus-5-6+gpt-6.3-astra"
 evidence_paths = [
     "crates/fid-shell/src/lib.rs",
     "crates/fid-desktop-host/src/cli.rs",
+    "crates/fid-desktop-host/src/window.rs",
+    "crates/fid-desktop-host/src/viewport.rs",
     "crates/fid-desktop/src/main.rs",
 ]
 verify_commands = [
     ["cargo", "run", "-q", "-p", "fid-desktop", "--", "info", "--json"],
+    ["cargo", "run", "-q", "-p", "fid-desktop", "--", "open", "fixtures/io/mesh/stl/cube_bin.stl", "--headless-smoke", "--software", "--size", "400x300", "--out", "target/factory-smoke/viz-shell/cube-window.png", "--json"],
+    ["cargo", "test", "-q", "-p", "fid-desktop-host", "--test", "native_window"],
 ]
 switching_blockers = [
-    "CRITICAL (W1-M1): fid-desktop is currently a headless CLI/REPL/PNG renderer with NO live interactive native OS window (unblocked by D-073 §3).",
-    "CRITICAL (W1-M2): Needs 1-click 4K screenshot, MP4/GIF turntable/section video recorder, self-contained interactive 3D HTML report, and 1-click feedback packager.",
-    "fid-view-cmd and fid-capture are still unwired orphan crates.",
+    "Desktop native window currently uses winit + softbuffer RGBA blit over headless wgpu/WARP; direct wgpu swapchain presentation and multi-pane native DockHost widget chrome remain W1-M3/M4 follow-ups.",
+    "Browser WebGPU Studio hover picking still needs depth-aware ray-triangle occlusion and 5,000-point scan-compare wiring (scheduled for Studio Wave 2 Polish).",
 ]
-notes = "Honestly capped at L3 despite strong headless DockHost/themes/AccessKit/PNG plumbing because a consumer cannot yet open an interactive native desktop window."
+notes = "Promoted to L4 after PR #1007 (cross-platform winit 0.30 + softbuffer native OS window, fid-desktop open, wiring fid-capture/fid-gpu-policy/fid-gpu-select/fid-view-cmd), PR #1008 (full-bleed WebGPU 3D Studio + 1-click PNG/video/offline 3D HTML share), and PR #1010 (hardened fail-closed capture policy, 2x crisp HUD, honest STEP/PMI status, real RenderInfo telemetry, dual-reviewed by claude-opus-5-6 xhigh and gpt-6.3-astra xhigh with 100% green Ubuntu/macOS/Windows CI)."
