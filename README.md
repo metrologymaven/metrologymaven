@@ -1,108 +1,135 @@
+<div align="center">
+
+<a href="https://metrologymaven.io/guide/workbench/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="site/assets/logo-light.svg">
+    <img src="site/assets/logo-light.svg" width="68" height="68" alt="Metrology Maven">
+  </picture>
+</a>
+
 # Metrology Maven
 
-**Open-source dimensional metrology software**, built in the open at [metrologymaven.io](https://metrologymaven.io).
+**Open-source 3D dimensional metrology &amp; scan-to-CAD inspection in Rust &amp; WebGPU.**<br>
+Drop a part in your browser or open it on desktop — zero install, 0 bytes of part data uploaded.
 
-> **Stage:** pre-alpha. We define the full product as a tree of small, testable work orders. We are now building the first Rust crates (`crates/`) from it. Nothing is usable for measurement yet.
+[![Live 3D Studio](https://img.shields.io/badge/3D_Studio-Live_WebGPU-befa65?style=flat-square&labelColor=12171e)](https://metrologymaven.io/guide/workbench/)
+[![CI](https://img.shields.io/github/actions/workflow/status/metrologymaven/metrologymaven/site.yml?branch=main&label=CI&style=flat-square&labelColor=12171e)](https://github.com/metrologymaven/metrologymaven/actions)
+[![License](https://img.shields.io/badge/license-MIT_%2F_Apache--2.0-64e6b0?style=flat-square&labelColor=12171e)](LICENSE.md)
+[![Privacy](https://img.shields.io/badge/part_data-0_B_uploaded-78c2ff?style=flat-square&labelColor=12171e)](https://metrologymaven.io/trust/)
+[![Engine](https://img.shields.io/badge/engine-Rust_%2B_WASM-f5f7fa?style=flat-square&labelColor=12171e)](crates/)
 
-Metrology Maven is an open-source, QIF-native dimensional metrology platform. It serves independent machine shops, quality labs and engineers. Four focused apps share one core.
+[Try 3D Studio in Browser](https://metrologymaven.io/guide/workbench/) &nbsp;&middot;&nbsp;
+[Quick Start](#quick-start) &nbsp;&middot;&nbsp;
+[Native Desktop](#2-native-desktop) &nbsp;&middot;&nbsp;
+[What Works Today](#what-works-today) &nbsp;&middot;&nbsp;
+[Architecture](#repository-map) &nbsp;&middot;&nbsp;
+[Benchmarks](https://metrologymaven.io/benchmarks/)
 
-| App | Role |
-|---|---|
-| **Metrology Maven Report** | FAI, PPAP and SPC reporting |
-| **Metrology Maven Inspect** | Scan-to-CAD inspection |
-| **Metrology Maven Probe** | Open-standard CMM programming and execution over I++ DME and DMIS |
-| **Metrology Maven Network** | Multi-instrument laser-tracker and portable networks |
+<br>
 
-The platform is MCP and CLI first, and it records every step. It renders on the GPU with `wgpu`. The apps and core are written in Rust, including the web build via WASM. Users write scripts in Python. Anyone can re-check results with the free verifier (`fid-verify`).
+<a href="https://metrologymaven.io/guide/workbench/">
+  <img src="site/src/og-studio.png" width="960" alt="Metrology Maven 3D Studio running live hardware WebGPU scan-to-CAD inspection locally in the browser">
+</a>
 
-This one repository holds the whole project.
+<sub>Live hardware WebGPU 3D Studio powered locally by the Rust WASM kernel — click to open the interactive part inspector.</sub>
 
-| Path | What |
-|---|---|
-| [`spec/`](spec/), [`seeds/`](seeds/), [`decisions/`](decisions/) | The specification tree, reference workflow inventories and decision records |
-| [`crates/`](crates/) | The Rust workspace (`fid` CLI, `fid-*` crates) |
-| [`site/`](site/) | The website, generated from the spec tree (`python site/build.py`) |
-| [`fixtures/`](fixtures/) | Test data and conformance vectors |
-| [`generated/`](generated/) | Reports generated from the tree (`INDEX.md`, `BUILT.md`, `COVERAGE.md`, `DECISIONS.md`) |
+</div>
 
-Coding agents run an automated build pipeline ([D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md)). They write specs, run independent reviews and build code in parallel waves. Every change is checked against clean-room math oracles and CI gates. Unreviewed GD&T rules stay visibly labelled `interpretation: provisional` ([D-045](decisions/D-045-provisional-gdt-interpretation.md)). See [CONTRIBUTING.md](CONTRIBUTING.md) for the self-service guide.
+> [!NOTE]
+> **Pre-release software (`interpretation: provisional`):** Browser WebGPU scan-to-CAD inspection, 44 live Rust/WASM metrology labs, the native desktop viewer (`fid-desktop`), and the deterministic CLI/verifier (`fid`, `fid-verify`, `fid-mcp`) run today. Unreviewed GD&T rules stay visibly labelled `interpretation: provisional` ([D-045](decisions/D-045-provisional-gdt-interpretation.md)); do not use for final production sign-off without independent verification.
+
+---
+
+## Quick Start
+
+### 1. Try in 5 Seconds (Browser — Zero Install)
+
+Open **[metrologymaven.io/guide/workbench/](https://metrologymaven.io/guide/workbench/)** in Chrome, Edge, Firefox, or Safari:
+
+1. **Inspect built-in machined parts immediately** or drag-and-drop your own local `.stl`, `.obj`, `.ply`, `.xyz`, or `.csv` files (up to 64 MiB).
+2. **Read instant Go/No-Go deviation heatmaps** — live tolerance gauge, worst-point callout pin, defect stepper, hover readout, and before/after ICP alignment toggle.
+3. **Share in 1 click** — copy/download PNG with proof HUD, record a 6-second 360° video, or export a standalone offline interactive 3D HTML report. **Your part files never leave your machine.**
+
+### 2. Native Desktop
+
+Open local STEP (*untrimmed surface preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, and OFF files directly in a native cross-platform window (`fid-desktop`):
+
+```bash
+cargo run --release -p fid-desktop -- open path/to/part.step
+```
+
+### 3. CLI, Verifier & MCP Server
+
+```bash
+# Run the Rust workspace test suite
+cargo test --workspace
+
+# Canonical deterministic JSON digest (fid CLI)
+echo '{"b":1,"a":2}' | cargo run -q --bin fid -- canon --digest
+
+# Inspect the local MCP server profile (read-only metrology tools)
+cargo run -q -p fid-mcp -- --server core --print-profile
+
+# Build the zero-CDN static site + Field Guide + 3D Studio locally into site/dist/
+python site/build.py
+```
+
+See **[metrologymaven.io/quickstart/](https://metrologymaven.io/quickstart/)** for full CLI, verifier (`fid-verify`), and WASM build recipes.
+
+---
+
+## What Works Today
+
+| Surface | Capabilities | Privacy & Limits |
+|---|---|---|
+| **3D Studio (Browser)** | Hardware WebGPU + Canvas2D fallback, scan-to-CAD ICP alignment, Go/No-Go tolerance gauge, hover point probe, 4 themes (Dark, Light, High-Contrast, Shop-Floor Glove), PNG / 360° WebM / offline 3D HTML export, 44 live WASM metrology tools | Runs 100% locally in-browser (`0 B` of part data uploaded); STL/OBJ/PLY/XYZ/CSV up to 64 MiB (`<= 512 KiB` CAD mesh for browser WASM compare) |
+| **Native Desktop (`fid-desktop`)** | Cross-platform native OS window (`winit` + `softbuffer`), interactive orbit/pan/zoom, headless smoke rendering | Local STEP (*untrimmed surface preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, and OFF up to 64 MiB / 2,000,000 vertices |
+| **CLI, Verifier & MCP** | `fid`, `fid-verify` (tamper-evident ZIP / DSSE / Ed25519 package checks), `fid-mcp`, `fid-guide-wasm`, `fid-northstar`, AS9102 Form 3 CSV & PDF generation | Deterministic replay & clean-room math oracle checks gated in CI (`tools/factory.py gate`) |
+
+---
+
+## Four Apps, One Open Rust Core
+
+Metrology Maven is an open-source, QIF-native dimensional metrology platform for machine shops, quality labs, and engineers. Four focused apps share one Rust core and one free result verifier (`fid-verify`):
+
+| App | Focus | Status |
+|---|---|---|
+| **Metrology Maven Inspect** | Scan-to-CAD alignment, color deviation maps, and defect inspection | Pre-release (Browser WebGPU Studio + `fid-desktop` viewer live) |
+| **Metrology Maven Report** | FAI (AS9102), PPAP, SPC, and tamper-evident result packages | Pre-release (CLI, WASM labs, PDF/CSV & `fid-verify` live) |
+| **Metrology Maven Probe** | Open-standard CMM programming and execution over I++ DME and DMIS | In development (core crates & DMIS/I++ parsers in progress) |
+| **Metrology Maven Network** | Multi-instrument laser-tracker and portable metrology networks | Specification ([`spec/`](spec/)) |
 
 The crate and CLI prefix `fid` comes from *fiducial*, a reference mark in metrology ([D-039](decisions/D-039-metrology-maven-name-and-public-home.md)).
 
-## Build
+---
 
-```bash
-cargo test --workspace                          # Rust crates
-echo '{"b":1,"a":2}' | cargo run -q --bin fid -- canon
-python site/build.py                            # website into site/dist/
-```
+## Repository Map
 
-## How the tree grows
-
-```
-spec/NODE.md                     L0  product
-spec/<domain>/NODE.md            L1  26 domains (CORE, GEO, KRN, ALN, GDT, ...)
-spec/<domain>/<sub>/NODE.md      L2  subsystems (usually one crate each)
-...                              L3+ modules -> features -> tasks (leaves)
-```
-
-Each node is a single `NODE.md` file with typed frontmatter and a status.
-
-| Status | Meaning |
-|---|---|
-| `open` | Needs work: it should either be split into children or finished as a leaf |
-| `split` | Has children, and every one of its requirements is allocated to at least one child |
-| `leaf` | Small enough to implement in one PR. It has acceptance criteria, a design and a self-contained build prompt |
-| `decision` | Blocked on a human decision recorded in [`decisions/`](decisions/) |
-| `frozen` | Accepted and locked; changes go through a decision record |
-
-One rule drives the whole tree: **pick an open node and either split it or finish it as a leaf**. The full guide is in [prompts/expand-node.md](prompts/expand-node.md). Coding agents follow it exactly, and people can follow it too.
-
-## Quick start
-
-```bash
-python tools/scope.py check          # validate the tree and coverage, regenerate generated/
-python tools/scope.py open           # list open nodes at the shallowest open level
-python tools/scope.py stats          # counts by level and status
-```
-
-```powershell
-.\tools\grow.ps1 -DryRun             # show which nodes would be expanded next
-.\tools\grow.ps1 -Parallel 4         # expand one level with coding agents, then level-check
-```
-
-## What keeps the tree honest
-
-`tools/scope.py check` runs in CI on every PR. It checks six rules:
-
-- Every parent requirement must be assigned to at least one child (`satisfies:`).
-- Every reference workflow feature in [`seeds/`](seeds/) must be covered by a node or listed as out of scope.
-- When a parent splits, its children must keep every covered feature from the parent.
-- Every leaf must have acceptance criteria, a design and a build prompt. Each leaf must also fit within size M.
-- Every user-facing feature leaf must name its CLI command, MCP tool and journal event.
-- All node IDs, levels, parents and folder names must agree.
-
-The generated reports live in [`generated/`](generated/). They list the tree (`INDEX.md`), leaves built in code (`BUILT.md`) and feature coverage (`COVERAGE.md`). The folder also holds `DECISIONS.md`, `EXPERT-QUEUE.md` and `milestones/launch-1.md`. Per [D-042](decisions/D-042-generated-reports-refreshed-on-main.md), we refresh them on `main` in separate update PRs, not on every feature PR.
-
-## Map
+This single repository holds the code, web app, specification tree, and verification harness:
 
 | Path | What |
 |---|---|
-| [AGENTS.md](AGENTS.md) | Rules for every coding agent (Claude Code, Codex, and others) |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How people contribute, with or without AI |
-| [GOVERNANCE.md](GOVERNANCE.md) | Maintainers, decisions, how to become a maintainer |
-| [spec/CONSTITUTION.md](spec/CONSTITUTION.md) | Cross-cutting rules every node obeys |
-| [spec/](spec/) | The tree |
-| [seeds/](seeds/) | Reference workflow inventories: the coverage checklist |
-| [templates/](templates/) | Node, leaf and decision templates |
-| [prompts/](prompts/) | The recursive expand prompt and the level check |
-| [tools/](tools/) | `scope.py` (validator and reports) and `grow.ps1` (agent driver) |
-| [decisions/](decisions/) | Decision records and the open queue |
+| [`crates/`](crates/) | Rust workspace (`fid`, `fid-desktop`, `fid-verify`, `fid-mcp`, `fid-guide-wasm`, geometry/GD&T/alignment/IO crates) |
+| [`site/`](site/) | Static website, Field Guide, and WebGPU 3D Studio (`python site/build.py`) |
+| [`spec/`](spec/), [`seeds/`](seeds/), [`decisions/`](decisions/) | Specification tree (`NODE.md` hierarchy), workflow inventories, and architecture decision records |
+| [`audit/`](audit/), [`benchmarks/`](benchmarks/), [`fixtures/`](fixtures/) | Clean-room math oracles, factory gate baselines, conformance vectors, and North-Star scoreboard |
+| [`generated/`](generated/) | Tree coverage & build reports (`INDEX.md`, `BUILT.md`, `COVERAGE.md`, `DECISIONS.md` — refreshed on `main` per [D-042](decisions/D-042-generated-reports-refreshed-on-main.md)) |
+| [`tools/`](tools/) | `factory.py` (anti-hallucination gate), `scope.py` (spec tree validator), `ci_scope.py`, and test suites |
 
-## Background
+### Key Docs & Verification Gates
 
-The tree was seeded from the founder's earlier design baseline. When the open-source direction disagrees with it, we record a decision instead of resolving it silently.
+- **[AGENTS.md](AGENTS.md)** & **[CONTRIBUTING.md](CONTRIBUTING.md)** — rules for human and autonomous contributors ([D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md)).
+- **[spec/CONSTITUTION.md](spec/CONSTITUTION.md)** — cross-cutting determinism, precision, and safety invariants.
+- **[VERIFY.md](VERIFY.md)**, **[SECURITY.md](SECURITY.md)**, **[GOVERNANCE.md](GOVERNANCE.md)** — package verification, security reporting, and project governance.
+
+```bash
+python tools/factory.py gate         # anti-hallucination reachability, oracle & ratchet gate
+python tools/scope.py check          # check spec tree coverage and NODE.md contracts
+```
+
+---
 
 ## Licence
 
-Code uses MIT OR Apache-2.0. Specs and docs use CC-BY-4.0. "Metrology Maven" is a trademark of its steward company and is not covered by these licences. See [LICENSE.md](LICENSE.md).
+Code uses **MIT OR Apache-2.0**. Specs and docs use **CC-BY-4.0**. "Metrology Maven" is a trademark of its steward company and is not covered by these licences. See [LICENSE.md](LICENSE.md).
