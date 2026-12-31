@@ -218,6 +218,14 @@ def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "",
 <meta property="og:description" content="{e(desc)}">
 <meta property="og:url" content="{ORIGIN}{path}">
 <meta property="og:type" content="website">
+<meta property="og:image" content="{ORIGIN}/og-studio.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Metrology Maven 3D Studio hardware WebGPU scan-to-CAD deviation color map">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{e(full)}">
+<meta name="twitter:description" content="{e(desc)}">
+<meta name="twitter:image" content="{ORIGIN}/og-studio.png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 {extra_head}</head>
@@ -308,51 +316,10 @@ def home(d):
     ws = s["workspace_crates"]
     n_chapters = len(s["topics"])
     n_glossary = len(pages_public.GLOSSARY_TERMS)
-    preview_svg = (
-        '<svg class="hero-svg" viewBox="0 0 460 300" role="img" '
-        'aria-label="Preview of Stepped Aerospace Housing 3D scan-to-CAD color map showing +0.030 mm out-of-tolerance crown vs ±0.025 mm limit">'
-        '<rect class="hsvg-bg" x="0" y="0" width="460" height="300" rx="2"/>'
-        '<line class="hsvg-grid" x1="36" y1="238" x2="210" y2="278"/>'
-        '<line class="hsvg-grid" x1="210" y1="278" x2="410" y2="220"/>'
-        '<line class="hsvg-grid" x1="90" y1="205" x2="264" y2="245"/>'
-        '<line class="hsvg-grid" x1="150" y1="264" x2="350" y2="206"/>'
-        '<polygon class="hsvg-face-side" points="92,168 205,204 205,248 92,210"/>'
-        '<polygon class="hsvg-face-side" points="205,204 342,164 342,208 205,248"/>'
-        '<polygon class="hsvg-face-top" points="92,120 198,154 270,134 164,100"/>'
-        '<polygon class="hsvg-face-front" points="92,120 198,154 198,202 92,168"/>'
-        '<polygon class="hsvg-face-step" points="198,154 270,134 270,180 198,202"/>'
-        '<polygon class="hsvg-face-low" points="198,176 270,156 342,164 268,194"/>'
-        '<circle class="hsvg-pt-hot" cx="176" cy="126" r="5.5"/>'
-        '<circle class="hsvg-pt-hot" cx="192" cy="131" r="4.5"/>'
-        '<circle class="hsvg-pt-warn" cx="160" cy="123" r="4"/>'
-        '<circle class="hsvg-pt-warn" cx="206" cy="136" r="4"/>'
-        '<circle class="hsvg-pt-ok" cx="144" cy="120" r="3.5"/>'
-        '<circle class="hsvg-pt-ok" cx="174" cy="138" r="3.5"/>'
-        '<circle class="hsvg-pt-ok" cx="228" cy="142" r="3.5"/>'
-        '<circle class="hsvg-pt-ok" cx="250" cy="176" r="3.5"/>'
-        '<circle class="hsvg-pt-cool" cx="282" cy="172" r="4.5"/>'
-        '<circle class="hsvg-pt-cool" cx="298" cy="168" r="5"/>'
-        '<circle class="hsvg-pt-ok" cx="316" cy="166" r="3.5"/>'
-        '<circle class="hsvg-pt-ok" cx="122" cy="154" r="3.5"/>'
-        '<circle class="hsvg-pt-ok" cx="156" cy="166" r="3.5"/>'
-        '<rect class="hsvg-card" x="14" y="14" width="210" height="74" rx="2"/>'
-        '<rect class="hsvg-badge-bad" x="24" y="24" width="136" height="18" rx="2"/>'
-        '<text class="hsvg-badge-txt" x="31" y="37">OUT OF TOLERANCE</text>'
-        '<text class="hsvg-val" x="24" y="60">Worst: +0.030 mm</text>'
-        '<text class="hsvg-sub" x="24" y="77">Limit: ±0.025 mm · ICP aligned</text>'
-        '<line class="hsvg-call" x1="181" y1="121" x2="232" y2="82"/>'
-        '<rect class="hsvg-card" x="232" y="64" width="138" height="26" rx="2"/>'
-        '<text class="hsvg-sub" x="240" y="81">Crown: +0.030 mm</text>'
-        '<rect class="hsvg-card" x="394" y="24" width="56" height="156" rx="2"/>'
-        '<rect class="hsvg-pt-hot" x="401" y="36" width="10" height="26"/>'
-        '<rect class="hsvg-pt-warn" x="401" y="62" width="10" height="24"/>'
-        '<rect class="hsvg-pt-ok" x="401" y="86" width="10" height="32"/>'
-        '<rect class="hsvg-pt-cool" x="401" y="118" width="10" height="48"/>'
-        '<text class="hsvg-tick" x="415" y="44">+0.05</text>'
-        '<text class="hsvg-tick" x="415" y="105">0 mm</text>'
-        '<text class="hsvg-tick" x="415" y="164">-0.05</text>'
-        '<text class="hsvg-foot" x="14" y="288">Illustrative preview · Stepped Housing · Local WASM · 0 B uploaded</text>'
-        '</svg>'
+    hero_img = (
+        '<img class="hero-img" src="/og-studio.png" width="1200" height="630" '
+        'alt="Hardware WebGPU screenshot of Metrology Maven 3D Studio showing the Stepped Aerospace Housing '
+        'scan-to-CAD deviation color map with a +0.030 mm out-of-tolerance crown against a ±0.025 mm limit">'
     )
     body = f"""
 <section class="hero-split">
@@ -363,8 +330,8 @@ def home(d):
 <div class="btns"><a class="btn primary" href="/guide/workbench/">Open 3D Studio</a><a class="btn" href="/quickstart/">CLI &amp; Quickstart</a></div>
 <p class="notice-slim"><b>Pre-release:</b> interactive 3D inspection, PDF/CSV reports and offline sharing work today; not yet qualified for final production part acceptance.</p>
 </div>
-<a class="hero-preview" href="/guide/workbench/" aria-label="Launch the interactive 3D Studio with the Stepped Aerospace Housing sample">
-{preview_svg}
+<a class="hero-preview" href="/guide/workbench/">
+{hero_img}
 <span class="hero-preview-cta">Try this interactive sample part in 3D Studio →</span>
 </a>
 </section>
@@ -372,7 +339,7 @@ def home(d):
 <section class="sheet" aria-labelledby="how-h">
 <h2 id="how-h">From scan to shareable answer in under 30 seconds</h2>
 <div class="workflow-grid">
-<div class="card"><span class="tag">Step 1 · Open Locally</span><h3>Drop CAD &amp; scan — zero upload</h3><p>Open <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.xyz</code> or <code>.csv</code> right in browser RAM, or use the CLI &amp; native desktop viewer (in development) for STEP, E57 and LAS files.</p></div>
+<div class="card"><span class="tag">Step 1 · Open Locally</span><h3>Drop CAD &amp; scan — zero upload</h3><p>Open <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.xyz</code> or <code>.csv</code> right in browser RAM, or launch the native desktop window (<a href="/quickstart/#qs-desktop-h"><code>fid-desktop open</code></a>) for STEP (untrimmed surface preview), E57, LAS, glTF and OFF files (up to 64 MiB).</p></div>
 <div class="card"><span class="tag">Step 2 · Align &amp; Inspect</span><h3>Real color maps &amp; clear pass/fail</h3><p>Run point-to-plane alignment, hover any point for exact millimetre deviation, inspect GD&amp;T callouts and check worst-point locations.</p></div>
 <div class="card"><span class="tag">Step 3 · Share Anywhere</span><h3>1-click PNG, video &amp; offline 3D HTML</h3><p>Send a machinist or quality engineer a screenshot, a 6-second turntable clip, or a self-contained interactive 3D HTML file that opens offline.</p></div>
 </div>
@@ -1127,7 +1094,21 @@ def quickstart_page(d):
 <p class="muted">Requires Rust 1.89+ (<code>rustup</code>). Zero cloud services, zero licence servers, MIT OR Apache-2.0.</p>
 <pre><code>git clone {REPO}.git
 cd metrologymaven
-cargo build --release -p fid-slice -p fid-verify -p fid-guide-wasm -p fid-mcp -p fid-northstar</code></pre>
+cargo build --release -p fid-desktop -p fid-slice -p fid-verify -p fid-guide-wasm -p fid-mcp -p fid-northstar</code></pre>
+</section>
+<section class="sheet" aria-labelledby="qs-desktop-h">
+{fcf("1B", "NATIVE WINDOW", "FID-DESKTOP OPEN")}
+<h2 id="qs-desktop-h">Open STEP, E57, LAS &amp; meshes in the native desktop window</h2>
+<p class="muted"><code>fid-desktop open</code> launches a cross-platform native OS window (Windows, macOS, Linux) with drag-and-drop local loading for <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.step</code>/<code>.stp</code> (untrimmed surface preview), <code>.e57</code>, <code>.las</code>, <code>.gltf</code>/<code>.glb</code>, and <code>.off</code> files — zero cloud egress, up to 64 MiB per file (E57/LAS clouds retain up to 2,000,000 points).</p>
+<pre><code># Open a local mesh, point cloud, or STEP file in the native 3D window
+cargo run --release -p fid-desktop -- open fixtures/io/mesh/stl/cube_bin.stl
+
+# Launch the built-in aerospace bracket demo in dark or shop-floor theme
+cargo run --release -p fid-desktop -- open --demo --theme dark
+
+# Headless smoke render (PNG + SHA-256 JSON receipt, no display server required)
+cargo run --release -p fid-desktop -- open --demo --headless-smoke --out ./out/smoke.png --json</code></pre>
+<p class="muted"><b>Window controls:</b> left-drag to orbit, right-drag or Shift+drag to pan, scroll to zoom, <code>1</code>–<code>4</code> view presets (Iso/Top/Front/Side), <code>[</code>/<code>]</code> Z-clip sectioning, <code>T</code> cycle themes (Dark/Light/HC/Floor), <code>O</code> SSAO toggle, <code>I</code> run deterministic D0 inspection, <code>S</code> save policy-checked HUD screenshot, <code>H</code> shortcuts overlay, <code>Q</code> quit.</p>
 </section>
 <section class="sheet" aria-labelledby="qs-slice-h">
 {fcf("2", "VERTICAL SLICE", "INSPECT + REPORT + VERIFY")}

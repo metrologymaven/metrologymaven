@@ -432,6 +432,17 @@
 
   const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
 
+  // Shared deterministic scan-compare point limit & sampler (identical formula to workbench-webgpu.js & Rust MAX_SCAN_POINTS).
+  const MAX_SCAN_COMPARE_POINTS = 5000;
+  function downsampleEvenly(rows, maxCount) {
+    const cap = maxCount || MAX_SCAN_COMPARE_POINTS;
+    if (!Array.isArray(rows) || rows.length <= cap) return rows;
+    const out = new Array(cap);
+    const total = rows.length;
+    for (let i = 0; i < cap; i++) out[i] = rows[Math.floor((i * total) / cap)];
+    return out;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       runKernelWasm,
@@ -439,6 +450,8 @@
       tamperMemberInZip,
       bytesToBase64,
       base64ToBytes,
+      MAX_SCAN_COMPARE_POINTS,
+      downsampleEvenly,
       TAB_CATEGORIES,
       TAB_CLI_SNIPPETS,
       SPC_CLI_SNIPPET,
@@ -1755,15 +1768,10 @@
       scanRejected = false;
       customScanHeaderUnit = parsed.headerUnit || null;
       const allPts = parsed.rows;
-      let pts = allPts;
-      if (allPts.length > 600) {
-        pts = [];
-        const step = allPts.length / 600;
-        for (let i = 0; i < 600; i++) pts.push(allPts[Math.floor(i * step)]);
-      }
+      const pts = downsampleEvenly(allPts, MAX_SCAN_COMPARE_POINTS);
       customScanPts = pts;
       customScanOrigCount = allPts.length;
-      customScanName = allPts.length > 600
+      customScanName = allPts.length > MAX_SCAN_COMPARE_POINTS
         ? `${f.name} (sampled ${pts.length} of ${allPts.length} pts evenly)`
         : `${f.name} (${pts.length} pts)`;
       uploadNote.textContent = `${customCadName ? "CAD: " + customCadName + " + " : ""}Loaded local scan: ${customScanName}`;
@@ -1808,12 +1816,24 @@
       { key: "rz", label: "Initial Yaw Z", unit: "deg", min: -6.0, max: 6.0, step: 0.2 },
       { key: "tol", label: "Profile Tol \u00b1", unit: "\u00b5m", min: 5, max: 100, step: 5 },
     ];
+    let sliderTimer = null;
+    function scheduleSliderScan(key) {
+      // Shift/yaw sliders only synthesize misalignment on built-in presets; skip redundant runs on custom scans.
+      if (customScanPts && key !== "tol") return;
+      if (sliderTimer != null) { clearTimeout(sliderTimer); sliderTimer = null; }
+      if (customScanPts && customScanPts.length > 600) {
+        sliderTimer = setTimeout(() => { sliderTimer = null; runScan(); }, 45);
+      } else {
+        runScan();
+      }
+    }
+
     const refs = {};
     for (const sp of specs) {
       const vs = el("span");
       const inp = el("input", {
         type: "range", min: sp.min, max: sp.max, step: sp.step, value: cur[sp.key], "aria-label": sp.label,
-        oninput: () => { cur[sp.key] = Number(inp.value); vs.textContent = cur[sp.key] + " " + sp.unit; runScan(); },
+        oninput: () => { cur[sp.key] = Number(inp.value); vs.textContent = cur[sp.key] + " " + sp.unit; scheduleSliderScan(sp.key); },
       });
       refs[sp.key] = { inp, vs, unit: sp.unit };
       sGrid.appendChild(el("div", { className: "wb-field" }, [el("label", {}, [el("span", { textContent: sp.label }), vs]), inp]));
@@ -1975,9 +1995,13 @@
       const tolClass = allInTol ? "ok" : (isSampled && a.in_tol_count === a.valid && icp.converged && a.no_match === 0 ? "warn" : (!icp.converged || a.no_match > 0 ? "warn" : "bad"));
       const coverageNote = a.no_match > 0 ? `, ${a.no_match} unmatched` : "";
       const sampleNote = isSampled ? ` · sampled ${customScanPts.length} of ${customScanOrigCount} pts` : "";
+      // Never round a confirmed non-conforming scan (e.g. 4999/5000 = 99.98%) up to a misleading 100.0%.
+      const inTolPctStr = (a.valid > 0 && a.in_tol_count < a.valid && a.in_tol_pct >= 99.95)
+        ? "<100.0"
+        : fmt(a.in_tol_pct, 1);
       renderKV(kpiWrap, [
         ["RMS Before \u2192 After", `${fmt(b.rms_um, 1)} \u2192 ${fmt(a.rms_um, 2)} \u00b5m (${drop.toFixed(1)}\u00d7)`, icp.converged ? "ok" : "warn"],
-        ["Tolerance Check", `${a.in_tol_count}/${a.valid} within \u00b1${fmt(r.tol_um, 0)} \u00b5m (${fmt(a.in_tol_pct, 1)}%${coverageNote}${sampleNote})`, tolClass],
+        ["Tolerance Check", `${a.in_tol_count}/${a.valid} within \u00b1${fmt(r.tol_um, 0)} \u00b5m (${inTolPctStr}%${coverageNote}${sampleNote})`, tolClass],
         ["Min / Max Signed Dev", `${fmt(a.min_um, 1)} / ${a.max_um >= 0 ? "+" : ""}${fmt(a.max_um, 1)} \u00b5m`],
         ["P5 / Mean / P95", `${fmt(a.p5_um, 1)} / ${fmt(a.mean_um, 1)} / ${fmt(a.p95_um, 1)} \u00b5m`],
         ["SE(3) ICP Status", `${icp.status} (${icp.iterations} iters, ${res.ms.toFixed(1)} ms)`, icp.converged ? "ok" : "bad"],
