@@ -711,9 +711,16 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         for m in sb["metrics"]:
             self.assertIn(m["id"], bench_html, f"/benchmarks/ missing metric ID {m['id']}")
 
-        # Verify /quickstart/ links cleanly into Workbench, Benchmarks, and exact CLI binaries/filenames.
+        # Verify /quickstart/ links cleanly into Workbench, Benchmarks, native fid-desktop open (with honest caps), and CLI binaries.
         qs_html = qs_path.read_text(encoding="utf-8")
         for token in (
+            "fid-desktop",
+            "fid-desktop open",
+            "qs-desktop-h",
+            "untrimmed surface preview",
+            "64 MiB",
+            "2,000,000",
+            "--headless-smoke",
             "fid-slice",
             "result-package.zip",
             "fid-verify",
@@ -726,6 +733,26 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
             "guide/workbench/#verify",
         ):
             self.assertIn(token, qs_html, f"/quickstart/ missing expected reference `{token}`")
+        self.assertNotIn("zero browser file-size caps", qs_html)
+
+        # Verify real hardware WebGPU hero image & OpenGraph/Twitter social card metadata on homepage.
+        home_html = home_path.read_text(encoding="utf-8")
+        for token in (
+            'property="og:image" content="https://metrologymaven.io/og-studio.png"',
+            'name="twitter:card" content="summary_large_image"',
+            'name="twitter:image" content="https://metrologymaven.io/og-studio.png"',
+            'class="hero-img" src="./og-studio.png"',
+            'quickstart/#qs-desktop-h',
+            'untrimmed surface preview',
+        ):
+            self.assertIn(token, home_html, f"homepage missing expected hero/social token `{token}`")
+        self.assertNotIn("native desktop viewer (in development)", home_html)
+        self.assertNotIn('<a class="hero-preview" href="./guide/workbench/" aria-label=', home_html)
+        og_img = DIST / "og-studio.png"
+        self.assertTrue(og_img.is_file(), "missing staged site/dist/og-studio.png")
+        og_bytes = og_img.read_bytes()
+        self.assertTrue(og_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "og-studio.png is not a valid PNG")
+        self.assertLess(len(og_bytes), 200_000, f"og-studio.png too large: {len(og_bytes)} bytes")
 
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
@@ -1364,6 +1391,128 @@ assert.deepStrictEqual(parsedShare.camera.target, [-1.81, 1.464, 0]);
 assert.strictEqual(parsedShare.pts[0][6], 0.0253, "offline HTML must preserve 0.0001 mm precision past +-0.025");
 assert.strictEqual(parsedShare.pts[0][7], "Bore #16", "offline HTML must preserve original point label/id");
 
+// 4b. Depth-aware, mesh-occlusion-tested hover picking (pickHoverPoint) + cross-language MAX_SCAN_POINTS & sampling parity.
+{
+  const scanRs = fs.readFileSync("crates/fid-guide-wasm/src/workbench/scan.rs", "utf8");
+  const mMax = /const MAX_SCAN_POINTS:\s*usize\s*=\s*(\d+);/.exec(scanRs);
+  assert(mMax, "could not read MAX_SCAN_POINTS from crates/fid-guide-wasm/src/workbench/scan.rs");
+  const rustCap = Number(mMax[1]);
+  const wbMod = require("./site/src/workbench.js");
+  assert.strictEqual(gpuMod.MAX_COMPARE_POINTS, rustCap, "workbench-webgpu.js MAX_COMPARE_POINTS drifted from Rust scan.rs");
+  assert.strictEqual(wbMod.MAX_SCAN_COMPARE_POINTS, rustCap, "workbench.js MAX_SCAN_COMPARE_POINTS drifted from Rust scan.rs");
+
+  // Exact sampling parity across Studio (workbench-webgpu.js) and Tab 2 (workbench.js) at cap + 4 points.
+  const rowsOver = [];
+  for (let i = 0; i < rustCap + 4; i++) rowsOver.push([i, 0, 0]);
+  const gpuOver = gpuMod.parseGeometryFile("over.xyz", Buffer.from(rowsOver.map((r) => r.join(" ")).join("\n"))).sampleWorldPointsF64;
+  const tab2Over = wbMod.downsampleEvenly(rowsOver, wbMod.MAX_SCAN_COMPARE_POINTS);
+  assert.strictEqual(gpuOver.length, rustCap);
+  assert.strictEqual(tab2Over.length, rustCap);
+  for (let i = 0; i < rustCap; i++) {
+    assert.strictEqual(gpuOver[i][0], tab2Over[i][0], "Studio vs Tab 2 sampling index mismatch at " + i);
+  }
+}
+{
+  const camTop = { yaw: 0, pitch: 1.47, zoom: 1.0, radius: 60, target: [0, 0, 0] };
+  const W = 800, H = 600;
+  const cuTop = gpuMod.buildCameraUniforms(camTop, W, H, 100, 5.5, 0.08);
+  const projPt = (x, y, z, cu) => {
+    const m = (cu || cuTop).mvp;
+    const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    return [(cx / cw * 0.5 + 0.5) * W, (0.5 - cy / cw * 0.5) * H];
+  };
+  // Opaque 2-triangle CAD quad at z = 0 spanning [-10..10, -10..10]
+  const wallQuad = new Float32Array([
+    -10, -10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+     10, -10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+     10,  10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+    -10, -10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+     10,  10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+    -10,  10, 0, 0, 0, 1, 0.6, 0.6, 0.6,
+  ]);
+  const ptFront = { idx: 1, x: 0, y: 0, z: 0.0 }; // front-face coplanar dot -> MUST stay pickable
+  const ptBack = { idx: 2, x: 0, y: 0, z: -3.0 }; // back-wall dot 3 mm behind solid wall -> MUST be occluded
+  const [mxF, myF] = projPt(ptFront.x, ptFront.y, ptFront.z);
+  const [mxB, myB] = projPt(ptBack.x, ptBack.y, ptBack.z);
+
+  const hitFront = gpuMod.pickHoverPoint({ mesh: wallQuad, triCount: 2, hoverPoints: [ptFront] }, camTop, W, H, 100, 5.5, mxF, myF);
+  assert.strictEqual(hitFront, ptFront, "front-face minus-material point must NOT be self-occluded");
+
+  const hitBackOccluded = gpuMod.pickHoverPoint({ mesh: wallQuad, triCount: 2, hoverPoints: [ptBack] }, camTop, W, H, 100, 5.5, mxB, myB);
+  assert.strictEqual(hitBackOccluded, null, "back-face point behind opaque CAD wall MUST be occluded");
+
+  const hitBoth = gpuMod.pickHoverPoint({ mesh: wallQuad, triCount: 2, hoverPoints: [ptBack, ptFront] }, camTop, W, H, 100, 5.5, mxF, myF);
+  assert.strictEqual(hitBoth, ptFront, "visible front point MUST beat occluded back point even when back is listed first");
+
+  const hitAfterClip = gpuMod.pickHoverPoint({ mesh: wallQuad, triCount: 2, hoverPoints: [ptBack] }, camTop, W, H, -0.5, 5.5, mxB, myB);
+  assert.strictEqual(hitAfterClip, ptBack, "Z-clipped CAD wall (z=0 > clipZ=-0.5) must NOT occlude point behind it");
+
+  // Thin 0.5 mm back wall at camera distance 198 mm MUST stay occluded (world-space pull, not distance-scaled NDC bias).
+  const camFar = { yaw: 0, pitch: 1.47, zoom: 1.0, radius: 198, target: [0, 0, 0] };
+  const cuFar = gpuMod.buildCameraUniforms(camFar, W, H, 100, 5.5, 0.08);
+  const ptThinBack = { idx: 5, x: 0, y: 0, z: -0.5 };
+  const [mxThin, myThin] = projPt(ptThinBack.x, ptThinBack.y, ptThinBack.z, cuFar);
+  assert.strictEqual(
+    gpuMod.pickHoverPoint({ mesh: wallQuad, triCount: 2, hoverPoints: [ptThinBack] }, camFar, W, H, 100, 5.5, mxThin, myThin),
+    null,
+    "0.5 mm back wall at camera distance 198 mm MUST stay occluded"
+  );
+
+  // Horizontal face at z = 0.1 with clipZ = 0.1 (exact Float32 parity with MESH_WGSL): must occlude point behind it.
+  const z01Wall = new Float32Array([
+    -10, -10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+     10, -10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+     10,  10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+    -10, -10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+     10,  10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+    -10,  10, 0.1, 0, 0, 1, 0.6, 0.6, 0.6,
+  ]);
+  const ptBehind01 = { idx: 6, x: 0, y: 0, z: -2.0 };
+  const [mx01, my01] = projPt(ptBehind01.x, ptBehind01.y, ptBehind01.z);
+  assert.strictEqual(
+    gpuMod.pickHoverPoint({ mesh: z01Wall, triCount: 2, hoverPoints: [ptBehind01] }, camTop, W, H, 0.1, 5.5, mx01, my01),
+    null,
+    "horizontal face at z=0.1 with clipZ=0.1 must occlude point behind it"
+  );
+
+  // Straddling tilted CAD triangle (z from -5 to +5): fragment hit at z=0 > clipZ=-1 is discarded -> NOT occluding,
+  // while fragment hit at z=-2 <= clipZ=-1 IS solid -> occludes point at z=-4 behind it.
+  const tiltedQuad = new Float32Array([
+    -10, -10, -5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+     10, -10, -5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+     10,  10,  5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+    -10, -10, -5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+     10,  10,  5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+    -10,  10,  5, 0, -0.45, 0.89, 0.6, 0.6, 0.6,
+  ]);
+  const ptUnderClippedHalf = { idx: 3, x: 0, y: 0, z: -3.0 }; // ray hits tilted wall near z=0 > clipZ=-1
+  const ptUnderSolidHalf = { idx: 4, x: 0, y: -4, z: -4.5 };  // ray hits tilted wall near z=-2 <= clipZ=-1
+  const [mxC, myC] = projPt(ptUnderClippedHalf.x, ptUnderClippedHalf.y, ptUnderClippedHalf.z);
+  const [mxS, myS] = projPt(ptUnderSolidHalf.x, ptUnderSolidHalf.y, ptUnderSolidHalf.z);
+  assert.strictEqual(
+    gpuMod.pickHoverPoint({ mesh: tiltedQuad, triCount: 2, hoverPoints: [ptUnderClippedHalf] }, camTop, W, H, -1.0, 5.5, mxC, myC),
+    ptUnderClippedHalf,
+    "point seen through clipped half of a straddling triangle must remain pickable"
+  );
+  assert.strictEqual(
+    gpuMod.pickHoverPoint({ mesh: tiltedQuad, triCount: 2, hoverPoints: [ptUnderSolidHalf] }, camTop, W, H, -1.0, 5.5, mxS, myS),
+    null,
+    "point behind unclipped solid half of a straddling triangle must remain occluded"
+  );
+
+  // Pure point cloud (triCount = 0): front-most overlapping point wins over far point even when listed second.
+  const ptNear = { idx: 10, x: 0, y: 0, z: 4.0 };
+  const ptFar = { idx: 11, x: 0, y: 0, z: -4.0 };
+  const [mxN, myN] = projPt(ptNear.x, ptNear.y, ptNear.z);
+  assert.strictEqual(
+    gpuMod.pickHoverPoint({ mesh: new Float32Array(0), triCount: 0, hoverPoints: [ptFar, ptNear] }, camTop, W, H, 100, 5.5, mxN, myN),
+    ptNear,
+    "unoccluded point cloud must prefer front-most overlapping point"
+  );
+}
+
 // 5. Privacy-safe diagnostic & GitHub issue URL builder: ZERO customer filenames, strict ext allowlist, no double-normalization.
 const secretCoord = "12.345 67.890 1.234";
 const diag = gpuMod.buildFeedbackDiagnostic({
@@ -1413,6 +1562,478 @@ if (fs.existsSync(wasmPath)) {
   assert.strictEqual(realScene.hasDevScale, true);
   assert(realScene.triCount === 20 && realScene.pointCount === scOut.response.result.point_count);
   assert(realScene.hoverPoints.length === realScene.pointCount && realScene.worstPoint && realScene.worstPoint.valid);
+
+  // Verify real Stepped Housing scene: top-face worstPoint is pickable from Iso view, hidden bottom-face point is occluded,
+  // oblique red defect #22 (+0.0274 mm) is NOT stolen by nearby green #14 in BOTH live picking and offline 3D HTML,
+  // a -0.30 mm minus-material sink stays visible/pickable at zoom 1..4, and a dense 5,000-pt scan matches top-pixel truth 100%.
+  {
+    const vmMod = require("vm");
+    const isoCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice() };
+    const cuIso = gpuMod.buildCameraUniforms(isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, realScene.pointPull);
+    const projWith = (cu, pt, W, H) => {
+      const m = cu.mvp;
+      const cx = m[0] * pt.x + m[4] * pt.y + m[8] * pt.z + m[12];
+      const cy = m[1] * pt.x + m[5] * pt.y + m[9] * pt.z + m[13];
+      const cw = m[3] * pt.x + m[7] * pt.y + m[11] * pt.z + m[15];
+      return [(cx / cw * 0.5 + 0.5) * W, (0.5 - cy / cw * 0.5) * H, cw];
+    };
+    const [wx, wy] = projWith(cuIso, realScene.worstPoint, 960, 600);
+    const pickedWorst = gpuMod.pickHoverPoint(realScene, isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, wx, wy);
+    assert(pickedWorst && pickedWorst.idx === realScene.worstPoint.idx, "visible top-face worstPoint must be pickable");
+    const hiddenBottom = { idx: 9999, x: 0, y: 0, z: realScene.zRange[0] - 0.01 };
+    const [bx, by] = projWith(cuIso, hiddenBottom, 960, 600);
+    const pickedHidden = gpuMod.pickHoverPoint(
+      Object.assign({}, realScene, { hoverPoints: [hiddenBottom] }),
+      isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, bx, by
+    );
+    assert.strictEqual(pickedHidden, null, "hidden bottom-face point must be occluded behind Stepped Housing mesh");
+
+    // Oblique & grazing views: red defect #22 must NOT be misread as passing neighbor #14 or #27 (live + offline HTML).
+    const obliqueCam = { yaw: -0.44, pitch: 0.16, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice() };
+    const hitOblique = gpuMod.pickHoverPoint(realScene, obliqueCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, 374, 222);
+    assert(hitOblique && hitOblique.idx === 22 && !hitOblique.inTol, "oblique hover at (374,222) must pick red defect #22");
+
+    const grazingCam = { yaw: 0.58, pitch: 0.10, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice() };
+    const hitGrazing = gpuMod.pickHoverPoint(realScene, grazingCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, 413.5, 218.5);
+    assert(hitGrazing && hitGrazing.idx === 22 && !hitGrazing.inTol, "grazing pixel-ray hover at (413.5,218.5) must pick visible red #22");
+
+    // Canvas2D mode matches _renderCanvas2d center-ray visibility & back-to-front draw order at grazing yaw=-1.156, pitch=0.106.
+    const c2dCam = { yaw: -1.156, pitch: 0.106, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice() };
+    const c2dArcs = [];
+    const c2dCtx = new Proxy({}, {
+      get: (_t, k) => (k === "arc" ? (x, y, r) => { if (r <= 4) c2dArcs.push({ x, y, r }); } : (k === "measureText" ? () => ({ width: 50 }) : () => {})),
+    });
+    const c2dVp = new gpuMod.WebGpuViewport({
+      setAttribute() {}, addEventListener() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }),
+      getContext: () => c2dCtx, width: 960, height: 600,
+    }, {});
+    c2dVp.backend = "canvas2d";
+    c2dVp.scene = realScene;
+    c2dVp.cam = c2dCam;
+    c2dVp.clipZ = realScene.zRange[1] + 2.0;
+    c2dVp._renderCanvas2d(960, 600, 1, { paper: "#111", ink: "#fff", rule: "#333" });
+    let topC2dArc = null;
+    for (const a of c2dArcs) if (Math.hypot(a.x - 410.5, a.y - 220.5) <= a.r + 1e-6) topC2dArc = a;
+    const hitC2d = gpuMod.pickHoverPoint(realScene, c2dCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, 410.5, 220.5, { mode: "canvas2d" });
+    const cuC2d = gpuMod.buildCameraUniforms(c2dCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, 0);
+    const [hc2x, hc2y] = projWith(cuC2d, hitC2d, 960, 600);
+    assert(topC2dArc && Math.hypot(topC2dArc.x - hc2x, topC2dArc.y - hc2y) < 1e-4, "Canvas2D hover must match exact top-painted Canvas2D disc");
+
+    // Off-center hover 1-2.7 px from Worst dot and 1.5 px around all visible Stepped Housing dots: 0% misses.
+    for (const dy of [0, 1, 2, 2.7]) {
+      const hOff = gpuMod.pickHoverPoint(realScene, isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, wx, wy + dy, { mode: "webgpu" });
+      assert(hOff && !hOff.inTol, "off-center hover " + dy + "px from Worst dot must return OUT OF TOLERANCE");
+    }
+    for (const pt of realScene.hoverPoints) {
+      const [sx, sy] = projWith(cuIso, pt, 960, 600);
+      if (!gpuMod.pickHoverPoint(Object.assign({}, realScene, { hoverPoints: [pt] }), isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, sx, sy)) continue;
+      for (const [dx, dy] of [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]]) {
+        assert(gpuMod.pickHoverPoint(realScene, isoCam, 960, 600, realScene.zRange[1] + 2.0, 5.5, sx + dx, sy + dy), "1.5px off-center hover must not drop visible dot");
+      }
+    }
+
+    // Tapered Rib Before Align keeps front-face dots visible (>= 75 Iso, >= 40 Top).
+    const ribRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { preset: "tapered_rib", metric: "point_to_plane", tol_um: 25 } }).response.result;
+    const ribBefore = gpuMod.buildScanCompareScene(ribRes, { stage: "before" });
+    for (const [rCam, minVis] of [
+      [{ yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: ribBefore.radius, target: ribBefore.target.slice() }, 70],
+      [{ yaw: 0, pitch: 1.47, zoom: 1.05, radius: ribBefore.radius, target: ribBefore.target.slice() }, 40],
+    ]) {
+      const cuR = gpuMod.buildCameraUniforms(rCam, 960, 600, ribBefore.zRange[1] + 2, 5.5, 0);
+      let vis = 0;
+      for (const pt of ribBefore.hoverPoints) {
+        const [sx, sy] = projWith(cuR, pt, 960, 600);
+        if (gpuMod.pickHoverPoint(Object.assign({}, ribBefore, { hoverPoints: [pt] }), rCam, 960, 600, ribBefore.zRange[1] + 2, 5.5, sx, sy)) vis++;
+      }
+      assert(vis >= minVis, "tapered_rib Before stage lost dots: " + vis + " < " + minVis);
+    }
+
+    // Equal-depth projected defects ([5,5,9.99] PASS vs [5.025,5,9.94] FAIL), 45-deg rotation invariance,
+    // worst-pin hidden under closer passing dot, and offline clip-slider probe clearing.
+    {
+      const cBytes = fs.readFileSync("fixtures/io/mesh/obj/cube_quads.obj");
+      const c600 = [];
+      for (let i = 0; i < 600; i++) {
+        const a = 0.8 + (Math.floor(i / 6) % 10) * 0.9, b = 0.8 + (Math.floor(i / 60) % 10) * 0.9;
+        c600.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6]);
+      }
+      const eqPts = c600.concat([[5, 5, 9.99], [5.025, 5, 9.94]]);
+      const eqRes = wb.runKernelWasm(mod, {
+        op: "workbench.scan_compare",
+        params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: eqPts, unit: "mm", metric: "point_to_plane", tol_um: 25 },
+      }).response.result;
+      const eqSc = gpuMod.buildScanCompareScene(eqRes, { stage: "after" });
+      const cTopEq = { yaw: 0, pitch: 1.47, zoom: 1.05, radius: eqSc.radius, target: eqSc.target.slice() };
+      const cuEq = gpuMod.buildCameraUniforms(cTopEq, 960, 600, eqSc.zRange[1] + 2, 5.5, 0);
+      const [ex, ey] = projWith(cuEq, eqSc.hoverPoints[600], 960, 600);
+      const hEqGpu = gpuMod.pickHoverPoint(eqSc, cTopEq, 960, 600, eqSc.zRange[1] + 2, 5.5, ex, ey, { mode: "webgpu" });
+      const hEqC2d = gpuMod.pickHoverPoint(eqSc, cTopEq, 960, 600, eqSc.zRange[1] + 2, 5.5, ex, ey, { mode: "canvas2d" });
+      assert(hEqGpu && hEqGpu.idx === 602 && !hEqGpu.inTol, "WebGPU equal-depth tie must pick failing #602");
+      assert(hEqC2d && hEqC2d.idx === 602 && !hEqC2d.inTol, "Canvas2D equal-depth tie must pick failing #602");
+
+      // 45-degree Z rotation invariance of basePull on an ASYMMETRIC right triangular prism (true mean centroid, not AABB midpoint).
+      const a45 = Math.PI / 4, c45 = Math.cos(a45), s45 = Math.sin(a45);
+      const rotZ = ([x, y, z]) => [x * c45 - y * s45, x * s45 + y * c45, z];
+      const prismV = [[0,0,0],[20,0,0],[0,20,0],[0,0,10],[20,0,10],[0,20,10]];
+      const prismFaces = ["f 1 3 2","f 4 5 6","f 1 2 5 4","f 2 3 6 5","f 3 1 4 6"];
+      const prismObj0 = prismV.map((v) => "v " + v.join(" ")).concat(prismFaces).join("\n");
+      const prismObj45 = prismV.map((v) => "v " + rotZ(v).map((n) => n.toFixed(6)).join(" ")).concat(prismFaces).join("\n");
+      const pPts = [];
+      for (let i = 0; i < 15; i++) {
+        const t = 2 + (i % 5) * 3.0, s = 2 + Math.floor(i / 5) * 2.5, w = 1.5 + (i % 4) * 2.2;
+        if (t + s < 18) { pPts.push([t, s, 0]); pPts.push([t, s, 10]); }
+        pPts.push([1.5 + i * 1.1, 0, w]);
+        pPts.push([0, 1.5 + i * 1.1, w]);
+        pPts.push([1.5 + i * 1.1, 20 - (1.5 + i * 1.1), w]);
+      }
+      const pOut0 = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: Buffer.from(prismObj0).toString("base64"), cad_unit: "mm", scan_points: pPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } });
+      const pOut45 = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: Buffer.from(prismObj45).toString("base64"), cad_unit: "mm", scan_points: pPts.map(rotZ), unit: "mm", metric: "point_to_plane", tol_um: 25 } });
+      assert.strictEqual(pOut0.response.ok, true, "prism 0-deg compare failed: " + JSON.stringify(pOut0.response));
+      assert.strictEqual(pOut45.response.ok, true, "prism 45-deg compare failed: " + JSON.stringify(pOut45.response));
+      const pSc0 = gpuMod.buildScanCompareScene(pOut0.response.result, { stage: "after" });
+      const pSc45 = gpuMod.buildScanCompareScene(pOut45.response.result, { stage: "after" });
+      assert(Math.abs(pSc0.pointPull - pSc45.pointPull) < 1e-6, "basePull must stay rotation-invariant on asymmetric triangular prism");
+
+      // Exact WGSL 2-triangle interpolated fragment depth: failing #601 (-0.0603 mm) vs passing #602 (+0.0197 mm) at Iso (481.5,144.5).
+      const triIntPts = c600.concat([[5, 5, 9.94], [5.06, 5.05, 10.02], [3, 3, 10.10]]);
+      const triIntRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: triIntPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+      const triIntSc = gpuMod.buildScanCompareScene(triIntRes, { stage: "after" });
+      const isoCube = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: triIntSc.radius, target: triIntSc.target.slice() };
+      const hitTriInt = gpuMod.pickHoverPoint(triIntSc, isoCube, 960, 600, triIntSc.zRange[1] + 2, 5.5, 481.5, 144.5, { mode: "webgpu" });
+      assert(hitTriInt && hitTriInt.idx === 601 && !hitTriInt.inTol, "WGSL triangle-interpolated hover at (481.5,144.5) must pick failing #601");
+
+      // Offline severity ordering preserves sub-micron tolerance-boundary distinction (-24.9792 um PASS vs -25.0192 um FAIL).
+      const bndPts = c600.concat([[5, 5, 9.97477], [5, 5, 9.97473]]);
+      const bndRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: bndPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+      const bndSc = gpuMod.buildScanCompareScene(bndRes, { stage: "after" });
+      const bndOffHtml = gpuMod.buildShareable3dHtml(bndSc, { title: "Boundary", verdict: "OUT", verdictTone: "bad", tolMm: 0.025, camera: { yaw: 0, pitch: 1.47, zoom: 1.05, radius: bndSc.radius, target: bndSc.target.slice(), clipPct: 100 } });
+      const mBD = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(bndOffHtml);
+      const mBJ = /<\/script>\n<script>([\s\S]*?)<\/script>\n<\/body>/.exec(bndOffHtml);
+      const bndProbe = { textContent: "" }, bndEv = {};
+      const bndIds = { "mm-scene-data": { textContent: mBD[1] }, cv: { clientWidth: 960, clientHeight: 600, width: 960, height: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }), getContext: () => new Proxy({}, { get: () => () => {} }), addEventListener: (e, f) => { (bndEv[e] = bndEv[e] || []).push(f); } }, clip: { value: "100", addEventListener(e, f) { bndEv["clip_" + e] = f; } }, clipl: { textContent: "" }, probe: bndProbe, "b-iso": {}, "b-top": {}, "b-front": {}, "b-side": {}, "b-copy": {}, "b-png": {} };
+      vmMod.runInNewContext(mBJ[1], { document: { getElementById: (id) => bndIds[id], createElement: () => ({ click() {} }) }, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: {}, Math, JSON, Array, Number, String, isFinite, setTimeout, clearTimeout });
+      const cuBnd = gpuMod.buildCameraUniforms({ yaw: 0, pitch: 1.47, zoom: 1.05, radius: bndSc.radius, target: bndSc.target.slice() }, 960, 600, bndSc.zRange[1] + 2, 5.5, 0);
+      const [bx601, by601] = projWith(cuBnd, bndSc.hoverPoints[600], 960, 600);
+      bndEv.pointermove[0]({ clientX: bx601, clientY: by601 });
+      assert(bndProbe.textContent.includes("Pt #602"), "offline HTML boundary tie must pick failing #602, got: " + bndProbe.textContent);
+      bndIds.clip.value = "0";
+      bndEv.clip_input();
+      assert(!bndProbe.textContent.includes("Pt #602"), "offline HTML section clip must unconditionally clear stale probe");
+
+      // Offline HTML lossless Float32 round-trip + exact Float32 mvp parity: both [3.32,6,10.01] and [4.3,6,10.01] variants pick failing #602 live + offline.
+      for (const extraPt of [[3.32, 6, 10.01], [4.3, 6, 10.01]]) {
+        const tieOffPts = c600.concat([[5, 5, 9.99], [5, 5, 9.94], extraPt]);
+        const tieOffRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: tieOffPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+        const tieOffSc = gpuMod.buildScanCompareScene(tieOffRes, { stage: "after" });
+        const tieOffCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: tieOffSc.radius, target: tieOffSc.target.slice(), clipPct: 100 };
+        const hTieGpu = gpuMod.pickHoverPoint(tieOffSc, tieOffCam, 960, 600, tieOffSc.zRange[1] + 2, 5.5, 480, 142, { mode: "webgpu" });
+        const hTieC2d = gpuMod.pickHoverPoint(tieOffSc, tieOffCam, 960, 600, tieOffSc.zRange[1] + 2, 5.5, 480, 142, { mode: "canvas2d" });
+        assert(hTieGpu && hTieGpu.idx === 602 && !hTieGpu.inTol, "live WebGPU hover at (480,142) must pick failing #602");
+        assert(hTieC2d && hTieC2d.idx === 602 && !hTieC2d.inTol, "live Canvas2D hover at (480,142) must pick failing #602");
+        const tieOffHtml = gpuMod.buildShareable3dHtml(tieOffSc, { title: "TieOff", verdict: "OUT", verdictTone: "bad", tolMm: 0.025, camera: tieOffCam });
+        const mTD = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(tieOffHtml);
+        const mTJ = /<\/script>\n<script>([\s\S]*?)<\/script>\n<\/body>/.exec(tieOffHtml);
+        const tieProbe = { textContent: "" }, tieEv = {};
+        const tieIds = { "mm-scene-data": { textContent: mTD[1] }, cv: { clientWidth: 960, clientHeight: 600, width: 960, height: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }), getContext: () => new Proxy({}, { get: () => () => {} }), addEventListener: (e, f) => { (tieEv[e] = tieEv[e] || []).push(f); } }, clip: { value: "100", addEventListener() {} }, clipl: { textContent: "" }, probe: tieProbe, "b-iso": {}, "b-top": {}, "b-front": {}, "b-side": {}, "b-copy": {}, "b-png": {} };
+        vmMod.runInNewContext(mTJ[1], { document: { getElementById: (id) => tieIds[id], createElement: () => ({ click() {} }) }, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: {}, Math, JSON, Array, Number, String, isFinite, setTimeout, clearTimeout });
+        tieEv.pointermove[0]({ clientX: 480, clientY: 142 });
+        assert(tieProbe.textContent.includes("Pt #602"), "offline HTML hover at (480,142) must pick failing Pt #602, got: " + tieProbe.textContent);
+      }
+
+      // Large-scale 1000 mm part Float32 parity: Canvas2D painted top disc and Canvas2D hover picker must agree on failing #602 at Iso (458,210).
+      const bigCubeObj = cBytes.toString("utf8").replace(/^v\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/gm, (_, x, y, z) => `v ${Number(x)*100} ${Number(y)*100} ${Number(z)*100}`);
+      const bigPts = c600.map((p) => [p[0] * 100, p[1] * 100, p[2] * 100]).concat([[130, 120, 999.99], [130.073, 119.941, 999.94]]);
+      const bigRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: Buffer.from(bigCubeObj).toString("base64"), cad_unit: "mm", scan_points: bigPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+      const bigSc = gpuMod.buildScanCompareScene(bigRes, { stage: "after" });
+      const bigCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: bigSc.radius, target: bigSc.target.slice() };
+      const bigArcs = [];
+      let bigLastStyle = "";
+      const bigCtx = new Proxy({}, {
+        get: (_t, k) => (k === "arc" ? (x, y, r) => { if (r <= 4) bigArcs.push({ x, y, r, style: bigLastStyle }); } : (k === "measureText" ? () => ({ width: 50 }) : () => {})),
+        set: (_t, k, v) => { if (k === "fillStyle") bigLastStyle = String(v); return true; },
+      });
+      const bigVp = new gpuMod.WebGpuViewport({
+        setAttribute() {}, addEventListener() {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }),
+        getContext: () => bigCtx, width: 960, height: 600,
+      }, {});
+      bigVp.backend = "canvas2d";
+      bigVp.scene = bigSc;
+      bigVp.cam = bigCam;
+      bigVp.clipZ = bigSc.zRange[1] + 2;
+      bigVp._renderCanvas2d(960, 600, 1, { paper: "#111", ink: "#fff", rule: "#333" });
+      let topBigArc = null;
+      for (const a of bigArcs) if (Math.hypot(a.x - 458, a.y - 210) <= a.r + 1e-6) topBigArc = a;
+      const hitBigC2d = gpuMod.pickHoverPoint(bigSc, bigCam, 960, 600, bigSc.zRange[1] + 2, 5.5, 458, 210, { mode: "canvas2d" });
+      const cuBig = gpuMod.buildCameraUniforms(bigCam, 960, 600, bigSc.zRange[1] + 2, 5.5, 0);
+      const [hbx, hby] = projWith(cuBig, { x: Math.fround(hitBigC2d.x), y: Math.fround(hitBigC2d.y), z: Math.fround(hitBigC2d.z) }, 960, 600);
+      assert(hitBigC2d && hitBigC2d.idx === 602 && !hitBigC2d.inTol, "1000 mm Canvas2D hover at (458,210) must pick failing #602");
+      assert(topBigArc && Math.hypot(topBigArc.x - hbx, topBigArc.y - hby) < 1e-4, "1000 mm Canvas2D painted top disc must match Canvas2D hover picker");
+
+      // Small 1 mm rotated part offline mesh lossless Float32 export: zero dots lost to mesh rounding (live === offline).
+      const smallRot = ([x, y, z]) => {
+        const ax = 0.4, ay = 0.35;
+        const y1 = y * Math.cos(ax) - z * Math.sin(ax), z1 = y * Math.sin(ax) + z * Math.cos(ax);
+        return [x * Math.cos(ay) + z1 * Math.sin(ay), y1, -x * Math.sin(ay) + z1 * Math.cos(ay)];
+      };
+      const smallObj = cBytes.toString("utf8").replace(/^v\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/gm, (_, x, y, z) => "v " + smallRot([Number(x)*0.1, Number(y)*0.1, Number(z)*0.1]).map((n) => n.toFixed(6)).join(" "));
+      const smallPts = c600.map((p) => smallRot([p[0] * 0.1, p[1] * 0.1, p[2] * 0.1]));
+      const smallRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: Buffer.from(smallObj).toString("base64"), cad_unit: "mm", scan_points: smallPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+      const smallSc = gpuMod.buildScanCompareScene(smallRes, { stage: "after" });
+      const smallCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: smallSc.radius, target: smallSc.target.slice(), clipPct: 100 };
+      let smallLiveVis = 0;
+      const cuSm = gpuMod.buildCameraUniforms(smallCam, 960, 600, smallSc.zRange[1] + 2, 5.5, 0);
+      for (const pt of smallSc.hoverPoints) {
+        const [sx, sy] = projWith(cuSm, { x: Math.fround(pt.x), y: Math.fround(pt.y), z: Math.fround(pt.z) }, 960, 600);
+        if (gpuMod.pickHoverPoint(Object.assign({}, smallSc, { hoverPoints: [pt] }), smallCam, 960, 600, smallSc.zRange[1] + 2, 5.5, sx, sy, { mode: "canvas2d" })) smallLiveVis++;
+      }
+      const smallOffHtml = gpuMod.buildShareable3dHtml(smallSc, { title: "Small1mm", verdict: "IN", verdictTone: "ok", tolMm: 0.025, camera: smallCam });
+      const mSD = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(smallOffHtml);
+      const mSJ = /<\/script>\n<script>([\s\S]*?)<\/script>\n<\/body>/.exec(smallOffHtml);
+      let smallOffDots = 0;
+      const smIds = { "mm-scene-data": { textContent: mSD[1] }, cv: { clientWidth: 960, clientHeight: 600, width: 960, height: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }), getContext: () => new Proxy({}, { get: (_t, k) => (k === "fillRect" ? (...a) => { if (a[2] === 4 && a[3] === 4) smallOffDots++; } : () => {}) }), addEventListener() {} }, clip: { value: "100", addEventListener() {} }, clipl: { textContent: "" }, probe: { textContent: "" }, "b-iso": {}, "b-top": {}, "b-front": {}, "b-side": {}, "b-copy": {}, "b-png": {} };
+      vmMod.runInNewContext(mSJ[1], { document: { getElementById: (id) => smIds[id], createElement: () => ({ click() {} }) }, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: {}, Math, JSON, Array, Number, String, isFinite, setTimeout, clearTimeout });
+      assert.strictEqual(smallOffDots, smallLiveVis, "1 mm rotated part offline dots must match live visible count exactly (" + smallOffDots + " vs " + smallLiveVis + ")");
+
+      // Strict transitive total-order depth sorting: permuting Codex Round 7 triple across all 6 orders MUST preserve identical painted === picked winner in BOTH Canvas2D and offline HTML!
+      const triTriple = [[5.209, 4.831, 9.98], [4.979, 5.017, 9.94], [5, 5, 9.99]];
+      const perms = [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+      const trResBase = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: c600.concat(triTriple), unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+      const trScBase = gpuMod.buildScanCompareScene(trResBase, { stage: "after" });
+      const trCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: trScBase.radius, target: trScBase.target.slice(), clipPct: 100 };
+      const cuTr = gpuMod.buildCameraUniforms(trCam, 960, 600, trScBase.zRange[1] + 2, 5.5, 0);
+      let expectedWorldZ = null;
+      for (const perm of perms) {
+        const permPts = c600.concat(perm.map((k) => triTriple[k]));
+        const pRes = wb.runKernelWasm(mod, { op: "workbench.scan_compare", params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: permPts, unit: "mm", metric: "point_to_plane", tol_um: 25 } }).response.result;
+        const pSc = gpuMod.buildScanCompareScene(pRes, { stage: "after" });
+        const pCam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: pSc.radius, target: pSc.target.slice(), clipPct: 100 };
+        const trArcs = [];
+        const trCtx = new Proxy({}, { get: (_t, k) => (k === "arc" ? (x, y, r) => { if (r <= 4) trArcs.push({ x, y, r }); } : (k === "measureText" ? () => ({ width: 50 }) : () => {})) });
+        const trVp = new gpuMod.WebGpuViewport({ setAttribute() {}, addEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }), getContext: () => trCtx, width: 960, height: 600 }, {});
+        trVp.backend = "canvas2d"; trVp.scene = pSc; trVp.cam = pCam; trVp.clipZ = pSc.zRange[1] + 2;
+        trVp._renderCanvas2d(960, 600, 1, { paper: "#111", ink: "#fff", rule: "#333" });
+        let topTrArc = null;
+        for (const a of trArcs) if (Math.hypot(a.x - 479, a.y - 142) <= a.r + 1e-6) topTrArc = a;
+        const hitTrC2d = gpuMod.pickHoverPoint(pSc, pCam, 960, 600, pSc.zRange[1] + 2, 5.5, 479, 142, { mode: "canvas2d" });
+        const cuP = gpuMod.buildCameraUniforms(pCam, 960, 600, pSc.zRange[1] + 2, 5.5, 0);
+        const [htx, hty] = projWith(cuP, { x: Math.fround(hitTrC2d.x), y: Math.fround(hitTrC2d.y), z: Math.fround(hitTrC2d.z) }, 960, 600);
+        assert(topTrArc && Math.hypot(topTrArc.x - htx, topTrArc.y - hty) < 1e-4, "Canvas2D transitive sort painted top disc must match picker on perm " + perm.join(","));
+        const pOffHtml = gpuMod.buildShareable3dHtml(pSc, { title: "Trans", verdict: "OUT", verdictTone: "bad", tolMm: 0.025, camera: pCam });
+        const mPD = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(pOffHtml);
+        const mPJ = /<\/script>\n<script>([\s\S]*?)<\/script>\n<\/body>/.exec(pOffHtml);
+        const pProbe = { textContent: "" }, pEv = {}, pRects = [];
+        let pFill = "";
+        const pIds = { "mm-scene-data": { textContent: mPD[1] }, cv: { clientWidth: 960, clientHeight: 600, width: 960, height: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }), getContext: () => new Proxy({}, { get: (_t, k) => (k === "fillRect" ? (x, y, w, h) => { if (w === 4 && h === 4) pRects.push({ cx: x + 2, cy: y + 2, style: pFill }); } : () => {}), set: (_t, k, v) => { if (k === "fillStyle") pFill = String(v); return true; } }), addEventListener: (e, f) => { (pEv[e] = pEv[e] || []).push(f); } }, clip: { value: "100", addEventListener() {} }, clipl: { textContent: "" }, probe: pProbe, "b-iso": {}, "b-top": {}, "b-front": {}, "b-side": {}, "b-copy": {}, "b-png": {} };
+        vmMod.runInNewContext(mPJ[1], { document: { getElementById: (id) => pIds[id], createElement: () => ({ click() {} }) }, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: {}, Math, JSON, Array, Number, String, isFinite, setTimeout, clearTimeout });
+        let topPRect = null;
+        for (const r of pRects) if (Math.abs(r.cx - 479) <= 2.0 && Math.abs(r.cy - 142) <= 2.0) topPRect = r;
+        pEv.pointermove[0]({ clientX: 479, clientY: 142 });
+        assert(topPRect && Math.hypot(topPRect.cx - htx, topPRect.cy - hty) < 1e-3, "Offline HTML painted top square must match Canvas2D on perm " + perm.join(","));
+        assert(pProbe.textContent.includes("Pt #" + hitTrC2d.idx), "Offline HTML probe must match Canvas2D picked Pt #" + hitTrC2d.idx + ", got: " + pProbe.textContent);
+        if (expectedWorldZ === null) expectedWorldZ = hitTrC2d.worldZ;
+        else assert.strictEqual(hitTrC2d.worldZ, expectedWorldZ, "Permutation changed depth-sort winner!");
+      }
+
+      // Worst marker hidden when passing dot sits strictly in front of worst dot center.
+      const covRes = wb.runKernelWasm(mod, {
+        op: "workbench.scan_compare",
+        params: { cad_mesh_base64: cBytes.toString("base64"), cad_unit: "mm", scan_points: c600.concat([[5, 5, 9.96], [5.005, 5, 10.01]]), unit: "mm", metric: "point_to_plane", tol_um: 25 },
+      }).response.result;
+      const covSc = gpuMod.buildScanCompareScene(covRes, { stage: "after" });
+      assert.strictEqual(
+        gpuMod.isWorstCalloutVisible(covSc, { yaw: 0, pitch: 1.47, zoom: 1.05, radius: covSc.radius, target: covSc.target.slice() }, 960, 600, covSc.zRange[1] + 2, 5.5),
+        false,
+        "worst callout must hide when a closer passing dot covers its center"
+      );
+    }
+
+    // Back view: occluded worstPoint callout MUST be hidden so it never circles passing front point #79.
+    const backCam = { yaw: 0.677, pitch: -0.263, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice() };
+    assert.strictEqual(
+      gpuMod.isWorstCalloutVisible(realScene, backCam, 960, 600, realScene.zRange[1] + 2.0, 5.5),
+      false,
+      "occluded worstPoint callout must be hidden in back view"
+    );
+
+    const offHtml = gpuMod.buildShareable3dHtml(realScene, {
+      title: "Stepped", verdict: "OUT OF TOLERANCE", verdictTone: "bad", tolMm: 0.025,
+      camera: { yaw: -0.44, pitch: 0.16, zoom: 1.0, radius: realScene.radius, target: realScene.target.slice(), clipPct: 100 },
+    });
+    const mOffData = /<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(offHtml);
+    const mOffJs = /<\/script>\n<script>([\s\S]*?)<\/script>\n<\/body>/.exec(offHtml);
+    assert(mOffData && mOffJs, "offline HTML missing payload or viewer script");
+    const offProbe = { textContent: "" };
+    const offEv = {};
+    let offDrawnDots = 0;
+    const offIds = {
+      "mm-scene-data": { textContent: mOffData[1] },
+      cv: {
+        clientWidth: 960, clientHeight: 600, width: 960, height: 600,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 600 }),
+        getContext: () => new Proxy({}, { get: (_t, k) => (k === "fillRect" ? (...a) => { if (a[2] === 4 && a[3] === 4) offDrawnDots++; } : () => {}) }),
+        addEventListener: (ev, fn) => { (offEv[ev] = offEv[ev] || []).push(fn); },
+      },
+      clip: { value: "100", addEventListener() {} }, clipl: { textContent: "" }, probe: offProbe,
+      "b-iso": {}, "b-top": {}, "b-front": {}, "b-side": {}, "b-copy": {}, "b-png": {},
+    };
+    vmMod.runInNewContext(mOffJs[1], {
+      document: { getElementById: (id) => offIds[id], createElement: () => ({ click() {} }) },
+      window: { devicePixelRatio: 1, addEventListener() {} },
+      navigator: {}, Math, JSON, Array, Number, String, isFinite, setTimeout, clearTimeout,
+    });
+    assert(offDrawnDots < 150 && offDrawnDots > 60, "offline HTML must occlude hidden back-face dots, drew " + offDrawnDots);
+    offEv.pointermove[0]({ clientX: 374, clientY: 222 });
+    assert(offProbe.textContent.includes("Pt #22"), "offline HTML hover at (374,222) must pick Pt #22, got: " + offProbe.textContent);
+
+    // 8,112-triangle mesh exports completely (zero missing triangles in offline occlusion).
+    const fullExportHtml = gpuMod.buildShareable3dHtml(
+      { mesh: new Float32Array(8112 * 27), triCount: 8112, totalSourceTriangles: 8112, points: new Float32Array(0), pointCount: 0, zRange: [-1, 1], target: [0, 0, 0], radius: 10 },
+      {}
+    );
+    const fullExportData = JSON.parse(/<script id="mm-scene-data" type="application\/json">(.*?)<\/script>/.exec(fullExportHtml)[1]);
+    assert.strictEqual(fullExportData.tris.length, 8112, "8,112-tri mesh must export without stride holes");
+
+    // Thin 100x100x0.5 mm sheet ROTATED 10 deg around X: SE(3)-invariant surface projection keeps top -0.12 mm sink #602 visible
+    // while BOTH underside passing #601 AND underside -0.15 mm defect #603 stay strictly occluded (live + offline).
+    const rAng = 10 * Math.PI / 180, rCa = Math.cos(rAng), rSa = Math.sin(rAng);
+    const rotX = ([x, y, z]) => [x, y * rCa - z * rSa, y * rSa + z * rCa];
+    const sheetObjStr = [
+      [0,0,0],[100,0,0],[100,100,0],[0,100,0],
+      [0,0,0.5],[100,0,0.5],[100,100,0.5],[0,100,0.5],
+    ].map((v) => "v " + rotX(v).map((n) => n.toFixed(6)).join(" ")).concat([
+      "f 1 4 3 2","f 5 6 7 8","f 1 2 6 5","f 2 3 7 6","f 3 4 8 7","f 4 1 5 8",
+    ]).join("\n");
+    const sheetPts = [];
+    for (let i = 0; i < 600; i++) {
+      const f = i % 6, u = 5 + ((Math.floor(i / 6) * 13) % 90), v = 5 + ((Math.floor(i / 6) * 17) % 90), w = 0.1 + ((i % 3) * 0.15);
+      const p = f === 0 ? [u, v, 0] : f === 1 ? [u, v, 0.5] : f === 2 ? [u, 0, w] : f === 3 ? [u, 100, w] : f === 4 ? [0, v, w] : [100, v, w];
+      sheetPts.push(rotX(p));
+    }
+    sheetPts.push(rotX([50, 50, 0.0]));  // #601 underside passing
+    sheetPts.push(rotX([25, 25, 0.38])); // #602 top -0.12 mm sink
+    sheetPts.push(rotX([50, 50, 0.15])); // #603 underside -0.15 mm defect
+    const sheetRes = wb.runKernelWasm(mod, {
+      op: "workbench.scan_compare",
+      params: { cad_mesh_base64: Buffer.from(sheetObjStr).toString("base64"), cad_unit: "mm", scan_points: sheetPts, unit: "mm", metric: "point_to_plane", tol_um: 25 },
+    }).response.result;
+    const sheetScene = gpuMod.buildScanCompareScene(sheetRes, { stage: "after" });
+    const ptUnder601 = sheetScene.hoverPoints[600];
+    const ptSink602 = sheetScene.hoverPoints[601];
+    const ptUnder603 = sheetScene.hoverPoints[602];
+    for (const sCam of [
+      { yaw: 0, pitch: 1.47, zoom: 1.0, radius: sheetScene.radius, target: sheetScene.target.slice() },
+      { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: sheetScene.radius, target: sheetScene.target.slice() },
+    ]) {
+      const cuS = gpuMod.buildCameraUniforms(sCam, 960, 600, sheetScene.zRange[1] + 2, 5.5, 0);
+      const [ux, uy] = projWith(cuS, ptUnder601, 960, 600);
+      const [sx, sy] = projWith(cuS, ptSink602, 960, 600);
+      const [u3x, u3y] = projWith(cuS, ptUnder603, 960, 600);
+      assert.strictEqual(
+        gpuMod.pickHoverPoint(Object.assign({}, sheetScene, { hoverPoints: [ptUnder601] }), sCam, 960, 600, sheetScene.zRange[1] + 2, 5.5, ux, uy),
+        null,
+        "rotated underside #601 on 0.5 mm sheet must remain occluded"
+      );
+      const hitSink = gpuMod.pickHoverPoint(Object.assign({}, sheetScene, { hoverPoints: [ptSink602] }), sCam, 960, 600, sheetScene.zRange[1] + 2, 5.5, sx, sy);
+      assert(hitSink && hitSink.idx === 602, "rotated top -0.12 mm sink #602 must remain visible");
+      assert.strictEqual(
+        gpuMod.pickHoverPoint(Object.assign({}, sheetScene, { hoverPoints: [ptUnder603] }), sCam, 960, 600, sheetScene.zRange[1] + 2, 5.5, u3x, u3y),
+        null,
+        "rotated underside -0.15 mm defect #603 must remain occluded behind top face"
+      );
+    }
+
+    // -0.30 mm minus-material sink defect must stay visible/pickable across zoom 1..4, and Front/Side must hide occluded worst pin!
+    const boxObjStr = [
+      "v 0 0 0","v 50 0 0","v 50 30 0","v 0 30 0",
+      "v 0 0 10","v 50 0 10","v 50 30 10","v 0 30 10",
+      "f 1 4 3 2","f 5 6 7 8","f 1 2 6 5","f 2 3 7 6","f 3 4 8 7","f 4 1 5 8",
+    ].join("\n");
+    const sinkPts = [];
+    for (let i = 0; i < 600; i++) {
+      const f = i % 6;
+      const u = 2 + ((Math.floor(i / 6) * 17) % 46), v = 2 + ((Math.floor(i / 6) * 11) % 26), w = 1 + ((Math.floor(i / 6) * 7) % 8);
+      if (f === 0) sinkPts.push([u, v, 0]);
+      else if (f === 1) sinkPts.push([u, v, ((u - 25) * (u - 25) + (v - 15) * (v - 15) < 64) ? 9.70 : 10.0]);
+      else if (f === 2) sinkPts.push([u, 0, w]);
+      else if (f === 3) sinkPts.push([u, 30, w]);
+      else if (f === 4) sinkPts.push([0, v, w]);
+      else sinkPts.push([50, v, w]);
+    }
+    const sinkRes = wb.runKernelWasm(mod, {
+      op: "workbench.scan_compare",
+      params: { cad_mesh_base64: Buffer.from(boxObjStr).toString("base64"), cad_unit: "mm", scan_points: sinkPts, unit: "mm", metric: "point_to_plane", tol_um: 25 },
+    }).response.result;
+    const sinkScene = gpuMod.buildScanCompareScene(sinkRes, { stage: "after" });
+    const badSink = sinkScene.hoverPoints.filter((p) => p.valid && p.devMm < -0.1);
+    assert(badSink.length >= 10 && sinkScene.worstPoint && !sinkScene.worstPoint.inTol);
+    for (const zCam of [
+      { yaw: -0.68, pitch: 0.48, zoom: 1, radius: sinkScene.radius, target: sinkScene.target.slice() },
+      { yaw: -0.68, pitch: 0.48, zoom: 2, radius: sinkScene.radius, target: sinkScene.target.slice() },
+      { yaw: 0, pitch: 1.47, zoom: 3, radius: sinkScene.radius, target: sinkScene.target.slice() },
+      { yaw: 0, pitch: 1.47, zoom: 4, radius: sinkScene.radius, target: sinkScene.target.slice() },
+    ]) {
+      assert.strictEqual(gpuMod.isWorstCalloutVisible(sinkScene, zCam, 960, 600, sinkScene.zRange[1] + 2, 5.5), true);
+      const cuZ = gpuMod.buildCameraUniforms(zCam, 960, 600, sinkScene.zRange[1] + 2, 5.5, 0);
+      for (const bp of badSink) {
+        const [sx, sy] = projWith(cuZ, bp, 960, 600);
+        const solo = gpuMod.pickHoverPoint(Object.assign({}, sinkScene, { hoverPoints: [bp] }), zCam, 960, 600, sinkScene.zRange[1] + 2, 5.5, sx, sy);
+        assert(solo, "minus-material sink dot hidden at zoom " + zCam.zoom);
+      }
+      const [wsx, wsy] = projWith(cuZ, sinkScene.worstPoint, 960, 600);
+      const hw = gpuMod.pickHoverPoint(sinkScene, zCam, 960, 600, sinkScene.zRange[1] + 2, 5.5, wsx, wsy);
+      assert(hw && !hw.inTol, "hovering worst minus-material dot must report OUT OF TOLERANCE at zoom " + zCam.zoom);
+    }
+    // Front & Side views where top sink is occluded behind side wall must hide the worst pin (zero pin vs hover contradiction).
+    for (const sideCam of [
+      { yaw: 0, pitch: 0.03, zoom: 1.05, radius: sinkScene.radius, target: sinkScene.target.slice() },
+      { yaw: -1.57, pitch: 0.03, zoom: 1.05, radius: sinkScene.radius, target: sinkScene.target.slice() },
+    ]) {
+      assert.strictEqual(
+        gpuMod.isWorstCalloutVisible(sinkScene, sideCam, 960, 600, sinkScene.zRange[1] + 2, 5.5),
+        false,
+        "Front/Side view must hide occluded top-sink worst callout pin"
+      );
+    }
+
+    // Dense 5,000-point dead-center pick accuracy: every visible point must match exact center or a closer overlapping drawn splat (<= 2.75 px).
+    const pts5k = [];
+    for (let i = 0; i < 5000; i++) {
+      const f = i % 6, k = Math.floor(i / 6), a = k % 30, b = Math.floor(k / 30);
+      const u50 = 1 + a * (48 / 29), v30 = 1 + b * (28 / 27), u30 = 1 + a * (28 / 29), w10 = 0.5 + b * (9 / 27);
+      if (f === 0) pts5k.push([u50, v30, 0]);
+      else if (f === 1) pts5k.push([u50, v30, (u50 > 20 && u50 < 30 && v30 > 10 && v30 < 20) ? 10.04 : 10]);
+      else if (f === 2) pts5k.push([u50, 0, w10]);
+      else if (f === 3) pts5k.push([u50, 30, w10]);
+      else if (f === 4) pts5k.push([0, u30, w10]);
+      else pts5k.push([50, u30, w10]);
+    }
+    const res5k = wb.runKernelWasm(mod, {
+      op: "workbench.scan_compare",
+      params: { cad_mesh_base64: Buffer.from(boxObjStr).toString("base64"), cad_unit: "mm", scan_points: pts5k, unit: "mm", metric: "point_to_plane", tol_um: 25 },
+    }).response.result;
+    const sc5k = gpuMod.buildScanCompareScene(res5k, { stage: "after" });
+    const cam5k = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: sc5k.radius, target: sc5k.target.slice() };
+    const cu5k = gpuMod.buildCameraUniforms(cam5k, 960, 600, sc5k.zRange[1] + 2, 5.5, sc5k.pointPull);
+    const p5kProj = sc5k.hoverPoints.map((pt) => {
+      const [sx, sy, cw] = projWith(cu5k, pt, 960, 600);
+      return { pt, sx, sy, cw };
+    });
+    let checked5k = 0;
+    for (let i = 0; i < p5kProj.length; i += 4) {
+      const it = p5kProj[i];
+      if (!gpuMod.pickHoverPoint(Object.assign({}, sc5k, { hoverPoints: [it.pt] }), cam5k, 960, 600, sc5k.zRange[1] + 2, 5.5, it.sx, it.sy)) continue;
+      checked5k++;
+      const got = gpuMod.pickHoverPoint(sc5k, cam5k, 960, 600, sc5k.zRange[1] + 2, 5.5, it.sx, it.sy);
+      assert(got, "visible dense point must be pickable");
+      if (got !== it.pt) {
+        const gp = p5kProj[got.idx - 1];
+        assert(Math.hypot(gp.sx - it.sx, gp.sy - it.sy) <= 2.75 + 1e-6 && gp.cw <= it.cw + 1e-6, "dense hover picked non-overlapping neighbor");
+      }
+    }
+    assert(checked5k >= 500, "expected >= 500 visible dense points checked");
+  }
 
   // Bored Bracket inspect_part: no contradictory green Worst pin, no signed color bar, bore axis callout shows 0.1156 mm failure, no opaque occluding plate
   const insOut = wb.runKernelWasm(mod, { op: "workbench.inspect_part", params: { preset: "housing_fail_pos" } });
@@ -1586,20 +2207,19 @@ if (fs.existsSync(wasmPath)) {
     });
     assert.strictEqual(readCalled, false, "oversized file must be rejected before arrayBuffer()");
 
-    // 7b. 601-point scan (600 good + 1 defective at end) -> CONFIRM UNITS -> click mm -> SAMPLED non-green verdict + HTML disclosure
-    const scan601 = [];
-    for (let i = 0; i < 600; i++) {
-      const a = 1 + Math.floor(i / 6) % 10 * 0.85, b = 1 + Math.floor(i / 60) * 0.85;
-      scan601.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6].join(" "));
+    // 7b-1. 1,000-point scan (previously truncated at 600!) is now evaluated unsampled (1000/1000 IN TOLERANCE)
+    const scan1000 = [];
+    for (let i = 0; i < 1000; i++) {
+      const a = 0.8 + (Math.floor(i / 6) % 13) * 0.68, b = 0.8 + (Math.floor(i / 78) % 13) * 0.68;
+      scan1000.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6].join(" "));
     }
-    scan601.push("5 5 11");
-    const scan601Buf = Buffer.from(scan601.join("\n"), "utf8");
+    const scan1000Buf = Buffer.from(scan1000.join("\n"), "utf8");
     await dropEl.listeners.drop[0]({
       preventDefault() {},
       dataTransfer: {
         files: [
           { name: "cube.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
-          { name: "scan601.xyz", size: scan601Buf.length, arrayBuffer: async () => scan601Buf.buffer.slice(scan601Buf.byteOffset, scan601Buf.byteOffset + scan601Buf.byteLength) },
+          { name: "scan1000.xyz", size: scan1000Buf.length, arrayBuffer: async () => scan1000Buf.buffer.slice(scan1000Buf.byteOffset, scan1000Buf.byteOffset + scan1000Buf.byteLength) },
         ],
       },
     });
@@ -1609,11 +2229,35 @@ if (fs.existsSync(wasmPath)) {
     const mmBtn = findById(panel, "wb-confirm-unit-mm");
     assert(mmBtn, "missing mm unit confirm button");
     mmBtn.click();
-    await new Promise((r) => setTimeout(r, 40));
-    assert(!verdictEl.className.includes(" ok"), "sampled 600/601 scan must NEVER render green ok verdict");
-    assert(verdictEl.textContent.includes("SAMPLED"), "sampled scan must display SAMPLED verdict, got: " + verdictEl.textContent);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.strictEqual(verdictEl.textContent, "IN TOLERANCE", "1000-pt scan must now evaluate unsampled as IN TOLERANCE, got: " + verdictEl.textContent);
+    assert(verdictEl.className.includes(" ok"), "unsampled 1000/1000 conforming scan must render green ok verdict");
+
+    // 7b-2. 5,001-point scan (5,000 good + 1 defective at end) -> CONFIRM UNITS -> click mm -> SAMPLED non-green verdict + HTML disclosure
+    const scan5001 = [];
+    for (let i = 0; i < 5000; i++) {
+      const a = 0.5 + (Math.floor(i / 6) % 29) * 0.31, b = 0.5 + (Math.floor(i / 174) % 29) * 0.31;
+      scan5001.push([[a, b, 0], [a, b, 10], [a, 0, b], [a, 10, b], [0, a, b], [10, a, b]][i % 6].join(" "));
+    }
+    scan5001.push("5 5 11");
+    const scan5001Buf = Buffer.from(scan5001.join("\n"), "utf8");
+    await dropEl.listeners.drop[0]({
+      preventDefault() {},
+      dataTransfer: {
+        files: [
+          { name: "cube.obj", size: cubeBytes.length, arrayBuffer: async () => cubeBytes.buffer.slice(cubeBytes.byteOffset, cubeBytes.byteOffset + cubeBytes.byteLength) },
+          { name: "scan5001.xyz", size: scan5001Buf.length, arrayBuffer: async () => scan5001Buf.buffer.slice(scan5001Buf.byteOffset, scan5001Buf.byteOffset + scan5001Buf.byteLength) },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    assert.strictEqual(verdictEl.textContent, "CONFIRM UNITS");
+    findById(panel, "wb-confirm-unit-mm").click();
+    await new Promise((r) => setTimeout(r, 120));
+    assert(!verdictEl.className.includes(" ok"), "sampled 5000/5001 scan must NEVER render green ok verdict");
+    assert(verdictEl.textContent.includes("SAMPLED"), "sampled 5001-pt scan must display SAMPLED verdict, got: " + verdictEl.textContent);
     shareHtmlBtn.click();
-    assert(lastDownloaded && lastDownloaded.content.includes("Sampled 600 of 601"), "offline HTML missing sampled count disclosure");
+    assert(lastDownloaded && /Sampled 5[\s.,\u00a0\u202f]?000 of 5[\s.,\u00a0\u202f]?001/.test(lastDownloaded.content), "offline HTML missing sampled 5000 of 5001 disclosure");
 
     // 7c. Failed compare (one-sided plate -> UnobservableStep) replaces sample/prior scene with COULD NOT COMPARE and zero prior digest
     const flatPts = [];

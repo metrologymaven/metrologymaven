@@ -29,6 +29,7 @@ struct Out {
 @vertex fn vs(
   @location(0) p: vec3<f32>,
   @location(1) rgb: vec3<f32>,
+  @location(2) pt_surf: vec4<f32>,
   @builtin(vertex_index) vid: u32
 ) -> Out {
   var o: Out;
@@ -44,15 +45,28 @@ struct Out {
     return o;
   }
   var clip = u.mvp * vec4<f32>(p, 1.0);
-  if (clip.w <= 0.0001) {
+  let near = u.mvp[3][2];
+  if (clip.w <= max(0.05, near)) {
     o.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     return o;
   }
   let px_ndc = (vec2<f32>(u.screen_clip.z) / max(u.screen_clip.xy, vec2<f32>(1.0))) * clip.w;
   clip.x += c.x * px_ndc.x;
   clip.y += c.y * px_ndc.y;
-  // Reversed-Z (near=1, far=0): nudge points slightly toward camera to avoid z-fighting on coincident CAD faces.
-  clip.z = min(clip.w, clip.z + 0.0005 * clip.w);
+  // Reversed-Z (near=1, far=0): lift downhill billboard corners onto front-facing CAD surface tangent planes
+  // (zero lift on back-facing walls) plus small rotation-invariant coplanar epsilon (or Before-stage pull) in pt_surf.w.
+  let n_surf = pt_surf.xyz;
+  let ndotf = dot(u.forward.xyz, n_surf);
+  var tangent_lift: f32 = 0.0;
+  if (ndotf < -0.15) {
+    let world_r = (u.screen_clip.z / max(u.screen_clip.y, 1.0)) * (clip.w / max(u.right.w, 0.001));
+    let world_off = (c.x * world_r) * u.right.xyz + (c.y * world_r) * u.up.xyz;
+    let dz = -dot(world_off, n_surf) / ndotf;
+    tangent_lift = clamp(-dz, 0.0, world_r * 3.0);
+  }
+  let pull = max(pt_surf.w, u.forward.w) + tangent_lift;
+  let z_eff = max(near, clip.w - pull);
+  clip.z = min(clip.w, (near / z_eff) * clip.w);
   o.pos = clip;
   return o;
 }
@@ -218,7 +232,7 @@ struct Out {
   }
 
   // Builds reversed-Z perspective view-projection matrix (column-major Float32Array(16)) + basis.
-  function buildCameraUniforms(cam, width, height, clipZ, pointPx) {
+  function buildCameraUniforms(cam, width, height, clipZ, pointPx, pointPull) {
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
     const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
     const dist = cam.radius / Math.max(0.25, cam.zoom);
@@ -248,13 +262,504 @@ struct Out {
       (f / aspect) * ex,       f * ey,    near, ez,
     ]);
 
+    const pull = Number.isFinite(pointPull) && pointPull > 0 ? pointPull : 0.0;
     const buf = new Float32Array(32);
     buf.set(mvp, 0);
-    buf.set([right[0], right[1], right[2], 0], 16);
-    buf.set([up[0], up[1], up[2], 0], 20);
-    buf.set([forward[0], forward[1], forward[2], 0], 24);
+    buf.set([right[0], right[1], right[2], f], 16);
+    buf.set([up[0], up[1], up[2], aspect], 20);
+    buf.set([forward[0], forward[1], forward[2], pull], 24);
     buf.set([width, height, pointPx, clipZ], 28);
-    return { buf, mvp, eye, right, up, forward };
+    return { buf, mvp, eye, right, up, forward, near, f, aspect, pointPull: pull };
+  }
+
+  // Deterministic depth-tie priority shared across WebGPU (severe drawn first with depthCompare "greater"),
+  // Canvas2D & offline HTML (severe drawn last on top), and pickHoverPoint (severe picked first).
+  // Non-conforming defects strictly outrank conforming points even at sub-micrometre tolerance boundaries.
+  function pointSeverityKey(pt) {
+    if (!pt || !pt.valid || !Number.isFinite(pt.devUm)) return -1;
+    return (pt.inTol === false ? 1e9 : 0) + Math.abs(pt.devUm);
+  }
+
+  function compareSplatPriority(a, b) {
+    if (a.zKey !== b.zKey) return b.zKey - a.zKey; // Reversed-Z float32: larger = closer
+    const sa = a.sev != null ? a.sev : -1;
+    const sb = b.sev != null ? b.sev : -1;
+    if (sa !== sb) return sb - sa; // Larger |deviation| dominates on equal depth
+    return (a.idx || 0) - (b.idx || 0);
+  }
+
+  // Matches POINT_WGSL per-vertex tangent-plane lift and exact 2-triangle reversed-Z depth interpolation across the billboard quad.
+  function tangentLiftAt(pt, cw, rectH, pointPx, f, right, up, forward, cxOff, cyOff) {
+    if (!pt || !pt.surfNormal) return 0.0;
+    const nx = pt.surfNormal[0], ny = pt.surfNormal[1], nz = pt.surfNormal[2];
+    const ndotf = forward[0] * nx + forward[1] * ny + forward[2] * nz;
+    if (!(ndotf < -0.15)) return 0.0;
+    const worldR = (pointPx / Math.max(rectH, 1.0)) * (cw / Math.max(f, 0.001));
+    const ox = (cxOff * worldR) * right[0] + (cyOff * worldR) * up[0];
+    const oy = (cxOff * worldR) * right[1] + (cyOff * worldR) * up[1];
+    const oz = (cxOff * worldR) * right[2] + (cyOff * worldR) * up[2];
+    const dz = -(ox * nx + oy * ny + oz * nz) / ndotf;
+    return Math.max(0.0, Math.min(worldR * 3.0, -dz));
+  }
+
+  function interpolatedSplatDepth(pt, cw, ptPull, near, rectH, pointPx, f, right, up, forward, cxOff, cyOff) {
+    const cornerNdcZ = (cx, cy) => {
+      const lift = tangentLiftAt(pt, cw, rectH, pointPx, f, right, up, forward, cx, cy);
+      const zEff = Math.max(near, cw - (ptPull + lift));
+      return Math.min(1.0, near / zEff);
+    };
+    const zBL = cornerNdcZ(-1.0, -1.0);
+    const zTR = cornerNdcZ(1.0, 1.0);
+    let ndcZ;
+    if (cxOff >= cyOff) {
+      // Triangle 0 in POINT_WGSL: (-1,-1), (1,-1), (1,1)
+      const zBR = cornerNdcZ(1.0, -1.0);
+      ndcZ = ((1.0 - cxOff) * 0.5) * zBL + ((cxOff - cyOff) * 0.5) * zBR + ((1.0 + cyOff) * 0.5) * zTR;
+    } else {
+      // Triangle 1 in POINT_WGSL: (-1,-1), (1,1), (-1,1)
+      const zTL = cornerNdcZ(-1.0, 1.0);
+      ndcZ = ((1.0 - cyOff) * 0.5) * zBL + ((cxOff + 1.0) * 0.5) * zTR + ((cyOff - cxOff) * 0.5) * zTL;
+    }
+    return near / Math.max(1e-12, ndcZ);
+  }
+
+  // Small rotation-invariant depth epsilon matching POINT_WGSL @location(2) pt_pull.
+  // Minus-material defects in aligned scans are projected onto their owning CAD face along the outward normal,
+  // so no large camera pull is needed and thin/rotated sheets never expose opposite walls.
+  const MAX_OCCLUSION_TRIS = 50000;
+
+  function scenePointPull(scene) {
+    if (scene && Number.isFinite(scene.pointPull) && scene.pointPull >= 0) return scene.pointPull;
+    return 0.005;
+  }
+
+  function pointPullFor(scene, pt, idx) {
+    if (pt && Number.isFinite(pt.pull) && pt.pull >= 0) return pt.pull;
+    if (scene && scene.pointPulls && idx != null && idx >= 0 && idx < scene.pointPulls.length) {
+      const v = scene.pointPulls[idx];
+      if (Number.isFinite(v) && v >= 0) return v;
+    }
+    return scenePointPull(scene);
+  }
+
+  // Exact closest point on triangle (a, b, c) to query point p (Ericson, Real-Time Collision Detection §5.1.5).
+  function closestPointOnTri(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const apx = px - ax, apy = py - ay, apz = pz - az;
+    const d1 = abx * apx + aby * apy + abz * apz;
+    const d2 = acx * apx + acy * apy + acz * apz;
+    if (d1 <= 0 && d2 <= 0) return [ax, ay, az];
+
+    const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+    const d3 = abx * bpx + aby * bpy + abz * bpz;
+    const d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3) return [bx, by, bz];
+
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+      const v = d1 / (d1 - d3);
+      return [ax + v * abx, ay + v * aby, az + v * abz];
+    }
+
+    const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+    const d5 = abx * cpx + aby * cpy + abz * cpz;
+    const d6 = acx * cpx + acy * cpy + acz * cpz;
+    if (d6 >= 0 && d5 <= d6) return [cx, cy, cz];
+
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+      const w = d2 / (d2 - d6);
+      return [ax + w * acx, ay + w * acy, az + w * acz];
+    }
+
+    const va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+      const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+      return [bx + w * (cx - bx), by + w * (cy - by), bz + w * (cz - bz)];
+    }
+
+    const denom = 1.0 / (va + vb + vc);
+    const v = vb * denom;
+    const w = vc * denom;
+    return [ax + abx * v + acx * w, ay + aby * v + acy * w, az + abz * v + acz * w];
+  }
+
+  // Uniform 3D grid index over CAD triangles for fast O(1)-cell closest-point projection of inward defects.
+  function buildTriGrid(verts, triIdx, bboxMin, bboxMax) {
+    const nTris = triIdx.length;
+    const minX = bboxMin[0], minY = bboxMin[1], minZ = bboxMin[2];
+    const spanX = Math.max(1e-6, bboxMax[0] - minX);
+    const spanY = Math.max(1e-6, bboxMax[1] - minY);
+    const spanZ = Math.max(1e-6, bboxMax[2] - minZ);
+    const useGrid = nTris > 64;
+    const gN = useGrid ? 16 : 1;
+    const cells = useGrid ? new Map() : null;
+    const triBounds = new Float64Array(nTris * 6);
+    for (let t = 0; t < nTris; t++) {
+      const tr = triIdx[t];
+      const a = verts[tr[0]], b = verts[tr[1]], c = verts[tr[2]];
+      if (!a || !b || !c) continue;
+      const x0 = Math.min(a[0], b[0], c[0]), x1 = Math.max(a[0], b[0], c[0]);
+      const y0 = Math.min(a[1], b[1], c[1]), y1 = Math.max(a[1], b[1], c[1]);
+      const z0 = Math.min(a[2], b[2], c[2]), z1 = Math.max(a[2], b[2], c[2]);
+      const bo = t * 6;
+      triBounds[bo] = x0; triBounds[bo + 1] = y0; triBounds[bo + 2] = z0;
+      triBounds[bo + 3] = x1; triBounds[bo + 4] = y1; triBounds[bo + 5] = z1;
+      if (useGrid) {
+        const ix0 = Math.max(0, Math.min(gN - 1, Math.floor(((x0 - minX) / spanX) * gN)));
+        const ix1 = Math.max(0, Math.min(gN - 1, Math.floor(((x1 - minX) / spanX) * gN)));
+        const iy0 = Math.max(0, Math.min(gN - 1, Math.floor(((y0 - minY) / spanY) * gN)));
+        const iy1 = Math.max(0, Math.min(gN - 1, Math.floor(((y1 - minY) / spanY) * gN)));
+        const iz0 = Math.max(0, Math.min(gN - 1, Math.floor(((z0 - minZ) / spanZ) * gN)));
+        const iz1 = Math.max(0, Math.min(gN - 1, Math.floor(((z1 - minZ) / spanZ) * gN)));
+        for (let ix = ix0; ix <= ix1; ix++) {
+          for (let iy = iy0; iy <= iy1; iy++) {
+            for (let iz = iz0; iz <= iz1; iz++) {
+              const key = (ix * gN + iy) * gN + iz;
+              let bucket = cells.get(key);
+              if (!bucket) { bucket = []; cells.set(key, bucket); }
+              bucket.push(t);
+            }
+          }
+        }
+      }
+    }
+    const seen = useGrid ? new Int32Array(nTris) : null;
+    let stamp = 0;
+
+    return function findClosest(px, py, pz, maxDist) {
+      let bestD2 = maxDist * maxDist;
+      let bestQ = null;
+      let bestTri = -1;
+      const checkTri = (t) => {
+        const bo = t * 6;
+        const dx = px < triBounds[bo] ? triBounds[bo] - px : (px > triBounds[bo + 3] ? px - triBounds[bo + 3] : 0);
+        const dy = py < triBounds[bo + 1] ? triBounds[bo + 1] - py : (py > triBounds[bo + 4] ? py - triBounds[bo + 4] : 0);
+        const dz = pz < triBounds[bo + 2] ? triBounds[bo + 2] - pz : (pz > triBounds[bo + 5] ? pz - triBounds[bo + 5] : 0);
+        if (dx * dx + dy * dy + dz * dz >= bestD2) return;
+        const tr = triIdx[t];
+        const a = verts[tr[0]], b = verts[tr[1]], c = verts[tr[2]];
+        if (!a || !b || !c) return;
+        const q = closestPointOnTri(px, py, pz, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+        const qx = q[0] - px, qy = q[1] - py, qz = q[2] - pz;
+        const d2 = qx * qx + qy * qy + qz * qz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestQ = q;
+          bestTri = t;
+        }
+      };
+      if (!useGrid) {
+        for (let t = 0; t < nTris; t++) checkTri(t);
+      } else {
+        stamp += 1;
+        const ix0 = Math.max(0, Math.min(gN - 1, Math.floor(((px - maxDist - minX) / spanX) * gN)));
+        const ix1 = Math.max(0, Math.min(gN - 1, Math.floor(((px + maxDist - minX) / spanX) * gN)));
+        const iy0 = Math.max(0, Math.min(gN - 1, Math.floor(((py - maxDist - minY) / spanY) * gN)));
+        const iy1 = Math.max(0, Math.min(gN - 1, Math.floor(((py + maxDist - minY) / spanY) * gN)));
+        const iz0 = Math.max(0, Math.min(gN - 1, Math.floor(((pz - maxDist - minZ) / spanZ) * gN)));
+        const iz1 = Math.max(0, Math.min(gN - 1, Math.floor(((pz + maxDist - minZ) / spanZ) * gN)));
+        for (let ix = ix0; ix <= ix1; ix++) {
+          for (let iy = iy0; iy <= iy1; iy++) {
+            for (let iz = iz0; iz <= iz1; iz++) {
+              const bucket = cells.get((ix * gN + iy) * gN + iz);
+              if (!bucket) continue;
+              for (let k = 0; k < bucket.length; k++) {
+                const t = bucket[k];
+                if (seen[t] === stamp) continue;
+                seen[t] = stamp;
+                checkTri(t);
+              }
+            }
+          }
+        }
+      }
+      if (!bestQ) return null;
+      const tr = triIdx[bestTri];
+      const a = verts[tr[0]], b = verts[tr[1]], c = verts[tr[2]];
+      const triNormal = computeTriNormal(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      return { q: bestQ, dist: Math.sqrt(bestD2), triNormal };
+    };
+  }
+
+  // Exact forward-depth raycast against unclipped mesh triangles along a ray with dot(rayDir, forward) === 1.
+  function raycastMeshForwardDepth(eye, rayDir, near, clipZ, mesh, triCount) {
+    const clipZf32 = Math.fround(clipZ);
+    const dx = rayDir[0], dy = rayDir[1], dz = rayDir[2];
+    let bestT = Infinity;
+    for (let tr = 0; tr < triCount; tr++) {
+      const o = tr * 27;
+      const ax = mesh[o], ay = mesh[o + 1], az = mesh[o + 2];
+      const bx = mesh[o + 9], by = mesh[o + 10], bz = mesh[o + 11];
+      const cx = mesh[o + 18], cy = mesh[o + 19], cz = mesh[o + 20];
+      if (az > clipZf32 && bz > clipZf32 && cz > clipZf32) continue;
+
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      const detScale = Math.sqrt((e1x * e1x + e1y * e1y + e1z * e1z) * (px * px + py * py + pz * pz));
+      if (det === 0 || Math.abs(det) <= 1e-12 * detScale) continue;
+
+      const invDet = 1.0 / det;
+      const tx = eye[0] - ax, ty = eye[1] - ay, tz = eye[2] - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < -1e-6 || u > 1.0 + 1e-6) continue;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < -1e-6 || u + v > 1.0 + 1e-6) continue;
+
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t >= near && t < bestT) {
+        const hitZf32 = (az === bz && bz === cz) ? az : Math.fround((1 - u - v) * az + u * bz + v * cz);
+        if (hitZf32 <= clipZf32) bestT = t;
+      }
+    }
+    return bestT;
+  }
+
+  function isPointOccludedByMesh(eye, pt, depth, near, clipZ, mesh, triCount, pointPull) {
+    const pull = Number.isFinite(pointPull) && pointPull >= 0 ? pointPull : 0.005;
+    const tMin = near / depth;
+    const tMax = Math.max(tMin, (depth - pull) / depth);
+    const clipZf32 = Math.fround(clipZ);
+    const dx = pt.x - eye[0], dy = pt.y - eye[1], dz = pt.z - eye[2];
+
+    const sMinX = eye[0] < pt.x ? eye[0] : pt.x;
+    const sMaxX = eye[0] > pt.x ? eye[0] : pt.x;
+    const sMinY = eye[1] < pt.y ? eye[1] : pt.y;
+    const sMaxY = eye[1] > pt.y ? eye[1] : pt.y;
+    const sMinZ = eye[2] < pt.z ? eye[2] : pt.z;
+    const sMaxZ = eye[2] > pt.z ? eye[2] : pt.z;
+
+    for (let tr = 0; tr < triCount; tr++) {
+      const o = tr * 27;
+      const ax = mesh[o], ay = mesh[o + 1], az = mesh[o + 2];
+      const bx = mesh[o + 9], by = mesh[o + 10], bz = mesh[o + 11];
+      const cx = mesh[o + 18], cy = mesh[o + 19], cz = mesh[o + 20];
+      if (az > clipZf32 && bz > clipZf32 && cz > clipZf32) continue;
+      if ((ax < sMinX && bx < sMinX && cx < sMinX) || (ax > sMaxX && bx > sMaxX && cx > sMaxX)) continue;
+      if ((ay < sMinY && by < sMinY && cy < sMinY) || (ay > sMaxY && by > sMaxY && cy > sMaxY)) continue;
+      if ((az < sMinZ && bz < sMinZ && cz < sMinZ) || (az > sMaxZ && bz > sMaxZ && cz > sMaxZ)) continue;
+
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      const detScale = Math.sqrt((e1x * e1x + e1y * e1y + e1z * e1z) * (px * px + py * py + pz * pz));
+      if (det === 0 || Math.abs(det) <= 1e-12 * detScale) continue;
+
+      const invDet = 1.0 / det;
+      const tx = eye[0] - ax, ty = eye[1] - ay, tz = eye[2] - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < -1e-6 || u > 1.0 + 1e-6) continue;
+
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < -1e-6 || u + v > 1.0 + 1e-6) continue;
+
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t >= tMin && t <= tMax) {
+        const hitZf32 = (az === bz && bz === cz) ? az : Math.fround((1 - u - v) * az + u * bz + v * cz);
+        if (hitZf32 <= clipZf32) return true;
+      }
+    }
+    return false;
+  }
+
+  function isWorstCalloutVisible(scene, cam, rectW, rectH, clipZ, pointPx) {
+    if (!scene || !scene.worstPoint || !scene.worstPoint.valid || !cam) return false;
+    if (!(rectW >= 10) || !(rectH >= 10)) return false;
+    const wp = scene.worstPoint;
+    const wpx = Math.fround(wp.x), wpy = Math.fround(wp.y), wpz = Math.fround(wp.z);
+    const clipZf32 = Math.fround(clipZ);
+    if (wpz > clipZf32) return false;
+    const px = Number.isFinite(pointPx) && pointPx > 0 ? pointPx : 5.5;
+    const { mvp, eye, near } = buildCameraUniforms(cam, rectW, rectH, clipZ, px, 0.0);
+    const minDepth = Math.max(0.05, near);
+    const cw = mvp[3] * wpx + mvp[7] * wpy + mvp[11] * wpz + mvp[15];
+    if (cw <= minDepth) return false;
+    const triCount = scene.triCount || 0;
+    const mesh = scene.mesh;
+    const wpPull = pointPullFor(scene, wp);
+    if (triCount > 0 && triCount <= MAX_OCCLUSION_TRIS && mesh && mesh.length >= triCount * 27) {
+      if (isPointOccludedByMesh(eye, { x: wpx, y: wpy, z: wpz }, cw, near, clipZ, mesh, triCount, wpPull)) return false;
+    }
+    // Also hide a non-conforming worst callout if a passing dot sits strictly in front of its center pixel.
+    if (!wp.inTol && Array.isArray(scene.hoverPoints) && scene.hoverPoints.length > 1) {
+      const cx = mvp[0] * wpx + mvp[4] * wpy + mvp[8] * wpz + mvp[12];
+      const cy = mvp[1] * wpx + mvp[5] * wpy + mvp[9] * wpz + mvp[13];
+      const wx = (cx / cw * 0.5 + 0.5) * rectW;
+      const wy = (0.5 - cy / cw * 0.5) * rectH;
+      const splatR = Math.max(1.5, px * 0.5);
+      const splatR2 = splatR * splatR;
+      const wpZKey = Math.fround(near / Math.max(near, cw - wpPull));
+      const hp = scene.hoverPoints;
+      for (let i = 0; i < hp.length; i++) {
+        const other = hp[i];
+        if (other === wp || !other.valid || !other.inTol) continue;
+        const opx = Math.fround(other.x), opy = Math.fround(other.y), opz = Math.fround(other.z);
+        if (opz > clipZf32) continue;
+        const ocw = mvp[3] * opx + mvp[7] * opy + mvp[11] * opz + mvp[15];
+        if (ocw <= minDepth) continue;
+        const oPull = pointPullFor(scene, other, i);
+        const oZKey = Math.fround(near / Math.max(near, ocw - oPull));
+        if (oZKey <= wpZKey) continue;
+        const ocx = mvp[0] * opx + mvp[4] * opy + mvp[8] * opz + mvp[12];
+        const ocy = mvp[1] * opx + mvp[5] * opy + mvp[9] * opz + mvp[13];
+        const ox = (ocx / ocw * 0.5 + 0.5) * rectW;
+        const oy = (0.5 - ocy / ocw * 0.5) * rectH;
+        const d2 = (ox - wx) * (ox - wx) + (oy - wy) * (oy - wy);
+        if (d2 <= splatR2) {
+          if (triCount > 0 && triCount <= MAX_OCCLUSION_TRIS && mesh && mesh.length >= triCount * 27
+              && isPointOccludedByMesh(eye, { x: opx, y: opy, z: opz }, ocw, near, clipZ, mesh, triCount, oPull)) {
+            continue;
+          }
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // Depth-aware, mesh-occlusion-tested hover picker with deterministic severity tie-breaking matching rendering.
+  // In WebGPU mode (default), direct splat hits test the exact fragment ray (with tangent-plane lift) through cursor pixel (mx, my),
+  // retrying center-visible splat hits nearest-first before near-cursor assist; in Canvas2D mode, uses center-ray occlusion.
+  function pickHoverPoint(scene, cam, rectW, rectH, clipZ, pointPx, mx, my, opts) {
+    if (!scene || !Array.isArray(scene.hoverPoints) || !scene.hoverPoints.length || !cam) return null;
+    if (!(rectW >= 10) || !(rectH >= 10)) return null;
+    const isCanvas2d = Boolean(opts && opts.mode === "canvas2d");
+    const px = Number.isFinite(pointPx) && pointPx > 0 ? pointPx : 5.5;
+    const { mvp, eye, right, up, forward, near, f, aspect } = buildCameraUniforms(cam, rectW, rectH, clipZ, px, 0.0);
+    const minDepth = Math.max(0.05, near);
+    const clipZf32 = Math.fround(clipZ);
+    const hp = scene.hoverPoints;
+    const splatR = Math.max(1.5, px * 0.5); // Exact rendered circular splat radius (2.75 px at pointPx = 5.5)
+    const splatR2 = splatR * splatR;
+    const nearR = Math.max(8.0, px * 1.5);  // Tight near-cursor assist (8.25 px at pointPx = 5.5)
+    const nearR2 = nearR * nearR;
+    const inSplat = [];
+    const nearHits = [];
+    for (let i = 0; i < hp.length; i++) {
+      const pt = hp[i];
+      // Project exact Float32 coordinates matching scene.points (used identically by WebGPU vertex buffers and Canvas2D).
+      const ptx = Math.fround(pt.x), pty = Math.fround(pt.y), ptz = Math.fround(pt.z);
+      if (ptz > clipZf32) continue;
+      const cw = mvp[3] * ptx + mvp[7] * pty + mvp[11] * ptz + mvp[15];
+      if (cw <= minDepth) continue;
+      const cx = mvp[0] * ptx + mvp[4] * pty + mvp[8] * ptz + mvp[12];
+      const cy = mvp[1] * ptx + mvp[5] * pty + mvp[9] * ptz + mvp[13];
+      const sx = (cx / cw * 0.5 + 0.5) * rectW;
+      const sy = (0.5 - cy / cw * 0.5) * rectH;
+      const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
+      if (d2 >= nearR2) continue;
+      const ptPull = pointPullFor(scene, pt, i);
+      const zEff = Math.max(near, cw - ptPull);
+      const zKey = Math.fround(near / zEff);
+      const sev = pointSeverityKey(pt);
+      const idx = pt.idx != null ? pt.idx : (i + 1);
+      const pos = { x: ptx, y: pty, z: ptz };
+      if (d2 <= splatR2) {
+        const cxOff = (mx - sx) / splatR;
+        const cyOff = (sy - my) / splatR;
+        const zFrag = isCanvas2d
+          ? zEff
+          : interpolatedSplatDepth(pt, cw, ptPull, near, rectH, px, f, right, up, forward, cxOff, cyOff);
+        const zFragKey = Math.fround(near / Math.max(near, zFrag));
+        inSplat.push({ pt, pos, d2, depth: cw, pull: ptPull, zEff, zKey, zFrag, zFragKey, sev, idx });
+      } else {
+        nearHits.push({ pt, pos, d2, depth: cw, pull: ptPull, zEff, zKey, sev, idx });
+      }
+    }
+    if (!inSplat.length && !nearHits.length) return null;
+
+    const triCount = scene.triCount || 0;
+    const mesh = scene.mesh;
+    const testOcclusion = triCount > 0 && triCount <= MAX_OCCLUSION_TRIS && mesh && mesh.length >= triCount * 27;
+
+    // 1. Direct hits inside a dot's drawn circular disc.
+    if (inSplat.length) {
+      if (isCanvas2d) {
+        inSplat.sort(compareSplatPriority);
+        for (let i = 0; i < inSplat.length; i++) {
+          const cand = inSplat[i];
+          if (testOcclusion && isPointOccludedByMesh(eye, cand.pos, cand.depth, near, clipZ, mesh, triCount, cand.pull)) {
+            continue;
+          }
+          return cand.pt;
+        }
+      } else {
+        // WebGPU tests fragments along the camera ray through cursor pixel (mx, my), matching POINT_WGSL depth32float reversed-Z.
+        inSplat.sort((a, b) => {
+          if (a.zFragKey !== b.zFragKey) return b.zFragKey - a.zFragKey;
+          if (a.sev !== b.sev) return b.sev - a.sev;
+          return a.idx - b.idx;
+        });
+        let meshDepthAtCursor = Infinity;
+        if (testOcclusion) {
+          const ndcX = (mx / rectW) * 2.0 - 1.0;
+          const ndcY = 1.0 - (my / rectH) * 2.0;
+          const rScaleX = (ndcX * aspect) / f;
+          const rScaleY = ndcY / f;
+          const rayDir = [
+            forward[0] + right[0] * rScaleX + up[0] * rScaleY,
+            forward[1] + right[1] * rScaleX + up[1] * rScaleY,
+            forward[2] + right[2] * rScaleX + up[2] * rScaleY,
+          ];
+          meshDepthAtCursor = raycastMeshForwardDepth(eye, rayDir, near, clipZ, mesh, triCount);
+        }
+        const rejected = [];
+        for (let i = 0; i < inSplat.length; i++) {
+          const cand = inSplat[i];
+          if (testOcclusion && meshDepthAtCursor <= cand.zFrag) {
+            rejected.push(cand);
+            continue;
+          }
+          return cand.pt;
+        }
+        // If every splat fragment at pixel (mx, my) was clipped by an edge/bevel, retry center-visible splat hits nearest-first
+        // BEFORE falling through to distant near-cursor neighbors (avoids dropping 1-2 px off-center hovers).
+        if (rejected.length) {
+          rejected.sort((a, b) => {
+            if (a.d2 !== b.d2) return a.d2 - b.d2;
+            return compareSplatPriority(a, b);
+          });
+          for (let i = 0; i < rejected.length; i++) {
+            const cand = rejected[i];
+            if (testOcclusion && isPointOccludedByMesh(eye, cand.pos, cand.depth, near, clipZ, mesh, triCount, cand.pull)) {
+              continue;
+            }
+            return cand.pt;
+          }
+        }
+      }
+    }
+
+    // 2. Near-cursor assist (cursor outside any visible dot disc): nearest unoccluded dot in screen space.
+    if (nearHits.length) {
+      nearHits.sort((a, b) => {
+        if (a.d2 !== b.d2) return a.d2 - b.d2;
+        return compareSplatPriority(a, b);
+      });
+      for (let i = 0; i < nearHits.length; i++) {
+        const cand = nearHits[i];
+        if (testOcclusion && isPointOccludedByMesh(eye, cand.pos, cand.depth, near, clipZ, mesh, triCount, cand.pull)) {
+          continue;
+        }
+        return cand.pt;
+      }
+    }
+    return null;
   }
 
   // Deterministic PRNG (Mulberry32) so synthetic 100k+ display clouds are reproducible.
@@ -513,6 +1018,7 @@ struct Out {
       this.uniformBuf = null;
       this.bindGroup = null;
       this.pointBuf = null;
+      this.pointPullBuf = null;
       this.meshBuf = null;
       this.lineBuf = null;
       this.scene = null;
@@ -522,12 +1028,16 @@ struct Out {
       this.rafId = null;
       this.cam = { yaw: -0.68, pitch: 0.48, zoom: 1.0, radius: 64, target: [0, 0, 0] };
       this.dragging = false;
+      this.zooming = false;
+      this._zoomTimer = null;
       this.panning = false;
       this.lastX = 0;
       this.lastY = 0;
       this._ctrlAbort = null;
       this._ro = null;
       this._webgpuBound = false;
+      this._hoverRaf = null;
+      this._hoverPending = null;
       this._bindControls();
       if (typeof window !== "undefined" && window.MMWorkbench && typeof window.MMWorkbench.registerCanvasInstance === "function") {
         window.MMWorkbench.registerCanvasInstance(this);
@@ -547,6 +1057,11 @@ struct Out {
       const c = this.canvas;
       c.setAttribute("tabindex", "0");
       c.addEventListener("pointerdown", (ev) => {
+        if (this._hoverRaf != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this._hoverRaf);
+          this._hoverRaf = null;
+        }
+        this._hoverPending = null;
         this.dragging = true;
         this.panning = ev.shiftKey || ev.button === 2;
         this.lastX = ev.clientX;
@@ -556,7 +1071,7 @@ struct Out {
       c.addEventListener("contextmenu", (ev) => ev.preventDefault(), sig);
       c.addEventListener("pointermove", (ev) => {
         if (!this.dragging) {
-          this._handleHover(ev);
+          this._scheduleHover(ev);
           return;
         }
         const dx = ev.clientX - this.lastX;
@@ -576,6 +1091,11 @@ struct Out {
         this.requestRender();
       }, sig);
       c.addEventListener("pointerleave", () => {
+        if (this._hoverRaf != null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(this._hoverRaf);
+          this._hoverRaf = null;
+        }
+        this._hoverPending = null;
         if (this.opts.onHover) this.opts.onHover(null);
       }, sig);
       c.addEventListener("dblclick", () => {
@@ -592,6 +1112,15 @@ struct Out {
       c.addEventListener("wheel", (ev) => {
         ev.preventDefault();
         this.cam.zoom = Math.max(0.35, Math.min(5.0, this.cam.zoom * (ev.deltaY < 0 ? 1.12 : 0.89)));
+        if (this.backend !== "webgpu") {
+          this.zooming = true;
+          if (this._zoomTimer != null) clearTimeout(this._zoomTimer);
+          this._zoomTimer = setTimeout(() => {
+            this._zoomTimer = null;
+            this.zooming = false;
+            this.requestRender();
+          }, 140);
+        }
         this.requestRender();
       }, wheelOpts);
       c.addEventListener("keydown", (ev) => {
@@ -675,14 +1204,23 @@ struct Out {
           vertex: {
             module: ptMod,
             entryPoint: "vs",
-            buffers: [{
-              arrayStride: 24,
-              stepMode: "instance",
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: "float32x3" },
-                { shaderLocation: 1, offset: 12, format: "float32x3" },
-              ],
-            }],
+            buffers: [
+              {
+                arrayStride: 24,
+                stepMode: "instance",
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: "float32x3" },
+                  { shaderLocation: 1, offset: 12, format: "float32x3" },
+                ],
+              },
+              {
+                arrayStride: 16,
+                stepMode: "instance",
+                attributes: [
+                  { shaderLocation: 2, offset: 0, format: "float32x4" },
+                ],
+              },
+            ],
           },
           fragment: { module: ptMod, entryPoint: "fs", targets: [{ format }] },
           primitive: { topology: "triangle-list" },
@@ -754,31 +1292,31 @@ struct Out {
       return this.backend;
     }
 
+    _scheduleHover(ev) {
+      if (!this.opts.onHover || !this.scene || !this.scene.hoverPoints || !this.scene.hoverPoints.length) return;
+      this._hoverPending = { clientX: ev.clientX, clientY: ev.clientY };
+      if (typeof requestAnimationFrame !== "function") {
+        this._handleHover(this._hoverPending);
+        this._hoverPending = null;
+        return;
+      }
+      if (this._hoverRaf != null) return;
+      this._hoverRaf = requestAnimationFrame(() => {
+        this._hoverRaf = null;
+        const pending = this._hoverPending;
+        this._hoverPending = null;
+        if (pending && !this.dragging) this._handleHover(pending);
+      });
+    }
+
     _handleHover(ev) {
       if (!this.opts.onHover || !this.scene || !this.scene.hoverPoints || !this.scene.hoverPoints.length) return;
       const rect = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : null;
       if (!rect || rect.width < 10 || rect.height < 10) return;
       const mx = ev.clientX - rect.left;
       const my = ev.clientY - rect.top;
-      const { mvp } = buildCameraUniforms(this.cam, rect.width, rect.height, this.clipZ, this.pointPx);
-      const hp = this.scene.hoverPoints;
-      let best = null;
-      let bestD2 = 16 * 16;
-      for (let i = 0; i < hp.length; i++) {
-        const pt = hp[i];
-        if (pt.z > this.clipZ) continue;
-        const cx = mvp[0] * pt.x + mvp[4] * pt.y + mvp[8] * pt.z + mvp[12];
-        const cy = mvp[1] * pt.x + mvp[5] * pt.y + mvp[9] * pt.z + mvp[13];
-        const cw = mvp[3] * pt.x + mvp[7] * pt.y + mvp[11] * pt.z + mvp[15];
-        if (cw <= 0.05) continue;
-        const sx = (cx / cw * 0.5 + 0.5) * rect.width;
-        const sy = (0.5 - cy / cw * 0.5) * rect.height;
-        const d2 = (sx - mx) * (sx - mx) + (sy - my) * (sy - my);
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          best = pt;
-        }
-      }
+      const mode = this.backend === "webgpu" ? "webgpu" : "canvas2d";
+      const best = pickHoverPoint(this.scene, this.cam, rect.width, rect.height, this.clipZ, this.pointPx, mx, my, { mode });
       this.opts.onHover(best);
     }
 
@@ -850,9 +1388,44 @@ struct Out {
         return b;
       };
       if (this.pointBuf) this.pointBuf.destroy();
+      if (this.pointPullBuf) this.pointPullBuf.destroy();
       if (this.meshBuf) this.meshBuf.destroy();
       if (this.lineBuf) this.lineBuf.destroy();
-      this.pointBuf = makeBuf(this.scene.points);
+      if (this.scene.pointCount > 0) {
+        const nPts = this.scene.pointCount;
+        const hp = Array.isArray(this.scene.hoverPoints) ? this.scene.hoverPoints : null;
+        // Sort GPU instances severe-first so under WebGPU depthCompare "greater" equal-depth defects always win!
+        const order = new Array(nPts);
+        for (let i = 0; i < nPts; i++) order[i] = i;
+        if (hp && hp.length === nPts) {
+          order.sort((ia, ib) => {
+            const sa = pointSeverityKey(hp[ia]);
+            const sb = pointSeverityKey(hp[ib]);
+            if (sa !== sb) return sb - sa;
+            return (hp[ia].idx || ia + 1) - (hp[ib].idx || ib + 1);
+          });
+        }
+        const sortedPts = new Float32Array(nPts * 6);
+        const surfArr = new Float32Array(nPts * 4);
+        const srcPts = this.scene.points;
+        const srcNormals = this.scene.pointNormals;
+        for (let k = 0; k < nPts; k++) {
+          const i = order[k];
+          const si = i * 6, dk = k * 6;
+          sortedPts[dk] = srcPts[si]; sortedPts[dk + 1] = srcPts[si + 1]; sortedPts[dk + 2] = srcPts[si + 2];
+          sortedPts[dk + 3] = srcPts[si + 3]; sortedPts[dk + 4] = srcPts[si + 4]; sortedPts[dk + 5] = srcPts[si + 5];
+          const sk = k * 4;
+          if (srcNormals && i * 3 + 2 < srcNormals.length) {
+            surfArr[sk] = srcNormals[i * 3]; surfArr[sk + 1] = srcNormals[i * 3 + 1]; surfArr[sk + 2] = srcNormals[i * 3 + 2];
+          }
+          surfArr[sk + 3] = pointPullFor(this.scene, hp ? hp[i] : null, i);
+        }
+        this.pointBuf = makeBuf(sortedPts);
+        this.pointPullBuf = makeBuf(surfArr);
+      } else {
+        this.pointBuf = null;
+        this.pointPullBuf = null;
+      }
       this.meshBuf = makeBuf(this.scene.mesh);
       this.lineBuf = makeBuf(this.scene.lines);
     }
@@ -896,12 +1469,15 @@ struct Out {
 
     _drawCalloutsOnCtx(ctx, cssW, cssH) {
       if (!this.scene) return;
-      const { mvp } = buildCameraUniforms(this.cam, cssW, cssH, this.clipZ, this.pointPx);
+      const pull = scenePointPull(this.scene);
+      const { mvp, eye, near } = buildCameraUniforms(this.cam, cssW, cssH, this.clipZ, this.pointPx, pull);
+      const minDepth = Math.max(0.05, near);
+      const clipZf32 = Math.fround(this.clipZ);
       const proj = (x, y, z) => {
         const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
         const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
         const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-        if (cw <= 0.05) return null;
+        if (cw <= minDepth) return null;
         return [(cx / cw * 0.5 + 0.5) * cssW, (0.5 - cy / cw * 0.5) * cssH, cw];
       };
       const drawTag = (baseP, tipP, tag, accent) => {
@@ -935,14 +1511,16 @@ struct Out {
         }
         return;
       }
-      if (this.scene.worstPoint && this.scene.worstPoint.valid && this.scene.worstPoint.z <= this.clipZ) {
+      if (this.scene.worstPoint && this.scene.worstPoint.valid && Math.fround(this.scene.worstPoint.z) <= clipZf32) {
         const wp = this.scene.worstPoint;
-        const pinH = this.scene.worstPinHeight || Math.max(3.0, (this.scene.radius || 40) * 0.06);
-        const baseP = proj(wp.x, wp.y, wp.z);
-        const tipP = proj(wp.x, wp.y, wp.z + pinH);
-        if (baseP && tipP) {
-          const sgn = wp.devMm >= 0 ? "+" : "";
-          drawTag(baseP, tipP, `Worst ${sgn}${wp.devMm.toFixed(3)} mm`, !wp.inTol ? "#f43f5e" : "#10b981");
+        if (isWorstCalloutVisible(this.scene, this.cam, cssW, cssH, this.clipZ, this.pointPx)) {
+          const pinH = this.scene.worstPinHeight || Math.max(3.0, (this.scene.radius || 40) * 0.06);
+          const baseP = proj(wp.x, wp.y, wp.z);
+          const tipP = proj(wp.x, wp.y, wp.z + pinH);
+          if (baseP && tipP) {
+            const sgn = wp.devMm >= 0 ? "+" : "";
+            drawTag(baseP, tipP, `Worst ${sgn}${wp.devMm.toFixed(3)} mm`, !wp.inTol ? "#f43f5e" : "#10b981");
+          }
         }
       }
     }
@@ -975,7 +1553,7 @@ struct Out {
         });
         this.depthSize = [w, h];
       }
-      const { buf } = buildCameraUniforms(this.cam, w, h, this.clipZ, this.pointPx * dpr);
+      const { buf } = buildCameraUniforms(this.cam, w, h, this.clipZ, this.pointPx * dpr, 0.0);
       d.queue.writeBuffer(this.uniformBuf, 0, buf);
       const bg = cssColorToRgba(theme.paper);
       const enc = d.createCommandEncoder();
@@ -1004,9 +1582,10 @@ struct Out {
         pass.setVertexBuffer(0, this.meshBuf);
         pass.draw(this.scene.triCount * 3);
       }
-      if (this.pointBuf && this.scene.pointCount > 0) {
+      if (this.pointBuf && this.pointPullBuf && this.scene.pointCount > 0) {
         pass.setPipeline(this.pointPipe);
         pass.setVertexBuffer(0, this.pointBuf);
+        pass.setVertexBuffer(1, this.pointPullBuf);
         pass.draw(6, this.scene.pointCount);
       }
       pass.end();
@@ -1021,12 +1600,15 @@ struct Out {
       ctx.fillStyle = theme.paper;
       ctx.fillRect(0, 0, cssW, cssH);
 
-      const { mvp } = buildCameraUniforms(this.cam, cssW, cssH, this.clipZ, this.pointPx);
+      const pull = scenePointPull(this.scene);
+      const { mvp, eye, near } = buildCameraUniforms(this.cam, cssW, cssH, this.clipZ, this.pointPx, pull);
+      const minDepth = Math.max(0.05, near);
+      const clipZf32 = Math.fround(this.clipZ);
       const proj = (x, y, z) => {
         const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
         const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
         const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-        if (cw <= 0.05) return null;
+        if (cw <= minDepth) return null;
         return [(cx / cw * 0.5 + 0.5) * cssW, (0.5 - cy / cw * 0.5) * cssH, cw];
       };
 
@@ -1055,7 +1637,7 @@ struct Out {
         const step = Math.max(1, Math.ceil(this.scene.triCount / triBudget));
         for (let t = 0; t < this.scene.triCount; t += step) {
           const o = t * 27;
-          if (m[o + 2] > this.clipZ && m[o + 11] > this.clipZ && m[o + 20] > this.clipZ) continue;
+          if (m[o + 2] > clipZf32 && m[o + 11] > clipZf32 && m[o + 20] > clipZf32) continue;
           const p0 = proj(m[o], m[o + 1], m[o + 2]);
           const p1 = proj(m[o + 9], m[o + 10], m[o + 11]);
           const p2 = proj(m[o + 18], m[o + 19], m[o + 20]);
@@ -1081,30 +1663,54 @@ struct Out {
         }
       }
 
-      // Point cloud splats (gracefully strided in software Canvas2D if > 20k points; WebGPU draws 100%)
+      // Point cloud splats: match WebGPU per-point occlusion, near-plane, clipZ, and back-to-front depth order.
       if (this.scene.pointCount > 0) {
         const pts = this.scene.points;
         const stride = Math.max(1, Math.ceil(this.scene.pointCount / 20000));
-        const crispCircles = this.scene.isEvaluated && this.scene.pointCount <= 4000;
-        const rad = crispCircles ? Math.max(3.0, this.pointPx * 0.65) : Math.max(1.8, this.pointPx * 0.78);
+        const crispCircles = this.scene.isEvaluated && this.scene.pointCount <= MAX_COMPARE_POINTS;
+        const rad = crispCircles ? Math.max(1.5, this.pointPx * 0.5) : Math.max(1.8, this.pointPx * 0.78);
+        const triCount = this.scene.triCount || 0;
+        const interactiveFast = (this.dragging || this.zooming) && triCount > 1000;
+        const testOcc = triCount > 0 && triCount <= MAX_OCCLUSION_TRIS && this.scene.mesh && this.scene.mesh.length >= triCount * 27
+          && this.scene.pointCount <= MAX_COMPARE_POINTS && !interactiveFast;
+        const hp = Array.isArray(this.scene.hoverPoints) ? this.scene.hoverPoints : null;
+        const vis = [];
         for (let i = 0; i < this.scene.pointCount; i += stride) {
           const o = i * 6;
-          if (pts[o + 2] > this.clipZ) continue;
-          const p = proj(pts[o], pts[o + 1], pts[o + 2]);
+          const px0 = pts[o], py0 = pts[o + 1], pz0 = pts[o + 2];
+          if (Math.fround(pz0) > clipZf32) continue;
+          const p = proj(px0, py0, pz0);
           if (!p) continue;
-          const r = Math.round(pts[o + 3] * 255);
-          const g = Math.round(pts[o + 4] * 255);
-          const b = Math.round(pts[o + 5] * 255);
-          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          const hItem = (hp && i < hp.length) ? hp[i] : null;
+          const ptPull = pointPullFor(this.scene, hItem, i);
+          if (testOcc && isPointOccludedByMesh(eye, { x: px0, y: py0, z: pz0 }, p[2], near, this.clipZ, this.scene.mesh, triCount, ptPull)) {
+            continue;
+          }
+          const zKey = Math.fround(near / Math.max(near, p[2] - ptPull));
+          const sev = pointSeverityKey(hItem);
+          const idx = (hItem && hItem.idx != null) ? hItem.idx : (i + 1);
+          vis.push([zKey, p[0], p[1], Math.round(pts[o + 3] * 255), Math.round(pts[o + 4] * 255), Math.round(pts[o + 5] * 255), sev, idx]);
+        }
+        // Strict total order (far-to-near reversed-Z float32, least-severe first, higher idx first) so winners paint LAST (ON TOP), exact dual of pickHoverPoint!
+        if (crispCircles && vis.length > 1) {
+          vis.sort((a, b) => {
+            if (a[0] !== b[0]) return a[0] - b[0];
+            if (a[6] !== b[6]) return a[6] - b[6];
+            return b[7] - a[7];
+          });
+        }
+        for (let i = 0; i < vis.length; i++) {
+          const q = vis[i];
+          ctx.fillStyle = `rgb(${q[3]},${q[4]},${q[5]})`;
           if (crispCircles) {
             ctx.beginPath();
-            ctx.arc(p[0], p[1], rad, 0, Math.PI * 2);
+            ctx.arc(q[1], q[2], rad, 0, Math.PI * 2);
             ctx.fill();
             ctx.strokeStyle = "rgba(12,16,22,0.72)";
             ctx.lineWidth = 1.0;
             ctx.stroke();
           } else {
-            ctx.fillRect(p[0] - rad * 0.5, p[1] - rad * 0.5, rad, rad);
+            ctx.fillRect(q[1] - rad * 0.5, q[2] - rad * 0.5, rad, rad);
           }
         }
       }
@@ -1362,6 +1968,7 @@ struct Out {
   // ---------------------------------------------------------------- W1-M2 Multi-Format Local Geometry Parsers (f64 exact bounds & origin rebasing)
   const SUPPORTED_BROWSER_EXTS = ["stl", "obj", "ply", "xyz", "asc", "pts", "csv", "txt"];
   const MAX_BROWSER_BYTES = 64 * 1024 * 1024; // 64 MiB fail-closed preflight cap
+  const MAX_COMPARE_POINTS = 5000; // Matches fid-guide-wasm scan::MAX_SCAN_POINTS
 
   function sanitizeFilename(rawName) {
     const base = String(rawName || "unnamed").replace(/^.*[\\/]/, "");
@@ -1635,7 +2242,7 @@ struct Out {
         pts[oi++] = pos[v * 3] - ox; pts[oi++] = pos[v * 3 + 1] - oy; pts[oi++] = pos[v * 3 + 2] - oz;
       }
       const sampleWorld = [];
-      const sCount = Math.min(600, vTotal);
+      const sCount = Math.min(MAX_COMPARE_POINTS, vTotal);
       for (let i = 0; i < sCount; i++) {
         const idx = Math.floor((i * vTotal) / sCount) * 3;
         sampleWorld.push([pos[idx], pos[idx + 1], pos[idx + 2]]);
@@ -2013,7 +2620,7 @@ struct Out {
       oi += 3;
     }
     const sampleWorld = [];
-    const sCount = Math.min(600, vEl.count);
+    const sCount = Math.min(MAX_COMPARE_POINTS, vEl.count);
     for (let i = 0; i < sCount; i++) {
       const idx = Math.floor((i * vEl.count) / sCount) * 3;
       sampleWorld.push([vPos[idx], vPos[idx + 1], vPos[idx + 2]]);
@@ -2149,7 +2756,7 @@ struct Out {
       oi += 3;
     }
     const sampleWorld = [];
-    const sCount = Math.min(600, totalPts);
+    const sCount = Math.min(MAX_COMPARE_POINTS, totalPts);
     for (let i = 0; i < sCount; i++) {
       const idx = Math.floor((i * totalPts) / sCount) * 3;
       sampleWorld.push([xs[idx], xs[idx + 1], xs[idx + 2]]);
@@ -2193,14 +2800,15 @@ struct Out {
         ext,
         byteLength: u8.byteLength,
         errorCode: "FILE_TOO_LARGE",
-        errorMessage: "File exceeds the 64 MiB browser preview limit. Open larger scans natively with the desktop app.",
+        errorMessage: "File exceeds the current 64 MiB file-size limit (shared by Browser Studio and fid-desktop today). Decimate or split the file to <= 64 MiB.",
       };
     }
 
     if (!SUPPORTED_BROWSER_EXTS.includes(ext)) {
-      // Only advertise formats fid-desktop actually ingests today (STL, OBJ, PLY, STEP, E57, LAS, glTF/GLB, OFF).
+      // Only advertise formats fid-desktop actually ingests today (STL, OBJ, PLY, STEP untrimmed preview, E57, LAS, glTF/GLB, OFF; <= 64 MiB).
+      const stepNote = (ext === "stp" || ext === "step") ? " (untrimmed surface preview)" : "";
       const desktopHint = ["stp", "step", "e57", "las", "gltf", "glb", "off"].includes(ext)
-        ? `Browser Studio opens STL, OBJ, PLY and XYZ/CSV directly; .${ext} files are planned for the native desktop app (in development, fid-desktop).`
+        ? `Browser Studio opens STL, OBJ, PLY and XYZ/CSV directly; open .${ext} files${stepNote} locally (<= 64 MiB) with: cargo run --release -p fid-desktop -- open <file> (see /quickstart/#qs-desktop-h).`
         : `Format .${ext || "(none)"} is not supported yet (browser supports .stl, .obj, .ply, .xyz, .asc, .pts, .csv). Use Report Issue to request support.`;
       return {
         ok: false,
@@ -2320,6 +2928,7 @@ struct Out {
       lines: buildAxesAndGridLines(halfSpan, zFloor),
       target: [0, 0, 0],
       radius: Math.max(parsed.diag * 1.45, 2.0),
+      pointPull: Math.min(0.005, Math.max(0.0008, parsed.diag * 0.00008)),
       zRange: [zMinRel, zMaxRel],
       bboxExtent: parsed.extent.slice(),
       sourceLabel: parsed.filename,
@@ -2376,15 +2985,85 @@ struct Out {
     }
 
     const pts = new Float32Array(ptsRaw.length * 6);
+    const pointPulls = new Float32Array(ptsRaw.length);
+    const pointNormals = new Float32Array(ptsRaw.length * 3);
     const hoverPoints = [];
     let worstPoint = null;
+    let projectedInwardCount = 0;
+    // Exact SE(3) rotation-invariant part radius: max Euclidean distance from true arithmetic mean centroid
+    // (NOT axis-aligned bounding-box midpoint, so asymmetric parts stay invariant under arbitrary 3D rotations).
+    let meanX = 0, meanY = 0, meanZ = 0, meanN = 0;
+    const refArr = verts.length > 0 ? verts : ptsRaw;
+    for (let i = 0; i < refArr.length; i++) {
+      meanX += refArr[i][0]; meanY += refArr[i][1]; meanZ += refArr[i][2];
+      meanN += 1;
+    }
+    if (meanN > 0) { meanX /= meanN; meanY /= meanN; meanZ /= meanN; }
+    let rMaxSq = 0;
+    for (let i = 0; i < verts.length; i++) {
+      const vx = verts[i][0] - meanX, vy = verts[i][1] - meanY, vz = verts[i][2] - meanZ;
+      const d2 = vx * vx + vy * vy + vz * vz;
+      if (d2 > rMaxSq) rMaxSq = d2;
+    }
+    for (let i = 0; i < ptsRaw.length; i++) {
+      const vx = ptsRaw[i][0] - meanX, vy = ptsRaw[i][1] - meanY, vz = ptsRaw[i][2] - meanZ;
+      const d2 = vx * vx + vy * vy + vz * vz;
+      if (d2 > rMaxSq) rMaxSq = d2;
+    }
+    const rMax = Math.max(1e-3, Math.sqrt(rMaxSq));
+    // Rotation-invariant coplanar epsilon (<= 5 um) and surface offset (<= 2 um) prevent z-fighting without leaking across thin walls.
+    // Aligned minus-material defects (stage==="after", dUm<0) project onto their owning CAD face along the outward normal,
+    // while unaligned "before" points stay at their raw poses with a bounded stage-wide pull so unaligned clouds remain visible.
+    const basePull = Math.min(0.005, Math.max(0.0005, rMax * 0.0001));
+    const epsSurface = Math.min(0.002, Math.max(0.0005, rMax * 0.00005));
+    let beforeStagePull = basePull;
+    if (stage === "before") {
+      let maxBeforeNegMm = 0;
+      for (let i = 0; i < devsUm.length; i++) {
+        const d = devsUm[i];
+        if (d != null && Number.isFinite(d) && d < 0) {
+          const neg = -d * 0.001;
+          if (neg > maxBeforeNegMm) maxBeforeNegMm = neg;
+        }
+      }
+      beforeStagePull = Math.min(rMax * 0.14, Math.max(basePull, maxBeforeNegMm * 2.5));
+    }
+    const findClosest = (stage === "after" && triIdx.length > 0) ? buildTriGrid(verts, triIdx, bInfo.bboxMin, bInfo.bboxMax) : null;
     for (let i = 0; i < ptsRaw.length; i++) {
       const p = ptsRaw[i];
       const dUm = i < devsUm.length ? devsUm[i] : null;
       const valid = dUm != null && Number.isFinite(dUm);
+      let dx = p[0], dy = p[1], dz = p[2];
+      let snx = 0, sny = 0, snz = 0;
+      let ptPull = stage === "before" ? beforeStagePull : basePull;
+      if (findClosest && valid) {
+        const searchR = Math.abs(dUm) * 0.001 * 1.2 + 0.02;
+        const hit = findClosest(p[0], p[1], p[2], searchR);
+        if (hit) {
+          if (dUm < 0 && hit.dist > 1e-9) {
+            const invD = 1.0 / hit.dist;
+            snx = (hit.q[0] - p[0]) * invD;
+            sny = (hit.q[1] - p[1]) * invD;
+            snz = (hit.q[2] - p[2]) * invD;
+            dx = hit.q[0] + snx * epsSurface;
+            dy = hit.q[1] + sny * epsSurface;
+            dz = hit.q[2] + snz * epsSurface;
+            projectedInwardCount += 1;
+          } else if (dUm > 0 && hit.dist > 1e-9) {
+            const invD = 1.0 / hit.dist;
+            snx = (p[0] - hit.q[0]) * invD;
+            sny = (p[1] - hit.q[1]) * invD;
+            snz = (p[2] - hit.q[2]) * invD;
+          } else if (hit.triNormal) {
+            snx = hit.triNormal[0]; sny = hit.triNormal[1]; snz = hit.triNormal[2];
+          }
+        }
+      }
+      pointPulls[i] = ptPull;
+      pointNormals[i * 3] = snx; pointNormals[i * 3 + 1] = sny; pointNormals[i * 3 + 2] = snz;
       const inTol = valid && Math.abs(dUm) <= tolUm;
       const col = signedDevColor(valid ? dUm : null, tolUm);
-      const rx = p[0] - ox, ry = p[1] - oy, rz = p[2] - oz;
+      const rx = dx - ox, ry = dy - oy, rz = dz - oz;
       const o = i * 6;
       pts[o] = rx; pts[o + 1] = ry; pts[o + 2] = rz;
       pts[o + 3] = col[0]; pts[o + 4] = col[1]; pts[o + 5] = col[2];
@@ -2398,6 +3077,8 @@ struct Out {
         worldZ: p[2],
         devUm: valid ? dUm : null,
         devMm: valid ? dUm * 0.001 : null,
+        pull: ptPull,
+        surfNormal: (snx !== 0 || sny !== 0 || snz !== 0) ? [snx, sny, snz] : null,
         valid,
         inTol,
       };
@@ -2434,6 +3115,9 @@ struct Out {
 
     return {
       points: pts,
+      pointPulls,
+      pointNormals,
+      projectedInwardCount,
       pointCount: ptsRaw.length,
       mesh: mesh.subarray(0, mi),
       triCount: Math.floor(mi / 27),
@@ -2442,6 +3126,7 @@ struct Out {
       lines: new Float32Array(baseLines),
       target: [0, 0, 0],
       radius: Math.max(bInfo.diag * 1.4, 10.0),
+      pointPull: basePull,
       zRange: [zMinRel, zMaxRel],
       bboxExtent: bInfo.extent.slice(),
       sourceLabel: res.title || res.preset || "Scan-to-CAD",
@@ -2604,6 +3289,17 @@ struct Out {
     return Math.round(v * 10000) / 10000;
   }
 
+  function finiteOr(v, fallback) {
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  // Exact IEEE-754 float32 decimal round-trip (9 significant digits): Math.fround(roundF32(v)) === Math.fround(v).
+  // Eliminates quantization-induced occlusion loss on small rotated parts and depth-tie inversions offline.
+  function roundF32(v) {
+    if (!Number.isFinite(v) || v === 0) return 0;
+    return Number(Math.fround(v).toPrecision(9));
+  }
+
   function buildShareable3dHtml(scene, meta) {
     const info = meta || {};
     const title = sanitizeFilename(info.title || "Metrology Maven 3D Share");
@@ -2619,7 +3315,7 @@ struct Out {
     const hasScale = info.tolMm != null && Number.isFinite(Number(info.tolMm)) && Number(info.tolMm) > 0;
     const tolMm = hasScale ? Number(info.tolMm) : (scene.hasDevScale && Number.isFinite(Number(scene.tolMm)) ? Number(scene.tolMm) : null);
 
-    const maxShareTris = 7500;
+    const maxShareTris = 12000;
     const maxSharePts = 18000;
     const srcTris = scene.totalSourceTriangles || scene.triCount || 0;
     const srcPts = scene.totalSourcePoints || scene.pointCount || 0;
@@ -2635,9 +3331,9 @@ struct Out {
       const g = Math.round(((m[o + 7] + m[o + 16] + m[o + 25]) / 3) * 255);
       const b = Math.round(((m[o + 8] + m[o + 17] + m[o + 26]) / 3) * 255);
       shareTris.push([
-        round3(m[o]), round3(m[o + 1]), round3(m[o + 2]),
-        round3(m[o + 9]), round3(m[o + 10]), round3(m[o + 11]),
-        round3(m[o + 18]), round3(m[o + 19]), round3(m[o + 20]),
+        roundF32(m[o]), roundF32(m[o + 1]), roundF32(m[o + 2]),
+        roundF32(m[o + 9]), roundF32(m[o + 10]), roundF32(m[o + 11]),
+        roundF32(m[o + 18]), roundF32(m[o + 19]), roundF32(m[o + 20]),
         round3(nx), round3(ny), round3(nz), r, g, b,
       ]);
     }
@@ -2648,14 +3344,18 @@ struct Out {
       const o = i * 6;
       const p = scene.points;
       const hItem = i < hp.length ? hp[i] : null;
-      // Preserve 4-decimal mm precision (0.1 um) and original feature/point identity (e.g. Bore #16, Pt #19)
+      // Preserve lossless Float32 coordinates (exact parity with live WebGPU/Canvas2D), exact pull, severity, and point identity
       const devMm = (hItem && hItem.valid && Number.isFinite(hItem.devMm)) ? round4(hItem.devMm) : null;
       const ptId = hItem ? `${hItem.label ? hItem.label + " #" : "Pt #"}${hItem.idx}` : `Pt #${i + 1}`;
+      const ptPull = pointPullFor(scene, hItem, i);
+      const ptSev = pointSeverityKey(hItem);
       sharePts.push([
-        round3(p[o]), round3(p[o + 1]), round3(p[o + 2]),
+        roundF32(p[o]), roundF32(p[o + 1]), roundF32(p[o + 2]),
         Math.round(p[o + 3] * 255), Math.round(p[o + 4] * 255), Math.round(p[o + 5] * 255),
         devMm,
         ptId,
+        ptPull,
+        ptSev,
       ]);
     }
     const simplifiedParts = [];
@@ -2669,10 +3369,10 @@ struct Out {
     const simplificationNote = simplifiedParts.join(" · ");
     const camIn = info.camera || {};
     const targetOut = Array.isArray(camIn.target) && camIn.target.length === 3
-      ? camIn.target.map(round3)
-      : (scene.target || [0, 0, 0]).map(round3);
-    const zRangeArr = (scene.zRange || [-10, 10]).map(round3);
-    const clipZOut = Number.isFinite(camIn.clipZ) ? round3(camIn.clipZ) : null;
+      ? camIn.target.map((v) => finiteOr(v, 0))
+      : (scene.target || [0, 0, 0]).map((v) => finiteOr(v, 0));
+    const zRangeArr = (scene.zRange || [-10, 10]).map((v) => finiteOr(v, 0));
+    const clipZOut = Number.isFinite(camIn.clipZ) ? camIn.clipZ : null;
     const payload = {
       schema: "mm-share-3d/v1",
       title,
@@ -2687,13 +3387,14 @@ struct Out {
       digest,
       stats,
       timestamp,
-      radius: round3(Number.isFinite(camIn.radius) ? camIn.radius : (scene.radius || 64)),
+      radius: finiteOr(camIn.radius, finiteOr(scene.radius, 64)),
+      pointPull: scenePointPull(scene),
       target: targetOut,
       zRange: zRangeArr,
       camera: {
-        yaw: round3(Number.isFinite(camIn.yaw) ? camIn.yaw : -0.68),
-        pitch: round3(Number.isFinite(camIn.pitch) ? camIn.pitch : 0.48),
-        zoom: round3(Number.isFinite(camIn.zoom) ? camIn.zoom : 1),
+        yaw: finiteOr(camIn.yaw, -0.68),
+        pitch: finiteOr(camIn.pitch, 0.48),
+        zoom: finiteOr(camIn.zoom, 1),
         target: targetOut,
         clipPct: Math.max(0, Math.min(100, Math.round(Number.isFinite(camIn.clipPct) ? camIn.clipPct : 100))),
         clipZ: clipZOut,
@@ -2705,6 +3406,8 @@ struct Out {
     const viewerLines = [
       "(function(){'use strict';",
       "var D=JSON.parse(document.getElementById('mm-scene-data').textContent);",
+      "for(var fi=0;fi<D.tris.length;fi++){var ft=D.tris[fi];for(var fj=0;fj<9;fj++)ft[fj]=Math.fround(ft[fj]);}",
+      "for(var fp=0;fp<D.pts.length;fp++){var fq=D.pts[fp];fq[0]=Math.fround(fq[0]);fq[1]=Math.fround(fq[1]);fq[2]=Math.fround(fq[2]);}",
       "var cv=document.getElementById('cv'),ctx=cv.getContext('2d');",
       "var clipR=document.getElementById('clip'),clipL=document.getElementById('clipl'),probeL=document.getElementById('probe');",
       "var initTarget=(D.camera&&Array.isArray(D.camera.target)?D.camera.target:(D.target||[0,0,0])).slice();",
@@ -2714,7 +3417,7 @@ struct Out {
       "var hasInitClipZ=D.camera&&typeof D.camera.clipZ==='number'&&isFinite(D.camera.clipZ);",
       "var clipZ=hasInitClipZ?D.camera.clipZ:(initPct>=99.5?z1+2:z0+(z1-z0)*(initPct/100));",
       "clipL.textContent=(clipZ>=z1+0.5)?'Z-Clip: off':'Z <= '+clipZ.toFixed(2);",
-      "var drag=false,pan=false,lx=0,ly=0,projPts=[];",
+      "var drag=false,pan=false,zooming=false,zt=null,lx=0,ly=0,projPts=[];",
       "function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}",
       "function norm(v){var l=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/l,v[1]/l,v[2]/l];}",
       "function draw(){",
@@ -2726,35 +3429,62 @@ struct Out {
       "var eye=[cam.target[0]+dist*cp*Math.sin(cam.yaw),cam.target[1]-dist*cp*Math.cos(cam.yaw),cam.target[2]+dist*sp];",
       "var fwd=norm([cam.target[0]-eye[0],cam.target[1]-eye[1],cam.target[2]-eye[2]]);",
       "var rt=cross(fwd,[0,0,1]);if(Math.hypot(rt[0],rt[1],rt[2])<1e-5)rt=[Math.cos(cam.yaw),Math.sin(cam.yaw),0];rt=norm(rt);",
-      "var up=cross(rt,fwd),f=1/Math.tan(0.3665),asp=w/h;",
-      "function pr(x,y,z){var rx=x-eye[0],ry=y-eye[1],rz=z-eye[2];var cw=rx*fwd[0]+ry*fwd[1]+rz*fwd[2];if(cw<=0.05)return null;",
-      "var cx=(f/asp)*(rx*rt[0]+ry*rt[1]+rz*rt[2]),cy=f*(rx*up[0]+ry*up[1]+rz*up[2]);return[(cx/cw*0.5+0.5)*w,(0.5-cy/cw*0.5)*h,cw];}",
+      "var up=cross(rt,fwd),f=1/Math.tan((42*Math.PI/180)*0.5),asp=Math.max(0.1,w/Math.max(1,h)),near=Math.max(0.05,dist*0.01),minD=Math.max(0.05,near),clipF=Math.fround(clipZ);",
+      "var ex=-(rt[0]*eye[0]+rt[1]*eye[1]+rt[2]*eye[2]),ey=-(up[0]*eye[0]+up[1]*eye[1]+up[2]*eye[2]),ez=-(fwd[0]*eye[0]+fwd[1]*eye[1]+fwd[2]*eye[2]);",
+      "var m0=Math.fround((f/asp)*rt[0]),m1=Math.fround(f*up[0]),m3=Math.fround(fwd[0]),m4=Math.fround((f/asp)*rt[1]),m5=Math.fround(f*up[1]),m7=Math.fround(fwd[1]);",
+      "var m8=Math.fround((f/asp)*rt[2]),m9=Math.fround(f*up[2]),m11=Math.fround(fwd[2]),m12=Math.fround((f/asp)*ex),m13=Math.fround(f*ey),m15=Math.fround(ez);",
+      "var basePull=(typeof D.pointPull==='number'&&isFinite(D.pointPull)&&D.pointPull>=0)?D.pointPull:0.005;",
+      "function pr(x,y,z){var cw=m3*x+m7*y+m11*z+m15;if(cw<=minD)return null;",
+      "var cx=m0*x+m4*y+m8*z+m12,cy=m1*x+m5*y+m9*z+m13;return[(cx/cw*0.5+0.5)*w,(0.5-cy/cw*0.5)*h,cw];}",
+      "function occ(px0,py0,pz0,dep,pull){if(!D.tris.length)return false;var tMin=near/dep,tMax=Math.max(tMin,(dep-pull)/dep);",
+      "var dx=px0-eye[0],dy=py0-eye[1],dz=pz0-eye[2];",
+      "var x0=eye[0]<px0?eye[0]:px0,x1=eye[0]>px0?eye[0]:px0,y0=eye[1]<py0?eye[1]:py0,y1=eye[1]>py0?eye[1]:py0,za=eye[2]<pz0?eye[2]:pz0,zb=eye[2]>pz0?eye[2]:pz0;",
+      "for(var i=0;i<D.tris.length;i++){var t=D.tris[i],ax=t[0],ay=t[1],az=t[2],bx=t[3],by=t[4],bz=t[5],cx=t[6],cy=t[7],cz=t[8];",
+      "if(Math.fround(az)>clipF&&Math.fround(bz)>clipF&&Math.fround(cz)>clipF)continue;",
+      "if((ax<x0&&bx<x0&&cx<x0)||(ax>x1&&bx>x1&&cx>x1)||(ay<y0&&by<y0&&cy<y0)||(ay>y1&&by>y1&&cy>y1)||(az<za&&bz<za&&cz<za)||(az>zb&&bz>zb&&cz>zb))continue;",
+      "var e1x=bx-ax,e1y=by-ay,e1z=bz-az,e2x=cx-ax,e2y=cy-ay,e2z=cz-az;",
+      "var pv0=dy*e2z-dz*e2y,pv1=dz*e2x-dx*e2z,pv2=dx*e2y-dy*e2x,det=e1x*pv0+e1y*pv1+e1z*pv2;",
+      "var ds=Math.sqrt((e1x*e1x+e1y*e1y+e1z*e1z)*(pv0*pv0+pv1*pv1+pv2*pv2));if(det===0||Math.abs(det)<=1e-12*ds)continue;",
+      "var inv=1/det,tx=eye[0]-ax,ty=eye[1]-ay,tz=eye[2]-az,u=(tx*pv0+ty*pv1+tz*pv2)*inv;if(u<-1e-6||u>1+1e-6)continue;",
+      "var q0=ty*e1z-tz*e1y,q1=tz*e1x-tx*e1z,q2=tx*e1y-ty*e1x,v=(dx*q0+dy*q1+dz*q2)*inv;if(v<-1e-6||u+v>1+1e-6)continue;",
+      "var tt=(e2x*q0+e2y*q1+e2z*q2)*inv;if(tt>=tMin&&tt<=tMax){var hz=(az===bz&&bz===cz)?Math.fround(az):Math.fround((1-u-v)*az+u*bz+v*cz);if(hz<=clipF)return true;}}return false;}",
       "if(D.tris.length){var out=[];for(var i=0;i<D.tris.length;i++){var t=D.tris[i];",
-      "if(t[2]>clipZ&&t[5]>clipZ&&t[8]>clipZ)continue;",
+      "if(Math.fround(t[2])>clipF&&Math.fround(t[5])>clipF&&Math.fround(t[8])>clipF)continue;",
       "var p0=pr(t[0],t[1],t[2]),p1=pr(t[3],t[4],t[5]),p2=pr(t[6],t[7],t[8]);if(!p0||!p1||!p2)continue;",
       "var nd=Math.max(0.25,Math.abs(t[9]*0.45+t[10]*0.55+t[11]*0.70));",
       "out.push([(p0[2]+p1[2]+p2[2])/3,p0,p1,p2,'rgb('+Math.min(255,Math.round(t[12]*nd))+','+Math.min(255,Math.round(t[13]*nd))+','+Math.min(255,Math.round(t[14]*nd))+')']);}",
       "out.sort(function(a,b){return b[0]-a[0];});",
       "for(var j=0;j<out.length;j++){var q=out[j];ctx.fillStyle=q[4];ctx.beginPath();ctx.moveTo(q[1][0],q[1][1]);ctx.lineTo(q[2][0],q[2][1]);ctx.lineTo(q[3][0],q[3][1]);ctx.closePath();ctx.fill();}}",
-      "projPts=[];if(D.pts.length){for(var k=0;k<D.pts.length;k++){var pt=D.pts[k];if(pt[2]>clipZ)continue;var pp=pr(pt[0],pt[1],pt[2]);if(!pp)continue;",
-      "ctx.fillStyle='rgb('+pt[3]+','+pt[4]+','+pt[5]+')';ctx.fillRect(pp[0]-2.0,pp[1]-2.0,4.0,4.0);",
-      "if(pt.length>=7&&pt[6]!==null)projPts.push([pp[0],pp[1],pt[7]||('Pt #'+(k+1)),pt[6]]);}}",
+      "projPts=[];if(D.pts.length){var vis=[],chkOcc=D.tris.length>0&&(!(drag||zooming)||D.tris.length<=1000),canProbe=!D.tris.length||chkOcc;",
+      "for(var k=0;k<D.pts.length;k++){var pt=D.pts[k];if(Math.fround(pt[2])>clipF)continue;var pp=pr(pt[0],pt[1],pt[2]);if(!pp)continue;",
+      "var pPull=(pt.length>=9&&typeof pt[8]==='number'&&isFinite(pt[8])&&pt[8]>=0)?pt[8]:basePull;",
+      "if(chkOcc&&occ(pt[0],pt[1],pt[2],pp[2],pPull))continue;",
+      "var zKey=Math.fround(near/Math.max(near,pp[2]-pPull));",
+      "var sev=(pt.length>=10&&typeof pt[9]==='number'&&isFinite(pt[9]))?pt[9]:((pt.length>=7&&pt[6]!==null&&isFinite(pt[6]))?Math.abs(pt[6]):-1);",
+      "vis.push([zKey,pp[0],pp[1],pt[3],pt[4],pt[5],pt.length>=7?pt[6]:null,pt[7]||('Pt #'+(k+1)),sev,k+1]);}",
+      "vis.sort(function(a,b){if(a[0]!==b[0])return a[0]-b[0];if(a[8]!==b[8])return a[8]-b[8];return b[9]-a[9];});",
+      "for(var k=0;k<vis.length;k++){var vp=vis[k];ctx.fillStyle='rgb('+vp[3]+','+vp[4]+','+vp[5]+')';ctx.fillRect(vp[1]-2.0,vp[2]-2.0,4.0,4.0);",
+      "if(canProbe&&vp[6]!==null)projPts.push([vp[1],vp[2],vp[7],vp[6],vp[0],vp[8],vp[9]]);}}",
+      "if(D.tris.length&&!chkOcc)probeL.textContent='Hover a colored point to inspect deviation';",
       "ctx.restore();}",
+      "function clrP(){probeL.textContent='Hover a colored point to inspect deviation';}",
       "function setView(v){cam.target=(D.target||[0,0,0]).slice();if(v==='iso'){cam.yaw=-0.68;cam.pitch=0.48;cam.zoom=1;}",
       "else if(v==='top'){cam.yaw=0;cam.pitch=1.47;cam.zoom=1.05;}else if(v==='front'){cam.yaw=0;cam.pitch=0.03;cam.zoom=1.05;}",
-      "else if(v==='side'){cam.yaw=-1.57;cam.pitch=0.03;cam.zoom=1.05;}draw();}",
-      "cv.addEventListener('pointerdown',function(e){drag=true;pan=e.shiftKey||e.button===2;lx=e.clientX;ly=e.clientY;if(cv.setPointerCapture)cv.setPointerCapture(e.pointerId);});",
+      "else if(v==='side'){cam.yaw=-1.57;cam.pitch=0.03;cam.zoom=1.05;}clrP();draw();}",
+      "cv.addEventListener('pointerdown',function(e){drag=true;pan=e.shiftKey||e.button===2;lx=e.clientX;ly=e.clientY;clrP();if(cv.setPointerCapture)cv.setPointerCapture(e.pointerId);});",
       "cv.addEventListener('contextmenu',function(e){e.preventDefault();});",
-      "cv.addEventListener('pointermove',function(e){if(!drag){if(!projPts.length)return;var r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,best=null,bd=196;",
-      "for(var i=0;i<projPts.length;i++){var q=projPts[i],d=(q[0]-mx)*(q[0]-mx)+(q[1]-my)*(q[1]-my);if(d<bd){bd=d;best=q;}}",
+      "cv.addEventListener('pointermove',function(e){if(!drag){if(!projPts.length)return;var r=cv.getBoundingClientRect(),mx=e.clientX-r.left,my=e.clientY-r.top,best=null,bd=64,bIn=false;",
+      "function cmp(a,b){if(a[4]!==b[4])return b[4]-a[4];if(a[5]!==b[5])return b[5]-a[5];return a[6]-b[6];}",
+      "for(var i=0;i<projPts.length;i++){var q=projPts[i],dx=q[0]-mx,dy=q[1]-my,d=dx*dx+dy*dy;if(d>=64)continue;var qIn=Math.abs(dx)<=2.0&&Math.abs(dy)<=2.0;",
+      "if(!best||(qIn&&!bIn)||(qIn&&bIn&&cmp(q,best)<0)||(!qIn&&!bIn&&(d<bd||(d===bd&&cmp(q,best)<0)))){best=q;bd=d;bIn=qIn;}}",
       "probeL.textContent=best?(best[2]+': '+(best[3]>=0?'+':'')+best[3].toFixed(4)+' mm'):'Hover a colored point to inspect deviation';return;}",
       "var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;",
       "if(pan){var st=(cam.radius/Math.max(0.25,cam.zoom))*0.0022;cam.target[0]-=dx*Math.cos(cam.yaw)*st;cam.target[1]-=dx*Math.sin(cam.yaw)*st;cam.target[2]+=dy*st;}",
       "else{cam.yaw+=dx*0.0085;cam.pitch=Math.max(-1.48,Math.min(1.48,cam.pitch+dy*0.0085));}draw();});",
-      "cv.addEventListener('pointerup',function(){drag=false;pan=false;});",
-      "cv.addEventListener('wheel',function(e){e.preventDefault();cam.zoom=Math.max(0.35,Math.min(5,cam.zoom*(e.deltaY<0?1.12:0.89)));draw();},{passive:false});",
+      "cv.addEventListener('pointerup',function(){var w=drag;drag=false;pan=false;if(w)draw();});",
+      "cv.addEventListener('wheel',function(e){e.preventDefault();cam.zoom=Math.max(0.35,Math.min(5,cam.zoom*(e.deltaY<0?1.12:0.89)));zooming=true;clrP();if(zt)clearTimeout(zt);zt=setTimeout(function(){zt=null;zooming=false;draw();},140);draw();},{passive:false});",
       "clipR.addEventListener('input',function(){var pct=Number(clipR.value)/100;",
-      "clipZ=pct>=0.995?z1+2:z0+(z1-z0)*pct;clipL.textContent=pct>=0.995?'Z-Clip: off':'Z <= '+clipZ.toFixed(2);draw();});",
+      "clipZ=pct>=0.995?z1+2:z0+(z1-z0)*pct;clipL.textContent=pct>=0.995?'Z-Clip: off':'Z <= '+clipZ.toFixed(2);clrP();zooming=true;if(zt)clearTimeout(zt);zt=setTimeout(function(){zt=null;zooming=false;draw();},140);draw();});",
       "document.getElementById('b-iso').onclick=function(){setView('iso');};",
       "document.getElementById('b-top').onclick=function(){setView('top');};",
       "document.getElementById('b-front').onclick=function(){setView('front');};",
@@ -3692,6 +4422,9 @@ struct Out {
             if (modeKind === "user_compare" && userCadUnit && userScanUnit) {
               addRow("Confirmed Units", userCadUnit === userScanUnit ? userCadUnit : `CAD ${userCadUnit}, Scan ${userScanUnit}`);
             }
+            if (lastScene && lastScene.projectedInwardCount > 0) {
+              addRow("Surface Display", `${lastScene.projectedInwardCount} inward-deviation dots drawn on nominal CAD surface (hover & stats show true measured values)`);
+            }
             addRow("Engine Thread", lastViaWorker ? "Off-thread Web Worker" : "Main thread");
             if (lastVerifiedDigest) addRow("Result SHA-256", lastVerifiedDigest);
           } else if (lastInspectRes && modeKind === "sample_inspect") {
@@ -4131,7 +4864,7 @@ struct Out {
                 ext: fileExtension(f.name),
                 byteLength: f.size,
                 errorCode: "FILE_TOO_LARGE",
-                errorMessage: "File exceeds the 64 MiB browser preview limit. Larger files are planned for the native desktop app (in development).",
+                errorMessage: "File exceeds the current 64 MiB file-size limit (shared by Browser Studio and fid-desktop today). Decimate or split the file to <= 64 MiB.",
               };
               fbCatSel.value = "format_request";
               showToast(lastDiag.errorMessage, true);
@@ -4270,11 +5003,16 @@ struct Out {
       MESH_WGSL,
       LINE_WGSL,
       SUPPORTED_BROWSER_EXTS,
+      MAX_COMPARE_POINTS,
       sizeBucketLabel,
       deviationColor,
       signedDevColor,
       cssColorToRgba,
       buildCameraUniforms,
+      scenePointPull,
+      pointPullFor,
+      isWorstCalloutVisible,
+      pickHoverPoint,
       buildSceneGeometry,
       buildScanCompareScene,
       buildInspectPartScene,
