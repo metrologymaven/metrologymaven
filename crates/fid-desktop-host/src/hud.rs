@@ -582,15 +582,28 @@ fn paint_championship_hud_overlay_only(rgba: &mut [[u8; 4]], input: &HudRenderIn
         paint_3d_defect_callout(rgba, (w, h), tok, cmp, sum, input.focused_point_idx, input.view, &occupied, ui_scale);
     }
 
-    // 7. Non-destructive wrapped error banner (up to 2 lines, bottom-left above status bar).
+    // 7. Non-destructive wrapped error banner (up to 2 lines, placed cleanly to the right of
+    //    card_rect when bottom-left would overlap ConfirmUnits / Partial Scan buttons!).
     if let Some(err_msg) = input.error_banner {
-        let bw = (wi - margin * 2).min(sc(660));
         let f_mono = font_scaled(FontKind::Mono13, ui_scale);
-        let lines = wrap_two_lines(f_mono, err_msg, (bw - sc(20)).max(sc(60)));
-        let bh = if lines.len() > 1 { sc(52) } else { sc(34) };
-        let bx = margin;
-        let by = hi - bot_h - bh - sc(12);
+        let default_bw = (wi - margin * 2).min(sc(660));
+        let default_lines = wrap_two_lines(f_mono, err_msg, (default_bw - sc(20)).max(sc(60)));
+        let default_bh = if default_lines.len() > 1 { sc(52) } else { sc(34) };
+        let default_by = hi - bot_h - default_bh - sc(12);
+        let side_x = card_rect.x + card_rect.w + sc(12);
+        let side_avail = wi - side_x - margin;
+        let (bx, bw, lines, bh, by) = if default_by < card_rect.y + card_rect.h + sc(6) && side_avail >= sc(220) {
+            let sbw = side_avail.min(sc(660));
+            let slines = wrap_two_lines(f_mono, err_msg, (sbw - sc(20)).max(sc(60)));
+            let sbh = if slines.len() > 1 { sc(52) } else { sc(34) };
+            let sby = hi - bot_h - sbh - sc(12);
+            (side_x, sbw, slines, sbh, sby)
+        } else {
+            (margin, default_bw, default_lines, default_bh, default_by)
+        };
         let er = Rect::new(bx, by, bw, bh);
+        // Never allow click-through to any underlying button covered by an active error banner.
+        hitboxes.retain(|h| !h.rect.intersects(&er));
         fill_rounded_rect_alpha(rgba, (w, h), er, sc(8), tok.ruby_soft, 246);
         stroke_rounded_rect(rgba, (w, h), er, sc(8), tok.ruby, border_w);
         for (li, ln) in lines.iter().enumerate() {
@@ -841,19 +854,28 @@ fn paint_verdict_card(
             }
         };
         let badge_w = paint_pill(rgba, dims, cx, cy, sum.verdict.badge_text(), fg, bg, border_w, ui_scale, is_floor);
-        // Persistent Sample, Partial Scan, or Sampled 5k right-aligned badge (never ellipsized!).
-        let right_tag = if cmp.is_sample {
-            Some("Sample")
+        // Persistent Sample, Partial Scan, or Sampled 5k right-aligned badge (compact fallback
+        // guarantees visibility even on 1280x800@2x Shop Floor where inner_w is tight!).
+        let right_tag_pair: Option<(&str, &str)> = if cmp.is_sample {
+            Some(("Sample", "Sample"))
         } else if sum.is_partial_scan {
-            Some("Partial Scan")
+            Some(("Partial Scan", "Partial"))
         } else if sum.is_sampled {
-            Some("5k Subset")
+            Some(("5k Subset", "5k"))
         } else {
             None
         };
-        if let Some(tag) = right_tag {
-            let tag_w = measure_text(f_btn, tag) + sc(16);
-            if cx + badge_w + tag_w + sc(6) <= x + w - pad {
+        if let Some((full_tag, short_tag)) = right_tag_pair {
+            let full_w = measure_text(f_btn, full_tag) + sc(16);
+            let short_w = measure_text(f_btn, short_tag) + sc(16);
+            let chosen = if cx + badge_w + full_w + sc(6) <= x + w - pad {
+                Some((full_tag, full_w))
+            } else if cx + badge_w + short_w + sc(6) <= x + w - pad {
+                Some((short_tag, short_w))
+            } else {
+                None
+            };
+            if let Some((tag, tag_w)) = chosen {
                 paint_pill(
                     rgba,
                     dims,

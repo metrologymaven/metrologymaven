@@ -9,13 +9,13 @@
 
 use fid_capture::rec::policy::{MediaKind, RecordingPolicy};
 use fid_desktop_host::{
-    build_comparison_scene_scaled, build_comparison_share_html, build_stepped_housing_sample, championship_tokens,
-    classify_deviation, compare_scan_to_cad, compare_scan_to_cad_with_options, demo_aerospace_bracket,
-    deterministic_sample_indices, dispatch_cli, import_geometry_bytes_with_explicit_unit, import_geometry_file,
-    pack_rgba_to_xrgb, pick_compare_point, project_point_3d, run_headless_window_smoke,
+    build_comparison_scene_scaled, build_comparison_share_html, build_single_share_html, build_stepped_housing_sample,
+    championship_tokens, classify_deviation, compare_scan_to_cad, compare_scan_to_cad_with_options,
+    demo_aerospace_bracket, deterministic_sample_indices, dispatch_cli, import_geometry_bytes_with_explicit_unit,
+    import_geometry_file, pack_rgba_to_xrgb, pick_compare_point, project_point_3d, run_headless_window_smoke,
     run_headless_window_smoke_with_html, signed_dev_srgb, step_tolerance_um, CompareOptions, CompareStage,
     DesktopError, DevZone, HudClickAction, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig,
-    WindowSessionState, WorkerCompletion,
+    WindowSessionState, WorkerCompletion, MAX_SHARE_TRIS,
 };
 use fid_geo_frame::LengthUnit;
 use fid_shell::ThemeId;
@@ -2723,6 +2723,105 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         (2560, 1600),
         "CaptureScreenshot mid-drag MUST force full native 2560x1600 + SSAO before encoding PNG!"
     );
+
+    // 7. Round 3 Adversarial Gates (Claude Opus 5.6 + GPT-6.3 Astra):
+    // 7a. Error banner at 1366x768 @ 2.0x Floor MUST NOT overlap ConfirmPartialScan button!
+    let mut st_err_floor = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_600_path.clone()),
+        scan_path: Some(patch_path.clone()),
+        width: 1366,
+        height: 768,
+        scale_factor: 2.0,
+        theme: ThemeId::Floor,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("1366x768@2x error banner test");
+    // Trigger normal Compare -> fails scale guard and shows 2-line error banner while staying in ConfirmUnits!
+    let _ = st_err_floor.apply_action(WindowAction::ConfirmPendingCompare);
+    assert!(st_err_floor.error_banner().is_some(), "default compare on 600mm vs 52mm must show error banner");
+    st_err_floor.render_composited_frame().expect("render 1366x768@2x with error banner");
+    let err_part_hb = st_err_floor
+        .last_hitboxes()
+        .iter()
+        .find(|h| h.action == HudClickAction::ConfirmPartialScan)
+        .expect("ConfirmPartialScan MUST remain unobstructed & clickable when error banner is shown!");
+    let err_rect = st_err_floor.last_occupied().last().copied().unwrap_or(err_part_hb.rect);
+    assert!(
+        !st_err_floor.last_occupied().iter().any(|o| o.intersects(&err_part_hb.rect) && o.x > 600),
+        "error banner ({err_rect:?}) MUST sit to the right without overlapping ConfirmPartialScan ({:?})!",
+        err_part_hb.rect
+    );
+
+    // 7b. Thin high-aspect-ratio 1000x5x5 mm rod (>24,000 tris) MUST simplify to a NON-EMPTY watertight proxy!
+    let thin_obj = build_subdivided_box_obj(1000.0, 5.0, 5.0, 46); // 6 * 2 * 46^2 = 25,392 tris (> MAX_SHARE_TRIS)
+    let thin_geom = import_geometry_bytes_with_explicit_unit(
+        "thin_rod_1000x5x5.obj",
+        Path::new("thin_rod_1000x5x5.obj"),
+        thin_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("import thin rod");
+    assert!(thin_geom.triangles_m.len() > MAX_SHARE_TRIS);
+    let thin_html = build_single_share_html(&thin_geom, &OrbitCamera::from_geometry(&thin_geom, ViewPreset::Iso), None);
+    assert!(
+        thin_html.exported_tris > 100 && thin_html.exported_tris <= MAX_SHARE_TRIS,
+        "anisotropic simplification MUST preserve thin 1000x5x5 rod geometry (got {} tris of {})!",
+        thin_html.exported_tris,
+        thin_html.total_tris
+    );
+    assert!(
+        thin_html.html.contains("Simplified display proxy:"),
+        "single-part simplified HTML MUST disclose proxy triangle count"
+    );
+
+    // 7c. 9,999-point view-only cloud MUST stride evenly across the full file (div_ceil), NOT truncate at 5,000!
+    let mut cloud9999 = String::from("X(mm),Y(mm),Z(mm)\n");
+    for idx in 0..9_999usize {
+        cloud9999.push_str(&format!("{:.3},0.000,0.000\n", idx as f64 * 0.01));
+    }
+    let cloud9999_geom = import_geometry_bytes_with_explicit_unit(
+        "cloud_9999.csv",
+        Path::new("cloud_9999.csv"),
+        cloud9999.as_bytes(),
+        None,
+    )
+    .expect("import 9999 cloud");
+    let cloud_html =
+        build_single_share_html(&cloud9999_geom, &OrbitCamera::from_geometry(&cloud9999_geom, ViewPreset::Iso), None);
+    assert_eq!(cloud_html.exported_pts, 5_000);
+    assert!(
+        cloud_html.html.contains(",9999,\"view\""),
+        "9,999-pt cloud MUST stride evenly across full file (including Pt #9999), not truncate at #5000!"
+    );
+
+    // 7d. Dropped replacement scan path MUST stay protected against explicit HTML/PNG overwrite!
+    let scan_drop_path = dir.path().join("dropped_scan.csv");
+    fs::write(&scan_drop_path, fs::read(&patch_path).expect("read patch")).expect("write dropped scan");
+    let mut st_drop_prot = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_600_path),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("single cad session");
+    st_drop_prot.apply_action(WindowAction::DropFiles { paths: vec![scan_drop_path.clone()] }).expect("drop scan");
+    st_drop_prot.apply_action(WindowAction::ConfirmPartialScan).expect("confirm partial scan");
+    assert!(st_drop_prot.active_comparison().is_some());
+    assert!(
+        st_drop_prot.apply_action(WindowAction::ExportShareHtml { out_path: Some(scan_drop_path.clone()) }).is_err(),
+        "ExportShareHtml MUST refuse to overwrite an active dropped scan file!"
+    );
+    assert!(
+        st_drop_prot.apply_action(WindowAction::CaptureScreenshot { out_path: Some(scan_drop_path) }).is_err(),
+        "CaptureScreenshot MUST refuse to overwrite an active dropped scan file!"
+    );
+
+    // 7e. Exact center-pixel Z-buffer occlusion, hole-wall worstIdx exemption, near-plane clipping & probe clear!
+    assert!(before_html.html.contains("if(!isWorst&&D.tris.length){"));
+    assert!(before_html.html.contains("if(pp[2]>zbuf[iy*rw+ix]+zBias)continue;"));
+    assert!(before_html.html.contains("function clipTriNear("));
+    assert!(before_html.html.contains("probeL.textContent=activeHint()"));
+    assert!(partial_sum.sub_text.starts_with("Partial scan · "), "sub_text: {}", partial_sum.sub_text);
 }
 
 #[test]

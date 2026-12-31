@@ -137,14 +137,16 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
     if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
         return Vec::new();
     }
-    let extent = (bmax[0] - bmin[0]).max(bmax[1] - bmin[1]).max(bmax[2] - bmin[2]).max(1e-12);
+    let spans = [(bmax[0] - bmin[0]).max(1e-12), (bmax[1] - bmin[1]).max(1e-12), (bmax[2] - bmin[2]).max(1e-12)];
 
-    // Step down grid density until the clustered, hole-free mesh fits cleanly inside `max_tris`.
+    // Step down anisotropic per-axis grid density until the clustered, hole-free mesh fits cleanly
+    // inside `max_tris`. Per-axis scaling prevents thin high-aspect-ratio parts (e.g. 1000×5×5 mm)
+    // from collapsing their thin cross-section to zero triangles!
     for grid in [96_i32, 72, 56, 44, 34, 26, 20, 14, 10, 6] {
-        let scale = f64::from(grid) / extent;
+        let scales = [f64::from(grid) / spans[0], f64::from(grid) / spans[1], f64::from(grid) / spans[2]];
         let quant = |p: [f64; 3]| -> (i32, i32, i32) {
             let q = |axis: usize| -> i32 {
-                let v = ((p[axis] - bmin[axis]) * scale).floor();
+                let v = ((p[axis] - bmin[axis]) * scales[axis]).floor();
                 if v.is_finite() {
                     v.clamp(0.0, f64::from(grid)) as i32
                 } else {
@@ -202,11 +204,13 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
                 }
             }
         }
-        if !exceeded {
+        if !exceeded && !out.is_empty() {
             return out;
         }
     }
-    Vec::new()
+    // Guaranteed non-empty fallback for pathological meshes: evenly strided subset capped at max_tris.
+    let stride = triangles_m.len().div_ceil(max_tris).max(1);
+    triangles_m.iter().step_by(stride).take(max_tris).copied().collect()
 }
 
 fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> (String, usize) {
@@ -276,7 +280,7 @@ pub fn build_comparison_share_html(
     let (tris_json, exported_tris) = encode_triangles_json(&cmp.cad_triangles_m, [144, 154, 168]);
 
     let total_pts = cmp.points.len();
-    let stride_pts = (total_pts / MAX_SHARE_PTS).max(1);
+    let stride_pts = total_pts.div_ceil(MAX_SHARE_PTS).max(1);
     let mut pts_json = String::with_capacity(total_pts.min(MAX_SHARE_PTS).saturating_mul(72));
     pts_json.push('[');
     let mut exported_pts = 0usize;
@@ -482,7 +486,7 @@ pub fn build_single_share_html(
     let (tris_json, exported_tris) = encode_triangles_json(&geom.triangles_m, [144, 154, 168]);
 
     let total_pts = geom.points_m.len();
-    let stride_pts = (total_pts / MAX_SHARE_PTS).max(1);
+    let stride_pts = total_pts.div_ceil(MAX_SHARE_PTS).max(1);
     let mut pts_json = String::with_capacity(total_pts.min(MAX_SHARE_PTS).saturating_mul(48));
     pts_json.push('[');
     let mut exported_pts = 0usize;
@@ -612,6 +616,7 @@ button{{font:600 12px/1 ui-sans-serif,system-ui,sans-serif;padding:7px 11px;bord
 button:hover{{border-color:#befa65}}
 button.active{{background:#befa65;border-color:#befa65;color:#101807}}
 label{{display:inline-flex;align-items:center;gap:6px;font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#b0bbc8;margin-left:4px}}
+input[type=range]{{accent-color:#befa65}}
 header,.counts,.scale,.bar,canvas{{user-select:none;-webkit-user-select:none}}
 canvas{{flex:1 1 auto;width:100%;height:70vh;min-height:380px;display:block;cursor:grab;touch-action:none}}
 footer{{padding:8px 16px;background:#12171e;border-top:1px solid #2b343e;color:#b0bbc8;font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}}
@@ -658,6 +663,7 @@ clipR.value=String(initPct);
 var clipZ=initPct>=100?z1+100:z0+(z1-z0)*(initPct/100);
 var drag=false,pan=false,lx=0,ly=0,projPts=[],activePtrs=new Map(),pinchDist=0;
 function activeDigest(){{return (D.stages&&D.stages[stage])?D.stages[stage].digest:D.digest;}}
+function activeHint(){{return (D.stages&&D.stages[stage])?D.stages[stage].hint:'Drag orbit · Shift+drag pan · Scroll zoom · Hover points';}}
 function syncStageUI(){{
   if(bBefore)bBefore.className=stage==='before'?'active':'';
   if(bAfter)bAfter.className=stage==='after'?'active':'';
@@ -716,10 +722,29 @@ function draw(){{
   var fwd=norm([cam.target[0]-eye[0],cam.target[1]-eye[1],cam.target[2]-eye[2]]);
   var rt=cross(fwd,[0,0,1]);if(Math.hypot(rt[0],rt[1],rt[2])<1e-5)rt=[-sy,cy,0];rt=norm(rt);
   var up=cross(rt,fwd),scale=(0.5*rh)/Math.tan((42*Math.PI/180)*0.5),near=Math.max(0.05,cam.dist*0.02);
+  function toCam(x,y,z){{
+    var dx=x-eye[0],dy=y-eye[1],dz=z-eye[2];
+    return[rt[0]*dx+rt[1]*dy+rt[2]*dz,up[0]*dx+up[1]*dy+up[2]*dz,fwd[0]*dx+fwd[1]*dy+fwd[2]*dz];
+  }}
+  function projCam(c){{return[0.5*rw+(c[0]*scale)/c[2],0.5*rh-(c[1]*scale)/c[2],c[2]];}}
   function pr(x,y,z){{
-    var dx=x-eye[0],dy=y-eye[1],dz=z-eye[2],dep=fwd[0]*dx+fwd[1]*dy+fwd[2]*dz;
-    if(dep<=near)return null;
-    return[0.5*rw+((rt[0]*dx+rt[1]*dy+rt[2]*dz)*scale)/dep,0.5*rh-((up[0]*dx+up[1]*dy+up[2]*dz)*scale)/dep,dep];
+    var c=toCam(x,y,z);
+    if(c[2]<=near)return null;
+    return projCam(c);
+  }}
+  function clipTriNear(a,b,c){{
+    var poly=[a,b,c],res=[];
+    for(var i=0;i<3;i++){{
+      var p=poly[i],q=poly[(i+1)%3],pi=p[2]>=near,qi=q[2]>=near;
+      if(pi)res.push(p);
+      if(pi!==qi){{
+        var dz=q[2]-p[2],f=Math.abs(dz)>1e-12?(near-p[2])/dz:0;
+        res.push([p[0]+f*(q[0]-p[0]),p[1]+f*(q[1]-p[1]),near]);
+      }}
+    }}
+    if(res.length<3)return[];
+    if(res.length===3)return[[res[0],res[1],res[2]]];
+    return[[res[0],res[1],res[2]],[res[0],res[2],res[3]]];
   }}
   function rasterTri(p0,p1,p2,cr,cg,cb){{
     var minX=Math.max(0,Math.floor(Math.min(p0[0],p1[0],p2[0])));
@@ -759,8 +784,15 @@ function draw(){{
       ?clipTriZ([tr[0],tr[1],tr[2]],[tr[3],tr[4],tr[5]],[tr[6],tr[7],tr[8]],clipZ)
       :[[[tr[0],tr[1],tr[2]],[tr[3],tr[4],tr[5]],[tr[6],tr[7],tr[8]]]];
     for(var s=0;s<sub.length;s++){{
-      var st=sub[s],q0=pr(st[0][0],st[0][1],st[0][2]),q1=pr(st[1][0],st[1][1],st[1][2]),q2=pr(st[2][0],st[2][1],st[2][2]);
-      if(q0&&q1&&q2)rasterTri(q0,q1,q2,cr,cg,cb);
+      var st=sub[s];
+      var c0=toCam(st[0][0],st[0][1],st[0][2]),c1=toCam(st[1][0],st[1][1],st[1][2]),c2=toCam(st[2][0],st[2][1],st[2][2]);
+      if(c0[2]<near&&c1[2]<near&&c2[2]<near)continue;
+      if(c0[2]>=near&&c1[2]>=near&&c2[2]>=near){{
+        rasterTri(projCam(c0),projCam(c1),projCam(c2),cr,cg,cb);
+      }}else{{
+        var cn=clipTriNear(c0,c1,c2);
+        for(var u=0;u<cn.length;u++)rasterTri(projCam(cn[u][0]),projCam(cn[u][1]),projCam(cn[u][2]),cr,cg,cb);
+      }}
     }}
   }}
   if(useImg&&fbImg)ctx.putImageData(fbImg,0,0);
@@ -771,7 +803,8 @@ function draw(){{
     var pt=D.pts[k];
     var x=stage==='before'?pt[3]:pt[0],y=stage==='before'?pt[4]:pt[1],z=stage==='before'?pt[5]:pt[2];
     if(activeClip&&z>clipZ)continue;
-    if(stage==='after'&&D.tris.length&&pt.length>=15){{
+    var isWorst=stage==='after'&&k===D.worstIdx;
+    if(!isWorst&&stage==='after'&&D.tris.length&&pt.length>=15){{
       var nlen=Math.hypot(pt[12],pt[13],pt[14]);
       if(nlen>0.5){{
         var vx=eye[0]-x,vy=eye[1]-y,vz=eye[2]-z,vl=Math.hypot(vx,vy,vz)||1;
@@ -781,20 +814,12 @@ function draw(){{
     var pp=pr(x,y,z);if(!pp)continue;
     var ix=Math.round(pp[0]),iy=Math.round(pp[1]);
     if(ix<0||iy<0||ix>=rw||iy>=rh)continue;
-    if(D.tris.length){{
-      var occ=true;
-      for(var oy=-1;oy<=1&&occ;oy++){{
-        var ny=iy+oy;if(ny<0||ny>=rh)continue;
-        for(var ox=-1;ox<=1;ox++){{
-          var nx=ix+ox;if(nx<0||nx>=rw)continue;
-          if(pp[2]<=zbuf[ny*rw+nx]+zBias){{occ=false;break;}}
-        }}
-      }}
-      if(occ)continue;
+    if(!isWorst&&D.tris.length){{
+      if(pp[2]>zbuf[iy*rw+ix]+zBias)continue;
     }}
     var isOut=stage==='after'&&(pt[11]==='over'||pt[11]==='under');
     var col=stage==='before'?'rgb(166,178,192)':('rgb('+pt[6]+','+pt[7]+','+pt[8]+')');
-    vis.push([pp[2],pp[0],pp[1],col,isOut?6:4,pt[9],pt[10],pt[11],k===D.worstIdx]);
+    vis.push([pp[2],pp[0],pp[1],col,isOut?6:4,pt[9],pt[10],pt[11],isWorst]);
   }}
   vis.sort(function(a,b){{return b[0]-a[0];}});
   for(var m=0;m<vis.length;m++){{
@@ -855,6 +880,8 @@ cv.addEventListener('pointermove',function(e){{
       else if(best[3]!==null)probeL.textContent='Pt #'+best[2]+' · '+(best[3]>=0?'+':'')+best[3].toFixed(4)+' mm ('+best[4].toUpperCase()+')';
       else if(best[4]==='unmatched')probeL.textContent='Pt #'+best[2]+' · unmatched';
       else probeL.textContent='Pt #'+best[2]+' · view point';
+    }}else{{
+      probeL.textContent=activeHint();
     }}
     return;
   }}
@@ -870,7 +897,7 @@ cv.addEventListener('pointermove',function(e){{
 cv.addEventListener('pointerup',endDrag);
 cv.addEventListener('pointercancel',endDrag);
 cv.addEventListener('wheel',function(e){{e.preventDefault();cam.dist=Math.max(D.radius*0.2,Math.min(D.radius*16,cam.dist*(e.deltaY<0?0.88:1.14)));draw();}},{{passive:false}});
-clipR.addEventListener('input',function(){{var pct=Number(clipR.value);clipZ=pct>=100?z1+100:z0+(z1-z0)*(pct/100);syncClipLbl();draw();}});
+clipR.addEventListener('input',function(){{var pct=Number(clipR.value);clipZ=pct>=100?z1+100:z0+(z1-z0)*(pct/100);probeL.textContent=activeHint();syncClipLbl();draw();}});
 if(bBefore)bBefore.onclick=function(){{stage='before';syncStageUI();draw();}};
 if(bAfter)bAfter.onclick=function(){{stage='after';syncStageUI();draw();}};
 if(bWorst)bWorst.onclick=function(){{

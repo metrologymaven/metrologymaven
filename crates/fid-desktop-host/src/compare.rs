@@ -596,7 +596,19 @@ impl ScanComparison {
                         format!("{spare_mm:.4} mm to spare inside ±{tol_mm:.3} mm")
                     }
                 };
-                let mut sub = if is_sampled {
+                let sub = if self.is_partial_scan {
+                    if is_sampled {
+                        format!(
+                            "Partial scan · {out_count}/{n_valid} out ({} of {} pts)",
+                            self.points.len(),
+                            self.total_source_points
+                        )
+                    } else if n_no_match > 0 {
+                        format!("Partial scan · {out_count}/{n_valid} out ({n_no_match} unmatched)")
+                    } else {
+                        format!("Partial scan · {out_count}/{n_valid} out (not full part)")
+                    }
+                } else if is_sampled {
                     if out_count == 0 {
                         format!(
                             "0 out in {} of {} pts checked (full scan not checked)",
@@ -614,9 +626,6 @@ impl ScanComparison {
                 } else {
                     format!("{out_count} of {n_valid} pts outside ±{tol_mm:.3} mm")
                 };
-                if self.is_partial_scan {
-                    sub.push_str(" · partial scan (full part not checked)");
-                }
                 (headline, margin, sub)
             }
         };

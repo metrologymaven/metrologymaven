@@ -12,7 +12,7 @@
         "info",
         "--json"
       ],
-      "elapsed_ms": 18876,
+      "elapsed_ms": 16925,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:88d7ec663f7177a2a7638d762c8fa9db556bc54d86e2aac8d2c845825cef494b",
@@ -36,7 +36,7 @@
         "target/factory-smoke/viz-shell/cube-window.png",
         "--json"
       ],
-      "elapsed_ms": 1818,
+      "elapsed_ms": 1570,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:9d31b3e66c180f2c28237d57e87b1e0fb81cdb995b81c8ba04ea127c5861b937",
@@ -52,21 +52,21 @@
         "--test",
         "native_window"
       ],
-      "elapsed_ms": 32091,
+      "elapsed_ms": 28288,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
-      "stdout_sha256": "sha256:a8004f2b6e767d577ae3570f44ce6abb585a0547ec5aac00801c6792a0e28f3b",
+      "stdout_sha256": "sha256:3901506a777d033aff726b38fd8fe1fffc9040153150d8db5afaaa0880c82343",
       "timed_out": false
     }
   ],
   "evidence_digests": {
     "crates/fid-desktop-host/src/cli.rs": "sha256:9f659280a0b606eb5712c95df29b9e6c5c5b1904ce8d5ce6dca3901f61d26135",
     "crates/fid-desktop-host/src/viewport.rs": "sha256:7f4a017e0cbb92cb7b467734c0cae81ff4b874513f4c5526ed917959706121f6",
-    "crates/fid-desktop-host/src/window.rs": "sha256:9b2c6ac323bd3114f0dcb071ab51693e8da7a45ca71be57525deacda2f7c780f",
+    "crates/fid-desktop-host/src/window.rs": "sha256:f4c6a6111f4f9abfde94bc70477f0fce17c0f63942aa470ab0884d2c54d1fa0a",
     "crates/fid-desktop/src/main.rs": "sha256:8cde695adddffae617bf03256d3046a07445fe4ef8e68d78f9f3076add05261e",
     "crates/fid-shell/src/lib.rs": "sha256:6c5fd8ad43ff3af843a7c8c1e5b62506108738ec6eab462d972d51ac780ff62f"
   },
-  "receipt_digest": "sha256:fe6e6bc08f97b05d945fc410403bbcf343a1bd5d75505f999989c4a8d544f069",
+  "receipt_digest": "sha256:b58cfa6fd1e8dc5afbc744ae65e468a119a0be6c3eabaa2a183bf33781e3b3df",
   "schema_version": 1,
   "source_tree_sha": "sha256:90e345e2ad42efe74540f050a2f716e2bf0609899763175ec3f9addd4b0310b5",
   "subsystem": "VIZ.SHELL"

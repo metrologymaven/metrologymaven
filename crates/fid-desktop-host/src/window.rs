@@ -444,6 +444,7 @@ enum StudioMode {
     Compared {
         comparison: Box<ScanComparison>,
         cad_path: Option<PathBuf>,
+        scan_path: Option<PathBuf>,
         stage: CompareStage,
     },
 }
@@ -697,6 +698,7 @@ impl WindowSessionState {
                         StudioMode::Compared {
                             comparison: Box::new(cmp),
                             cad_path: Some(pending.cad_path),
+                            scan_path: Some(pending.scan_path),
                             stage: CompareStage::After,
                         },
                         cam,
@@ -741,7 +743,12 @@ impl WindowSessionState {
                 let sample = build_stepped_housing_sample()?;
                 let cam = OrbitCamera::from_bounds(sample.bbox_min, sample.bbox_max, cfg.preset);
                 (
-                    StudioMode::Compared { comparison: Box::new(sample), cad_path: None, stage: CompareStage::After },
+                    StudioMode::Compared {
+                        comparison: Box::new(sample),
+                        cad_path: None,
+                        scan_path: None,
+                        stage: CompareStage::After,
+                    },
                     cam,
                     String::new(),
                 )
@@ -901,8 +908,16 @@ impl WindowSessionState {
     fn active_source_paths(&self) -> Vec<PathBuf> {
         let mut out = self.source_input_paths.clone();
         match &self.mode {
-            StudioMode::ViewOne { source_path: Some(p) } | StudioMode::Compared { cad_path: Some(p), .. } => {
+            StudioMode::ViewOne { source_path: Some(p) } => {
                 out.push(p.clone());
+            }
+            StudioMode::Compared { cad_path, scan_path, .. } => {
+                if let Some(p) = cad_path {
+                    out.push(p.clone());
+                }
+                if let Some(p) = scan_path {
+                    out.push(p.clone());
+                }
             }
             StudioMode::ConfirmUnits { pending, .. } | StudioMode::Working { pending, .. } => {
                 out.push(pending.cad_path.clone());
@@ -988,6 +1003,7 @@ impl WindowSessionState {
                 self.mode = StudioMode::Compared {
                     comparison: Box::new(cmp),
                     cad_path: Some(comp.cad_path),
+                    scan_path: Some(pending.scan_path),
                     stage: CompareStage::After,
                 };
                 self.focused_point_idx = None;
@@ -1749,6 +1765,7 @@ impl WindowSessionState {
         self.mode = StudioMode::Compared {
             comparison: Box::new(cmp),
             cad_path: Some(pending.cad_path),
+            scan_path: Some(pending.scan_path),
             stage: CompareStage::After,
         };
         self.focused_point_idx = None;
@@ -1785,6 +1802,7 @@ impl WindowSessionState {
                     self.mode = StudioMode::Compared {
                         comparison: Box::new(cmp),
                         cad_path: Some(p.cad_path),
+                        scan_path: Some(p.scan_path),
                         stage: CompareStage::After,
                     };
                     self.focused_point_idx = None;
