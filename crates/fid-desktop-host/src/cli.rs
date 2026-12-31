@@ -131,10 +131,12 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
             }
             "--input" => {
                 cfg.input_path = Some(PathBuf::from(next_arg(args, i, "--input")?));
+                cfg.explicit_roles = true;
                 i += 2;
             }
             "--scan" => {
                 cfg.scan_path = Some(PathBuf::from(next_arg(args, i, "--scan")?));
+                cfg.explicit_roles = true;
                 i += 2;
             }
             "--unit" => {

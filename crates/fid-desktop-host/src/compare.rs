@@ -209,11 +209,11 @@ impl RayBvh {
         target_dist: f64,
         clips: &[ClipPlane],
     ) -> bool {
-        if self.nodes.is_empty() || !target_dist.is_finite() || target_dist <= 1.0e-9 {
+        if self.nodes.is_empty() || !target_dist.is_finite() || target_dist <= 1.0e-12 {
             return false;
         }
-        let eps = 1.0e-9;
-        let max_t = (target_dist - (target_dist * 0.002).max(1.0e-4)).max(eps);
+        let t_eps = (target_dist * 1.0e-7).max(1.0e-15);
+        let max_t = (target_dist * (1.0 - 2.0e-3)).max(t_eps);
         let mut stack = [0usize; 64];
         let mut sp = 1usize;
         stack[0] = 0;
@@ -221,7 +221,7 @@ impl RayBvh {
         while sp > 0 {
             sp -= 1;
             let node = &self.nodes[stack[sp]];
-            if !ray_hits_aabb(eye, dir, eps, max_t, node.min, node.max) {
+            if !ray_hits_aabb(eye, dir, t_eps, max_t, node.min, node.max) {
                 continue;
             }
             if node.count > 0 {
@@ -231,13 +231,16 @@ impl RayBvh {
                     let [v0, v1, v2] = tris[ti as usize];
                     let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
                     let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+                    let e1_sq = e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2];
+                    let e2_sq = e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2];
+                    let area_scale = (e1_sq * e2_sq).sqrt();
                     let h = [
                         dir[1] * e2[2] - dir[2] * e2[1],
                         dir[2] * e2[0] - dir[0] * e2[2],
                         dir[0] * e2[1] - dir[1] * e2[0],
                     ];
                     let a = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
-                    if a.abs() < eps {
+                    if !area_scale.is_finite() || area_scale <= 0.0 || a.abs() < area_scale * 1.0e-12 {
                         continue;
                     }
                     let f = 1.0 / a;
@@ -252,7 +255,7 @@ impl RayBvh {
                         continue;
                     }
                     let t = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
-                    if t > eps && t < max_t {
+                    if t > t_eps && t < max_t {
                         let hit_p = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
                         if !is_clipped_by_planes(hit_p, clips) {
                             return true;
@@ -734,6 +737,29 @@ pub fn compare_scan_to_cad(
             "Scan '{}' has {} points (need at least {MIN_COMPARE_POINTS} points for 6-DOF comparison)",
             scan.label,
             scan_source.len()
+        )));
+    }
+
+    // Fail-closed unit/scale mismatch safety guard BEFORE ICP: catches 1000× mm/m (e.g. LAS) and
+    // 25.4× in/mm errors that could otherwise shrink a failing scan into a CAD corner and pass green!
+    let cad_diag = (cad.bbox_max[0] - cad.bbox_min[0])
+        .hypot(cad.bbox_max[1] - cad.bbox_min[1])
+        .hypot(cad.bbox_max[2] - cad.bbox_min[2]);
+    let scan_diag = (scan.bbox_max[0] - scan.bbox_min[0])
+        .hypot(scan.bbox_max[1] - scan.bbox_min[1])
+        .hypot(scan.bbox_max[2] - scan.bbox_min[2]);
+    if !cad_diag.is_finite() || !scan_diag.is_finite() || cad_diag <= 1.0e-12 || scan_diag <= 1.0e-12 {
+        return Err(DesktopError::Metrology(
+            "CAD or scan has degenerate zero bounding span — check file geometry before comparing".to_string(),
+        ));
+    }
+    let span_ratio = (cad_diag / scan_diag).max(scan_diag / cad_diag);
+    if span_ratio > 10.0 {
+        return Err(DesktopError::Metrology(format!(
+            "CAD ({:.2} mm span) and scan ({:.2} mm span) differ by {:.1}× (> 10×) — check file units (--cad-unit / --scan-unit) before comparing",
+            cad_diag * 1000.0,
+            scan_diag * 1000.0,
+            span_ratio
         )));
     }
 
@@ -1354,16 +1380,15 @@ pub fn suggest_matching_units(
 
 /// Steps tolerance strictly monotonically up (`dir > 0`) or down (`dir < 0`) along
 /// `TOLERANCE_STEPS_UM` (`1..=5000 µm`): tightening (`dir < 0`) NEVER widens, and loosening
-/// (`dir > 0`) NEVER tightens even when starting from an off-ladder CLI value (e.g. `4 µm` or `300 µm`).
+/// (`dir > 0`) NEVER tightens even when starting from an off-ladder or 1-ULP-adjacent value.
 pub fn step_tolerance_um(current_um: f64, dir: i32) -> f64 {
     if !current_um.is_finite() {
         return DEFAULT_TOL_UM;
     }
-    let eps = 1.0e-9;
     if dir < 0 {
-        TOLERANCE_STEPS_UM.iter().copied().rev().find(|&t| t < current_um - eps).unwrap_or(MIN_TOL_UM)
+        TOLERANCE_STEPS_UM.iter().copied().rev().find(|&t| t < current_um).unwrap_or(MIN_TOL_UM)
     } else if dir > 0 {
-        TOLERANCE_STEPS_UM.iter().copied().find(|&t| t > current_um + eps).unwrap_or(MAX_TOL_UM)
+        TOLERANCE_STEPS_UM.iter().copied().find(|&t| t > current_um).unwrap_or(MAX_TOL_UM)
     } else {
         current_um.clamp(MIN_TOL_UM, MAX_TOL_UM)
     }

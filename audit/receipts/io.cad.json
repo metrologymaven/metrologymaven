@@ -9,10 +9,10 @@
         "-p",
         "fid-io-pmi"
       ],
-      "elapsed_ms": 6573,
+      "elapsed_ms": 5089,
       "exit_code": 0,
-      "stderr_sha256": "sha256:a92404112f67dd832e183f6b758f377d3014397d8283805a4a83d9545eab0de6",
-      "stdout_sha256": "sha256:9d512f8bf79ffd52f29f52970ebab4f74c721da6e3c81293a6092fdf3f8941c0",
+      "stderr_sha256": "sha256:9d351d8d1345b19320590dc5bdf2905a96fa9ce30b106cb3fdaf13b7a24eaf4c",
+      "stdout_sha256": "sha256:b71f359b4fef3b9e378b702453692d96324f217356b9ddf80d99791eafae997c",
       "timed_out": false
     },
     {
@@ -30,7 +30,7 @@
         "target/factory-smoke/io-cad-stp",
         "--json"
       ],
-      "elapsed_ms": 21690,
+      "elapsed_ms": 17906,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:829d2cb136bfc6f7360e19d53a48124d467f3bf29dd5e29f225cf2028af3e160",
@@ -38,13 +38,13 @@
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/ingest.rs": "sha256:ac09087473b21a84091bfe374348e78de73dd45155212d26177c193c4f96e141",
+    "crates/fid-desktop-host/src/ingest.rs": "sha256:550c5ecfb517f98de24457788e3b5ed6a4831ab1cdf0b8e9d92b0fb14622e2d6",
     "crates/fid-io-pmi/src/lib.rs": "sha256:01ac07f5f3aec4df732d6550345141e9e8ccd6956ee0bd289fe7d395e1ca9b37",
     "crates/fid-io-step/src/lib.rs": "sha256:832cca34d01afd58f07a7ced7c31bbee93552f86abfe45340959622186be14e8",
     "fixtures/io/cad/pmi/read/flatness_semantic.stp": "sha256:788e2189420ba03d905c5908f694172c974ca0135a90095c47dffdcb70cd998e",
     "fixtures/io/cad/step/geom/rational_bspline.stp": "sha256:30c0a85a4723b344f53c1bd80df1d03de31b382d04b2b3e7ecb35a5fed277131"
   },
-  "receipt_digest": "sha256:c96290c04d0d94cb933a389593e1219eddf4a5ad5e33cdc0d58ba89f88748c2a",
+  "receipt_digest": "sha256:246ec7e573b43e054955a813e942067658144d847716f60cbecc0191d7cbb79b",
   "schema_version": 1,
   "source_tree_sha": "sha256:49b6d97b48b9cc26e1aa19754c1e4fa351db78d603edbfdf244550f83d158ef8",
   "subsystem": "IO.CAD"

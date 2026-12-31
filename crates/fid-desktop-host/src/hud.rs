@@ -899,35 +899,70 @@ fn paint_control_strip(
     let theme_w = (measure_text(f_btn, &theme_lbl) + sc(16)).max(btn_h);
     items.push((theme_lbl, theme_w, false, HudClickAction::CycleTheme));
 
-    let calc_w = |list: &[(String, i32, bool, HudClickAction)]| -> i32 {
+    let row_w = |list: &[(String, i32, bool, HudClickAction)]| -> i32 {
         list.iter().map(|i| i.1).sum::<i32>() + (list.len().saturating_sub(1) as i32) * gap + pad * 2
     };
     let avail = max_x - x0;
-    if calc_w(&items) > avail && items.len() > 2 {
-        items.pop();
+
+    // Build 1 row when everything fits, or gracefully wrap into 2 clean rows (never dropping
+    // Before/After, tolerance +/-, or PNG controls even in Shop Floor 48lp mode at 1280x800@2x!).
+    let mut rows: Vec<Vec<(String, i32, bool, HudClickAction)>> = Vec::new();
+    if row_w(&items) <= avail {
+        rows.push(items);
+    } else if input.comparison.is_some() && items.len() >= 6 {
+        // Row 1: [Before, After, PNG (S), Theme (if it fits)]; Row 2: [-, ±tol, +]
+        let mut r1 = vec![items[0].clone(), items[1].clone(), items[5].clone()];
+        if items.len() >= 7 {
+            let mut with_theme = r1.clone();
+            with_theme.push(items[6].clone());
+            if row_w(&with_theme) <= avail {
+                r1 = with_theme;
+            }
+        }
+        let r2 = vec![items[2].clone(), items[3].clone(), items[4].clone()];
+        if row_w(&r1) <= avail && row_w(&r2) <= avail {
+            rows.push(r1);
+            rows.push(r2);
+        } else {
+            return None;
+        }
+    } else {
+        if row_w(&items) > avail && items.len() > 1 {
+            items.pop();
+        }
+        if row_w(&items) <= avail {
+            rows.push(items);
+        } else {
+            return None;
+        }
     }
-    let final_w = calc_w(&items);
-    if x0 + final_w > max_x {
+
+    let final_w = rows.iter().map(|r| row_w(r)).max().unwrap_or(0);
+    let final_h = (rows.len() as i32) * btn_h + (rows.len().saturating_sub(1) as i32) * gap + pad * 2;
+    if final_w <= 0 || x0 + final_w > max_x {
         return None;
     }
 
-    let strip_rect = Rect::new(x0, y, final_w, btn_h + pad * 2);
+    let strip_rect = Rect::new(x0, y, final_w, final_h);
     fill_rounded_rect_alpha(rgba, dims, strip_rect, sc(10), tok.sheet, 240);
     stroke_rounded_rect(rgba, dims, strip_rect, sc(10), tok.rule, border_w);
-    let mut cx = x0 + pad;
 
-    for (lbl, bw, active, action) in items {
-        let r = Rect::new(cx, y + pad, bw, btn_h);
-        if action == HudClickAction::StepTolerance(0) {
-            fill_rounded_rect_alpha(rgba, dims, r, sc(6), tok.paper, 242);
-            let tw = measure_text(f_mono, &lbl);
-            let lh = font_line_height(f_mono);
-            draw_text(rgba, dims, f_mono, r.x + (r.w - tw) / 2, r.y + (r.h - lh) / 2, &lbl, tok.ink);
-        } else {
-            paint_button(rgba, dims, r, &lbl, active, false, tok, input.cursor_px, border_w, f_btn, ui_scale);
-            hitboxes.push(HudHitbox { rect: r, action, label: lbl });
+    for (ri, row) in rows.into_iter().enumerate() {
+        let mut cx = x0 + pad;
+        let ry = y + pad + (ri as i32) * (btn_h + gap);
+        for (lbl, bw, active, action) in row {
+            let r = Rect::new(cx, ry, bw, btn_h);
+            if action == HudClickAction::StepTolerance(0) {
+                fill_rounded_rect_alpha(rgba, dims, r, sc(6), tok.paper, 242);
+                let tw = measure_text(f_mono, &lbl);
+                let lh = font_line_height(f_mono);
+                draw_text(rgba, dims, f_mono, r.x + (r.w - tw) / 2, r.y + (r.h - lh) / 2, &lbl, tok.ink);
+            } else {
+                paint_button(rgba, dims, r, &lbl, active, false, tok, input.cursor_px, border_w, f_btn, ui_scale);
+                hitboxes.push(HudHitbox { rect: r, action, label: lbl });
+            }
+            cx += bw + gap;
         }
-        cx += bw + gap;
     }
     Some(strip_rect)
 }
@@ -1107,8 +1142,12 @@ fn paint_3d_defect_callout(
     let Some(dev_m) = pt.after_dev_m else {
         return;
     };
-    // Project the EXACT lifted display coordinate rendered by `viewport.rs` (< 0.5 px match at all zooms!).
+    // Project the EXACT lifted display coordinate rendered by `viewport.rs` (< 0.5 px match at all zooms!),
+    // skipping any point cut away by an active section clip plane so clipped defects never leave floating reticles.
     let disp_pos = cmp.display_point_m(idx, sum.stage);
+    if is_clipped_by_planes(disp_pos, &view.clips) {
+        return;
+    }
     let Some((sx, sy, _)) = project_point_3d(disp_pos, view, dims.0 as u32, dims.1 as u32) else {
         return;
     };
@@ -1152,13 +1191,16 @@ fn paint_3d_defect_callout(
     let tag_w = measure_text(f_mono, &tag) + sc(18);
     let tag_h = sc(24);
 
-    // Collect projected pixels of OTHER failing points so the callout avoids covering defect #22!
+    // Collect projected pixels of OTHER visible failing points so the callout avoids covering defect #22!
     let mut other_fail_rects: Vec<Rect> = Vec::new();
     for &fi in &sum.failing_indices {
         if fi == idx {
             continue;
         }
         let fp = cmp.display_point_m(fi, sum.stage);
+        if is_clipped_by_planes(fp, &view.clips) {
+            continue;
+        }
         if let Some((fx, fy, _)) = project_point_3d(fp, view, dims.0 as u32, dims.1 as u32) {
             other_fail_rects.push(Rect::new(fx.round() as i32 - sc(12), fy.round() as i32 - sc(12), sc(24), sc(24)));
         }

@@ -16,8 +16,8 @@
 
 use crate::compare::{
     assign_compare_roles, build_stepped_housing_sample, compare_scan_to_cad, file_needs_unit_confirm,
-    step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareStage, ComparisonSummary,
-    ScanComparison, DEFAULT_TOL_UM,
+    is_clipped_by_planes, step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareStage,
+    ComparisonSummary, ScanComparison, DEFAULT_TOL_UM,
 };
 use crate::error::DesktopError;
 use crate::hud::{
@@ -50,6 +50,9 @@ pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
 pub struct WindowConfig {
     pub input_path: Option<PathBuf>,
     pub scan_path: Option<PathBuf>,
+    /// When `true` (e.g. CLI `--input` / `--scan`), strictly preserve `input_path` as CAD and
+    /// `scan_path` as Scan instead of auto-swapping by triangle count heuristics.
+    pub explicit_roles: bool,
     pub unit: Option<LengthUnit>,
     pub cad_unit: Option<LengthUnit>,
     pub scan_unit: Option<LengthUnit>,
@@ -71,6 +74,7 @@ impl Default for WindowConfig {
         Self {
             input_path: None,
             scan_path: None,
+            explicit_roles: false,
             unit: None,
             cad_unit: None,
             scan_unit: None,
@@ -520,19 +524,38 @@ impl WindowSessionState {
                 let l2 = file_label(p2);
                 let g1 = import_geometry_bytes_with_explicit_unit(&l1, p1, &b1, None)?;
                 let g2 = import_geometry_bytes_with_explicit_unit(&l2, p2, &b2, None)?;
-                let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
-                let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) =
-                    if cad_i == 0 { (p1, b1, g1, p2, b2, g2) } else { (p2, b2, g2, p1, b1, g1) };
+                let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) = if cfg.explicit_roles {
+                    (p1, b1, g1, p2, b2, g2)
+                } else {
+                    let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
+                    if cad_i == 0 {
+                        (p1, b1, g1, p2, b2, g2)
+                    } else {
+                        (p2, b2, g2, p1, b1, g1)
+                    }
+                };
                 if cad_g.format == GeometryFormat::Step || scan_g.format == GeometryFormat::Step {
                     return Err(DesktopError::Metrology(
                         "STEP is view-only preview for now — export an STL or OBJ mesh to compare".to_string(),
                     ));
                 }
-                // General `--unit` fills ONLY files without declared units (so `--unit mm` on STL + E57
-                // scales the unitless STL without shrinking spec-metre E57/glTF 1000x); explicit
-                // `--cad-unit` / `--scan-unit` always override when requested.
-                let cad_u_opt = cfg.cad_unit.or_else(|| if cad_g.declared_unit.is_none() { cfg.unit } else { None });
-                let scan_u_opt = cfg.scan_unit.or_else(|| if scan_g.declared_unit.is_none() { cfg.unit } else { None });
+                // General `--unit` fills ONLY undeclared non-LAS files (never overrides spec-metre
+                // E57/glTF or declared CSV headers, and never silently shrinks metre LAS clouds 1000×;
+                // LAS requires explicit `--scan-unit` or interactive Confirm Units).
+                let cad_u_opt = cfg.cad_unit.or_else(|| {
+                    if cad_g.declared_unit.is_none() && cad_g.format != GeometryFormat::Las {
+                        cfg.unit
+                    } else {
+                        None
+                    }
+                });
+                let scan_u_opt = cfg.scan_unit.or_else(|| {
+                    if scan_g.declared_unit.is_none() && scan_g.format != GeometryFormat::Las {
+                        cfg.unit
+                    } else {
+                        None
+                    }
+                });
                 let needs_confirm = (cad_u_opt.is_none() && file_needs_unit_confirm(cad_p, &cad_g))
                     || (scan_u_opt.is_none() && file_needs_unit_confirm(scan_p, &scan_g));
                 let pending =
@@ -540,17 +563,18 @@ impl WindowSessionState {
                 if needs_confirm {
                     if cfg.require_resolved_units {
                         return Err(DesktopError::Usage(format!(
-                            "unitless two-file headless comparison ({} vs {}) requires explicit --unit or --cad-unit/--scan-unit",
+                            "unitless two-file headless comparison ({} vs {}) requires explicit --cad-unit <u1> --scan-unit <u2>",
                             pending.cad_label, pending.scan_label
                         )));
                     }
                     session.load_bytes(&pending.cad_label, &pending.cad_path, &pending.cad_bytes, pending.cad_unit)?;
                     let return_geometry = Box::new(session.geometry().clone());
+                    let return_cad_path = pending.cad_path.clone();
                     let cam = OrbitCamera::from_geometry(session.geometry(), cfg.preset);
                     (
                         StudioMode::ConfirmUnits {
                             pending,
-                            return_mode: Box::new(StudioMode::ViewOne { source_path: None }),
+                            return_mode: Box::new(StudioMode::ViewOne { source_path: Some(return_cad_path) }),
                             return_geometry,
                         },
                         cam,
@@ -585,10 +609,21 @@ impl WindowSessionState {
             (Some(path), None) => {
                 let bytes = read_regular_bounded(path, MAX_IMPORT_BYTES)?;
                 let label = file_label(path);
-                let explicit = cfg.unit.or(cfg.cad_unit);
-                let loaded = import_geometry_bytes_with_explicit_unit(&label, path, &bytes, explicit)?;
-                let resolved_u = explicit.or(loaded.declared_unit).unwrap_or_else(|| default_unit_for_ext(path));
-                session.load_bytes(&label, path, &bytes, resolved_u)?;
+                let probed = import_geometry_bytes_with_explicit_unit(&label, path, &bytes, None)?;
+                // General `--unit` fills ONLY undeclared files (never overrides spec-metre E57/glTF);
+                // CSV headers still fail closed on explicit conflict, and `restore_geometry` preserves
+                // the exact `applied_unit` even for magic-byte files with non-standard extensions.
+                let supplied = if probed.format == GeometryFormat::Xyz && probed.declared_unit.is_some() {
+                    cfg.cad_unit.or(cfg.unit)
+                } else {
+                    cfg.cad_unit.or_else(|| if probed.declared_unit.is_none() { cfg.unit } else { None })
+                };
+                let loaded = if let Some(u) = supplied {
+                    import_geometry_bytes_with_explicit_unit(&label, path, &bytes, Some(u))?
+                } else {
+                    probed
+                };
+                session.restore_geometry(loaded);
                 let cam = OrbitCamera::from_geometry(session.geometry(), cfg.preset);
                 (
                     StudioMode::ViewOne { source_path: Some(path.to_path_buf()) },
@@ -878,6 +913,15 @@ impl WindowSessionState {
             }
             WindowAction::AdjustZClip { delta } => {
                 self.camera.adjust_z_clip(delta);
+                self.hovered_point_idx = None;
+                if let Some(fidx) = self.focused_point_idx
+                    && let Some((cmp, stage)) = self.active_comparison()
+                {
+                    let view = self.camera.to_view_state(self.width, self.height);
+                    if is_clipped_by_planes(cmp.display_point_m(fidx, stage), &view.clips) {
+                        self.focused_point_idx = None;
+                    }
+                }
                 let pct = (self.camera.z_clip_frac * 100.0).round() as u32;
                 self.status_line = if pct >= 100 {
                     "Section clip off".to_string()
@@ -1297,12 +1341,12 @@ impl WindowSessionState {
                 }
             }
             WindowAction::LoadFile { path, unit } => {
-                // Transactional: read, parse, and load BEFORE cancelling any active comparison worker!
+                // Transactional: read and parse BEFORE cancelling any active comparison worker,
+                // and preserve exact `applied_unit` (even for magic-byte files with non-standard extensions).
                 let bytes = read_regular_bounded(&path, MAX_IMPORT_BYTES)?;
                 let label = file_label(&path);
                 let parsed = import_geometry_bytes_with_explicit_unit(&label, &path, &bytes, unit)?;
-                let resolved_u = unit.or(parsed.declared_unit).unwrap_or_else(|| default_unit_for_ext(&path));
-                self.session.load_bytes(&label, &path, &bytes, resolved_u)?;
+                self.session.restore_geometry(parsed);
                 self.cancel_pending_worker();
                 self.camera = OrbitCamera::from_geometry(self.session.geometry(), ViewPreset::Iso);
                 self.mode = StudioMode::ViewOne { source_path: Some(path) };
@@ -1750,11 +1794,11 @@ fn build_pending_compare(
     scan_g: &ImportedGeometry,
     scan_u_explicit: Option<LengthUnit>,
 ) -> PendingCompare {
-    // Convert probed metre extents back into unscaled file-native units ONCE using the exact
-    // probe unit (`declared_unit` or `default_unit_for_ext`, so LAS probed at `M` returns exact raw
-    // numbers without double-scaling and STL(60) + LAS(0.06) preselects (Mm, M) cleanly).
-    let cad_probe_u = cad_g.declared_unit.unwrap_or_else(|| default_unit_for_ext(cad_p));
-    let scan_probe_u = scan_g.declared_unit.unwrap_or_else(|| default_unit_for_ext(scan_p));
+    // Convert probed metre extents back into unscaled file-native units using the exact
+    // `applied_unit` recorded by the importer (never extension-guessing, so magic-byte LAS
+    // under any extension recovers exact raw coordinates with zero 1000× scaling error!).
+    let cad_probe_u = cad_g.applied_unit;
+    let scan_probe_u = scan_g.applied_unit;
     let cad_inv = 1.0 / unit_to_metres(cad_probe_u);
     let scan_inv = 1.0 / unit_to_metres(scan_probe_u);
     let cad_raw_dims = [
@@ -1797,13 +1841,6 @@ fn build_pending_compare(
 
 fn file_label(path: &Path) -> String {
     path.file_name().and_then(|s| s.to_str()).unwrap_or("geometry").to_string()
-}
-
-fn default_unit_for_ext(path: &Path) -> LengthUnit {
-    match path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("las" | "e57" | "glb" | "gltf") => LengthUnit::M,
-        _ => LengthUnit::Mm,
-    }
 }
 
 /// Converts RGBA8 pixels into `softbuffer`'s `0x00RRGGBB` pixel packing (pure safe Rust).
@@ -1935,7 +1972,17 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
             if self.window.is_some() {
                 return;
             }
-            let (w, h) = self.state.size();
+            let (mut w, mut h) = self.state.size();
+            // Cap initial logical window dimensions to 90% of the primary monitor's logical area so
+            // 150% 1080p laptops never push the bottom status bar below the taskbar.
+            if let Some(mon) = event_loop.primary_monitor() {
+                let sf = mon.scale_factor().max(1.0);
+                let ml = mon.size().to_logical::<f64>(sf);
+                let max_w = ((ml.width * 0.90).floor() as u32).max(MIN_WINDOW_DIM);
+                let max_h = ((ml.height * 0.90).floor() as u32).max(MIN_WINDOW_DIM);
+                w = w.min(max_w);
+                h = h.min(max_h);
+            }
             let attrs = Window::default_attributes()
                 .with_title(self.state.window_title())
                 .with_inner_size(LogicalSize::new(w, h))

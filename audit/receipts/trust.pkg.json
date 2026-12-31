@@ -9,10 +9,10 @@
         "-p",
         "fid-pkg"
       ],
-      "elapsed_ms": 18300,
+      "elapsed_ms": 16378,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e2b3d4a1af998e06bf21129b0fc373b134f53138af1f0fa6b1b626519da347f7",
-      "stdout_sha256": "sha256:14c3be44c090f16f80335173c53dc0fbe6814458b6ea8b0cb975cf70aa9e2502",
+      "stderr_sha256": "sha256:ab376f848953fb184e64a0cede926a766b89a72ccaae242b3a80742c6e2d2bb7",
+      "stdout_sha256": "sha256:450382d7b5b1bae2ac87eac40237fc01d4a8ecd6bd95351ca4ea8f6cdf86ce2e",
       "timed_out": false
     },
     {
@@ -29,7 +29,7 @@
         "target/factory-smoke/trust-pkg",
         "--json"
       ],
-      "elapsed_ms": 2091,
+      "elapsed_ms": 2075,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:161142b8ad941f3b61cb46f99ec376ef07192ee1d9c4f8bc62ab571b660483b8",
@@ -47,7 +47,7 @@
         "target/factory-smoke/trust-pkg/result-package.zip",
         "--json"
       ],
-      "elapsed_ms": 572,
+      "elapsed_ms": 613,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:d0443fb77beae818ca26b57717fcd92ac14b1eef14774693fc2ba70f3fd8a858",
@@ -59,7 +59,7 @@
     "crates/fid-pkg/src/lib.rs": "sha256:54f21985accd22c2d526461da9617dec942c27cbea03489ccf58adc3223ce1ef",
     "crates/fid-slice/src/main.rs": "sha256:ef3a4147112ca183cdc49b6bc26c988e4397256e621ec7132279a2ce2ced0a6a"
   },
-  "receipt_digest": "sha256:d40bbe8f147fc8595cb3b2e0224260b7cb4467ca135d3396b81c7e819f4663e4",
+  "receipt_digest": "sha256:9018baa79a9269a7cd713347dc7911e158976d6f3635433c7a313bb8ebdd76a0",
   "schema_version": 1,
   "source_tree_sha": "sha256:60e656249a418710993a5c106b8c754309242891a2a302d02dcba469a35fd28b",
   "subsystem": "TRUST.PKG"

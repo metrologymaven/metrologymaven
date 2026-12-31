@@ -529,6 +529,7 @@ fn wave3_sample_browser_studio_parity_focus_centering_and_zero_extra_3d_passes()
 
 #[test]
 fn wave3_fail_closed_xyz_csv_ingest_and_locked_stl_obj_compare_oracles() {
+    let _gpu = lock_gpu_test();
     let dir = TempDirGuard::new("w3-oracles");
 
     // 1. Fail-closed XYZ/CSV matrix.
@@ -1432,6 +1433,17 @@ endsolid collapsed
             },
             &[WindowAction::FocusWorst],
         );
+        capture(
+            "floor-1280x800-2x.png",
+            WindowConfig {
+                width: 1280,
+                height: 800,
+                scale_factor: 2.0,
+                theme: ThemeId::Floor,
+                ..WindowConfig::default()
+            },
+            &[WindowAction::FocusWorst],
+        );
     }
 }
 
@@ -1836,5 +1848,347 @@ fn wave3_round3_monotonic_provenance_clip_bvh_hidpi_and_transactional_gates() {
         st_next.focused_point_idx(),
         Some(sum_n.failing_indices[0]),
         "NextDefect after clicking a passing point MUST jump to failing[0] (worst defect), not failing[1]!"
+    );
+}
+
+#[test]
+fn wave3_round4_las_scale_guard_roles_provenance_micro_bvh_clip_callout_and_floor_2x() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("w3-round4");
+
+    let build_las = |scale: [f64; 3], coords: &[[i32; 3]]| -> Vec<u8> {
+        let mut hdr = vec![0u8; 227];
+        hdr[0..4].copy_from_slice(b"LASF");
+        hdr[24] = 1;
+        hdr[25] = 2;
+        hdr[94..96].copy_from_slice(&227u16.to_le_bytes());
+        hdr[96..100].copy_from_slice(&227u32.to_le_bytes());
+        hdr[104] = 0;
+        hdr[105..107].copy_from_slice(&20u16.to_le_bytes());
+        hdr[107..111].copy_from_slice(&(coords.len() as u32).to_le_bytes());
+        hdr[131..139].copy_from_slice(&scale[0].to_le_bytes());
+        hdr[139..147].copy_from_slice(&scale[1].to_le_bytes());
+        hdr[147..155].copy_from_slice(&scale[2].to_le_bytes());
+        for c in coords {
+            let mut rec = [0u8; 20];
+            rec[0..4].copy_from_slice(&c[0].to_le_bytes());
+            rec[4..8].copy_from_slice(&c[1].to_le_bytes());
+            rec[8..12].copy_from_slice(&c[2].to_le_bytes());
+            hdr.extend_from_slice(&rec);
+        }
+        hdr
+    };
+
+    // 1. Claude P1: STL + metre LAS with `--unit mm` MUST NEVER shrink LAS 1000x or pass a failing part green!
+    let cad_60_path = dir.path().join("housing_60.obj");
+    fs::write(&cad_60_path, build_box_obj(60.0, 44.0, 22.0, false, false)).expect("write 60mm box");
+    let mut bad_las_pts = Vec::new();
+    for i in 0..4i32 {
+        for j in 0..4i32 {
+            // Deliberately terrible +0.7 mm out-of-tolerance scan stored in metres (scale 0.0001 m).
+            bad_las_pts.push([100 + i * 120, 80 + j * 90, 227]);
+            bad_las_pts.push([100 + i * 120, 80 + j * 90, -7]);
+        }
+    }
+    let las_m_path = dir.path().join("bad_scan_m.las");
+    fs::write(&las_m_path, build_las([0.0001, 0.0001, 0.0001], &bad_las_pts)).expect("write bad metre las");
+
+    // Interactive: `--unit mm` fills STL but leaves LAS in ConfirmUnits with (Mm, M) preselected!
+    let st_las_mm = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60_path.clone()),
+        scan_path: Some(las_m_path.clone()),
+        unit: Some(LengthUnit::Mm),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("STL + LAS with --unit mm enters ConfirmUnits");
+    assert!(st_las_mm.is_confirming_units(), "general --unit mm MUST NOT skip ConfirmUnits for LAS!");
+    let pv_las = st_las_mm.pending_units_view().expect("pending view");
+    assert_eq!((pv_las.cad_unit, pv_las.scan_unit), (LengthUnit::Mm, LengthUnit::M));
+
+    // Headless: `--unit mm` fails closed with Usage error recommending --cad-unit / --scan-unit!
+    let err_las_unit = dispatch_cli(
+        &[
+            "open".to_string(),
+            cad_60_path.display().to_string(),
+            las_m_path.display().to_string(),
+            "--unit".to_string(),
+            "mm".to_string(),
+            "--headless-smoke".to_string(),
+            "--out".to_string(),
+            dir.path().join("las_mm_nope.png").display().to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("STL + LAS --unit mm --headless-smoke MUST fail closed");
+    assert!(matches!(err_las_unit, DesktopError::Usage(_)), "got: {err_las_unit:?}");
+
+    // Even if caller forces BOTH `--cad-unit mm --scan-unit mm` on a metre LAS scan (1000x shrunk!),
+    // the >10x scale-mismatch guard catches it BEFORE ICP and NEVER returns green IN TOLERANCE!
+    let cad_60_g = import_geometry_file(&cad_60_path, LengthUnit::Mm).expect("cad 60");
+    let shrunk_las_g = import_geometry_file(&las_m_path, LengthUnit::Mm).expect("shrunk las");
+    let err_scale = compare_scan_to_cad(&cad_60_g, LengthUnit::Mm, &shrunk_las_g, LengthUnit::Mm, false)
+        .expect_err("1000x shrunk LAS MUST be refused by >10x scale-mismatch guard");
+    assert!(err_scale.to_string().contains("> 10×"), "got: {err_scale}");
+
+    // 2. Codex P1 #1: Explicit `--input` / `--scan` roles MUST NEVER be silently reversed by triangle count!
+    let cube_obj_path = repo_fixture("fixtures/io/mesh/obj/cube_quads.obj");
+    let tetra_stl = "\
+solid tetra
+facet normal 0 0 -1
+  outer loop
+    vertex 0 0 0
+    vertex 0 1 0
+    vertex 1 0 0
+  endloop
+endfacet
+facet normal 0 -1 0
+  outer loop
+    vertex 0 0 0
+    vertex 1 0 0
+    vertex 0 0 1
+  endloop
+endfacet
+facet normal -1 0 0
+  outer loop
+    vertex 0 0 0
+    vertex 0 0 1
+    vertex 0 1 0
+  endloop
+endfacet
+facet normal 0.577 0.577 0.577
+  outer loop
+    vertex 1 0 0
+    vertex 0 1 0
+    vertex 0 0 1
+  endloop
+endfacet
+endsolid tetra
+";
+    let tetra_path = dir.path().join("tetra.stl");
+    fs::write(&tetra_path, tetra_stl).expect("write tetra");
+    let err_roles = dispatch_cli(
+        &[
+            "open".to_string(),
+            "--input".to_string(),
+            cube_obj_path.display().to_string(),
+            "--scan".to_string(),
+            tetra_path.display().to_string(),
+            "--unit".to_string(),
+            "mm".to_string(),
+            "--headless-smoke".to_string(),
+            "--out".to_string(),
+            dir.path().join("roles.png").display().to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("4-face tetra scan fails ICP against cube");
+    assert!(
+        !err_roles.to_string().contains("Scan 'cube_quads.obj'"),
+        "explicit --input/--scan roles MUST NOT reverse cube_quads.obj into Scan! got: {err_roles}"
+    );
+    // Positive explicit-role test: dense CAD (192 tris) + sparser scan mesh (108 tris) via explicit_roles
+    // MUST preserve dense CAD as cad_label and sparser mesh as scan_label (never swap by triangle count!).
+    let dense_cad_path = dir.path().join("dense_192.obj");
+    let sparse_scan_path = dir.path().join("sparse_108.obj");
+    fs::write(&dense_cad_path, build_subdivided_box_obj(60.0, 44.0, 22.0, 4)).expect("write 192-tri cad");
+    fs::write(&sparse_scan_path, build_subdivided_box_obj(60.0, 44.0, 22.0, 3)).expect("write 108-tri scan");
+    let st_explicit = WindowSessionState::new(WindowConfig {
+        input_path: Some(dense_cad_path),
+        scan_path: Some(sparse_scan_path),
+        explicit_roles: true,
+        unit: Some(LengthUnit::Mm),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("explicit_roles dense CAD + sparse scan");
+    let (cmp_exp, _) = st_explicit.active_comparison().expect("explicit comparison");
+    assert_eq!(cmp_exp.cad_label, "dense_192.obj", "explicit --input MUST remain CAD even with more triangles");
+    assert_eq!(cmp_exp.scan_label, "sparse_108.obj", "explicit --scan MUST remain Scan even with fewer triangles");
+
+    // 3. Codex P1 #2: Single-file `--unit mm` preserves spec-metre glTF, AND magic-byte LAS under `.xyz`
+    //    extension preserves exact applied_unit (`M`) with 60.0 mm display (NOT 60,000 mm!).
+    let off_bytes = b"OFF\n4 4 0\n0 0 0\n0.02 0 0\n0 0.02 0\n0 0 0.02\n3 0 2 1\n3 0 1 3\n3 0 3 2\n3 1 2 3\n";
+    let mut off_budget =
+        fid_io_reg::Budget::new(fid_io_reg::Principal::Human, &fid_io_reg::LimitRequest::default()).unwrap();
+    let off_res = fid_io_mesh::off::read_off_bytes(
+        off_bytes,
+        LengthUnit::M,
+        fid_geo_types::FrameRef::from_bytes([0; 16]),
+        &mut off_budget,
+    )
+    .expect("decode off");
+    let (glb_bytes, _) = fid_io_mesh::gltf::write_glb_bytes(
+        &off_res.mesh().expect("mesh").mesh,
+        &fid_io_mesh::gltf::GltfExportOptions::default(),
+    )
+    .expect("write glb");
+    let glb_path = dir.path().join("part_m.glb");
+    fs::write(&glb_path, &glb_bytes).expect("save glb");
+    let st_glb = WindowSessionState::new(WindowConfig {
+        input_path: Some(glb_path),
+        unit: Some(LengthUnit::Mm),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("open glb with --unit mm");
+    assert_eq!(st_glb.session().geometry().applied_unit, LengthUnit::M, "single-file --unit mm must not shrink glTF");
+    let glb_span_m = st_glb.session().geometry().bbox_max[0] - st_glb.session().geometry().bbox_min[0];
+    assert!((glb_span_m - 0.02).abs() < 1e-6, "glTF X span must stay 0.02 m (not 0.00002 m), got {glb_span_m}");
+
+    // Magic-byte LAS saved with `.xyz` extension!
+    let las_as_xyz = dir.path().join("magic_las.xyz");
+    fs::write(&las_as_xyz, build_las([0.001, 0.001, 0.001], &[[0, 0, 0], [60, 44, 22]])).expect("write magic las.xyz");
+    let st_magic_las = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60_path.clone()),
+        scan_path: Some(las_as_xyz),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("magic-byte LAS under .xyz enters ConfirmUnits");
+    let pv_magic = st_magic_las.pending_units_view().expect("pending magic las");
+    assert_eq!((pv_magic.cad_unit, pv_magic.scan_unit), (LengthUnit::Mm, LengthUnit::M));
+    assert!(
+        (pv_magic.scan_dims_mm[0] - 60.0).abs() < 0.05,
+        "magic-byte LAS under .xyz MUST show 60.0 mm (NOT 60,000 mm!), got {:.2}",
+        pv_magic.scan_dims_mm[0]
+    );
+
+    // 4. Codex P1 #3: Scale-relative BVH ray occlusion on a 0.5 mm, 9,408-triangle micro-box!
+    let micro_obj = build_subdivided_box_obj(0.5, 0.5, 0.5, 28); // 9,408 tris, edge 17.8 um, |e1 x e2| = 3.19e-10!
+    let micro_cad = import_geometry_bytes_with_explicit_unit(
+        "micro_0_5mm.obj",
+        Path::new("micro_0_5mm.obj"),
+        micro_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("micro obj");
+    let mut micro_scan_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 1..=3 {
+        for j in 1..=3 {
+            let a = 0.5 * (i as f64 / 4.0);
+            let b = 0.5 * (j as f64 / 4.0);
+            micro_scan_lines.push(format!("{a:.6},{b:.6},0.0"));
+            micro_scan_lines.push(format!("{a:.6},{b:.6},0.5"));
+            micro_scan_lines.push(format!("{a:.6},0.0,{b:.6}"));
+            micro_scan_lines.push(format!("{a:.6},0.5,{b:.6}"));
+            micro_scan_lines.push(format!("0.0,{a:.6},{b:.6}"));
+            micro_scan_lines.push(format!("0.5,{a:.6},{b:.6}"));
+        }
+    }
+    let micro_scan = import_geometry_bytes_with_explicit_unit(
+        "micro_scan.csv",
+        Path::new("micro_scan.csv"),
+        micro_scan_lines.join("\n").as_bytes(),
+        None,
+    )
+    .expect("micro scan");
+    let micro_cmp =
+        compare_scan_to_cad(&micro_cad, LengthUnit::Mm, &micro_scan, LengthUnit::Mm, false).expect("micro compare");
+    assert_eq!(micro_cmp.cad_triangles_m.len(), 9_408);
+    assert!(
+        micro_cmp.ray_occluded([0.00025, 0.00025, 0.002], [0.0, 0.0, -1.0], 0.002, &[]),
+        "scale-relative BVH MUST occlude back face of 0.5 mm 9,408-tri micro-box!"
+    );
+    assert!(
+        !micro_cmp.ray_occluded([0.00025, 0.00025, 0.002], [0.0, 0.0, -1.0], 0.0015, &[]),
+        "ray stopping at front face of 0.5 mm micro-box must NOT self-occlude"
+    );
+
+    // 5. Codex P1 #4: Clipped defects clear focus AND paint zero floating lime reticle over remaining geometry!
+    let mut st_clip = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        theme: ThemeId::Dark,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("clip focus studio");
+    st_clip.apply_action(WindowAction::FocusWorst).expect("focus pt21");
+    assert!(st_clip.focused_point_idx().is_some());
+    st_clip.apply_action(WindowAction::AdjustZClip { delta: -0.30 }).expect("clip top plateau away");
+    assert!(st_clip.focused_point_idx().is_none(), "AdjustZClip MUST clear focus when focused point is clipped!");
+    let clipped_rgba = st_clip.render_composited_frame().expect("render clipped").to_vec();
+    let accent = championship_tokens(ThemeId::Dark).accent;
+    // Center region around (640, 400) where Pt #21 was centered MUST have zero lime reticle pixels!
+    let mut reticle_px = 0usize;
+    for py in 380..=420 {
+        for px in 620..=660 {
+            if clipped_rgba[py * 1280 + px] == accent {
+                reticle_px += 1;
+            }
+        }
+    }
+    assert_eq!(reticle_px, 0, "clipped worst defect MUST NOT paint a floating lime reticle!");
+
+    // 6. Codex P1 #5: Shop Floor at 1280x800 @ 2.0x keeps ALL primary controls (>= 96px / 48lp), zero overlaps,
+    //    AND unobstructed FocusWorst center (640, 400)!
+    let mut st_fl = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        scale_factor: 2.0,
+        theme: ThemeId::Floor,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("floor 1280x800@2x");
+    st_fl.apply_action(WindowAction::FocusWorst).expect("focus worst");
+    st_fl.render_composited_frame().expect("render floor 2x");
+    let hbs = st_fl.last_hitboxes();
+    for req in [
+        HudClickAction::SetStage(CompareStage::Before),
+        HudClickAction::SetStage(CompareStage::After),
+        HudClickAction::StepTolerance(-1),
+        HudClickAction::StepTolerance(1),
+        HudClickAction::CaptureScreenshot,
+        HudClickAction::FocusWorst,
+        HudClickAction::ToggleHelp,
+    ] {
+        assert!(
+            hbs.iter().any(|h| h.action == req),
+            "Shop Floor 1280x800@2x MUST retain required control {req:?}! hitboxes: {:?}",
+            hbs.iter().map(|h| &h.label).collect::<Vec<_>>()
+        );
+    }
+    for (i, a) in hbs.iter().enumerate() {
+        assert!(a.rect.h >= 96, "Floor 2x button '{}' height {} < 96 (48lp)", a.label, a.rect.h);
+        for b in &hbs[i + 1..] {
+            assert!(!a.rect.intersects(&b.rect), "Floor 2x overlapping hitboxes '{}' vs '{}'", a.label, b.label);
+        }
+    }
+    assert!(
+        !st_fl.last_occupied().iter().any(|r| r.contains(640, 400)),
+        "Floor 1280x800@2x MUST leave FocusWorst center (640, 400) unobstructed!"
+    );
+
+    // 7. P2 Regressions: 1-ULP tolerance stepping, fail-closed renderer tol, and post-cancel two-file pairing!
+    assert_eq!(
+        step_tolerance_um(25.000000000000004, -1),
+        25.0,
+        "tightening from 1 ULP above 25 um MUST step to 25 um, not skip to 15 um!"
+    );
+    let sample = build_stepped_housing_sample().expect("sample");
+    let bad_tol_scene = build_comparison_scene_scaled(&sample, CompareStage::After, f64::NAN, 1);
+    let ruby_lin = fid_desktop_host::srgb_to_linear_rgb([0.88, 0.14, 0.20]);
+    assert_eq!(
+        bad_tol_scene.points[0].1[0].colour, ruby_lin,
+        "direct renderer with NaN tolerance MUST fail closed to ruby (never green)!"
+    );
+
+    // Cancelling a 2-file CLI launch and dropping a scan later MUST pair with the displayed CAD!
+    let mut st_cli_cancel = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60_path),
+        scan_path: Some(las_m_path.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("2-file cli confirm");
+    assert!(st_cli_cancel.is_confirming_units());
+    st_cli_cancel.apply_action(WindowAction::CancelPending).expect("cancel 2-file cli confirm");
+    assert!(!st_cli_cancel.is_confirming_units());
+    st_cli_cancel.apply_action(WindowAction::DropFiles { paths: vec![las_m_path] }).expect("drop scan after cancel");
+    assert!(
+        st_cli_cancel.is_confirming_units(),
+        "dropping a scan after cancelling a 2-file launch MUST pair with the displayed CAD!"
     );
 }

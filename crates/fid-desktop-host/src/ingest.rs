@@ -145,6 +145,9 @@ pub struct ImportedGeometry {
     pub indexed_mesh: Option<IndexedMesh>,
     /// Explicit unit declared inside the source file header (e.g. `X (mm), Y (mm), Z (mm)`), if any.
     pub declared_unit: Option<LengthUnit>,
+    /// Exact unit actually applied when converting source coordinates to SI metres (preserved so
+    /// magic-byte-detected files under mismatched extensions never rescale by the wrong unit).
+    pub applied_unit: LengthUnit,
     /// Optional structured datum & bore inspection clouds (present on the demo assembly).
     pub structured: Option<StructuredInspectionCloud>,
     /// Optional compiled AP242 semantic PMI plan, XSD-verified QIF 3.0 XML, and `fid-program` v1.
@@ -241,6 +244,7 @@ pub fn import_geometry_bytes_with_explicit_unit(
     let mut pmi: Option<PmiPlanBundle> = None;
     let mut indexed_mesh: Option<IndexedMesh> = None;
     let mut declared_unit: Option<LengthUnit> = None;
+    let mut applied_unit: LengthUnit = unit;
 
     let (points_m, triangles_m) = match fmt {
         GeometryFormat::Stl => {
@@ -289,9 +293,11 @@ pub fn import_geometry_bytes_with_explicit_unit(
                 path_hint.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pts"));
             let (pts, hdr_unit) = parse_xyz_csv_bytes(label, bytes, supplied_unit, is_pts_ext)?;
             declared_unit = hdr_unit;
+            applied_unit = hdr_unit.or(supplied_unit).unwrap_or(LengthUnit::Mm);
             (pts, Vec::new())
         }
         GeometryFormat::Step => {
+            applied_unit = LengthUnit::M;
             let file = parse_with(bytes, &mut budget, &ParseOptions::default())
                 .map_err(|e| DesktopError::Import(format!("STEP Part-21 parse failed: {e}")))?;
             let header = resolve_header(&file, &HeaderOptions::default())
@@ -435,6 +441,7 @@ pub fn import_geometry_bytes_with_explicit_unit(
         triangles_m,
         indexed_mesh,
         declared_unit,
+        applied_unit,
         structured: None,
         pmi,
         bbox_min,
@@ -1200,6 +1207,7 @@ pub fn demo_aerospace_bracket() -> ImportedGeometry {
         triangles_m,
         indexed_mesh: None,
         declared_unit: None,
+        applied_unit: LengthUnit::M,
         structured: Some(StructuredInspectionCloud {
             datum_a_pts,
             datum_b_pts,

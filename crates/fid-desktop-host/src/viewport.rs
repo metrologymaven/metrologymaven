@@ -11,7 +11,6 @@
 
 use crate::compare::{
     classify_deviation, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb, CompareStage, DevZone, ScanComparison,
-    MAX_TOL_UM, MIN_TOL_UM,
 };
 use crate::error::DesktopError;
 use crate::ingest::{GeometryFormat, ImportedGeometry};
@@ -824,7 +823,6 @@ pub fn build_comparison_scene_scaled(cmp: &ScanComparison, stage: CompareStage, 
         let neutral_raw = srgb8_to_linear([166, 178, 192]);
         let unmatched_col = srgb8_to_linear([120, 130, 144]);
         let mut sprites = Vec::with_capacity(cmp.points.len());
-        let tol_um_safe = tol_um.clamp(MIN_TOL_UM, MAX_TOL_UM);
 
         for (i, pt) in cmp.points.iter().enumerate() {
             let pos = cmp.display_point_m(i, stage);
@@ -832,9 +830,9 @@ pub fn build_comparison_scene_scaled(cmp: &ScanComparison, stage: CompareStage, 
                 CompareStage::Before => (neutral_raw, 5u16.saturating_mul(s)),
                 CompareStage::After => match pt.after_dev_m {
                     Some(dev_m) => {
-                        let srgb = signed_dev_srgb(dev_m, tol_um_safe);
+                        let srgb = signed_dev_srgb(dev_m, tol_um);
                         let lin = srgb_to_linear_rgb(srgb);
-                        let out = matches!(classify_deviation(dev_m, tol_um_safe), DevZone::Over | DevZone::Under);
+                        let out = matches!(classify_deviation(dev_m, tol_um), DevZone::Over | DevZone::Under);
                         (lin, (if out { 9u16 } else { 6u16 }).saturating_mul(s))
                     }
                     None => (unmatched_col, 5u16.saturating_mul(s)),
