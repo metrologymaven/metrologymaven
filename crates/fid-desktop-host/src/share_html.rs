@@ -222,9 +222,26 @@ fn audit_mesh_topology(tris: &[[usize; 3]]) -> MeshTopologySummary {
 /// Garland-Heckbert symmetric 4×4 quadric error matrix `[a², ab, ac, ad, b², bc, bd, c², cd, d²]`.
 type Quadric = [f64; 10];
 
+/// Garland-Heckbert §5 boundary-preservation plane weight for open-mesh boundary edges.
+const BOUNDARY_QUADRIC_WEIGHT: f64 = 10.0;
+
 #[inline]
 fn quadric_from_plane(a: f64, b: f64, c: f64, d: f64) -> Quadric {
     [a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d]
+}
+
+#[inline]
+fn quadric_from_plane_at(n: [f64; 3], p_on_plane: [f64; 3], center: [f64; 3]) -> Quadric {
+    let rx = p_on_plane[0] - center[0];
+    let ry = p_on_plane[1] - center[1];
+    let rz = p_on_plane[2] - center[2];
+    let d = -(n[0] * rx + n[1] * ry + n[2] * rz);
+    quadric_from_plane(n[0], n[1], n[2], d)
+}
+
+#[inline]
+fn quadric_scale(q: Quadric, w: f64) -> Quadric {
+    [q[0] * w, q[1] * w, q[2] * w, q[3] * w, q[4] * w, q[5] * w, q[6] * w, q[7] * w, q[8] * w, q[9] * w]
 }
 
 #[inline]
@@ -244,8 +261,8 @@ fn quadric_add(p: Quadric, q: Quadric) -> Quadric {
 }
 
 #[inline]
-fn quadric_eval(q: &Quadric, p: [f64; 3]) -> f64 {
-    let (x, y, z) = (p[0], p[1], p[2]);
+fn quadric_eval(q: &Quadric, p: [f64; 3], center: [f64; 3]) -> f64 {
+    let (x, y, z) = (p[0] - center[0], p[1] - center[1], p[2] - center[2]);
     let val = q[0] * x * x
         + 2.0 * q[1] * x * y
         + 2.0 * q[2] * x * z
@@ -283,15 +300,16 @@ fn edge_target_and_cost(
     quadrics: &[Quadric],
     u: usize,
     v: usize,
+    center: [f64; 3],
     scale_inv_sq: f64,
 ) -> ([f64; 3], f64) {
     let pu = verts[u];
     let pv = verts[v];
     let pm = [0.5 * (pu[0] + pv[0]), 0.5 * (pu[1] + pv[1]), 0.5 * (pu[2] + pv[2])];
     let q = quadric_add(quadrics[u], quadrics[v]);
-    let cu = quadric_eval(&q, pu);
-    let cv = quadric_eval(&q, pv);
-    let cm = quadric_eval(&q, pm);
+    let cu = quadric_eval(&q, pu, center);
+    let cv = quadric_eval(&q, pv, center);
+    let cm = quadric_eval(&q, pm, center);
     let edge_sq = ((pv[0] - pu[0]).powi(2) + (pv[1] - pu[1]).powi(2) + (pv[2] - pu[2]).powi(2)) * scale_inv_sq;
     let (best_p, best_q) = if cm <= cu && cm <= cv {
         (pm, cm)
@@ -356,6 +374,7 @@ fn simplify_triangles_for_share(
         return Ok(tris.into_iter().map(|[a, b, c]| [verts[a], verts[b], verts[c]]).collect());
     }
 
+    let center = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2])];
     let diag = (bmax[0] - bmin[0]).hypot(bmax[1] - bmin[1]).hypot(bmax[2] - bmin[2]).max(1e-12);
     let scale_inv_sq = 1.0 / (diag * diag);
     let input_topo = audit_mesh_topology(&tris);
@@ -366,30 +385,49 @@ fn simplify_triangles_for_share(
     let n_verts = verts.len();
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
     let mut quadrics: Vec<Quadric> = vec![[0.0; 10]; n_verts];
-    let mut edge_counts: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    let mut edge_info: BTreeMap<(usize, usize), (u32, usize)> = BTreeMap::new();
     for (ti, &[a, b, c]) in tris.iter().enumerate() {
         for v in [a, b, c] {
             vert_tris[v].push(ti);
         }
         let (n, area_sq) = tri_normal_and_area_sq(verts[a], verts[b], verts[c]);
         if area_sq > 0.0 {
-            let d = -(n[0] * verts[a][0] + n[1] * verts[a][1] + n[2] * verts[a][2]);
-            let q = quadric_from_plane(n[0], n[1], n[2], d);
+            let q = quadric_from_plane_at(n, verts[a], center);
             for v in [a, b, c] {
                 quadrics[v] = quadric_add(quadrics[v], q);
             }
         }
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let key = if u <= v { (u, v) } else { (v, u) };
-            *edge_counts.entry(key).or_insert(0) += 1;
+            let entry = edge_info.entry(key).or_insert((0, ti));
+            entry.0 += 1;
         }
     }
     let mut is_boundary_vert = vec![false; n_verts];
     if !input_closed_manifold {
-        for (&(u, v), &cnt) in &edge_counts {
+        for (&(u, v), &(cnt, ti)) in &edge_info {
             if cnt == 1 {
                 is_boundary_vert[u] = true;
                 is_boundary_vert[v] = true;
+                // Garland-Heckbert §5 boundary preservation: add a perpendicular constraint plane
+                // through every open boundary edge so flat tabs/strips keep 100% of their corners
+                // and area while straight boundary segments can still simplify cleanly.
+                let [a, b, c] = tris[ti];
+                let (n, area_sq) = tri_normal_and_area_sq(verts[a], verts[b], verts[c]);
+                if area_sq > 0.0 {
+                    let e = [verts[v][0] - verts[u][0], verts[v][1] - verts[u][1], verts[v][2] - verts[u][2]];
+                    let bx = e[1] * n[2] - e[2] * n[1];
+                    let by = e[2] * n[0] - e[0] * n[2];
+                    let bz = e[0] * n[1] - e[1] * n[0];
+                    let blen_sq = bx * bx + by * by + bz * bz;
+                    if blen_sq.is_finite() && blen_sq > 1e-30 {
+                        let inv = 1.0 / blen_sq.sqrt();
+                        let bn = [bx * inv, by * inv, bz * inv];
+                        let qb = quadric_scale(quadric_from_plane_at(bn, verts[u], center), BOUNDARY_QUADRIC_WEIGHT);
+                        quadrics[u] = quadric_add(quadrics[u], qb);
+                        quadrics[v] = quadric_add(quadrics[v], qb);
+                    }
+                }
             }
         }
     }
@@ -401,9 +439,9 @@ fn simplify_triangles_for_share(
 
     // 3. Seed deterministic min-heap with every unique mesh edge.
     type EdgeCollapseEntry = Reverse<(u64, usize, usize, u32, u32)>;
-    let mut heap: BinaryHeap<EdgeCollapseEntry> = BinaryHeap::with_capacity(edge_counts.len());
-    for &(u, v) in edge_counts.keys() {
-        let (_, cost) = edge_target_and_cost(&verts, &quadrics, u, v, scale_inv_sq);
+    let mut heap: BinaryHeap<EdgeCollapseEntry> = BinaryHeap::with_capacity(edge_info.len());
+    for &(u, v) in edge_info.keys() {
+        let (_, cost) = edge_target_and_cost(&verts, &quadrics, u, v, center, scale_inv_sq);
         if cost.is_finite() {
             heap.push(Reverse((cost.max(0.0).to_bits(), u, v, 0, 0)));
         }
@@ -507,7 +545,7 @@ fn simplify_triangles_for_share(
         }
 
         // Compute QEM target position and verify zero normal inversions or zero-area slivers.
-        let (target_p, _) = edge_target_and_cost(&verts, &quadrics, u, v, scale_inv_sq);
+        let (target_p, _) = edge_target_and_cost(&verts, &quadrics, u, v, center, scale_inv_sq);
         let mut normal_ok = true;
         for &ti in vert_tris[u].iter().chain(vert_tris[v].iter()) {
             if !tri_alive[ti] || shared_buf.contains(&ti) {
@@ -569,7 +607,7 @@ fn simplify_triangles_for_share(
         }
         for &w in &nu_buf {
             let (e0, e1) = if u < w { (u, w) } else { (w, u) };
-            let (_, cost) = edge_target_and_cost(&verts, &quadrics, e0, e1, scale_inv_sq);
+            let (_, cost) = edge_target_and_cost(&verts, &quadrics, e0, e1, center, scale_inv_sq);
             if cost.is_finite() {
                 heap.push(Reverse((cost.max(0.0).to_bits(), e0, e1, vert_ver[e0], vert_ver[e1])));
             }

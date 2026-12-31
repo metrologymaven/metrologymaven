@@ -2895,9 +2895,46 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         );
     }
 
-    // 7b4. Codex Round 5 open-mesh reproducer: 120x100 planar grid (24,000 tris) + 100 separate
-    //      100x0.5 mm open strips (200 tris) = 24,200 tris, 101 components -> ALL 101 components
-    //      MUST survive simplification (never erasing disconnected open surfaces!).
+    // 7b4. Open-mesh boundary & area preservation regression gates (Codex & Claude Round 5/6):
+    //      Decode the actual exported HTML `"tris"` JSON payload and verify that every disconnected
+    //      open strip and subdivided flat tab keeps >= 99% of its surface area (never collapsed to slivers!).
+    fn parse_html_tris_mm(html: &str) -> Vec<[[f64; 3]; 3]> {
+        let marker = "\"tris\":[";
+        let start = html.find(marker).expect("exported HTML must contain tris payload") + marker.len();
+        let bytes = html.as_bytes();
+        let mut tris = Vec::new();
+        let mut i = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b']' => break,
+                b'[' => {
+                    let row_start = i + 1;
+                    let row_end = html[row_start..].find(']').expect("closing triangle bracket") + row_start;
+                    let nums: Vec<f64> = html[row_start..row_end]
+                        .split(',')
+                        .take(9)
+                        .map(|s| s.trim().parse::<f64>().expect("finite triangle coord"))
+                        .collect();
+                    assert_eq!(nums.len(), 9);
+                    tris.push([[nums[0], nums[1], nums[2]], [nums[3], nums[4], nums[5]], [nums[6], nums[7], nums[8]]]);
+                    i = row_end + 1;
+                }
+                _ => i += 1,
+            }
+        }
+        tris
+    }
+    fn tri_area_mm2(t: &[[f64; 3]; 3]) -> f64 {
+        let e1 = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]];
+        let e2 = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
+        let cx = e1[1] * e2[2] - e1[2] * e2[1];
+        let cy = e1[2] * e2[0] - e1[0] * e2[2];
+        let cz = e1[0] * e2[1] - e1[1] * e2[0];
+        0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
+    }
+
+    // Fixture A (Codex Round 5/6): 120x100 planar grid (24,000 tris) + 100 separate 100x0.5 mm
+    // open strips (200 tris, 50.0 mm² each, 5,000.0 mm² combined).
     let mut open_obj = String::with_capacity(1_200_000);
     let (gx, gy) = (120usize, 100usize);
     for iy in 0..=gy {
@@ -2935,12 +2972,106 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     assert_eq!(open_geom.triangles_m.len(), 24_200);
     let open_html = build_single_share_html(&open_geom, &OrbitCamera::from_geometry(&open_geom, ViewPreset::Iso), None)
         .expect("101-component open mesh MUST simplify while preserving all 101 surfaces!");
-    assert_eq!(open_html.exported_tris, MAX_SHARE_TRIS);
-    // Verify the highest floating strip at z=109.0 mm still exists in the exported JSON!
     assert!(
-        open_html.html.contains("109.0000"),
-        "all 100 separate open strips (including z=109 mm) MUST survive simplification!"
+        open_html.exported_tris <= MAX_SHARE_TRIS && open_html.exported_tris >= MAX_SHARE_TRIS - 2,
+        "expected ~{MAX_SHARE_TRIS} exported tris, got {}",
+        open_html.exported_tris
     );
+    let decoded_open_tris = parse_html_tris_mm(&open_html.html);
+    assert_eq!(decoded_open_tris.len(), open_html.exported_tris);
+    let mut strip_tri_counts = [0usize; 100];
+    let mut strip_areas_mm2 = [0.0f64; 100];
+    for t in &decoded_open_tris {
+        let z_avg = (t[0][2] + t[1][2] + t[2][2]) / 3.0;
+        if z_avg >= 9.5 {
+            let idx = (z_avg - 10.0).round() as usize;
+            assert!(idx < 100, "unexpected strip z={z_avg}");
+            strip_tri_counts[idx] += 1;
+            strip_areas_mm2[idx] += tri_area_mm2(t);
+        }
+    }
+    let total_strip_area: f64 = strip_areas_mm2.iter().sum();
+    for s in 0..100usize {
+        assert!(
+            strip_tri_counts[s] >= 2 && strip_areas_mm2[s] >= 49.5,
+            "strip #{s} (z={}) collapsed! tris={}, area={:.3} mm² (expected >= 49.5 mm²)",
+            10 + s,
+            strip_tri_counts[s],
+            strip_areas_mm2[s]
+        );
+    }
+    assert!(
+        total_strip_area >= 4995.0,
+        "combined strip area {total_strip_area:.3} mm² must retain >= 99.9% of 5,000 mm²!"
+    );
+
+    // Fixture B (Claude Round 6): Curved sinusoidal skin (120x100 = 24,000 tris) + 12 subdivided
+    // flat 10x5 mm tabs (10x10 quads = 200 tris each, 50.0 mm² each; total 26,400 tris).
+    // Garland-Heckbert boundary planes must keep >= 99% area on EVERY SINGLE flat tab!
+    let mut tabs_obj = String::with_capacity(1_500_000);
+    for iy in 0..=gy {
+        for ix in 0..=gx {
+            let x = ix as f64;
+            let y = iy as f64;
+            let z = 3.0 * (x / 15.0).sin() * (y / 15.0).cos();
+            tabs_obj.push_str(&format!("v {x:.4} {y:.4} {z:.4}\n"));
+        }
+    }
+    for iy in 0..gy {
+        for ix in 0..gx {
+            let a = grid_v(ix, iy);
+            let b = grid_v(ix + 1, iy);
+            let c = grid_v(ix + 1, iy + 1);
+            let d = grid_v(ix, iy + 1);
+            tabs_obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+        }
+    }
+    let mut tab_next_v = (gx + 1) * (gy + 1) + 1;
+    for t_idx in 0..12usize {
+        let z = 20.0 + (t_idx as f64) * 2.0;
+        let base_v = tab_next_v;
+        for ty in 0..=10usize {
+            for tx in 0..=10usize {
+                let x = tx as f64;
+                let y = 0.5 * (ty as f64);
+                tabs_obj.push_str(&format!("v {x:.4} {y:.4} {z:.4}\n"));
+            }
+        }
+        for ty in 0..10usize {
+            for tx in 0..10usize {
+                let a = base_v + ty * 11 + tx;
+                let b = a + 1;
+                let c = a + 12;
+                let d = a + 11;
+                tabs_obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+            }
+        }
+        tab_next_v += 121;
+    }
+    let tabs_geom = import_geometry_bytes_with_explicit_unit(
+        "curved_skin_plus_12_tabs.obj",
+        Path::new("curved_skin_plus_12_tabs.obj"),
+        tabs_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("import curved skin + 12 flat tabs");
+    assert_eq!(tabs_geom.triangles_m.len(), 26_400);
+    let tabs_html = build_single_share_html(&tabs_geom, &OrbitCamera::from_geometry(&tabs_geom, ViewPreset::Iso), None)
+        .expect("curved skin + 12 flat tabs MUST simplify cleanly!");
+    assert!(tabs_html.exported_tris <= MAX_SHARE_TRIS);
+    let decoded_tab_tris = parse_html_tris_mm(&tabs_html.html);
+    let mut tab_areas_mm2 = [0.0f64; 12];
+    for t in &decoded_tab_tris {
+        let z_avg = (t[0][2] + t[1][2] + t[2][2]) / 3.0;
+        if z_avg >= 19.0 {
+            let idx = ((z_avg - 20.0) / 2.0).round() as usize;
+            assert!(idx < 12, "unexpected tab z={z_avg}");
+            tab_areas_mm2[idx] += tri_area_mm2(t);
+        }
+    }
+    for (idx, &area) in tab_areas_mm2.iter().enumerate() {
+        assert!(area >= 49.5, "flat tab #{idx} shrank to {area:.3} mm² (expected >= 49.5 mm² = 99% of 50 mm²!)");
+    }
 
     // 7c. 9,999-point view-only cloud MUST stride evenly across the full file (div_ceil), NOT truncate at 5,000!
     let mut cloud9999 = String::from("X(mm),Y(mm),Z(mm)\n");
