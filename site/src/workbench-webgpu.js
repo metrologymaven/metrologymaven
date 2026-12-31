@@ -1022,6 +1022,7 @@ struct Out {
       this.meshBuf = null;
       this.lineBuf = null;
       this.scene = null;
+      this.focusedPoint = null;
       this.clipZ = 1000.0;
       this.pointPx = 5.5;
       this.lastFrameMs = 0;
@@ -1335,6 +1336,7 @@ struct Out {
     }
 
     setScene(scene, opts) {
+      this.focusedPoint = null;
       if (!scene) {
         this.scene = null;
         if (this.hudCanvas) {
@@ -1369,11 +1371,13 @@ struct Out {
     }
 
     setPreset(name) {
+      this.focusedPoint = null;
       if (this.scene) this.cam.target = this.scene.target.slice();
       if (name === "iso") { this.cam.yaw = -0.68; this.cam.pitch = 0.48; this.cam.zoom = 1.0; }
       else if (name === "top") { this.cam.yaw = 0.0; this.cam.pitch = 1.47; this.cam.zoom = 1.05; }
       else if (name === "front") { this.cam.yaw = 0.0; this.cam.pitch = 0.03; this.cam.zoom = 1.05; }
       else if (name === "side") { this.cam.yaw = -1.57; this.cam.pitch = 0.03; this.cam.zoom = 1.05; }
+      if (this.opts.onPreset) this.opts.onPreset(name);
       this.requestRender();
     }
 
@@ -1511,7 +1515,10 @@ struct Out {
         }
         return;
       }
-      if (this.scene.worstPoint && this.scene.worstPoint.valid && Math.fround(this.scene.worstPoint.z) <= clipZf32) {
+      const fp = this.focusedPoint && this.focusedPoint.valid && Math.fround(this.focusedPoint.z) <= clipZf32
+        ? this.focusedPoint
+        : null;
+      if (!fp && this.scene.worstPoint && this.scene.worstPoint.valid && Math.fround(this.scene.worstPoint.z) <= clipZf32) {
         const wp = this.scene.worstPoint;
         if (isWorstCalloutVisible(this.scene, this.cam, cssW, cssH, this.clipZ, this.pointPx)) {
           const pinH = this.scene.worstPinHeight || Math.max(3.0, (this.scene.radius || 40) * 0.06);
@@ -1521,6 +1528,33 @@ struct Out {
             const sgn = wp.devMm >= 0 ? "+" : "";
             drawTag(baseP, tipP, `Worst ${sgn}${wp.devMm.toFixed(3)} mm`, !wp.inTol ? "#f43f5e" : "#10b981");
           }
+        }
+      }
+      if (fp) {
+        const pinH = this.scene.worstPinHeight || Math.max(3.0, (this.scene.radius || 40) * 0.06);
+        const n = Array.isArray(fp.surfNormal) && fp.surfNormal.length === 3 ? fp.surfNormal : [0, 0, 1];
+        const baseP = proj(fp.x, fp.y, fp.z);
+        const tipP = proj(fp.x + n[0] * pinH, fp.y + n[1] * pinH, fp.z + n[2] * pinH);
+        if (baseP && tipP) {
+          const themeAcc = (typeof window !== "undefined" && window.MMWorkbench && window.MMWorkbench.getThemeColors)
+            ? (window.MMWorkbench.getThemeColors().accent || "#befa65")
+            : "#befa65";
+          const statusCol = !fp.inTol ? "#f43f5e" : "#10b981";
+          // High-visibility focus reticle around selected defect/point
+          ctx.strokeStyle = themeAcc;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(baseP[0], baseP[1], 11.0, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(baseP[0] - 15, baseP[1]); ctx.lineTo(baseP[0] - 9, baseP[1]);
+          ctx.moveTo(baseP[0] + 9, baseP[1]); ctx.lineTo(baseP[0] + 15, baseP[1]);
+          ctx.moveTo(baseP[0], baseP[1] - 15); ctx.lineTo(baseP[0], baseP[1] - 9);
+          ctx.moveTo(baseP[0], baseP[1] + 9); ctx.lineTo(baseP[0], baseP[1] + 15);
+          ctx.stroke();
+          const sgn = fp.devMm >= 0 ? "+" : "";
+          const prefix = fp === this.scene.worstPoint ? `Worst #${fp.idx}` : `Defect #${fp.idx}`;
+          drawTag(baseP, tipP, `${prefix} ${sgn}${fp.devMm.toFixed(4)} mm`, statusCol);
         }
       }
     }
@@ -1555,7 +1589,7 @@ struct Out {
       }
       const { buf } = buildCameraUniforms(this.cam, w, h, this.clipZ, this.pointPx * dpr, 0.0);
       d.queue.writeBuffer(this.uniformBuf, 0, buf);
-      const bg = cssColorToRgba(theme.paper);
+      const bg = cssColorToRgba(theme.viewport || theme.paper);
       const enc = d.createCommandEncoder();
       const pass = enc.beginRenderPass({
         colorAttachments: [{
@@ -1597,7 +1631,7 @@ struct Out {
       if (!ctx) return;
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.fillStyle = theme.paper;
+      ctx.fillStyle = theme.viewport || theme.paper;
       ctx.fillRect(0, 0, cssW, cssH);
 
       const pull = scenePointPull(this.scene);
@@ -3762,7 +3796,8 @@ struct Out {
             onclick: () => {
               if (typeof WB.setTheme === "function") WB.setTheme(tid);
               viewport.requestRender();
-              drawColorScale();
+              renderOverlayCard();
+              closePopovers();
             },
           }));
         }
@@ -3772,7 +3807,10 @@ struct Out {
             type: "button",
             className: "wb-mini-btn",
             textContent: lbl,
-            onclick: () => viewport.setPreset(id),
+            onclick: () => {
+              viewport.setPreset(id);
+              closePopovers();
+            },
           }));
         }
         const viewPop = el("div", { className: "studio-popover", id: "wb-view-popover" }, [
@@ -3862,11 +3900,23 @@ struct Out {
           "aria-hidden": "true",
         });
 
-        // Floating Result Card (top-left)
+        // Floating Result Card (top-left on desktop; stacked cleanly ABOVE .studio-canvas-box on <= 900px mobile!)
         const verdictBadge = el("span", { className: "studio-verdict-badge neutral", id: "wb-studio-verdict", textContent: "LOADING\u2026" });
         const sampleTagEl = el("span", { className: "pill spec", textContent: "Sample Data" });
         const partTitleEl = el("div", { className: "studio-part-title", id: "wb-studio-part", textContent: "Machined Housing" });
         const metricBigEl = el("div", { className: "studio-metric-big", id: "wb-studio-metric", textContent: "\u2014" });
+        const marginLineEl = el("div", { className: "studio-margin-line", id: "wb-studio-margin", textContent: "" });
+        marginLineEl.hidden = true;
+        const gaugeCanvas = el("canvas", {
+          className: "studio-gauge-canvas",
+          id: "wb-studio-gauge",
+          width: "288",
+          height: "36",
+          "aria-label": "Go/No-Go tolerance gauge",
+        });
+        gaugeCanvas.hidden = true;
+        const stateCountsEl = el("div", { className: "studio-state-counts", id: "wb-studio-counts" });
+        stateCountsEl.hidden = true;
         const metricSubEl = el("div", { className: "studio-metric-sub", id: "wb-studio-sub", textContent: "" });
         const cardActions = el("div", { className: "studio-card-actions" });
         const detailsBody = el("div", { className: "studio-details-body", id: "wb-studio-details" });
@@ -3878,7 +3928,10 @@ struct Out {
           el("div", { className: "studio-verdict-row" }, [verdictBadge, sampleTagEl]),
           partTitleEl,
           metricBigEl,
+          marginLineEl,
+          gaugeCanvas,
           metricSubEl,
+          stateCountsEl,
           cardActions,
           detailsEl,
         ]);
@@ -3904,13 +3957,17 @@ struct Out {
           el("button", { type: "button", className: "studio-touch-btn", "aria-label": "Fit view", textContent: "Fit", onclick: () => viewport.setPreset("iso") }),
         ]);
 
-        const stageWrap = el("div", { className: "studio-stage-shell", id: "wb-gpu-drop" }, [
+        const canvasBox = el("div", { className: "studio-canvas-box" }, [
           canvas,
           hudCanvas,
-          overlayCard,
           scaleCard,
           hoverPill,
           touchPad,
+        ]);
+
+        const stageWrap = el("div", { className: "studio-stage-shell", id: "wb-gpu-drop" }, [
+          overlayCard,
+          canvasBox,
         ]);
 
         // Privacy-Safe Feedback Drawer (only opened when explicitly clicked by user)
@@ -4176,7 +4233,7 @@ struct Out {
             let verdict = "OUT OF TOLERANCE";
             let tone = "bad";
             if (alignStage === "before") {
-              verdict = "BEFORE ALIGNMENT";
+              verdict = "NOT LINED UP YET";
               tone = "warn";
             } else if (!icp.converged) {
               verdict = "ALIGNMENT NOT CONVERGED";
@@ -4195,12 +4252,25 @@ struct Out {
               ? `${loadedNominal ? loadedNominal.parsed.filename : "CAD"} vs ${loadedScan ? loadedScan.parsed.filename : "Scan"}`
               : (lastScanRes.title || activeSample);
             const worstStr = `${worstMm >= 0 ? "+" : ""}${worstMm.toFixed(4)} mm`;
+            const absWorst = Math.abs(worstMm);
+            let marginText = "";
+            let marginTone = tone;
+            if (alignStage === "before") {
+              marginText = "Raw scan pose \u2014 line up scan before reading deviations";
+              marginTone = "warn";
+            } else if (absWorst > tMm) {
+              marginText = `${(absWorst - tMm).toFixed(4)} mm over the \u00b1${tMm.toFixed(3)} mm limit`;
+              marginTone = "bad";
+            } else {
+              marginText = `${(tMm - absWorst).toFixed(4)} mm to spare inside \u00b1${tMm.toFixed(3)} mm`;
+              marginTone = isSampled ? "warn" : "ok";
+            }
             const unitTag = modeKind === "user_compare" && userCadUnit && userScanUnit
-              ? (userCadUnit === userScanUnit ? ` · Source: ${userCadUnit}` : ` · CAD: ${userCadUnit}, Scan: ${userScanUnit}`)
+              ? (userCadUnit === userScanUnit ? ` \u00b7 Source: ${userCadUnit}` : ` \u00b7 CAD: ${userCadUnit}, Scan: ${userScanUnit}`)
               : "";
             const subText = isSampled
               ? (outCount === 0
-                ? `No issues in ${userScanEvaluatedPts.toLocaleString()} of ${userScanTotalPts.toLocaleString()} pts checked (\u00b1${tMm.toFixed(3)} mm — full scan not verified)`
+                ? `No issues in ${userScanEvaluatedPts.toLocaleString()} of ${userScanTotalPts.toLocaleString()} pts checked (\u00b1${tMm.toFixed(3)} mm \u2014 full scan not verified)`
                 : `${outCount} of ${st.valid} checked pts outside \u00b1${tMm.toFixed(3)} mm (sampled from ${userScanTotalPts.toLocaleString()} pts)`)
               : `${outCount} of ${st.valid} pts outside \u00b1${tMm.toFixed(3)} mm${st.no_match > 0 ? ` (${st.no_match} unmatched)` : ""}`;
             return {
@@ -4209,6 +4279,10 @@ struct Out {
               title,
               bigText: `Worst: ${worstStr}`,
               subText,
+              marginText,
+              marginTone,
+              worstMm,
+              outCount,
               statsLine: `Worst ${worstStr} \u00b7 Limit \u00b1${tMm.toFixed(3)} mm \u00b7 ${st.in_tol_count}/${st.valid} checked in tol${unitTag}`,
               tolLabel: `Limit: \u00b1${tMm.toFixed(3)} mm${unitTag}`,
               worstLabel: `Worst: ${worstStr}`,
@@ -4290,6 +4364,127 @@ struct Out {
           };
         }
 
+        let defectCursor = 0;
+
+        function defaultHoverHintText() {
+          if (lastScene && lastScene.isEvaluated) {
+            if (lastScene.mode === "inspect") {
+              return "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover bore points for cylinder fit residuals";
+            }
+            if (alignStage === "before") {
+              return "Raw scan pose \u00b7 Click Line it up to align scan to CAD before reading deviations";
+            }
+            return "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover colored points to read deviation";
+          }
+          return "Drag to orbit \u00b7 Shift+drag to pan \u00b7 Scroll to zoom \u00b7 Double-click to fit";
+        }
+
+        function resetHoverPill(clearFocus) {
+          if (clearFocus !== false) {
+            defectCursor = 0;
+            if (typeof viewport !== "undefined" && viewport) viewport.focusedPoint = null;
+          }
+          hoverPill.className = "studio-hover-pill";
+          hoverPill.textContent = defaultHoverHintText();
+        }
+
+        function formatPointReadout(pt) {
+          if (!pt || !pt.valid || pt.devMm == null) return "";
+          const s = pt.devMm >= 0 ? "+" : "";
+          const tMm = lastScene && Number.isFinite(lastScene.tolMm) && lastScene.tolMm > 0 ? lastScene.tolMm : null;
+          if (!tMm) return `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm (${pt.inTol ? "IN TOLERANCE" : "OUT OF TOLERANCE"})`;
+          const absD = Math.abs(pt.devMm);
+          if (!pt.inTol) {
+            return `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm \u00b7 ${(absD - tMm).toFixed(4)} mm over \u00b1${tMm.toFixed(3)} (OUT OF TOLERANCE)`;
+          }
+          const spare = (tMm - absD).toFixed(4);
+          if (absD >= tMm * 0.8) {
+            return `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm \u00b7 ${spare} mm to spare (CLOSE TO LIMIT \u00b7 IN TOL)`;
+          }
+          return `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm \u00b7 ${spare} mm to spare (IN TOLERANCE)`;
+        }
+
+        function focusPointInView(pt) {
+          if (!pt || !viewport || !viewport.scene) return;
+          viewport.cam.target = [pt.x, pt.y, pt.z];
+          viewport.focusedPoint = pt;
+          const scTarget = Array.isArray(viewport.scene.target) ? viewport.scene.target : [0, 0, 0];
+          const n = Array.isArray(pt.surfNormal) && pt.surfNormal.length === 3 ? pt.surfNormal : null;
+          const dx = n ? n[0] : (pt.x - scTarget[0]);
+          const dy = n ? n[1] : (pt.y - scTarget[1]);
+          const dz = n ? n[2] : (pt.z - scTarget[2]);
+          const len = Math.hypot(dx, dy, dz) || 1;
+          const nx = dx / len, ny = dy / len, nz = dz / len;
+          if (Math.abs(nz) > 0.82) {
+            const rx = pt.x - scTarget[0];
+            const ry = pt.y - scTarget[1];
+            viewport.cam.yaw = (Math.hypot(rx, ry) > 1e-3) ? Math.atan2(rx, -ry) : -0.68;
+            viewport.cam.pitch = nz >= 0 ? 0.62 : -0.62;
+          } else {
+            viewport.cam.yaw = Math.atan2(nx, -ny);
+            viewport.cam.pitch = Math.max(-1.2, Math.min(1.2, Math.asin(Math.max(-0.9, Math.min(0.9, nz))) + 0.24));
+          }
+          viewport.cam.zoom = Math.max(viewport.cam.zoom || 1.0, 1.35);
+          viewport.requestRender();
+          hoverPill.className = "studio-hover-pill " + (pt.inTol ? (lastScene && lastScene.tolMm && Math.abs(pt.devMm) >= lastScene.tolMm * 0.8 ? "warn" : "ok") : "bad");
+          hoverPill.textContent = formatPointReadout(pt);
+        }
+
+        function drawToleranceGauge(worstMm, tolMm, tone) {
+          const show = alignStage === "after" && Number.isFinite(worstMm) && Number.isFinite(tolMm) && tolMm > 0;
+          gaugeCanvas.hidden = !show;
+          if (!show) return;
+          const ctx = gaugeCanvas.getContext("2d");
+          if (!ctx) return;
+          const w = gaugeCanvas.width, h = gaugeCanvas.height;
+          const theme = (WB.getThemeColors && WB.getThemeColors()) || { sheet: "#12171e", elevated: "#1b222b", rule: "#2b343e", ink: "#f5f7fa", ink2: "#b0bbc8", ok: "#64e6b0", ruby: "#ff8997", warn: "#ffce76" };
+          ctx.clearRect(0, 0, w, h);
+          const pad = 12, barY = 9, barH = 8, barW = w - pad * 2;
+          const xLo = pad + barW * 0.24;
+          const xMid = pad + barW * 0.5;
+          const xHi = pad + barW * 0.76;
+          // Full track (out-of-tolerance shoulders + nominal band)
+          ctx.fillStyle = theme.elevated || theme.rule;
+          ctx.fillRect(pad, barY, barW, barH);
+          ctx.fillStyle = theme.ok;
+          ctx.globalAlpha = 0.26;
+          ctx.fillRect(xLo, barY, xHi - xLo, barH);
+          ctx.globalAlpha = 1.0;
+          ctx.strokeStyle = theme.rule;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(pad + 0.5, barY + 0.5, barW - 1, barH - 1);
+          // Tolerance limit ticks & zero mark
+          ctx.fillStyle = theme.ok;
+          ctx.fillRect(xLo - 1, barY - 2, 2, barH + 4);
+          ctx.fillRect(xHi - 1, barY - 2, 2, barH + 4);
+          ctx.fillStyle = theme.ink2 || theme.ink;
+          ctx.fillRect(xMid - 0.5, barY - 2, 1, barH + 4);
+          // Diamond needle at proportional deviation (±tol maps to ±26% of barW; ±2*tol clamps near ends)
+          const ratio = Math.max(-1.85, Math.min(1.85, worstMm / tolMm));
+          const nx = xMid + ratio * (barW * 0.26);
+          const ny = barY + barH * 0.5;
+          const r = 5.5;
+          ctx.fillStyle = tone === "bad" ? theme.ruby : (tone === "warn" ? theme.warn : theme.ok);
+          ctx.beginPath();
+          ctx.moveTo(nx, ny - r);
+          ctx.lineTo(nx + r, ny);
+          ctx.lineTo(nx, ny + r);
+          ctx.lineTo(nx - r, ny);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = theme.sheet;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          // Tick labels aligned directly under ticks
+          ctx.fillStyle = theme.ink2 || theme.ink;
+          ctx.font = "600 10px ui-monospace, Menlo, monospace";
+          ctx.textBaseline = "top";
+          ctx.textAlign = "center";
+          ctx.fillText(`-${tolMm.toFixed(3)}`, xLo, barY + barH + 5);
+          ctx.fillText("0", xMid, barY + barH + 5);
+          ctx.fillText(`+${tolMm.toFixed(3)} mm`, xHi, barY + barH + 5);
+        }
+
         function renderOverlayCard() {
           const sum = computeCurrentSummary();
           setShareEnabled(!isBusy && modeKind !== "user_needs_units" && Boolean(lastScene));
@@ -4299,9 +4494,82 @@ struct Out {
           partTitleEl.textContent = sum.title;
           metricBigEl.textContent = sum.bigText;
           metricSubEl.textContent = sum.subText;
+          if (sum.marginText) {
+            marginLineEl.hidden = false;
+            marginLineEl.className = "studio-margin-line " + (sum.marginTone || "");
+            marginLineEl.textContent = sum.marginText;
+          } else {
+            marginLineEl.hidden = true;
+            marginLineEl.textContent = "";
+          }
+          drawToleranceGauge(sum.worstMm, sum.tolMm, sum.tone);
+
+          // Plain-English 4-state point counts (Over, Close >80%, In tol, Under) when aligned
+          stateCountsEl.textContent = "";
+          if (alignStage === "after" && lastScene && lastScene.hasDevScale && Number.isFinite(lastScene.tolMm) && lastScene.tolMm > 0 && Array.isArray(lastScene.hoverPoints) && lastScene.hoverPoints.length) {
+            let nOver = 0, nNear = 0, nIn = 0, nUnder = 0;
+            const tMm = lastScene.tolMm;
+            for (const hp of lastScene.hoverPoints) {
+              if (!hp.valid || hp.devMm == null) continue;
+              if (hp.devMm > tMm) nOver++;
+              else if (hp.devMm < -tMm) nUnder++;
+              else if (Math.abs(hp.devMm) >= tMm * 0.8) nNear++;
+              else nIn++;
+            }
+            stateCountsEl.hidden = false;
+            stateCountsEl.append(
+              el("span", { className: "studio-st-over", textContent: `\u25b2 Over: ${nOver}` }),
+              el("span", { className: "studio-st-near", textContent: `\u25c6 Near: ${nNear}` }),
+              el("span", { className: "studio-st-in", textContent: `\u25cf In tol: ${nIn}` }),
+              el("span", { className: "studio-st-under", textContent: `\u25bc Under: ${nUnder}` })
+            );
+          } else {
+            stateCountsEl.hidden = true;
+          }
 
           // Contextual actions inside the card
           cardActions.textContent = "";
+          if ((modeKind === "sample_scan" || modeKind === "user_compare") && lastScanRes) {
+            if (alignStage === "before") {
+              cardActions.appendChild(el("button", {
+                type: "button",
+                className: "wb-mini-btn active",
+                id: "wb-line-up-now",
+                textContent: "Line it up \u2192",
+                onclick: () => btnAfter.click(),
+              }));
+            } else if (lastScene && lastScene.worstPoint) {
+              const failingPts = (lastScene.hoverPoints || [])
+                .filter((p) => p.valid && !p.inTol)
+                .sort((a, b) => Math.abs(b.devUm) - Math.abs(a.devUm));
+              let nextDefectBtn = null;
+              cardActions.appendChild(el("button", {
+                type: "button",
+                className: failingPts.length ? "wb-mini-btn danger" : "wb-mini-btn",
+                id: "wb-focus-worst",
+                textContent: "Focus Worst (W)",
+                onclick: () => {
+                  defectCursor = 0;
+                  focusPointInView(lastScene.worstPoint);
+                  if (nextDefectBtn) nextDefectBtn.textContent = `Next Defect \u00b7 1/${failingPts.length}`;
+                },
+              }));
+              if (failingPts.length > 1) {
+                nextDefectBtn = el("button", {
+                  type: "button",
+                  className: "wb-mini-btn",
+                  id: "wb-next-defect",
+                  textContent: `Next Defect \u00b7 ${failingPts.length} total`,
+                  onclick: () => {
+                    defectCursor = (defectCursor + 1) % failingPts.length;
+                    focusPointInView(failingPts[defectCursor]);
+                    nextDefectBtn.textContent = `Next Defect \u00b7 ${defectCursor + 1}/${failingPts.length}`;
+                  },
+                });
+                cardActions.appendChild(nextDefectBtn);
+              }
+            }
+          }
           if (modeKind === "user_needs_units" && loadedNominal && loadedScan) {
             const uBtns = el("div", { className: "studio-unit-btns" }, [
               ["mm", "Both mm"],
@@ -4463,14 +4731,12 @@ struct Out {
             if (typeof WB.setGpuStatus === "function") WB.setGpuStatus({ backend, adapterName });
             renderOverlayCard();
           },
+          onPreset() {
+            resetHoverPill(true);
+          },
           onHover(pt) {
             if (!pt) {
-              hoverPill.className = "studio-hover-pill";
-              hoverPill.textContent = lastScene && lastScene.isEvaluated
-                ? (lastScene.mode === "inspect"
-                  ? "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover bore points for cylinder fit residuals"
-                  : "Drag to orbit \u00b7 Scroll to zoom \u00b7 Hover colored points to read deviation")
-                : "Drag to orbit \u00b7 Shift+drag to pan \u00b7 Scroll to zoom \u00b7 Double-click to fit";
+              resetHoverPill(false);
               return;
             }
             if (pt.isFitResidual && pt.devMm != null) {
@@ -4478,9 +4744,10 @@ struct Out {
               hoverPill.className = "studio-hover-pill";
               hoverPill.textContent = `Bore #${pt.idx} \u00b7 fit residual ${s}${pt.devMm.toFixed(4)} mm (cylinder form only)`;
             } else if (pt.valid && pt.devMm != null) {
-              const s = pt.devMm >= 0 ? "+" : "";
-              hoverPill.className = "studio-hover-pill " + (pt.inTol ? "ok" : "bad");
-              hoverPill.textContent = `Pt #${pt.idx} \u00b7 ${s}${pt.devMm.toFixed(4)} mm (${pt.inTol ? "IN TOLERANCE" : "OUT OF TOLERANCE"})`;
+              const tMm = lastScene && Number.isFinite(lastScene.tolMm) && lastScene.tolMm > 0 ? lastScene.tolMm : null;
+              const isNear = Boolean(pt.inTol && tMm && Math.abs(pt.devMm) >= tMm * 0.8);
+              hoverPill.className = "studio-hover-pill " + (!pt.inTol ? "bad" : (isNear ? "warn" : "ok"));
+              hoverPill.textContent = formatPointReadout(pt);
             } else {
               hoverPill.className = "studio-hover-pill";
               hoverPill.textContent = `${pt.label || "Pt #" + pt.idx} \u00b7 (${pt.worldX.toFixed(2)}, ${pt.worldY.toFixed(2)}, ${pt.worldZ.toFixed(2)}) mm`;
@@ -4504,6 +4771,7 @@ struct Out {
           if (lastScanRes) {
             lastScene = buildScanCompareScene(lastScanRes, { stage: "before" });
             viewport.setScene(lastScene, { preserveView: true });
+            resetHoverPill(true);
             renderOverlayCard();
           }
         };
@@ -4513,6 +4781,7 @@ struct Out {
           if (lastScanRes) {
             lastScene = buildScanCompareScene(lastScanRes, { stage: "after" });
             viewport.setScene(lastScene, { preserveView: true });
+            resetHoverPill(true);
             renderOverlayCard();
           }
         };
@@ -4535,6 +4804,7 @@ struct Out {
           lastInspectRes = null;
           lastVerifiedDigest = null;
           viewport.setScene(null);
+          resetHoverPill(true);
           setShareEnabled(false);
           fileInput.value = "";
           if (pick.defaultTolUm) {
@@ -4548,6 +4818,7 @@ struct Out {
 
         tolSel.addEventListener("change", () => {
           tolUm = Number(tolSel.value) || 25;
+          resetHoverPill(true);
           if (modeKind === "user_compare") runUserCompare(true);
           else if (modeKind === "sample_scan") runSampleScan(true);
         });
@@ -4705,6 +4976,7 @@ struct Out {
             clipLabel.textContent = "Section: off";
           }
           viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          resetHoverPill(true);
           renderOverlayCard();
         }
 
@@ -4746,6 +5018,7 @@ struct Out {
             clipLabel.textContent = "Section: off";
           }
           viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          resetHoverPill(true);
           renderOverlayCard();
         }
 
@@ -4843,6 +5116,7 @@ struct Out {
             clipLabel.textContent = "Section: off";
           }
           viewport.setScene(lastScene, { preserveView: Boolean(preserveView) });
+          resetHoverPill(true);
           renderOverlayCard();
           const sampledTag = userScanTotalPts > userScanEvaluatedPts ? ` (sampled from ${userScanTotalPts.toLocaleString()})` : "";
           const unitDisp = cadUnitSnap === scanUnitSnap ? cadUnitSnap : `CAD:${cadUnitSnap}/Scan:${scanUnitSnap}`;
@@ -4962,6 +5236,7 @@ struct Out {
           clipRange.value = "100";
           clipLabel.textContent = "Section: off";
           viewport.setScene(lastScene, { preserveView: false });
+          resetHoverPill(true);
           renderOverlayCard();
           showToast(`Opened ${one.parsed.filename} locally (0 B uploaded)`);
         }
@@ -4987,11 +5262,23 @@ struct Out {
           else viewport.requestRender();
         }
 
+        if (typeof document !== "undefined") {
+          document.addEventListener("keydown", (ev) => {
+            if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+            const tag = ev.target && ev.target.tagName ? String(ev.target.tagName).toUpperCase() : "";
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            if ((ev.key === "w" || ev.key === "W") && lastScene && lastScene.worstPoint && alignStage === "after") {
+              defectCursor = 0;
+              focusPointInView(lastScene.worstPoint);
+            }
+          });
+        }
+
         syncAlignButtons();
         panel.append(topBar, feedbackBox, stageWrap);
         return {
           run: () => { runActive(); },
-          renderCanvas: () => { viewport.requestRender(); drawColorScale(); },
+          renderCanvas: () => { viewport.requestRender(); renderOverlayCard(); },
         };
       },
     });

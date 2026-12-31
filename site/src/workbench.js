@@ -515,15 +515,19 @@
     const cs = getComputedStyle(document.documentElement);
     const read = (k, fb) => (cs.getPropertyValue("--s-" + k) || cs.getPropertyValue("--" + k) || "").trim() || fb;
     return {
-      paper: read("paper", "#f4f6f8"),
+      paper: read("paper", "#f5f7fa"),
       sheet: read("sheet", "#ffffff"),
-      ink: read("ink", "#15202b"),
-      ink2: read("ink-2", "#4a5866"),
-      rule: read("rule", "#cfd7df"),
-      ruby: read("ruby", "#b5132e"),
-      steel: read("steel", "#2f5f8a"),
-      ok: read("ok", "#246c43"),
-      warn: read("warn", "#9a5a08"),
+      elevated: read("elevated", "#eef2f6"),
+      viewport: read("viewport", read("paper", "#0e141b")),
+      ink: read("ink", "#11171d"),
+      ink2: read("ink-2", "#465363"),
+      rule: read("rule", "#d5dbe2"),
+      accent: read("accent", "#386300"),
+      onAccent: read("on-accent", "#ffffff"),
+      ruby: read("ruby", "#a41935"),
+      steel: read("steel", "#16568b"),
+      ok: read("ok", "#096245"),
+      warn: read("warn", "#7e4800"),
     };
   }
 
