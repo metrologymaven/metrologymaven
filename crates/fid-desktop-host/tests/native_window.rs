@@ -2431,11 +2431,55 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     )
     .expect("explicit allow_partial_scale=true MUST allow valid smaller local scan patch");
     assert_eq!(partial_cmp.points.len(), 48);
+    assert!(partial_cmp.is_partial_scan, "partial scan comparison MUST carry is_partial_scan=true");
     let partial_sum = partial_cmp.summarize(CompareStage::After, 25.0);
+    assert!(partial_sum.is_partial_scan, "partial scan summary MUST carry is_partial_scan=true");
+    assert_eq!(
+        partial_sum.verdict,
+        VerdictKind::PartialCoverage,
+        "passing partial scan MUST NEVER report unqualified green IN TOLERANCE!"
+    );
     let partial_worst_um = partial_sum.worst_dev_mm.expect("partial worst").abs() * 1000.0;
     assert!(
         partial_worst_um <= 25.0,
         "partial 3-face corner patch (+20 um top face, 0 um side faces) should align cleanly within 25 um, got {partial_worst_um:.2}"
+    );
+    // 1000x m/mm unit error MUST be refused even when allow_partial_scale=true!
+    let mut unit_err_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 0..4 {
+        for j in 0..4 {
+            let a = 0.566 + i as f64 * 0.01;
+            let b = 0.566 + j as f64 * 0.01;
+            unit_err_lines.push(format!("{a:.4},{b:.4},0.600"));
+            unit_err_lines.push(format!("0.600,{a:.4},{b:.4}"));
+            unit_err_lines.push(format!("{a:.4},0.600,{b:.4}"));
+        }
+    }
+    let unit_err_path = dir.path().join("unit_err_1000x.csv");
+    fs::write(&unit_err_path, unit_err_lines.join("\n")).expect("write 1000x unit error csv");
+    let unit_err_geom = import_geometry_file(&unit_err_path, LengthUnit::Mm).expect("import 1000x csv");
+    assert!(
+        compare_scan_to_cad_with_options(
+            &cad_geom,
+            LengthUnit::Mm,
+            &unit_err_geom,
+            LengthUnit::Mm,
+            false,
+            CompareOptions { allow_partial_scale: true },
+        )
+        .is_err(),
+        "1000x m/mm unit mismatch (> MAX_PARTIAL_SCALE_RATIO) MUST fail closed even with allow_partial_scale=true!"
+    );
+    let st_1000x = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_600_path.clone()),
+        scan_path: Some(unit_err_path),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("1000x confirm modal");
+    assert!(
+        st_1000x.pending_units_view().is_some_and(|v| !v.partial_scale_offered),
+        "1000x m/mm mismatch MUST NOT offer the Partial Scan override button!"
     );
 
     // Conversely, a scan >10x LARGER than CAD MUST NEVER pass even with allow_partial_scale=true!
@@ -2528,6 +2572,157 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     let pv_pair = st_mesh_pair.pending_units_view().expect("pending mesh pair");
     assert_eq!(pv_pair.cad_label, "cad_a.obj", "positional [mesh_a, mesh_b] MUST preserve first as CAD");
     assert_eq!(pv_pair.scan_label, "scan_b.obj", "positional [mesh_a, mesh_b] MUST preserve second as Scan");
+
+    // 6. Round 2 P0/P1 Gates (Claude Opus 5.6 + GPT-6.3 Astra):
+    // 6a. Help modal clears underlying ConfirmUnits/PartialScan hitboxes -> zero click-through!
+    let mut st_help = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_600_path.clone()),
+        scan_path: Some(patch_path.clone()),
+        width: 1280,
+        height: 800,
+        scale_factor: 2.0,
+        theme: ThemeId::Floor,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("floor 2x partial confirm");
+    st_help.render_composited_frame().expect("render floor 2x confirm");
+    let part_hb = st_help
+        .last_hitboxes()
+        .iter()
+        .find(|h| h.action == HudClickAction::ConfirmPartialScan)
+        .expect("ConfirmPartialScan hitbox")
+        .clone();
+    assert!(
+        part_hb.rect.y + part_hb.rect.h <= 800 - 112,
+        "1280x800@2x Floor ConfirmPartialScan button (bottom={}) MUST NOT overlap bottom bar (y=688)!",
+        part_hb.rect.y + part_hb.rect.h
+    );
+    assert!(part_hb.rect.h >= 96, "Floor 2x ConfirmPartialScan height {} < 96", part_hb.rect.h);
+    // Open Help overlay -> underlying hitboxes MUST be empty and clicking over PartialScan only closes Help!
+    st_help.apply_action(WindowAction::ToggleHelp).expect("open help");
+    st_help.render_composited_frame().expect("render help over confirm");
+    assert!(st_help.last_hitboxes().is_empty(), "Help overlay MUST clear underlying hitboxes against click-through");
+    st_help
+        .apply_action(WindowAction::ClickAt {
+            x: f64::from(part_hb.rect.x + part_hb.rect.w / 2),
+            y: f64::from(part_hb.rect.y + part_hb.rect.h / 2),
+        })
+        .expect("click over help");
+    assert!(!st_help.is_help_visible(), "clicking Help dismisses Help");
+    assert!(st_help.is_confirming_units(), "clicking Help MUST NOT trigger ConfirmPartialScan behind it!");
+
+    // 6b. 1366x768 @ 2.0x Floor retains ALL primary controls including Theme, HTML (E), PNG (S), +/-!
+    let mut st_1366 = WindowSessionState::new(WindowConfig {
+        width: 1366,
+        height: 768,
+        scale_factor: 2.0,
+        theme: ThemeId::Floor,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("floor 1366x768@2x");
+    st_1366.render_composited_frame().expect("render 1366x768@2x");
+    for req in [
+        HudClickAction::SetStage(CompareStage::Before),
+        HudClickAction::SetStage(CompareStage::After),
+        HudClickAction::StepTolerance(-1),
+        HudClickAction::StepTolerance(1),
+        HudClickAction::CaptureScreenshot,
+        HudClickAction::ExportShareHtml,
+        HudClickAction::CycleTheme,
+        HudClickAction::FocusWorst,
+        HudClickAction::ToggleHelp,
+    ] {
+        assert!(
+            st_1366.last_hitboxes().iter().any(|h| h.action == req),
+            "1366x768@2x Floor MUST retain primary control {req:?}!"
+        );
+    }
+
+    // 6c. HTML exported while viewing Before still embeds After worstIdx/counts and hides counts initially!
+    let sample_cmp = build_stepped_housing_sample().expect("sample");
+    let before_sum = sample_cmp.summarize(CompareStage::Before, 25.0);
+    let after_sum = sample_cmp.summarize(CompareStage::After, 25.0);
+    let before_html = build_comparison_share_html(
+        &sample_cmp,
+        &before_sum,
+        &OrbitCamera::from_bounds(sample_cmp.bbox_min, sample_cmp.bbox_max, ViewPreset::Iso),
+    );
+    assert!(before_html.html.contains("NOT LINED UP YET"), "Before export starts with NOT LINED UP YET");
+    assert!(before_html.html.contains("counts is-hidden"), "Before export hides After counts initially");
+    assert!(before_html.html.contains("scale is-hidden"), "Before export hides After scale initially");
+    assert!(before_html.html.contains("\"after\":{\"badge\":\"OUT OF TOLERANCE\""), "Before export embeds After stage");
+    assert!(
+        before_html.html.contains(&format!("\"worstIdx\":{}", after_sum.worst_idx.expect("after worst"))),
+        "Before export MUST use After-stage worstIdx, never raw Before worstIdx!"
+    );
+    // Partial scan HTML carries PARTIAL SCAN badge & partialScan:true, never IN TOLERANCE!
+    let partial_html = build_comparison_share_html(
+        &partial_cmp,
+        &partial_sum,
+        &OrbitCamera::from_bounds(partial_cmp.bbox_min, partial_cmp.bbox_max, ViewPreset::Iso),
+    );
+    assert!(partial_html.html.contains("PARTIAL COVERAGE"));
+    assert!(partial_html.html.contains("PARTIAL SCAN"));
+    assert!(partial_html.html.contains("\"partialScan\":true"));
+    assert!(!partial_html.html.contains(">IN TOLERANCE<"));
+
+    // 6d. Output path collision guard & --out-html without --headless-smoke refusal!
+    let col_png = dir.path().join("same_dest.out");
+    let col_err = run_headless_window_smoke_with_html(
+        WindowConfig { width: 320, height: 240, force_software: true, ..WindowConfig::default() },
+        &col_png,
+        Some(&col_png),
+    )
+    .expect_err("colliding --out and --out-html MUST fail closed");
+    assert!(col_err.to_string().contains("collides"), "collision error: {col_err}");
+    assert!(!col_png.exists(), "colliding output must write ZERO files");
+
+    let clobber_err = run_headless_window_smoke_with_html(
+        WindowConfig {
+            input_path: Some(cad_600_path.clone()),
+            width: 320,
+            height: 240,
+            force_software: true,
+            ..WindowConfig::default()
+        },
+        &dir.path().join("ok.png"),
+        Some(&cad_600_path),
+    )
+    .expect_err("--out-html targeting input CAD file MUST fail closed");
+    assert!(clobber_err.to_string().contains("collides"), "input clobber error: {clobber_err}");
+
+    let no_smoke_err = dispatch_cli(
+        &["open".to_string(), "--out-html".to_string(), dir.path().join("x.html").display().to_string()],
+        &mut Vec::new(),
+    )
+    .expect_err("--out-html without --headless-smoke MUST return explicit usage error");
+    assert!(no_smoke_err.to_string().contains("--headless-smoke"), "unexpected error: {no_smoke_err}");
+
+    // 6e. Pressing S (CaptureScreenshot) mid-HiDPI-drag MUST force full native 2560x1600 render!
+    let mut st_drag_cap = WindowSessionState::new(WindowConfig {
+        width: 2560,
+        height: 1600,
+        scale_factor: 2.0,
+        screenshot_dir: dir.path().to_path_buf(),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("drag capture studio");
+    st_drag_cap.apply_action(WindowAction::SetInteracting(true)).expect("start drag");
+    st_drag_cap.render_composited_frame().expect("half-res drag frame");
+    assert_eq!(st_drag_cap.last_raw_dims(), (1280, 800), "active drag renders half-res");
+    let cap_png = dir.path().join("mid-drag-capture.png");
+    st_drag_cap
+        .apply_action(WindowAction::CaptureScreenshot { out_path: Some(cap_png.clone()) })
+        .expect("capture mid-drag");
+    assert!(cap_png.exists());
+    assert_eq!(
+        st_drag_cap.last_raw_dims(),
+        (2560, 1600),
+        "CaptureScreenshot mid-drag MUST force full native 2560x1600 + SSAO before encoding PNG!"
+    );
 }
 
 #[test]

@@ -27,7 +27,8 @@ pub use compare::{
     compare_scan_to_cad_with_options, deterministic_sample_indices, is_clipped_by_planes, signed_dev_srgb,
     srgb8_to_linear, srgb_to_linear_rgb, step_tolerance_um, suggest_matching_units, tol_um_to_m, unit_to_metres,
     validate_tol_um, CompareOptions, CompareStage, ComparisonSummary, DevZone, EvaluatedPoint, ScanComparison,
-    VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS, MAX_TOL_UM, MIN_COMPARE_POINTS, MIN_TOL_UM, TOLERANCE_STEPS_UM,
+    VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS, MAX_PARTIAL_SCALE_RATIO, MAX_TOL_UM, MIN_COMPARE_POINTS,
+    MIN_TOL_UM, TOLERANCE_STEPS_UM,
 };
 pub use error::DesktopError;
 pub use hud::{

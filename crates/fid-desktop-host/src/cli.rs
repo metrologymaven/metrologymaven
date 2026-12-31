@@ -252,6 +252,12 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         cfg.positional_pair = true;
     }
 
+    if !headless_smoke && out_html.is_some() {
+        return Err(DesktopError::Usage(
+            "--out-html requires --headless-smoke (in the interactive window, press E to save 3D HTML)".to_string(),
+        ));
+    }
+
     if headless_smoke {
         cfg.require_resolved_units = true;
         let png_path = out_png
@@ -268,6 +274,7 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
             obj.insert("gpu_fallback".to_string(), CValue::Bool(report.gpu_fallback));
             obj.insert("capture_policy_allowed".to_string(), CValue::Bool(report.capture_policy_allowed));
             obj.insert("comparison_active".to_string(), CValue::Bool(report.comparison_active));
+            obj.insert("partial_scan".to_string(), CValue::Bool(report.partial_scan));
             obj.insert("verdict".to_string(), CValue::Str(report.verdict_badge));
             if let Some(wmm) = report.worst_dev_mm {
                 obj.insert("worst_dev_mm".to_string(), CValue::Num(wmm));

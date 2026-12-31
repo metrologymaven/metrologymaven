@@ -17,7 +17,7 @@
 use crate::compare::{
     assign_compare_roles, build_stepped_housing_sample, compare_scan_to_cad_with_options, file_needs_unit_confirm,
     is_clipped_by_planes, step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareOptions,
-    CompareStage, ComparisonSummary, ScanComparison, DEFAULT_TOL_UM,
+    CompareStage, ComparisonSummary, ScanComparison, DEFAULT_TOL_UM, MAX_PARTIAL_SCALE_RATIO,
 };
 use crate::error::DesktopError;
 use crate::hud::{
@@ -405,8 +405,11 @@ impl PendingCompare {
             [self.scan_raw_dims[0] * ss_mm, self.scan_raw_dims[1] * ss_mm, self.scan_raw_dims[2] * ss_mm];
         let cad_diag = cad_dims_mm[0].hypot(cad_dims_mm[1]).hypot(cad_dims_mm[2]);
         let scan_diag = scan_dims_mm[0].hypot(scan_dims_mm[1]).hypot(scan_dims_mm[2]);
-        let partial_scale_offered =
-            cad_diag.is_finite() && scan_diag.is_finite() && scan_diag > 1e-9 && cad_diag > scan_diag * 10.0;
+        let partial_scale_offered = cad_diag.is_finite()
+            && scan_diag.is_finite()
+            && scan_diag > 1e-9
+            && cad_diag > scan_diag * 10.0
+            && cad_diag <= scan_diag * MAX_PARTIAL_SCALE_RATIO;
         PendingUnitsView {
             cad_label: self.cad_label.clone(),
             scan_label: self.scan_label.clone(),
@@ -490,9 +493,49 @@ pub struct WindowSmokeReport {
     pub width: u32,
     pub height: u32,
     pub comparison_active: bool,
+    pub partial_scan: bool,
     pub verdict_badge: String,
     pub worst_dev_mm: Option<f64>,
     pub render_3d_passes: u64,
+}
+
+/// Normalizes a path (using canonicalization where available, or lexical normalization against
+/// the current directory) to detect output/input path collisions before writing any file.
+fn normalize_collision_key(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+        };
+        if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name())
+            && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        {
+            return canon_parent.join(name);
+        }
+        let mut norm = PathBuf::new();
+        for comp in abs.components() {
+            match comp {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    let _ = norm.pop();
+                }
+                other => norm.push(other.as_os_str()),
+            }
+        }
+        norm
+    });
+    let s = resolved.to_string_lossy().to_string();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    if cfg!(windows) {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+pub(crate) fn paths_collide(a: &Path, b: &Path) -> bool {
+    normalize_collision_key(a) == normalize_collision_key(b)
 }
 
 /// Pure, headless-testable interactive state machine powering the native OS window (`W1-M1` / Wave 3).
@@ -501,6 +544,8 @@ pub struct WindowSessionState {
     mode: StudioMode,
     camera: OrbitCamera,
     tol_um: f64,
+    default_allow_partial_scale: bool,
+    source_input_paths: Vec<PathBuf>,
     focused_point_idx: Option<usize>,
     hovered_point_idx: Option<usize>,
     defect_cursor: usize,
@@ -544,6 +589,14 @@ impl WindowSessionState {
         let mut session = DesktopSession::new()?;
         session.set_theme(cfg.theme);
 
+        let mut source_input_paths = Vec::new();
+        if let Some(p) = &cfg.input_path {
+            source_input_paths.push(p.clone());
+        }
+        if let Some(p) = &cfg.scan_path {
+            source_input_paths.push(p.clone());
+        }
+        let default_allow_partial_scale = cfg.allow_partial_scale;
         let (mode, camera, status_line) = match (cfg.input_path.as_deref(), cfg.scan_path.as_deref()) {
             (Some(p1), Some(p2)) => {
                 let b1 = read_regular_bounded(p1, MAX_IMPORT_BYTES)?;
@@ -704,6 +757,8 @@ impl WindowSessionState {
             mode,
             camera,
             tol_um,
+            default_allow_partial_scale,
+            source_input_paths,
             focused_point_idx: None,
             hovered_point_idx: None,
             defect_cursor: 0,
@@ -843,6 +898,21 @@ impl WindowSessionState {
         &self.last_occupied
     }
 
+    fn active_source_paths(&self) -> Vec<PathBuf> {
+        let mut out = self.source_input_paths.clone();
+        match &self.mode {
+            StudioMode::ViewOne { source_path: Some(p) } | StudioMode::Compared { cad_path: Some(p), .. } => {
+                out.push(p.clone());
+            }
+            StudioMode::ConfirmUnits { pending, .. } | StudioMode::Working { pending, .. } => {
+                out.push(pending.cad_path.clone());
+                out.push(pending.scan_path.clone());
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// Dynamic OS window title string.
     pub fn window_title(&self) -> String {
         match &self.mode {
@@ -874,7 +944,9 @@ impl WindowSessionState {
 
     /// Prepares a background worker job (increments generation & switches to `Working` if confirming).
     pub fn take_pending_compare_job(&mut self) -> Option<CompareWorkerJob> {
-        self.take_pending_compare_job_with_options(CompareOptions::default())
+        self.take_pending_compare_job_with_options(CompareOptions {
+            allow_partial_scale: self.default_allow_partial_scale,
+        })
     }
 
     /// Prepares a background worker job with explicit [`CompareOptions`].
@@ -1234,7 +1306,9 @@ impl WindowSessionState {
                 }
             }
             WindowAction::ConfirmPendingCompare => {
-                return self.confirm_pending_compare_with_options(CompareOptions::default());
+                return self.confirm_pending_compare_with_options(CompareOptions {
+                    allow_partial_scale: self.default_allow_partial_scale,
+                });
             }
             WindowAction::ConfirmPartialScan => {
                 return self.confirm_pending_compare_with_options(CompareOptions { allow_partial_scale: true });
@@ -1355,15 +1429,28 @@ impl WindowSessionState {
             }
             WindowAction::CaptureScreenshot { out_path } => {
                 self.session.check_capture_allowed(MediaKind::Screenshot)?;
+                if let Some(ref p) = out_path
+                    && self.active_source_paths().iter().any(|src| paths_collide(p, src))
+                {
+                    return Err(DesktopError::Usage(format!(
+                        "refusing to overwrite active input file with PNG output: {}",
+                        p.display()
+                    )));
+                }
                 let help_was_open = self.show_help;
                 let prev_status = self.status_line.clone();
                 let capture_res: Result<(PathBuf, usize), DesktopError> = (|| {
+                    let needs_full_rerender = help_was_open
+                        || self.interacting
+                        || self.cached_raw_dims != (self.width, self.height)
+                        || self.is_dirty()
+                        || self.last_rgba.is_empty();
                     if help_was_open {
                         self.show_help = false;
                         self.hud_dirty = true;
-                        self.render_composited_frame()?;
-                    } else if self.is_dirty() || self.last_rgba.is_empty() {
-                        self.render_composited_frame()?;
+                    }
+                    if needs_full_rerender {
+                        self.render_composited_frame_inner(true)?;
                     }
                     let path = match out_path {
                         Some(p) => p,
@@ -1394,6 +1481,14 @@ impl WindowSessionState {
             WindowAction::ExportShareHtml { out_path } => {
                 // Fail-closed capture policy parity: machines forbidding screenshots also forbid 3D HTML export.
                 self.session.check_capture_allowed(MediaKind::Screenshot)?;
+                if let Some(ref p) = out_path
+                    && self.active_source_paths().iter().any(|src| paths_collide(p, src))
+                {
+                    return Err(DesktopError::Usage(format!(
+                        "refusing to overwrite active input file with 3D HTML output: {}",
+                        p.display()
+                    )));
+                }
                 let share = match &self.mode {
                     StudioMode::Compared { comparison, stage, .. } => {
                         let sum = comparison.summarize(*stage, self.tol_um);
@@ -1419,7 +1514,7 @@ impl WindowSessionState {
                 write_regular_file(&path, share.html.as_bytes())?;
                 self.html_exports_saved = self.html_exports_saved.saturating_add(1);
                 let kb = (share.html.len() / 1024).max(1);
-                let msg = format!("Saved 3D HTML ({kb} KB): {}", path.display());
+                let msg = format!("Saved offline 3D HTML (embeds part geometry, {kb} KB): {}", path.display());
                 self.status_line = msg.clone();
                 self.toast_text = Some(msg);
                 self.hud_dirty = true;
@@ -1742,15 +1837,21 @@ impl WindowSessionState {
     /// 16 MB clones; `hud_dirty` alone incurs zero 3D GPU passes; HiDPI active drag uses fast
     /// half-resolution 3D with full native 2× HUD and snaps to full-res + SSAO on release).
     pub fn render_composited_frame(&mut self) -> Result<&[[u8; 4]], DesktopError> {
+        self.render_composited_frame_inner(false)
+    }
+
+    fn render_composited_frame_inner(&mut self, force_full_quality: bool) -> Result<&[[u8; 4]], DesktopError> {
         let full_pixels = u64::from(self.width).saturating_mul(u64::from(self.height));
-        let fast_drag = self.interacting && !self.compute_frame_metrics && full_pixels > 1_200_000;
+        let fast_drag =
+            !force_full_quality && self.interacting && !self.compute_frame_metrics && full_pixels > 1_200_000;
         let render_w = if fast_drag { (self.width / 2).max(MIN_WINDOW_DIM) } else { self.width };
         let render_h = if fast_drag { (self.height / 2).max(MIN_WINDOW_DIM) } else { self.height };
         let render_ssao = self.ssao && !fast_drag;
         let hud_view = self.camera.to_view_state(self.width, self.height);
         let expected_raw_len = (render_w as usize).saturating_mul(render_h as usize);
 
-        if self.scene_dirty
+        if force_full_quality
+            || self.scene_dirty
             || self.cached_raw_dims != (render_w, render_h)
             || self.cached_raw_rgba.len() != expected_raw_len
         {
@@ -1867,6 +1968,12 @@ impl WindowSessionState {
         self.last_raw_frame.as_ref()
     }
 
+    /// Borrowed zero-copy pixel slice of the most recently rendered raw 3D viewport buffer
+    /// (dimensions given by [`Self::last_raw_dims`]).
+    pub fn last_raw_rgba(&self) -> &[[u8; 4]] {
+        &self.cached_raw_rgba
+    }
+
     pub fn summary(&self) -> WindowRunSummary {
         let label = match &self.mode {
             StudioMode::Compared { comparison, .. } => comparison.cad_label.clone(),
@@ -1895,6 +2002,23 @@ pub fn run_headless_window_smoke_with_html(
     out_png: &Path,
     out_html: Option<&Path>,
 ) -> Result<WindowSmokeReport, DesktopError> {
+    // Reject colliding output destinations BEFORE writing any artifact (prevents clobbering source files or PNG!).
+    for src in [cfg.input_path.as_deref(), cfg.scan_path.as_deref()].into_iter().flatten() {
+        if paths_collide(out_png, src) {
+            return Err(DesktopError::Usage(format!("--out PNG path collides with input file: {}", out_png.display())));
+        }
+        if let Some(hp) = out_html
+            && paths_collide(hp, src)
+        {
+            return Err(DesktopError::Usage(format!("--out-html path collides with input file: {}", hp.display())));
+        }
+    }
+    if let Some(hp) = out_html
+        && paths_collide(hp, out_png)
+    {
+        return Err(DesktopError::Usage(format!("--out-html path collides with --out PNG path: {}", hp.display())));
+    }
+
     let mut state = WindowSessionState::new(cfg)?;
     state.set_compute_frame_metrics(true);
     state.render_composited_frame()?;
@@ -1938,6 +2062,7 @@ pub fn run_headless_window_smoke_with_html(
         inspection_conforms,
         inspection_characteristics,
         comparison_active,
+        partial_scan,
         verdict_badge,
         worst_dev_mm,
     ) = if let Some((cmp, stage)) = state.active_comparison() {
@@ -1948,6 +2073,7 @@ pub fn run_headless_window_smoke_with_html(
             sum.verdict == crate::compare::VerdictKind::InTolerance,
             sum.n_valid,
             true,
+            sum.is_partial_scan,
             sum.verdict.badge_text().to_string(),
             sum.worst_dev_mm,
         )
@@ -1962,6 +2088,7 @@ pub fn run_headless_window_smoke_with_html(
             g.format.as_str().to_string(),
             insp.overall_conforms,
             insp.characteristics.len(),
+            false,
             false,
             if insp.overall_conforms { "IN TOLERANCE".to_string() } else { "VIEW ONLY".to_string() },
             None,
@@ -1990,6 +2117,7 @@ pub fn run_headless_window_smoke_with_html(
         width: state.width,
         height: state.height,
         comparison_active,
+        partial_scan,
         verdict_badge,
         worst_dev_mm,
         render_3d_passes: state.session().viewport_metrics().render_3d_passes,
@@ -2158,7 +2286,9 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
             let run_async = matches!(action, WindowAction::ConfirmPendingCompare)
                 || (matches!(action, WindowAction::PrimaryAction) && self.state.is_confirming_units());
             if run_async {
-                self.spawn_pending_compare(CompareOptions::default());
+                self.spawn_pending_compare(CompareOptions {
+                    allow_partial_scale: self.state.default_allow_partial_scale,
+                });
                 return;
             }
             if let Err(err) = self.state.apply_action(action) {
@@ -2279,23 +2409,32 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                                 if !self.drag_moved
                                     && let Some((cx, cy)) = self.last_cursor
                                 {
-                                    let hit_opt = self
-                                        .state
-                                        .last_hitboxes()
-                                        .iter()
-                                        .find(|h| h.rect.contains(cx.round() as i32, cy.round() as i32));
-                                    match hit_opt.map(|h| &h.action) {
-                                        Some(HudClickAction::ConfirmPendingCompare)
-                                            if self.state.is_confirming_units() =>
-                                        {
-                                            self.spawn_pending_compare(CompareOptions::default());
+                                    // Never click through Help overlay into underlying ConfirmUnits buttons!
+                                    if self.state.is_help_visible() {
+                                        self.dispatch(WindowAction::ClickAt { x: cx, y: cy });
+                                    } else {
+                                        let hit_opt = self
+                                            .state
+                                            .last_hitboxes()
+                                            .iter()
+                                            .find(|h| h.rect.contains(cx.round() as i32, cy.round() as i32));
+                                        match hit_opt.map(|h| &h.action) {
+                                            Some(HudClickAction::ConfirmPendingCompare)
+                                                if self.state.is_confirming_units() =>
+                                            {
+                                                self.spawn_pending_compare(CompareOptions {
+                                                    allow_partial_scale: self.state.default_allow_partial_scale,
+                                                });
+                                            }
+                                            Some(HudClickAction::ConfirmPartialScan)
+                                                if self.state.is_confirming_units() =>
+                                            {
+                                                self.spawn_pending_compare(CompareOptions {
+                                                    allow_partial_scale: true,
+                                                });
+                                            }
+                                            _ => self.dispatch(WindowAction::ClickAt { x: cx, y: cy }),
                                         }
-                                        Some(HudClickAction::ConfirmPartialScan)
-                                            if self.state.is_confirming_units() =>
-                                        {
-                                            self.spawn_pending_compare(CompareOptions { allow_partial_scale: true });
-                                        }
-                                        _ => self.dispatch(WindowAction::ClickAt { x: cx, y: cy }),
                                     }
                                 }
                                 let was_dragging = self.left_down;
@@ -2399,6 +2538,16 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                             _ => {}
                         },
                         _ => {}
+                    }
+                }
+                WindowEvent::Focused(false) => {
+                    let was_dragging = self.left_down || self.right_or_mid_down;
+                    self.left_down = false;
+                    self.right_or_mid_down = false;
+                    self.press_pos = None;
+                    self.drag_moved = false;
+                    if was_dragging || self.state.is_interacting() {
+                        self.dispatch(WindowAction::SetInteracting(false));
                     }
                 }
                 WindowEvent::RedrawRequested if self.state.is_dirty() => {

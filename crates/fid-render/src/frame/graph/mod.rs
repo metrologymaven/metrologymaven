@@ -809,13 +809,20 @@ impl FrameGraph {
             colour_readback.map_async(wgpu::MapMode::Read, 0..size, move |r| {
                 let _ = tx.send(r);
             });
-            self.device
-                .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
-                .map_err(|e| GraphError::Gpu(e.to_string()))?;
+            if let Err(e) = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }) {
+                *colour_readback_cache = None;
+                return Err(GraphError::Gpu(e.to_string()));
+            }
             match rx.recv() {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => return Err(GraphError::Gpu(e.to_string())),
-                Err(_) => return Err(GraphError::Gpu("readback mapping was never completed".into())),
+                Ok(Err(e)) => {
+                    *colour_readback_cache = None;
+                    return Err(GraphError::Gpu(e.to_string()));
+                }
+                Err(_) => {
+                    *colour_readback_cache = None;
+                    return Err(GraphError::Gpu("readback mapping was never completed".into()));
+                }
             }
             let mapped = colour_readback.get_mapped_range(0..size);
             let bpr = layout.bytes_per_row as usize;

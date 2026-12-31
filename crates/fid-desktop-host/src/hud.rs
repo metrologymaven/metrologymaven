@@ -502,12 +502,27 @@ fn paint_championship_hud_overlay_only(rgba: &mut [[u8; 4]], input: &HudRenderIn
     //    remains 100% unobstructed even on tight physical HiDPI windows like 1280x800 @ 2.0x).
     let max_card_w = ((wi * 44) / 100).max(sc(220)).min(wi - margin * 2);
     let card_w = sc(356).min(max_card_w);
-    let card_rect =
-        paint_verdict_card(rgba, (w, h), tok, input, margin, margin, card_w, btn_h, border_w, ui_scale, &mut hitboxes);
+    let card_rect = paint_verdict_card(
+        rgba,
+        (w, h),
+        tok,
+        input,
+        margin,
+        margin,
+        card_w,
+        btn_h,
+        bot_h,
+        border_w,
+        ui_scale,
+        &mut hitboxes,
+    );
     occupied.push(card_rect);
 
-    // 3. Top-right Signed Color Scale Card (ONLY when Aligned & evaluated and logical width >= 680).
-    let show_scale = input.comparison.is_some_and(|(_, s)| s.stage == CompareStage::After) && lw >= 680;
+    // 3. Top-right Signed Color Scale Card (ONLY when Aligned & evaluated and viewport has room
+    //    without starving the 2x HiDPI toolbar on 1366x768@2x / 1280x800@2x displays).
+    let show_scale = input.comparison.is_some_and(|(_, s)| s.stage == CompareStage::After)
+        && lw >= 680
+        && (ui_scale == 1 || wi >= 1680);
     if let Some((_, sum)) = input.comparison
         && show_scale
     {
@@ -587,8 +602,10 @@ fn paint_championship_hud_overlay_only(rgba: &mut [[u8; 4]], input: &HudRenderIn
     // 8. Slim Bottom Brand + Fresh Live Readout Bar.
     paint_bottom_bar(rgba, (w, h), tok, input, bot_rect, border_w, ui_scale, &mut hitboxes);
 
-    // 9. Centered Help Overlay Modal (on top of everything when open; swallows clicks in window.rs).
+    // 9. Centered Help Overlay Modal (on top of everything when open; clears underlying hitboxes
+    //    so ConfirmUnits / ConfirmPartialScan buttons behind Help can NEVER be activated!).
     if input.show_help {
+        hitboxes.clear();
         let help_rect = paint_help_modal(rgba, (w, h), tok, border_w, ui_scale);
         occupied.push(help_rect);
     }
@@ -606,25 +623,34 @@ fn paint_verdict_card(
     y: i32,
     w: i32,
     btn_h: i32,
+    bot_h: i32,
     border_w: i32,
     ui_scale: i32,
     hitboxes: &mut Vec<HudHitbox>,
 ) -> Rect {
     let sc = |v: i32| v * ui_scale;
-    let pad = sc(14);
-    let inner_w = w - pad * 2;
+    let hi = dims.1 as i32;
     let is_floor = input.theme == ThemeId::Floor;
     let f_sans = font_scaled(FontKind::Sans14, ui_scale);
     let f_mono = font_scaled(FontKind::Mono13, ui_scale);
     let f_hero = font_scaled(FontKind::Hero24, ui_scale);
     let f_btn = font_scaled(if is_floor { FontKind::Sans14 } else { FontKind::Sans12 }, ui_scale);
 
+    let tight_confirm =
+        input.pending_units.is_some_and(|pu| pu.partial_scale_offered && y + sc(174) + btn_h * 4 > hi - bot_h - sc(8));
+    let pad = if tight_confirm { sc(8) } else { sc(14) };
+    let inner_w = w - pad * 2;
+
     // Exact card height by mode (tight Confirm Units fit + clickable Working Cancel button).
     let card_h = if input.working_label.is_some() {
         sc(126) + btn_h
     } else if let Some(pu) = input.pending_units {
         if pu.partial_scale_offered {
-            sc(174) + btn_h * 4
+            if tight_confirm {
+                sc(118) + btn_h * 4
+            } else {
+                sc(174) + btn_h * 4
+            }
         } else {
             sc(146) + btn_h * 3
         }
@@ -684,11 +710,21 @@ fn paint_verdict_card(
 
     // Mode B: Confirm Units for 2-file Compare (independent per-file unit selectors + Cancel + Swap + Compare!)
     if let Some(pu) = input.pending_units {
-        paint_pill(rgba, dims, cx, cy, "CONFIRM UNITS", tok.warn, tok.warn_soft, border_w, ui_scale, is_floor);
-        cy += sc(30);
-        let pair_txt = clip_to_width(f_sans, &format!("{} vs {}", pu.cad_label, pu.scan_label), inner_w);
-        draw_text(rgba, dims, f_sans, cx, cy, &pair_txt, tok.ink);
-        cy += sc(24);
+        if tight_confirm {
+            // Compact vertical rhythm on tight 2x HiDPI viewports (e.g. 1280x800@2x Floor) so all
+            // 4 rows of full 48lp buttons stay cleanly above the bottom status bar.
+            let pair_txt = clip_to_width(f_sans, &format!("Units: {} vs {}", pu.cad_label, pu.scan_label), inner_w);
+            draw_text(rgba, dims, f_sans, cx, cy, &pair_txt, tok.warn);
+            cy += sc(20);
+        } else {
+            paint_pill(rgba, dims, cx, cy, "CONFIRM UNITS", tok.warn, tok.warn_soft, border_w, ui_scale, is_floor);
+            cy += sc(30);
+            let pair_txt = clip_to_width(f_sans, &format!("{} vs {}", pu.cad_label, pu.scan_label), inner_w);
+            draw_text(rgba, dims, f_sans, cx, cy, &pair_txt, tok.ink);
+            cy += sc(24);
+        }
+        let lbl_step = if tight_confirm { sc(16) } else { sc(20) };
+        let row_gap = if tight_confirm { sc(6) } else { sc(10) };
 
         // Row 1: CAD dimensions + per-file [mm] [in] [m] buttons
         let cad_hdr = format!(
@@ -700,7 +736,7 @@ fn paint_verdict_card(
             if pu.cad_declared.is_some() { " (file)" } else { "" }
         );
         draw_text(rgba, dims, f_mono, cx, cy, &clip_to_width(f_mono, &cad_hdr, inner_w), tok.ink_2);
-        cy += sc(20);
+        cy += lbl_step;
         let gap = sc(6);
         let ubw = (inner_w - gap * 2) / 3;
         for (idx, (u, lbl)) in
@@ -711,7 +747,7 @@ fn paint_verdict_card(
             paint_button(rgba, dims, r, lbl, active, false, tok, input.cursor_px, border_w, f_btn, ui_scale);
             hitboxes.push(HudHitbox { rect: r, action: HudClickAction::SetPendingCadUnit(u), label: lbl.to_string() });
         }
-        cy += btn_h + sc(10);
+        cy += btn_h + row_gap;
 
         // Row 2: Scan dimensions + per-file [mm] [in] [m] buttons
         let scan_hdr = format!(
@@ -723,7 +759,7 @@ fn paint_verdict_card(
             if pu.scan_declared.is_some() { " (file)" } else { "" }
         );
         draw_text(rgba, dims, f_mono, cx, cy, &clip_to_width(f_mono, &scan_hdr, inner_w), tok.ink_2);
-        cy += sc(20);
+        cy += lbl_step;
         for (idx, (u, lbl)) in [(LengthUnit::Mm, "Scan mm"), (LengthUnit::In, "Scan in"), (LengthUnit::M, "Scan m")]
             .into_iter()
             .enumerate()
@@ -733,7 +769,7 @@ fn paint_verdict_card(
             paint_button(rgba, dims, r, lbl, active, false, tok, input.cursor_px, border_w, f_btn, ui_scale);
             hitboxes.push(HudHitbox { rect: r, action: HudClickAction::SetPendingScanUnit(u), label: lbl.to_string() });
         }
-        cy += btn_h + sc(12);
+        cy += btn_h + if tight_confirm { sc(6) } else { sc(12) };
 
         // Row 3: Cancel + Swap (X) + Compare primary CTA
         let cancel_w = sc(78).min(inner_w / 4);
@@ -761,7 +797,7 @@ fn paint_verdict_card(
 
         // Optional explicit Partial Scan opt-in ONLY when selected units yield a scan >10× smaller than CAD.
         if pu.partial_scale_offered {
-            cy += btn_h + sc(8);
+            cy += btn_h + if tight_confirm { sc(5) } else { sc(8) };
             draw_text(
                 rgba,
                 dims,
@@ -771,7 +807,7 @@ fn paint_verdict_card(
                 &clip_to_width(f_mono, "Scan >10× smaller than CAD — verify units first", inner_w),
                 tok.warn,
             );
-            cy += sc(20);
+            cy += if tight_confirm { sc(16) } else { sc(20) };
             let part_r = Rect::new(cx, cy, inner_w, btn_h);
             paint_action_btn(
                 rgba,
@@ -805,9 +841,11 @@ fn paint_verdict_card(
             }
         };
         let badge_w = paint_pill(rgba, dims, cx, cy, sum.verdict.badge_text(), fg, bg, border_w, ui_scale, is_floor);
-        // Persistent Sample or Sampled 5k right-aligned badge (never ellipsized!).
+        // Persistent Sample, Partial Scan, or Sampled 5k right-aligned badge (never ellipsized!).
         let right_tag = if cmp.is_sample {
             Some("Sample")
+        } else if sum.is_partial_scan {
+            Some("Partial Scan")
         } else if sum.is_sampled {
             Some("5k Subset")
         } else {
@@ -878,7 +916,15 @@ fn paint_verdict_card(
             VerdictKind::OutOfTolerance => tok.ruby,
             _ => tok.warn,
         };
-        draw_text(rgba, dims, f_mono, cx, cy, &clip_to_width(f_mono, &sum.margin_text, inner_w), margin_col);
+        let margin_display = if measure_text(f_mono, &sum.margin_text) <= inner_w {
+            sum.margin_text.clone()
+        } else {
+            sum.margin_text
+                .replace(" over the ±", " over ±")
+                .replace(" limit", "")
+                .replace(" to spare inside ±", " inside ±")
+        };
+        draw_text(rgba, dims, f_mono, cx, cy, &clip_to_width(f_mono, &margin_display, inner_w), margin_col);
         cy += sc(22);
 
         // Vector Go/No-Go Tolerance Gauge
@@ -1040,27 +1086,50 @@ fn paint_control_strip(
     };
     let avail = max_x - x0;
 
-    // Build 1 row when everything fits, or gracefully wrap into 2 clean rows (never dropping
-    // Before/After, tolerance +/-, PNG, or HTML controls even in Shop Floor 48lp mode at 1280x800@2x!).
+    // Build 1 row when everything fits, or gracefully wrap into 2 or 3 clean rows (never dropping
+    // Before/After, tolerance +/-, PNG, or HTML controls even on 1280x800@2x or 1366x768@2x Floor!).
     let mut rows: Vec<Vec<(String, i32, bool, HudClickAction)>> = Vec::new();
     if row_w(&items) <= avail {
         rows.push(items);
     } else if input.comparison.is_some() && items.len() >= 7 {
-        // Row 1: [Before, After, PNG (S), HTML (E), Theme (if it fits)]; Row 2: [-, ±tol, +]
+        // 2-row layout: Row 1 [Before, After, PNG (S), HTML (E)], Row 2 [-, ±tol, +, Theme (if fits)]
         let mut r1 = vec![items[0].clone(), items[1].clone(), items[5].clone(), items[6].clone()];
+        let mut r2 = vec![items[2].clone(), items[3].clone(), items[4].clone()];
         if items.len() >= 8 {
-            let mut with_theme = r1.clone();
-            with_theme.push(items[7].clone());
-            if row_w(&with_theme) <= avail {
-                r1 = with_theme;
+            let mut r1_t = r1.clone();
+            r1_t.push(items[7].clone());
+            if row_w(&r1_t) <= avail {
+                r1 = r1_t;
+            } else {
+                let mut r2_t = r2.clone();
+                r2_t.push(items[7].clone());
+                if row_w(&r2_t) <= avail {
+                    r2 = r2_t;
+                }
             }
         }
-        let r2 = vec![items[2].clone(), items[3].clone(), items[4].clone()];
         if row_w(&r1) <= avail && row_w(&r2) <= avail {
             rows.push(r1);
             rows.push(r2);
         } else {
-            return None;
+            // 3-row responsive fallback for ultra-tight HiDPI widths (keeps every primary control!)
+            let ra = vec![items[0].clone(), items[1].clone()];
+            let rb = vec![items[2].clone(), items[3].clone(), items[4].clone()];
+            let mut rc = vec![items[5].clone(), items[6].clone()];
+            if items.len() >= 8 {
+                let mut rc_t = rc.clone();
+                rc_t.push(items[7].clone());
+                if row_w(&rc_t) <= avail {
+                    rc = rc_t;
+                }
+            }
+            if row_w(&ra) <= avail && row_w(&rb) <= avail && row_w(&rc) <= avail {
+                rows.push(ra);
+                rows.push(rb);
+                rows.push(rc);
+            } else {
+                return None;
+            }
         }
     } else {
         if row_w(&items) > avail && items.len() > 1 {
