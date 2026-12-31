@@ -81,10 +81,9 @@ SHARED_CORE_DOMAINS = ["CORE", "KRN", "GEO", "AUTO", "FLOW", "AGENT", "PLAT", "E
 NAV = [("/", "Home"), ("/guide/workbench/", "3D Studio"), ("/guide/", "Field Guide"),
        ("/quickstart/", "CLI & Quickstart"), ("/benchmarks/", "Benchmarks")]
 
-LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="4" fill="currentColor"/>'
-        '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--s-sheet)" stroke-width="2"/>'
-        '<path d="M16 3v7M16 22v7M3 16h7M22 16h7" stroke="var(--s-sheet)" stroke-width="2"/>'
-        '<circle cx="16" cy="16" r="3.2" fill="var(--s-ruby)"/></svg>')
+LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true">'
+        '<path fill="currentColor" d="M2 2h10v4H6v6H2zm18 0h10v10h-4V6h-6zM2 20h4v6h6v4H2zm24 0h4v10H20v-4h6z"/>'
+        '<path fill="var(--s-accent)" fill-rule="evenodd" d="m16 7 9 9-9 9-9-9zM14 14v4h4v-4z"/></svg>')
 
 BENCHMARKS_SCOREBOARD = ROOT / "benchmarks" / "scoreboard.json"
 
@@ -227,6 +226,7 @@ def page(path: str, title: str, desc: str, body: str, d, extra_head: str = "",
 <meta name="twitter:description" content="{e(desc)}">
 <meta name="twitter:image" content="{ORIGIN}/og-studio.png">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 {extra_head}</head>
 <body{body_attr}>
@@ -324,24 +324,24 @@ def home(d):
     body = f"""
 <section class="hero-split">
 <div class="hero-copy">
-<span class="pill ok">100% Free &amp; Open Source · Files Stay Local</span>
-<h1>See where your part is out of tolerance.</h1>
-<p class="lead">Compare a 3D scan to its CAD model right in your browser. Zero installs, zero accounts, zero dongles, and your part files never leave your computer.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Open 3D Studio</a><a class="btn" href="/quickstart/">CLI &amp; Quickstart</a></div>
-<p class="notice-slim"><b>Pre-release:</b> interactive 3D inspection, PDF/CSV reports and offline sharing work today; not yet qualified for final production part acceptance.</p>
+<span class="pill ok">Free &amp; Open Source · 0 B Uploaded · Rust + WebGPU</span>
+<h1>See what&rsquo;s out of tolerance<span class="brand-dot">.</span></h1>
+<p class="lead">Compare a 3D scan to its CAD model right in your browser. Get an instant pass/fail verdict, worst-point readout and deviation map with zero installs, zero accounts and zero file uploads.</p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Inspect sample in 3D →</a><a class="btn" href="/quickstart/">Desktop &amp; CLI Quickstart</a></div>
+<p class="notice-slim"><b>Pre-release:</b> live WebGPU inspection, PDF/CSV reports and offline 3D sharing work today; unreviewed GD&amp;T rules stay labelled <code>interpretation: provisional</code>. Not for final production acceptance yet.</p>
 </div>
 <a class="hero-preview" href="/guide/workbench/">
 {hero_img}
-<span class="hero-preview-cta">Try this interactive sample part in 3D Studio →</span>
+<span class="hero-preview-cta">Open this sample part in 3D Studio →</span>
 </a>
 </section>
 
 <section class="sheet" aria-labelledby="how-h">
-<h2 id="how-h">From scan to shareable answer in under 30 seconds</h2>
+<h2 id="how-h">Open it. Read the answer. Share the proof.</h2>
 <div class="workflow-grid">
 <div class="card"><span class="tag">Step 1 · Open Locally</span><h3>Drop CAD &amp; scan — zero upload</h3><p>Open <code>.stl</code>, <code>.obj</code>, <code>.ply</code>, <code>.xyz</code> or <code>.csv</code> right in browser RAM, or launch the native desktop window (<a href="/quickstart/#qs-desktop-h"><code>fid-desktop open</code></a>) for STEP (untrimmed surface preview), E57, LAS, glTF and OFF files (up to 64 MiB).</p></div>
-<div class="card"><span class="tag">Step 2 · Align &amp; Inspect</span><h3>Real color maps &amp; clear pass/fail</h3><p>Run point-to-plane alignment, hover any point for exact millimetre deviation, inspect GD&amp;T callouts and check worst-point locations.</p></div>
-<div class="card"><span class="tag">Step 3 · Share Anywhere</span><h3>1-click PNG, video &amp; offline 3D HTML</h3><p>Send a machinist or quality engineer a screenshot, a 6-second turntable clip, or a self-contained interactive 3D HTML file that opens offline.</p></div>
+<div class="card"><span class="tag">Step 2 · Read the Answer</span><h3>Clear pass/fail &amp; exact margin</h3><p>Run local point-to-plane alignment, read the go/no-go tolerance gauge at a glance, jump straight to the worst defect, and hover any point for exact millimetre margin.</p></div>
+<div class="card"><span class="tag">Step 3 · Share the Proof</span><h3>1-click PNG, video &amp; offline 3D HTML</h3><p>Send a machinist or quality engineer a screenshot, a 6-second turntable clip, or a self-contained interactive 3D HTML file that opens offline.</p></div>
 </div>
 </section>
 
@@ -1235,7 +1235,9 @@ def main() -> int:
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
     for f in (SITE / "src").iterdir():
-        if f.name == "style.css":
+        if f.is_dir():
+            shutil.copytree(f, DIST / f.name, dirs_exist_ok=True)
+        elif f.name == "style.css":
             (DIST / f.name).write_text(stylesheet(f), encoding="utf-8", newline="\n")
         elif f.name == "workbench-wasm-worker.js":
             # Stage strictly under /guide/ so site/worker.js applies `script-src 'self' 'wasm-unsafe-eval'`.

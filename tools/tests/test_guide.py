@@ -754,6 +754,17 @@ if (vBad.response.result.error_code !== "pkg.digest_mismatch") {
         self.assertTrue(og_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "og-studio.png is not a valid PNG")
         self.assertLess(len(og_bytes), 200_000, f"og-studio.png too large: {len(og_bytes)} bytes")
 
+        # Verify self-hosted Championship Geist WOFF2 fonts & 4-corner fiducial favicon staged cleanly.
+        sans_woff = DIST / "fonts" / "geist-latin.woff2"
+        mono_woff = DIST / "fonts" / "geist-mono-latin.woff2"
+        self.assertTrue(sans_woff.is_file(), "missing staged site/dist/fonts/geist-latin.woff2")
+        self.assertTrue(mono_woff.is_file(), "missing staged site/dist/fonts/geist-mono-latin.woff2")
+        self.assertTrue(sans_woff.read_bytes().startswith(b"wOF2"), "geist-latin.woff2 invalid WOFF2 header")
+        self.assertTrue(mono_woff.read_bytes().startswith(b"wOF2"), "geist-mono-latin.woff2 invalid WOFF2 header")
+        self.assertLess(sans_woff.stat().st_size + mono_woff.stat().st_size, 90_000, "self-hosted fonts exceed 90 KB budget")
+        fav_svg = (DIST / "favicon.svg").read_text(encoding="utf-8")
+        self.assertIn("m16 7 9 9-9 9-9-9z", fav_svg, "favicon.svg missing 4-corner fiducial diamond mark")
+
         # Verify zero third-party loads across the full rebuilt dist/.
         self.assertEqual(_third_party_loads(DIST), [])
 
@@ -2197,6 +2208,37 @@ if (fs.existsSync(wasmPath)) {
   (async () => {
     await ctrl.run();
     await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE");
+
+    // 7-brand. Focus Worst / Next Defect updates hoverPill + camera target, and changing tolSel or Before Align clears stale hoverPill!
+    const hoverPillEl = findById(panel, "wb-hover-pill");
+    const focusWorstBtn = findById(panel, "wb-focus-worst");
+    const nextDefectBtn = findById(panel, "wb-next-defect");
+    const tolSelEl = findById(panel, "wb-tol-select");
+    const btnBeforeEl = findById(panel, "wb-align-before");
+    const btnAfterEl = findById(panel, "wb-align-after");
+    assert(hoverPillEl && focusWorstBtn && nextDefectBtn && tolSelEl && btnBeforeEl && btnAfterEl, "missing Studio focus/align/tolerance controls");
+    assert(nextDefectBtn.textContent.includes("total"), "Next Defect label must avoid (2) hotkey confusion: " + nextDefectBtn.textContent);
+    focusWorstBtn.click();
+    assert(hoverPillEl.className.includes("bad") && hoverPillEl.textContent.includes("OUT OF TOLERANCE"), "Focus Worst must highlight worst point readout: " + hoverPillEl.textContent);
+    const worstPillText = hoverPillEl.textContent;
+    nextDefectBtn.click();
+    assert(hoverPillEl.textContent !== worstPillText && hoverPillEl.textContent.includes("OUT OF TOLERANCE"), "Next Defect must step to a distinct failing point");
+    btnBeforeEl.click();
+    assert.strictEqual(verdictEl.textContent, "NOT LINED UP YET", "Before Align must display NOT LINED UP YET");
+    assert(!hoverPillEl.className.includes("bad") && !hoverPillEl.textContent.includes("OUT OF TOLERANCE"), "Before Align must clear stale hover pill: " + hoverPillEl.textContent);
+    btnAfterEl.click();
+    assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE");
+    focusWorstBtn.click();
+    assert(hoverPillEl.className.includes("bad"), "Focus Worst after re-align must highlight defect");
+    tolSelEl.value = "50";
+    for (const fn of (tolSelEl.listeners.change || [])) fn({ target: tolSelEl });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.strictEqual(verdictEl.textContent, "IN TOLERANCE", "widening tolerance to 50 um must turn sample IN TOLERANCE");
+    assert(!hoverPillEl.className.includes("bad") && !hoverPillEl.textContent.includes("OUT OF TOLERANCE"), "tolerance change must clear stale red hover pill: " + hoverPillEl.textContent);
+    tolSelEl.value = "25";
+    for (const fn of (tolSelEl.listeners.change || [])) fn({ target: tolSelEl });
+    await new Promise((r) => setTimeout(r, 25));
     assert.strictEqual(verdictEl.textContent, "OUT OF TOLERANCE");
 
     // 7a. Oversized File.size rejected BEFORE calling arrayBuffer()
