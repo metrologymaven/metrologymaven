@@ -828,6 +828,7 @@ impl FrameGraph {
             let bpr = layout.bytes_per_row as usize;
             let row_bytes = (rect.width as usize) * 4;
             let h = rect.height as usize;
+            dst.clear();
             dst.reserve((rect.width as usize).saturating_mul(h));
             if bpr == row_bytes {
                 let exact = row_bytes.saturating_mul(h);

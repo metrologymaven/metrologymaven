@@ -1508,7 +1508,7 @@ impl WindowSessionState {
                 let share = match &self.mode {
                     StudioMode::Compared { comparison, stage, .. } => {
                         let sum = comparison.summarize(*stage, self.tol_um);
-                        build_comparison_share_html(comparison, &sum, &self.camera)
+                        build_comparison_share_html(comparison, &sum, &self.camera)?
                     }
                     _ => {
                         let insp_txt = self.session.last_inspection().map(|insp| {
@@ -1520,7 +1520,7 @@ impl WindowSessionState {
                                 .count();
                             format!("{pass}/{total} characteristics conform")
                         });
-                        build_single_share_html(self.session.geometry(), &self.camera, insp_txt.as_deref())
+                        build_single_share_html(self.session.geometry(), &self.camera, insp_txt.as_deref())?
                     }
                 };
                 let path = match out_path {

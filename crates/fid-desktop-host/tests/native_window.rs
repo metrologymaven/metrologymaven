@@ -2337,7 +2337,7 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     hostile_cmp.scan_label = hostile_name;
     let hostile_sum = hostile_cmp.summarize(CompareStage::After, 25.0);
     let hostile_cam = OrbitCamera::from_geometry(st.session().geometry(), ViewPreset::Iso);
-    let hostile_out = build_comparison_share_html(&hostile_cmp, &hostile_sum, &hostile_cam);
+    let hostile_out = build_comparison_share_html(&hostile_cmp, &hostile_sum, &hostile_cam).expect("hostile html");
     let body = &hostile_out.html;
     assert!(!body.contains("<img src=x onerror"), "hostile HTML tags must NEVER appear unescaped in exported 3D HTML");
     assert!(!body.contains("</script><img"), "script closing tag must NEVER break out of embedded JSON <script> block");
@@ -2648,7 +2648,8 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         &sample_cmp,
         &before_sum,
         &OrbitCamera::from_bounds(sample_cmp.bbox_min, sample_cmp.bbox_max, ViewPreset::Iso),
-    );
+    )
+    .expect("before html");
     assert!(before_html.html.contains("NOT LINED UP YET"), "Before export starts with NOT LINED UP YET");
     assert!(before_html.html.contains("counts is-hidden"), "Before export hides After counts initially");
     assert!(before_html.html.contains("scale is-hidden"), "Before export hides After scale initially");
@@ -2662,7 +2663,8 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         &partial_cmp,
         &partial_sum,
         &OrbitCamera::from_bounds(partial_cmp.bbox_min, partial_cmp.bbox_max, ViewPreset::Iso),
-    );
+    )
+    .expect("partial html");
     assert!(partial_html.html.contains("PARTIAL COVERAGE"));
     assert!(partial_html.html.contains("PARTIAL SCAN"));
     assert!(partial_html.html.contains("\"partialScan\":true"));
@@ -2763,16 +2765,49 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     )
     .expect("import thin rod");
     assert!(thin_geom.triangles_m.len() > MAX_SHARE_TRIS);
-    let thin_html = build_single_share_html(&thin_geom, &OrbitCamera::from_geometry(&thin_geom, ViewPreset::Iso), None);
+    let thin_html = build_single_share_html(&thin_geom, &OrbitCamera::from_geometry(&thin_geom, ViewPreset::Iso), None)
+        .expect("axis-aligned thin rod html");
     assert!(
         thin_html.exported_tris > 100 && thin_html.exported_tris <= MAX_SHARE_TRIS,
-        "anisotropic simplification MUST preserve thin 1000x5x5 rod geometry (got {} tris of {})!",
+        "PCA-OBB simplification MUST preserve thin 1000x5x5 rod geometry (got {} tris of {})!",
         thin_html.exported_tris,
         thin_html.total_tris
     );
     assert!(
         thin_html.html.contains("Simplified display proxy:"),
         "single-part simplified HTML MUST disclose proxy triangle count"
+    );
+
+    // 7b2. 45-degree rotated thin 1000x5x5 mm rod (>24,000 tris) MUST ALSO produce a watertight
+    //      0-nonmanifold-edge proxy (verifying PCA-OBB orientation invariance)!
+    let cos45 = std::f64::consts::FRAC_1_SQRT_2;
+    let mut rot_obj = String::with_capacity(thin_obj.len());
+    for line in thin_obj.lines() {
+        if let Some(rest) = line.strip_prefix("v ") {
+            let parts: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse::<f64>().ok()).collect();
+            let (x, y, z) = (parts[0], parts[1], parts[2]);
+            let rx = x * cos45 - y * cos45;
+            let ry = x * cos45 + y * cos45;
+            rot_obj.push_str(&format!("v {rx:.6} {ry:.6} {z:.6}\n"));
+        } else {
+            rot_obj.push_str(line);
+            rot_obj.push('\n');
+        }
+    }
+    let rot_geom = import_geometry_bytes_with_explicit_unit(
+        "thin_rod_rot45.obj",
+        Path::new("thin_rod_rot45.obj"),
+        rot_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("import rotated thin rod");
+    assert!(rot_geom.triangles_m.len() > MAX_SHARE_TRIS);
+    let rot_html = build_single_share_html(&rot_geom, &OrbitCamera::from_geometry(&rot_geom, ViewPreset::Iso), None)
+        .expect("45-deg rotated thin rod MUST simplify cleanly to watertight 0-nonmanifold proxy!");
+    assert!(
+        rot_html.exported_tris > 15_000 && rot_html.exported_tris <= MAX_SHARE_TRIS,
+        "45-deg rotated 1000x5x5 rod MUST retain full watertight silhouette (got {} tris)!",
+        rot_html.exported_tris
     );
 
     // 7c. 9,999-point view-only cloud MUST stride evenly across the full file (div_ceil), NOT truncate at 5,000!
@@ -2788,7 +2823,8 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
     )
     .expect("import 9999 cloud");
     let cloud_html =
-        build_single_share_html(&cloud9999_geom, &OrbitCamera::from_geometry(&cloud9999_geom, ViewPreset::Iso), None);
+        build_single_share_html(&cloud9999_geom, &OrbitCamera::from_geometry(&cloud9999_geom, ViewPreset::Iso), None)
+            .expect("9999 cloud html");
     assert_eq!(cloud_html.exported_pts, 5_000);
     assert!(
         cloud_html.html.contains(",9999,\"view\""),
@@ -2816,9 +2852,12 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         "CaptureScreenshot MUST refuse to overwrite an active dropped scan file!"
     );
 
-    // 7e. Exact center-pixel Z-buffer occlusion, hole-wall worstIdx exemption, near-plane clipping & probe clear!
+    // 7e. Exact Math.floor Z-buffer + 16x16 tiled floating-point ray occlusion, hole-wall worstIdx
+    //     exemption, near-plane clipping & probe clear!
+    assert!(before_html.html.contains("var ix=Math.floor(pp[0]),iy=Math.floor(pp[1]);"));
     assert!(before_html.html.contains("if(!isWorst&&D.tris.length){"));
     assert!(before_html.html.contains("if(pp[2]>zbuf[iy*rw+ix]+zBias)continue;"));
+    assert!(before_html.html.contains("if(tdep+zBias<pp[2]){occ=true;break;}"));
     assert!(before_html.html.contains("function clipTriNear("));
     assert!(before_html.html.contains("probeL.textContent=activeHint()"));
     assert!(partial_sum.sub_text.starts_with("Partial scan · "), "sub_text: {}", partial_sum.sub_text);

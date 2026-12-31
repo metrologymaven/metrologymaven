@@ -22,6 +22,7 @@
 use crate::compare::{
     classify_deviation, signed_dev_srgb, CompareStage, ComparisonSummary, DevZone, ScanComparison, VerdictKind,
 };
+use crate::error::DesktopError;
 use crate::ingest::ImportedGeometry;
 use crate::window::OrbitCamera;
 use fid_canon::digest_bytes;
@@ -111,42 +112,190 @@ fn tri_normal(t: &[[f64; 3]; 3]) -> [f64; 3] {
     }
 }
 
-/// Deterministic Rossignac-Borrel 3D vertex-grid clustering simplification for CAD meshes exceeding
-/// `max_tris`. Keeps the simplified surface watertight and hole-free (never stride-drops whole
-/// triangles like Swiss cheese!).
-fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) -> Vec<[[f64; 3]; 3]> {
-    if triangles_m.len() <= max_tris {
-        return triangles_m.to_vec();
+/// Computes an orthonormal 3×3 principal-axis basis (PCA / OBB frame) from mesh vertices via
+/// deterministic 3×3 symmetric Jacobi rotations so clustering is invariant to 3D part orientation
+/// (preventing 45°-rotated thin rods from collapsing their cross-section).
+fn principal_axes_obb(triangles_m: &[[[f64; 3]; 3]]) -> [[f64; 3]; 3] {
+    let mut mean = [0.0_f64; 3];
+    let mut count = 0u64;
+    for t in triangles_m {
+        for &v in t {
+            if v.iter().all(|c| c.is_finite()) {
+                mean[0] += v[0];
+                mean[1] += v[1];
+                mean[2] += v[2];
+                count += 1;
+            }
+        }
     }
+    if count == 0 {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    let inv = 1.0 / (count as f64);
+    mean[0] *= inv;
+    mean[1] *= inv;
+    mean[2] *= inv;
+
+    let mut a = [[0.0_f64; 3]; 3];
+    for t in triangles_m {
+        for &v in t {
+            if v.iter().all(|c| c.is_finite()) {
+                let d = [v[0] - mean[0], v[1] - mean[1], v[2] - mean[2]];
+                for r in 0..3 {
+                    for c in 0..3 {
+                        a[r][c] += d[r] * d[c];
+                    }
+                }
+            }
+        }
+    }
+    let mut vmat = [[1.0_f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..24 {
+        let mut p = 0usize;
+        let mut q = 1usize;
+        let mut max_off = a[0][1].abs();
+        if a[0][2].abs() > max_off {
+            max_off = a[0][2].abs();
+            p = 0;
+            q = 2;
+        }
+        if a[1][2].abs() > max_off {
+            max_off = a[1][2].abs();
+            p = 1;
+            q = 2;
+        }
+        if max_off <= 1e-24 {
+            break;
+        }
+        let app = a[p][p];
+        let aqq = a[q][q];
+        let apq = a[p][q];
+        let tau = (aqq - app) / (2.0 * apq);
+        let t_val =
+            if tau >= 0.0 { 1.0 / (tau + (1.0 + tau * tau).sqrt()) } else { -1.0 / (-tau + (1.0 + tau * tau).sqrt()) };
+        let c = 1.0 / (1.0 + t_val * t_val).sqrt();
+        let s = t_val * c;
+        let r = 3 - p - q;
+        let arp = a[r][p];
+        let arq = a[r][q];
+        a[p][p] = app - t_val * apq;
+        a[q][q] = aqq + t_val * apq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+        a[r][p] = c * arp - s * arq;
+        a[p][r] = a[r][p];
+        a[r][q] = s * arp + c * arq;
+        a[q][r] = a[r][q];
+        for row in &mut vmat {
+            let vp = row[p];
+            let vq = row[q];
+            row[p] = c * vp - s * vq;
+            row[q] = s * vp + c * vq;
+        }
+    }
+    let mut axes = [[0.0_f64; 3]; 3];
+    for (col, axis) in axes.iter_mut().enumerate() {
+        let len = (vmat[0][col].powi(2) + vmat[1][col].powi(2) + vmat[2][col].powi(2)).sqrt();
+        if len.is_finite() && len > 1e-12 {
+            *axis = [vmat[0][col] / len, vmat[1][col] / len, vmat[2][col] / len];
+        } else {
+            *axis =
+                [if col == 0 { 1.0 } else { 0.0 }, if col == 1 { 1.0 } else { 0.0 }, if col == 2 { 1.0 } else { 0.0 }];
+        }
+    }
+    axes
+}
+
+fn count_edge_defects<K: Ord + Copy>(tris: &[[K; 3]]) -> (usize, usize) {
+    let mut edges: BTreeMap<(K, K), u32> = BTreeMap::new();
+    for &[a, b, c] in tris {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u <= v { (u, v) } else { (v, u) };
+            *edges.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut boundary = 0usize;
+    let mut nonmanifold = 0usize;
+    for cnt in edges.into_values() {
+        if cnt == 1 {
+            boundary += 1;
+        } else if cnt > 2 {
+            nonmanifold += 1;
+        }
+    }
+    (boundary, nonmanifold)
+}
+
+fn input_mesh_is_closed_manifold(triangles_m: &[[[f64; 3]; 3]]) -> bool {
+    let q = |v: [f64; 3]| -> [i64; 3] {
+        [(v[0] * 1.0e9).round() as i64, (v[1] * 1.0e9).round() as i64, (v[2] * 1.0e9).round() as i64]
+    };
+    let mut key_tris = Vec::with_capacity(triangles_m.len());
+    for t in triangles_m {
+        let a = q(t[0]);
+        let b = q(t[1]);
+        let c = q(t[2]);
+        if a != b && b != c && c != a {
+            key_tris.push([a, b, c]);
+        }
+    }
+    if key_tris.is_empty() {
+        return false;
+    }
+    let (boundary, nonmanifold) = count_edge_defects(&key_tris);
+    boundary == 0 && nonmanifold == 0
+}
+
+/// Deterministic PCA-OBB Rossignac-Borrel 3D vertex-grid clustering simplification for CAD meshes
+/// exceeding `max_tris`. Quantizes in principal-axis OBB coordinates (invariant to 3D rotation)
+/// and validates manifold/watertight topology, failing closed rather than emitting broken geometry.
+fn simplify_triangles_for_share(
+    triangles_m: &[[[f64; 3]; 3]],
+    max_tris: usize,
+) -> Result<Vec<[[f64; 3]; 3]>, DesktopError> {
+    if triangles_m.len() <= max_tris {
+        return Ok(triangles_m.to_vec());
+    }
+    let input_closed = input_mesh_is_closed_manifold(triangles_m);
+    let axes = principal_axes_obb(triangles_m);
+    let proj = |p: [f64; 3]| -> [f64; 3] {
+        [
+            p[0] * axes[0][0] + p[1] * axes[0][1] + p[2] * axes[0][2],
+            p[0] * axes[1][0] + p[1] * axes[1][1] + p[2] * axes[1][2],
+            p[0] * axes[2][0] + p[1] * axes[2][1] + p[2] * axes[2][2],
+        ]
+    };
+
     let mut bmin = [f64::INFINITY; 3];
     let mut bmax = [f64::NEG_INFINITY; 3];
     for t in triangles_m {
-        for v in t {
-            for k in 0..3 {
-                if v[k].is_finite() {
-                    if v[k] < bmin[k] {
-                        bmin[k] = v[k];
+        for &v in t {
+            if v.iter().all(|c| c.is_finite()) {
+                let pv = proj(v);
+                for k in 0..3 {
+                    if pv[k] < bmin[k] {
+                        bmin[k] = pv[k];
                     }
-                    if v[k] > bmax[k] {
-                        bmax[k] = v[k];
+                    if pv[k] > bmax[k] {
+                        bmax[k] = pv[k];
                     }
                 }
             }
         }
     }
     if !bmin.iter().chain(&bmax).all(|v| v.is_finite()) {
-        return Vec::new();
+        return Err(DesktopError::Metrology("CAD mesh contains non-finite coordinates".to_string()));
     }
     let spans = [(bmax[0] - bmin[0]).max(1e-12), (bmax[1] - bmin[1]).max(1e-12), (bmax[2] - bmin[2]).max(1e-12)];
 
-    // Step down anisotropic per-axis grid density until the clustered, hole-free mesh fits cleanly
-    // inside `max_tris`. Per-axis scaling prevents thin high-aspect-ratio parts (e.g. 1000×5×5 mm)
-    // from collapsing their thin cross-section to zero triangles!
-    for grid in [96_i32, 72, 56, 44, 34, 26, 20, 14, 10, 6] {
+    for grid in [96_i32, 72, 56, 44, 40, 34, 26, 20, 14, 10, 6] {
         let scales = [f64::from(grid) / spans[0], f64::from(grid) / spans[1], f64::from(grid) / spans[2]];
         let quant = |p: [f64; 3]| -> (i32, i32, i32) {
+            let pv = proj(p);
             let q = |axis: usize| -> i32 {
-                let v = ((p[axis] - bmin[axis]) * scales[axis]).floor();
+                // Round (never floor) so vertices on the OBB boundary `1.0 ± 1e-15` after PCA
+                // rotation always snap cleanly to the same `0` or `grid` plane without tearing!
+                let v = ((pv[axis] - bmin[axis]) * scales[axis]).round();
                 if v.is_finite() {
                     v.clamp(0.0, f64::from(grid)) as i32
                 } else {
@@ -176,6 +325,7 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
         }
 
         let mut seen: BTreeSet<[(i32, i32, i32); 3]> = BTreeSet::new();
+        let mut key_tris: Vec<[(i32, i32, i32); 3]> = Vec::new();
         let mut out: Vec<[[f64; 3]; 3]> = Vec::new();
         let mut exceeded = false;
         for t in triangles_m {
@@ -185,7 +335,6 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
             if k0 == k1 || k1 == k2 || k2 == k0 {
                 continue;
             }
-            // Canonicalize cyclic rotation so winding is preserved while exact duplicates collapse.
             let canon = if k0 <= k1 && k0 <= k2 {
                 [k0, k1, k2]
             } else if k1 <= k0 && k1 <= k2 {
@@ -197,6 +346,7 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
                 continue;
             }
             if let (Some(&c0), Some(&c1), Some(&c2)) = (centroids.get(&k0), centroids.get(&k1), centroids.get(&k2)) {
+                key_tris.push([k0, k1, k2]);
                 out.push([c0, c1, c2]);
                 if out.len() > max_tris {
                     exceeded = true;
@@ -204,21 +354,27 @@ fn simplify_triangles_for_share(triangles_m: &[[[f64; 3]; 3]], max_tris: usize) 
                 }
             }
         }
-        if !exceeded && !out.is_empty() {
-            return out;
+        if exceeded || out.is_empty() {
+            continue;
+        }
+        let (boundary, nonmanifold) = count_edge_defects(&key_tris);
+        if nonmanifold == 0 && (!input_closed || boundary == 0) {
+            return Ok(out);
         }
     }
-    // Guaranteed non-empty fallback for pathological meshes: evenly strided subset capped at max_tris.
-    let stride = triangles_m.len().div_ceil(max_tris).max(1);
-    triangles_m.iter().step_by(stride).take(max_tris).copied().collect()
+
+    Err(DesktopError::Metrology(format!(
+        "CAD mesh ({} tris) exceeds the standalone offline 3D HTML limit ({max_tris} tris) and could not be simplified without topology defects — save a PNG screenshot (S) or simplify the CAD mesh before HTML sharing",
+        triangles_m.len()
+    )))
 }
 
-fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> (String, usize) {
+fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> Result<(String, usize), DesktopError> {
     let total = triangles_m.len();
     if total == 0 {
-        return ("[]".to_string(), 0);
+        return Ok(("[]".to_string(), 0));
     }
-    let simplified = simplify_triangles_for_share(triangles_m, MAX_SHARE_TRIS);
+    let simplified = simplify_triangles_for_share(triangles_m, MAX_SHARE_TRIS)?;
     let mut out = String::with_capacity(simplified.len().saturating_mul(64).min(2_000_000));
     out.push('[');
     let mut count = 0usize;
@@ -249,7 +405,7 @@ fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> (S
         count += 1;
     }
     out.push(']');
-    (out, count)
+    Ok((out, count))
 }
 
 fn verdict_badge_class(verdict: VerdictKind) -> &'static str {
@@ -270,14 +426,14 @@ pub fn build_comparison_share_html(
     cmp: &ScanComparison,
     summary: &ComparisonSummary,
     camera: &OrbitCamera,
-) -> ShareHtmlOutput {
+) -> Result<ShareHtmlOutput, DesktopError> {
     let after_sum = cmp.summarize(CompareStage::After, summary.tol_um);
     let before_sum = cmp.summarize(CompareStage::Before, summary.tol_um);
 
     let title = if cmp.is_sample { cmp.cad_label.clone() } else { format!("{} vs {}", cmp.cad_label, cmp.scan_label) };
     let tol_mm = summary.tol_um * 1.0e-3;
     let total_tris = cmp.cad_triangles_m.len();
-    let (tris_json, exported_tris) = encode_triangles_json(&cmp.cad_triangles_m, [144, 154, 168]);
+    let (tris_json, exported_tris) = encode_triangles_json(&cmp.cad_triangles_m, [144, 154, 168])?;
 
     let total_pts = cmp.points.len();
     let stride_pts = total_pts.div_ceil(MAX_SHARE_PTS).max(1);
@@ -473,7 +629,7 @@ pub fn build_comparison_share_html(
         &payload,
     );
     let html_digest = Digest::from_bytes(digest_bytes(html.as_bytes()).0);
-    ShareHtmlOutput { html, html_digest, exported_tris, total_tris, exported_pts, total_pts }
+    Ok(ShareHtmlOutput { html, html_digest, exported_tris, total_tris, exported_pts, total_pts })
 }
 
 /// Builds a self-contained offline interactive 3D HTML viewer for a single View-Only CAD/mesh/cloud file.
@@ -481,9 +637,9 @@ pub fn build_single_share_html(
     geom: &ImportedGeometry,
     camera: &OrbitCamera,
     inspect_summary: Option<&str>,
-) -> ShareHtmlOutput {
+) -> Result<ShareHtmlOutput, DesktopError> {
     let total_tris = geom.triangles_m.len();
-    let (tris_json, exported_tris) = encode_triangles_json(&geom.triangles_m, [144, 154, 168]);
+    let (tris_json, exported_tris) = encode_triangles_json(&geom.triangles_m, [144, 154, 168])?;
 
     let total_pts = geom.points_m.len();
     let stride_pts = total_pts.div_ceil(MAX_SHARE_PTS).max(1);
@@ -570,7 +726,7 @@ pub fn build_single_share_html(
         &payload,
     );
     let html_digest = Digest::from_bytes(digest_bytes(html.as_bytes()).0);
-    ShareHtmlOutput { html, html_digest, exported_tris, total_tris, exported_pts, total_pts }
+    Ok(ShareHtmlOutput { html, html_digest, exported_tris, total_tris, exported_pts, total_pts })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -746,16 +902,30 @@ function draw(){{
     if(res.length===3)return[[res[0],res[1],res[2]]];
     return[[res[0],res[1],res[2]],[res[0],res[2],res[3]]];
   }}
+  var TILES=16,tileBins=new Array(TILES*TILES);
   function rasterTri(p0,p1,p2,cr,cg,cb){{
-    var minX=Math.max(0,Math.floor(Math.min(p0[0],p1[0],p2[0])));
-    var maxX=Math.min(rw-1,Math.ceil(Math.max(p0[0],p1[0],p2[0])));
-    var minY=Math.max(0,Math.floor(Math.min(p0[1],p1[1],p2[1])));
-    var maxY=Math.min(rh-1,Math.ceil(Math.max(p0[1],p1[1],p2[1])));
+    var fminX=Math.min(p0[0],p1[0],p2[0]),fmaxX=Math.max(p0[0],p1[0],p2[0]);
+    var fminY=Math.min(p0[1],p1[1],p2[1]),fmaxY=Math.max(p0[1],p1[1],p2[1]);
+    var minX=Math.max(0,Math.floor(fminX));
+    var maxX=Math.min(rw-1,Math.ceil(fmaxX));
+    var minY=Math.max(0,Math.floor(fminY));
+    var maxY=Math.min(rh-1,Math.ceil(fmaxY));
     if(minX>maxX||minY>maxY)return;
     var x0=p0[0],y0=p0[1],x1=p1[0],y1=p1[1],x2=p2[0],y2=p2[1];
     var area=(x1-x0)*(y2-y0)-(y1-y0)*(x2-x0);
     if(Math.abs(area)<1e-6)return;
     var invA=1/area,iz0=1/p0[2],iz1=1/p1[2],iz2=1/p2[2];
+    var entry=[x0,y0,iz0,x1,y1,iz1,x2,y2,iz2,invA,fminX,fmaxX,fminY,fmaxY];
+    var tx0=Math.max(0,Math.min(TILES-1,Math.floor(fminX*TILES/rw)));
+    var tx1=Math.max(0,Math.min(TILES-1,Math.floor(fmaxX*TILES/rw)));
+    var ty0=Math.max(0,Math.min(TILES-1,Math.floor(fminY*TILES/rh)));
+    var ty1=Math.max(0,Math.min(TILES-1,Math.floor(fmaxY*TILES/rh)));
+    for(var ty=ty0;ty<=ty1;ty++){{
+      for(var tx=tx0;tx<=tx1;tx++){{
+        var ti=ty*TILES+tx;
+        if(!tileBins[ti])tileBins[ti]=[entry];else tileBins[ti].push(entry);
+      }}
+    }}
     for(var py=minY;py<=maxY;py++){{
       var y=py+0.5,rowOff=py*rw;
       for(var px=minX;px<=maxX;px++){{
@@ -812,10 +982,28 @@ function draw(){{
       }}
     }}
     var pp=pr(x,y,z);if(!pp)continue;
-    var ix=Math.round(pp[0]),iy=Math.round(pp[1]);
+    var ix=Math.floor(pp[0]),iy=Math.floor(pp[1]);
     if(ix<0||iy<0||ix>=rw||iy>=rh)continue;
     if(!isWorst&&D.tris.length){{
       if(pp[2]>zbuf[iy*rw+ix]+zBias)continue;
+      var tx=Math.max(0,Math.min(TILES-1,Math.floor(pp[0]*TILES/rw)));
+      var ty=Math.max(0,Math.min(TILES-1,Math.floor(pp[1]*TILES/rh)));
+      var bin=tileBins[ty*TILES+tx];
+      if(bin){{
+        var sx=pp[0],sy=pp[1],occ=false;
+        for(var b=0;b<bin.length;b++){{
+          var q=bin[b];
+          if(sx<q[10]||sx>q[11]||sy<q[12]||sy>q[13])continue;
+          var bw0=((q[3]-sx)*(q[7]-sy)-(q[4]-sy)*(q[6]-sx))*q[9];
+          var bw1=((q[6]-sx)*(q[1]-sy)-(q[7]-sy)*(q[0]-sx))*q[9];
+          var bw2=1-bw0-bw1;
+          if(bw0>=-1e-6&&bw1>=-1e-6&&bw2>=-1e-6){{
+            var tdep=1/(bw0*q[2]+bw1*q[5]+bw2*q[8]);
+            if(tdep+zBias<pp[2]){{occ=true;break;}}
+          }}
+        }}
+        if(occ)continue;
+      }}
     }}
     var isOut=stage==='after'&&(pt[11]==='over'||pt[11]==='under');
     var col=stage==='before'?'rgb(166,178,192)':('rgb('+pt[6]+','+pt[7]+','+pt[8]+')');
