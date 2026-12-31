@@ -1111,10 +1111,13 @@ dependencies = [
 name = "fid-desktop-host"
 version = "0.0.1"
 dependencies = [
+ "fid-align-solve",
  "fid-canon",
  "fid-capture",
  "fid-fit",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-nurbs",
  "fid-geo-types",
  "fid-gps",
@@ -1126,6 +1129,7 @@ dependencies = [
  "fid-io-pmi",
  "fid-io-reg",
  "fid-io-step",
+ "fid-kci",
  "fid-kdec",
  "fid-kunc",
  "fid-num",
@@ -1133,6 +1137,7 @@ dependencies = [
  "fid-pmi-plan",
  "fid-render",
  "fid-render-oracle",
+ "fid-scan-cmp",
  "fid-shell",
  "fid-store",
  "fid-types",

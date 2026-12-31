@@ -9,6 +9,9 @@
 
 #![forbid(unsafe_code)]
 
+use crate::compare::{
+    classify_deviation, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb, CompareStage, DevZone, ScanComparison,
+};
 use crate::error::DesktopError;
 use crate::ingest::{GeometryFormat, ImportedGeometry};
 use fid_canon::digest_bytes;
@@ -148,6 +151,14 @@ fn view_camera_hash(view: &ViewState) -> u64 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CompareSceneCacheKey {
+    after_field_digest: Digest,
+    stage: CompareStage,
+    tol_um_bits: u64,
+    ui_scale: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RenderFrameKey {
     scene_digest: Digest,
     camera_hash: u64,
@@ -174,6 +185,7 @@ pub struct DesktopViewportHost {
     renderer_probed: bool,
     renderer_force_software: bool,
     cached_scene: Option<(SceneCacheKey, Scene, Digest)>,
+    cached_compare_scene: Option<(CompareSceneCacheKey, Scene, Digest)>,
     cached_frame: Option<(RenderFrameKey, ViewportRenderOutput, Option<RenderInfo>)>,
     last_render_size: Option<(u32, u32)>,
     streaming_epoch: u64,
@@ -198,6 +210,7 @@ impl DesktopViewportHost {
             renderer_probed: false,
             renderer_force_software: false,
             cached_scene: None,
+            cached_compare_scene: None,
             cached_frame: None,
             last_render_size: None,
             streaming_epoch: 1,
@@ -227,6 +240,7 @@ impl DesktopViewportHost {
     /// persistent GPU [`Renderer`] and `SharedGpuContext` intact.
     pub fn invalidate_geometry(&mut self) {
         self.cached_scene = None;
+        self.cached_compare_scene = None;
         self.cached_frame = None;
         self.viewport_registry.clear_device(DEFAULT_VIEWPORT);
         self.streaming_epoch = self.streaming_epoch.saturating_add(1);
@@ -391,6 +405,144 @@ impl DesktopViewportHost {
             self.last_render_size = Some((width, height));
         }
         self.record_render_info(gpu_snapshot, geom, fallback_tri_displayed, fallback_pts_displayed);
+
+        const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
+        let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
+        let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
+        let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        Ok(LiveFrame {
+            backend,
+            width,
+            height,
+            rgba,
+            non_bg_pixels,
+            coverage_pct,
+            frame_digest,
+            scene_digest,
+            elapsed_ms,
+        })
+    }
+
+    /// Renders a live Scan-to-CAD [`ScanComparison`] scene using linear-RGB signed deviation
+    /// point colors (in `After` stage) or neutral points (in `Before` raw pose), caching the
+    /// built presentation [`Scene`] across camera orbits and zooms.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_comparison_live_view(
+        &mut self,
+        cmp: &ScanComparison,
+        stage: CompareStage,
+        tol_um: f64,
+        ui_scale: u16,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+    ) -> Result<LiveFrame, DesktopError> {
+        let width = view.viewport.width_px;
+        let height = view.viewport.height_px;
+        validate_viewport_bounds(width, height)?;
+        let scale = ui_scale.clamp(1, 3);
+
+        let key = CompareSceneCacheKey {
+            after_field_digest: cmp.after_field_digest,
+            stage,
+            tol_um_bits: norm_f64_bits(tol_um),
+            ui_scale: scale,
+        };
+        if self.cached_compare_scene.as_ref().is_some_and(|(k, _, _)| *k != key) {
+            self.cached_compare_scene = None;
+        }
+        if self.cached_compare_scene.is_none() {
+            let scene = build_comparison_scene_scaled(cmp, stage, tol_um, scale);
+            let digest = scene.digest();
+            self.scene_builds = self.scene_builds.saturating_add(1);
+            self.cached_compare_scene = Some((key, scene, digest));
+        }
+
+        let t0 = Instant::now();
+        self.ensure_renderer_probed(force_software)?;
+
+        let Some((_, scene, scene_digest)) = self.cached_compare_scene.as_ref() else {
+            return Err(DesktopError::Render("cached comparison scene missing".to_string()));
+        };
+        let scene_digest = *scene_digest;
+        let fallback_tri_displayed: u64 = scene
+            .meshes
+            .iter()
+            .filter(|m| opacity(view, m.entity) > 0.0)
+            .map(|m| u64::try_from(m.triangles.len()).unwrap_or(u64::MAX))
+            .sum();
+        let fallback_pts_displayed: u64 = scene
+            .points
+            .iter()
+            .filter(|(entity, _)| opacity(view, *entity) > 0.0)
+            .map(|(_, sprites)| u64::try_from(sprites.len()).unwrap_or(u64::MAX))
+            .sum();
+        let size = [width, height];
+        let effects =
+            RenderEffects { ssao: if ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
+        let opts = Options { force_software, read_ids: false, ..Options::default() };
+
+        let (backend, rgba, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
+            Some(renderer) => match renderer.render_with_effects(scene, view, size, opts, effects) {
+                Ok(img) => {
+                    let frame_stats = renderer.last_frame_stats();
+                    let snap = Some((
+                        renderer.render_profile().clone(),
+                        renderer.budgets(),
+                        img.stats.tri_displayed,
+                        frame_stats.points.displayed,
+                    ));
+                    ("fid-render(wgpu)".to_string(), img.rgba, img.manifest.image_sha256, snap)
+                }
+                Err(HeadlessError::MeshTooLarge) => {
+                    let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                    let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
+                    let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
+                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba, frame_digest, None)
+                }
+                Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
+            },
+            None => {
+                let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
+                let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
+                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba, frame_digest, None)
+            }
+        };
+
+        self.metrics.render_3d_passes = self.metrics.render_3d_passes.saturating_add(1);
+        if self.last_render_size != Some((width, height)) {
+            self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
+            self.last_render_size = Some((width, height));
+        }
+        let tri_total = u64::try_from(cmp.cad_triangles_m.len()).unwrap_or(u64::MAX);
+        let pt_total = u64::try_from(cmp.points.len()).unwrap_or(u64::MAX);
+        let (profile, budgets, tri_disp, pt_disp) = match gpu_snapshot {
+            Some((mut profile, budgets, td, pd)) => {
+                profile.point_raster = PointRasterPath::Sprites;
+                profile.transparency = TransparencyPath::Peel;
+                (profile, budgets, td, pd)
+            }
+            None => (
+                RenderProfile {
+                    tier: CapabilityTier::T3,
+                    backend: RenderBackend::Software,
+                    adapter: "fid-render-oracle-cpu".to_string(),
+                    driver: "deterministic-software".to_string(),
+                    point_raster: PointRasterPath::Sprites,
+                    transparency: TransparencyPath::Sorted,
+                },
+                RenderBudgets::for_tier(CapabilityTier::T3, 0),
+                fallback_tri_displayed,
+                fallback_pts_displayed,
+            ),
+        };
+        let mut stats = FrameStats::default();
+        stats.add_triangles(tri_disp, tri_total.max(tri_disp));
+        stats.add_points(pt_disp.min(pt_total), pt_total);
+        let _ = self.viewport_registry.set_ready(DEFAULT_VIEWPORT, RenderInfo::new(&profile, budgets, stats));
 
         const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
         let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
@@ -610,17 +762,87 @@ pub fn build_scene(geom: &ImportedGeometry) -> Scene {
     if !geom.points_m.is_empty() {
         let entity = Uuid::from_bytes([0x4d, 0x4d, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
         let stride = (geom.points_m.len() / 50_000).max(1);
-        let z_half = (0.5 * geom.bbox_max[2] - 0.5 * geom.bbox_min[2]).max(0.5e-9);
+        // Uncompared single files always render in neutral linear-RGB studio slate — never a fake
+        // height rainbow that mimics a deviation color map (`CONSTITUTION C1`).
+        let neutral_colour = srgb8_to_linear([176, 187, 200]);
         let mut sprites = Vec::with_capacity(geom.points_m.len() / stride + 1);
         for (idx, p) in geom.points_m.iter().enumerate().step_by(stride) {
-            let raw_t = if z_half.is_finite() { (0.5 * p[2] - 0.5 * geom.bbox_min[2]) / z_half } else { 0.5 };
-            let t = if raw_t.is_finite() { raw_t.clamp(0.0, 1.0) as f32 } else { 0.5 };
-            let colour = [0.12 + 0.72 * t, 0.68 - 0.35 * (t - 0.5).abs(), 0.85 - 0.65 * t];
             sprites.push(Sprite {
                 id: [2, u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX)],
                 position: *p,
+                colour: neutral_colour,
+                size_px: 5,
+            });
+        }
+        scene.points.push((entity, sprites));
+    }
+
+    scene
+}
+
+/// Builds a `fid-view-state` presentation [`Scene`] for a real `D0` Scan-to-CAD comparison at 1× scale.
+pub fn build_comparison_scene(cmp: &ScanComparison, stage: CompareStage, tol_um: f64) -> Scene {
+    build_comparison_scene_scaled(cmp, stage, tol_um, 1)
+}
+
+/// Builds a `fid-view-state` presentation [`Scene`] for a real `D0` Scan-to-CAD comparison,
+/// scaling point sprite sizes cleanly for HiDPI displays (`ui_scale = 1..=3`).
+pub fn build_comparison_scene_scaled(cmp: &ScanComparison, stage: CompareStage, tol_um: f64, ui_scale: u16) -> Scene {
+    let mut scene = Scene::default();
+    let cad_colour = srgb_to_linear_rgb([0.52, 0.56, 0.62]);
+    let s = ui_scale.clamp(1, 3);
+
+    if !cmp.cad_triangles_m.is_empty() {
+        let mut vertices = Vec::with_capacity(cmp.cad_triangles_m.len() * 3);
+        let mut triangles = Vec::with_capacity(cmp.cad_triangles_m.len());
+        let entity = Uuid::from_bytes([0x4d, 0x4d, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        for (ti, tri) in cmp.cad_triangles_m.iter().enumerate() {
+            let normal = compute_triangle_normal(tri);
+            let base = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+            for p in tri {
+                vertices.push(Vertex::at(*p, normal));
+            }
+            triangles.push(Triangle {
+                id: [1, u32::try_from(ti.saturating_add(1)).unwrap_or(u32::MAX)],
+                corners: [base, base.saturating_add(1), base.saturating_add(2)],
+                colour: cad_colour,
+            });
+        }
+        scene.meshes.push(Mesh {
+            entity,
+            vertices,
+            triangles,
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        });
+    }
+
+    if !cmp.points.is_empty() {
+        let entity = Uuid::from_bytes([0x4d, 0x4d, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+        let neutral_raw = srgb8_to_linear([166, 178, 192]);
+        let unmatched_col = srgb8_to_linear([120, 130, 144]);
+        let mut sprites = Vec::with_capacity(cmp.points.len());
+
+        for (i, pt) in cmp.points.iter().enumerate() {
+            let pos = cmp.display_point_m(i, stage);
+            let (colour, size_px) = match stage {
+                CompareStage::Before => (neutral_raw, 5u16.saturating_mul(s)),
+                CompareStage::After => match pt.after_dev_m {
+                    Some(dev_m) => {
+                        let srgb = signed_dev_srgb(dev_m, tol_um);
+                        let lin = srgb_to_linear_rgb(srgb);
+                        let out = matches!(classify_deviation(dev_m, tol_um), DevZone::Over | DevZone::Under);
+                        (lin, (if out { 9u16 } else { 6u16 }).saturating_mul(s))
+                    }
+                    None => (unmatched_col, 5u16.saturating_mul(s)),
+                },
+            };
+            sprites.push(Sprite {
+                id: [2, u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX)],
+                position: pos,
                 colour,
-                size_px: 3,
+                size_px,
             });
         }
         scene.points.push((entity, sprites));

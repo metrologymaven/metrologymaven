@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::compare::{CompareStage, ScanComparison};
 use crate::error::DesktopError;
 use crate::ingest::{
     demo_aerospace_bracket, import_geometry_file, read_regular_bounded, ImportedGeometry, MAX_IMPORT_BYTES,
@@ -528,6 +529,15 @@ impl DesktopSession {
         self.sync_panels_from_geometry();
     }
 
+    /// Restores a previously captured [`ImportedGeometry`] snapshot (e.g. when cancelling
+    /// a staged two-file confirmation over an existing single-part view).
+    pub fn restore_geometry(&mut self, geometry: ImportedGeometry) {
+        self.geometry = geometry;
+        self.last_inspection = None;
+        self.viewport.invalidate_geometry();
+        self.sync_panels_from_geometry();
+    }
+
     /// Runs the full deterministic `D0` CPU inspection pipeline on the active geometry and
     /// builds + verifies a `fid-pkg` Result Package (`CONSTITUTION C1`).
     pub fn run_inspection(&mut self) -> Result<InspectionOutput, DesktopError> {
@@ -897,6 +907,21 @@ impl DesktopSession {
         force_software: bool,
     ) -> Result<LiveFrame, DesktopError> {
         self.viewport.render_live_view(&self.geometry, view, ssao, force_software)
+    }
+
+    /// Renders a Scan-to-CAD comparison scene with an arbitrary interactive [`ViewState`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_comparison_view(
+        &mut self,
+        cmp: &ScanComparison,
+        stage: CompareStage,
+        tol_um: f64,
+        ui_scale: u16,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+    ) -> Result<LiveFrame, DesktopError> {
+        self.viewport.render_comparison_live_view(cmp, stage, tol_um, ui_scale, view, ssao, force_software)
     }
 
     /// Latest `RenderInfo` snapshot recorded in `fid-view-cmd::ViewportRegistry`.

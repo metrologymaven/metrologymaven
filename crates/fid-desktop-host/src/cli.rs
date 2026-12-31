@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::compare::validate_tol_um;
 use crate::error::DesktopError;
 use crate::ingest::{read_regular_bounded, MAX_IMPORT_BYTES};
 use crate::session::{verify_package_bytes, DesktopSession};
@@ -16,9 +17,10 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-Metrology Maven Native Desktop Studio (fid-desktop, D-070 / D-073 W1-M1)
+Metrology Maven Native Desktop Studio (fid-desktop, D-070 / D-073 Wave 3)
 usage:
-  fid-desktop open [<path> | --input <path> | --demo] [--unit m|mm|in] [--theme light|dark|hc|floor] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--software] [--out-dir <dir>] [--headless-smoke --out <file.png>] [--json]
+  fid-desktop [open] [<cad> [<scan>] | --input <path> | --demo | --sample housing|bracket] [--unit m|mm|in] [--cad-unit m|mm|in] [--scan-unit m|mm|in] [--tol-um <1..5000> | --tol <0.001..5>] [--theme light|dark|hc|floor] [--scale 100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--software] [--out-dir <dir>] [--headless-smoke --out <file.png>] [--json]
+  fid-desktop <path1> [<path2>]  (shorthand for open / 2-file compare)
   fid-desktop info [--json]
   fid-desktop inspect [--input <path> | --demo] --out <dir> [--unit m|mm|in] [--theme light|dark|hc|floor] [--scale 75|100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--json]
   fid-desktop render [--input <path> | --demo] --out <file.png> [--unit m|mm|in] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--json]
@@ -42,8 +44,8 @@ pub fn run_cli(args: &[String]) -> u8 {
 /// Dispatches CLI arguments into `out`, returning a typed [`DesktopError`] on failure.
 pub fn dispatch_cli(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     let Some(cmd) = args.first().map(String::as_str) else {
-        writeln!(out, "{USAGE}")?;
-        return Ok(());
+        // Double-clicking `fid-desktop` or running with zero arguments launches the Studio directly!
+        return cmd_open(&[], out);
     };
     match cmd {
         "-h" | "--help" | "help" => {
@@ -60,8 +62,38 @@ pub fn dispatch_cli(args: &[String], out: &mut dyn Write) -> Result<(), DesktopE
             let stdin = io::stdin();
             run_repl(stdin.lock(), out)
         }
+        other if looks_like_geometry_arg(other) => cmd_open(args, out),
         other => Err(DesktopError::Usage(format!("unknown subcommand '{other}'\n{USAGE}"))),
     }
+}
+
+fn looks_like_geometry_arg(arg: &str) -> bool {
+    if arg.starts_with('-') {
+        return false;
+    }
+    let p = Path::new(arg);
+    if p.is_file() {
+        return true;
+    }
+    matches!(
+        p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref(),
+        Some(
+            "stl"
+                | "obj"
+                | "ply"
+                | "las"
+                | "e57"
+                | "stp"
+                | "step"
+                | "glb"
+                | "gltf"
+                | "off"
+                | "xyz"
+                | "asc"
+                | "pts"
+                | "csv"
+        )
+    )
 }
 
 fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
@@ -69,24 +101,79 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     let mut headless_smoke = false;
     let mut out_png: Option<PathBuf> = None;
     let mut json = false;
+    let mut explicit_demo_or_sample = false;
 
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--demo" => {
-                cfg.input_path = None;
+                explicit_demo_or_sample = true;
+                cfg.use_bracket_demo = false;
                 i += 1;
+            }
+            "--sample" => {
+                explicit_demo_or_sample = true;
+                let raw = next_arg(args, i, "--sample")?;
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    "housing" | "compare" | "stepped_block" => {
+                        cfg.use_bracket_demo = false;
+                    }
+                    "bracket" | "gdt" => {
+                        cfg.use_bracket_demo = true;
+                    }
+                    other => {
+                        return Err(DesktopError::Usage(format!(
+                            "unknown --sample '{other}' (expected housing or bracket)"
+                        )));
+                    }
+                }
+                i += 2;
             }
             "--input" => {
                 cfg.input_path = Some(PathBuf::from(next_arg(args, i, "--input")?));
+                cfg.explicit_roles = true;
+                i += 2;
+            }
+            "--scan" => {
+                cfg.scan_path = Some(PathBuf::from(next_arg(args, i, "--scan")?));
+                cfg.explicit_roles = true;
                 i += 2;
             }
             "--unit" => {
                 cfg.unit = Some(parse_unit(next_arg(args, i, "--unit")?)?);
                 i += 2;
             }
+            "--cad-unit" => {
+                cfg.cad_unit = Some(parse_unit(next_arg(args, i, "--cad-unit")?)?);
+                i += 2;
+            }
+            "--scan-unit" => {
+                cfg.scan_unit = Some(parse_unit(next_arg(args, i, "--scan-unit")?)?);
+                i += 2;
+            }
+            "--tol-um" => {
+                let raw = next_arg(args, i, "--tol-um")?;
+                let v = raw.parse::<f64>().map_err(|_| DesktopError::Usage(format!("invalid --tol-um '{raw}'")))?;
+                cfg.tol_um = validate_tol_um(v)?;
+                i += 2;
+            }
+            "--tol" => {
+                let raw = next_arg(args, i, "--tol")?;
+                let v_mm = raw.parse::<f64>().map_err(|_| DesktopError::Usage(format!("invalid --tol '{raw}'")))?;
+                cfg.tol_um = validate_tol_um(v_mm * 1000.0)?;
+                i += 2;
+            }
             "--theme" => {
                 cfg.theme = parse_theme(next_arg(args, i, "--theme")?)?;
+                i += 2;
+            }
+            "--scale" => {
+                let raw = next_arg(args, i, "--scale")?;
+                let pct: u32 = raw.parse().map_err(|_| DesktopError::Usage(format!("invalid --scale '{raw}'")))?;
+                if !matches!(pct, 100 | 125 | 150 | 175 | 200) {
+                    return Err(DesktopError::Usage("--scale must be one of 100, 125, 150, 175, or 200".to_string()));
+                }
+                cfg.scale_factor = f64::from(pct) / 100.0;
                 i += 2;
             }
             "--view" => {
@@ -129,11 +216,32 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
                 cfg.input_path = Some(PathBuf::from(other));
                 i += 1;
             }
+            other if !other.starts_with('-') && cfg.scan_path.is_none() => {
+                cfg.scan_path = Some(PathBuf::from(other));
+                i += 1;
+            }
             other => return Err(DesktopError::Usage(format!("unknown flag '{other}' for open"))),
         }
     }
 
+    // Fail closed on incomplete or conflicting input flags (never silently substitute the passing sample!).
+    if cfg.scan_path.is_some() && cfg.input_path.is_none() {
+        return Err(DesktopError::Usage(
+            "--scan requires a CAD file (<cad> or --input <path>); refusing to substitute sample data".to_string(),
+        ));
+    }
+    if explicit_demo_or_sample && (cfg.input_path.is_some() || cfg.scan_path.is_some()) {
+        return Err(DesktopError::Usage(
+            "cannot combine --demo/--sample with file path arguments (--input/--scan)".to_string(),
+        ));
+    }
+
+    if cfg.input_path.is_some() && cfg.scan_path.is_some() {
+        cfg.explicit_roles = true;
+    }
+
     if headless_smoke {
+        cfg.require_resolved_units = true;
         let png_path = out_png
             .ok_or_else(|| DesktopError::Usage("open --headless-smoke requires --out <file.png>".to_string()))?;
         let report = run_headless_window_smoke(cfg, &png_path)?;
@@ -147,6 +255,11 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
             obj.insert("gpu_policy_backend".to_string(), CValue::Str(report.gpu_policy_backend));
             obj.insert("gpu_fallback".to_string(), CValue::Bool(report.gpu_fallback));
             obj.insert("capture_policy_allowed".to_string(), CValue::Bool(report.capture_policy_allowed));
+            obj.insert("comparison_active".to_string(), CValue::Bool(report.comparison_active));
+            obj.insert("verdict".to_string(), CValue::Str(report.verdict_badge));
+            if let Some(wmm) = report.worst_dev_mm {
+                obj.insert("worst_dev_mm".to_string(), CValue::Num(wmm));
+            }
             obj.insert(
                 "initial_frame_digest".to_string(),
                 CValue::Str(report.initial_frame_digest.as_str().to_string()),
@@ -164,6 +277,10 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
                 CValue::I64(i64::try_from(report.inspection_characteristics).unwrap_or(0)),
             );
             obj.insert("render_info_recorded".to_string(), CValue::Bool(report.render_info_recorded));
+            obj.insert(
+                "render_3d_passes".to_string(),
+                CValue::I64(i64::try_from(report.render_3d_passes).unwrap_or(0)),
+            );
             obj.insert("screenshot_path".to_string(), CValue::Str(report.screenshot_path.display().to_string()));
             obj.insert("screenshot_digest".to_string(), CValue::Str(report.screenshot_digest.as_str().to_string()));
             obj.insert("width".to_string(), CValue::I64(i64::from(report.width)));
@@ -172,13 +289,13 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         } else {
             writeln!(
                 out,
-                "headless window smoke OK: {} ({}) backend={} orbit_changed={} coverage={:.1}% d0_conforms={} png={}",
+                "headless window smoke OK: {} ({}) verdict={} backend={} orbit_changed={} coverage={:.1}% png={}",
                 report.geometry_label,
                 report.geometry_format,
+                report.verdict_badge,
                 report.backend,
                 report.orbit_changed_pixels,
                 report.coverage_pct,
-                report.inspection_conforms,
                 report.screenshot_path.display()
             )?;
         }
@@ -232,7 +349,7 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         obj.insert(
             "formats".to_string(),
             CValue::Arr(
-                ["stl", "obj", "ply", "las", "e57", "step", "gltf", "off"]
+                ["stl", "obj", "ply", "las", "e57", "step", "gltf", "off", "xyz", "csv"]
                     .into_iter()
                     .map(|s| CValue::Str(s.to_string()))
                     .collect(),
@@ -253,7 +370,7 @@ fn cmd_info(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     } else {
         writeln!(
             out,
-            "fid-desktop {} (D-070 / D-073 W1-M1)\n  window: winit+softbuffer (Win/macOS/Linux)\n  gpu_policy: {} (fallback={})\n  capture_screenshots: {}\n  formats: stl, obj, ply, las, e57, step, gltf, off\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, palette_commands: {}, layout: {}",
+            "fid-desktop {} (D-070 / D-073 Wave 3)\n  window: winit+softbuffer (Win/macOS/Linux)\n  gpu_policy: {} (fallback={})\n  capture_screenshots: {}\n  formats: stl, obj, ply, las, e57, step, gltf, off, xyz, csv\n  themes: light, dark, hc, floor\n  panels: {}, gui_actions: {}, palette_commands: {}, layout: {}",
             env!("CARGO_PKG_VERSION"),
             gpu_sel.backend,
             gpu_sel.fallback,

@@ -10,10 +10,13 @@ publish = false
 
 # Viewer layer (layers.toml): zero app/tool/GPUI/ttf-parser/zbus dependencies (D-070, D-073).
 [dependencies]
+fid-align-solve = { path = "../fid-align-solve" }
 fid-canon = { path = "../fid-canon" }
 fid-capture = { path = "../fid-capture" }
 fid-fit = { path = "../fid-fit" }
+fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gpu-policy = { path = "../fid-gpu-policy" }
@@ -25,6 +28,7 @@ fid-io-mesh = { path = "../fid-io-mesh" }
 fid-io-pmi = { path = "../fid-io-pmi" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-io-step = { path = "../fid-io-step" }
+fid-kci = { path = "../fid-kci" }
 fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
 fid-num = { path = "../fid-num" }
@@ -32,6 +36,7 @@ fid-pkg = { path = "../fid-pkg" }
 fid-pmi-plan = { path = "../fid-pmi-plan" }
 fid-render = { path = "../fid-render" }
 fid-render-oracle = { path = "../fid-render-oracle" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-shell = { path = "../fid-shell" }
 fid-store = { path = "../fid-store" }
 fid-types = { path = "../fid-types" }

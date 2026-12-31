@@ -1,10 +1,9 @@
-//! Metrology Maven native desktop studio host library (`D-070`).
+//! Metrology Maven native desktop studio host library (`D-070`, `D-073` Wave 3).
 //!
-//! Composes `fid-shell` (`DockHost`, `ElementTreePanel`, `ResultsPanel`, `PaletteIndex`/
-//! `CommandPalette`, `ThemeRuntime`, `PackageLockedStatusGuard`, 4 WCAG/APCA themes × 6 UI scales,
-//! built-in layouts, headless panel renderer, `audit-ui` matrix exporter), `DesktopViewportHost`
-//! (`ExternalViewportSurface` + persistent `fid-render` Studio GGX / OKLab SSAO + `fid-render-oracle`
-//! deterministic CPU fallback), multi-format STL/OBJ/PLY/LAS/E57/STEP-AP242-PMI/glTF/GLB/OFF
+//! Composes `fid-shell`, persistent `DesktopViewportHost` (`fid-render` Studio GGX / OKLab SSAO +
+//! `fid-render-oracle` CPU fallback), real `D0` Scan-to-CAD alignment & signed deviation
+//! (`fid-align-solve`, `fid-scan-cmp`, `fid-geo-dist`, `fid-geo-index`), Championship antialiased
+//! Geist HUD (`hud`), multi-format STL/OBJ/PLY/LAS/E57/STEP-AP242-PMI/glTF/GLB/OFF/XYZ/CSV
 //! geometry ingest, deterministic `D0` metrology evaluation (`fid-fit`, `fid-gps`, `fid-num`,
 //! `fid-kdec`, `fid-pmi-plan`), and `fid-pkg` Result Package generation & offline verification.
 //!
@@ -13,24 +12,37 @@
 #![forbid(unsafe_code)]
 
 pub mod cli;
+pub mod compare;
 pub mod error;
+pub mod hud;
 pub mod ingest;
 pub mod session;
 pub mod viewport;
 pub mod window;
 
 pub use cli::{dispatch_cli, run_cli, run_repl};
+pub use compare::{
+    assign_compare_roles, build_stepped_housing_sample, classify_deviation, compare_scan_to_cad,
+    deterministic_sample_indices, is_clipped_by_planes, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb,
+    step_tolerance_um, suggest_matching_units, tol_um_to_m, unit_to_metres, validate_tol_um, CompareStage,
+    ComparisonSummary, DevZone, EvaluatedPoint, ScanComparison, VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS,
+    MAX_TOL_UM, MIN_COMPARE_POINTS, MIN_TOL_UM, TOLERANCE_STEPS_UM,
+};
 pub use error::DesktopError;
+pub use hud::{
+    championship_tokens, paint_championship_hud, pick_compare_point, project_point_3d, ChampionshipTokens,
+    HudClickAction, HudHitbox, HudPaintOutput, HudRenderInput, PendingUnitsView, Rect,
+};
 pub use ingest::{
-    demo_aerospace_bracket, import_geometry_bytes, import_geometry_file, GeometryFormat, ImportedGeometry,
-    MAX_IMPORT_BYTES, MAX_IMPORT_POINTS,
+    demo_aerospace_bracket, import_geometry_bytes, import_geometry_bytes_with_explicit_unit, import_geometry_file,
+    weld_triangles_1nm, GeometryFormat, ImportedGeometry, IndexedMesh, MAX_IMPORT_BYTES, MAX_IMPORT_POINTS,
 };
 pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
 pub use viewport::{
-    build_scene, build_view_state, encode_rgba_png, render_viewport, DesktopViewportHost, LiveFrame, ViewPreset,
-    ViewportRenderConfig, ViewportRenderOutput,
+    build_comparison_scene, build_comparison_scene_scaled, build_scene, build_view_state, encode_rgba_png,
+    render_viewport, DesktopViewportHost, LiveFrame, ViewPreset, ViewportRenderConfig, ViewportRenderOutput,
 };
 pub use window::{
     pack_rgba_to_xrgb, run_headless_window_smoke, run_native_window, OrbitCamera, WindowAction, WindowConfig,
-    WindowRunSummary, WindowSessionState, WindowSmokeReport,
+    WindowRunSummary, WindowSessionState, WindowSmokeReport, WorkerCompletion,
 };
