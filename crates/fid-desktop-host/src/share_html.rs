@@ -9,8 +9,9 @@
 //!   3D Z-section triangle clipping — zero wrong-face painter's sorting artifacts and zero occluded
 //!   scan points bleeding through solid CAD walls.
 //! - **Hole-free CAD proxy simplification**: meshes above `MAX_SHARE_TRIS` are simplified via
-//!   deterministic Rossignac-Borrel 3D vertex clustering (never stride-dropped with Swiss-cheese holes)
-//!   with explicit proxy-count disclosure on both comparison and single-part exports.
+//!   deterministic Garland-Heckbert QEM edge-collapse decimation with strict Link-Condition
+//!   enforcement (preserving manifoldness, watertightness, and connected component count for both
+//!   closed solids and multi-surface open meshes) with explicit proxy disclosure on all exports.
 //! - **Stage-synchronized UI**: `Before / After` toggles synchronize verdict badge, counts, color
 //!   scale, digest, and hover probe cleanly, always deriving `worstIdx` and `After` counts from the
 //!   aligned evaluation even if exported while viewing `Before`.
@@ -469,6 +470,14 @@ fn simplify_triangles_for_share(
         if input_closed_manifold && (nu_buf.len() < 3 || nv_buf.len() < 3 || alive_tris <= 4) {
             continue;
         }
+        // Never collapse a component's final triangle(s) on open meshes (preserves every disconnected surface/strip!).
+        if !input_closed_manifold {
+            let has_surviving_neighbor =
+                vert_tris[u].iter().chain(vert_tris[v].iter()).any(|&ti| tri_alive[ti] && !shared_buf.contains(&ti));
+            if !has_surviving_neighbor {
+                continue;
+            }
+        }
         u_surv_sorted.clear();
         for &ti in &vert_tris[u] {
             if tri_alive[ti] && !shared_buf.contains(&ti) {
@@ -583,7 +592,7 @@ fn simplify_triangles_for_share(
             && out_topo.pinch_vertices == 0
             && out_topo.components == input_topo.components
     } else {
-        out_topo.nonmanifold_edges == 0
+        out_topo.nonmanifold_edges <= input_topo.nonmanifold_edges && out_topo.components == input_topo.components
     };
     if !topo_valid {
         return Err(DesktopError::Metrology(format!(
@@ -600,7 +609,31 @@ fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> Re
         return Ok(("[]".to_string(), 0));
     }
     let simplified = simplify_triangles_for_share(triangles_m, MAX_SHARE_TRIS)?;
-    let mut out = String::with_capacity(simplified.len().saturating_mul(64).min(2_000_000));
+    // Preserve sub-micrometre precision on thin/micro parts so JSON rounding never collapses thin plates!
+    let mut min_span_mm = f64::INFINITY;
+    let mut bmin = [f64::INFINITY; 3];
+    let mut bmax = [f64::NEG_INFINITY; 3];
+    for t in &simplified {
+        for v in t {
+            for k in 0..3 {
+                let mm = finite_mm(v[k]);
+                if mm < bmin[k] {
+                    bmin[k] = mm;
+                }
+                if mm > bmax[k] {
+                    bmax[k] = mm;
+                }
+            }
+        }
+    }
+    for k in 0..3 {
+        let s = bmax[k] - bmin[k];
+        if s.is_finite() && s > 1e-9 && s < min_span_mm {
+            min_span_mm = s;
+        }
+    }
+    let prec: usize = if min_span_mm < 1.0 { 6 } else { 4 };
+    let mut out = String::with_capacity(simplified.len().saturating_mul(68).min(2_400_000));
     out.push('[');
     let mut count = 0usize;
     for t in &simplified {
@@ -610,7 +643,7 @@ fn encode_triangles_json(triangles_m: &[[[f64; 3]; 3]], base_rgb: [u8; 3]) -> Re
         let n = tri_normal(t);
         let _ = write!(
             out,
-            "[{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{}]",
+            "[{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.prec$},{:.3},{:.3},{:.3},{},{},{}]",
             finite_mm(t[0][0]),
             finite_mm(t[0][1]),
             finite_mm(t[0][2]),

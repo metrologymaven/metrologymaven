@@ -2895,6 +2895,53 @@ fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
         );
     }
 
+    // 7b4. Codex Round 5 open-mesh reproducer: 120x100 planar grid (24,000 tris) + 100 separate
+    //      100x0.5 mm open strips (200 tris) = 24,200 tris, 101 components -> ALL 101 components
+    //      MUST survive simplification (never erasing disconnected open surfaces!).
+    let mut open_obj = String::with_capacity(1_200_000);
+    let (gx, gy) = (120usize, 100usize);
+    for iy in 0..=gy {
+        for ix in 0..=gx {
+            open_obj.push_str(&format!("v {:.3} {:.3} 0.000\n", ix as f64, iy as f64));
+        }
+    }
+    let grid_v = |ix: usize, iy: usize| -> usize { 1 + iy * (gx + 1) + ix };
+    for iy in 0..gy {
+        for ix in 0..gx {
+            let a = grid_v(ix, iy);
+            let b = grid_v(ix + 1, iy);
+            let c = grid_v(ix + 1, iy + 1);
+            let d = grid_v(ix, iy + 1);
+            open_obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+        }
+    }
+    let mut next_v = (gx + 1) * (gy + 1) + 1;
+    for s in 0..100usize {
+        let z = 10.0 + (s as f64) * 1.0;
+        open_obj.push_str(&format!(
+            "v 0.000 0.000 {z:.3}\nv 100.000 0.000 {z:.3}\nv 100.000 0.500 {z:.3}\nv 0.000 0.500 {z:.3}\n"
+        ));
+        let (a, b, c, d) = (next_v, next_v + 1, next_v + 2, next_v + 3);
+        open_obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+        next_v += 4;
+    }
+    let open_geom = import_geometry_bytes_with_explicit_unit(
+        "open_grid_plus_100_strips.obj",
+        Path::new("open_grid_plus_100_strips.obj"),
+        open_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("import 101-component open mesh");
+    assert_eq!(open_geom.triangles_m.len(), 24_200);
+    let open_html = build_single_share_html(&open_geom, &OrbitCamera::from_geometry(&open_geom, ViewPreset::Iso), None)
+        .expect("101-component open mesh MUST simplify while preserving all 101 surfaces!");
+    assert_eq!(open_html.exported_tris, MAX_SHARE_TRIS);
+    // Verify the highest floating strip at z=109.0 mm still exists in the exported JSON!
+    assert!(
+        open_html.html.contains("109.0000"),
+        "all 100 separate open strips (including z=109 mm) MUST survive simplification!"
+    );
+
     // 7c. 9,999-point view-only cloud MUST stride evenly across the full file (div_ceil), NOT truncate at 5,000!
     let mut cloud9999 = String::from("X(mm),Y(mm),Z(mm)\n");
     for idx in 0..9_999usize {
