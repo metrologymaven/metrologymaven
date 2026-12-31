@@ -2039,23 +2039,71 @@ struct Out {
     let hasRgb = false;
     let totalPts = 0;
     const box = newF64Box();
+    const axisHeaderRe = /^([xyz])(?:[\s_-]*(?:\(|\[)?(mm|in|inch|inches|m|um|\u00b5m)(?:\)|\])?)?$/i;
+    const auxHeaderRe = /^(?:nx|ny|nz|i|j|k|r|g|b|red|green|blue|intensity)$/i;
+    const normUnit = (raw) => {
+      if (!raw) return null;
+      const u = raw.toLowerCase();
+      if (u === "in" || u === "inch" || u === "inches") return "in";
+      if (u === "mm" || u === "m") return u;
+      return "unsupported:" + u;
+    };
     let sawHeader = false;
+    let headerUnit = null;
+    let fileDelim = null;
+    let expectedCols = null;
     for (let i = 0; i < rawLines.length; i++) {
       const ln = rawLines[i].trim();
-      if (!ln || ln.startsWith("#") || ln.startsWith("//") || ln.startsWith(";")) continue;
-      // Preserve empty columns in comma/semicolon-delimited CSV so `5,,11,42` fails closed instead of shifting or dropping.
-      const parts = /[,;]/.test(ln)
-        ? ln.split(/[,;]/).map((s) => s.trim())
-        : ln.split(/\s+/).filter(Boolean);
-      const has3Nums = parts.length >= 3 && parts[0] && parts[1] && parts[2]
-        && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1])) && Number.isFinite(Number(parts[2]));
-      // Only treat row 1 as a header when it is NOT already 3 valid numbers (so `5e0,5,11` is never skipped as a header).
-      if (!has3Nums && totalPts === 0 && !sawHeader && /[a-zA-Z]/.test(ln) && parts.every((s) => s !== "")) {
-        sawHeader = true;
-        continue;
+      if (!ln || ln.startsWith("#") || ln.startsWith("//")) continue;
+      if (fileDelim === null) {
+        fileDelim = ln.includes(";") ? ";" : ln.includes(",") ? "," : "ws";
+      }
+      if (fileDelim === ";" && ln.includes(",")) {
+        throw new Error(`Malformed point cloud row at line ${i + 1}: mixed comma and semicolon delimiters (use '.' decimals)`);
+      }
+      if (fileDelim === "," && ln.includes(";")) {
+        throw new Error(`Malformed point cloud row at line ${i + 1}: mixed comma and semicolon delimiters`);
+      }
+      if (fileDelim === "ws" && (ln.includes(",") || ln.includes(";"))) {
+        throw new Error(`Malformed point cloud row at line ${i + 1}: inconsistent delimiter in whitespace point cloud`);
+      }
+      const parts = fileDelim === "ws"
+        ? ln.split(/\s+/).filter(Boolean)
+        : ln.split(fileDelim).map((s) => s.trim());
+      const has3Nums = parts.length >= 3 && parts.every((s) => s !== "" && Number.isFinite(Number(s)));
+      // Only skip row 1 as a header when columns 0..2 are strictly ordered X, Y, Z with consistent units.
+      if (!has3Nums && totalPts === 0 && !sawHeader && parts.length >= 3) {
+        const want = ["x", "y", "z"];
+        const units = [];
+        let okHdr = true;
+        for (let c = 0; c < 3; c++) {
+          const m = axisHeaderRe.exec(parts[c]);
+          if (!m || m[1].toLowerCase() !== want[c]) { okHdr = false; break; }
+          units.push(normUnit(m[2]));
+        }
+        if (okHdr) {
+          for (let c = 3; c < parts.length; c++) {
+            if (!auxHeaderRe.test(parts[c])) { okHdr = false; break; }
+          }
+        }
+        if (okHdr) {
+          const anyU = units.some((u) => u !== null);
+          if (anyU && units.some((u) => u === null || u !== units[0] || u.startsWith("unsupported:"))) {
+            throw new Error(`Unsupported or inconsistent coordinate header units at line ${i + 1}`);
+          }
+          headerUnit = units[0] || null;
+          expectedCols = parts.length;
+          sawHeader = true;
+          continue;
+        }
       }
       if (!has3Nums) {
         throw new Error(`Malformed point cloud row at line ${i + 1}: expected numeric X, Y, Z coordinates`);
+      }
+      if (expectedCols === null) {
+        expectedCols = parts.length;
+      } else if (parts.length !== expectedCols) {
+        throw new Error(`Inconsistent column count at line ${i + 1}: expected ${expectedCols} columns, got ${parts.length}`);
       }
       const x = Number(parts[0]), y = Number(parts[1]), z = Number(parts[2]);
       totalPts += 1;
@@ -2116,6 +2164,7 @@ struct Out {
       totalPoints: totalPts,
       displayedPoints: oi / 3,
       sampleWorldPointsF64: sampleWorld,
+      headerUnit,
     }, bInfo);
   }
 
@@ -2189,6 +2238,7 @@ struct Out {
         totalPoints: raw.totalPoints,
         displayedPoints: raw.displayedPoints,
         sampleWorldPointsF64: raw.sampleWorldPointsF64,
+        headerUnit: raw.headerUnit || null,
         bboxMin: raw.bboxMin,
         bboxMax: raw.bboxMax,
         extent: raw.extent,
@@ -4004,6 +4054,14 @@ struct Out {
           }
           const cadUnitSnap = userCadUnit;
           const scanUnitSnap = userScanUnit;
+          if (scanSnap.parsed.headerUnit && scanSnap.parsed.headerUnit !== scanUnitSnap) {
+            showUserCompareFailure(
+              nomSnap,
+              scanSnap,
+              `Scan file header declares ${scanSnap.parsed.headerUnit}, which disagrees with selected ${scanUnitSnap} unit — choose matching units.`
+            );
+            return;
+          }
           if (nomSnap.bytes.byteLength > 512 * 1024) {
             showUserCompareFailure(nomSnap, scanSnap, "CAD mesh exceeds 512 KiB browser WASM compare limit — showing uploaded geometry in visual preview only.");
             return;

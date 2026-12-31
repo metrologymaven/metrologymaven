@@ -557,32 +557,113 @@
     return rows;
   }
 
-  function parseStrictPointCloudRows(text) {
+  const AUX_HEADER_RE = /^(?:nx|ny|nz|i|j|k|r|g|b|red|green|blue|intensity)$/i;
+  const AXIS_HEADER_RE = /^([xyz])(?:[\s_-]*(?:\(|\[)?(mm|in|inch|inches|m|um|\u00b5m)(?:\)|\])?)?$/i;
+
+  function normHeaderUnit(raw) {
+    if (!raw) return null;
+    const u = raw.toLowerCase();
+    if (u === "in" || u === "inch" || u === "inches") return "in";
+    if (u === "mm" || u === "m") return u;
+    return "unsupported:" + u;
+  }
+
+  function parseOrderedXyzHeader(parts, expectedUnit) {
+    if (!Array.isArray(parts) || parts.length < 3) return { isHeader: false };
+    const wantAxes = ["x", "y", "z"];
+    const units = [];
+    for (let c = 0; c < 3; c++) {
+      const m = AXIS_HEADER_RE.exec(parts[c]);
+      if (!m || m[1].toLowerCase() !== wantAxes[c]) return { isHeader: false };
+      units.push(normHeaderUnit(m[2]));
+    }
+    for (let c = 3; c < parts.length; c++) {
+      if (!AUX_HEADER_RE.test(parts[c])) return { isHeader: false };
+    }
+    const anyUnit = units.some((u) => u !== null);
+    if (anyUnit) {
+      if (units.some((u) => u === null || u !== units[0] || u.startsWith("unsupported:"))) {
+        return { isHeader: false, error: "Unsupported or inconsistent coordinate header units." };
+      }
+      if (expectedUnit && units[0] !== expectedUnit) {
+        return {
+          isHeader: false,
+          error: `Header unit (${units[0]}) does not match expected unit (${expectedUnit}).`,
+        };
+      }
+    }
+    return { isHeader: true, headerUnit: units[0] || null };
+  }
+
+  function splitStrictDelimiter(line, delim) {
+    if (delim === ";") {
+      if (line.includes(",")) {
+        return { ok: false, error: "mixed comma and semicolon delimiters (use '.' for decimals)" };
+      }
+      return { ok: true, parts: line.split(";").map((s) => s.trim()) };
+    }
+    if (delim === ",") {
+      if (line.includes(";")) {
+        return { ok: false, error: "mixed comma and semicolon delimiters" };
+      }
+      return { ok: true, parts: line.split(",").map((s) => s.trim()) };
+    }
+    if (line.includes(",") || line.includes(";")) {
+      return { ok: false, error: "inconsistent delimiter in whitespace-separated point cloud" };
+    }
+    return { ok: true, parts: line.split(/\s+/).filter(Boolean) };
+  }
+
+  function parseStrictPointCloudRows(text, minRows, expectedUnit) {
+    const need = typeof minRows === "number" ? minRows : 12;
     const rows = [];
     const lines = String(text || "").split(/\r?\n/);
     let sawHeader = false;
+    let headerUnit = null;
+    let fileDelim = null;
+    let expectedCols = null;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
-      if (!line || line.startsWith("#") || line.startsWith("//") || line.startsWith(";")) continue;
-      const parts = /[,;]/.test(line)
-        ? line.split(/[,;]/).map((s) => s.trim())
-        : line.split(/\s+/).filter(Boolean);
-      const has3Nums = parts.length >= 3 && parts[0] && parts[1] && parts[2]
-        && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1])) && Number.isFinite(Number(parts[2]));
-      // Only treat row 1 as a header when it is NOT already 3 valid numbers (so `5e0,5,11` is never skipped as a header).
-      if (!has3Nums && rows.length === 0 && !sawHeader && /[a-zA-Z]/.test(line) && parts.every((s) => s !== "")) {
-        sawHeader = true;
-        continue;
+      if (!line || line.startsWith("#") || line.startsWith("//")) continue;
+      if (fileDelim === null) {
+        fileDelim = line.includes(";") ? ";" : line.includes(",") ? "," : "ws";
       }
-      if (!has3Nums) {
+      const splitRes = splitStrictDelimiter(line, fileDelim);
+      if (!splitRes.ok) {
+        return { ok: false, error: `Malformed point cloud row at line ${i + 1}: ${splitRes.error}.` };
+      }
+      const parts = splitRes.parts;
+      const allFinite = parts.length >= 3 && parts.every((s) => s !== "" && Number.isFinite(Number(s)));
+      // Only accept an explicit ordered X, Y, Z header with consistent & compatible units on row 1.
+      if (!allFinite && rows.length === 0 && !sawHeader) {
+        const hdr = parseOrderedXyzHeader(parts, expectedUnit || null);
+        if (hdr.error) {
+          return { ok: false, error: `Line ${i + 1}: ${hdr.error}` };
+        }
+        if (hdr.isHeader) {
+          sawHeader = true;
+          headerUnit = hdr.headerUnit;
+          expectedCols = parts.length;
+          continue;
+        }
+      }
+      if (!allFinite) {
         return { ok: false, error: `Malformed point cloud row at line ${i + 1}: expected numeric X, Y, Z coordinates.` };
+      }
+      if (expectedCols === null) {
+        expectedCols = parts.length;
+      } else if (parts.length !== expectedCols) {
+        return {
+          ok: false,
+          error: `Inconsistent column count at line ${i + 1}: expected ${expectedCols} columns, got ${parts.length}.`,
+        };
       }
       rows.push([Number(parts[0]), Number(parts[1]), Number(parts[2])]);
     }
-    if (rows.length < 12) {
-      return { ok: false, error: "Need at least 12 valid numeric X Y Z rows." };
+    if (rows.length < need) {
+      return { ok: false, error: `Need at least ${need} valid numeric X Y Z rows.` };
     }
-    return { ok: true, rows };
+    return { ok: true, rows, headerUnit };
   }
 
   // ---------------------------------------------------------------- Interactive 3D Orbit Canvas
@@ -700,7 +781,31 @@
     originalZipBytes: null,
     originalForm3Csv: null,
     activeZipName: "MM-BRKT-001-result-package.zip",
+    pkgSource: null,
+    pkgVersion: 0,
+    inspectFailed: false,
+    clearVerifyView: null,
     isTampered: false,
+    setActivePackage(spec) {
+      if (!spec || !spec.bytes) {
+        sharedState.activeZipBytes = null;
+        sharedState.originalZipBytes = null;
+        sharedState.originalForm3Csv = null;
+        sharedState.activeZipName = null;
+        sharedState.pkgSource = null;
+        sharedState.isTampered = false;
+        sharedState.pkgVersion += 1;
+        return;
+      }
+      const bytes = spec.bytes instanceof Uint8Array ? spec.bytes.slice() : new Uint8Array(spec.bytes);
+      sharedState.activeZipBytes = bytes;
+      sharedState.originalZipBytes = bytes.slice();
+      sharedState.originalForm3Csv = spec.form3Csv != null ? spec.form3Csv : null;
+      sharedState.activeZipName = spec.name || "result-package.zip";
+      sharedState.pkgSource = spec.source || "upload";
+      sharedState.isTampered = false;
+      sharedState.pkgVersion += 1;
+    },
   };
 
   const kernelListeners = [];
@@ -944,6 +1049,8 @@
     let cur = Object.assign({}, presets[0]);
     let exaggerate = true;
     let customBorePts = null;
+    let customRejected = false;
+    let customRejectedMsg = "";
     let lastRes = null;
 
     const presetBar = el("div", { className: "lab-bar" });
@@ -1119,7 +1226,6 @@
         value: cur[sp.key],
         "aria-label": sp.label,
         oninput: () => {
-          customBorePts = null;
           cur[sp.key] = Number(inp.value);
           valSpan.textContent = cur[sp.key] + " " + sp.unit;
           runInspect();
@@ -1152,13 +1258,19 @@
             className: "wb-mini-btn",
             textContent: "Run on Pasted Points",
             onclick: () => {
-              const pts = parseNumericTable(customArea.value, 3);
-              if (pts.length < 6) {
-                customMsg.textContent = "Need at least 6 valid X,Y,Z rows.";
+              const parsed = parseStrictPointCloudRows(customArea.value, 6, "mm");
+              if (!parsed.ok) {
+                customBorePts = null;
+                customRejected = true;
+                customRejectedMsg = "Custom bore points rejected: " + parsed.error;
+                customMsg.textContent = parsed.error;
+                invalidateInspect(customRejectedMsg);
                 return;
               }
-              customBorePts = pts;
-              customMsg.textContent = `Loaded ${pts.length} custom 3D hits.`;
+              customBorePts = parsed.rows;
+              customRejected = false;
+              customRejectedMsg = "";
+              customMsg.textContent = `Loaded ${parsed.rows.length} custom 3D hits.`;
               runInspect();
             },
           }),
@@ -1168,6 +1280,8 @@
             textContent: "Clear Custom Points",
             onclick: () => {
               customBorePts = null;
+              customRejected = false;
+              customRejectedMsg = "";
               customArea.value = "";
               customMsg.textContent = "";
               runInspect();
@@ -1201,6 +1315,10 @@
             onclick: () => {
               cur = Object.assign({}, p);
               customBorePts = null;
+              customRejected = false;
+              customRejectedMsg = "";
+              customArea.value = "";
+              customMsg.textContent = "";
               syncSliders();
               renderPresetBar();
               runInspect();
@@ -1210,7 +1328,33 @@
       }
     }
 
+    function invalidateInspect(errMsg) {
+      lastRes = null;
+      sharedState.lastInspect = null;
+      sharedState.inspectFailed = true;
+      if (sharedState.pkgSource === "inspect") {
+        sharedState.setActivePackage(null);
+        if (typeof sharedState.clearVerifyView === "function") {
+          sharedState.clearVerifyView(
+            "No active package — previous inspection failed. Drop a .zip file or click Load Sample Aerospace Package."
+          );
+        }
+      }
+      dlBar.textContent = "";
+      charTableWrap.textContent = "";
+      journalBody.textContent = "";
+      csvPre.textContent = "";
+      stageFoot.textContent = "";
+      verdictBar.className = "wb-verdict bad";
+      verdictBar.textContent = errMsg;
+      orbit.render();
+    }
+
     function runInspect() {
+      if (customRejected) {
+        invalidateInspect(customRejectedMsg || "Custom bore points rejected — fix points, clear them, or choose a preset.");
+        return;
+      }
       const reqParams = {
         preset: cur.id,
         bore_dx_um: cur.dx,
@@ -1218,9 +1362,9 @@
         bore_dr_um: cur.dr,
         bore_tilt_mrad: cur.tilt,
         datum_a_saddle_um: cur.saddle,
-        position_limit_mm: cur.posTol,
-        flatness_limit_mm: cur.flatTol,
-        diameter_tol_mm: cur.diaTol,
+        position_limit_mm: String(cur.posTol),
+        flatness_limit_mm: String(cur.flatTol),
+        diameter_tol_mm: String(cur.diaTol),
         include_artifacts: true,
       };
       if (customBorePts) {
@@ -1229,19 +1373,26 @@
       }
       const res = callKernel({ op: "workbench.inspect_part", params: reqParams });
       if (!res.ok) {
-        verdictBar.className = "wb-verdict bad";
-        verdictBar.textContent = "Inspection error: " + res.error;
+        if (customBorePts) {
+          customRejected = true;
+          customRejectedMsg = "Inspection error: " + res.error;
+        }
+        invalidateInspect("Inspection error: " + res.error);
         return;
       }
       const r = res.result;
       lastRes = r;
       sharedState.lastInspect = r;
-      const zipBytes = base64ToBytes(r.package_zip_base64);
-      sharedState.activeZipBytes = zipBytes;
-      sharedState.originalZipBytes = zipBytes.slice();
-      sharedState.originalForm3Csv = r.form3_csv;
-      sharedState.activeZipName = `${r.part_number}-${r.serial_number}-package.zip`;
-      sharedState.isTampered = false;
+      sharedState.inspectFailed = false;
+      const runZipBytes = base64ToBytes(r.package_zip_base64);
+      const runZipName = `${r.part_number}-${r.serial_number}-package.zip`;
+      const runForm3Csv = r.form3_csv;
+      sharedState.setActivePackage({
+        bytes: runZipBytes,
+        name: runZipName,
+        form3Csv: runForm3Csv,
+        source: "inspect",
+      });
 
       // Verdict bar
       verdictBar.className = "wb-verdict " + (r.all_conforms ? "ok" : "bad");
@@ -1257,7 +1408,7 @@
         el("span", { className: "pill spec", textContent: "D-045 provisional interpretation" })
       );
 
-      // Download bar (real PDF, Form 3 CSV, ZIP Result Package + Verify handoff)
+      // Download bar (real PDF, Form 3 CSV, ZIP Result Package + Verify handoff — bound to immutable run bytes)
       const pdfBytes = base64ToBytes(r.pdf_base64);
       dlBar.textContent = "";
       dlBar.append(
@@ -1272,19 +1423,27 @@
           type: "button",
           className: "wb-btn",
           textContent: "Download AS9102 Form 3 (.csv)",
-          onclick: () => triggerDownload(`${r.part_number}-${r.serial_number}-form3.csv`, r.form3_csv, "text/csv;charset=utf-8"),
+          onclick: () => triggerDownload(`${r.part_number}-${r.serial_number}-form3.csv`, runForm3Csv, "text/csv;charset=utf-8"),
         }),
         el("button", {
           type: "button",
           className: "wb-btn",
           textContent: `Download Result Package (${(r.package_bytes / 1024).toFixed(1)} KB .zip)`,
-          onclick: () => triggerDownload(sharedState.activeZipName, zipBytes, "application/zip"),
+          onclick: () => triggerDownload(runZipName, runZipBytes, "application/zip"),
         }),
         el("button", {
           type: "button",
           className: "wb-btn ok",
           textContent: "Verify & Tamper-Test Package \u2192",
-          onclick: () => switchToVerify(true),
+          onclick: () => {
+            sharedState.setActivePackage({
+              bytes: runZipBytes,
+              name: runZipName,
+              form3Csv: runForm3Csv,
+              source: "inspect",
+            });
+            switchToVerify(true);
+          },
         })
       );
 
@@ -1362,9 +1521,18 @@
       orbit.render();
     }
 
+    function runCleanSample() {
+      customBorePts = null;
+      customRejected = false;
+      customRejectedMsg = "";
+      customArea.value = "";
+      customMsg.textContent = "";
+      runInspect();
+    }
+
     syncSliders();
     renderPresetBar();
-    return { run: runInspect, renderCanvas: () => orbit.render() };
+    return { run: runInspect, runCleanSample, renderCanvas: () => orbit.render() };
   }
 
   // ---------------------------------------------------------------- Tab 2: 3D Scan-to-CAD + ICP
@@ -1494,37 +1662,54 @@
     let customCadUnit = "mm";
     let customScanPts = null;
     let customScanName = null;
+    let customScanHeaderUnit = null;
     let customScanOrigCount = 0;
     let cadRejected = false;
     let scanRejected = false;
+    let cadReadSeq = 0;
+    let scanReadSeq = 0;
     const uploadNote = el("p", { className: "muted", textContent: "Optional: load your own watertight .stl/.obj CAD mesh (<= 512 KiB) and/or .xyz/.csv scan cloud locally." });
+    const digestP = el("p", { className: "lab-digest mono" });
+
+    function clearScanEvidence(title, msg) {
+      lastRes = null;
+      convSvgWrap.textContent = "";
+      histSvgWrap.textContent = "";
+      stageFoot.textContent = "";
+      digestP.textContent = "";
+      renderKV(kpiWrap, [[title, msg, "bad"]]);
+      orbit.render();
+    }
 
     const cadFileInp = el("input", { type: "file", accept: ".stl,.obj", className: "wb-file-input", "aria-label": "Load local STL or OBJ CAD mesh" });
     cadFileInp.addEventListener("change", async () => {
       const f = cadFileInp.files && cadFileInp.files[0];
       if (!f) return;
+      const seq = ++cadReadSeq;
       if (f.size > 512 * 1024) {
         cadRejected = true;
-        customCadB64 = null; customCadName = null; lastRes = null;
+        customCadB64 = null; customCadName = null;
         uploadNote.textContent = "CAD upload rejected (>512 KiB) — choose a valid file or click Clear Custom Files / a preset.";
-        renderKV(kpiWrap, [["CAD Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
+        clearScanEvidence("CAD Upload", "File exceeds 512 KiB browser WASM limit.");
         return;
       }
       let u8;
       try {
         u8 = new Uint8Array(await f.arrayBuffer());
       } catch (_) {
+        if (seq !== cadReadSeq) return;
         cadRejected = true;
-        customCadB64 = null; customCadName = null; lastRes = null;
+        customCadB64 = null; customCadName = null;
         uploadNote.textContent = "CAD upload failed to read — choose a valid file or click Clear Custom Files / a preset.";
-        renderKV(kpiWrap, [["CAD Upload", "Could not read CAD file.", "bad"]]);
+        clearScanEvidence("CAD Upload", "Could not read CAD file.");
         return;
       }
+      if (seq !== cadReadSeq) return;
       if (u8.byteLength === 0) {
         cadRejected = true;
-        customCadB64 = null; customCadName = null; lastRes = null;
+        customCadB64 = null; customCadName = null;
         uploadNote.textContent = "CAD upload rejected (empty file) — choose a valid file or click Clear Custom Files / a preset.";
-        renderKV(kpiWrap, [["CAD Upload", "CAD file is empty (0 bytes).", "bad"]]);
+        clearScanEvidence("CAD Upload", "CAD file is empty (0 bytes).");
         return;
       }
       cadRejected = false;
@@ -1539,32 +1724,36 @@
     scanFileInp.addEventListener("change", async () => {
       const f = scanFileInp.files && scanFileInp.files[0];
       if (!f) return;
+      const seq = ++scanReadSeq;
       if (f.size > 512 * 1024) {
         scanRejected = true;
-        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        customScanPts = null; customScanName = null; customScanHeaderUnit = null; customScanOrigCount = 0;
         uploadNote.textContent = "Scan upload rejected (>512 KiB) — choose a valid file or click Clear Custom Files / a preset.";
-        renderKV(kpiWrap, [["Scan Upload", "File exceeds 512 KiB browser WASM limit.", "bad"]]);
+        clearScanEvidence("Scan Upload", "File exceeds 512 KiB browser WASM limit.");
         return;
       }
       let txt;
       try {
         txt = await f.text();
       } catch (_) {
+        if (seq !== scanReadSeq) return;
         scanRejected = true;
-        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        customScanPts = null; customScanName = null; customScanHeaderUnit = null; customScanOrigCount = 0;
         uploadNote.textContent = "Scan upload failed to read — choose a valid file or click Clear Custom Files / a preset.";
-        renderKV(kpiWrap, [["Scan Upload", "Could not read scan file.", "bad"]]);
+        clearScanEvidence("Scan Upload", "Could not read scan file.");
         return;
       }
-      const parsed = parseStrictPointCloudRows(txt);
+      if (seq !== scanReadSeq) return;
+      const parsed = parseStrictPointCloudRows(txt, 12, customCadUnit);
       if (!parsed.ok) {
         scanRejected = true;
-        customScanPts = null; customScanName = null; customScanOrigCount = 0; lastRes = null;
+        customScanPts = null; customScanName = null; customScanHeaderUnit = null; customScanOrigCount = 0;
         uploadNote.textContent = `Scan upload rejected (${parsed.error}) — choose a valid file or click Clear Custom Files / a preset.`;
-        renderKV(kpiWrap, [["Scan Upload", parsed.error, "bad"]]);
+        clearScanEvidence("Scan Upload", parsed.error);
         return;
       }
       scanRejected = false;
+      customScanHeaderUnit = parsed.headerUnit || null;
       const allPts = parsed.rows;
       let pts = allPts;
       if (allPts.length > 600) {
@@ -1586,7 +1775,18 @@
       el("option", { value: "in", textContent: "in" }),
       el("option", { value: "m", textContent: "m" }),
     ]);
-    cadUnitSel.addEventListener("change", () => { customCadUnit = cadUnitSel.value; if (customCadB64 || customScanPts) runScan(); });
+    cadUnitSel.addEventListener("change", () => {
+      customCadUnit = cadUnitSel.value;
+      if (customScanPts && customScanHeaderUnit && customScanHeaderUnit !== customCadUnit) {
+        scanRejected = true;
+        clearScanEvidence("Unit Mismatch", `Scan header declares ${customScanHeaderUnit}, which conflicts with selected ${customCadUnit}.`);
+        return;
+      }
+      if (customScanPts && customScanHeaderUnit === customCadUnit) {
+        scanRejected = false;
+      }
+      if (customCadB64 || customScanPts) runScan();
+    });
 
     // Controls
     const ctrl = el("div", { className: "wb-controls-box" });
@@ -1630,8 +1830,10 @@
           className: "wb-mini-btn",
           textContent: "Clear Custom Files",
           onclick: () => {
+            cadReadSeq += 1;
+            scanReadSeq += 1;
             cadRejected = false; scanRejected = false;
-            customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanOrigCount = 0;
+            customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanHeaderUnit = null; customScanOrigCount = 0;
             cadFileInp.value = ""; scanFileInp.value = "";
             uploadNote.textContent = "Cleared — back to built-in CAD preset.";
             renderBar(); runScan();
@@ -1651,7 +1853,6 @@
     );
 
     const charts = el("div", { className: "wb-charts" }, [convSvgWrap, histSvgWrap]);
-    const digestP = el("p", { className: "lab-digest mono" });
     panel.append(bar, kpiWrap, el("div", { className: "wb-split" }, [stage, ctrl]), charts, digestP);
 
     function syncSliders() {
@@ -1670,8 +1871,10 @@
             className: "lab-btn" + (!customCadB64 && cur.id === p.id ? " active" : ""),
             textContent: p.label,
             onclick: () => {
+              cadReadSeq += 1;
+              scanReadSeq += 1;
               cadRejected = false; scanRejected = false;
-              customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanOrigCount = 0;
+              customCadB64 = null; customCadName = null; customScanPts = null; customScanName = null; customScanHeaderUnit = null; customScanOrigCount = 0;
               cadFileInp.value = ""; scanFileInp.value = "";
               cur = Object.assign({}, p); syncSliders(); renderBar(); runScan();
             },
@@ -1735,8 +1938,7 @@
 
     function runScan() {
       if (cadRejected || scanRejected) {
-        lastRes = null;
-        renderKV(kpiWrap, [["Scan Blocked", "Previous upload failed validation — choose a valid file or click Clear Custom Files / a preset.", "bad"]]);
+        clearScanEvidence("Scan Blocked", "Previous upload failed validation — choose a valid file or click Clear Custom Files / a preset.");
         return;
       }
       const scanParams = {
@@ -1760,9 +1962,8 @@
       }
       const res = callKernel({ op: "workbench.scan_compare", params: scanParams });
       if (!res.ok) {
-        lastRes = null;
         if (customCadB64) { cadRejected = true; customCadB64 = null; customCadName = null; }
-        renderKV(kpiWrap, [["Scan Error", res.error, "bad"]]);
+        clearScanEvidence("Scan Error", res.error);
         return;
       }
       const r = res.result;
@@ -2214,23 +2415,38 @@
       if (file) loadUploadedFile(file);
     });
 
+    let uploadSeq = 0;
+
     async function loadUploadedFile(file) {
+      const seq = ++uploadSeq;
+      const versionAtStart = sharedState.pkgVersion;
       if (file.size > 700 * 1024) {
-        verdictBox.className = "wb-verdict bad";
-        verdictBox.textContent = "File exceeds the 700 KiB browser WASM buffer cap. Use the native fid CLI for multi-megabyte archives.";
+        sharedState.setActivePackage(null);
+        clearVerifyView(
+          "File exceeds the 700 KiB browser WASM buffer cap. Use the native fid CLI for multi-megabyte archives."
+        );
         return;
       }
-      const buf = new Uint8Array(await file.arrayBuffer());
-      sharedState.activeZipBytes = buf;
-      sharedState.originalZipBytes = buf.slice();
-      sharedState.originalForm3Csv = null;
-      sharedState.activeZipName = file.name;
-      sharedState.isTampered = false;
+      let buf;
+      try {
+        buf = new Uint8Array(await file.arrayBuffer());
+      } catch (_) {
+        if (seq !== uploadSeq || sharedState.pkgVersion !== versionAtStart) return;
+        sharedState.setActivePackage(null);
+        clearVerifyView("Could not read uploaded .zip file.");
+        return;
+      }
+      if (seq !== uploadSeq || sharedState.pkgVersion !== versionAtStart) return;
+      if (buf.byteLength === 0) {
+        sharedState.setActivePackage(null);
+        clearVerifyView(`Uploaded file ${file.name} is empty (0 bytes).`);
+        return;
+      }
+      sharedState.setActivePackage({ bytes: buf, name: file.name, form3Csv: null, source: "upload" });
       runVerify();
     }
 
     function simulateTamper() {
-      if (!sharedState.originalZipBytes) ensureSamplePackage();
       if (!sharedState.originalZipBytes) return;
       const origCsv = sharedState.originalForm3Csv;
       let mutated = null;
@@ -2255,6 +2471,7 @@
       }
       sharedState.activeZipBytes = mutated;
       sharedState.isTampered = true;
+      sharedState.pkgVersion += 1;
       runVerify();
     }
 
@@ -2262,6 +2479,7 @@
       if (!sharedState.originalZipBytes) return;
       sharedState.activeZipBytes = sharedState.originalZipBytes.slice();
       sharedState.isTampered = false;
+      sharedState.pkgVersion += 1;
       runVerify();
     }
 
@@ -2278,6 +2496,7 @@
           type: "button",
           className: "wb-btn danger",
           textContent: "Simulate 1-Byte Tamper in Form 3 CSV",
+          disabled: !sharedState.originalZipBytes,
           onclick: simulateTamper,
         }),
         el("button", {
@@ -2301,15 +2520,34 @@
       );
     }
 
-    function runVerify() {
-      if (!sharedState.activeZipBytes) ensureSamplePackage();
+    let verifiedPkgVersion = -1;
+
+    function clearVerifyView(msg) {
+      verifiedPkgVersion = sharedState.pkgVersion;
+      verdictBox.className = msg ? "wb-verdict bad" : "wb-verdict";
+      verdictBox.textContent = msg || "";
+      kpiWrap.textContent = "";
+      memberTableWrap.textContent = "";
+      csvPre.textContent = "";
+      csvPreviewBox.hidden = true;
       renderActionBar();
-      if (!sharedState.activeZipBytes) return;
+    }
+    sharedState.clearVerifyView = clearVerifyView;
+
+    function runVerify() {
+      if (!sharedState.activeZipBytes && !sharedState.inspectFailed) ensureSamplePackage();
+      renderActionBar();
+      if (!sharedState.activeZipBytes) {
+        clearVerifyView(
+          "No active package — previous inspection failed. Drop a .zip file or click Load Sample Aerospace Package."
+        );
+        return;
+      }
+      verifiedPkgVersion = sharedState.pkgVersion;
       const b64 = bytesToBase64(sharedState.activeZipBytes);
       const res = callKernel({ op: "workbench.verify_package", params: { package_zip_base64: b64 } });
       if (!res.ok) {
-        verdictBox.className = "wb-verdict bad";
-        verdictBox.textContent = "Verifier error: " + res.error;
+        clearVerifyView("Verifier error: " + res.error);
         return;
       }
       const r = res.result;
@@ -2389,7 +2627,14 @@
 
     panel.append(dropZone, actionBar, verdictBox, kpiWrap, memberTableWrap, csvPreviewBox);
     renderActionBar();
-    return { run: runVerify };
+    return {
+      run: runVerify,
+      onShow: () => {
+        if (verifiedPkgVersion !== sharedState.pkgVersion) {
+          runVerify();
+        }
+      },
+    };
   }
 
   // ---------------------------------------------------------------- Plugin Tab Registry & Bootstrap
@@ -2670,13 +2915,18 @@
 
     function ensureSamplePackage(forceFresh) {
       if (!sharedState.originalZipBytes || forceFresh) {
-        const prevTab = currentTabIdRef;
-        currentTabIdRef = "inspect";
-        try {
-          ctrls.inspect.run();
-          ran.inspect = true;
-        } finally {
-          currentTabIdRef = prevTab;
+        const res = callKernel(
+          { op: "workbench.inspect_part", params: { preset: "manifold_pass", include_artifacts: true } },
+          { tabId: "verify", source: "verify-sample" }
+        );
+        if (res.ok && res.result && res.result.package_zip_base64) {
+          const r = res.result;
+          sharedState.setActivePackage({
+            bytes: base64ToBytes(r.package_zip_base64),
+            name: `${r.part_number}-${r.serial_number}-package.zip`,
+            form3Csv: r.form3_csv,
+            source: "sample",
+          });
         }
       }
     }
@@ -2749,8 +2999,9 @@
       if (!ran[target] || forceRun) {
         ran[target] = true;
         if (typeof ctrl.run === "function") ctrl.run();
-      } else if (typeof ctrl.renderCanvas === "function") {
-        ctrl.renderCanvas();
+      } else {
+        if (typeof ctrl.onShow === "function") ctrl.onShow();
+        if (typeof ctrl.renderCanvas === "function") ctrl.renderCanvas();
       }
     }
 

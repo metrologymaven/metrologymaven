@@ -54,7 +54,7 @@ use fid_view_state::state::ViewState;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -139,6 +139,8 @@ pub struct DesktopSession {
     palette: CommandPalette,
     geometry: ImportedGeometry,
     last_inspection: Option<InspectionOutput>,
+    #[cfg(test)]
+    capture_policy_paths: Option<(PathBuf, PathBuf)>,
 }
 
 impl DesktopSession {
@@ -207,6 +209,8 @@ impl DesktopSession {
             palette,
             geometry: demo_aerospace_bracket(),
             last_inspection: None,
+            #[cfg(test)]
+            capture_policy_paths: None,
         };
         session.sync_panels_from_geometry();
         Ok(session)
@@ -900,16 +904,14 @@ impl DesktopSession {
         self.viewport.render_info()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_capture_policy_paths(&mut self, user_path: PathBuf, machine_path: PathBuf) {
+        self.capture_policy_paths = Some((user_path, machine_path));
+    }
+
     /// Evaluates the fail-closed `fid-capture` recording and screenshot policy snapshot
-    /// (`VIZ.CAPTURE.REC.POLICY`) from OS machine/user settings files (or defaults when absent).
-    pub fn capture_policy(&self) -> RecordingPolicy {
-        let os = std::env::consts::OS;
-        let user_path = fid_store::settings::user_config_dir(os, |k| std::env::var_os(k))
-            .unwrap_or_else(|| std::env::temp_dir().join("metrologymaven-user"))
-            .join("settings.json");
-        let machine_path = fid_store::settings::machine_config_dir(os, |k| std::env::var_os(k))
-            .unwrap_or_else(|| std::env::temp_dir().join("metrologymaven-machine"))
-            .join("settings.json");
+    /// (`VIZ.CAPTURE.REC.POLICY`) from explicit user and machine `settings.json` file paths.
+    pub fn capture_policy_from_paths(user_path: PathBuf, machine_path: PathBuf) -> RecordingPolicy {
         let Ok(user_store) = fid_store::settings::FileStore::new(fid_store::settings::Scope::User, user_path) else {
             return RecordingPolicy::default();
         };
@@ -920,6 +922,196 @@ impl DesktopSession {
         let sources = SettingsSources { project: None, user: &user_store, machine: &machine_store };
         let (policy, _warnings) = RecordingPolicy::from_settings(&sources);
         policy
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_policy_from_env_for_test(
+        os: &str,
+        env: impl Fn(&str) -> Option<std::ffi::OsString>,
+        auth_windows_root: Option<&Path>,
+    ) -> RecordingPolicy {
+        Self::capture_policy_with_env_and_root(os, env, auth_windows_root)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse_windows_profilelist_program_data_for_test(stdout: &str, system_drive: &str) -> Option<PathBuf> {
+        Self::parse_windows_profilelist_program_data(stdout, system_drive)
+    }
+
+    /// Parses the `reg.exe query HKLM\...\ProfileList /v ProgramData` output, expanding only
+    /// `%SystemDrive%` using the kernel-derived `system_drive` (never process environment
+    /// variables) and validating that the result is a local drive-rooted non-traversal path.
+    #[cfg(any(target_os = "windows", test))]
+    fn parse_windows_profilelist_program_data(stdout: &str, system_drive: &str) -> Option<PathBuf> {
+        let db = system_drive.as_bytes();
+        if db.len() != 2 || !db[0].is_ascii_alphabetic() || db[1] != b':' {
+            return None;
+        }
+        let raw_val = stdout.lines().find_map(|line| {
+            let trimmed = line.trim();
+            let after_name = trimmed.strip_prefix("ProgramData")?;
+            if !after_name.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let after_name = after_name.trim_start();
+            let after_type = after_name.strip_prefix("REG_EXPAND_SZ").or_else(|| after_name.strip_prefix("REG_SZ"))?;
+            if !after_type.starts_with(char::is_whitespace) {
+                return None;
+            }
+            Some(after_type.trim())
+        })?;
+        // Expand %SystemDrive% case-insensitively without reading process env.
+        let lower = raw_val.to_ascii_lowercase();
+        let needle = "%systemdrive%";
+        let mut expanded = String::with_capacity(raw_val.len());
+        let mut pos = 0usize;
+        while let Some(rel) = lower[pos..].find(needle) {
+            expanded.push_str(&raw_val[pos..pos + rel]);
+            expanded.push_str(system_drive);
+            pos += rel + needle.len();
+        }
+        expanded.push_str(&raw_val[pos..]);
+        if expanded.contains('%') || expanded.contains('\0') {
+            return None;
+        }
+        fid_store::settings::machine_config_dir("windows", |k| {
+            (k == "ProgramData").then(|| std::ffi::OsString::from(&expanded))
+        })?;
+        Some(PathBuf::from(expanded))
+    }
+
+    /// Resolves and caches the authoritative Windows machine `ProgramData` directory from the
+    /// NT kernel object `\SystemRoot` (`\\?\GLOBALROOT\SystemRoot`) plus `HKLM\...\ProfileList`
+    /// (`ProgramData`), supporting both default and `unattend.xml`-relocated installations while
+    /// remaining completely immune to process environment spoofing and using zero `unsafe` code.
+    #[cfg(target_os = "windows")]
+    fn authoritative_windows_program_data() -> Option<PathBuf> {
+        static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        CACHED
+            .get_or_init(|| {
+                let sys_root = std::fs::canonicalize(r"\\?\GLOBALROOT\SystemRoot").ok()?;
+                let sys_str = sys_root.to_string_lossy();
+                let stripped = sys_str.strip_prefix(r"\\?\").unwrap_or(&sys_str);
+                let drive = stripped.get(0..2)?;
+                let reg_exe = PathBuf::from(stripped).join("System32").join("reg.exe");
+                let out = std::process::Command::new(&reg_exe)
+                    .args([
+                        "query",
+                        r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+                        "/v",
+                        "ProgramData",
+                    ])
+                    .output()
+                    .ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                Self::parse_windows_profilelist_program_data(&stdout, drive)
+            })
+            .clone()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn authoritative_windows_program_data() -> Option<PathBuf> {
+        None
+    }
+
+    fn metadata_is_link(meta: &std::fs::Metadata) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            meta.file_type().is_symlink()
+        }
+    }
+
+    fn path_has_symlink(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).ok().is_some_and(|m| Self::metadata_is_link(&m))
+    }
+
+    fn path_or_ancestors_have_symlink(path: &Path) -> bool {
+        for anc in path.ancestors() {
+            if anc.parent().is_none() {
+                break;
+            }
+            if Self::path_has_symlink(anc) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn capture_policy_with_env_and_root(
+        os: &str,
+        env: impl Fn(&str) -> Option<std::ffi::OsString>,
+        auth_windows_root: Option<&Path>,
+    ) -> RecordingPolicy {
+        // `machine_config_dir` already returns the full `.../fiducial/settings.json` file path.
+        // Fail closed (`RecordingPolicy::default()` -> Forbid) whenever the OS machine config root
+        // cannot be established, is relative/traversal, is symlinked/reparse-pointed, or (on
+        // Windows) does not match the kernel+registry authoritative `ProgramData` directory.
+        let Some(mut machine_path) = fid_store::settings::machine_config_dir(os, &env) else {
+            return RecordingPolicy::default();
+        };
+        if os == "windows" {
+            let Some(auth_root) = auth_windows_root else {
+                return RecordingPolicy::default();
+            };
+            let Some(env_root) = machine_path.parent().and_then(Path::parent) else {
+                return RecordingPolicy::default();
+            };
+            // Inspect uncanonicalized paths BEFORE `canonicalize`, which would otherwise follow
+            // and hide symlinks or NTFS directory junctions at the root or its children.
+            let env_app = env_root.join("fiducial");
+            let env_file = env_app.join("settings.json");
+            let auth_app = auth_root.join("fiducial");
+            let auth_file = auth_app.join("settings.json");
+            if Self::path_or_ancestors_have_symlink(env_root)
+                || Self::path_or_ancestors_have_symlink(auth_root)
+                || Self::path_has_symlink(&env_app)
+                || Self::path_has_symlink(&env_file)
+                || Self::path_has_symlink(&auth_app)
+                || Self::path_has_symlink(&auth_file)
+            {
+                return RecordingPolicy::default();
+            }
+            let Ok(auth_canon) = std::fs::canonicalize(auth_root) else {
+                return RecordingPolicy::default();
+            };
+            let Ok(env_canon) = std::fs::canonicalize(env_root) else {
+                return RecordingPolicy::default();
+            };
+            if auth_canon.to_string_lossy().to_ascii_lowercase() != env_canon.to_string_lossy().to_ascii_lowercase() {
+                return RecordingPolicy::default();
+            }
+            let app_dir = auth_canon.join("fiducial");
+            let file_path = app_dir.join("settings.json");
+            if Self::path_has_symlink(&app_dir) || Self::path_has_symlink(&file_path) {
+                return RecordingPolicy::default();
+            }
+            machine_path = file_path;
+        }
+        // Capture keys are machine-only (`VIZ.CAPTURE.REC.POLICY`), so user-scope warnings or an
+        // absent user path never override the machine policy.
+        let user_path = fid_store::settings::user_config_dir(os, &env)
+            .unwrap_or_else(|| std::env::temp_dir().join("metrologymaven-user-absent").join("settings.json"));
+        Self::capture_policy_from_paths(user_path, machine_path)
+    }
+
+    /// Evaluates the fail-closed `fid-capture` recording and screenshot policy snapshot
+    /// (`VIZ.CAPTURE.REC.POLICY`) from OS machine/user settings files (or defaults when absent).
+    pub fn capture_policy(&self) -> RecordingPolicy {
+        #[cfg(test)]
+        if let Some((user_path, machine_path)) = &self.capture_policy_paths {
+            return Self::capture_policy_from_paths(user_path.clone(), machine_path.clone());
+        }
+        let auth_win = Self::authoritative_windows_program_data();
+        Self::capture_policy_with_env_and_root(std::env::consts::OS, |k| std::env::var_os(k), auth_win.as_deref())
     }
 
     /// Enforces the fail-closed `fid-capture` policy before any screenshot or video export.
@@ -1018,8 +1210,10 @@ impl DesktopSession {
             LockedStatus::NotEvaluated
         } else if out.overall_conforms {
             LockedStatus::Conforms
-        } else {
+        } else if out.characteristics.iter().any(|c| matches!(c.outcome, Outcome::Nonconforms)) {
             LockedStatus::Nonconforms
+        } else {
+            LockedStatus::Indeterminate
         };
         let items = build_tree_items_from_geometry(&self.geometry, root_status);
         let _ = self.element_tree.lock().unwrap_or_else(PoisonError::into_inner).set_elements(items);
@@ -1445,9 +1639,11 @@ fn eval_length_char(
         })
         .transpose()?;
     let outcome = match rep.side {
-        SideOutcome::Within | SideOutcome::NoLimits => Outcome::Conforms,
+        SideOutcome::Within => Outcome::Conforms,
         SideOutcome::AboveUpper | SideOutcome::BelowLower => Outcome::Nonconforms,
-        SideOutcome::Undecidable => Outcome::Indeterminate,
+        // Untoleranced envelope/fit measurements have no specification limits and MUST NEVER
+        // be reported as conforming (CONSTITUTION C1).
+        SideOutcome::NoLimits | SideOutcome::Undecidable => Outcome::Indeterminate,
     };
     Ok(EvaluatedChar {
         id: id.to_string(),

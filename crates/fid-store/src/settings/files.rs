@@ -32,16 +32,42 @@ pub const APP_DIR: &str = "fiducial";
 /// Deepest nesting read from a settings file.
 const MAX_FILE_DEPTH: usize = 64;
 
-fn absolute(os: &str, p: PathBuf) -> Option<PathBuf> {
-    let ok = if os == "windows" { !p.as_os_str().is_empty() } else { p.to_string_lossy().starts_with('/') };
+fn is_valid_unc_root(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix(r"\\") else {
+        return false;
+    };
+    if rest.starts_with(['\\', '?', '.']) {
+        return false;
+    }
+    let mut segs = rest.split(['\\', '/']);
+    let (Some(server), Some(share)) = (segs.next(), segs.next()) else {
+        return false;
+    };
+    !server.is_empty() && !share.is_empty() && server != "." && server != ".." && share != "." && share != ".."
+}
+
+fn absolute(os: &str, p: PathBuf, allow_unc: bool) -> Option<PathBuf> {
+    let s = p.to_string_lossy();
+    if s.contains('\0') {
+        return None;
+    }
+    let ok = if os == "windows" {
+        let b = s.as_bytes();
+        let has_drive_root = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+        let has_unc_root = allow_unc && is_valid_unc_root(&s);
+        (has_drive_root || has_unc_root) && !s.split(['\\', '/']).any(|seg| seg == "..")
+    } else {
+        s.starts_with('/') && !s.split('/').any(|seg| seg == "..")
+    };
     ok.then_some(p)
 }
 
 /// The per-user settings file for `os` (`std::env::consts::OS` values), from environment
-/// variables: Windows `%APPDATA%`; macOS `$HOME/Library/Application Support`; other Unix
-/// `$XDG_CONFIG_HOME` (if absolute) or `$HOME/.config`; then `fiducial/settings.json`.
+/// variables: Windows `%APPDATA%` (local drive or UNC share); macOS `$HOME/Library/Application
+/// Support`; other Unix `$XDG_CONFIG_HOME` (if absolute) or `$HOME/.config`; then
+/// `fiducial/settings.json`.
 pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let abs = |k: &str| env(k).map(PathBuf::from).and_then(|p| absolute(os, p));
+    let abs = |k: &str| env(k).map(PathBuf::from).and_then(|p| absolute(os, p, true));
     let base = match os {
         "windows" => abs("APPDATA"),
         "macos" | "ios" => abs("HOME").map(|h| h.join("Library").join("Application Support")),
@@ -50,11 +76,11 @@ pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Opti
     Some(base.join(APP_DIR).join(SETTINGS_FILE))
 }
 
-/// The machine settings file for `os`: Windows `%ProgramData%`; macOS
-/// `/Library/Application Support`; other Unix `/etc`; then `fiducial/settings.json`.
+/// The machine settings file for `os`: Windows `%ProgramData%` (local drive-rooted only);
+/// macOS `/Library/Application Support`; other Unix `/etc`; then `fiducial/settings.json`.
 pub fn machine_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let base = match os {
-        "windows" => env("ProgramData").map(PathBuf::from).and_then(|p| absolute(os, p)),
+        "windows" => env("ProgramData").map(PathBuf::from).and_then(|p| absolute(os, p, false)),
         "macos" | "ios" => Some(PathBuf::from("/Library/Application Support")),
         _ => Some(PathBuf::from("/etc")),
     }?;

@@ -3,7 +3,7 @@
 //!
 //! Produces in one deterministic `D0` call:
 //! - Certified 3-2-1 tangential planar DRF `[A|B|C]` (`fit.plane.tan_minimax@1.0.0`)
-//! - Least-squares Datum A plane & Bore cylinder fits + per-point radial residuals
+//! - Certified Chebyshev minimum-zone Datum A flatness (`fit.plane.mz@1.0.0`) & fail-closed Bore LSQ cylinder (`fit.cylinder.ls@1.0.0`)
 //! - Four GD&T / dimensional evaluations formatted with `fmt.length@1`
 //! - 5-entry RFC 8785 SHA-256 hash-chained semantic journal
 //! - AS9102 Form 3 starter CSV
@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
-use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
-use fid_fit::ls_cyl::{fit_cylinder, CylinderFit};
-use fid_fit::ls_lin::PlaneLs;
+use fid_fit::contract::{Centred, Fit, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::ls_cyl::CylinderLs;
+use fid_fit::mz_flat::{fit_mz_plane, output_digest as mz_output_digest, MzFlatResult};
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::plane_sim::{build_measured_planar_drf, MeasuredPlane};
 use fid_gps::zone::shape::{Pose, ZoneInput, ZoneShape, P3};
@@ -90,6 +90,13 @@ struct JournalRow {
     entry_hash: Digest,
 }
 
+fn c_map<const N: usize>(pairs: [(&str, CValue); N]) -> BTreeMap<String, CValue> {
+    pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+fn c_obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+    CValue::Obj(c_map(pairs))
+}
+
 /// Runs `workbench.inspect_part` over a named preset (with optional interactive overrides
 /// or custom CMM XYZ bore points).
 pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabError> {
@@ -121,67 +128,93 @@ pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
     let drf_bytes = canon_bytes(&drf_cvalue(drf_origin, drf_axes)?)?;
     append_journal(&mut journal, "gdt.build_drf@1", sha256_digest(&drf_bytes)?)?;
 
-    // Step 3: Fit Datum A LSQ plane & Bore LSQ cylinder (fid-fit).
+    // Step 3: Fit Datum A Chebyshev MZ plane & fail-closed Bore LSQ cylinder (fid-fit).
     let ls_params = FitParams::new(Method::LeastSquares);
     let datum_a_view = PointsView::new(&job.datum_a, None).map_err(|e| LabError::new("fit_error", e.to_string()))?;
-    let plane_a_fit =
-        PlaneLs.fit(&datum_a_view, &ls_params, None).map_err(|e| LabError::new("fit_error", e.to_string()))?;
-    let (plane_a_point, plane_a_normal) = match &plane_a_fit.feature {
-        FittedFeature::Plane { p, n } => (*p, *n),
-        _ => return Err(LabError::new("fit_error", "expected fitted plane")),
+    let plane_a_mz = fit_mz_plane(&datum_a_view, &FitParams::new(Method::MinimumZone), None)
+        .map_err(|e| LabError::new("fit_error", e.to_string()))?;
+    let mz_global_certified = !plane_a_mz.local_optimum_only;
+    let mz_width_bound_m = mz_width_error_bound_m(&job.datum_a, &plane_a_mz)?;
+    let mz_flat_digest = mz_output_digest(&plane_a_mz).map_err(|e| LabError::new("fit_error", e.to_string()))?;
+    let mz_cert_labels: Vec<String> =
+        plane_a_mz.critical_points.iter().map(|l| format!("{}:{}", l.point, l.side)).collect();
+    // Orient displayed physical high/low sides along Datum A's nominal outward normal (+Z),
+    // independent of solver-local RowLabel polarity or sign-normalization flip on near-zero X/Y.
+    let datum_a_sign = match plane_a_mz.feature {
+        FittedFeature::Plane { n, .. } if n[2] < 0.0 => -1.0,
+        _ => 1.0,
     };
+    let mz_support_labels: Vec<String> = plane_a_mz
+        .critical_points
+        .iter()
+        .map(|l| {
+            let res = datum_a_sign * plane_a_mz.residuals.get(l.point as usize).copied().unwrap_or(0.0);
+            format!("{}:{}", l.point, if res >= 0.0 { "hi" } else { "lo" })
+        })
+        .collect();
+    let mz_driving_index = max_abs_residual_index(&plane_a_mz.residuals, plane_a_mz.width);
 
+    // Fail closed on flagged cylinder fits (`suspect_axis || local_optimum_only`) via `CylinderLs`.
     let bore_view = PointsView::new(&job.bore_points, None).map_err(|e| LabError::new("fit_error", e.to_string()))?;
-    let cyl_fit: CylinderFit =
-        fit_cylinder(&bore_view, &ls_params, Some(0)).map_err(|e| LabError::new("fit_error", e.to_string()))?;
-    let (bore_p, bore_d, bore_r) = match &cyl_fit.result.feature {
-        FittedFeature::Cylinder { p, d, r } => (*p, *d, *r),
-        _ => return Err(LabError::new("fit_error", "expected fitted cylinder")),
+    let cyl_fit =
+        CylinderLs.fit(&bore_view, &ls_params, Some(0)).map_err(|e| LabError::new("fit_error", e.to_string()))?;
+    let FittedFeature::Cylinder { p: bore_p, d: bore_d, r: bore_r } = cyl_fit.feature else {
+        return Err(LabError::new("fit_error", "expected fitted cylinder"));
     };
-    let mut cyl_obj = BTreeMap::new();
-    cyl_obj.insert("axis".to_string(), c_vec_f64(&bore_d)?);
-    cyl_obj.insert("diameter_m".to_string(), c_f64(2.0 * bore_r)?);
-    cyl_obj.insert("point".to_string(), c_vec_f64(&bore_p)?);
-    cyl_obj.insert("rms_m".to_string(), c_f64(cyl_fit.result.stats.rms)?);
-    let cyl_bytes = canon_bytes(&CValue::Obj(cyl_obj))?;
+    let cyl_bytes = canon_bytes(&c_obj([
+        ("axis", c_vec_f64(&bore_d)?),
+        ("diameter_m", c_f64(2.0 * bore_r)?),
+        ("mz_flatness_digest", c_str(mz_flat_digest.to_string())),
+        ("point", c_vec_f64(&bore_p)?),
+        ("rms_m", c_f64(cyl_fit.stats.rms)?),
+    ]))?;
     append_journal(&mut journal, "fit.ls_cylinder@1", sha256_digest(&cyl_bytes)?)?;
 
-    // Step 4: Evaluate 4 GD&T characteristics with closed-form ZoneShape & fmt.length@1.
-    let rule_id = RuleId::parse(DECISION_RULE_ID).map_err(|e| LabError::new("rule_error", e.to_string()))?;
-    let rule_id_str = rule_id.to_string();
+    // Step 4: Evaluate 4 GD&T characteristics with certified MZ flatness, ZoneShape, and fmt.length@1.
+    let rule_id_str =
+        RuleId::parse(DECISION_RULE_ID).map_err(|e| LabError::new("rule_error", e.to_string()))?.to_string();
 
-    let datum_a_pts = triples_to_p3(&job.datum_a);
-    let flat_pose = Pose::new(plane_a_point, plane_a_normal);
-    let flat_usage = ZoneShape::TwoPlanes
-        .usage(&flat_pose, ZoneInput::Points(&datum_a_pts))
-        .map_err(|e| LabError::new("zone_error", e.to_string()))?;
     let (flat_lim, flat_lbl) = parse_limit_and_mm(&job.flatness_limit_m)?;
-    let ch1 = eval_char(
+    let mut ch1 = eval_char(
         1,
         "CHAR-001",
         "Datum A Flatness",
         format!("Flatness <= {flat_lbl} mm"),
-        "gdt.zone.two_planes@1.0.0",
+        &plane_a_mz.algorithm.to_string(),
         "0.0000",
-        flat_usage.size_m,
+        plane_a_mz.width,
         None,
         Some(flat_lim),
         &rule_id_str,
-        Some(flat_usage.driving_index),
+        mz_driving_index,
     )?;
+    // Fail closed to Indeterminate when global optimality is unproven OR when the certified
+    // numerical enclosure [width - bound, width + bound] straddles the exact decimal limit.
+    let w_lo = (plane_a_mz.width - mz_width_bound_m).max(0.0);
+    let w_hi = plane_a_mz.width + mz_width_bound_m;
+    let flat_spec = FormatSpec {
+        formatter: FormatterId::LENGTH_V1,
+        unit: Unit::Mm,
+        precision: Precision::Decimals(4),
+        limits: Some(Limits { lower: None, upper: Some(flat_lim) }),
+    };
+    let side_lo = fmt_kernel(w_lo, &flat_spec).map_err(|e| LabError::new("format_error", e.to_string()))?.side;
+    let side_hi = fmt_kernel(w_hi, &flat_spec).map_err(|e| LabError::new("format_error", e.to_string()))?.side;
+    if !mz_global_certified || side_lo != side_hi {
+        ch1.outcome = Outcome::Indeterminate;
+        ch1.side = "indeterminate".to_string();
+    }
 
-    let bore_dia_m = 2.0 * bore_r;
     let (dia_lo, dia_lo_lbl) = parse_limit_and_mm(&job.diameter_lower_m)?;
     let (dia_hi, dia_hi_lbl) = parse_limit_and_mm(&job.diameter_upper_m)?;
-    let nom_dia_fmt = fmt_mm_4(job.nominal_diameter_m)?;
     let ch2 = eval_char(
         2,
         "CHAR-002",
         "Bore Diameter",
         format!("Dia {dia_lo_lbl}..{dia_hi_lbl} mm"),
-        &cyl_fit.result.algorithm.to_string(),
-        &nom_dia_fmt,
-        bore_dia_m,
+        &cyl_fit.algorithm.to_string(),
+        &fmt_mm_4(job.nominal_diameter_m)?,
+        2.0 * bore_r,
         Some(dia_lo),
         Some(dia_hi),
         &rule_id_str,
@@ -189,18 +222,12 @@ pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
     )?;
 
     let (axis_lo, axis_hi) = bore_axis_endpoints(&job.bore_points, bore_p, bore_d)?;
-    let nom_x = job.bore_nominal_drf_xy_m[0];
-    let nom_y = job.bore_nominal_drf_xy_m[1];
-    let nom_origin = [
-        drf_origin[0] + nom_x * drf_axes[0][0] + nom_y * drf_axes[1][0],
-        drf_origin[1] + nom_x * drf_axes[0][1] + nom_y * drf_axes[1][1],
-        drf_origin[2] + nom_x * drf_axes[0][2] + nom_y * drf_axes[1][2],
-    ];
+    let (nom_x, nom_y) = (job.bore_nominal_drf_xy_m[0], job.bore_nominal_drf_xy_m[1]);
+    let nom_origin = std::array::from_fn(|k| drf_origin[k] + nom_x * drf_axes[0][k] + nom_y * drf_axes[1][k]);
     let axis_pair = [axis_lo, axis_hi];
 
-    let pos_pose = Pose::new(nom_origin, drf_axes[2]);
     let pos_usage = ZoneShape::Cylinder
-        .usage(&pos_pose, ZoneInput::Points(&axis_pair))
+        .usage(&Pose::new(nom_origin, drf_axes[2]), ZoneInput::Points(&axis_pair))
         .map_err(|e| LabError::new("zone_error", e.to_string()))?;
     let (pos_lim, pos_lbl) = parse_limit_and_mm(&job.position_limit_m)?;
     let ch3 = eval_char(
@@ -217,10 +244,9 @@ pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
         Some(pos_usage.driving_index),
     )?;
 
-    let axis_mid = [0.5 * (axis_lo[0] + axis_hi[0]), 0.5 * (axis_lo[1] + axis_hi[1]), 0.5 * (axis_lo[2] + axis_hi[2])];
-    let perp_pose = Pose::new(axis_mid, drf_axes[2]);
+    let axis_mid = std::array::from_fn(|k| 0.5 * (axis_lo[k] + axis_hi[k]));
     let perp_usage = ZoneShape::Cylinder
-        .usage(&perp_pose, ZoneInput::Points(&axis_pair))
+        .usage(&Pose::new(axis_mid, drf_axes[2]), ZoneInput::Points(&axis_pair))
         .map_err(|e| LabError::new("zone_error", e.to_string()))?;
     let (perp_lim, perp_lbl) = parse_limit_and_mm(&job.perp_limit_m)?;
     let ch4 = eval_char(
@@ -257,7 +283,7 @@ pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
     // Step 6: Assemble deterministic ZIP Result Package via `fid-pkg` and verify fail-closed!
     let journal_bytes = canon_bytes(&journal_to_cvalue(&journal)?)?;
     let profile_bytes = canon_bytes(&profile_to_cvalue(&job))?;
-    let kernel_bytes = canon_bytes(&kernel_to_cvalue())?;
+    let kernel_bytes = canon_bytes(&kernel_to_cvalue(&chars))?;
     let profile_digest = sha256_digest(&profile_bytes)?;
     let kernel_manifest_digest = sha256_digest(&kernel_bytes)?;
 
@@ -284,152 +310,67 @@ pub fn inspect_part(params: &BTreeMap<String, CValue>) -> Result<CValue, LabErro
         PackageReader::verify_bytes(&pkg_bytes).map_err(|e| LabError::new("pkg_verify_error", e.to_string()))?;
 
     let all_conforms = chars.iter().all(|c| matches!(c.outcome, Outcome::Conforms));
-    let overall_verdict = if all_conforms { "CONFORMS" } else { "NONCONFORMS" };
-
-    // Build structured response including 3D geometry (in mm) + residuals (in um) + deliverables.
-    let mut out = BTreeMap::new();
-    out.insert("preset".to_string(), c_str(&job.preset_id));
-    out.insert("part_number".to_string(), c_str(&job.part_number));
-    out.insert("revision".to_string(), c_str(&job.revision));
-    out.insert("serial_number".to_string(), c_str(&job.serial_number));
-    out.insert("dialect".to_string(), c_str(&job.dialect));
-    out.insert("interpretation_status".to_string(), c_str("provisional"));
-    out.insert("standards_ref".to_string(), c_str("ASME Y14.5-2018; SAE AS9102; ISO 14253-1:2017"));
-    out.insert("overall_verdict".to_string(), c_str(overall_verdict));
-    out.insert("all_conforms".to_string(), c_bool(all_conforms));
-    out.insert("verified_members".to_string(), c_usize(verified_members)?);
-    out.insert("journal_head".to_string(), c_str(journal_head.to_string()));
-    out.insert("form3_csv_digest".to_string(), c_str(csv_digest.to_string()));
-    out.insert("pdf_digest".to_string(), c_str(pdf_digest.to_string()));
-    out.insert("pdf_bytes".to_string(), c_usize(pdf_bytes.len())?);
-    out.insert("package_digest".to_string(), c_str(pkg_digest.to_string()));
-    out.insert("package_bytes".to_string(), c_usize(pkg_bytes.len())?);
-
-    // Characteristics array.
-    let mut char_arr = Vec::with_capacity(chars.len());
-    for c in &chars {
-        let mut co = BTreeMap::new();
-        co.insert("balloon".to_string(), c_u64(u64::from(c.balloon))?);
-        co.insert("id".to_string(), c_str(&c.id));
-        co.insert("label".to_string(), c_str(&c.label));
-        co.insert("requirement".to_string(), c_str(&c.requirement));
-        co.insert("algorithm_id".to_string(), c_str(&c.algorithm_id));
-        co.insert("value_mm".to_string(), c_f64(c.value_m * 1e3)?);
-        co.insert("formatted_mm".to_string(), c_str(&c.formatted_mm));
-        co.insert("formatter_id".to_string(), c_str(&c.formatter_id));
-        co.insert("side".to_string(), c_str(&c.side));
-        co.insert("outcome".to_string(), c_str(outcome_label(&c.outcome)));
-        co.insert("rule_id".to_string(), c_str(&c.rule_id));
-        co.insert("uec".to_string(), c_str("UEC-0"));
-        if let Some(di) = c.driving_index {
-            co.insert("driving_index".to_string(), c_u64(u64::from(di))?);
-        }
-        char_arr.push(CValue::Obj(co));
-    }
-    out.insert("characteristics".to_string(), CValue::Arr(char_arr));
-    out.insert("journal".to_string(), journal_to_cvalue(&journal)?);
-
-    // 3D Geometry payload (mm, residuals in um) for interactive viewport.
-    let mut geom = BTreeMap::new();
-    geom.insert("datum_a_mm".to_string(), flat_m_to_mm_arr(&job.datum_a)?);
-    geom.insert("datum_b_mm".to_string(), flat_m_to_mm_arr(&job.datum_b)?);
-    geom.insert("datum_c_mm".to_string(), flat_m_to_mm_arr(&job.datum_c)?);
-    geom.insert("bore_points_mm".to_string(), flat_m_to_mm_arr(&job.bore_points)?);
-    let bore_res_um: Vec<f64> = cyl_fit.result.residuals.iter().map(|r| *r * 1e6).collect();
-    geom.insert("bore_residuals_um".to_string(), c_vec_f64(&bore_res_um)?);
-    geom.insert("bore_rms_um".to_string(), c_f64(cyl_fit.result.stats.rms * 1e6)?);
-    geom.insert("bore_radius_mm".to_string(), c_f64(bore_r * 1e3)?);
-    geom.insert(
-        "bore_nominal_xy_mm".to_string(),
-        c_vec_f64(&[job.bore_nominal_part_xy_m[0] * 1e3, job.bore_nominal_part_xy_m[1] * 1e3])?,
-    );
-    geom.insert("bore_axis_lo_mm".to_string(), c_vec_f64(&[axis_lo[0] * 1e3, axis_lo[1] * 1e3, axis_lo[2] * 1e3])?);
-    geom.insert("bore_axis_hi_mm".to_string(), c_vec_f64(&[axis_hi[0] * 1e3, axis_hi[1] * 1e3, axis_hi[2] * 1e3])?);
-    geom.insert(
-        "drf_origin_mm".to_string(),
-        c_vec_f64(&[drf_origin[0] * 1e3, drf_origin[1] * 1e3, drf_origin[2] * 1e3])?,
-    );
-    geom.insert(
-        "drf_axes".to_string(),
-        CValue::Arr(vec![c_vec_f64(&drf_axes[0])?, c_vec_f64(&drf_axes[1])?, c_vec_f64(&drf_axes[2])?]),
-    );
-    geom.insert("position_driving_end".to_string(), c_u64(u64::from(pos_usage.driving_index))?);
-    out.insert("geometry".to_string(), CValue::Obj(geom));
-
+    let char_arr: Vec<CValue> = chars.iter().map(|c| char_to_cvalue(c, false)).collect::<Result<_, _>>()?;
+    let bore_res_um: Vec<f64> = cyl_fit.residuals.iter().map(|r| *r * 1e6).collect();
+    let p3_mm = |p: [f64; 3]| c_vec_f64(&[p[0] * 1e3, p[1] * 1e3, p[2] * 1e3]);
+    let geom = c_obj([
+        ("datum_a_mm", flat_m_to_mm_arr(&job.datum_a)?),
+        ("datum_b_mm", flat_m_to_mm_arr(&job.datum_b)?),
+        ("datum_c_mm", flat_m_to_mm_arr(&job.datum_c)?),
+        ("bore_points_mm", flat_m_to_mm_arr(&job.bore_points)?),
+        ("bore_residuals_um", c_vec_f64(&bore_res_um)?),
+        ("bore_rms_um", c_f64(cyl_fit.stats.rms * 1e6)?),
+        ("bore_radius_mm", c_f64(bore_r * 1e3)?),
+        ("bore_nominal_xy_mm", c_vec_f64(&[job.bore_nominal_part_xy_m[0] * 1e3, job.bore_nominal_part_xy_m[1] * 1e3])?),
+        ("bore_axis_lo_mm", p3_mm(axis_lo)?),
+        ("bore_axis_hi_mm", p3_mm(axis_hi)?),
+        ("drf_origin_mm", p3_mm(drf_origin)?),
+        ("drf_axes", CValue::Arr(vec![c_vec_f64(&drf_axes[0])?, c_vec_f64(&drf_axes[1])?, c_vec_f64(&drf_axes[2])?])),
+        ("position_driving_end", c_u64(u64::from(pos_usage.driving_index))?),
+    ]);
+    let mut out = c_map([
+        ("preset", c_str(&job.preset_id)),
+        ("part_number", c_str(&job.part_number)),
+        ("revision", c_str(&job.revision)),
+        ("serial_number", c_str(&job.serial_number)),
+        ("dialect", c_str(&job.dialect)),
+        ("interpretation_status", c_str("provisional")),
+        ("standards_ref", c_str("ASME Y14.5-2018; SAE AS9102; ISO 14253-1:2017")),
+        ("overall_verdict", c_str(aggregate_verdict(&chars))),
+        ("all_conforms", c_bool(all_conforms)),
+        ("mz_global_certified", c_bool(mz_global_certified)),
+        ("mz_local_optimum_only", c_bool(!mz_global_certified)),
+        ("mz_width_bound_m", c_f64(mz_width_bound_m)?),
+        ("mz_output_digest", c_str(mz_flat_digest.to_string())),
+        ("mz_certificate_points", CValue::Arr(mz_cert_labels.into_iter().map(c_str).collect())),
+        ("mz_critical_points", CValue::Arr(mz_support_labels.into_iter().map(c_str).collect())),
+        ("verified_members", c_usize(verified_members)?),
+        ("journal_head", c_str(journal_head.to_string())),
+        ("form3_csv_digest", c_str(csv_digest.to_string())),
+        ("pdf_digest", c_str(pdf_digest.to_string())),
+        ("pdf_bytes", c_usize(pdf_bytes.len())?),
+        ("package_digest", c_str(pkg_digest.to_string())),
+        ("package_bytes", c_usize(pkg_bytes.len())?),
+        ("characteristics", CValue::Arr(char_arr)),
+        ("journal", journal_to_cvalue(&journal)?),
+        ("geometry", geom),
+    ]);
     if include_artifacts {
-        out.insert("form3_csv".to_string(), c_str(form3_csv));
-        out.insert("pdf_base64".to_string(), c_str(base64_encode(&pdf_bytes)));
-        out.insert("package_zip_base64".to_string(), c_str(base64_encode(&pkg_bytes)));
+        out.extend(c_map([
+            ("form3_csv", c_str(form3_csv)),
+            ("pdf_base64", c_str(base64_encode(&pdf_bytes))),
+            ("package_zip_base64", c_str(base64_encode(&pkg_bytes))),
+        ]));
     }
-
     Ok(CValue::Obj(out))
 }
 
 fn build_job(preset: &str, params: &BTreeMap<String, CValue>) -> Result<PartJob, LabError> {
-    let (
-        def_pn,
-        def_rev,
-        def_sn,
-        def_dx_um,
-        def_dy_um,
-        def_dr_um,
-        def_tilt_mrad,
-        def_ripple_um,
-        def_saddle_um,
-        def_flat_m,
-        def_dlo_m,
-        def_dhi_m,
-        def_pos_m,
-        def_perp_m,
-    ) = match preset {
-        "manifold_pass" => (
-            "MM-BRKT-001",
-            "A",
-            "SN-2026-0001",
-            6.0,
-            3.0,
-            2.0,
-            0.05,
-            1.0,
-            2.0,
-            "0.000025",
-            "0.019980",
-            "0.020020",
-            "0.000050",
-            "0.000030",
-        ),
-        "housing_fail_pos" => (
-            "BH-4402-B",
-            "C",
-            "SN-2026-0142",
-            32.0,
-            -14.0,
-            7.0,
-            2.40,
-            3.5,
-            4.0,
-            "0.000025",
-            "0.019980",
-            "0.020020",
-            "0.000050",
-            "0.000030",
-        ),
-        "valve_tight" => (
-            "HV-910-C",
-            "B",
-            "SN-2026-0088",
-            8.0,
-            4.0,
-            -5.0,
-            0.45,
-            2.0,
-            9.0,
-            "0.000015",
-            "0.019992",
-            "0.020008",
-            "0.000025",
-            "0.000015",
-        ),
+    #[rustfmt::skip]
+    let (def_pn, def_rev, def_sn, def_dx_um, def_dy_um, def_dr_um, def_tilt_mrad, def_ripple_um, def_saddle_um, def_flat_m, def_dlo_m, def_dhi_m, def_pos_m, def_perp_m) = match preset {
+        "manifold_pass" => ("MM-BRKT-001", "A", "SN-2026-0001", 6.0, 3.0, 2.0, 0.05, 1.0, 2.0, "0.000025", "0.019980", "0.020020", "0.000050", "0.000030"),
+        "housing_fail_pos" => ("BH-4402-B", "C", "SN-2026-0142", 32.0, -14.0, 7.0, 2.40, 3.5, 4.0, "0.000025", "0.019980", "0.020020", "0.000050", "0.000030"),
+        "valve_tight" => ("HV-910-C", "B", "SN-2026-0088", 8.0, 4.0, -5.0, 0.45, 2.0, 9.0, "0.000015", "0.019992", "0.020008", "0.000025", "0.000015"),
         other => {
             return Err(LabError::new(
                 "invalid_preset",
@@ -463,48 +404,42 @@ fn build_job(preset: &str, params: &BTreeMap<String, CValue>) -> Result<PartJob,
         }
     }
 
-    let mut datum_a = Vec::with_capacity(16 * 3);
-    for ix in 0..4 {
-        for iy in 0..4 {
-            let x = 0.010 + (ix as f64) * 0.025;
-            let y = 0.010 + (iy as f64) * 0.020;
-            let z = -(saddle_um * 1e-6) * (((ix + iy) % 3) as f64);
-            datum_a.extend_from_slice(&[x, y, z]);
-        }
-    }
-    let mut datum_b = Vec::with_capacity(9 * 3);
-    for ix in 0..3 {
-        for iz in 0..3 {
-            let x = 0.015 + (ix as f64) * 0.035;
-            let y = 0.000_001 * (((ix + iz) % 3) as f64);
-            let z = -0.005 - (iz as f64) * 0.010;
-            datum_b.extend_from_slice(&[x, y, z]);
-        }
-    }
-    let mut datum_c = Vec::with_capacity(9 * 3);
-    for iy in 0..3 {
-        for iz in 0..3 {
-            let x = 0.000_001 * (((iy + iz) % 2) as f64);
-            let y = 0.015 + (iy as f64) * 0.025;
-            let z = -0.005 - (iz as f64) * 0.010;
-            datum_c.extend_from_slice(&[x, y, z]);
-        }
-    }
+    // Smooth symmetric bilinear saddle on Datum A (non-degenerate 2-2 corner supports, zero rocking,
+    // natively globally certified by `fit.plane.mz@1.0.0` with exact Z-span = 2 * |saddle_um|).
+    const SADDLE_U: [f64; 4] = [-1.0, -0.25, 0.25, 1.0];
+    let datum_a: Vec<f64> = (0..4)
+        .flat_map(|ix| {
+            (0..4).flat_map(move |iy| {
+                [
+                    0.010 + (ix as f64) * 0.025,
+                    0.010 + (iy as f64) * 0.020,
+                    -(saddle_um * 1e-6) * (1.0 - SADDLE_U[ix] * SADDLE_U[iy]),
+                ]
+            })
+        })
+        .collect();
+    let datum_b: Vec<f64> = (0..3)
+        .flat_map(|ix| {
+            (0..3).flat_map(move |iz| {
+                [0.015 + (ix as f64) * 0.035, 0.000_001 * (((ix + iz) % 3) as f64), -0.005 - (iz as f64) * 0.010]
+            })
+        })
+        .collect();
+    let datum_c: Vec<f64> = (0..3)
+        .flat_map(|iy| {
+            (0..3).flat_map(move |iz| {
+                [0.000_001 * (((iy + iz) % 2) as f64), 0.015 + (iy as f64) * 0.025, -0.005 - (iz as f64) * 0.010]
+            })
+        })
+        .collect();
 
     let bore_points = if params.contains_key("bore_points") {
-        let unit = opt_str(params, "unit")?.unwrap_or("mm");
-        let scale = unit_scale_m(unit)?;
+        let scale = unit_scale_m(opt_str(params, "unit")?.unwrap_or("mm"))?;
         let pts = parse_points3d(params, "bore_points", MAX_CUSTOM_POINTS)?;
         if pts.len() < 6 {
             return Err(LabError::new("too_few_points", "custom bore_points requires at least 6 3D points"));
         }
-        let mut flat = Vec::with_capacity(pts.len() * 3);
-        for p in pts {
-            flat.push(p[0] * scale);
-            flat.push(p[1] * scale);
-            flat.push(p[2] * scale);
-        }
-        flat
+        pts.into_iter().flat_map(|p| [p[0] * scale, p[1] * scale, p[2] * scale]).collect()
     } else {
         synth_bore_points(
             [0.050 + dx_um * 1e-6, 0.040 + dy_um * 1e-6],
@@ -517,13 +452,8 @@ fn build_job(preset: &str, params: &BTreeMap<String, CValue>) -> Result<PartJob,
     let flatness_limit_m = opt_limit_m(params, "flatness_limit_mm", def_flat_m)?;
     let position_limit_m = opt_limit_m(params, "position_limit_mm", def_pos_m)?;
     let perp_limit_m = opt_limit_m(params, "perp_limit_mm", def_perp_m)?;
-    let (diameter_lower_m, diameter_upper_m) = if let Some(tol_mm) = opt_f64(params, "diameter_tol_mm")? {
-        if tol_mm <= 0.0 || tol_mm > 2.0 {
-            return Err(LabError::new("invalid_param", "diameter_tol_mm must be in (0, 2.0]"));
-        }
-        let lo = 0.020 - tol_mm * 1e-3;
-        let hi = 0.020 + tol_mm * 1e-3;
-        (format!("{lo:.6}"), format!("{hi:.6}"))
+    let (diameter_lower_m, diameter_upper_m) = if let Some(tol_mm) = opt_decimal_mm(params, "diameter_tol_mm", 2)? {
+        exact_mm_plus_minus_to_m(20, tol_mm)?
     } else {
         (def_dlo_m.to_string(), def_dhi_m.to_string())
     };
@@ -558,15 +488,88 @@ fn opt_bounded_str(params: &BTreeMap<String, CValue>, key: &str, default: &str) 
     Ok(val.to_string())
 }
 
-fn opt_limit_m(params: &BTreeMap<String, CValue>, key_mm: &str, default_m: &str) -> Result<String, LabError> {
-    if let Some(mm) = opt_f64(params, key_mm)? {
-        if mm <= 0.0 || mm > 5.0 {
-            return Err(LabError::new("invalid_param", format!("`{key_mm}` must be in (0, 5.0] mm")));
+fn opt_decimal_mm(params: &BTreeMap<String, CValue>, key: &str, max_mm: u128) -> Result<Option<Decimal>, LabError> {
+    let dec = match params.get(key) {
+        None | Some(CValue::Null) => return Ok(None),
+        Some(CValue::Str(s)) => Decimal::parse(s.trim()).map_err(|e| LabError::new("invalid_param", e.to_string()))?,
+        _ => {
+            return Err(LabError::new(
+                "invalid_param",
+                format!("`{key}` must be an exact decimal string in mm to preserve authored precision"),
+            ));
         }
-        Ok(format!("{:.6}", mm * 1e-3))
+    };
+    let hi = Decimal::new(false, max_mm, 0).map_err(|e| LabError::new("limit_error", e.to_string()))?;
+    if dec <= Decimal::ZERO || dec > hi {
+        return Err(LabError::new("invalid_param", format!("`{key}` must be in (0, {max_mm}] mm")));
+    }
+    Ok(Some(dec))
+}
+
+fn decimal_to_plain(d: Decimal) -> String {
+    if d.is_zero() {
+        return "0".to_string();
+    }
+    let sign = if d.is_negative() { "-" } else { "" };
+    let t = d.coeff().to_string();
+    let pos = (t.len() as i32) + d.exp10();
+    let out = if pos <= 0 {
+        format!("{sign}0.{}{t}", "0".repeat((-pos) as usize))
+    } else if (pos as usize) >= t.len() {
+        format!("{sign}{t}{}", "0".repeat((pos as usize) - t.len()))
+    } else {
+        format!("{sign}{}.{}", &t[..pos as usize], &t[pos as usize..])
+    };
+    if out.contains('.') {
+        out.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        out
+    }
+}
+
+fn opt_limit_m(params: &BTreeMap<String, CValue>, key_mm: &str, default_m: &str) -> Result<String, LabError> {
+    if let Some(mm) = opt_decimal_mm(params, key_mm, 5)? {
+        let m = mm.shift10(-3).map_err(|e| LabError::new("invalid_param", e.to_string()))?;
+        Ok(decimal_to_plain(m))
     } else {
         Ok(default_m.to_string())
     }
+}
+
+fn exact_mm_plus_minus_to_m(nom_mm: u128, tol_mm: Decimal) -> Result<(String, String), LabError> {
+    let (lo_mm, hi_mm) = if tol_mm.exp10() >= 0 {
+        let e = u32::try_from(tol_mm.exp10()).map_err(|_| LabError::new("invalid_param", "tol exponent"))?;
+        let tol_i = 10_u128
+            .checked_pow(e)
+            .and_then(|s| tol_mm.coeff().checked_mul(s))
+            .ok_or_else(|| LabError::new("invalid_param", "diameter_tol_mm overflow"))?;
+        let lo_c = nom_mm.checked_sub(tol_i).ok_or_else(|| LabError::new("invalid_param", "diameter underflow"))?;
+        let hi_c = nom_mm.checked_add(tol_i).ok_or_else(|| LabError::new("invalid_param", "diameter overflow"))?;
+        (
+            Decimal::new(false, lo_c, 0).map_err(|e| LabError::new("limit_error", e.to_string()))?,
+            Decimal::new(false, hi_c, 0).map_err(|e| LabError::new("limit_error", e.to_string()))?,
+        )
+    } else {
+        let k = (-tol_mm.exp10()) as u32;
+        if k > 36 {
+            return Err(LabError::new("invalid_param", "diameter_tol_mm exceeds 36-decimal precision limit"));
+        }
+        let scale = 10_u128.pow(k);
+        let nom_scaled = nom_mm * scale;
+        let lo_c = nom_scaled
+            .checked_sub(tol_mm.coeff())
+            .ok_or_else(|| LabError::new("invalid_param", "diameter underflow"))?;
+        let hi_c = nom_scaled
+            .checked_add(tol_mm.coeff())
+            .ok_or_else(|| LabError::new("invalid_param", "diameter overflow"))?;
+        (
+            Decimal::new(false, lo_c, -(k as i32)).map_err(|e| LabError::new("limit_error", e.to_string()))?,
+            Decimal::new(false, hi_c, -(k as i32)).map_err(|e| LabError::new("limit_error", e.to_string()))?,
+        )
+    };
+    let lo_m = lo_mm.shift10(-3).map_err(|e| LabError::new("limit_error", e.to_string()))?;
+    let hi_m = hi_mm.shift10(-3).map_err(|e| LabError::new("limit_error", e.to_string()))?;
+    Ok((decimal_to_plain(lo_m), decimal_to_plain(hi_m)))
 }
 
 fn synth_bore_points(
@@ -576,17 +579,13 @@ fn synth_bore_points(
     radial_ripple_m: f64,
 ) -> Result<Vec<f64>, LabError> {
     let mut pts = Vec::with_capacity(36 * 3);
-    let ring_z = [-0.005, -0.015, -0.025];
-    for (rz_idx, &z) in ring_z.iter().enumerate() {
+    for (rz_idx, &z) in [-0.005, -0.015, -0.025].iter().enumerate() {
         for k in 0..12 {
             let theta = (k as f64) * (core::f64::consts::TAU / 12.0);
-            let ripple = if (k + rz_idx) % 2 == 0 { radial_ripple_m } else { -radial_ripple_m };
-            let r = radius_m + ripple;
-            let cx = center_xy_m[0] + tilt_x_rad * (z + 0.015);
-            let cy = center_xy_m[1];
+            let r = radius_m + if (k + rz_idx) % 2 == 0 { radial_ripple_m } else { -radial_ripple_m };
             let ct = num_f::cos(theta).map_err(|e| LabError::new("num_error", e.to_string()))?;
             let st = num_f::sin(theta).map_err(|e| LabError::new("num_error", e.to_string()))?;
-            pts.extend_from_slice(&[cx + r * ct, cy + r * st, z]);
+            pts.extend_from_slice(&[center_xy_m[0] + tilt_x_rad * (z + 0.015) + r * ct, center_xy_m[1] + r * st, z]);
         }
     }
     Ok(pts)
@@ -614,7 +613,8 @@ fn eval_char(
     };
     let reported: Reported = fmt_kernel(value_m, &spec).map_err(|e| LabError::new("format_error", e.to_string()))?;
     let (outcome, side) = match reported.side {
-        SideOutcome::Within | SideOutcome::NoLimits => (Outcome::Conforms, "within"),
+        SideOutcome::Within => (Outcome::Conforms, "within"),
+        SideOutcome::NoLimits => (Outcome::Indeterminate, "no_limits"),
         SideOutcome::AboveUpper => (Outcome::Nonconforms, "above"),
         SideOutcome::BelowLower => (Outcome::Nonconforms, "below"),
         SideOutcome::Undecidable => (Outcome::NotDecidable(NotDecidableReason::RuleMissing), "undecidable"),
@@ -647,165 +647,138 @@ fn render_inspection_pdf(job: &PartJob, chars: &[CharEval], records_digest: &Dig
     let layout = lay_out(&report_cval, &Setup::default(), &fonts)
         .map_err(|e| LabError::new("pdf_layout_error", e.to_string()))?;
 
-    let mut meta = BTreeMap::new();
-    meta.insert("format".to_string(), c_str("metrologymaven.workbench.pdf/1"));
-    meta.insert("part_number".to_string(), c_str(&job.part_number));
-    meta.insert("records_digest".to_string(), c_str(records_digest.to_string()));
-    meta.insert("renderer".to_string(), c_str("fid-report-pdf"));
-    meta.insert("revision".to_string(), c_str(&job.revision));
-    meta.insert("serial_number".to_string(), c_str(&job.serial_number));
-    let meta_bytes = canon_bytes(&CValue::Obj(meta))?;
+    let meta_bytes = canon_bytes(&c_obj([
+        ("format", c_str("metrologymaven.workbench.pdf/1")),
+        ("part_number", c_str(&job.part_number)),
+        ("records_digest", c_str(records_digest.to_string())),
+        ("renderer", c_str("fid-report-pdf")),
+        ("revision", c_str(&job.revision)),
+        ("serial_number", c_str(&job.serial_number)),
+    ]))?;
     let meta_str = std::str::from_utf8(&meta_bytes).map_err(|e| LabError::new("pdf_meta_error", e.to_string()))?;
 
     write_pdf(&layout, &fonts, &report_digest, meta_str).map_err(|e| LabError::new("pdf_write_error", e.to_string()))
 }
 
-/// Builds a schema-valid `resolved_report@1` `CValue` consumed directly by `fid-report-pdf::layout::lay_out`.
 fn build_resolved_report(job: &PartJob, chars: &[CharEval], records_digest: &Digest) -> CValue {
-    let text_block = |id: &str, key: &str, text: &str| -> CValue {
-        let mut payload = BTreeMap::new();
-        payload.insert("key".to_string(), c_str(key));
-        payload.insert("schema".to_string(), c_str("resolved_text@1"));
-        payload.insert("text".to_string(), c_str(text));
-        let mut blk = BTreeMap::new();
-        blk.insert("frame".to_string(), CValue::Null);
-        blk.insert("id".to_string(), c_str(id));
-        blk.insert("kind".to_string(), c_str("text"));
-        blk.insert("kind_version".to_string(), c_str("1"));
-        blk.insert("payload".to_string(), CValue::Obj(payload));
-        CValue::Obj(blk)
+    let blk = |id: &str, kind: &str, payload: CValue| {
+        c_obj([
+            ("frame", CValue::Null),
+            ("id", c_str(id)),
+            ("kind", c_str(kind)),
+            ("kind_version", c_str("1")),
+            ("payload", payload),
+        ])
     };
-
-    let cell_text = |s: &str| -> CValue {
-        let mut o = BTreeMap::new();
-        o.insert("kind".to_string(), c_str("text"));
-        o.insert("text".to_string(), c_str(s));
-        CValue::Obj(o)
+    let text_blk = |id: &str, key: &str, text: &str| {
+        blk(id, "text", c_obj([("key", c_str(key)), ("schema", c_str("resolved_text@1")), ("text", c_str(text))]))
     };
-
-    let cell_value = |display: &str, side: &str, labels: &[&str]| -> CValue {
-        let mut val = BTreeMap::new();
-        val.insert("canonical".to_string(), c_str(display));
-        val.insert("display".to_string(), c_str(display));
-        val.insert("formatter".to_string(), c_str("fmt.length@1"));
-        val.insert("labels".to_string(), CValue::Arr(labels.iter().map(|s| c_str(*s)).collect()));
-        val.insert("markers".to_string(), CValue::Arr(vec![]));
-        val.insert("side".to_string(), c_str(side));
-        val.insert("unit".to_string(), c_str("mm"));
-        let mut o = BTreeMap::new();
-        o.insert("kind".to_string(), c_str("value"));
-        o.insert("value".to_string(), CValue::Obj(val));
-        CValue::Obj(o)
-    };
-
-    let cell_outcome = |c: &CharEval| -> CValue {
-        let mut out = BTreeMap::new();
-        out.insert("labels".to_string(), CValue::Arr(vec![c_str("interpretation: provisional")]));
-        out.insert("rule".to_string(), c_str(&c.rule_id));
-        out.insert("text".to_string(), c_str(outcome_label(&c.outcome)));
-        let mut o = BTreeMap::new();
-        o.insert("kind".to_string(), c_str("outcome"));
-        o.insert("outcome".to_string(), CValue::Obj(out));
-        CValue::Obj(o)
-    };
-
-    let mut rows = Vec::with_capacity(chars.len());
-    for c in chars {
-        rows.push(CValue::Arr(vec![
-            cell_text(&format!("{} ({})", c.balloon, c.id)),
-            cell_text(&c.label),
-            cell_text(&c.requirement),
-            cell_value(&c.formatted_val, &c.side, &["UEC-0", "interpretation: provisional"]),
-            cell_outcome(c),
-        ]));
-    }
-
-    let mut table_payload = BTreeMap::new();
-    table_payload.insert(
-        "header".to_string(),
-        CValue::Arr(vec![
-            c_str("Balloon"),
-            c_str("Characteristic"),
-            c_str("Requirement"),
-            c_str("Measured"),
-            c_str("Outcome"),
+    let cell_t = |s: &str| c_obj([("kind", c_str("text")), ("text", c_str(s))]);
+    let arr = |xs: &[&str]| CValue::Arr(xs.iter().map(|s| c_str(*s)).collect());
+    let rows: Vec<CValue> = chars
+        .iter()
+        .map(|c| {
+            let val = c_obj([
+                ("canonical", c_str(&c.formatted_val)),
+                ("display", c_str(&c.formatted_val)),
+                ("formatter", c_str("fmt.length@1")),
+                ("labels", arr(&["UEC-0", "interpretation: provisional"])),
+                ("markers", CValue::Arr(vec![])),
+                ("side", c_str(&c.side)),
+                ("unit", c_str("mm")),
+            ]);
+            let out_c = c_obj([
+                ("labels", arr(&["interpretation: provisional"])),
+                ("rule", c_str(&c.rule_id)),
+                ("text", c_str(outcome_label(&c.outcome))),
+            ]);
+            CValue::Arr(vec![
+                cell_t(&format!("{} ({})", c.balloon, c.id)),
+                cell_t(&c.label),
+                cell_t(&c.requirement),
+                c_obj([("kind", c_str("value")), ("value", val)]),
+                c_obj([("kind", c_str("outcome")), ("outcome", out_c)]),
+            ])
+        })
+        .collect();
+    let table_blk = blk(
+        "blk-table-form3",
+        "table",
+        c_obj([
+            ("header", arr(&["Balloon", "Characteristic", "Requirement", "Measured", "Outcome"])),
+            ("rows", CValue::Arr(rows)),
+            ("schema", c_str("resolved_table@1")),
         ]),
     );
-    table_payload.insert("rows".to_string(), CValue::Arr(rows));
-    table_payload.insert("schema".to_string(), c_str("resolved_table@1"));
-
-    let mut table_blk = BTreeMap::new();
-    table_blk.insert("frame".to_string(), CValue::Null);
-    table_blk.insert("id".to_string(), c_str("blk-table-form3"));
-    table_blk.insert("kind".to_string(), c_str("table"));
-    table_blk.insert("kind_version".to_string(), c_str("1"));
-    table_blk.insert("payload".to_string(), CValue::Obj(table_payload));
-
-    let all_pass = chars.iter().all(|c| matches!(c.outcome, Outcome::Conforms));
-    let verdict = if all_pass { "CONFORMS" } else { "NONCONFORMS" };
-    let header_summary = format!(
+    let hdr = format!(
         "Part: {}  Rev: {}  Serial: {}  Dialect: {}  Overall: {}",
-        job.part_number, job.revision, job.serial_number, job.dialect, verdict
+        job.part_number,
+        job.revision,
+        job.serial_number,
+        job.dialect,
+        aggregate_verdict(chars)
     );
-    let prov_summary = format!(
-        "Deterministic PDF rendered by fid-report-pdf (bundled subsetted fonts, zero timestamps). \
-         Datum frame [A|B|C] simulated via {} (D-045 provisional interpretation). \
-         Records SHA-256: {}",
-        DATUM_SIM_ALG, records_digest
-    );
-
-    let mut page = BTreeMap::new();
-    page.insert(
-        "blocks".to_string(),
-        CValue::Arr(vec![
-            text_block("blk-title", "rpt.workbench.heading", "Metrology Maven First-Article Inspection Report"),
-            text_block("blk-part", "rpt.workbench.part", &header_summary),
-            CValue::Obj(table_blk),
-            text_block("blk-prov", "rpt.workbench.provenance", &prov_summary),
-        ]),
-    );
-    page.insert("id".to_string(), c_str("page-1"));
-
-    let mut root = BTreeMap::new();
-    root.insert("digest".to_string(), c_str(records_digest.to_string()));
-    root.insert("pages".to_string(), CValue::Arr(vec![CValue::Obj(page)]));
-    root.insert("schema".to_string(), c_str("resolved_report@1"));
-    root.insert("schema_version".to_string(), c_str("1"));
-    CValue::Obj(root)
+    let prov = format!("Deterministic PDF rendered by fid-report-pdf (bundled subsetted fonts, zero timestamps). Datum frame [A|B|C] simulated via {DATUM_SIM_ALG} (D-045 provisional interpretation). Records SHA-256: {records_digest}");
+    let blocks = vec![
+        text_blk("blk-title", "rpt.workbench.heading", "Metrology Maven First-Article Inspection Report"),
+        text_blk("blk-part", "rpt.workbench.part", &hdr),
+        table_blk,
+        text_blk("blk-prov", "rpt.workbench.provenance", &prov),
+    ];
+    let page = c_obj([("blocks", CValue::Arr(blocks)), ("id", c_str("page-1"))]);
+    c_obj([
+        ("digest", c_str(records_digest.to_string())),
+        ("pages", CValue::Arr(vec![page])),
+        ("schema", c_str("resolved_report@1")),
+        ("schema_version", c_str("1")),
+    ])
 }
 
 fn render_form3_csv(job: &PartJob, chars: &[CharEval]) -> String {
-    let mut out = String::with_capacity(768);
-    out.push_str(
-        "balloon,char_id,part_number,revision,serial_number,characteristic,requirement,result,formatter,side,outcome,rule_id,uec,evaluation_basis,algorithm_id,interpretation\n",
-    );
+    let mut out = String::from("balloon,char_id,part_number,revision,serial_number,characteristic,requirement,result,formatter,side,outcome,rule_id,uec,evaluation_basis,algorithm_id,interpretation\n");
     for c in chars {
-        let _ = writeln!(
-            out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},UEC-0,POINTS,{},provisional",
-            c.balloon,
-            csv_cell(&c.id),
-            csv_cell(&job.part_number),
-            csv_cell(&job.revision),
-            csv_cell(&job.serial_number),
-            csv_cell(&c.label),
-            csv_cell(&c.requirement),
-            csv_cell(&c.formatted_mm),
-            csv_cell(&c.formatter_id),
-            csv_cell(&c.side),
-            csv_cell(outcome_label(&c.outcome)),
-            csv_cell(&c.rule_id),
-            csv_cell(&c.algorithm_id),
-        );
+        let cells = [
+            c.id.as_str(),
+            &job.part_number,
+            &job.revision,
+            &job.serial_number,
+            &c.label,
+            &c.requirement,
+            &c.formatted_mm,
+            &c.formatter_id,
+            &c.side,
+            outcome_label(&c.outcome),
+            &c.rule_id,
+            "UEC-0",
+            "POINTS",
+            &c.algorithm_id,
+            "provisional",
+        ];
+        let _ = writeln!(out, "{},{}", c.balloon, cells.map(csv_cell).join(","));
     }
     out
 }
 
-fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+fn aggregate_verdict(chars: &[CharEval]) -> &'static str {
+    if !chars.is_empty() && chars.iter().all(|c| matches!(c.outcome, Outcome::Conforms)) {
+        "CONFORMS"
+    } else if chars.iter().any(|c| matches!(c.outcome, Outcome::Nonconforms)) {
+        "NONCONFORMS"
     } else {
-        s.to_string()
+        "INDETERMINATE"
+    }
+}
+
+fn csv_cell(s: &str) -> String {
+    let mut cleaned: String =
+        s.chars().map(|c| if c.is_control() || fid_types::text::is_forbidden_char(c) { ' ' } else { c }).collect();
+    if matches!(cleaned.trim_start().as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@')) {
+        cleaned.insert(0, '\'');
+    }
+    if cleaned.contains([',', '"']) {
+        format!("\"{}\"", cleaned.replace('"', "\"\""))
+    } else {
+        cleaned
     }
 }
 
@@ -819,38 +792,29 @@ fn outcome_label(o: &Outcome) -> &'static str {
 }
 
 fn bore_axis_endpoints(flat_xyz: &[f64], p0: P3, d: P3) -> Result<(P3, P3), LabError> {
-    let mut t_min = f64::INFINITY;
-    let mut t_max = f64::NEG_INFINITY;
+    let (mut t_min, mut t_max) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in flat_xyz.as_chunks::<3>().0 {
         let t = ((p[0] - p0[0]) * d[0] + (p[1] - p0[1]) * d[1]) + (p[2] - p0[2]) * d[2];
         if !t.is_finite() {
             return Err(LabError::new("zone_error", "non-finite axial projection"));
         }
-        if t < t_min {
-            t_min = t;
-        }
-        if t > t_max {
-            t_max = t;
-        }
+        t_min = t_min.min(t);
+        t_max = t_max.max(t);
     }
     if !t_min.is_finite() || !t_max.is_finite() {
         return Err(LabError::new("zone_error", "empty bore point set"));
     }
-    Ok((
-        [p0[0] + t_min * d[0], p0[1] + t_min * d[1], p0[2] + t_min * d[2]],
-        [p0[0] + t_max * d[0], p0[1] + t_max * d[1], p0[2] + t_max * d[2]],
-    ))
-}
-
-fn triples_to_p3(flat: &[f64]) -> Vec<P3> {
-    flat.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect()
+    let at = |t: f64| [p0[0] + t * d[0], p0[1] + t * d[1], p0[2] + t * d[2]];
+    Ok((at(t_min), at(t_max)))
 }
 
 fn flat_m_to_mm_arr(flat: &[f64]) -> Result<CValue, LabError> {
-    let mut out = Vec::with_capacity(flat.len() / 3);
-    for c in flat.as_chunks::<3>().0 {
-        out.push(c_vec_f64(&[c[0] * 1e3, c[1] * 1e3, c[2] * 1e3])?);
-    }
+    let out: Vec<CValue> = flat
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| c_vec_f64(&[c[0] * 1e3, c[1] * 1e3, c[2] * 1e3]))
+        .collect::<Result<_, _>>()?;
     Ok(CValue::Arr(out))
 }
 
@@ -861,21 +825,18 @@ fn fmt_mm_4(val_m: f64) -> Result<String, LabError> {
         precision: Precision::Decimals(4),
         limits: None,
     };
-    let r = fmt_kernel(val_m, &spec).map_err(|e| LabError::new("format_error", e.to_string()))?;
-    Ok(r.value)
+    Ok(fmt_kernel(val_m, &spec).map_err(|e| LabError::new("format_error", e.to_string()))?.value)
 }
 
 fn parse_limit_and_mm(metres: &str) -> Result<(Decimal, String), LabError> {
     let dec = Decimal::parse(metres).map_err(|e| LabError::new("limit_error", e.to_string()))?;
-    let val_m = metres.parse::<f64>().map_err(|e| LabError::new("limit_error", e.to_string()))?;
-    let spec = FormatSpec {
-        formatter: FormatterId::LENGTH_V1,
-        unit: Unit::Mm,
-        precision: Precision::Decimals(3),
-        limits: None,
-    };
-    let r = fmt_kernel(val_m, &spec).map_err(|e| LabError::new("format_error", e.to_string()))?;
-    Ok((dec, r.value))
+    let mut mm = decimal_to_plain(dec.shift10(3).map_err(|e| LabError::new("limit_error", e.to_string()))?);
+    match mm.split_once('.') {
+        Some((_, f)) if f.len() < 3 => mm.push_str(&"0".repeat(3 - f.len())),
+        None => mm.push_str(".000"),
+        _ => {}
+    }
+    Ok((dec, mm))
 }
 
 fn pkg_member(path: &str, media_type: &str, body: Vec<u8>) -> Result<MemberInput, LabError> {
@@ -894,18 +855,14 @@ fn sha256_digest(bytes: &[u8]) -> Result<Digest, LabError> {
 fn append_journal(journal: &mut Vec<JournalRow>, cmd: &str, result_digest: Digest) -> Result<(), LabError> {
     let seq = (journal.len() as u64) + 1;
     let prev_hash = journal.last().map(|r| r.entry_hash);
-    let mut payload = BTreeMap::new();
-    payload.insert("command_id".to_string(), c_str(cmd));
-    payload.insert(
-        "prev_hash".to_string(),
-        match prev_hash {
-            Some(h) => c_str(h.to_string()),
-            None => CValue::Null,
-        },
-    );
-    payload.insert("result_digest".to_string(), c_str(result_digest.to_string()));
-    payload.insert("seq".to_string(), c_u64(seq)?);
-    let entry_hash = sha256_digest(&canon_bytes(&CValue::Obj(payload))?)?;
+    let prev_val = prev_hash.map_or(CValue::Null, |h| c_str(h.to_string()));
+    let payload = c_obj([
+        ("command_id", c_str(cmd)),
+        ("prev_hash", prev_val),
+        ("result_digest", c_str(result_digest.to_string())),
+        ("seq", c_u64(seq)?),
+    ]);
+    let entry_hash = sha256_digest(&canon_bytes(&payload)?)?;
     journal.push(JournalRow { seq, command_id: cmd.to_string(), prev_hash, result_digest, entry_hash });
     Ok(())
 }
@@ -913,101 +870,138 @@ fn append_journal(journal: &mut Vec<JournalRow>, cmd: &str, result_digest: Diges
 fn journal_to_cvalue(journal: &[JournalRow]) -> Result<CValue, LabError> {
     let mut arr = Vec::with_capacity(journal.len());
     for e in journal {
-        let mut o = BTreeMap::new();
-        o.insert("command_id".to_string(), c_str(&e.command_id));
-        o.insert("entry_hash".to_string(), c_str(e.entry_hash.to_string()));
-        o.insert(
-            "prev_hash".to_string(),
-            match e.prev_hash {
-                Some(h) => c_str(h.to_string()),
-                None => CValue::Null,
-            },
-        );
-        o.insert("result_digest".to_string(), c_str(e.result_digest.to_string()));
-        o.insert("seq".to_string(), c_u64(e.seq)?);
-        arr.push(CValue::Obj(o));
+        arr.push(c_obj([
+            ("command_id", c_str(&e.command_id)),
+            ("entry_hash", c_str(e.entry_hash.to_string())),
+            ("prev_hash", e.prev_hash.map_or(CValue::Null, |h| c_str(h.to_string()))),
+            ("result_digest", c_str(e.result_digest.to_string())),
+            ("seq", c_u64(e.seq)?),
+        ]));
     }
     Ok(CValue::Arr(arr))
 }
 
 fn job_to_cvalue(job: &PartJob) -> Result<CValue, LabError> {
-    let mut o = BTreeMap::new();
-    o.insert("bore_nominal_xy_m".to_string(), c_vec_f64(&job.bore_nominal_drf_xy_m)?);
-    o.insert("bore_points".to_string(), c_vec_f64(&job.bore_points)?);
-    o.insert("datum_a".to_string(), c_vec_f64(&job.datum_a)?);
-    o.insert("datum_b".to_string(), c_vec_f64(&job.datum_b)?);
-    o.insert("datum_c".to_string(), c_vec_f64(&job.datum_c)?);
-    o.insert("dialect".to_string(), c_str(&job.dialect));
-    o.insert("diameter_lower_m".to_string(), c_str(&job.diameter_lower_m));
-    o.insert("diameter_upper_m".to_string(), c_str(&job.diameter_upper_m));
-    o.insert("flatness_limit_m".to_string(), c_str(&job.flatness_limit_m));
-    o.insert("part_number".to_string(), c_str(&job.part_number));
-    o.insert("perp_limit_m".to_string(), c_str(&job.perp_limit_m));
-    o.insert("position_limit_m".to_string(), c_str(&job.position_limit_m));
-    o.insert("revision".to_string(), c_str(&job.revision));
-    o.insert("serial_number".to_string(), c_str(&job.serial_number));
-    Ok(CValue::Obj(o))
+    Ok(c_obj([
+        ("bore_nominal_xy_m", c_vec_f64(&job.bore_nominal_drf_xy_m)?),
+        ("bore_points", c_vec_f64(&job.bore_points)?),
+        ("datum_a", c_vec_f64(&job.datum_a)?),
+        ("datum_b", c_vec_f64(&job.datum_b)?),
+        ("datum_c", c_vec_f64(&job.datum_c)?),
+        ("dialect", c_str(&job.dialect)),
+        ("diameter_lower_m", c_str(&job.diameter_lower_m)),
+        ("diameter_upper_m", c_str(&job.diameter_upper_m)),
+        ("flatness_limit_m", c_str(&job.flatness_limit_m)),
+        ("part_number", c_str(&job.part_number)),
+        ("perp_limit_m", c_str(&job.perp_limit_m)),
+        ("position_limit_m", c_str(&job.position_limit_m)),
+        ("revision", c_str(&job.revision)),
+        ("serial_number", c_str(&job.serial_number)),
+    ]))
 }
 
 fn drf_cvalue(origin: [f64; 3], axes: [[f64; 3]; 3]) -> Result<CValue, LabError> {
-    let mut o = BTreeMap::new();
-    o.insert("axes".to_string(), CValue::Arr(vec![c_vec_f64(&axes[0])?, c_vec_f64(&axes[1])?, c_vec_f64(&axes[2])?]));
-    o.insert("origin".to_string(), c_vec_f64(&origin)?);
-    Ok(CValue::Obj(o))
+    Ok(c_obj([
+        ("axes", CValue::Arr(vec![c_vec_f64(&axes[0])?, c_vec_f64(&axes[1])?, c_vec_f64(&axes[2])?])),
+        ("origin", c_vec_f64(&origin)?),
+    ]))
+}
+
+fn char_to_cvalue(c: &CharEval, for_records: bool) -> Result<CValue, LabError> {
+    let mut m = c_map([
+        ("algorithm_id", c_str(&c.algorithm_id)),
+        ("balloon", c_u64(u64::from(c.balloon))?),
+        ("formatted_mm", c_str(&c.formatted_mm)),
+        ("formatter_id", c_str(&c.formatter_id)),
+        ("id", c_str(&c.id)),
+        ("label", c_str(&c.label)),
+        ("outcome", c_str(outcome_label(&c.outcome))),
+        ("requirement", c_str(&c.requirement)),
+        ("rule_id", c_str(&c.rule_id)),
+        ("side", c_str(&c.side)),
+        ("uec", c_str("UEC-0")),
+    ]);
+    if for_records {
+        m.extend(c_map([
+            ("evaluation_basis", c_str("POINTS")),
+            ("nominal_display", c_str(&c.nominal_display)),
+            ("value_m", c_f64(c.value_m)?),
+        ]));
+    } else {
+        m.insert("value_mm".to_string(), c_f64(c.value_m * 1e3)?);
+        if let Some(di) = c.driving_index {
+            m.insert("driving_index".to_string(), c_u64(u64::from(di))?);
+        }
+    }
+    Ok(CValue::Obj(m))
 }
 
 fn records_to_cvalue(job: &PartJob, chars: &[CharEval]) -> Result<CValue, LabError> {
-    let mut rows = Vec::with_capacity(chars.len());
-    for c in chars {
-        let mut o = BTreeMap::new();
-        o.insert("algorithm_id".to_string(), c_str(&c.algorithm_id));
-        o.insert("balloon".to_string(), c_u64(u64::from(c.balloon))?);
-        o.insert("evaluation_basis".to_string(), c_str("POINTS"));
-        o.insert("formatted_mm".to_string(), c_str(&c.formatted_mm));
-        o.insert("formatter_id".to_string(), c_str(&c.formatter_id));
-        o.insert("id".to_string(), c_str(&c.id));
-        o.insert("label".to_string(), c_str(&c.label));
-        o.insert("nominal_display".to_string(), c_str(&c.nominal_display));
-        o.insert("outcome".to_string(), c_str(outcome_label(&c.outcome)));
-        o.insert("requirement".to_string(), c_str(&c.requirement));
-        o.insert("rule_id".to_string(), c_str(&c.rule_id));
-        o.insert("side".to_string(), c_str(&c.side));
-        o.insert("uec".to_string(), c_str("UEC-0"));
-        o.insert("value_m".to_string(), c_f64(c.value_m)?);
-        rows.push(CValue::Obj(o));
-    }
-    let mut o = BTreeMap::new();
-    o.insert("characteristics".to_string(), CValue::Arr(rows));
-    o.insert("dialect".to_string(), c_str(&job.dialect));
-    o.insert("part_number".to_string(), c_str(&job.part_number));
-    o.insert("revision".to_string(), c_str(&job.revision));
-    o.insert("serial_number".to_string(), c_str(&job.serial_number));
-    Ok(CValue::Obj(o))
+    let rows: Vec<CValue> = chars.iter().map(|c| char_to_cvalue(c, true)).collect::<Result<_, _>>()?;
+    Ok(c_obj([
+        ("characteristics", CValue::Arr(rows)),
+        ("dialect", c_str(&job.dialect)),
+        ("part_number", c_str(&job.part_number)),
+        ("revision", c_str(&job.revision)),
+        ("serial_number", c_str(&job.serial_number)),
+    ]))
 }
 
 fn profile_to_cvalue(job: &PartJob) -> CValue {
-    let mut o = BTreeMap::new();
-    o.insert("decision_rule".to_string(), c_str(DECISION_RULE_ID));
-    o.insert("dialect".to_string(), c_str(&job.dialect));
-    o.insert("dmt_key".to_string(), c_str(DATUM_DMT_KEY));
-    o.insert("profile".to_string(), c_str("metrologymaven.workbench.inspect/1"));
-    CValue::Obj(o)
+    c_obj([
+        ("decision_rule", c_str(DECISION_RULE_ID)),
+        ("dialect", c_str(&job.dialect)),
+        ("dmt_key", c_str(DATUM_DMT_KEY)),
+        ("profile", c_str("metrologymaven.workbench.inspect/1")),
+    ])
 }
 
-fn kernel_to_cvalue() -> CValue {
-    let mut o = BTreeMap::new();
-    o.insert(
-        "algorithms".to_string(),
-        CValue::Arr(vec![
-            c_str(DATUM_SIM_ALG),
-            c_str("fit.ls.plane@1.0.0"),
-            c_str("fit.ls.cylinder@1.0.0"),
-            c_str("gdt.zone.two_planes@1.0.0"),
-            c_str("gdt.zone.cylinder@1.0.0"),
-            c_str("fmt.length@1"),
-        ]),
-    );
-    o.insert("determinism_class".to_string(), c_str("D0"));
-    o.insert("kernel".to_string(), c_str("fid-fit+fid-gps+fid-num+fid-report-pdf+fid-pkg"));
-    CValue::Obj(o)
+fn mz_width_error_bound_m(flat_xyz: &[f64], mz: &MzFlatResult) -> Result<f64, LabError> {
+    let mut max_coord = 0.0_f64;
+    for &c in flat_xyz {
+        max_coord = num_f::total_max(max_coord, c.abs()).map_err(|e| LabError::new("num_error", e.to_string()))?;
+    }
+    if let Some(cert) = &mz.certificate {
+        let view = PointsView::new(flat_xyz, None).map_err(|e| LabError::new("fit_error", e.to_string()))?;
+        let centred = Centred::new(&view).map_err(|e| LabError::new("fit_error", e.to_string()))?;
+        let cert_gap = centred
+            .map()
+            .inverse_length(mz.form_scale * cert.value_bound())
+            .map_err(|e| LabError::new("fit_error", e.to_string()))?;
+        return Ok(cert_gap + 32.0 * f64::EPSILON * max_coord.max(mz.width));
+    }
+    let FittedFeature::Plane { p, n } = mz.feature else {
+        return Ok(16.0 * f64::EPSILON * max_coord.max(1.0));
+    };
+    let (mut d_min, mut d_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for pt in flat_xyz.as_chunks::<3>().0 {
+        let d = ((pt[0] - p[0]) * n[0] + (pt[1] - p[1]) * n[1]) + (pt[2] - p[2]) * n[2];
+        d_min = num_f::total_min(d_min, d).map_err(|e| LabError::new("num_error", e.to_string()))?;
+        d_max = num_f::total_max(d_max, d).map_err(|e| LabError::new("num_error", e.to_string()))?;
+    }
+    let raw_span = d_max - d_min;
+    Ok(if raw_span == 0.0 { 0.0 } else { raw_span.max(16.0 * f64::EPSILON * max_coord) })
+}
+
+fn max_abs_residual_index(residuals: &[f64], width_m: f64) -> Option<u32> {
+    if width_m == 0.0 || residuals.is_empty() {
+        return None;
+    }
+    let (mut best_i, mut best_a) = (0usize, -1.0_f64);
+    for (i, &r) in residuals.iter().enumerate() {
+        if num_f::total_cmp(r.abs(), best_a) == Ok(core::cmp::Ordering::Greater) {
+            (best_i, best_a) = (i, r.abs());
+        }
+    }
+    u32::try_from(best_i).ok()
+}
+
+fn kernel_to_cvalue(chars: &[CharEval]) -> CValue {
+    let mut algs: std::collections::BTreeSet<String> = [DATUM_SIM_ALG.to_string(), "fmt.length@1".to_string()].into();
+    algs.extend(chars.iter().map(|c| c.algorithm_id.clone()));
+    c_obj([
+        ("algorithms", CValue::Arr(algs.into_iter().map(c_str).collect())),
+        ("determinism_class", c_str("D0")),
+        ("kernel", c_str("fid-fit+fid-gps+fid-num+fid-report-pdf+fid-pkg")),
+    ])
 }

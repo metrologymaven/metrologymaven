@@ -720,12 +720,18 @@
     const st = {
       preset: "aerospace_manifold_16",
       rule: "iso_guard_band",
+      inputMode: "preset",
       part_number: "",
       revision: "",
       serial_number: "",
       rows_csv: "",
     };
     let lastRes = null;
+    let importGen = 0;
+    let importPending = false;
+    let lastSyncedCsv = "";
+    let faiRejected = false;
+    let faiRejectedMsg = "";
 
     const presetBar = el("div", { className: "lab-bar" });
     const presetBtns = {};
@@ -753,11 +759,16 @@
         "aria-pressed": "false",
         textContent: p.label,
         onclick: () => {
+          importGen += 1;
+          importPending = false;
           st.preset = p.id;
+          st.inputMode = "preset";
           st.part_number = "";
           st.revision = "";
           st.serial_number = "";
           st.rows_csv = "";
+          faiRejected = false;
+          faiRejectedMsg = "";
           run(true);
         },
       });
@@ -777,6 +788,31 @@
         textContent: r.label,
         onclick: () => {
           st.rule = r.id;
+          if (importPending) {
+            invalidateFai(faiRejectedMsg || "CSV import in progress — wait for import to finish or click a preset.");
+            return;
+          }
+          const liveCsv = csvTa.value;
+          const editedLive = liveCsv !== lastSyncedCsv;
+          if (st.inputMode === "custom" || editedLive) {
+            st.inputMode = "custom";
+            st.part_number = pnInp.value;
+            st.revision = revInp.value;
+            st.serial_number = snInp.value;
+            st.rows_csv = liveCsv;
+            if (!liveCsv.trim()) {
+              faiRejected = true;
+              faiRejectedMsg = "Characteristic CSV is empty — enter rows, import a CSV, or click a preset.";
+              invalidateFai(faiRejectedMsg);
+              return;
+            }
+            faiRejected = false;
+            faiRejectedMsg = "";
+          } else {
+            st.part_number = pnInp.value;
+            st.revision = revInp.value;
+            st.serial_number = snInp.value;
+          }
           run(false);
         },
       });
@@ -787,12 +823,74 @@
     fileInp.addEventListener("change", () => {
       const f = fileInp.files && fileInp.files[0];
       if (!f) return;
+      const gen = ++importGen;
+      const snapPn = pnInp.value;
+      const snapRev = revInp.value;
+      const snapSn = snInp.value;
+      // Immediately clear textarea & prior deliverables and enter blocked custom mode so neither
+      // pending reads nor failed/aborted imports can ever resurrect previous measurements.
+      importPending = true;
+      st.inputMode = "custom";
+      st.part_number = snapPn;
+      st.revision = snapRev;
+      st.serial_number = snapSn;
+      st.rows_csv = "";
+      csvTa.value = "";
+      lastSyncedCsv = "";
+      faiRejected = true;
+      faiRejectedMsg = `Importing ${f.name || "CSV"}\u2026`;
+      invalidateFai(faiRejectedMsg);
+
+      if (f.size === 0) {
+        importPending = false;
+        faiRejectedMsg = "Imported CSV file is empty (0 bytes) — refusing preset fallback.";
+        invalidateFai(faiRejectedMsg);
+        return;
+      }
+      if (f.size > 512 * 1024) {
+        importPending = false;
+        faiRejectedMsg = "Imported CSV exceeds 512 KiB browser cap.";
+        invalidateFai(faiRejectedMsg);
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
-        st.rows_csv = String(reader.result || "");
-        csvTa.value = st.rows_csv;
+        if (gen !== importGen) return;
+        importPending = false;
+        const rawCsv = String(reader.result || "");
+        st.inputMode = "custom";
+        st.part_number = snapPn;
+        st.revision = snapRev;
+        st.serial_number = snapSn;
+        st.rows_csv = rawCsv;
+        csvTa.value = rawCsv;
+        lastSyncedCsv = rawCsv;
+        if (!rawCsv.trim()) {
+          faiRejected = true;
+          faiRejectedMsg = "Imported CSV contains no characteristic rows — refusing preset fallback.";
+          invalidateFai(faiRejectedMsg);
+          return;
+        }
+        faiRejected = false;
+        faiRejectedMsg = "";
         run(false);
       };
+      const failRead = (why) => {
+        if (gen !== importGen) return;
+        importPending = false;
+        st.inputMode = "custom";
+        st.part_number = snapPn;
+        st.revision = snapRev;
+        st.serial_number = snapSn;
+        st.rows_csv = "";
+        csvTa.value = "";
+        lastSyncedCsv = "";
+        faiRejected = true;
+        faiRejectedMsg = why;
+        invalidateFai(faiRejectedMsg);
+      };
+      reader.onerror = () => failRead("Could not read imported CSV file.");
+      reader.onabort = () => failRead("CSV file import was aborted.");
       reader.readAsText(f);
     });
 
@@ -801,10 +899,22 @@
       className: "wb-btn primary",
       textContent: "Evaluate Batch & Rebuild PDF + ZIP",
       onclick: () => {
+        importGen += 1;
+        importPending = false;
+        st.inputMode = "custom";
         st.part_number = pnInp.value;
         st.revision = revInp.value;
         st.serial_number = snInp.value;
         st.rows_csv = csvTa.value;
+        lastSyncedCsv = st.rows_csv;
+        if (!st.rows_csv.trim()) {
+          faiRejected = true;
+          faiRejectedMsg = "Characteristic CSV is empty — enter rows, import a CSV, or click a preset.";
+          invalidateFai(faiRejectedMsg);
+          return;
+        }
+        faiRejected = false;
+        faiRejectedMsg = "";
         run(false);
       },
     });
@@ -857,11 +967,22 @@
       onclick: () => {
         if (!lastRes || !lastRes.package_base64 || !ctx || !ctx.sharedState || !ctx.activate) return;
         const zipBytes = base64ToBytes(lastRes.package_base64);
-        ctx.sharedState.activeZipBytes = zipBytes;
-        ctx.sharedState.originalZipBytes = zipBytes.slice();
-        ctx.sharedState.originalForm3Csv = lastRes.form3_csv;
-        ctx.sharedState.activeZipName = lastRes.part_number + "-" + lastRes.serial_number + "-fai-package.zip";
-        ctx.sharedState.isTampered = false;
+        const zipName = lastRes.part_number + "-" + lastRes.serial_number + "-fai-package.zip";
+        if (typeof ctx.sharedState.setActivePackage === "function") {
+          ctx.sharedState.setActivePackage({
+            bytes: zipBytes,
+            name: zipName,
+            form3Csv: lastRes.form3_csv,
+            source: "fai",
+          });
+        } else {
+          ctx.sharedState.activeZipBytes = zipBytes;
+          ctx.sharedState.originalZipBytes = zipBytes.slice();
+          ctx.sharedState.originalForm3Csv = lastRes.form3_csv;
+          ctx.sharedState.activeZipName = zipName;
+          ctx.sharedState.pkgSource = "fai";
+          ctx.sharedState.isTampered = false;
+        }
         ctx.activate("verify", true);
       },
     });
@@ -872,28 +993,72 @@
     dlBar.appendChild(btnZip);
     dlBar.appendChild(btnVerify);
 
+    const faiDeliverableBtns = [btnPdf, btnCsv, btnJson, btnZip, btnVerify];
+    function setFaiDeliverablesEnabled(enabled) {
+      for (const b of faiDeliverableBtns) b.disabled = !enabled;
+    }
+
+    function invalidateFai(errMsg) {
+      lastRes = null;
+      setFaiDeliverablesEnabled(false);
+      kvWrap.textContent = "";
+      tableWrap.textContent = "";
+      digestP.textContent = "";
+      verdictBox.className = "wb-verdict bad";
+      verdictBox.textContent = errMsg;
+      if (ctx && ctx.sharedState && ctx.sharedState.pkgSource === "fai") {
+        if (typeof ctx.sharedState.setActivePackage === "function") {
+          ctx.sharedState.setActivePackage(null);
+        }
+        if (typeof ctx.sharedState.clearVerifyView === "function") {
+          ctx.sharedState.clearVerifyView(
+            "No active package — previous Batch FAI evaluation failed. Drop a .zip file or click Load Sample Aerospace Package."
+          );
+        }
+      }
+    }
+
     function run(syncInputs) {
-      setActiveButton(presetBtns, st.rows_csv ? "" : st.preset);
+      setActiveButton(presetBtns, st.inputMode === "custom" ? "" : st.preset);
       setActiveButton(ruleBtns, st.rule);
+      if (faiRejected) {
+        invalidateFai(faiRejectedMsg || "Batch FAI input rejected.");
+        return;
+      }
       const req = { preset: st.preset, rule: st.rule };
       if (st.part_number) req.part_number = st.part_number;
       if (st.revision) req.revision = st.revision;
       if (st.serial_number) req.serial_number = st.serial_number;
-      if (st.rows_csv) req.rows_csv = st.rows_csv;
+      if (st.inputMode === "custom") {
+        if (!st.rows_csv.trim()) {
+          faiRejected = true;
+          faiRejectedMsg = "Characteristic CSV is empty — refusing preset fallback.";
+          invalidateFai(faiRejectedMsg);
+          return;
+        }
+        req.rows_csv = st.rows_csv;
+      }
 
       const out = callKernel({ op: "workbench.fai_export", params: req });
       if (!out.ok) {
-        verdictBox.className = "wb-verdict bad";
-        verdictBox.textContent = out.error || "Batch FAI export failed";
+        faiRejected = true;
+        faiRejectedMsg = out.error || "Batch FAI export failed";
+        invalidateFai(faiRejectedMsg);
         return;
       }
       const r = out.result;
       lastRes = r;
+      faiRejected = false;
+      faiRejectedMsg = "";
+      setFaiDeliverablesEnabled(true);
       if (syncInputs) {
         pnInp.value = r.part_number;
         revInp.value = r.revision;
         snInp.value = r.serial_number;
         csvTa.value = r.input_csv || "";
+        lastSyncedCsv = csvTa.value;
+      } else if (st.inputMode === "custom") {
+        lastSyncedCsv = csvTa.value;
       }
 
       const cls = r.overall_verdict === "CONFORMS" ? "ok" : r.overall_verdict === "INDETERMINATE" ? "warn" : "bad";

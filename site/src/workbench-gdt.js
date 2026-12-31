@@ -333,9 +333,10 @@
       // Deviation vector & measured axis center
       const mx = cx + r.dx_mm * pxPerMm;
       const my = cy - r.dy_mm * pxPerMm;
-      svg.appendChild(sel("line", { class: r.overall_conforms ? "svg-fit" : "svg-bad", x1: cx, y1: cy, x2: mx.toFixed(2), y2: my.toFixed(2) }));
+      const posOk = r.position_conforms !== undefined ? r.position_conforms : r.margin_mm >= 0;
+      svg.appendChild(sel("line", { class: posOk ? "svg-fit" : "svg-bad", x1: cx, y1: cy, x2: mx.toFixed(2), y2: my.toFixed(2) }));
       svg.appendChild(sel("circle", { class: "svg-pt", cx, cy, r: "3.5" }));
-      svg.appendChild(sel("circle", { class: r.overall_conforms ? "svg-pt" : "svg-pt outlier", cx: mx.toFixed(2), cy: my.toFixed(2), r: "5.5" }));
+      svg.appendChild(sel("circle", { class: posOk ? "svg-pt" : "svg-pt outlier", cx: mx.toFixed(2), cy: my.toFixed(2), r: "5.5" }));
 
       svg.appendChild(sel("text", { class: "svg-lbl", x: 14, y: 20 }, "Base RFS \u2300" + fmt(r.base_tol_mm, 3) + " mm  |  Effective \u2300" + fmt(r.effective_tol_mm, 3) + " mm"));
       svg.appendChild(sel("text", { class: "svg-cap", x: 14, y: H - 10 }, "Actual Pos \u2300" + fmt(r.actual_pos_mm, 4) + " mm  (\u0394X=" + fmt(r.dx_mm, 3) + ", \u0394Y=" + fmt(r.dy_mm, 3) + " mm)"));
@@ -355,16 +356,19 @@
         fcfStrip.appendChild(el("span", { className: seg.startsWith("\u2316") ? "sym" : "", textContent: seg }));
       }
 
+      const posOk = r.position_conforms !== undefined ? r.position_conforms : r.margin_mm >= 0;
       const vCls = r.overall_conforms ? "ok" : "bad";
       verdictBox.className = "wb-verdict " + vCls;
       verdictBox.textContent = "";
       const vTitle = !r.size_conforms
         ? "NONCONFORMS — OUT OF SIZE LIMITS"
-        : r.rescued_by_bonus
-          ? "CONFORMS — RESCUED BY " + r.modifier + " BONUS (+" + fmt(r.bonus_tol_mm, 3) + " mm)"
-          : r.overall_conforms
-            ? "CONFORMS — INSIDE TOLERANCE ZONE"
-            : "NONCONFORMS — EXCEEDS EFFECTIVE ZONE";
+        : r.datum_b_violates_mmb
+          ? (!posOk ? "NONCONFORMS — POSITION & DATUM B MMB" : "NONCONFORMS — DATUM B VIOLATES MMB")
+          : r.rescued_by_bonus
+            ? "CONFORMS — RESCUED BY " + r.modifier + " BONUS (+" + fmt(r.bonus_tol_mm, 3) + " mm)"
+            : r.overall_conforms
+              ? "CONFORMS — INSIDE TOLERANCE ZONE"
+              : "NONCONFORMS — EXCEEDS EFFECTIVE ZONE";
       verdictBox.appendChild(el("strong", { textContent: vTitle }));
       verdictBox.appendChild(el("span", { className: "mono", textContent: "Actual \u2300" + r.actual_pos_formatted + " mm vs \u2300" + fmt(r.effective_tol_mm, 4) + " mm" }));
 
@@ -376,10 +380,10 @@
       const dbCls = r.datum_b_violates_mmb ? "bad" : r.datum_shift_mm > 0 ? "warn" : "";
 
       renderKV(kvWrap, [
-        ["Actual Position (fid-gps)", "\u2300" + r.actual_pos_formatted + " mm", r.overall_conforms ? "ok" : "bad"],
+        ["Actual Position (fid-gps)", "\u2300" + r.actual_pos_formatted + " mm", posOk ? "ok" : "bad"],
         ["Bonus Tolerance", "+" + fmt(r.bonus_tol_mm, 4) + " mm", r.bonus_tol_mm > 0 ? "ok" : ""],
         ["Effective Zone", "\u2300" + fmt(r.effective_tol_mm, 4) + " mm", ""],
-        ["Remaining Margin", (r.margin_mm >= 0 ? "+" : "") + fmt(r.margin_mm, 4) + " mm", r.margin_mm >= 0 ? "ok" : "bad"],
+        ["Remaining Margin", (r.margin_mm >= 0 ? "+" : "") + fmt(r.margin_mm, 4) + " mm", posOk ? "ok" : "bad"],
         ["Size Status", fmt(r.actual_dia_mm, 3) + " mm [" + fmt(r.size_min_mm, 2) + ".." + fmt(r.size_max_mm, 2) + "]", r.size_conforms ? "ok" : "bad"],
         ["Virtual Condition (VC)", "\u2300" + fmt(r.virtual_condition_mm, 4) + " mm", ""],
         ["Resultant Condition (RC)", "\u2300" + fmt(r.resultant_condition_mm, 4) + " mm", ""],

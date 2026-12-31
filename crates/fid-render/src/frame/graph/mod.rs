@@ -814,6 +814,10 @@ impl FrameGraph {
     pub(crate) fn set_displayed_triangles(&mut self, count: u64) {
         self.last_frame_stats.triangles.displayed = count;
     }
+    pub(crate) fn set_point_counts(&mut self, displayed: u64, total: u64) {
+        self.last_frame_stats.points.displayed = displayed;
+        self.last_frame_stats.points.total = total;
+    }
     pub(crate) fn visible_ids(&self, ids: &wgpu::Buffer) -> Result<Vec<u32>, GraphError> {
         self.scoped(|| {
             let id_readback = self.staging(ids.size(), "meshlet id readback");

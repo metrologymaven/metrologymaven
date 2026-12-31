@@ -197,7 +197,13 @@ end_header
         .load_bytes("=CMD()\nFAKE,ROW,\"quoted\".ply", Path::new("plate.ply"), ply, LengthUnit::Mm)
         .expect("load unstructured PLY with hostile label");
     let insp = session.run_inspection().expect("unstructured inspection must succeed");
+    assert!(!insp.overall_conforms, "untoleranced unstructured geometry MUST NOT falsely report overall_conforms=true");
     assert_eq!(insp.characteristics.len(), 4);
+    assert!(
+        insp.characteristics.iter().all(|c| c.outcome == fid_kdec::Outcome::Indeterminate),
+        "untoleranced ENV/FIT characteristics must be Indeterminate, got: {:?}",
+        insp.characteristics
+    );
     assert_eq!(insp.characteristics[0].id, "ENV-X");
     assert_eq!(insp.characteristics[0].measured_mm, "25.0000");
     assert_eq!(insp.characteristics[3].id, "FIT-RMS");

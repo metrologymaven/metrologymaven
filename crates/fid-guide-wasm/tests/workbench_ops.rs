@@ -77,12 +77,219 @@ fn inspect_part_presets_pdf_csv_and_pkg_roundtrip_plus_tamper_detection() {
         "PDF metadata names Metrology Maven"
     );
 
-    // Check AS9102 Form 3 CSV.
+    // Check AS9102 Form 3 CSV (Datum A flatness must use certified Chebyshev minimum-zone fit).
     let csv = get_str(&pass_res, "form3_csv");
     assert!(csv.contains("CHAR-001") && csv.contains("CHAR-004") && csv.contains("fmt.length@1"));
+    assert!(csv.contains("fit.plane.mz@1.0.0"), "CHAR-001 flatness must use certified Chebyshev MZ fit: {csv}");
+    assert_eq!(pass_res.get("mz_global_certified"), Some(&CValue::Bool(true)));
+    assert_eq!(pass_res.get("mz_local_optimum_only"), Some(&CValue::Bool(false)));
+    assert!(get_str(&pass_res, "mz_output_digest").starts_with("sha256:"));
+
+    // Verify kernel/algorithms.json inside the generated ZIP lists every evaluated fit.* algorithm ID,
+    // and Constitution C1: re-running fit.plane.mz@1.0.0 directly on points/measured.json reproduces
+    // the exact mz_output_digest and critical_points bit-for-bit.
+    let zip_b64 = get_str(&pass_res, "package_zip_base64");
+    let zip_bytes = base64_decode(zip_b64, 512 * 1024).expect("decode package zip");
+    let mut reader = fid_pkg::reader::PackageReader::open(std::io::Cursor::new(zip_bytes)).expect("open pkg");
+    let alg_json = String::from_utf8(
+        reader.read_member("kernel/algorithms.json", 64 * 1024).expect("read algorithms.json").expect("present"),
+    )
+    .expect("utf8 algorithms.json");
+    assert!(alg_json.contains("fit.plane.mz@1.0.0"), "algorithms.json missing MZ plane: {alg_json}");
+    assert!(alg_json.contains("fit.cylinder.ls@1.0.0"), "algorithms.json missing LS cylinder: {alg_json}");
+    assert!(!alg_json.contains("fit.ls.cylinder@1.0.0"), "stale fit.ls.cylinder ID must not appear: {alg_json}");
+
+    let measured_bytes =
+        reader.read_member("points/measured.json", 128 * 1024).expect("read measured.json").expect("present");
+    let CValue::Obj(measured_obj) = parse(&measured_bytes).expect("parse measured.json") else {
+        panic!("measured.json not obj");
+    };
+    let CValue::Arr(da_arr) = measured_obj.get("datum_a").expect("datum_a") else { panic!("datum_a arr") };
+    let da_xyz: Vec<f64> = da_arr
+        .iter()
+        .map(|v| match v {
+            CValue::Num(x) => *x,
+            other => panic!("non-num datum_a {other:?}"),
+        })
+        .collect();
+    let da_view = fid_fit::contract::PointsView::new(&da_xyz, None).expect("datum_a view");
+    let direct_mz = fid_fit::mz_flat::fit_mz_plane(
+        &da_view,
+        &fid_fit::contract::FitParams::new(fid_fit::contract::Method::MinimumZone),
+        None,
+    )
+    .expect("direct fit_mz_plane");
+    assert!(!direct_mz.local_optimum_only, "direct fit_mz_plane must certify Datum A globally");
+    assert_eq!(
+        fid_fit::mz_flat::output_digest(&direct_mz).expect("direct digest").to_string(),
+        get_str(&pass_res, "mz_output_digest"),
+        "mz_output_digest MUST match direct fit.plane.mz@1.0.0 re-run on points/measured.json (C1)"
+    );
+    let direct_cert: Vec<CValue> =
+        direct_mz.critical_points.iter().map(|l| CValue::Str(format!("{}:{}", l.point, l.side))).collect();
+    assert_eq!(
+        pass_res.get("mz_certificate_points"),
+        Some(&CValue::Arr(direct_cert)),
+        "mz_certificate_points must preserve raw RowLabel indices/sides for replay"
+    );
+    let datum_a_sign = match direct_mz.feature {
+        fid_fit::contract::FittedFeature::Plane { n, .. } if n[2] < 0.0 => -1.0,
+        _ => 1.0,
+    };
+    let direct_crit: Vec<CValue> = direct_mz
+        .critical_points
+        .iter()
+        .map(|l| {
+            let side = if datum_a_sign * direct_mz.residuals[l.point as usize] >= 0.0 { "hi" } else { "lo" };
+            CValue::Str(format!("{}:{side}", l.point))
+        })
+        .collect();
+    assert_eq!(pass_res.get("mz_critical_points"), Some(&CValue::Arr(direct_crit)));
+
+    // Verify canonical physical hi/lo critical-point signs for both +57.5 um and -2.0 um saddles.
+    let (pos57, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","datum_a_saddle_um":57.5,"include_artifacts":false}}"#,
+    );
+    let CValue::Arr(p57_crit) = pos57.get("mz_critical_points").expect("p57 crit") else { panic!("crit") };
+    assert!(p57_crit.contains(&CValue::Str("0:hi".to_string())), "+57.5 um point 0 must be hi: {p57_crit:?}");
+    assert!(p57_crit.contains(&CValue::Str("3:lo".to_string())), "+57.5 um point 3 must be lo: {p57_crit:?}");
+    let (neg2, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","datum_a_saddle_um":-2.0,"include_artifacts":false}}"#,
+    );
+    let CValue::Arr(n2_crit) = neg2.get("mz_critical_points").expect("n2 crit") else { panic!("crit") };
+    assert!(n2_crit.contains(&CValue::Str("0:lo".to_string())), "-2.0 um point 0 must be lo: {n2_crit:?}");
+    assert!(n2_crit.contains(&CValue::Str("3:hi".to_string())), "-2.0 um point 3 must be hi: {n2_crit:?}");
+
+    // Native global certification sweep for Datum A flatness (limit = 0.025 mm => saddle = 12.5 um).
+    for (saddle_um, expect_pass) in [
+        (0.0_f64, true),
+        (1e-4, true),
+        (-2.0, true),
+        (12.499, true),
+        (-12.499, true),
+        (12.501, false),
+        (-12.501, false),
+        (200.0, false),
+        (-200.0, false),
+    ] {
+        let req = format!(
+            r#"{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass","datum_a_saddle_um":{saddle_um},"include_artifacts":false}}}}"#
+        );
+        let (r, _) = run_ok(&req);
+        assert_eq!(
+            r.get("mz_global_certified"),
+            Some(&CValue::Bool(true)),
+            "saddle={saddle_um} um must be natively globally certified by fit.plane.mz@1.0.0"
+        );
+        assert_eq!(
+            r.get("all_conforms"),
+            Some(&CValue::Bool(expect_pass)),
+            "saddle={saddle_um} um expected all_conforms={expect_pass}"
+        );
+    }
+
+    // Authored tolerance parameters MUST be exact decimal strings (unquoted JSON numbers lose f64
+    // precision and are rejected fail-closed).
+    for raw_num_req in [
+        br#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","datum_a_saddle_um":3.5,"flatness_limit_mm":0.0069999999999999998,"include_artifacts":false}}"#.as_slice(),
+        br#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","diameter_tol_mm":2.0000000000000001,"include_artifacts":false}}"#.as_slice(),
+        br#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","diameter_tol_mm":"2.0000000000000001","include_artifacts":false}}"#.as_slice(),
+    ] {
+        let (code, _) = dispatch(raw_num_req);
+        assert_eq!(code, EXIT_OP_ERROR, "numeric/out-of-range authored tolerance must fail closed");
+    }
+
+    // Exact decimal string tolerance tests: 0.0246 mm fails 0.0248 mm cleanly.
+    let (exact_tol, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","datum_a_saddle_um":12.4,"flatness_limit_mm":"0.0246","include_artifacts":false}}"#,
+    );
+    assert_eq!(
+        exact_tol.get("all_conforms"),
+        Some(&CValue::Bool(false)),
+        "0.0248 mm flatness must fail 0.0246 mm limit"
+    );
+    assert_eq!(get_str(&exact_tol, "overall_verdict"), "NONCONFORMS");
+    let CValue::Arr(ex_chars) = exact_tol.get("characteristics").expect("chars") else { panic!("chars") };
+    let CValue::Obj(ex_ch1) = &ex_chars[0] else { panic!("ch1") };
+    assert!(get_str(ex_ch1, "requirement").contains("0.0246 mm"), "requirement must preserve 0.0246 mm: {ex_ch1:?}");
+
+    // Certified numerical enclosure straddling an exact limit MUST return INDETERMINATE
+    // (zero false CONFORMS and zero false NONCONFORMS across boundary rounding & sub-threshold zero snap).
+    for (s_str, lim_str) in
+        [("197.5", "0.39499999999999998"), ("12.4", "0.0248"), ("1e-14", "1e-17"), ("3.5", "0.0069999999999999998")]
+    {
+        let req = format!(
+            r#"{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass","datum_a_saddle_um":{s_str},"flatness_limit_mm":"{lim_str}","include_artifacts":false}}}}"#
+        );
+        let (r, _) = run_ok(&req);
+        assert_eq!(
+            get_str(&r, "overall_verdict"),
+            "INDETERMINATE",
+            "straddled numerical bound for saddle={s_str} limit={lim_str} must return INDETERMINATE"
+        );
+        assert_eq!(r.get("all_conforms"), Some(&CValue::Bool(false)));
+    }
+
+    // High-precision diameter_tol_mm (> 12 fractional digits) MUST NOT truncate or collapse to 20.000 mm.
+    let (dia_13, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","diameter_tol_mm":"0.0039999874976","include_artifacts":false}}"#,
+    );
+    let CValue::Arr(d13_chars) = dia_13.get("characteristics").expect("chars") else { panic!("chars") };
+    let CValue::Obj(d13_ch2) = &d13_chars[1] else { panic!("ch2") };
+    assert_eq!(
+        get_str(d13_ch2, "outcome"),
+        "conforms",
+        "13-decimal diameter_tol_mm=0.0039999874976 must NOT truncate to 12 decimals: {d13_ch2:?}"
+    );
+    assert!(
+        get_str(d13_ch2, "requirement").contains("20.0039999874976 mm"),
+        "requirement must preserve 13-decimal upper limit: {d13_ch2:?}"
+    );
+
+    let (dia_tiny, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","diameter_tol_mm":"9e-13","include_artifacts":false}}"#,
+    );
+    let CValue::Arr(dt_chars) = dia_tiny.get("characteristics").expect("chars") else { panic!("chars") };
+    let CValue::Obj(dt_ch2) = &dt_chars[1] else { panic!("ch2") };
+    assert_eq!(
+        get_str(dt_ch2, "requirement"),
+        "Dia 19.9999999999991..20.0000000000009 mm",
+        "9e-13 mm tolerance must not collapse to 20.000..20.000 mm"
+    );
+
+    let (over_prec_code, _) = dispatch(
+        br#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","diameter_tol_mm":"1e-37","include_artifacts":false}}"#,
+    );
+    assert_eq!(over_prec_code, EXIT_OP_ERROR, "tolerance beyond 36 decimals must fail closed");
+
+    // Formula-prefix metadata neutralization in Form 3 CSV.
+    let (csv_inj, _) = run_ok(
+        r#"{"op":"workbench.inspect_part","params":{"preset":"manifold_pass","part_number":"=2+2","include_artifacts":true}}"#,
+    );
+    assert!(!get_str(&csv_inj, "form3_csv").contains(",=2+2,"), "CSV formula prefix must be neutralized");
+
+    // Flagged cylinder fit (48 alternating-radius 7 mm / 13 mm points) MUST fail closed (never CONFORMS).
+    let mut bad_bore = Vec::new();
+    for rz in [-5.0_f64, -15.0, -25.0] {
+        for k in 0..16 {
+            let th = (k as f64) * core::f64::consts::TAU / 16.0;
+            let rad = if k % 2 == 0 { 7.0 } else { 13.0 };
+            bad_bore.push(format!("[{:.6},{:.6},{:.6}]", 50.0 + rad * th.cos(), 40.0 + rad * th.sin(), rz));
+        }
+    }
+    let bad_req = format!(
+        r#"{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass","bore_points":[{}],"include_artifacts":false}}}}"#,
+        bad_bore.join(",")
+    );
+    let (bad_code, bad_out) = dispatch(bad_req.as_bytes());
+    assert_eq!(
+        bad_code,
+        EXIT_OP_ERROR,
+        "flagged alternating-radius bore MUST fail closed, got: {}",
+        String::from_utf8_lossy(&bad_out)
+    );
 
     // Round-trip the generated ZIP Result Package through workbench.verify_package.
-    let zip_b64 = get_str(&pass_res, "package_zip_base64");
     let verify_req = format!(r#"{{"op":"workbench.verify_package","params":{{"package_zip_base64":"{zip_b64}"}}}}"#);
     let (v_res, _) = run_ok(&verify_req);
     assert_eq!(get_str(&v_res, "verdict"), "VERIFIED");

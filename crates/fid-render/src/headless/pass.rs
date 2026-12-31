@@ -597,7 +597,7 @@ impl Pass for Surface {
             record_ssao(ctx, &mut cache, self.ssao);
         }
         ctx.stats.add_triangles(self.draw.stats.tri_displayed, self.draw.stats.tri_total);
-        ctx.stats.add_points(self.draw.points, self.draw.points);
+        ctx.stats.add_points(self.draw.points, self.draw.points_total);
         Ok(())
     }
 }
