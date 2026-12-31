@@ -6,7 +6,7 @@
 
 # Metrology Maven
 
-**Free, open-source 3D part inspection in Rust and WebGPU.** Drop a part in your browser or open it on desktop. Zero install. Zero bytes leave your machine.
+**Free, open-source 3D part inspection in Rust and WebGPU.** Drop a part in your browser or open it on desktop. Zero install. Your part data never leaves your machine.
 
 [![Metrology Maven 3D Studio](site/src/og-studio.png)](https://metrologymaven.io/guide/workbench/)
 
@@ -68,7 +68,7 @@ See the [Quick Start guide](https://metrologymaven.io/quickstart/) for full CLI,
 | Surface | Capabilities | Privacy & Limits |
 |---|---|---|
 | **3D Studio (Browser)** | Hardware WebGPU + Canvas2D fallback, scan-to-CAD ICP alignment, Go/No-Go tolerance gauge, hover point probe, 4 themes (Dark, Light, High-Contrast, Shop-Floor Glove), PNG / 360° WebM / offline 3D HTML export, 44 live WASM metrology tools | Runs 100% locally in-browser (`0 B` of part data uploaded); STL/OBJ/PLY/XYZ/CSV up to 64 MiB (`<= 512 KiB` CAD mesh for browser WASM compare) |
-| **Native Desktop (`fid-desktop`)** | Native GPU 3D Studio (`winit` + `fid-render`), scan-to-CAD fit & color maps, Go/No-Go gauge, worst-point jump (`W`/`N`), 4 HiDPI themes, 1-click PNG (`S`) & offline 3D HTML (`E`), drag-and-drop 1 or 2 files | Local STEP (*untrimmed preview*), STL, OBJ, PLY, E57, LAS, glTF/GLB, OFF, and XYZ/ASC/PTS/CSV up to 64 MiB / 2,000,000 points |
+| **Native Desktop (`fid-desktop`)** | Native GPU 3D Studio (`winit` + `fid-render`), scan-to-CAD fit & color maps, Go/No-Go gauge, worst-point jump (`W`/`N`), 4 HiDPI themes, 1-click PNG (`S`) & offline 3D HTML (`E`), drag-and-drop 1 or 2 files | Local STEP (*untrimmed preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, OFF, and XYZ/ASC/PTS/CSV up to 64 MiB / 2,000,000 points (`5,000`-point deterministic subset for scan-to-CAD compare) |
 | **CLI, Verifier & MCP** | `fid`, `fid-verify` (tamper-evident ZIP / DSSE / Ed25519 package checks), `fid-mcp`, `fid-guide-wasm`, `fid-northstar`, AS9102 Form 3 CSV & PDF generation | Deterministic replay & clean-room math oracle checks gated in CI (`tools/factory.py gate`) |
 
 ---
@@ -105,7 +105,7 @@ One repo holds the Rust core, web app, spec tree, and tests.
 
 - **[AGENTS.md](AGENTS.md)** and **[CONTRIBUTING.md](CONTRIBUTING.md)** set the rules for human and AI builders ([D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md)).
 - **[spec/CONSTITUTION.md](spec/CONSTITUTION.md)** defines the math, safety, and replay rules.
-- **[VERIFY.md](VERIFY.md)**, **[SECURITY.md](SECURITY.md)**, and **[GOVERNANCE.md](GOVERNANCE.md)** cover checks, safety reports, and project rules.
+- **[VERIFY.md](VERIFY.md)**, **[SECURITY.md](SECURITY.md)**, and **[GOVERNANCE.md](GOVERNANCE.md)** cover checks, security reports, and project rules.
 
 ```bash
 python tools/factory.py gate         # anti-hallucination reachability, oracle & ratchet gate
