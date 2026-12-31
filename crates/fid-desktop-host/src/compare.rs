@@ -36,6 +36,10 @@ pub const MIN_TOL_UM: f64 = 1.0;
 pub const MAX_TOL_UM: f64 = 5_000.0;
 /// Default bilateral profile tolerance band in micrometres (`±0.025 mm`).
 pub const DEFAULT_TOL_UM: f64 = 25.0;
+/// Maximum CAD/scan bounding-diagonal ratio permitted even under explicit Partial Scan opt-in.
+/// Strictly refuses 1000× metres-vs-mm unit errors while still allowing local feature patches
+/// (e.g., a 15 mm boss on a 2,500 mm casting = 167×).
+pub const MAX_PARTIAL_SCALE_RATIO: f64 = 200.0;
 /// Discrete tolerance ladder stepped strictly monotonically by `,` / `.` and HUD `[-]` / `[+]` controls (µm).
 pub const TOLERANCE_STEPS_UM: [f64; 14] =
     [1.0, 2.0, 5.0, 10.0, 15.0, 25.0, 30.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0];
@@ -372,6 +376,7 @@ pub struct ScanComparison {
     pub cad_unit: LengthUnit,
     pub scan_unit: LengthUnit,
     pub is_sample: bool,
+    pub is_partial_scan: bool,
     pub cad_verts_m: Vec<[f64; 3]>,
     pub cad_tris: Vec<[u64; 3]>,
     pub cad_triangles_m: Vec<[[f64; 3]; 3]>,
@@ -416,6 +421,7 @@ pub struct ComparisonSummary {
     pub n_no_match: usize,
     pub failing_indices: Vec<usize>,
     pub is_sampled: bool,
+    pub is_partial_scan: bool,
 }
 
 impl ScanComparison {
@@ -495,6 +501,7 @@ impl ScanComparison {
                 n_no_match: self.points.len(),
                 failing_indices: Vec::new(),
                 is_sampled: self.is_sampled(),
+                is_partial_scan: self.is_partial_scan,
             };
         }
         let tol_m = tol_um_to_m(tol_um);
@@ -547,14 +554,10 @@ impl ScanComparison {
         let verdict = match stage {
             CompareStage::Before => VerdictKind::NotLinedUp,
             CompareStage::After => {
-                if n_no_match > 0 {
-                    if out_count > 0 {
-                        VerdictKind::OutOfTolerance
-                    } else {
-                        VerdictKind::PartialCoverage
-                    }
-                } else if out_count > 0 {
+                if out_count > 0 {
                     VerdictKind::OutOfTolerance
+                } else if n_no_match > 0 || self.is_partial_scan {
+                    VerdictKind::PartialCoverage
                 } else if is_sampled {
                     VerdictKind::SampledZeroOut
                 } else if n_valid > 0 {
@@ -593,7 +596,19 @@ impl ScanComparison {
                         format!("{spare_mm:.4} mm to spare inside ±{tol_mm:.3} mm")
                     }
                 };
-                let sub = if is_sampled {
+                let sub = if self.is_partial_scan {
+                    if is_sampled {
+                        format!(
+                            "Partial scan · {out_count}/{n_valid} out ({} of {} pts)",
+                            self.points.len(),
+                            self.total_source_points
+                        )
+                    } else if n_no_match > 0 {
+                        format!("Partial scan · {out_count}/{n_valid} out ({n_no_match} unmatched)")
+                    } else {
+                        format!("Partial scan · {out_count}/{n_valid} out (not full part)")
+                    }
+                } else if is_sampled {
                     if out_count == 0 {
                         format!(
                             "0 out in {} of {} pts checked (full scan not checked)",
@@ -633,6 +648,7 @@ impl ScanComparison {
             n_no_match,
             failing_indices,
             is_sampled,
+            is_partial_scan: self.is_partial_scan,
         }
     }
 
@@ -694,16 +710,37 @@ pub fn deterministic_sample_indices(total: usize, max_points: usize) -> Vec<usiz
     out
 }
 
+/// Options controlling `D0` Scan-to-CAD safety thresholds (`compare_scan_to_cad_with_options`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompareOptions {
+    /// Explicitly permits comparing a local scan patch that is `> 10×` smaller than the CAD assembly.
+    /// NEVER permits a scan `> 10×` larger than CAD (always a unit error).
+    pub allow_partial_scale: bool,
+}
+
 /// Runs the real `D0` CPU Scan-to-CAD pipeline (`fid-geo-index` BVH -> `fid-geo-dist` `SignTarget`
 /// -> `fid-scan-cmp` Before field -> `fid-align-solve` SE(3) point-to-plane ICP -> `fid-scan-cmp`
-/// After field). Strictly requires a closed outward-oriented manifold CAD mesh and a converged,
-/// observable `final_pose()`.
+/// After field) with default fail-closed [`CompareOptions`].
 pub fn compare_scan_to_cad(
     cad: &ImportedGeometry,
     cad_unit: LengthUnit,
     scan: &ImportedGeometry,
     scan_unit: LengthUnit,
     is_sample: bool,
+) -> Result<ScanComparison, DesktopError> {
+    compare_scan_to_cad_with_options(cad, cad_unit, scan, scan_unit, is_sample, CompareOptions::default())
+}
+
+/// Runs the real `D0` CPU Scan-to-CAD pipeline with explicit [`CompareOptions`].
+/// Strictly requires a closed outward-oriented manifold CAD mesh and a converged,
+/// observable `final_pose()`.
+pub fn compare_scan_to_cad_with_options(
+    cad: &ImportedGeometry,
+    cad_unit: LengthUnit,
+    scan: &ImportedGeometry,
+    scan_unit: LengthUnit,
+    is_sample: bool,
+    opts: CompareOptions,
 ) -> Result<ScanComparison, DesktopError> {
     if cad.format == GeometryFormat::Step || scan.format == GeometryFormat::Step {
         return Err(DesktopError::Metrology(
@@ -754,13 +791,30 @@ pub fn compare_scan_to_cad(
         ));
     }
     let span_ratio = (cad_diag / scan_diag).max(scan_diag / cad_diag);
+    let mut is_partial_scan = false;
     if span_ratio > 10.0 {
-        return Err(DesktopError::Metrology(format!(
-            "CAD ({:.2} mm span) and scan ({:.2} mm span) differ by {:.1}× (> 10×) — check file units (--cad-unit / --scan-unit) before comparing",
-            cad_diag * 1000.0,
-            scan_diag * 1000.0,
-            span_ratio
-        )));
+        let scan_is_smaller = scan_diag < cad_diag;
+        if opts.allow_partial_scale && scan_is_smaller {
+            if span_ratio > MAX_PARTIAL_SCALE_RATIO {
+                return Err(DesktopError::Metrology(format!(
+                    "CAD ({:.2} mm span) and scan ({:.2} mm span) differ by {:.1}× (> {:.0}×) — likely a 1000× m/mm unit mismatch; fix file units (--cad-unit / --scan-unit) instead of Partial Scan",
+                    cad_diag * 1000.0,
+                    scan_diag * 1000.0,
+                    span_ratio,
+                    MAX_PARTIAL_SCALE_RATIO
+                )));
+            }
+            is_partial_scan = true;
+        } else {
+            let offer_hint = scan_is_smaller && span_ratio <= MAX_PARTIAL_SCALE_RATIO;
+            return Err(DesktopError::Metrology(format!(
+                "CAD ({:.2} mm span) and scan ({:.2} mm span) differ by {:.1}× (> 10×) — check file units (--cad-unit / --scan-unit){} before comparing",
+                cad_diag * 1000.0,
+                scan_diag * 1000.0,
+                span_ratio,
+                if offer_hint { " or use Partial Scan (--allow-partial-scale)" } else { "" }
+            )));
+        }
     }
 
     let sample_indices = deterministic_sample_indices(scan_source.len(), MAX_COMPARE_POINTS);
@@ -772,6 +826,7 @@ pub fn compare_scan_to_cad(
         cad_unit,
         scan_unit,
         is_sample,
+        is_partial_scan,
         indexed.verts_m,
         indexed.tris,
         measured_pts_m,
@@ -787,6 +842,7 @@ fn run_scan_compare_core(
     cad_unit: LengthUnit,
     scan_unit: LengthUnit,
     is_sample: bool,
+    is_partial_scan: bool,
     cad_verts_m: Vec<[f64; 3]>,
     cad_tris: Vec<[u64; 3]>,
     measured_pts_m: Vec<[f64; 3]>,
@@ -1076,6 +1132,7 @@ fn run_scan_compare_core(
         cad_unit,
         scan_unit,
         is_sample,
+        is_partial_scan,
         cad_verts_m,
         cad_tris,
         cad_triangles_m,
@@ -1254,6 +1311,7 @@ pub fn build_stepped_housing_sample() -> Result<ScanComparison, DesktopError> {
         LengthUnit::Mm,
         LengthUnit::Mm,
         true,
+        false,
         verts_m,
         tris,
         misaligned,

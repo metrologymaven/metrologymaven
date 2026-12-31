@@ -782,8 +782,17 @@ impl FrameGraph {
         })
     }
 
-    /// Read only presentation colour targets. Strip WebGPU alignment padding.
-    pub fn read_colour(&self, targets: &FrameTargets, rect: Rect) -> Result<Vec<[u8; 4]>, GraphError> {
+    /// Appends presentation colour pixels for `rect` into `dst`, reusing `colour_readback_cache`
+    /// across stripes and frames while stripping WebGPU row padding with contiguous `bytemuck`
+    /// copies. Callers reading multi-stripe renders (> `MAX_READBACK_PIXELS`) MUST clear `dst`
+    /// once before the stripe loop rather than clearing per stripe.
+    pub fn read_colour_into(
+        &self,
+        targets: &FrameTargets,
+        rect: Rect,
+        colour_readback_cache: &mut Option<(u64, wgpu::Buffer)>,
+        dst: &mut Vec<[u8; 4]>,
+    ) -> Result<(), GraphError> {
         self.scoped(|| {
             if !matches!(targets.colour_format(), wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm)
                 || !targets.colour().usage().contains(wgpu::TextureUsages::COPY_SRC)
@@ -791,15 +800,62 @@ impl FrameGraph {
                 return Err(GraphError::BadTarget("expected readable RGBA8".into()));
             }
             let (layout, size) = readback_layout(targets, rect, 4)?;
-            let colour_readback = self.staging(size, "colour readback");
-            self.copy_out(targets.colour(), wgpu::TextureAspect::All, rect, &colour_readback, layout);
+            if colour_readback_cache.as_ref().is_none_or(|(cap, _)| *cap < size) {
+                *colour_readback_cache = Some((size, self.staging(size, "colour readback")));
+            }
+            let Some((_, colour_readback)) = colour_readback_cache.as_ref() else {
+                return Err(GraphError::Gpu("colour readback staging buffer missing".into()));
+            };
+            self.copy_out(targets.colour(), wgpu::TextureAspect::All, rect, colour_readback, layout);
             let (tx, rx) = mpsc::channel();
-            colour_readback.map_async(wgpu::MapMode::Read, .., move |r| {
+            colour_readback.map_async(wgpu::MapMode::Read, 0..size, move |r| {
                 let _ = tx.send(r);
             });
-            let bytes = self.finish_map(&colour_readback, rx)?;
-            Ok(rows(&bytes, rect, layout, 4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+            if let Err(e) = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }) {
+                *colour_readback_cache = None;
+                return Err(GraphError::Gpu(e.to_string()));
+            }
+            match rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    *colour_readback_cache = None;
+                    return Err(GraphError::Gpu(e.to_string()));
+                }
+                Err(_) => {
+                    *colour_readback_cache = None;
+                    return Err(GraphError::Gpu("readback mapping was never completed".into()));
+                }
+            }
+            let mapped = colour_readback.get_mapped_range(0..size);
+            let bpr = layout.bytes_per_row as usize;
+            let row_bytes = (rect.width as usize) * 4;
+            let h = rect.height as usize;
+            dst.reserve((rect.width as usize).saturating_mul(h));
+            if bpr == row_bytes {
+                let exact = row_bytes.saturating_mul(h);
+                if let Some(slice) = mapped.get(..exact) {
+                    dst.extend_from_slice(bytemuck::cast_slice(slice));
+                }
+            } else {
+                for row in 0..h {
+                    let start = row.saturating_mul(bpr);
+                    if let Some(slice) = mapped.get(start..start + row_bytes) {
+                        dst.extend_from_slice(bytemuck::cast_slice(slice));
+                    }
+                }
+            }
+            drop(mapped);
+            colour_readback.unmap();
+            Ok(())
         })
+    }
+
+    /// Read only presentation colour targets. Strip WebGPU alignment padding.
+    pub fn read_colour(&self, targets: &FrameTargets, rect: Rect) -> Result<Vec<[u8; 4]>, GraphError> {
+        let mut cache = None;
+        let mut out = Vec::new();
+        self.read_colour_into(targets, rect, &mut cache, &mut out)?;
+        Ok(out)
     }
 
     #[cfg(test)]
@@ -949,4 +1005,79 @@ fn rows<'a>(bytes: &'a [u8], rect: Rect, layout: Layout, texel: u32) -> impl Ite
         .chunks(bpr)
         .take(rect.height as usize)
         .flat_map(move |row| row.get(..row_len).unwrap_or(&[]).chunks_exact(texel))
+}
+
+#[cfg(test)]
+mod readback_stripe_tests {
+    use super::*;
+    use crate::headless::{HeadlessError, Options, Renderer};
+    use crate::shade::pbr::RenderEffects;
+    use fid_view_state::draw::Scene;
+    use fid_view_state::state::{Camera, Projection, ViewState, Viewport, SCHEMA_VERSION};
+
+    #[test]
+    fn read_colour_into_appends_multiple_stripes_without_truncating() -> Result<(), String> {
+        let graph = match FrameGraph::create(&WgpuSource::new(), &[Backend::Software], None) {
+            Ok(g) => g,
+            Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => return Ok(()),
+            Err(e) => return Err(format!("software graph failed: {e:?}")),
+        };
+        let targets = FrameTargets::new_srgb(&graph, 64, 64).map_err(|e| format!("targets: {e:?}"))?;
+        let mut cache = None;
+        let mut striped = Vec::new();
+        graph
+            .read_colour_into(&targets, Rect { x: 0, y: 0, width: 64, height: 32 }, &mut cache, &mut striped)
+            .map_err(|e| format!("stripe 1: {e:?}"))?;
+        graph
+            .read_colour_into(&targets, Rect { x: 0, y: 32, width: 64, height: 32 }, &mut cache, &mut striped)
+            .map_err(|e| format!("stripe 2: {e:?}"))?;
+        assert_eq!(striped.len(), 64 * 64, "two 64x32 stripes MUST accumulate all 4096 pixels!");
+        let full = graph
+            .read_colour(&targets, Rect { x: 0, y: 0, width: 64, height: 64 })
+            .map_err(|e| format!("full read: {e:?}"))?;
+        assert_eq!(striped, full, "striped read_colour_into must match full read_colour byte-for-byte");
+        Ok(())
+    }
+
+    #[test]
+    fn headless_render_exceeding_max_readback_pixels_returns_all_stripes() -> Result<(), String> {
+        let mut renderer = match Renderer::new(true) {
+            Ok(r) => r,
+            Err(HeadlessError::NoAdapter) if !cfg!(windows) => return Ok(()),
+            Err(e) => return Err(format!("software renderer failed: {e:?}")),
+        };
+        let scene = Scene::default();
+        let w = 4200u32;
+        let h = 4096u32;
+        assert!(u64::from(w) * u64::from(h) > MAX_READBACK_PIXELS, "test must trigger >= 2 stripes");
+        let view = ViewState {
+            schema: SCHEMA_VERSION,
+            camera: Camera {
+                eye_m: [1.0, 1.0, 1.0],
+                target_m: [0.0, 0.0, 0.0],
+                up: [0.0, 0.0, 1.0],
+                projection: Projection::Perspective { fov_y_rad: 0.7 },
+                near_m: 0.01,
+                far_m: 100.0,
+            },
+            viewport: Viewport { width_px: w, height_px: h },
+            clips: Vec::new(),
+            visibility: Vec::new(),
+            transparency: Vec::new(),
+            colormap: None,
+            legend: None,
+            labels: None,
+        };
+        let mut dst = Vec::new();
+        let opts = Options { force_software: true, read_ids: false, ..Options::default() };
+        let _meta = renderer
+            .render_live_into(&scene, &view, [w, h], opts, RenderEffects::default(), false, &mut dst)
+            .map_err(|e| format!("multi-stripe live: {e:?}"))?;
+        assert_eq!(
+            dst.len(),
+            (w as usize) * (h as usize),
+            "multi-stripe render (>16.8M px) MUST return all {w}x{h} pixels without truncating earlier stripes!"
+        );
+        Ok(())
+    }
 }

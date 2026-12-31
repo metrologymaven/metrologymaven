@@ -16,6 +16,14 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// Serializes headless wgpu/WARP tests within one process so Windows `d3d10warp.dll` never hits
+/// concurrent COM teardown access violations under default multi-threaded `cargo test`.
+fn lock_gpu_test() -> MutexGuard<'static, ()> {
+    static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+    GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct TempDirGuard(PathBuf);
 
@@ -44,6 +52,7 @@ const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
 #[test]
 fn demo_inspection_is_d0_bit_exact_verifiable_and_catches_1_byte_tamper() {
+    let _gpu = lock_gpu_test();
     let dir1 = TempDirGuard::new("d0-run1");
     let dir2 = TempDirGuard::new("d0-run2");
 
@@ -105,6 +114,7 @@ fn demo_inspection_is_d0_bit_exact_verifiable_and_catches_1_byte_tamper() {
 
 #[test]
 fn multi_format_stl_obj_ply_ingest_inspect_and_render_3d_png() {
+    let _gpu = lock_gpu_test();
     let ascii_stl = b"\
 solid unit_tetra
   facet normal 0 0 -1
@@ -540,6 +550,7 @@ fn count_csv_columns(line: &str) -> usize {
 
 #[test]
 fn step_ap242_pmi_ingest_d0_exact_decimals_proposed_context_and_5_member_package() {
+    let _gpu = lock_gpu_test();
     let root = repo_root();
     let datums_stp = root.join("fixtures/io/cad/pmi/read/datums_dims.stp");
     let dir1 = TempDirGuard::new("step-d0-1");
@@ -840,6 +851,7 @@ fn hostile_step_ply_obj_e57_and_oversized_inputs_fail_closed_with_zero_partial_f
 
 #[test]
 fn desktop_viewport_host_caching_ssao_toggle_and_four_view_parity() {
+    let _gpu = lock_gpu_test();
     use fid_shell::ExternalViewportSurface as _;
 
     let mut session = DesktopSession::new().expect("boot session");
@@ -996,6 +1008,7 @@ fn real_fid_shell_panels_10k_tree_100k_table_palette_and_locked_status_guard() {
 
 #[test]
 fn cli_bugs_d1_to_d4_repl_recovery_and_gltf_off_roundtrip() {
+    let _gpu = lock_gpu_test();
     let dir = TempDirGuard::new("bugs-d1-d4");
 
     // Bug D2 & D3 (T2-D3B-05): all 9 invalid flag sets -> exit 2, "desktop.usage", 0 files created.
@@ -1279,6 +1292,7 @@ fn f1_csv_neutralizes_c6_invisible_bidi_bom_and_line_separator_formula_bypasses(
 
 #[test]
 fn f2_viewport_cache_distinguishes_units_subsampled_camera_and_force_software_rebuilds() {
+    let _gpu = lock_gpu_test();
     use fid_desktop_host::{build_scene, DesktopViewportHost, ImportedGeometry};
     use fid_shell::ExternalViewportSurface as _;
 
@@ -1375,6 +1389,7 @@ fn f2_viewport_cache_distinguishes_units_subsampled_camera_and_force_software_re
 
 #[test]
 fn f3_hostile_extreme_finite_coordinates_never_emit_nan_normals_or_infinite_cameras() {
+    let _gpu = lock_gpu_test();
     use fid_desktop_host::{build_scene, build_view_state};
 
     // Repro 1: triangle at 1e200 previously produced normal=[0,0,NaN] and camera=INFINITY.

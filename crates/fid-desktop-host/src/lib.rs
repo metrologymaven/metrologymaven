@@ -17,32 +17,37 @@ pub mod error;
 pub mod hud;
 pub mod ingest;
 pub mod session;
+pub mod share_html;
 pub mod viewport;
 pub mod window;
 
 pub use cli::{dispatch_cli, run_cli, run_repl};
 pub use compare::{
     assign_compare_roles, build_stepped_housing_sample, classify_deviation, compare_scan_to_cad,
-    deterministic_sample_indices, is_clipped_by_planes, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb,
-    step_tolerance_um, suggest_matching_units, tol_um_to_m, unit_to_metres, validate_tol_um, CompareStage,
-    ComparisonSummary, DevZone, EvaluatedPoint, ScanComparison, VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS,
-    MAX_TOL_UM, MIN_COMPARE_POINTS, MIN_TOL_UM, TOLERANCE_STEPS_UM,
+    compare_scan_to_cad_with_options, deterministic_sample_indices, is_clipped_by_planes, signed_dev_srgb,
+    srgb8_to_linear, srgb_to_linear_rgb, step_tolerance_um, suggest_matching_units, tol_um_to_m, unit_to_metres,
+    validate_tol_um, CompareOptions, CompareStage, ComparisonSummary, DevZone, EvaluatedPoint, ScanComparison,
+    VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS, MAX_PARTIAL_SCALE_RATIO, MAX_TOL_UM, MIN_COMPARE_POINTS,
+    MIN_TOL_UM, TOLERANCE_STEPS_UM,
 };
 pub use error::DesktopError;
 pub use hud::{
-    championship_tokens, paint_championship_hud, pick_compare_point, project_point_3d, ChampionshipTokens,
-    HudClickAction, HudHitbox, HudPaintOutput, HudRenderInput, PendingUnitsView, Rect,
+    championship_tokens, paint_championship_hud, paint_championship_hud_from_raw, pick_compare_point, project_point_3d,
+    ChampionshipTokens, HudClickAction, HudHitbox, HudPaintOutput, HudRenderInput, PendingUnitsView, Rect,
 };
 pub use ingest::{
     demo_aerospace_bracket, import_geometry_bytes, import_geometry_bytes_with_explicit_unit, import_geometry_file,
     weld_triangles_1nm, GeometryFormat, ImportedGeometry, IndexedMesh, MAX_IMPORT_BYTES, MAX_IMPORT_POINTS,
 };
 pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
+pub use share_html::{
+    build_comparison_share_html, build_single_share_html, ShareHtmlOutput, MAX_SHARE_PTS, MAX_SHARE_TRIS,
+};
 pub use viewport::{
     build_comparison_scene, build_comparison_scene_scaled, build_scene, build_view_state, encode_rgba_png,
     render_viewport, DesktopViewportHost, LiveFrame, ViewPreset, ViewportRenderConfig, ViewportRenderOutput,
 };
 pub use window::{
-    pack_rgba_to_xrgb, run_headless_window_smoke, run_native_window, OrbitCamera, WindowAction, WindowConfig,
-    WindowRunSummary, WindowSessionState, WindowSmokeReport, WorkerCompletion,
+    pack_rgba_to_xrgb, run_headless_window_smoke, run_headless_window_smoke_with_html, run_native_window, OrbitCamera,
+    WindowAction, WindowConfig, WindowRunSummary, WindowSessionState, WindowSmokeReport, WorkerCompletion,
 };

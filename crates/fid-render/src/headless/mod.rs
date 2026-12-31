@@ -65,6 +65,13 @@ pub struct OffscreenImage {
     pub stats: ShadeStats,
 }
 
+/// Lightweight metadata returned by [`Renderer::render_live_into`] for interactive viewport loops.
+#[derive(Debug, Clone)]
+pub struct LiveRenderMeta {
+    pub image_sha256: Digest,
+    pub stats: ShadeStats,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub force_software: bool,
@@ -90,11 +97,13 @@ fn validate_size([w, h]: [u32; 2], limit: u32) -> Result<(), HeadlessError> {
 }
 
 pub struct Renderer {
-    pub(crate) graph: FrameGraph,
+    // Drop GPU buffers/textures/pipelines strictly before `graph` (`wgpu::Device` / `wgpu::Queue`).
     edge_cache: EdgeCache,
     pub(crate) targets: Option<FrameTargets>,
+    colour_readback_cache: Option<(u64, wgpu::Buffer)>,
     pass_cache: std::rc::Rc<std::cell::RefCell<pass::PassCache>>,
     pub(crate) point_cache: std::rc::Rc<std::cell::RefCell<crate::lod::raster::gpu::PointPassCache>>,
+    pub(crate) graph: FrameGraph,
     pub(crate) tier: CapabilityTier,
 }
 impl Renderer {
@@ -110,6 +119,7 @@ impl Renderer {
             graph,
             edge_cache: EdgeCache::default(),
             targets: None,
+            colour_readback_cache: None,
             pass_cache: std::rc::Rc::new(std::cell::RefCell::new(pass::PassCache::default())),
             point_cache: std::rc::Rc::new(std::cell::RefCell::new(crate::lod::raster::gpu::PointPassCache::default())),
             tier,
@@ -154,6 +164,95 @@ impl Renderer {
         opts: Options,
     ) -> Result<OffscreenImage, HeadlessError> {
         self.render_with_effects(scene, view, size, opts, crate::shade::pbr::RenderEffects::default())
+    }
+
+    /// Interactive presentation render reusing persistent GPU targets, staging readback buffer,
+    /// and caller-owned `dst_rgba` capacity. When `compute_digest` is `false`, skips SHA-256 hashing
+    /// of millions of pixels and returns `Digest::TOMBSTONE` for interactive 60-120 FPS orbit loops.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_live_into(
+        &mut self,
+        scene: &Scene,
+        view: &ViewState,
+        size: [u32; 2],
+        opts: Options,
+        effects: crate::shade::pbr::RenderEffects,
+        compute_digest: bool,
+        dst_rgba: &mut Vec<[u8; 4]>,
+    ) -> Result<LiveRenderMeta, HeadlessError> {
+        let [width, height] = size;
+        validate_size(size, self.graph.device().limits().max_texture_dimension_2d)?;
+        if opts.force_software && self.graph.backend() != Backend::Software {
+            return Err(HeadlessError::NoAdapter);
+        }
+        if view.clips.len() > 8 {
+            return Err(HeadlessError::TooManyPlanes);
+        }
+        if !effects.ssao.is_valid() {
+            return Err(HeadlessError::InvalidView);
+        }
+        let draw = upload::prepare(scene, view, size, opts, effects.studio_ggx, &mut self.edge_cache)?;
+        let mut stats = draw.stats;
+        let pts_displayed = draw.points;
+        let pts_total = draw.points_total;
+        let visibility = pass::culling::Visibility::default();
+        if self.targets.as_ref().is_none_or(|t| [t.width(), t.height()] != size) {
+            self.targets = Some(FrameTargets::new_srgb(&self.graph, width, height)?);
+        }
+        let targets = self.targets.as_ref().ok_or(HeadlessError::InvalidGeometry)?;
+        let quality = opts
+            .quality
+            .select(
+                self.tier,
+                u64::from(width) * u64::from(height),
+                self.graph.device().limits().max_storage_buffer_binding_size.into(),
+            )
+            .ok_or(HeadlessError::InvalidView)?;
+        self.graph.reset_passes();
+        self.graph.register(PassDecl {
+            id: PassId("surface"),
+            order: 10,
+            inputs: vec![],
+            outputs: FRAME_TARGETS.to_vec(),
+            run: Box::new(pass::Surface {
+                draw,
+                wgpu_backend: self.graph.adapter_info().backend,
+                quality,
+                tier: self.tier,
+                visibility: visibility.clone(),
+                cache: std::rc::Rc::clone(&self.pass_cache),
+                ssao: effects.ssao,
+            }),
+        })?;
+        let submitted = self.graph.render(targets, wgpu::Color::BLACK);
+        self.graph.reset_passes();
+        submitted?;
+        for (hits, counts) in visibility.borrow().iter() {
+            for (id, count) in self.graph.visible_ids(hits)?.iter().zip(counts) {
+                if *id == 0 {
+                    stats.meshlets_culled += 1;
+                    stats.tri_displayed = stats.tri_displayed.saturating_sub(u64::from(*count));
+                }
+            }
+        }
+        self.graph.set_displayed_triangles(stats.tri_displayed);
+        self.graph.set_point_counts(pts_displayed, pts_total);
+        dst_rgba.clear();
+        let stripe = (MAX_READBACK_PIXELS / u64::from(width))
+            .min(self.graph.device().limits().max_buffer_size / u64::from(width * 8 + 255)) as u32;
+        if stripe == 0 {
+            return Err(HeadlessError::SizeExceedsAdapterLimit);
+        }
+        for y in (0..height).step_by(stripe as usize) {
+            let rect = Rect { x: 0, y, width, height: stripe.min(height - y) };
+            self.graph.read_colour_into(targets, rect, &mut self.colour_readback_cache, dst_rgba)?;
+        }
+        let image_sha256 = if compute_digest {
+            Digest::from_bytes(fid_canon::digest_bytes(bytemuck::cast_slice(dst_rgba)).0)
+        } else {
+            Digest::TOMBSTONE
+        };
+        Ok(LiveRenderMeta { image_sha256, stats })
     }
 
     pub fn render_with_effects(
@@ -234,7 +333,7 @@ impl Renderer {
         }
         for y in (0..height).step_by(stripe as usize) {
             let rect = Rect { x: 0, y, width, height: stripe.min(height - y) };
-            rgba.extend(self.graph.read_colour(targets, rect)?);
+            self.graph.read_colour_into(targets, rect, &mut self.colour_readback_cache, &mut rgba)?;
             if opts.read_ids {
                 ids.extend(self.graph.read_id(targets, rect)?);
             }
