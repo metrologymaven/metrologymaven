@@ -1016,32 +1016,35 @@ mod readback_stripe_tests {
     use fid_view_state::state::{Camera, Projection, ViewState, Viewport, SCHEMA_VERSION};
 
     #[test]
-    fn read_colour_into_appends_multiple_stripes_without_truncating() {
+    fn read_colour_into_appends_multiple_stripes_without_truncating() -> Result<(), String> {
         let graph = match FrameGraph::create(&WgpuSource::new(), &[Backend::Software], None) {
             Ok(g) => g,
-            Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => return,
-            Err(e) => panic!("software graph failed: {e:?}"),
+            Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => return Ok(()),
+            Err(e) => return Err(format!("software graph failed: {e:?}")),
         };
-        let targets = FrameTargets::new_srgb(&graph, 64, 64).expect("targets");
+        let targets = FrameTargets::new_srgb(&graph, 64, 64).map_err(|e| format!("targets: {e:?}"))?;
         let mut cache = None;
         let mut striped = Vec::new();
         graph
             .read_colour_into(&targets, Rect { x: 0, y: 0, width: 64, height: 32 }, &mut cache, &mut striped)
-            .expect("stripe 1");
+            .map_err(|e| format!("stripe 1: {e:?}"))?;
         graph
             .read_colour_into(&targets, Rect { x: 0, y: 32, width: 64, height: 32 }, &mut cache, &mut striped)
-            .expect("stripe 2");
+            .map_err(|e| format!("stripe 2: {e:?}"))?;
         assert_eq!(striped.len(), 64 * 64, "two 64x32 stripes MUST accumulate all 4096 pixels!");
-        let full = graph.read_colour(&targets, Rect { x: 0, y: 0, width: 64, height: 64 }).expect("full read");
+        let full = graph
+            .read_colour(&targets, Rect { x: 0, y: 0, width: 64, height: 64 })
+            .map_err(|e| format!("full read: {e:?}"))?;
         assert_eq!(striped, full, "striped read_colour_into must match full read_colour byte-for-byte");
+        Ok(())
     }
 
     #[test]
-    fn headless_render_exceeding_max_readback_pixels_returns_all_stripes() {
+    fn headless_render_exceeding_max_readback_pixels_returns_all_stripes() -> Result<(), String> {
         let mut renderer = match Renderer::new(true) {
             Ok(r) => r,
-            Err(HeadlessError::NoAdapter) if !cfg!(windows) => return,
-            Err(e) => panic!("software renderer failed: {e:?}"),
+            Err(HeadlessError::NoAdapter) if !cfg!(windows) => return Ok(()),
+            Err(e) => return Err(format!("software renderer failed: {e:?}")),
         };
         let scene = Scene::default();
         let w = 4200u32;
@@ -1069,11 +1072,12 @@ mod readback_stripe_tests {
         let opts = Options { force_software: true, read_ids: false, ..Options::default() };
         let _meta = renderer
             .render_live_into(&scene, &view, [w, h], opts, RenderEffects::default(), false, &mut dst)
-            .expect("multi-stripe live");
+            .map_err(|e| format!("multi-stripe live: {e:?}"))?;
         assert_eq!(
             dst.len(),
             (w as usize) * (h as usize),
             "multi-stripe render (>16.8M px) MUST return all {w}x{h} pixels without truncating earlier stripes!"
         );
+        Ok(())
     }
 }
