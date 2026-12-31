@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::compare::{CompareStage, ScanComparison};
 use crate::error::DesktopError;
 use crate::ingest::{
     demo_aerospace_bracket, import_geometry_file, read_regular_bounded, ImportedGeometry, MAX_IMPORT_BYTES,
@@ -897,6 +898,19 @@ impl DesktopSession {
         force_software: bool,
     ) -> Result<LiveFrame, DesktopError> {
         self.viewport.render_live_view(&self.geometry, view, ssao, force_software)
+    }
+
+    /// Renders a Scan-to-CAD comparison scene with an arbitrary interactive [`ViewState`].
+    pub fn render_comparison_view(
+        &mut self,
+        cmp: &ScanComparison,
+        stage: CompareStage,
+        tol_um: f64,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+    ) -> Result<LiveFrame, DesktopError> {
+        self.viewport.render_comparison_live_view(cmp, stage, tol_um, view, ssao, force_software)
     }
 
     /// Latest `RenderInfo` snapshot recorded in `fid-view-cmd::ViewportRegistry`.

@@ -9,9 +9,12 @@
 
 use fid_capture::rec::policy::{MediaKind, RecordingPolicy};
 use fid_desktop_host::{
-    demo_aerospace_bracket, dispatch_cli, pack_rgba_to_xrgb, run_headless_window_smoke, DesktopError, OrbitCamera,
-    ViewPreset, WindowAction, WindowConfig, WindowSessionState,
+    build_stepped_housing_sample, championship_tokens, classify_deviation, compare_scan_to_cad, demo_aerospace_bracket,
+    deterministic_sample_indices, dispatch_cli, import_geometry_bytes_with_explicit_unit, import_geometry_file,
+    pack_rgba_to_xrgb, project_point_3d, run_headless_window_smoke, signed_dev_srgb, CompareStage, DesktopError,
+    DevZone, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig, WindowSessionState, WorkerCompletion,
 };
+use fid_geo_frame::LengthUnit;
 use fid_shell::ThemeId;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,17 +156,24 @@ fn interactive_window_session_handles_drop_theme_ssao_hud_and_xrgb_packing() {
     let frame0 = state.render_composited_frame().expect("initial frame").to_vec();
     assert_eq!(frame0.len(), 480 * 360);
 
-    // Pack RGBA8 into softbuffer 0x00RRGGBB format and verify exact channel layout.
+    // Pack RGBA8 into softbuffer 0x00RRGGBB format and verify exact channel layout against Championship Dark viewport token.
     let mut xrgb = vec![0u32; frame0.len()];
     pack_rgba_to_xrgb(&frame0, &mut xrgb);
-    // Top-left HUD pixel in Dark theme is bar_bg [16, 22, 31, 255].
-    assert_eq!(xrgb[0], (16u32 << 16) | (22u32 << 8) | 31u32);
+    let dark_vp = championship_tokens(ThemeId::Dark).viewport;
+    assert_eq!(xrgb[0], (u32::from(dark_vp[0]) << 16) | (u32::from(dark_vp[1]) << 8) | u32::from(dark_vp[2]));
 
-    // Cycle theme Dark -> Light -> Hc -> Floor -> Dark and confirm HUD color tracks theme.
+    // Cycle theme Dark -> Light -> Hc -> Floor -> Dark and confirm HUD color tracks Championship tokens
+    // WITHOUT triggering a new 3D GPU render pass!
+    let passes_before_theme = state.session().viewport_metrics().render_3d_passes;
     state.apply_action(WindowAction::CycleTheme).expect("cycle to Light");
     assert_eq!(state.session().active_theme(), ThemeId::Light);
     let frame_light = state.render_composited_frame().expect("light frame");
-    assert_eq!(frame_light[0], [242, 245, 248, 255]);
+    assert_eq!(frame_light[0], championship_tokens(ThemeId::Light).viewport);
+    assert_eq!(
+        state.session().viewport_metrics().render_3d_passes,
+        passes_before_theme,
+        "theme cycle must recomposite HUD over cached raw 3D frame with zero new 3D passes"
+    );
 
     // Simulate OS drag-and-drop of real binary STL fixture.
     state
@@ -420,4 +430,994 @@ fn cli_open_headless_smoke_and_info_json_expose_w1_m1_window_and_policies() {
     let err = dispatch_cli(&["open".to_string(), "--headless-smoke".to_string()], &mut err_buf)
         .expect_err("missing --out must fail");
     assert!(matches!(err, DesktopError::Usage(_)));
+}
+
+#[test]
+fn wave3_sample_browser_studio_parity_focus_centering_and_zero_extra_3d_passes() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("w3-parity");
+
+    // 1. Default sample matches Browser Studio bit-for-bit: Pt #21 +0.0300 mm, 2/195 out at ±0.025 mm,
+    //    counts 2/6/187/0, Pt #22 +0.0274 mm; widening to ±0.050 mm -> IN TOLERANCE (0.0200 mm to spare).
+    let cmp = build_stepped_housing_sample().expect("stepped housing sample");
+    let sum25 = cmp.summarize(CompareStage::After, 25.0);
+    assert_eq!(sum25.verdict, VerdictKind::OutOfTolerance);
+    assert_eq!(sum25.worst_source_idx, Some(21));
+    assert!((sum25.worst_dev_mm.expect("worst dev") - 0.0300).abs() < 0.0002);
+    assert_eq!((sum25.n_over, sum25.n_near, sum25.n_in, sum25.n_under), (2, 6, 187, 0));
+    assert_eq!(sum25.failing_indices.len(), 2);
+    let second_pt = &cmp.points[sum25.failing_indices[1]];
+    assert_eq!(second_pt.source_idx, 22);
+    assert!((second_pt.after_dev_m.expect("pt22") * 1e3 - 0.0274).abs() < 0.0003);
+
+    let sum50 = cmp.summarize(CompareStage::After, 50.0);
+    assert_eq!(sum50.verdict, VerdictKind::InTolerance);
+    assert_eq!((sum50.n_over, sum50.n_near, sum50.n_in, sum50.n_under), (0, 0, 195, 0));
+    assert!(sum50.margin_text.contains("0.0200 mm to spare"), "got: {}", sum50.margin_text);
+    assert!(!sum50.verdict.badge_text().to_ascii_lowercase().contains("out"));
+
+    let sum_raw = cmp.summarize(CompareStage::Before, 25.0);
+    assert_eq!(sum_raw.verdict, VerdictKind::NotLinedUp);
+    assert!(sum_raw.headline_text.is_empty(), "Before stage must hide headline deviation number");
+
+    // D0 reproducibility across repeated runs.
+    let cmp2 = build_stepped_housing_sample().expect("second sample run");
+    assert_eq!(cmp.icp_history_digest, cmp2.icp_history_digest);
+    assert_eq!(cmp.before_field_digest, cmp2.before_field_digest);
+    assert_eq!(cmp.after_field_digest, cmp2.after_field_digest);
+    assert_eq!(cmp.icp_translation_m.map(f64::to_bits), cmp2.icp_translation_m.map(f64::to_bits));
+
+    // 2. Focus Worst from maximum zoom centers Pt #21 within < 1 px of viewport center;
+    //    HoverMove, CycleTheme, and ToggleHelp add ZERO 3D GPU passes.
+    let cfg = WindowConfig {
+        width: 1280,
+        height: 800,
+        theme: ThemeId::Dark,
+        force_software: true,
+        screenshot_dir: dir.path().to_path_buf(),
+        ..WindowConfig::default()
+    };
+    let mut state = WindowSessionState::new(cfg).expect("sample studio");
+    state.render_composited_frame().expect("initial frame");
+
+    // Zoom way in + pan away, then FocusWorst -> lifted dot & reticle MUST land dead center (640, 400) within 0.5 px.
+    state.apply_action(WindowAction::Zoom { steps: 10.0 }).expect("zoom in");
+    state.apply_action(WindowAction::PanDrag { dx: 180.0, dy: -120.0 }).expect("pan away");
+    state.apply_action(WindowAction::FocusWorst).expect("focus worst");
+    let focused_idx = state.focused_point_idx().expect("focused idx");
+    let (active_cmp, _) = state.active_comparison().expect("active comparison");
+    let pt21_disp = active_cmp.display_point_m(focused_idx, CompareStage::After);
+    let view = state.camera().to_view_state(1280, 800);
+    let (sx, sy, _) = project_point_3d(pt21_disp, &view, 1280, 800).expect("projected lifted pt21");
+    assert!(
+        (sx - 640.0).abs() < 0.5 && (sy - 400.0).abs() < 0.5,
+        "FocusWorst reticle/dot landed at ({sx:.2}, {sy:.2})"
+    );
+
+    state.render_composited_frame().expect("focused frame");
+    let passes_fixed = state.session().viewport_metrics().render_3d_passes;
+    state.apply_action(WindowAction::HoverMove { x: 640.0, y: 400.0 }).expect("hover");
+    state.render_composited_frame().expect("hover frame");
+    state.apply_action(WindowAction::CycleTheme).expect("theme");
+    state.render_composited_frame().expect("theme frame");
+    state.apply_action(WindowAction::ToggleHelp).expect("help");
+    state.render_composited_frame().expect("help frame");
+    state.apply_action(WindowAction::DismissOverlay).expect("close help");
+    state.render_composited_frame().expect("closed help frame");
+    assert_eq!(
+        state.session().viewport_metrics().render_3d_passes,
+        passes_fixed,
+        "hover, theme cycle, and help overlay must incur zero extra 3D render passes"
+    );
+
+    // 3. Two sessions saving auto-named PNGs to the same folder produce two distinct files.
+    let p1 = state.apply_action(WindowAction::CaptureScreenshot { out_path: None }).expect("png 1").expect("path 1");
+    let mut state2 = WindowSessionState::new(WindowConfig {
+        width: 640,
+        height: 480,
+        force_software: true,
+        screenshot_dir: dir.path().to_path_buf(),
+        ..WindowConfig::default()
+    })
+    .expect("session 2");
+    let p2 = state2.apply_action(WindowAction::CaptureScreenshot { out_path: None }).expect("png 2").expect("path 2");
+    assert_ne!(p1, p2, "two sessions saving PNGs to one folder must never overwrite each other");
+    assert!(p1.is_file() && p2.is_file());
+}
+
+#[test]
+fn wave3_fail_closed_xyz_csv_ingest_and_locked_stl_obj_compare_oracles() {
+    let dir = TempDirGuard::new("w3-oracles");
+
+    // 1. Fail-closed XYZ/CSV matrix.
+    let good_hdr = b"X(mm),Y(mm),Z(mm)\n1.25,2.50,-3.75\n0,0,0\n";
+    let g_ok = import_geometry_bytes_with_explicit_unit("ok.csv", Path::new("ok.csv"), good_hdr, None)
+        .expect("ordered X,Y,Z(mm) header must pass");
+    assert_eq!(g_ok.declared_unit, Some(LengthUnit::Mm));
+    assert_eq!(g_ok.points_m.len(), 2);
+    assert!((g_ok.points_m[0][0] - 0.00125).abs() < 1e-12);
+
+    let ws_ok = b"1.25 2.50 -3.75\n0 0 0\n";
+    let g_ws = import_geometry_bytes_with_explicit_unit("ok.xyz", Path::new("ok.xyz"), ws_ok, Some(LengthUnit::Mm))
+        .expect("whitespace XYZ must pass");
+    assert_eq!(g_ws.points_m.len(), 2);
+
+    // Header conflict with explicit --unit fails closed.
+    assert!(
+        import_geometry_bytes_with_explicit_unit("ok.csv", Path::new("ok.csv"), good_hdr, Some(LengthUnit::In))
+            .is_err(),
+        "conflicting header mm vs supplied in must fail closed"
+    );
+
+    for (tag, bad) in [
+        ("swapped", "Y,X,Z\n1,2,3\n"),
+        ("mixed_units", "X(mm),Y(in),Z(mm)\n1,2,3\n"),
+        ("partial_units", "X(mm),Y,Z\n1,2,3\n"),
+        ("eu_semicolon_comma", "X(mm);Y(mm);Z(mm)\n60,40;-5,00;40,00\n"),
+        ("malformed_row1", "61,4O,-5\n1,2,3\n"),
+        ("nan_row1", "NaN,1,2\n1,2,3\n"),
+        ("rgb_header", "R,G,B\n1,2,3\n"),
+        ("inconsistent_cols", "X(mm),Y(mm),Z(mm)\n1,2,3,4\n"),
+        ("pts_mismatch", "5\n1 2 3\n4 5 6\n"),
+    ] {
+        let fname = if tag == "pts_mismatch" { "bad.pts" } else { "bad.csv" };
+        let res = import_geometry_bytes_with_explicit_unit(fname, Path::new(fname), bad.as_bytes(), None);
+        assert!(res.is_err(), "malformed XYZ/CSV case `{tag}` MUST fail closed");
+    }
+
+    // 2. Locked binary STL & OBJ cubes preserve 8 welded vertices + 12 closed triangles.
+    for rel in ["fixtures/io/mesh/stl/cube_bin.stl", "fixtures/io/mesh/obj/cube_quads.obj"] {
+        let geom = import_geometry_file(&repo_fixture(rel), LengthUnit::Mm).expect("import locked cube");
+        let idx = geom.indexed_mesh.as_ref().expect("indexed topology preserved");
+        assert_eq!(idx.verts_m.len(), 8, "{rel}: expected 8 welded cube vertices");
+        assert_eq!(idx.tris.len(), 12, "{rel}: expected 12 cube triangles");
+    }
+
+    // 3. Signed distance oracle (+30 um / -30 um / ±25 um boundary / +25.001 um out) on locked STL cube.
+    let cube =
+        import_geometry_file(&repo_fixture("fixtures/io/mesh/stl/cube_bin.stl"), LengthUnit::Mm).expect("stl cube");
+    // Build a 6-face scan covering all 6 cube faces [0..10 mm] plus controlled +30 um and -30 um defects.
+    let mut scan_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    let cmin = cube.bbox_min;
+    let cmax = cube.bbox_max;
+    let to_mm = |v: f64| v * 1000.0;
+    let (x0, x1) = (to_mm(cmin[0]), to_mm(cmax[0]));
+    let (y0, y1) = (to_mm(cmin[1]), to_mm(cmax[1]));
+    let (z0, z1) = (to_mm(cmin[2]), to_mm(cmax[2]));
+    for i in 1..=3 {
+        for j in 1..=3 {
+            let fx = x0 + (x1 - x0) * (i as f64 / 4.0);
+            let fy = y0 + (y1 - y0) * (j as f64 / 4.0);
+            let fz = z0 + (z1 - z0) * (j as f64 / 4.0);
+            scan_lines.push(format!("{fx:.6},{fy:.6},{z0:.6}"));
+            scan_lines.push(format!("{fx:.6},{fy:.6},{z1:.6}"));
+            scan_lines.push(format!("{fx:.6},{y0:.6},{fz:.6}"));
+            scan_lines.push(format!("{fx:.6},{y1:.6},{fz:.6}"));
+            scan_lines.push(format!("{x0:.6},{fy:.6},{fz:.6}"));
+            scan_lines.push(format!("{x1:.6},{fy:.6},{fz:.6}"));
+        }
+    }
+    let mx = 0.5 * (x0 + x1);
+    let my = 0.5 * (y0 + y1);
+    scan_lines.push(format!("{mx:.6},{my:.6},{:.6}", z1 + 0.030)); // +30 um outward
+    scan_lines.push(format!("{:.6},{my:.6},{:.6}", mx + 0.5, z1 - 0.030)); // -30 um inward
+    let scan_csv = scan_lines.join("\n");
+    let scan_path = dir.path().join("cube_scan.csv");
+    fs::write(&scan_path, &scan_csv).expect("write scan csv");
+    let scan_geom = import_geometry_file(&scan_path, LengthUnit::Mm).expect("import scan csv");
+    let cmp = compare_scan_to_cad(&cube, LengthUnit::Mm, &scan_geom, LengthUnit::Mm, false).expect("cube compare");
+    let s25 = cmp.summarize(CompareStage::After, 25.0);
+    assert_eq!(s25.verdict, VerdictKind::OutOfTolerance);
+    assert!(s25.n_over >= 1 && s25.n_under >= 1, "expected both +30 um over and -30 um under defects");
+    let worst_abs_um = s25.worst_dev_mm.expect("worst") * 1000.0;
+    assert!(worst_abs_um.abs() > 26.0 && worst_abs_um.abs() < 34.0, "expected ~30 um defect, got {worst_abs_um:.2}");
+
+    // 4. Plane-only degenerate scan MUST refuse alignment (never fabricate verdict).
+    let mut flat_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 1..=5 {
+        for j in 1..=4 {
+            flat_lines.push(format!("{:.4},{:.4},{z1:.4}", x0 + i as f64, y0 + j as f64));
+        }
+    }
+    let flat_scan = import_geometry_bytes_with_explicit_unit(
+        "flat.csv",
+        Path::new("flat.csv"),
+        flat_lines.join("\n").as_bytes(),
+        None,
+    )
+    .expect("flat csv");
+    assert!(
+        compare_scan_to_cad(&cube, LengthUnit::Mm, &flat_scan, LengthUnit::Mm, false).is_err(),
+        "one-sided flat scan must fail closed (unobservable 6-DOF ICP)"
+    );
+
+    // 5. Deterministic sampling indices + 5,001-pt scan NEVER returns green InTolerance.
+    let idx5001 = deterministic_sample_indices(5001, 5000);
+    assert_eq!(idx5001.len(), 5000);
+    assert_eq!(idx5001[0], 0);
+    assert_eq!(idx5001[4999], 4999);
+    let idx2m = deterministic_sample_indices(2_000_000, 5000);
+    assert_eq!(idx2m.len(), 5000);
+    assert_eq!(idx2m[0], 0);
+    assert_eq!(idx2m[1], 400);
+    assert_eq!(idx2m[4999], 1_999_600);
+
+    let mut big_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for k in 0..5001usize {
+        let face = k % 6;
+        let a = 0.05 + ((k / 6) % 29) as f64 / 30.0;
+        let b = 0.05 + ((k / 174) % 29) as f64 / 30.0;
+        let px = x0 + (x1 - x0) * a;
+        let py = y0 + (y1 - y0) * b;
+        let pz = z0 + (z1 - z0) * b;
+        let p = match face {
+            0 => [px, py, z0],
+            1 => [px, py, z1],
+            2 => [px, y0, pz],
+            3 => [px, y1, pz],
+            4 => [x0, py, pz],
+            _ => [x1, py, pz],
+        };
+        big_lines.push(format!("{:.5},{:.5},{:.5}", p[0], p[1], p[2]));
+    }
+    let big_scan = import_geometry_bytes_with_explicit_unit(
+        "big5001.csv",
+        Path::new("big5001.csv"),
+        big_lines.join("\n").as_bytes(),
+        None,
+    )
+    .expect("5001 csv");
+    let big_cmp = compare_scan_to_cad(&cube, LengthUnit::Mm, &big_scan, LengthUnit::Mm, false).expect("5001 compare");
+    assert!(big_cmp.is_sampled());
+    let big_sum = big_cmp.summarize(CompareStage::After, 25.0);
+    assert_eq!(
+        big_sum.verdict,
+        VerdictKind::SampledZeroOut,
+        "sampled 5001-pt scan with 0 out in subset MUST report SampledZeroOut, never InTolerance"
+    );
+
+    // 6. Both drop orders ([cad, scan] and [scan, cad]) produce identical results + stale worker ignored.
+    let cad_path = repo_fixture("fixtures/io/mesh/stl/cube_bin.stl");
+    let mut s_ab = WindowSessionState::new(WindowConfig {
+        width: 480,
+        height: 360,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("s_ab");
+    s_ab.apply_action(WindowAction::LoadComparePair {
+        cad_path: cad_path.clone(),
+        scan_path: scan_path.clone(),
+        cad_unit: Some(LengthUnit::Mm),
+        scan_unit: Some(LengthUnit::Mm),
+    })
+    .expect("pair AB");
+    let mut s_ba = WindowSessionState::new(WindowConfig {
+        width: 480,
+        height: 360,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("s_ba");
+    s_ba.apply_action(WindowAction::LoadComparePair {
+        cad_path: scan_path.clone(),
+        scan_path: cad_path.clone(),
+        cad_unit: Some(LengthUnit::Mm),
+        scan_unit: Some(LengthUnit::Mm),
+    })
+    .expect("pair BA");
+    let (cab, _) = s_ab.active_comparison().expect("cab");
+    let (cba, _) = s_ba.active_comparison().expect("cba");
+    assert_eq!(cab.after_field_digest, cba.after_field_digest, "both drop orders must produce identical digest");
+
+    // Stale worker completion with mismatched generation is discarded cleanly.
+    let before_digest = cab.after_field_digest;
+    s_ab.apply_worker_completion(WorkerCompletion {
+        generation: 99999,
+        cad_path: cad_path.clone(),
+        cad_bytes: Vec::new(),
+        result: Err(DesktopError::Metrology("stale error".to_string())),
+    });
+    assert!(s_ab.error_banner().is_none(), "stale worker error must not overwrite active comparison");
+    assert_eq!(s_ab.active_comparison().expect("still active").0.after_field_digest, before_digest);
+}
+
+#[test]
+fn wave3_championship_tokens_match_site_json_and_hitboxes_meet_ergonomics() {
+    let _gpu = lock_gpu_test();
+
+    // 1. Verify exact byte-for-byte RGB parity between hud::championship_tokens and site/style-tokens.json!
+    let json_raw = fs::read_to_string(repo_fixture("site/style-tokens.json")).expect("read site/style-tokens.json");
+    let parsed = fid_canon::parse(json_raw.as_bytes()).expect("parse style-tokens.json");
+    let themes_obj = match &parsed {
+        fid_canon::CValue::Obj(root) => match root.get("themes") {
+            Some(fid_canon::CValue::Obj(t)) => t,
+            _ => panic!("missing themes object"),
+        },
+        _ => panic!("root not object"),
+    };
+    let parse_hex = |s: &str| -> [u8; 4] {
+        let h = s.strip_prefix('#').expect("hex prefix");
+        let r = u8::from_str_radix(&h[0..2], 16).expect("r");
+        let g = u8::from_str_radix(&h[2..4], 16).expect("g");
+        let b = u8::from_str_radix(&h[4..6], 16).expect("b");
+        [r, g, b, 255]
+    };
+    for (name, tid) in
+        [("light", ThemeId::Light), ("dark", ThemeId::Dark), ("hc", ThemeId::Hc), ("floor", ThemeId::Floor)]
+    {
+        let fid_canon::CValue::Obj(tmap) = themes_obj.get(name).expect("theme entry") else {
+            panic!("theme {name} not object");
+        };
+        let rust_tok = championship_tokens(tid);
+        let get = |k: &str| -> [u8; 4] {
+            match tmap.get(k) {
+                Some(fid_canon::CValue::Str(s)) => parse_hex(s),
+                other => panic!("missing token {name}.{k}: {other:?}"),
+            }
+        };
+        assert_eq!(rust_tok.paper, get("paper"), "{name}.paper");
+        assert_eq!(rust_tok.sheet, get("sheet"), "{name}.sheet");
+        assert_eq!(rust_tok.elevated, get("elevated"), "{name}.elevated");
+        assert_eq!(rust_tok.viewport, get("viewport"), "{name}.viewport");
+        assert_eq!(rust_tok.rule, get("rule"), "{name}.rule");
+        assert_eq!(rust_tok.grid, get("grid"), "{name}.grid");
+        assert_eq!(rust_tok.ink, get("ink"), "{name}.ink");
+        assert_eq!(rust_tok.ink_2, get("ink-2"), "{name}.ink-2");
+        assert_eq!(rust_tok.accent, get("accent"), "{name}.accent");
+        assert_eq!(rust_tok.on_accent, get("on-accent"), "{name}.on-accent");
+        assert_eq!(rust_tok.ok, get("ok"), "{name}.ok");
+        assert_eq!(rust_tok.ok_soft, get("ok-soft"), "{name}.ok-soft");
+        assert_eq!(rust_tok.ruby, get("ruby"), "{name}.ruby");
+        assert_eq!(rust_tok.ruby_soft, get("ruby-soft"), "{name}.ruby-soft");
+        assert_eq!(rust_tok.warn, get("warn"), "{name}.warn");
+        assert_eq!(rust_tok.warn_soft, get("warn-soft"), "{name}.warn-soft");
+        assert_eq!(rust_tok.steel, get("steel"), "{name}.steel");
+        assert_eq!(rust_tok.steel_soft, get("steel-soft"), "{name}.steel-soft");
+    }
+
+    // 2. Verify zero overlapping hitboxes and >= 32px (>= 48px in Floor) button heights at 1280x800 & 960x640!
+    for (w, h, theme, min_h) in
+        [(1280, 800, ThemeId::Dark, 32), (960, 640, ThemeId::Light, 32), (1280, 800, ThemeId::Floor, 48)]
+    {
+        let mut st = WindowSessionState::new(WindowConfig {
+            width: w,
+            height: h,
+            theme,
+            force_software: true,
+            ..WindowConfig::default()
+        })
+        .expect("hitbox studio");
+        st.render_composited_frame().expect("render");
+        let hbs = st.last_hitboxes();
+        assert!(hbs.len() >= 6, "expected clickable HUD hitboxes at {w}x{h} {theme:?}");
+        for (i, a) in hbs.iter().enumerate() {
+            assert!(a.rect.h >= min_h, "hitbox '{}' height {} < {} at {w}x{h} {theme:?}", a.label, a.rect.h, min_h);
+            for b in &hbs[i + 1..] {
+                assert!(
+                    !a.rect.intersects(&b.rect),
+                    "overlapping hitboxes '{}' {:?} and '{}' {:?} at {w}x{h} {theme:?}",
+                    a.label,
+                    a.rect,
+                    b.label,
+                    b.rect
+                );
+            }
+        }
+    }
+}
+
+fn build_box_obj(lx: f64, ly: f64, lz: f64, invert_winding: bool, omit_top: bool) -> String {
+    let verts = [
+        [0.0, 0.0, 0.0],
+        [lx, 0.0, 0.0],
+        [lx, ly, 0.0],
+        [0.0, ly, 0.0],
+        [0.0, 0.0, lz],
+        [lx, 0.0, lz],
+        [lx, ly, lz],
+        [0.0, ly, lz],
+    ];
+    let mut tris = vec![
+        // Bottom (-Z)
+        [1, 3, 2],
+        [1, 4, 3],
+        // Front (-Y)
+        [1, 2, 6],
+        [1, 6, 5],
+        // Back (+Y)
+        [4, 7, 3],
+        [4, 8, 7],
+        // Left (-X)
+        [1, 5, 8],
+        [1, 8, 4],
+        // Right (+X)
+        [2, 3, 7],
+        [2, 7, 6],
+    ];
+    if !omit_top {
+        // Top (+Z)
+        tris.push([5, 6, 7]);
+        tris.push([5, 7, 8]);
+    }
+    let mut s = String::new();
+    for v in verts {
+        s.push_str(&format!("v {:.16} {:.16} {:.16}\n", v[0], v[1], v[2]));
+    }
+    for t in tris {
+        if invert_winding {
+            s.push_str(&format!("f {} {} {}\n", t[0], t[2], t[1]));
+        } else {
+            s.push_str(&format!("f {} {} {}\n", t[0], t[1], t[2]));
+        }
+    }
+    s
+}
+
+#[test]
+fn wave3_north_star_gauge_block_icp_unit_equivalence_and_mesh_refusal_oracles() {
+    // 1. Independent North Star Gauge Block (100 x 35 x 9 mm, 240 pts across all 6 faces,
+    //    deterministic PRNG seed 0x05A1_0240, rigid pose + known +30 um & -28 um defects).
+    let cad_mm_obj = build_box_obj(100.0, 35.0, 9.0, false, false);
+    let cad_mm = import_geometry_bytes_with_explicit_unit(
+        "gauge_block_mm.obj",
+        Path::new("gauge_block_mm.obj"),
+        cad_mm_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("gauge block mm OBJ");
+
+    let mut rng: u64 = 0x05A1_0240;
+    let mut next_u01 = || -> f64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let bits = (rng >> 11) as f64;
+        bits / ((1u64 << 53) as f64)
+    };
+
+    let mut nominal_pts_mm: Vec<[f64; 3]> = Vec::with_capacity(240);
+    // 40 points per face across all 6 faces (240 total), strictly interior (margin 10%..90%).
+    for face in 0..6 {
+        for _ in 0..40 {
+            let u = 0.1 + 0.8 * next_u01();
+            let v = 0.1 + 0.8 * next_u01();
+            let p = match face {
+                0 => [u * 100.0, v * 35.0, 0.0],
+                1 => [u * 100.0, v * 35.0, 9.0],
+                2 => [u * 100.0, 0.0, v * 9.0],
+                3 => [u * 100.0, 35.0, v * 9.0],
+                4 => [0.0, u * 35.0, v * 9.0],
+                _ => [100.0, u * 35.0, v * 9.0],
+            };
+            nominal_pts_mm.push(p);
+        }
+    }
+    // Inject known +30 um outward defect on top face (index 40) and -28 um inward defect on bottom (index 0).
+    let mut raw_scan_mm = nominal_pts_mm.clone();
+    raw_scan_mm[40][2] += 0.030; // +30 um outward on +Z face
+    raw_scan_mm[0][2] += 0.028; // inward into -Z face -> -28 um signed deviation
+
+    // Apply known rigid misalignment: R = Rz(3.2 deg) Ry(-2.1 deg) Rx(1.7 deg), t = [1.8, -1.1, 0.9] mm.
+    let (sa, ca) = (1.7_f64.to_radians().sin(), 1.7_f64.to_radians().cos());
+    let (sb, cb) = ((-2.1_f64).to_radians().sin(), (-2.1_f64).to_radians().cos());
+    let (sc, cc) = (3.2_f64.to_radians().sin(), 3.2_f64.to_radians().cos());
+    let rot = [
+        [cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa],
+        [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa],
+        [-sb, cb * sa, cb * ca],
+    ];
+    let trans_mm = [1.8, -1.1, 0.9];
+    let xform = |p: &[f64; 3]| {
+        [
+            rot[0][0] * p[0] + rot[0][1] * p[1] + rot[0][2] * p[2] + trans_mm[0],
+            rot[1][0] * p[0] + rot[1][1] * p[1] + rot[1][2] * p[2] + trans_mm[1],
+            rot[2][0] * p[0] + rot[2][1] * p[1] + rot[2][2] * p[2] + trans_mm[2],
+        ]
+    };
+
+    // 1a. Exact noise-free rigid pose recovery oracle (must recover inverse pose & zero deviation to < 0.05 um!).
+    let mut clean_csv_mm = String::from("X(mm),Y(mm),Z(mm)\n");
+    for p in &nominal_pts_mm {
+        let q = xform(p);
+        clean_csv_mm.push_str(&format!("{:.15},{:.15},{:.15}\n", q[0], q[1], q[2]));
+    }
+    let clean_scan = import_geometry_bytes_with_explicit_unit(
+        "gauge_clean_mm.csv",
+        Path::new("gauge_clean_mm.csv"),
+        clean_csv_mm.as_bytes(),
+        None,
+    )
+    .expect("clean scan mm");
+    let clean_cmp = compare_scan_to_cad(&cad_mm, LengthUnit::Mm, &clean_scan, LengthUnit::Mm, false)
+        .expect("clean north star ICP compare");
+    assert!(
+        clean_cmp.after_rms_um < 0.05,
+        "noise-free ICP must recover zero RMS, got {:.4} um",
+        clean_cmp.after_rms_um
+    );
+    assert_eq!(clean_cmp.summarize(CompareStage::After, 25.0).verdict, VerdictKind::InTolerance);
+
+    // Analytical inverse ground-truth pose check: R_true_inv = R^T, t_true_inv = -R^T * t_m.
+    let r_inv =
+        [[rot[0][0], rot[1][0], rot[2][0]], [rot[0][1], rot[1][1], rot[2][1]], [rot[0][2], rot[1][2], rot[2][2]]];
+    let tm = [trans_mm[0] * 1.0e-3, trans_mm[1] * 1.0e-3, trans_mm[2] * 1.0e-3];
+    let t_inv = [
+        -(r_inv[0][0] * tm[0] + r_inv[0][1] * tm[1] + r_inv[0][2] * tm[2]),
+        -(r_inv[1][0] * tm[0] + r_inv[1][1] * tm[1] + r_inv[1][2] * tm[2]),
+        -(r_inv[2][0] * tm[0] + r_inv[2][1] * tm[1] + r_inv[2][2] * tm[2]),
+    ];
+    let r_fit = clean_cmp.icp_rotation;
+    let t_fit = clean_cmp.icp_translation_m;
+    // trace(R_fit * R_inv^T) = 1 + 2*cos(theta)
+    let mut trace = 0.0;
+    for i in 0..3 {
+        for j in 0..3 {
+            trace += r_fit[i][j] * r_inv[i][j];
+        }
+    }
+    let cos_th = ((trace - 1.0) * 0.5).clamp(-1.0, 1.0);
+    let theta_err_rad = cos_th.acos();
+    let dt_m = ((t_fit[0] - t_inv[0]).powi(2) + (t_fit[1] - t_inv[1]).powi(2) + (t_fit[2] - t_inv[2]).powi(2)).sqrt();
+    assert!(theta_err_rad < 1.0e-7, "ICP rotation error {theta_err_rad:.3e} rad exceeds 1e-7 rad");
+    assert!(dt_m < 1.0e-7, "ICP translation error {dt_m:.3e} m exceeds 1e-7 m");
+
+    // 1b. Known +30 um outward (+Z) & -28 um inward (-Z) defects on top of the exact same rigid misalignment.
+    let mut scan_csv_mm = String::from("X(mm),Y(mm),Z(mm)\n");
+    let mut scan_csv_in = String::from("X(in),Y(in),Z(in)\n");
+    for p in &raw_scan_mm {
+        let q = xform(p);
+        scan_csv_mm.push_str(&format!("{:.15},{:.15},{:.15}\n", q[0], q[1], q[2]));
+        scan_csv_in.push_str(&format!("{:.17},{:.17},{:.17}\n", q[0] / 25.4, q[1] / 25.4, q[2] / 25.4));
+    }
+    let scan_mm = import_geometry_bytes_with_explicit_unit(
+        "gauge_scan_mm.csv",
+        Path::new("gauge_scan_mm.csv"),
+        scan_csv_mm.as_bytes(),
+        None,
+    )
+    .expect("scan mm");
+    let cmp_mm = compare_scan_to_cad(&cad_mm, LengthUnit::Mm, &scan_mm, LengthUnit::Mm, false)
+        .expect("north star gauge block ICP compare");
+
+    // Verify both injected defects survive least-squares best-fit shift clearly outside ±25 um.
+    let d40_um = cmp_mm.points[40].after_dev_m.expect("pt 40 dev") * 1.0e6;
+    let d0_um = cmp_mm.points[0].after_dev_m.expect("pt 0 dev") * 1.0e6;
+    assert!((d40_um - 30.0).abs() < 2.5, "expected ~+30 um defect (with LSQ shift), got {d40_um:.3} um");
+    assert!((d0_um - (-28.0)).abs() < 2.5, "expected ~-28 um defect (with LSQ shift), got {d0_um:.3} um");
+    let sum25 = cmp_mm.summarize(CompareStage::After, 25.0);
+    assert_eq!(sum25.verdict, VerdictKind::OutOfTolerance);
+    assert_eq!((sum25.n_over, sum25.n_under), (1, 1));
+
+    // 2. Single-rounding Inch vs Millimetre Exact Equivalence Oracle (9 mm == 9/25.4 in).
+    let cad_in_obj = build_box_obj(100.0 / 25.4, 35.0 / 25.4, 9.0 / 25.4, false, false);
+    let cad_in = import_geometry_bytes_with_explicit_unit(
+        "gauge_block_in.obj",
+        Path::new("gauge_block_in.obj"),
+        cad_in_obj.as_bytes(),
+        Some(LengthUnit::In),
+    )
+    .expect("gauge block in OBJ");
+    let scan_in = import_geometry_bytes_with_explicit_unit(
+        "gauge_scan_in.csv",
+        Path::new("gauge_scan_in.csv"),
+        scan_csv_in.as_bytes(),
+        None,
+    )
+    .expect("scan in");
+    let cmp_in = compare_scan_to_cad(&cad_in, LengthUnit::In, &scan_in, LengthUnit::In, false)
+        .expect("inch gauge block compare");
+    for i in 0..cmp_mm.points.len() {
+        let vm = cmp_mm.points[i].after_dev_m.expect("mm dev");
+        let vi = cmp_in.points[i].after_dev_m.expect("in dev");
+        assert!((vm - vi).abs() < 1.0e-11, "inch vs mm deviation mismatch at pt {i}: mm={vm:.15}, in={vi:.15}");
+    }
+
+    // 3. Open 5-face mesh AND inverted-winding inside-out mesh MUST both fail closed!
+    let open_obj = build_box_obj(100.0, 35.0, 9.0, false, true);
+    let open_cad = import_geometry_bytes_with_explicit_unit(
+        "open_box.obj",
+        Path::new("open_box.obj"),
+        open_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("open box obj");
+    assert!(
+        compare_scan_to_cad(&open_cad, LengthUnit::Mm, &scan_mm, LengthUnit::Mm, false).is_err(),
+        "open non-watertight 5-face mesh MUST fail closed"
+    );
+
+    let inv_obj = build_box_obj(100.0, 35.0, 9.0, true, false);
+    let inv_cad = import_geometry_bytes_with_explicit_unit(
+        "inverted_box.obj",
+        Path::new("inverted_box.obj"),
+        inv_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("inverted box obj");
+    assert!(
+        compare_scan_to_cad(&inv_cad, LengthUnit::Mm, &scan_mm, LengthUnit::Mm, false).is_err(),
+        "inward-wound inverted mesh MUST fail closed"
+    );
+}
+
+#[test]
+fn wave3_adversarial_p0_p1_regression_gates() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("w3-adv-reg");
+
+    // 1. Sub-micron CLI tolerance MUST fail closed (never widen 0.5 um -> 1.0 um!).
+    for bad_args in [
+        vec!["open", "--tol-um", "0.5", "--headless-smoke", "--out", "x.png"],
+        vec!["open", "--tol", "0.0005", "--headless-smoke", "--out", "x.png"],
+        vec!["open", "--scan", "missing.csv", "--tol-um", "50", "--headless-smoke", "--out", "x.png"],
+        vec!["open", "--demo", "cube.stl", "--headless-smoke", "--out", "x.png"],
+    ] {
+        let argv: Vec<String> = bad_args.into_iter().map(String::from).collect();
+        let err = dispatch_cli(&argv, &mut Vec::new()).expect_err(&format!("must reject {argv:?}"));
+        assert!(matches!(err, DesktopError::Usage(_)), "expected Usage error for {argv:?}, got {err:?}");
+    }
+
+    // 2. Exact ±25 um boundary consistency across classify_deviation, signed_dev_srgb, and summarize!
+    let exact_pos = 25.0e-6_f64;
+    let exact_neg = -25.0e-6_f64;
+    let next_pos = f64::from_bits(exact_pos.to_bits() + 1);
+    let next_neg = -next_pos;
+    assert_eq!(classify_deviation(exact_pos, 25.0), DevZone::Near);
+    assert_eq!(classify_deviation(exact_neg, 25.0), DevZone::Near);
+    assert_ne!(signed_dev_srgb(exact_pos, 25.0), [0.88, 0.14, 0.20], "exact +25 um must NOT be ruby");
+    assert_ne!(signed_dev_srgb(exact_neg, 25.0), [0.08, 0.22, 0.84], "exact -25 um must NOT be cobalt");
+    assert_eq!(classify_deviation(next_pos, 25.0), DevZone::Over);
+    assert_eq!(classify_deviation(next_neg, 25.0), DevZone::Under);
+    assert_eq!(signed_dev_srgb(next_pos, 25.0), [0.88, 0.14, 0.20], "1 ULP over +25 um MUST be ruby");
+    assert_eq!(signed_dev_srgb(next_neg, 25.0), [0.08, 0.22, 0.84], "1 ULP under -25 um MUST be cobalt");
+
+    // 3. Topology refusals: missing-bottom box (positive six_vol!), mixed-winding disconnected shells, collapsed weld!
+    let box_obj = build_box_obj(100.0, 35.0, 9.0, false, false);
+    // Missing bottom (omit the first 2 triangles of box_obj) still has positive aggregate signed volume!
+    let mut no_bottom = String::new();
+    let mut face_idx = 0usize;
+    for ln in box_obj.lines() {
+        if ln.starts_with("f ") {
+            face_idx += 1;
+            if face_idx <= 2 {
+                continue;
+            }
+        }
+        no_bottom.push_str(ln);
+        no_bottom.push('\n');
+    }
+    let no_bottom_cad = import_geometry_bytes_with_explicit_unit(
+        "no_bottom.obj",
+        Path::new("no_bottom.obj"),
+        no_bottom.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("no bottom obj");
+    let valid_scan = import_geometry_bytes_with_explicit_unit(
+        "scan.csv",
+        Path::new("scan.csv"),
+        b"X(mm),Y(mm),Z(mm)\n10,10,9\n50,20,9\n90,25,9\n20,0,4\n80,0,5\n20,35,4\n80,35,5\n0,15,4\n0,25,5\n100,15,4\n100,25,5\n50,15,9\n",
+        None,
+    )
+    .expect("valid scan");
+    let err_bot = compare_scan_to_cad(&no_bottom_cad, LengthUnit::Mm, &valid_scan, LengthUnit::Mm, false)
+        .expect_err("missing-bottom open box MUST fail closed");
+    assert!(err_bot.to_string().contains("closed watertight solid"), "got: {err_bot}");
+
+    // Two disconnected boxes (1 outward + 1 inward) -> MUST fail closed on component count!
+    let mut two_shells = build_box_obj(20.0, 20.0, 20.0, false, false);
+    let second = build_box_obj(10.0, 10.0, 10.0, true, false);
+    for ln in second.lines() {
+        if let Some(rest) = ln.strip_prefix("v ") {
+            let parts: Vec<f64> = rest.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            two_shells.push_str(&format!("v {:.6} {:.6} {:.6}\n", parts[0] + 50.0, parts[1], parts[2]));
+        } else if let Some(rest) = ln.strip_prefix("f ") {
+            let parts: Vec<usize> = rest.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            two_shells.push_str(&format!("f {} {} {}\n", parts[0] + 8, parts[1] + 8, parts[2] + 8));
+        }
+    }
+    let two_cad = import_geometry_bytes_with_explicit_unit(
+        "two_shells.obj",
+        Path::new("two_shells.obj"),
+        two_shells.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("two shells obj");
+    let err_two = compare_scan_to_cad(&two_cad, LengthUnit::Mm, &valid_scan, LengthUnit::Mm, false)
+        .expect_err("two disconnected shells MUST fail closed");
+    assert!(err_two.to_string().contains("disconnected shell components"), "got: {err_two}");
+
+    // Collapsed weld: ASCII STL with a triangle whose 2 vertices are 0.1 nm apart (< 1 nm weld grid) -> MUST fail closed!
+    let collapsed_stl = "\
+solid collapsed
+facet normal 0 0 1
+  outer loop
+    vertex 0.0 0.0 0.0
+    vertex 0.0000001 0.0 0.0
+    vertex 0.0 10.0 0.0
+  endloop
+endfacet
+endsolid collapsed
+";
+    let col_cad = import_geometry_bytes_with_explicit_unit(
+        "collapsed.stl",
+        Path::new("collapsed.stl"),
+        collapsed_stl.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("collapsed stl");
+    let err_col = compare_scan_to_cad(&col_cad, LengthUnit::Mm, &valid_scan, LengthUnit::Mm, false)
+        .expect_err("collapsed 1nm weld MUST fail closed");
+    assert!(err_col.to_string().contains("collapsed during 1 nm vertex welding"), "got: {err_col}");
+
+    // 4. Duplicate header suffix `X(mm)[in]` AND adversarial 100,000-comma row MUST fail closed cleanly!
+    assert!(
+        import_geometry_bytes_with_explicit_unit(
+            "dup.csv",
+            Path::new("dup.csv"),
+            b"X(mm)[in],Y(mm)[in],Z(mm)[in]\n1,2,3\n",
+            None
+        )
+        .is_err(),
+        "duplicate unit markers X(mm)[in] MUST fail closed"
+    );
+    let commas = ",".repeat(100_000);
+    let err_cols = import_geometry_bytes_with_explicit_unit("bomb.csv", Path::new("bomb.csv"), commas.as_bytes(), None)
+        .expect_err("100k comma bomb MUST fail closed");
+    assert!(err_cols.to_string().contains("64-column"), "got: {err_cols}");
+
+    // 5. CLI unitless two-file launch: enters ConfirmUnits interactively, FAILS CLOSED under --headless-smoke!
+    let inch_cad_path = dir.path().join("block_in.obj");
+    let inch_scan_path = dir.path().join("block_in.xyz");
+    fs::write(&inch_cad_path, build_box_obj(1.0, 1.0, 1.0, false, false)).expect("write inch cad");
+    fs::write(
+        &inch_scan_path,
+        "0.2 0.2 0.0\n0.8 0.8 0.0\n0.2 0.2 1.01\n0.8 0.8 1.0\n0.5 0.0 0.5\n0.5 1.0 0.5\n0.0 0.5 0.5\n1.0 0.5 0.5\n0.3 0.7 0.0\n0.7 0.3 1.0\n0.3 0.0 0.7\n0.7 1.0 0.3\n",
+    )
+    .expect("write inch xyz");
+    let st_confirm = WindowSessionState::new(WindowConfig {
+        input_path: Some(inch_cad_path.clone()),
+        scan_path: Some(inch_scan_path.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("interactive unitless pair enters ConfirmUnits");
+    assert!(
+        st_confirm.is_confirming_units(),
+        "unitless two-file CLI open MUST enter ConfirmUnits instead of silently assuming mm!"
+    );
+    let err_hl = dispatch_cli(
+        &[
+            "open".to_string(),
+            inch_cad_path.display().to_string(),
+            inch_scan_path.display().to_string(),
+            "--headless-smoke".to_string(),
+            "--out".to_string(),
+            dir.path().join("nope.png").display().to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("unitless two-file --headless-smoke MUST fail closed");
+    assert!(matches!(err_hl, DesktopError::Usage(_)), "got: {err_hl:?}");
+
+    // 6. Confirm Units: NO double-scaling on declared-inch CSV (1.0 in == 25.4 mm, NEVER 645.16 mm!),
+    //    AND STL (mm) + declared-inch CSV preselects (Mm, In), AND STL (mm) + declared-m CSV preselects (Mm, M)!
+    let mm_cad_path = dir.path().join("cube_25_4mm.obj");
+    fs::write(&mm_cad_path, build_box_obj(25.4, 25.4, 25.4, false, false)).expect("write 25.4mm cad");
+    let decl_in_csv = dir.path().join("scan_1in.csv");
+    fs::write(
+        &decl_in_csv,
+        "X(in),Y(in),Z(in)\n\
+0.2,0.2,0\n0.8,0.2,0\n0.2,0.8,0\n0.8,0.8,0\n\
+0.2,0.2,1\n0.8,0.2,1\n0.2,0.8,1\n0.8,0.8,1\n\
+0.2,0,0.2\n0.8,0,0.2\n0.2,0,0.8\n0.8,0,0.8\n\
+0.2,1,0.2\n0.8,1,0.2\n0.2,1,0.8\n0.8,1,0.8\n\
+0,0.2,0.2\n0,0.8,0.2\n0,0.2,0.8\n0,0.8,0.8\n\
+1,0.2,0.2\n1,0.8,0.2\n1,0.2,0.8\n1,0.8,0.8\n",
+    )
+    .expect("write 1in csv");
+    let st_mix_in = WindowSessionState::new(WindowConfig {
+        input_path: Some(mm_cad_path.clone()),
+        scan_path: Some(decl_in_csv.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("stl mm + csv in confirm");
+    let pv_in = st_mix_in.pending_units_view().expect("ConfirmUnits active");
+    assert_eq!(pv_in.cad_unit, LengthUnit::Mm, "STL should preselect mm");
+    assert_eq!(pv_in.scan_unit, LengthUnit::In, "declared inch CSV should preselect in");
+    assert!(
+        (pv_in.scan_dims_mm[0] - 25.4).abs() < 0.05,
+        "1-inch CSV must display 25.4 mm (NOT 645.16 mm!), got {:.2}",
+        pv_in.scan_dims_mm[0]
+    );
+
+    // STL (60 mm) + LAS (0.060 m) preselects (Mm, M) cleanly with exact 60.0 mm display (zero double-scaling)!
+    let build_las = |scale: [f64; 3], offset: [f64; 3], coords: &[[i32; 3]]| -> Vec<u8> {
+        let mut hdr = vec![0u8; 227];
+        hdr[0..4].copy_from_slice(b"LASF");
+        hdr[24] = 1;
+        hdr[25] = 2;
+        hdr[94..96].copy_from_slice(&227u16.to_le_bytes());
+        hdr[96..100].copy_from_slice(&227u32.to_le_bytes());
+        hdr[104] = 0;
+        hdr[105..107].copy_from_slice(&20u16.to_le_bytes());
+        hdr[107..111].copy_from_slice(&(coords.len() as u32).to_le_bytes());
+        hdr[131..139].copy_from_slice(&scale[0].to_le_bytes());
+        hdr[139..147].copy_from_slice(&scale[1].to_le_bytes());
+        hdr[147..155].copy_from_slice(&scale[2].to_le_bytes());
+        hdr[155..163].copy_from_slice(&offset[0].to_le_bytes());
+        hdr[163..171].copy_from_slice(&offset[1].to_le_bytes());
+        hdr[171..179].copy_from_slice(&offset[2].to_le_bytes());
+        for c in coords {
+            let mut rec = [0u8; 20];
+            rec[0..4].copy_from_slice(&c[0].to_le_bytes());
+            rec[4..8].copy_from_slice(&c[1].to_le_bytes());
+            rec[8..12].copy_from_slice(&c[2].to_le_bytes());
+            hdr.extend_from_slice(&rec);
+        }
+        hdr
+    };
+    let las_path = dir.path().join("housing_m.las");
+    fs::write(&las_path, build_las([0.001, 0.001, 0.001], [0.0, 0.0, 0.0], &[[0, 0, 0], [60, 44, 22]]))
+        .expect("write 0.06m las");
+    let cad_60mm_path = dir.path().join("housing_60mm.obj");
+    fs::write(&cad_60mm_path, build_box_obj(60.0, 44.0, 22.0, false, false)).expect("write 60mm obj");
+    let st_las = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60mm_path.clone()),
+        scan_path: Some(las_path.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("stl + las confirm");
+    let pv_las = st_las.pending_units_view().expect("ConfirmUnits active for STL + LAS");
+    assert_eq!(
+        (pv_las.cad_unit, pv_las.scan_unit),
+        (LengthUnit::Mm, LengthUnit::M),
+        "STL (60) + LAS (0.06 m) must preselect (Mm, M)"
+    );
+    assert!((pv_las.scan_dims_mm[0] - 60.0).abs() < 0.05, "LAS X dim got {:.2}", pv_las.scan_dims_mm[0]);
+
+    // STL (60 mm) + declared-m CSV (`X(m),Y(m),Z(m)`) ALSO preselects (Mm, M)!
+    let decl_m_csv = dir.path().join("scan_m.csv");
+    fs::write(&decl_m_csv, "X(m),Y(m),Z(m)\n0,0,0\n0.06,0.044,0.022\n").expect("write m csv");
+    let st_m = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60mm_path.clone()),
+        scan_path: Some(decl_m_csv.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("stl + m csv confirm");
+    let pv_m = st_m.pending_units_view().expect("ConfirmUnits for STL + m CSV");
+    assert_eq!((pv_m.cad_unit, pv_m.scan_unit), (LengthUnit::Mm, LengthUnit::M));
+    assert!((pv_m.scan_dims_mm[0] - 60.0).abs() < 0.05);
+
+    // Replacement unitless scan dropped onto an active comparison MUST route through ConfirmUnits (never inherit old unit!).
+    let mut st_rep = WindowSessionState::new(WindowConfig {
+        input_path: Some(mm_cad_path.clone()),
+        scan_path: Some(decl_in_csv.clone()),
+        cad_unit: Some(LengthUnit::Mm),
+        scan_unit: Some(LengthUnit::In),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("initial mm+in compare");
+    assert!(st_rep.active_comparison().is_some());
+    st_rep
+        .apply_action(WindowAction::DropFiles { paths: vec![inch_scan_path.clone()] })
+        .expect("drop unitless replacement");
+    assert!(
+        st_rep.is_confirming_units(),
+        "dropping a unitless replacement scan onto an active comparison MUST enter ConfirmUnits"
+    );
+
+    // 7. `I` (`RunInspection`) during comparison MUST NOT inspect hidden demo bracket!
+    let mut st = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        force_software: true,
+        screenshot_dir: dir.path().to_path_buf(),
+        ..WindowConfig::default()
+    })
+    .expect("sample session");
+    st.apply_action(WindowAction::RunInspection).expect("I during comparison is safe no-op");
+    assert!(
+        st.session().last_inspection().is_none(),
+        "pressing I during comparison must NEVER run hidden demo bracket inspection!"
+    );
+    assert!(!st.status_line().contains("4/4 pass"));
+
+    // 8. Toast (`Saved PNG`) stays populated even after FocusWorst + Help modal swallows clicks!
+    st.apply_action(WindowAction::FocusWorst).expect("focus");
+    st.apply_action(WindowAction::CaptureScreenshot { out_path: None }).expect("save png");
+    assert!(st.toast_text().is_some_and(|t| t.contains("Saved PNG")), "toast must surface Saved PNG after FocusWorst");
+    st.apply_action(WindowAction::ToggleHelp).expect("open help");
+    assert!(st.is_help_visible());
+    // Click on top-left corner while Help is open -> closes Help without firing FocusWorst or any button!
+    st.apply_action(WindowAction::ClickAt { x: 40.0, y: 40.0 }).expect("click closes help");
+    assert!(!st.is_help_visible());
+
+    // 9. Worker A completing AFTER loading file B MUST be discarded (both Ok and Err)!
+    let mut st_race = WindowSessionState::new(WindowConfig {
+        input_path: Some(inch_cad_path.clone()),
+        scan_path: Some(inch_scan_path.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("race confirm");
+    let job_a = st_race.take_pending_compare_job().expect("worker A started");
+    // Before worker A finishes, user drops/loads file B!
+    st_race
+        .apply_action(WindowAction::LoadFile { path: mm_cad_path.clone(), unit: Some(LengthUnit::Mm) })
+        .expect("load file B");
+    // Now worker A returns a VALID comparison AND an error — BOTH must be completely discarded!
+    let sample_ok = build_stepped_housing_sample().expect("ok payload");
+    st_race.apply_worker_completion(WorkerCompletion {
+        generation: job_a.0,
+        cad_path: inch_cad_path.clone(),
+        cad_bytes: Vec::new(),
+        result: Ok(sample_ok),
+    });
+    assert!(st_race.active_comparison().is_none(), "stale worker A Ok must NOT replace newly loaded file B!");
+    st_race.apply_worker_completion(WorkerCompletion {
+        generation: job_a.0,
+        cad_path: inch_cad_path.clone(),
+        cad_bytes: Vec::new(),
+        result: Err(DesktopError::Metrology("late failure".to_string())),
+    });
+    assert!(st_race.error_banner().is_none(), "stale worker A Err must NOT overwrite file B!");
+
+    // 10. Optional visual capture of ALL states (High Contrast, Before Align, Confirm Units, Focus Worst, 200% HiDPI)
+    //     when MM_CAPTURE_ALL_STATES_DIR is set (zero side effects in normal CI!).
+    if let Ok(out_dir_str) = std::env::var("MM_CAPTURE_ALL_STATES_DIR") {
+        let out_dir = PathBuf::from(out_dir_str);
+        fs::create_dir_all(&out_dir).expect("create shot dir");
+        let capture = |name: &str, cfg: WindowConfig, actions: &[WindowAction]| {
+            let mut s = WindowSessionState::new(cfg).expect("shot session");
+            s.render_composited_frame().expect("first frame");
+            for act in actions {
+                s.apply_action(act.clone()).expect("shot action");
+            }
+            s.render_composited_frame().expect("final frame");
+            s.apply_action(WindowAction::CaptureScreenshot { out_path: Some(out_dir.join(name)) })
+                .expect("save state png");
+        };
+        capture(
+            "hc-tol25.png",
+            WindowConfig { width: 1280, height: 800, theme: ThemeId::Hc, ..WindowConfig::default() },
+            &[],
+        );
+        capture(
+            "before-align.png",
+            WindowConfig { width: 1280, height: 800, theme: ThemeId::Dark, ..WindowConfig::default() },
+            &[WindowAction::SetStage(CompareStage::Before)],
+        );
+        capture(
+            "confirm-units.png",
+            WindowConfig {
+                width: 1280,
+                height: 800,
+                theme: ThemeId::Dark,
+                input_path: Some(mm_cad_path.clone()),
+                scan_path: Some(decl_in_csv.clone()),
+                ..WindowConfig::default()
+            },
+            &[],
+        );
+        capture(
+            "focus-worst.png",
+            WindowConfig { width: 1280, height: 800, theme: ThemeId::Dark, ..WindowConfig::default() },
+            &[WindowAction::FocusWorst],
+        );
+        capture(
+            "hidpi-200-dark.png",
+            WindowConfig {
+                width: 2560,
+                height: 1600,
+                scale_factor: 2.0,
+                theme: ThemeId::Dark,
+                ..WindowConfig::default()
+            },
+            &[],
+        );
+    }
 }

@@ -9,10 +9,10 @@
         "-p",
         "fid-io-mesh"
       ],
-      "elapsed_ms": 1387,
+      "elapsed_ms": 37011,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:e5d621bb790f0de4c0e7a6a0f61d0b7836062b0a59bbad1577d0e1b31e23ae13",
+      "stderr_sha256": "sha256:906ef37798a9183542630419dca549c2c4988fc4bba6c56e0f63cf66b3133bb4",
+      "stdout_sha256": "sha256:c46e4daa4c3209b3eac42a18fbceb4afe7607e2ebfb30a5adec5d270e6d68f53",
       "timed_out": false
     },
     {
@@ -30,21 +30,21 @@
         "target/factory-smoke/io-mesh-stl",
         "--json"
       ],
-      "elapsed_ms": 1821,
+      "elapsed_ms": 2932,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:e4c2dcb065144aa487158ef056bb9fd59cd01efa6eefdf400bcd6a65e138b638",
+      "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
+      "stdout_sha256": "sha256:2b869502f49eed8080433f50aa2cb411e78a443fb14016caa43d797ef0bea78e",
       "timed_out": false
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/ingest.rs": "sha256:5c24b6d7e406c4f013621a25fd4528ff2932fd50507381c87f9e33b9f1a2578e",
+    "crates/fid-desktop-host/src/ingest.rs": "sha256:9248ff811cd1e816146f9c3580f7a705e909173e72416781f903caaa1f67b61a",
     "crates/fid-io-mesh/src/lib.rs": "sha256:98cf6495e3aaf97eeb9e536ee65b93151cceb1032dceb7fc5765e6f867770f5a",
     "fixtures/io/mesh/obj/cube_quads.obj": "sha256:c52c08683de27519e83b91671027c1eff33fb0ef3066a170c12516642e0623f9",
     "fixtures/io/mesh/ply/cube_bin_le.ply": "sha256:e7a4f42ce619dd77d028240431cfca1c0ade5027ef923e0e4d45529848a35f5f",
     "fixtures/io/mesh/stl/cube_bin.stl": "sha256:80df220bf048daba7d900e15451076a2714c539714aa117d40675d12ed9b2a89"
   },
-  "receipt_digest": "sha256:a4d5edb7418eccbfa5f873c769c9ac974c649bb5bf415e38574011e35a6e1e4e",
+  "receipt_digest": "sha256:f6113f839afbcea4cf89139879c865070c645eebdd721c9dab85a670bd4820b0",
   "schema_version": 1,
   "source_tree_sha": "sha256:4e402b7561b49b4015e58acf4a69ced5d7ea51d743dd4ba2866a5e69d680c4d6",
   "subsystem": "IO.MESH"

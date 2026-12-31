@@ -12,10 +12,10 @@
         "info",
         "--json"
       ],
-      "elapsed_ms": 3170,
+      "elapsed_ms": 865,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:1a77bdb79b78137f72dd86494a25a98ef4e47b45623ed1b0511642376f04be62",
+      "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
+      "stdout_sha256": "sha256:88d7ec663f7177a2a7638d762c8fa9db556bc54d86e2aac8d2c845825cef494b",
       "timed_out": false
     },
     {
@@ -36,10 +36,10 @@
         "target/factory-smoke/viz-shell/cube-window.png",
         "--json"
       ],
-      "elapsed_ms": 1719,
+      "elapsed_ms": 1355,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:ef7d36f4e87d795c29b01e06330ec038e814768b5306665ea32d8aae7afe7857",
+      "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
+      "stdout_sha256": "sha256:53dd6abedd2b1ed93793258a129ca878ce1b82f5266cdd159003ea99f0929f6c",
       "timed_out": false
     },
     {
@@ -52,21 +52,21 @@
         "--test",
         "native_window"
       ],
-      "elapsed_ms": 10391,
+      "elapsed_ms": 16078,
       "exit_code": 0,
-      "stderr_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "stdout_sha256": "sha256:b66c6e0c8c62968ebca265463c882a1bf2187a3f0c6029a4d28c8ab6e58f85f9",
+      "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
+      "stdout_sha256": "sha256:e41fbe5a9700c274c07426b0700d58b5a72492ec66396e45bcd4c8442f99d1e0",
       "timed_out": false
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/cli.rs": "sha256:61a7c2a034256c362dbbbb1205921757f009257b8340bb12aad12f9f2176c51a",
-    "crates/fid-desktop-host/src/viewport.rs": "sha256:b0a7fb7e9d8408aef80bb4c353b0eafd1a48a966796acdaae8e98a3ef2d51184",
-    "crates/fid-desktop-host/src/window.rs": "sha256:b0ca0d107cdc420f74908b86430732f14eb8f24f0e5cdcc6f282a0435da7d11a",
+    "crates/fid-desktop-host/src/cli.rs": "sha256:91d3dea37ff3dd480709775b2d79607141ea90addafd97f3646522a7269e1384",
+    "crates/fid-desktop-host/src/viewport.rs": "sha256:8d4a9666af5bebd3a9b308b424185cf1946eff4903dfb679bcbe1eee7711ab6d",
+    "crates/fid-desktop-host/src/window.rs": "sha256:2e79eba50c7f84f7f431eebf44ff4ff835f9f8002c41014a437c78b86ee32bfe",
     "crates/fid-desktop/src/main.rs": "sha256:8cde695adddffae617bf03256d3046a07445fe4ef8e68d78f9f3076add05261e",
     "crates/fid-shell/src/lib.rs": "sha256:6c5fd8ad43ff3af843a7c8c1e5b62506108738ec6eab462d972d51ac780ff62f"
   },
-  "receipt_digest": "sha256:e3c622f5623b536cc54358728ac45b1a45cc893704d6f6d533cf62c925244535",
+  "receipt_digest": "sha256:f2c89046882b38f74ccd2c8a794e275dfed5dc9b740c84ab634a779f2d2aa71d",
   "schema_version": 1,
   "source_tree_sha": "sha256:90e345e2ad42efe74540f050a2f716e2bf0609899763175ec3f9addd4b0310b5",
   "subsystem": "VIZ.SHELL"
