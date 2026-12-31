@@ -156,6 +156,7 @@ struct CompareSceneCacheKey {
     after_field_digest: Digest,
     stage: CompareStage,
     tol_um_bits: u64,
+    ui_scale: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,11 +429,13 @@ impl DesktopViewportHost {
     /// Renders a live Scan-to-CAD [`ScanComparison`] scene using linear-RGB signed deviation
     /// point colors (in `After` stage) or neutral points (in `Before` raw pose), caching the
     /// built presentation [`Scene`] across camera orbits and zooms.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_comparison_live_view(
         &mut self,
         cmp: &ScanComparison,
         stage: CompareStage,
         tol_um: f64,
+        ui_scale: u16,
         view: &ViewState,
         ssao: bool,
         force_software: bool,
@@ -440,17 +443,19 @@ impl DesktopViewportHost {
         let width = view.viewport.width_px;
         let height = view.viewport.height_px;
         validate_viewport_bounds(width, height)?;
+        let scale = ui_scale.clamp(1, 3);
 
         let key = CompareSceneCacheKey {
             after_field_digest: cmp.after_field_digest,
             stage,
             tol_um_bits: norm_f64_bits(tol_um),
+            ui_scale: scale,
         };
         if self.cached_compare_scene.as_ref().is_some_and(|(k, _, _)| *k != key) {
             self.cached_compare_scene = None;
         }
         if self.cached_compare_scene.is_none() {
-            let scene = build_comparison_scene(cmp, stage, tol_um);
+            let scene = build_comparison_scene_scaled(cmp, stage, tol_um, scale);
             let digest = scene.digest();
             self.scene_builds = self.scene_builds.saturating_add(1);
             self.cached_compare_scene = Some((key, scene, digest));
@@ -776,11 +781,17 @@ pub fn build_scene(geom: &ImportedGeometry) -> Scene {
     scene
 }
 
-/// Builds a `fid-view-state` presentation [`Scene`] for a real `D0` Scan-to-CAD comparison,
-/// using linear-RGB signed deviation colors in `After` mode and neutral grey in `Before` mode.
+/// Builds a `fid-view-state` presentation [`Scene`] for a real `D0` Scan-to-CAD comparison at 1× scale.
 pub fn build_comparison_scene(cmp: &ScanComparison, stage: CompareStage, tol_um: f64) -> Scene {
+    build_comparison_scene_scaled(cmp, stage, tol_um, 1)
+}
+
+/// Builds a `fid-view-state` presentation [`Scene`] for a real `D0` Scan-to-CAD comparison,
+/// scaling point sprite sizes cleanly for HiDPI displays (`ui_scale = 1..=3`).
+pub fn build_comparison_scene_scaled(cmp: &ScanComparison, stage: CompareStage, tol_um: f64, ui_scale: u16) -> Scene {
     let mut scene = Scene::default();
     let cad_colour = srgb_to_linear_rgb([0.52, 0.56, 0.62]);
+    let s = ui_scale.clamp(1, 3);
 
     if !cmp.cad_triangles_m.is_empty() {
         let mut vertices = Vec::with_capacity(cmp.cad_triangles_m.len() * 3);
@@ -818,15 +829,15 @@ pub fn build_comparison_scene(cmp: &ScanComparison, stage: CompareStage, tol_um:
         for (i, pt) in cmp.points.iter().enumerate() {
             let pos = cmp.display_point_m(i, stage);
             let (colour, size_px) = match stage {
-                CompareStage::Before => (neutral_raw, 5u16),
+                CompareStage::Before => (neutral_raw, 5u16.saturating_mul(s)),
                 CompareStage::After => match pt.after_dev_m {
                     Some(dev_m) => {
                         let srgb = signed_dev_srgb(dev_m, tol_um_safe);
                         let lin = srgb_to_linear_rgb(srgb);
                         let out = matches!(classify_deviation(dev_m, tol_um_safe), DevZone::Over | DevZone::Under);
-                        (lin, if out { 9u16 } else { 6u16 })
+                        (lin, (if out { 9u16 } else { 6u16 }).saturating_mul(s))
                     }
-                    None => (unmatched_col, 5u16),
+                    None => (unmatched_col, 5u16.saturating_mul(s)),
                 },
             };
             sprites.push(Sprite {

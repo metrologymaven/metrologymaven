@@ -9,10 +9,10 @@
         "-p",
         "fid-io-mesh"
       ],
-      "elapsed_ms": 37011,
+      "elapsed_ms": 14841,
       "exit_code": 0,
-      "stderr_sha256": "sha256:906ef37798a9183542630419dca549c2c4988fc4bba6c56e0f63cf66b3133bb4",
-      "stdout_sha256": "sha256:c46e4daa4c3209b3eac42a18fbceb4afe7607e2ebfb30a5adec5d270e6d68f53",
+      "stderr_sha256": "sha256:a21e034217b009914ac8ac4f3d86e2f68a59a45793cad5d9cc789ed40c61a656",
+      "stdout_sha256": "sha256:b3cc3d4e950adba4411b4cb7825210015dc29d6a448b381a98359b13ddb031bc",
       "timed_out": false
     },
     {
@@ -30,7 +30,7 @@
         "target/factory-smoke/io-mesh-stl",
         "--json"
       ],
-      "elapsed_ms": 2932,
+      "elapsed_ms": 2230,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:2b869502f49eed8080433f50aa2cb411e78a443fb14016caa43d797ef0bea78e",
@@ -38,13 +38,13 @@
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/ingest.rs": "sha256:9248ff811cd1e816146f9c3580f7a705e909173e72416781f903caaa1f67b61a",
+    "crates/fid-desktop-host/src/ingest.rs": "sha256:ac09087473b21a84091bfe374348e78de73dd45155212d26177c193c4f96e141",
     "crates/fid-io-mesh/src/lib.rs": "sha256:98cf6495e3aaf97eeb9e536ee65b93151cceb1032dceb7fc5765e6f867770f5a",
     "fixtures/io/mesh/obj/cube_quads.obj": "sha256:c52c08683de27519e83b91671027c1eff33fb0ef3066a170c12516642e0623f9",
     "fixtures/io/mesh/ply/cube_bin_le.ply": "sha256:e7a4f42ce619dd77d028240431cfca1c0ade5027ef923e0e4d45529848a35f5f",
     "fixtures/io/mesh/stl/cube_bin.stl": "sha256:80df220bf048daba7d900e15451076a2714c539714aa117d40675d12ed9b2a89"
   },
-  "receipt_digest": "sha256:f6113f839afbcea4cf89139879c865070c645eebdd721c9dab85a670bd4820b0",
+  "receipt_digest": "sha256:7dce45ae72667fb928a0f5686deb70865ad612699ea2f51ecaaba36fe9575c13",
   "schema_version": 1,
   "source_tree_sha": "sha256:4e402b7561b49b4015e58acf4a69ced5d7ea51d743dd4ba2866a5e69d680c4d6",
   "subsystem": "IO.MESH"

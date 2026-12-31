@@ -106,11 +106,17 @@ impl GeometryFormat {
         }
     }
 
-    /// Whether the file format carries no mandatory unit metadata and benefits from unit confirmation.
+    /// Whether the file format carries no mandatory unit metadata and requires explicit unit confirmation.
+    /// Per `spec/io/cloud/las/cmd/NODE.md`, LAS files without CRS linear-unit metadata are unit-required.
     pub const fn is_unitless_format(self) -> bool {
         matches!(
             self,
-            GeometryFormat::Stl | GeometryFormat::Obj | GeometryFormat::Ply | GeometryFormat::Off | GeometryFormat::Xyz
+            GeometryFormat::Stl
+                | GeometryFormat::Obj
+                | GeometryFormat::Ply
+                | GeometryFormat::Las
+                | GeometryFormat::Off
+                | GeometryFormat::Xyz
         )
     }
 }
@@ -268,7 +274,7 @@ pub fn import_geometry_bytes_with_explicit_unit(
                 .map_err(|e| DesktopError::Import(format!("glTF import failed: {e}")))?;
             let (pts, tris, idx) = extract_built_geometry_indexed(label, &res.built)?;
             indexed_mesh = idx;
-            declared_unit = Some(unit);
+            declared_unit = Some(LengthUnit::M);
             (pts, tris)
         }
         GeometryFormat::Off => {
@@ -338,7 +344,9 @@ pub fn import_geometry_bytes_with_explicit_unit(
                     .map_err(|e| DesktopError::Import(format!("LAS point {i} Z non-finite: {e}")))?;
                 pts.push([x, y, z]);
             }
-            declared_unit = Some(unit);
+            // Per `spec/io/cloud/las/cmd/NODE.md`, LAS carries no mandatory coordinate unit unless
+            // a recognized CRS linear-unit VLR/GeoKey is decoded; keep `declared_unit = None` so
+            // comparisons require explicit unit confirmation or `--scan-unit`/`--unit` flags.
             (pts, Vec::new())
         }
         GeometryFormat::E57 => {
@@ -408,7 +416,8 @@ pub fn import_geometry_bytes_with_explicit_unit(
                     }
                 }
             }
-            declared_unit = Some(unit);
+            // ASTM E57 Cartesian coordinates are spec-mandated SI metres.
+            declared_unit = Some(LengthUnit::M);
             (pts, Vec::new())
         }
         GeometryFormat::DemoAssembly => return Ok(demo_aerospace_bracket()),

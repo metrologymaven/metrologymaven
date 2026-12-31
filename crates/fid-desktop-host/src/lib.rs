@@ -23,10 +23,10 @@ pub mod window;
 pub use cli::{dispatch_cli, run_cli, run_repl};
 pub use compare::{
     assign_compare_roles, build_stepped_housing_sample, classify_deviation, compare_scan_to_cad,
-    deterministic_sample_indices, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb, step_tolerance_um,
-    suggest_matching_units, tol_um_to_m, unit_to_metres, validate_tol_um, CompareStage, ComparisonSummary, DevZone,
-    EvaluatedPoint, ScanComparison, VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS, MAX_TOL_UM, MIN_COMPARE_POINTS,
-    MIN_TOL_UM, TOLERANCE_STEPS_UM,
+    deterministic_sample_indices, is_clipped_by_planes, signed_dev_srgb, srgb8_to_linear, srgb_to_linear_rgb,
+    step_tolerance_um, suggest_matching_units, tol_um_to_m, unit_to_metres, validate_tol_um, CompareStage,
+    ComparisonSummary, DevZone, EvaluatedPoint, ScanComparison, VerdictKind, DEFAULT_TOL_UM, MAX_COMPARE_POINTS,
+    MAX_TOL_UM, MIN_COMPARE_POINTS, MIN_TOL_UM, TOLERANCE_STEPS_UM,
 };
 pub use error::DesktopError;
 pub use hud::{
@@ -39,8 +39,8 @@ pub use ingest::{
 };
 pub use session::{verify_package_bytes, DesktopSession, EvaluatedChar, InspectionOutput, ShellFrameOutput};
 pub use viewport::{
-    build_comparison_scene, build_scene, build_view_state, encode_rgba_png, render_viewport, DesktopViewportHost,
-    LiveFrame, ViewPreset, ViewportRenderConfig, ViewportRenderOutput,
+    build_comparison_scene, build_comparison_scene_scaled, build_scene, build_view_state, encode_rgba_png,
+    render_viewport, DesktopViewportHost, LiveFrame, ViewPreset, ViewportRenderConfig, ViewportRenderOutput,
 };
 pub use window::{
     pack_rgba_to_xrgb, run_headless_window_smoke, run_native_window, OrbitCamera, WindowAction, WindowConfig,

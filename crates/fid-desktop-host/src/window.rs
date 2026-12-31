@@ -17,7 +17,7 @@
 use crate::compare::{
     assign_compare_roles, build_stepped_housing_sample, compare_scan_to_cad, file_needs_unit_confirm,
     step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareStage, ComparisonSummary,
-    ScanComparison, DEFAULT_TOL_UM, MAX_TOL_UM, MIN_TOL_UM,
+    ScanComparison, DEFAULT_TOL_UM,
 };
 use crate::error::DesktopError;
 use crate::hud::{
@@ -398,10 +398,25 @@ impl PendingCompare {
 /// Active top-level studio workflow state.
 #[derive(Debug, Clone)]
 enum StudioMode {
-    ViewOne { source_path: Option<PathBuf> },
-    ConfirmUnits { pending: PendingCompare, return_mode: Box<StudioMode> },
-    Working { label: String, pending: PendingCompare, return_mode: Box<StudioMode> },
-    Compared { comparison: Box<ScanComparison>, cad_path: Option<PathBuf>, stage: CompareStage },
+    ViewOne {
+        source_path: Option<PathBuf>,
+    },
+    ConfirmUnits {
+        pending: PendingCompare,
+        return_mode: Box<StudioMode>,
+        return_geometry: Box<ImportedGeometry>,
+    },
+    Working {
+        label: String,
+        pending: PendingCompare,
+        return_mode: Box<StudioMode>,
+        return_geometry: Box<ImportedGeometry>,
+    },
+    Compared {
+        comparison: Box<ScanComparison>,
+        cad_path: Option<PathBuf>,
+        stage: CompareStage,
+    },
 }
 
 /// Parameters handed off to a background comparison worker thread.
@@ -506,16 +521,18 @@ impl WindowSessionState {
                 let g1 = import_geometry_bytes_with_explicit_unit(&l1, p1, &b1, None)?;
                 let g2 = import_geometry_bytes_with_explicit_unit(&l2, p2, &b2, None)?;
                 let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
-                let (cad_p, cad_b, cad_g, cad_u_opt, scan_p, scan_b, scan_g, scan_u_opt) = if cad_i == 0 {
-                    (p1, b1, g1, cfg.cad_unit.or(cfg.unit), p2, b2, g2, cfg.scan_unit.or(cfg.unit))
-                } else {
-                    (p2, b2, g2, cfg.cad_unit.or(cfg.unit), p1, b1, g1, cfg.scan_unit.or(cfg.unit))
-                };
-                if cad_g.format == GeometryFormat::Step {
+                let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) =
+                    if cad_i == 0 { (p1, b1, g1, p2, b2, g2) } else { (p2, b2, g2, p1, b1, g1) };
+                if cad_g.format == GeometryFormat::Step || scan_g.format == GeometryFormat::Step {
                     return Err(DesktopError::Metrology(
                         "STEP is view-only preview for now — export an STL or OBJ mesh to compare".to_string(),
                     ));
                 }
+                // General `--unit` fills ONLY files without declared units (so `--unit mm` on STL + E57
+                // scales the unitless STL without shrinking spec-metre E57/glTF 1000x); explicit
+                // `--cad-unit` / `--scan-unit` always override when requested.
+                let cad_u_opt = cfg.cad_unit.or_else(|| if cad_g.declared_unit.is_none() { cfg.unit } else { None });
+                let scan_u_opt = cfg.scan_unit.or_else(|| if scan_g.declared_unit.is_none() { cfg.unit } else { None });
                 let needs_confirm = (cad_u_opt.is_none() && file_needs_unit_confirm(cad_p, &cad_g))
                     || (scan_u_opt.is_none() && file_needs_unit_confirm(scan_p, &scan_g));
                 let pending =
@@ -528,11 +545,13 @@ impl WindowSessionState {
                         )));
                     }
                     session.load_bytes(&pending.cad_label, &pending.cad_path, &pending.cad_bytes, pending.cad_unit)?;
+                    let return_geometry = Box::new(session.geometry().clone());
                     let cam = OrbitCamera::from_geometry(session.geometry(), cfg.preset);
                     (
                         StudioMode::ConfirmUnits {
                             pending,
                             return_mode: Box::new(StudioMode::ViewOne { source_path: None }),
+                            return_geometry,
                         },
                         cam,
                         "Confirm units before comparing".to_string(),
@@ -687,6 +706,10 @@ impl WindowSessionState {
         matches!(self.mode, StudioMode::ConfirmUnits { .. })
     }
 
+    pub fn is_working(&self) -> bool {
+        matches!(self.mode, StudioMode::Working { .. })
+    }
+
     pub fn pending_units_view(&self) -> Option<PendingUnitsView> {
         match &self.mode {
             StudioMode::ConfirmUnits { pending, .. } => Some(pending.to_view()),
@@ -716,6 +739,10 @@ impl WindowSessionState {
 
     pub fn last_hitboxes(&self) -> &[HudHitbox] {
         &self.last_hitboxes
+    }
+
+    pub fn last_occupied(&self) -> &[Rect] {
+        &self.last_occupied
     }
 
     /// Dynamic OS window title string.
@@ -750,7 +777,7 @@ impl WindowSessionState {
     /// Prepares a background worker job (increments generation & switches to `Working` if confirming).
     /// Returns `(generation, cad_path, cad_bytes, cad_unit, scan_path, scan_bytes, scan_unit)`.
     pub fn take_pending_compare_job(&mut self) -> Option<CompareWorkerJob> {
-        let StudioMode::ConfirmUnits { pending, return_mode } = self.mode.clone() else {
+        let StudioMode::ConfirmUnits { pending, return_mode, return_geometry } = self.mode.clone() else {
             return None;
         };
         let next_gen = self.worker_gen.wrapping_add(1);
@@ -765,7 +792,7 @@ impl WindowSessionState {
             pending.scan_unit,
         );
         let lbl = format!("{} vs {}", pending.cad_label, pending.scan_label);
-        self.mode = StudioMode::Working { label: lbl, pending, return_mode };
+        self.mode = StudioMode::Working { label: lbl, pending, return_mode, return_geometry };
         self.error_banner = None;
         self.toast_text = None;
         self.hud_dirty = true;
@@ -777,7 +804,7 @@ impl WindowSessionState {
         if comp.generation != self.worker_gen {
             return;
         }
-        let StudioMode::Working { pending, return_mode, .. } = self.mode.clone() else {
+        let StudioMode::Working { pending, return_mode, return_geometry, .. } = self.mode.clone() else {
             return;
         };
         match comp.result {
@@ -800,7 +827,7 @@ impl WindowSessionState {
             Err(err) => {
                 // Keep BOTH files staged in ConfirmUnits so the user can adjust units and retry immediately!
                 self.error_banner = Some(err.to_string());
-                self.mode = StudioMode::ConfirmUnits { pending, return_mode };
+                self.mode = StudioMode::ConfirmUnits { pending, return_mode, return_geometry };
                 self.hud_dirty = true;
             }
         }
@@ -931,9 +958,9 @@ impl WindowSessionState {
                 }
             }
             WindowAction::SetToleranceUm(new_tol) => {
-                let clamped = new_tol.clamp(MIN_TOL_UM, MAX_TOL_UM);
-                if (clamped - self.tol_um).abs() > 1e-9 {
-                    self.tol_um = clamped;
+                let valid = validate_tol_um(new_tol)?;
+                if (valid - self.tol_um).abs() > 1e-9 {
+                    self.tol_um = valid;
                     // Never re-runs ICP; clears focus/hover so zero stale defect readout survives.
                     self.focused_point_idx = None;
                     self.hovered_point_idx = None;
@@ -970,11 +997,12 @@ impl WindowSessionState {
                 let target = if let Some((cmp, CompareStage::After)) = self.active_comparison() {
                     let sum = cmp.summarize(CompareStage::After, self.tol_um);
                     if !sum.failing_indices.is_empty() {
-                        // When nothing is focused yet, start at index 0 (worst defect) instead of skipping it!
-                        let next_cur = if self.focused_point_idx.is_some() {
-                            (self.defect_cursor + 1) % sum.failing_indices.len()
-                        } else {
-                            0
+                        // Start at worst defect (0) unless a failing point is already focused!
+                        let cur_pos =
+                            self.focused_point_idx.and_then(|fi| sum.failing_indices.iter().position(|&x| x == fi));
+                        let next_cur = match cur_pos {
+                            Some(pos) => (pos + 1) % sum.failing_indices.len(),
+                            None => 0,
                         };
                         let idx = sum.failing_indices[next_cur];
                         let disp = cmp.display_point_m(idx, CompareStage::After);
@@ -999,7 +1027,12 @@ impl WindowSessionState {
                     let sum = cmp.summarize(CompareStage::After, self.tol_um);
                     if !sum.failing_indices.is_empty() {
                         let len = sum.failing_indices.len();
-                        let prev_cur = (self.defect_cursor + len - 1) % len;
+                        let cur_pos =
+                            self.focused_point_idx.and_then(|fi| sum.failing_indices.iter().position(|&x| x == fi));
+                        let prev_cur = match cur_pos {
+                            Some(pos) => (pos + len - 1) % len,
+                            None => len - 1,
+                        };
                         let idx = sum.failing_indices[prev_cur];
                         let disp = cmp.display_point_m(idx, CompareStage::After);
                         Some((prev_cur, idx, disp, cmp.points[idx].surface_normal))
@@ -1057,13 +1090,15 @@ impl WindowSessionState {
             WindowAction::CancelPending => {
                 self.cancel_pending_worker();
                 let restored = match self.mode.clone() {
-                    StudioMode::ConfirmUnits { return_mode, .. } | StudioMode::Working { return_mode, .. } => {
-                        Some(*return_mode)
+                    StudioMode::ConfirmUnits { return_mode, return_geometry, .. }
+                    | StudioMode::Working { return_mode, return_geometry, .. } => {
+                        Some((*return_mode, *return_geometry))
                     }
                     _ => None,
                 };
-                if let Some(prev) = restored {
-                    self.mode = prev;
+                if let Some((prev_mode, prev_geom)) = restored {
+                    self.mode = prev_mode;
+                    self.session.restore_geometry(prev_geom);
                     if let Some((cmp, _)) = self.active_comparison() {
                         self.camera = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, ViewPreset::Iso);
                     } else {
@@ -1076,7 +1111,7 @@ impl WindowSessionState {
                 }
             }
             WindowAction::ConfirmPendingCompare => {
-                if let StudioMode::ConfirmUnits { pending: p, return_mode } = self.mode.clone() {
+                if let StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry } = self.mode.clone() {
                     self.cancel_pending_worker();
                     let res = (|| -> Result<ScanComparison, DesktopError> {
                         let cad_g = import_geometry_bytes_with_explicit_unit(
@@ -1110,7 +1145,7 @@ impl WindowSessionState {
                             self.scene_dirty = true;
                         }
                         Err(err) => {
-                            self.mode = StudioMode::ConfirmUnits { pending: p, return_mode };
+                            self.mode = StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry };
                             self.error_banner = Some(err.to_string());
                             self.hud_dirty = true;
                             return Err(err);
@@ -1147,7 +1182,11 @@ impl WindowSessionState {
                 } else {
                     None
                 };
-                if new_hover != self.hovered_point_idx || on_hitbox != prev_on_hitbox || on_hitbox {
+                let cleared_toast = new_hover.is_some() && self.toast_text.is_some();
+                if cleared_toast {
+                    self.toast_text = None;
+                }
+                if new_hover != self.hovered_point_idx || on_hitbox != prev_on_hitbox || on_hitbox || cleared_toast {
                     self.hovered_point_idx = new_hover;
                     // Pure HUD update over cached 3D frame — ZERO 3D GPU passes!
                     self.hud_dirty = true;
@@ -1258,12 +1297,13 @@ impl WindowSessionState {
                 }
             }
             WindowAction::LoadFile { path, unit } => {
-                self.cancel_pending_worker();
+                // Transactional: read, parse, and load BEFORE cancelling any active comparison worker!
                 let bytes = read_regular_bounded(&path, MAX_IMPORT_BYTES)?;
                 let label = file_label(&path);
                 let parsed = import_geometry_bytes_with_explicit_unit(&label, &path, &bytes, unit)?;
                 let resolved_u = unit.or(parsed.declared_unit).unwrap_or_else(|| default_unit_for_ext(&path));
                 self.session.load_bytes(&label, &path, &bytes, resolved_u)?;
+                self.cancel_pending_worker();
                 self.camera = OrbitCamera::from_geometry(self.session.geometry(), ViewPreset::Iso);
                 self.mode = StudioMode::ViewOne { source_path: Some(path) };
                 self.focused_point_idx = None;
@@ -1296,8 +1336,14 @@ impl WindowSessionState {
             }
             WindowAction::ScaleChanged { scale_factor } => {
                 let clamped = if scale_factor.is_finite() { scale_factor.clamp(1.0, 3.0) } else { 1.0 };
+                let prev_bucket = if self.scale_factor >= 1.5 { 2u16 } else { 1u16 };
+                let next_bucket = if clamped >= 1.5 { 2u16 } else { 1u16 };
                 if (clamped - self.scale_factor).abs() > 1e-4 {
                     self.scale_factor = clamped;
+                    if prev_bucket != next_bucket {
+                        // Re-scale 3D comparison sprites cleanly when crossing 1x <-> 2x HiDPI!
+                        self.scene_dirty = true;
+                    }
                     self.hud_dirty = true;
                 }
             }
@@ -1335,7 +1381,7 @@ impl WindowSessionState {
             self.hud_dirty = true;
             return Ok(());
         }
-        self.cancel_pending_worker();
+        // Transactional: never cancel an in-flight worker until the replacement drop actually parses & validates!
         if paths.len() == 2 {
             if let Err(err) = self.load_or_prompt_pair(&paths[0], &paths[1], None, None) {
                 self.error_banner = Some(err.to_string());
@@ -1403,7 +1449,7 @@ impl WindowSessionState {
         cad_unit_explicit: Option<LengthUnit>,
         scan_unit_explicit: Option<LengthUnit>,
     ) -> Result<(), DesktopError> {
-        self.cancel_pending_worker();
+        // Transactional: validate, read, parse, and role-check BOTH files BEFORE touching state or cancelling workers!
         let b1 = read_regular_bounded(p1, MAX_IMPORT_BYTES)?;
         let b2 = read_regular_bounded(p2, MAX_IMPORT_BYTES)?;
         let l1 = file_label(p1);
@@ -1413,7 +1459,7 @@ impl WindowSessionState {
         let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
         let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) =
             if cad_i == 0 { (p1, b1, g1, p2, b2, g2) } else { (p2, b2, g2, p1, b1, g1) };
-        if cad_g.format == GeometryFormat::Step {
+        if cad_g.format == GeometryFormat::Step || scan_g.format == GeometryFormat::Step {
             return Err(DesktopError::Metrology(
                 "STEP is view-only preview for now — export an STL or OBJ mesh to compare".to_string(),
             ));
@@ -1426,13 +1472,15 @@ impl WindowSessionState {
             build_pending_compare(cad_p, cad_b, &cad_g, cad_unit_explicit, scan_p, scan_b, &scan_g, scan_unit_explicit);
 
         if needs_confirm {
-            let return_mode = match self.mode.clone() {
-                StudioMode::ConfirmUnits { return_mode, .. } | StudioMode::Working { return_mode, .. } => return_mode,
-                other => Box::new(other),
+            let (return_mode, return_geometry) = match self.mode.clone() {
+                StudioMode::ConfirmUnits { return_mode, return_geometry, .. }
+                | StudioMode::Working { return_mode, return_geometry, .. } => (return_mode, return_geometry),
+                other => (Box::new(other), Box::new(self.session.geometry().clone())),
             };
             self.session.load_bytes(&pending.cad_label, &pending.cad_path, &pending.cad_bytes, pending.cad_unit)?;
+            self.cancel_pending_worker();
             self.camera = OrbitCamera::from_geometry(self.session.geometry(), ViewPreset::Iso);
-            self.mode = StudioMode::ConfirmUnits { pending, return_mode };
+            self.mode = StudioMode::ConfirmUnits { pending, return_mode, return_geometry };
             self.focused_point_idx = None;
             self.hovered_point_idx = None;
             self.error_banner = None;
@@ -1454,6 +1502,7 @@ impl WindowSessionState {
             Some(pending.scan_unit),
         )?;
         let cmp = compare_scan_to_cad(&cad_final, pending.cad_unit, &scan_final, pending.scan_unit, false)?;
+        self.cancel_pending_worker();
         self.camera = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, ViewPreset::Iso);
         self.mode = StudioMode::Compared {
             comparison: Box::new(cmp),
@@ -1498,11 +1547,13 @@ impl WindowSessionState {
         let view = self.camera.to_view_state(self.width, self.height);
         let expected_len = (self.width as usize).saturating_mul(self.height as usize);
         if self.scene_dirty || self.cached_raw_rgba.len() != expected_len {
+            let ui_scale = if self.scale_factor >= 1.5 { 2u16 } else { 1u16 };
             let live = match &self.mode {
                 StudioMode::Compared { comparison, stage, .. } => self.session.render_comparison_view(
                     comparison,
                     *stage,
                     self.tol_um,
+                    ui_scale,
                     &view,
                     self.ssao,
                     self.force_software,
@@ -1699,10 +1750,11 @@ fn build_pending_compare(
     scan_g: &ImportedGeometry,
     scan_u_explicit: Option<LengthUnit>,
 ) -> PendingCompare {
-    // Convert probed metre extents back into unscaled file-native units ONCE so changing unit
-    // pills never double-scales declared units (e.g. a 1-inch CSV stays 25.4 mm, never 645.16 mm!).
-    let cad_probe_u = cad_g.declared_unit.unwrap_or(LengthUnit::Mm);
-    let scan_probe_u = scan_g.declared_unit.unwrap_or(LengthUnit::Mm);
+    // Convert probed metre extents back into unscaled file-native units ONCE using the exact
+    // probe unit (`declared_unit` or `default_unit_for_ext`, so LAS probed at `M` returns exact raw
+    // numbers without double-scaling and STL(60) + LAS(0.06) preselects (Mm, M) cleanly).
+    let cad_probe_u = cad_g.declared_unit.unwrap_or_else(|| default_unit_for_ext(cad_p));
+    let scan_probe_u = scan_g.declared_unit.unwrap_or_else(|| default_unit_for_ext(scan_p));
     let cad_inv = 1.0 / unit_to_metres(cad_probe_u);
     let scan_inv = 1.0 / unit_to_metres(scan_probe_u);
     let cad_raw_dims = [
@@ -1769,7 +1821,7 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use winit::application::ApplicationHandler;
-    use winit::dpi::PhysicalSize;
+    use winit::dpi::LogicalSize;
     use winit::event::{ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
     use winit::keyboard::{Key, NamedKey};
@@ -1886,8 +1938,8 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
             let (w, h) = self.state.size();
             let attrs = Window::default_attributes()
                 .with_title(self.state.window_title())
-                .with_inner_size(PhysicalSize::new(w, h))
-                .with_min_inner_size(PhysicalSize::new(MIN_WINDOW_DIM, MIN_WINDOW_DIM));
+                .with_inner_size(LogicalSize::new(w, h))
+                .with_min_inner_size(LogicalSize::new(MIN_WINDOW_DIM, MIN_WINDOW_DIM));
             let window = match event_loop.create_window(attrs) {
                 Ok(win) => Arc::new(win),
                 Err(err) => {
@@ -1912,12 +1964,17 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                     return;
                 }
             };
-            // Adopt native OS HiDPI scale factor unless the user explicitly passed `--scale`.
+            // Adopt native OS HiDPI scale factor unless the user explicitly passed `--scale`,
+            // and immediately sync the physical inner pixel size (e.g. 2560x1600 on 200% monitors).
             if (self.state.scale_factor() - 1.0).abs() < 1e-4 {
                 let sf = window.scale_factor();
                 if sf.is_finite() && sf >= 1.0 {
                     let _ = self.state.apply_action(WindowAction::ScaleChanged { scale_factor: sf });
                 }
+            }
+            let phys = window.inner_size();
+            if phys.width > 0 && phys.height > 0 {
+                let _ = self.state.apply_action(WindowAction::Resize { width: phys.width, height: phys.height });
             }
             window.request_redraw();
             self.window = Some(window);

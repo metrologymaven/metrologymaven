@@ -12,8 +12,8 @@
 #![forbid(unsafe_code)]
 
 use crate::compare::{
-    classify_deviation, signed_dev_srgb, tol_um_to_m, CompareStage, ComparisonSummary, DevZone, ScanComparison,
-    VerdictKind,
+    classify_deviation, is_clipped_by_planes, signed_dev_srgb, tol_um_to_m, CompareStage, ComparisonSummary, DevZone,
+    ScanComparison, VerdictKind,
 };
 use crate::viewport::ViewPreset;
 use fid_geo_frame::LengthUnit;
@@ -286,12 +286,8 @@ pub fn pick_compare_point(
     for (i, pt) in cmp.points.iter().enumerate() {
         let pos = cmp.display_point_m(i, stage);
 
-        // 1. Respect active section clip planes (never select points clipped out of view).
-        let clipped = view.clips.iter().any(|cp| {
-            let n = cp.normal;
-            n[0] * pos[0] + n[1] * pos[1] + n[2] * pos[2] + cp.offset_m < 0.0
-        });
-        if clipped {
+        // 1. Respect active section clip planes (matching `fid-render-oracle` exact sign convention).
+        if is_clipped_by_planes(pos, &view.clips) {
             continue;
         }
 
@@ -303,7 +299,7 @@ pub fn pick_compare_point(
             continue;
         }
 
-        // 2. Reject back-facing points on solid CAD faces in After stage, plus ray-triangle occlusion.
+        // 2. Reject back-facing points on solid CAD faces in After stage, plus O(log N) BVH ray-triangle occlusion.
         let to_eye = [eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2]];
         let to_eye_len = (to_eye[0] * to_eye[0] + to_eye[1] * to_eye[1] + to_eye[2] * to_eye[2]).sqrt();
         if !to_eye_len.is_finite() || to_eye_len <= 1e-9 {
@@ -319,7 +315,7 @@ pub fn pick_compare_point(
             }
         }
         let ray_dir = [(pos[0] - eye[0]) / to_eye_len, (pos[1] - eye[1]) / to_eye_len, (pos[2] - eye[2]) / to_eye_len];
-        if ray_occluded_by_mesh(eye, ray_dir, to_eye_len, &cmp.cad_triangles_m, &view.clips) {
+        if cmp.ray_occluded(eye, ray_dir, to_eye_len, &view.clips) {
             continue;
         }
 
@@ -359,54 +355,6 @@ pub fn pick_compare_point(
         }
     }
     best.map(|b| b.0)
-}
-
-/// Fast Möller–Trumbore ray-mesh occlusion check (returns true if a front unclipped CAD triangle
-/// sits strictly closer to `eye` than `target_dist`).
-fn ray_occluded_by_mesh(
-    eye: [f64; 3],
-    dir: [f64; 3],
-    target_dist: f64,
-    tris: &[[[f64; 3]; 3]],
-    clips: &[fid_view_state::state::ClipPlane],
-) -> bool {
-    // Only test up to 4096 tris deterministically to keep hover O(1) interactive.
-    if tris.len() > 8192 {
-        return false;
-    }
-    let eps = 1.0e-9;
-    let max_t = (target_dist - (target_dist * 0.002).max(1.0e-4)).max(eps);
-    for [v0, v1, v2] in tris {
-        let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-        let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-        let h = cross3(dir, e2);
-        let a = dot3(e1, h);
-        if a.abs() < eps {
-            continue;
-        }
-        let f = 1.0 / a;
-        let s = [eye[0] - v0[0], eye[1] - v0[1], eye[2] - v0[2]];
-        let u = f * dot3(s, h);
-        if !(0.0..=1.0).contains(&u) {
-            continue;
-        }
-        let q = cross3(s, e1);
-        let v = f * dot3(dir, q);
-        if v < 0.0 || u + v > 1.0 {
-            continue;
-        }
-        let t = f * dot3(e2, q);
-        if t > eps && t < max_t {
-            let hit_p = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
-            let clipped = clips.iter().any(|cp| {
-                cp.normal[0] * hit_p[0] + cp.normal[1] * hit_p[1] + cp.normal[2] * hit_p[2] + cp.offset_m < 0.0
-            });
-            if !clipped {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Paints the Championship viewport background + floating HUD cards + 3D defect reticle + bottom bar
@@ -453,8 +401,10 @@ pub fn paint_championship_hud(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) 
     let bot_rect = Rect::new(0, hi - bot_h, wi, bot_h);
     occupied.push(bot_rect);
 
-    // 2. Top-left Floating Verdict / Status Card.
-    let card_w = sc(356).min(wi - margin * 2).max(sc(220));
+    // 2. Top-left Floating Verdict / Status Card (capped to <= 44% viewport width so viewport center
+    //    remains 100% unobstructed even on tight physical HiDPI windows like 1280x800 @ 2.0x).
+    let max_card_w = ((wi * 44) / 100).max(sc(220)).min(wi - margin * 2);
+    let card_w = sc(356).min(max_card_w);
     let card_rect =
         paint_verdict_card(rgba, (w, h), tok, input, margin, margin, card_w, btn_h, border_w, ui_scale, &mut hitboxes);
     occupied.push(card_rect);
@@ -473,9 +423,12 @@ pub fn paint_championship_hud(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) 
     }
 
     // 4. Floating Top-Center Control Bar (Before/After, Tolerance +/- , PNG, Theme).
-    let ctrl_y = if lw >= 920 { margin } else { card_rect.y + card_rect.h + sc(10) };
-    let ctrl_x = if lw >= 920 { card_rect.x + card_rect.w + sc(12) } else { margin };
-    let ctrl_max_x = if lw >= 920 && show_scale { wi - sc(136) } else { wi - margin };
+    let strip_h = btn_h + sc(8);
+    let below_y = card_rect.y + card_rect.h + sc(10);
+    let place_side = lw >= 920 || below_y + strip_h > hi - bot_h - sc(4);
+    let ctrl_y = if place_side { margin } else { below_y };
+    let ctrl_x = if place_side { card_rect.x + card_rect.w + sc(12) } else { margin };
+    let ctrl_max_x = if place_side && show_scale { wi - sc(136) } else { wi - margin };
     if let Some(ctrl_rect) = paint_control_strip(
         rgba,
         (w, h),
@@ -569,11 +522,11 @@ fn paint_verdict_card(
     let f_hero = font_scaled(FontKind::Hero24, ui_scale);
     let f_btn = font_scaled(if is_floor { FontKind::Sans14 } else { FontKind::Sans12 }, ui_scale);
 
-    // Exact card height by mode (including spacious 2x2 counts and per-file Confirm Units!).
+    // Exact card height by mode (tight Confirm Units fit + clickable Working Cancel button).
     let card_h = if input.working_label.is_some() {
-        sc(118)
+        sc(126) + btn_h
     } else if input.pending_units.is_some() {
-        sc(184) + btn_h * 3
+        sc(146) + btn_h * 3
     } else if let Some((_, sum)) = input.comparison {
         match sum.stage {
             CompareStage::Before => sc(138) + btn_h,
@@ -589,14 +542,42 @@ fn paint_verdict_card(
     let mut cy = y + pad;
     let cx = x + pad;
 
-    // Mode A: Background worker busy
+    // Mode A: Background worker busy (with explicit clickable Cancel button)
     if let Some(work_lbl) = input.working_label {
         paint_pill(rgba, dims, cx, cy, "WORKING…", tok.steel, tok.steel_soft, border_w, ui_scale, is_floor);
         cy += sc(32);
         let t = clip_to_width(f_sans, work_lbl, inner_w);
         draw_text(rgba, dims, f_sans, cx, cy, &t, tok.ink);
         cy += sc(24);
-        draw_text(rgba, dims, f_mono, cx, cy, "Aligning & comparing locally…", tok.ink_2);
+        draw_text(
+            rgba,
+            dims,
+            f_mono,
+            cx,
+            cy,
+            &clip_to_width(f_mono, "Aligning & comparing locally…", inner_w),
+            tok.ink_2,
+        );
+        cy += sc(26);
+        let cancel_r = Rect::new(cx, cy, inner_w, btn_h);
+        paint_button(
+            rgba,
+            dims,
+            cancel_r,
+            "Cancel (Esc)",
+            false,
+            false,
+            tok,
+            input.cursor_px,
+            border_w,
+            f_btn,
+            ui_scale,
+        );
+        hitboxes.push(HudHitbox {
+            rect: cancel_r,
+            action: HudClickAction::CancelPending,
+            label: "Cancel (Esc)".to_string(),
+        });
         return rect;
     }
 
@@ -824,14 +805,10 @@ fn paint_verdict_card(
         });
 
         if has_multi_fail {
-            let next_lbl = if input.focused_point_idx.is_some() {
-                format!(
-                    "Next {}/{} (N)",
-                    (input.defect_cursor % sum.failing_indices.len()) + 1,
-                    sum.failing_indices.len()
-                )
-            } else {
-                format!("Next · {} out", sum.failing_indices.len())
+            let fail_pos = input.focused_point_idx.and_then(|fi| sum.failing_indices.iter().position(|&x| x == fi));
+            let next_lbl = match fail_pos {
+                Some(pos) => format!("Next {}/{} (N)", pos + 1, sum.failing_indices.len()),
+                None => format!("Next · {} out", sum.failing_indices.len()),
             };
             let next_r = Rect::new(cx + focus_w + gap, cy, inner_w - focus_w - gap, btn_h);
             paint_button(rgba, dims, next_r, &next_lbl, false, false, tok, input.cursor_px, border_w, f_btn, ui_scale);

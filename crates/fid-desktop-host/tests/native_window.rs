@@ -9,10 +9,12 @@
 
 use fid_capture::rec::policy::{MediaKind, RecordingPolicy};
 use fid_desktop_host::{
-    build_stepped_housing_sample, championship_tokens, classify_deviation, compare_scan_to_cad, demo_aerospace_bracket,
-    deterministic_sample_indices, dispatch_cli, import_geometry_bytes_with_explicit_unit, import_geometry_file,
-    pack_rgba_to_xrgb, project_point_3d, run_headless_window_smoke, signed_dev_srgb, CompareStage, DesktopError,
-    DevZone, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig, WindowSessionState, WorkerCompletion,
+    build_comparison_scene_scaled, build_stepped_housing_sample, championship_tokens, classify_deviation,
+    compare_scan_to_cad, demo_aerospace_bracket, deterministic_sample_indices, dispatch_cli,
+    import_geometry_bytes_with_explicit_unit, import_geometry_file, pack_rgba_to_xrgb, pick_compare_point,
+    project_point_3d, run_headless_window_smoke, signed_dev_srgb, step_tolerance_um, CompareStage, DesktopError,
+    DevZone, HudClickAction, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig, WindowSessionState,
+    WorkerCompletion,
 };
 use fid_geo_frame::LengthUnit;
 use fid_shell::ThemeId;
@@ -1419,5 +1421,420 @@ endsolid collapsed
             },
             &[],
         );
+        capture(
+            "hidpi-1280x800-2x.png",
+            WindowConfig {
+                width: 1280,
+                height: 800,
+                scale_factor: 2.0,
+                theme: ThemeId::Dark,
+                ..WindowConfig::default()
+            },
+            &[WindowAction::FocusWorst],
+        );
     }
+}
+
+/// Builds a closed watertight axis-aligned box OBJ subdivided `n × n` per face (`12 * n * n` triangles).
+fn build_subdivided_box_obj(lx: f64, ly: f64, lz: f64, n: usize) -> String {
+    let mut verts: Vec<[f64; 3]> = Vec::new();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    let mut vmap = std::collections::BTreeMap::<(i64, i64, i64), usize>::new();
+    let mut add_v = |p: [f64; 3]| -> usize {
+        let key = ((p[0] * 1.0e6).round() as i64, (p[1] * 1.0e6).round() as i64, (p[2] * 1.0e6).round() as i64);
+        if let Some(&id) = vmap.get(&key) {
+            id
+        } else {
+            let id = verts.len() + 1;
+            verts.push(p);
+            vmap.insert(key, id);
+            id
+        }
+    };
+    let mut add_face = |origin: [f64; 3], du: [f64; 3], dv: [f64; 3]| {
+        for i in 0..n {
+            for j in 0..n {
+                let u0 = i as f64 / n as f64;
+                let u1 = (i + 1) as f64 / n as f64;
+                let v0 = j as f64 / n as f64;
+                let v1 = (j + 1) as f64 / n as f64;
+                let pt = |u: f64, v: f64| {
+                    [
+                        origin[0] + du[0] * u + dv[0] * v,
+                        origin[1] + du[1] * u + dv[1] * v,
+                        origin[2] + du[2] * u + dv[2] * v,
+                    ]
+                };
+                let p00 = add_v(pt(u0, v0));
+                let p10 = add_v(pt(u1, v0));
+                let p11 = add_v(pt(u1, v1));
+                let p01 = add_v(pt(u0, v1));
+                tris.push([p00, p10, p11]);
+                tris.push([p00, p11, p01]);
+            }
+        }
+    };
+    // Outward CCW faces: +Z, -Z, -Y, +Y, -X, +X
+    add_face([0.0, 0.0, lz], [lx, 0.0, 0.0], [0.0, ly, 0.0]);
+    add_face([0.0, 0.0, 0.0], [0.0, ly, 0.0], [lx, 0.0, 0.0]);
+    add_face([0.0, 0.0, 0.0], [lx, 0.0, 0.0], [0.0, 0.0, lz]);
+    add_face([lx, ly, 0.0], [-lx, 0.0, 0.0], [0.0, 0.0, lz]);
+    add_face([0.0, ly, 0.0], [0.0, -ly, 0.0], [0.0, 0.0, lz]);
+    add_face([lx, 0.0, 0.0], [0.0, ly, 0.0], [0.0, 0.0, lz]);
+
+    let mut out = String::with_capacity(verts.len() * 32 + tris.len() * 20);
+    for v in verts {
+        out.push_str(&format!("v {:.9} {:.9} {:.9}\n", v[0], v[1], v[2]));
+    }
+    for t in tris {
+        out.push_str(&format!("f {} {} {}\n", t[0], t[1], t[2]));
+    }
+    out
+}
+
+#[test]
+fn wave3_round3_monotonic_provenance_clip_bvh_hidpi_and_transactional_gates() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("w3-round3");
+
+    // 1. Strictly monotonic tolerance stepping + NaN / invalid fail-closed everywhere!
+    assert_eq!(step_tolerance_um(1.0, -1), 1.0);
+    assert_eq!(step_tolerance_um(1.0, 1), 2.0);
+    assert_eq!(step_tolerance_um(4.0, -1), 2.0, "tightening from 4 um must NEVER widen to 5 um!");
+    assert_eq!(step_tolerance_um(4.0, 1), 5.0);
+    assert_eq!(step_tolerance_um(300.0, 1), 500.0, "loosening from 300 um must NEVER tighten to 250 um!");
+    assert_eq!(step_tolerance_um(300.0, -1), 250.0);
+    assert_eq!(step_tolerance_um(5000.0, 1), 5000.0);
+    assert_eq!(step_tolerance_um(5000.0, -1), 2500.0);
+
+    assert_eq!(classify_deviation(f64::NAN, 25.0), DevZone::Over, "NaN deviation must fail closed, never In");
+    assert_eq!(classify_deviation(0.0, f64::NAN), DevZone::Over, "NaN tol must fail closed, never In");
+    assert_eq!(classify_deviation(0.0, 0.5), DevZone::Over, "sub-1um tol must fail closed, never In");
+
+    let sample = build_stepped_housing_sample().expect("sample");
+    assert_ne!(
+        sample.summarize(CompareStage::After, f64::NAN).verdict,
+        VerdictKind::InTolerance,
+        "NaN summarize must NEVER return green InTolerance"
+    );
+    assert_eq!(sample.summarize(CompareStage::After, f64::NAN).verdict, VerdictKind::PartialCoverage);
+    assert!(sample.summarize_checked(CompareStage::After, f64::NAN).is_err());
+    assert!(sample.summarize_checked(CompareStage::After, 0.5).is_err());
+    assert!(sample.summarize_checked(CompareStage::After, 25.0).is_ok());
+
+    let mut st_tol = WindowSessionState::new(WindowConfig {
+        width: 640,
+        height: 480,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("tol studio");
+    assert!(st_tol.apply_action(WindowAction::SetToleranceUm(0.5)).is_err());
+    assert!(st_tol.apply_action(WindowAction::SetToleranceUm(f64::NAN)).is_err());
+    assert_eq!(st_tol.tolerance_um(), 25.0);
+
+    // 2. LAS provenance: undeclared LAS requires confirmation & fails closed headless without --scan-unit;
+    //    AND `--unit mm` scales ONLY undeclared files, never shrinking declared-metre files 1000x!
+    let build_las = |scale: [f64; 3], coords: &[[i32; 3]]| -> Vec<u8> {
+        let mut hdr = vec![0u8; 227];
+        hdr[0..4].copy_from_slice(b"LASF");
+        hdr[24] = 1;
+        hdr[25] = 2;
+        hdr[94..96].copy_from_slice(&227u16.to_le_bytes());
+        hdr[96..100].copy_from_slice(&227u32.to_le_bytes());
+        hdr[104] = 0;
+        hdr[105..107].copy_from_slice(&20u16.to_le_bytes());
+        hdr[107..111].copy_from_slice(&(coords.len() as u32).to_le_bytes());
+        hdr[131..139].copy_from_slice(&scale[0].to_le_bytes());
+        hdr[139..147].copy_from_slice(&scale[1].to_le_bytes());
+        hdr[147..155].copy_from_slice(&scale[2].to_le_bytes());
+        for c in coords {
+            let mut rec = [0u8; 20];
+            rec[0..4].copy_from_slice(&c[0].to_le_bytes());
+            rec[4..8].copy_from_slice(&c[1].to_le_bytes());
+            rec[8..12].copy_from_slice(&c[2].to_le_bytes());
+            hdr.extend_from_slice(&rec);
+        }
+        hdr
+    };
+    let cad_60_path = dir.path().join("housing_60.obj");
+    fs::write(&cad_60_path, build_box_obj(60.0, 44.0, 22.0, false, false)).expect("write 60mm box");
+    let las_path = dir.path().join("housing_unspec.las");
+    fs::write(&las_path, build_las([0.001, 0.001, 0.001], &[[0, 0, 0], [60, 44, 22]])).expect("write las");
+    let las_geom = import_geometry_file(&las_path, LengthUnit::M).expect("read las");
+    assert_eq!(las_geom.declared_unit, None, "LAS without CRS linear-unit metadata MUST have declared_unit=None");
+    assert!(las_geom.format.is_unitless_format());
+    let err_las_hl = dispatch_cli(
+        &[
+            "open".to_string(),
+            cad_60_path.display().to_string(),
+            las_path.display().to_string(),
+            "--cad-unit".to_string(),
+            "mm".to_string(),
+            "--headless-smoke".to_string(),
+            "--out".to_string(),
+            dir.path().join("las_nope.png").display().to_string(),
+        ],
+        &mut Vec::new(),
+    )
+    .expect_err("LAS without --scan-unit MUST fail closed in headless mode");
+    assert!(matches!(err_las_hl, DesktopError::Usage(_)));
+
+    // Unitless CAD (mm) + declared-metre CSV (m) with general `--unit mm`: keeps declared scan in metres!
+    let cad_25_path = dir.path().join("box_25_4mm.obj");
+    fs::write(&cad_25_path, build_box_obj(25.4, 25.4, 25.4, false, false)).expect("write 25.4mm box");
+    let mut scan_m_lines = vec!["X(m),Y(m),Z(m)".to_string()];
+    for i in 1..=3 {
+        for j in 1..=3 {
+            let a = 0.0254 * (i as f64 / 4.0);
+            let b = 0.0254 * (j as f64 / 4.0);
+            scan_m_lines.push(format!("{a:.8},{b:.8},0.0"));
+            scan_m_lines.push(format!("{a:.8},{b:.8},0.0254"));
+            scan_m_lines.push(format!("{a:.8},0.0,{b:.8}"));
+            scan_m_lines.push(format!("{a:.8},0.0254,{b:.8}"));
+            scan_m_lines.push(format!("0.0,{a:.8},{b:.8}"));
+            scan_m_lines.push(format!("0.0254,{a:.8},{b:.8}"));
+        }
+    }
+    let scan_m_path = dir.path().join("box_scan_m.csv");
+    fs::write(&scan_m_path, scan_m_lines.join("\n")).expect("write m scan");
+    let st_unit_mix = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_25_path.clone()),
+        scan_path: Some(scan_m_path.clone()),
+        unit: Some(LengthUnit::Mm),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("--unit mm must fill unitless OBJ without shrinking declared-metre scan");
+    let (cmp_mix, _) = st_unit_mix.active_comparison().expect("auto compared");
+    assert_eq!(cmp_mix.cad_unit, LengthUnit::Mm);
+    assert_eq!(cmp_mix.scan_unit, LengthUnit::M);
+    assert!(cmp_mix.after_rms_um < 0.5, "got RMS {:.3} um (scan was shrunk!)", cmp_mix.after_rms_um);
+
+    // 3. STEP preview rejected in BOTH CAD and scan roles BEFORE ICP!
+    let cube_stl_path = repo_fixture("fixtures/io/mesh/stl/cube_bin.stl");
+    let step_path = repo_fixture("fixtures/io/cad/pmi/read/flatness_semantic.stp");
+    let err_step_scan = WindowSessionState::new(WindowConfig {
+        input_path: Some(cube_stl_path.clone()),
+        scan_path: Some(step_path.clone()),
+        unit: Some(LengthUnit::Mm),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .err()
+    .expect("STL + STEP (STEP in scan role) MUST fail closed");
+    assert!(err_step_scan.to_string().contains("STEP is view-only"), "got: {err_step_scan}");
+    let cube_g = import_geometry_file(&cube_stl_path, LengthUnit::Mm).expect("cube");
+    let step_g = import_geometry_file(&step_path, LengthUnit::Mm).expect("step");
+    assert!(compare_scan_to_cad(&cube_g, LengthUnit::Mm, &step_g, LengthUnit::Mm, false).is_err());
+
+    // 4. Exact section clip sign in pick_compare_point: clipped top plateau unpickable, unclipped lower step pickable!
+    let mut st_clip = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        preset: ViewPreset::Top,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("clip studio");
+    // Cut at 70% height (`z_cut = 0.0154 m`): top plateau (0.022 m) is CLIPPED, lower step (0.012 m) is VISIBLE!
+    st_clip.apply_action(WindowAction::AdjustZClip { delta: -0.30 }).expect("clip 70%");
+    let view_clip = st_clip.camera().to_view_state(1280, 800);
+    let (cmp_clip, _) = st_clip.active_comparison().expect("sample");
+    let pt21_idx = cmp_clip.points.iter().position(|p| p.source_idx == 21).expect("pt21");
+    let pt21_pos = cmp_clip.display_point_m(pt21_idx, CompareStage::After);
+    let (sx21, sy21, _) = project_point_3d(pt21_pos, &view_clip, 1280, 800).expect("proj pt21");
+    assert_ne!(
+        pick_compare_point(cmp_clip, CompareStage::After, 25.0, &view_clip, 1280, 800, sx21, sy21, 12.0),
+        Some(pt21_idx),
+        "clipped top-plateau point MUST NOT be pickable under active Z-clip!"
+    );
+    // Find an unclipped lower-step point (z ~ 0.012 m, upward normal) and verify it IS pickable!
+    let low_idx = cmp_clip
+        .points
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.after_m[2] > 0.010 && p.after_m[2] < 0.014 && p.surface_normal[2] > 0.8)
+        .map(|(i, _)| i)
+        .expect("lower step point");
+    let low_pos = cmp_clip.display_point_m(low_idx, CompareStage::After);
+    let (sxl, syl, _) = project_point_3d(low_pos, &view_clip, 1280, 800).expect("proj low");
+    let picked_low = pick_compare_point(cmp_clip, CompareStage::After, 25.0, &view_clip, 1280, 800, sxl, syl, 12.0);
+    assert_eq!(picked_low, Some(low_idx), "unclipped lower-step point MUST remain pickable under active Z-clip!");
+
+    // 5. BVH-backed ray occlusion works accurately for meshes with > 8,192 triangles (9,408 tris)!
+    let dense_obj = build_subdivided_box_obj(20.0, 20.0, 20.0, 28); // 12 * 28^2 = 9,408 tris
+    let dense_cad = import_geometry_bytes_with_explicit_unit(
+        "dense_9408.obj",
+        Path::new("dense_9408.obj"),
+        dense_obj.as_bytes(),
+        Some(LengthUnit::Mm),
+    )
+    .expect("dense 9408 obj");
+    let mut dense_scan_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 1..=3 {
+        for j in 1..=3 {
+            let a = 20.0 * (i as f64 / 4.0);
+            let b = 20.0 * (j as f64 / 4.0);
+            dense_scan_lines.push(format!("{a:.4},{b:.4},0.0"));
+            dense_scan_lines.push(format!("{a:.4},{b:.4},20.0"));
+            dense_scan_lines.push(format!("{a:.4},0.0,{b:.4}"));
+            dense_scan_lines.push(format!("{a:.4},20.0,{b:.4}"));
+            dense_scan_lines.push(format!("0.0,{a:.4},{b:.4}"));
+            dense_scan_lines.push(format!("20.0,{a:.4},{b:.4}"));
+        }
+    }
+    let dense_scan = import_geometry_bytes_with_explicit_unit(
+        "dense_scan.csv",
+        Path::new("dense_scan.csv"),
+        dense_scan_lines.join("\n").as_bytes(),
+        None,
+    )
+    .expect("dense scan");
+    let dense_cmp =
+        compare_scan_to_cad(&dense_cad, LengthUnit::Mm, &dense_scan, LengthUnit::Mm, false).expect("dense compare");
+    assert_eq!(dense_cmp.cad_triangles_m.len(), 9_408, "expected > 8,192 triangles");
+    // Ray from eye above +Z (0.01, 0.01, 0.10) toward bottom -Z face (0.01, 0.01, 0.0) MUST be occluded by top face!
+    assert!(
+        dense_cmp.ray_occluded([0.01, 0.01, 0.10], [0.0, 0.0, -1.0], 0.10, &[]),
+        "BVH MUST occlude hidden point behind 9,408-triangle mesh wall!"
+    );
+    assert!(
+        !dense_cmp.ray_occluded([0.01, 0.01, 0.10], [0.0, 0.0, -1.0], 0.08, &[]),
+        "ray stopping at front +Z face (dist 0.08 m) must NOT self-occlude"
+    );
+
+    // 6. Transactional drop while Working leaves worker alive + clickable Cancel button on Working card!
+    let unitless_xyz = dir.path().join("u_scan.xyz");
+    fs::write(
+        &unitless_xyz,
+        "10 10 0\n50 30 0\n10 10 22\n50 30 22\n30 0 11\n30 44 11\n0 22 11\n60 22 11\n20 20 0\n40 20 22\n20 0 5\n40 44 15\n",
+    )
+    .expect("write xyz");
+    let mut st_work = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_60_path.clone()),
+        scan_path: Some(unitless_xyz.clone()),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("working setup");
+    let job = st_work.take_pending_compare_job().expect("started working");
+    assert!(st_work.is_working());
+    st_work.render_composited_frame().expect("render working card");
+    assert!(
+        st_work.last_hitboxes().iter().any(|h| h.action == HudClickAction::CancelPending),
+        "Working card MUST render a clickable Cancel button!"
+    );
+    // Drop a broken/nonexistent file AND drop 3 files while Working -> must NOT cancel active job!
+    st_work
+        .apply_action(WindowAction::DropFiles { paths: vec![dir.path().join("does_not_exist.stl")] })
+        .expect("bad drop returns Ok with banner");
+    assert!(st_work.is_working(), "bad single drop must NOT cancel active Working job!");
+    st_work
+        .apply_action(WindowAction::DropFiles { paths: vec![cad_60_path.clone(), unitless_xyz.clone(), las_path] })
+        .expect("3-file drop returns Ok with banner");
+    assert!(st_work.is_working(), "3-file drop must NOT cancel active Working job!");
+    st_work.apply_worker_completion(WorkerCompletion {
+        generation: job.0,
+        cad_path: cad_60_path.clone(),
+        cad_bytes: Vec::new(),
+        result: Ok(sample.clone()),
+    });
+    assert!(st_work.active_comparison().is_some(), "original worker MUST still complete after rejected bad drops!");
+
+    // 7. CancelPending restores BOTH previous StudioMode AND previous DesktopSession geometry!
+    let mut st_cancel = WindowSessionState::new(WindowConfig {
+        input_path: Some(cube_stl_path),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("part A view");
+    assert_eq!(st_cancel.session().geometry().label, "cube_bin.stl");
+    st_cancel
+        .apply_action(WindowAction::DropFiles { paths: vec![cad_60_path, unitless_xyz] })
+        .expect("stage confirm over part A");
+    assert!(st_cancel.is_confirming_units());
+    assert_eq!(st_cancel.session().geometry().label, "housing_60.obj");
+    st_cancel.apply_action(WindowAction::CancelPending).expect("cancel confirm");
+    assert!(!st_cancel.is_confirming_units());
+    assert!(st_cancel.active_comparison().is_none());
+    assert_eq!(
+        st_cancel.session().geometry().label,
+        "cube_bin.stl",
+        "CancelPending MUST restore previous DesktopSession 3D geometry (Part A)!"
+    );
+
+    // 8. 1280x800 @ 2.0x HiDPI: FocusWorst center (640, 400) is 100% unobstructed + 2x sprites scaled
+    //    + hover clears Saved PNG toast + NextDefect after passing point starts at worst defect #0!
+    let mut st_hi = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        scale_factor: 2.0,
+        force_software: true,
+        screenshot_dir: dir.path().to_path_buf(),
+        ..WindowConfig::default()
+    })
+    .expect("1280x800 @ 2x studio");
+    st_hi.apply_action(WindowAction::FocusWorst).expect("focus worst");
+    st_hi.render_composited_frame().expect("render 1280x800@2x");
+    assert!(
+        !st_hi.last_occupied().iter().any(|r| r.contains(640, 400)),
+        "at 1280x800 @ 2.0x, HUD panels MUST NOT cover FocusWorst center (640, 400)! occupied: {:?}",
+        st_hi.last_occupied()
+    );
+    let hbs = st_hi.last_hitboxes();
+    for (i, a) in hbs.iter().enumerate() {
+        for b in &hbs[i + 1..] {
+            assert!(!a.rect.intersects(&b.rect), "overlapping hitboxes at 1280x800@2x: '{}' vs '{}'", a.label, b.label);
+        }
+    }
+    let sc1 = build_comparison_scene_scaled(&sample, CompareStage::After, 25.0, 1);
+    let sc2 = build_comparison_scene_scaled(&sample, CompareStage::After, 25.0, 2);
+    assert_eq!(sc2.points[0].1[0].size_px, sc1.points[0].1[0].size_px * 2, "2x HiDPI must double sprite size_px");
+
+    // Hover over visible focused point clears Saved PNG toast immediately!
+    st_hi.apply_action(WindowAction::CaptureScreenshot { out_path: None }).expect("save png");
+    assert!(st_hi.toast_text().is_some());
+    st_hi.apply_action(WindowAction::HoverMove { x: 640.0, y: 400.0 }).expect("hover pt21");
+    assert!(st_hi.hovered_point_idx().is_some(), "should hover centered pt21");
+    assert!(st_hi.toast_text().is_none(), "hovering a comparison point MUST clear Saved PNG toast!");
+
+    // Clicking a passing point and pressing NextDefect MUST jump to failing index 0 (Pt #21), NOT index 1 (Pt #22)!
+    let mut st_next = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("next defect studio");
+    st_next.render_composited_frame().expect("frame");
+    let view_n = st_next.camera().to_view_state(1280, 800);
+    let (cmp_n, _) = st_next.active_comparison().expect("cmp");
+    let sum_n = cmp_n.summarize(CompareStage::After, 25.0);
+    // Find a visible, unoccluded passing point not behind HUD panels and click it.
+    let mut clicked_pass = false;
+    for (idx, pt) in cmp_n.points.iter().enumerate() {
+        if sum_n.failing_indices.contains(&idx) || pt.surface_normal[2] < 0.8 {
+            continue;
+        }
+        let pos = cmp_n.display_point_m(idx, CompareStage::After);
+        if let Some((sx, sy, _)) = project_point_3d(pos, &view_n, 1280, 800) {
+            let (ix, iy) = (sx.round() as i32, sy.round() as i32);
+            if !st_next.last_occupied().iter().any(|r| r.contains(ix, iy))
+                && pick_compare_point(cmp_n, CompareStage::After, 25.0, &view_n, 1280, 800, sx, sy, 12.0) == Some(idx)
+            {
+                st_next.apply_action(WindowAction::ClickAt { x: sx, y: sy }).expect("click passing pt");
+                assert_eq!(st_next.focused_point_idx(), Some(idx));
+                clicked_pass = true;
+                break;
+            }
+        }
+    }
+    assert!(clicked_pass, "expected at least one clickable passing point");
+    st_next.apply_action(WindowAction::NextDefect).expect("next defect after passing click");
+    assert_eq!(
+        st_next.focused_point_idx(),
+        Some(sum_n.failing_indices[0]),
+        "NextDefect after clicking a passing point MUST jump to failing[0] (worst defect), not failing[1]!"
+    );
 }

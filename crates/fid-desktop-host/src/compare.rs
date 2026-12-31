@@ -22,6 +22,7 @@ use fid_kci::AlgorithmId;
 use fid_num::{f as num_f, red};
 use fid_scan_cmp::{deviation_field, DevStatus, DeviationField, FieldProvenance, Method as DevMethod, NominalRef};
 use fid_types::Digest;
+use fid_view_state::state::ClipPlane;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -35,8 +36,9 @@ pub const MIN_TOL_UM: f64 = 1.0;
 pub const MAX_TOL_UM: f64 = 5_000.0;
 /// Default bilateral profile tolerance band in micrometres (`±0.025 mm`).
 pub const DEFAULT_TOL_UM: f64 = 25.0;
-/// Discrete tolerance ladder stepped by `,` / `.` and HUD `[-]` / `[+]` controls (micrometres).
-pub const TOLERANCE_STEPS_UM: [f64; 8] = [5.0, 10.0, 15.0, 25.0, 30.0, 50.0, 100.0, 250.0];
+/// Discrete tolerance ladder stepped strictly monotonically by `,` / `.` and HUD `[-]` / `[+]` controls (µm).
+pub const TOLERANCE_STEPS_UM: [f64; 14] =
+    [1.0, 2.0, 5.0, 10.0, 15.0, 25.0, 30.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0];
 
 /// Single authoritative deviation classification shared across verdicts, margins, sprite colors,
 /// reticle tags, and hover readouts (eliminates boundary disagreement at exact `±tol`).
@@ -67,8 +69,12 @@ pub fn tol_um_to_m(tol_um: f64) -> f64 {
 
 /// Classifies a signed deviation (`dev_m`, SI metres) against bilateral tolerance (`tol_um`, µm)
 /// using ONE canonical metre comparison (`dev_m > tol_m` -> `Over`, `dev_m < -tol_m` -> `Under`).
+/// Fails closed (`DevZone::Over`, never `DevZone::In`) if `dev_m` or `tol_um` is non-finite or out of range.
 #[inline]
 pub fn classify_deviation(dev_m: f64, tol_um: f64) -> DevZone {
+    if !dev_m.is_finite() || !tol_um.is_finite() || !(MIN_TOL_UM..=MAX_TOL_UM).contains(&tol_um) {
+        return DevZone::Over;
+    }
     let tol_m = tol_um_to_m(tol_um);
     if dev_m > tol_m {
         DevZone::Over
@@ -79,6 +85,214 @@ pub fn classify_deviation(dev_m: f64, tol_um: f64) -> DevZone {
     } else {
         DevZone::In
     }
+}
+
+/// Returns `true` when world point `p` is cut away by any active renderer section plane,
+/// matching `fid-render-oracle/src/raster.rs` (`kept iff dot(normal, p) >= offset_m - 1e-12`).
+#[inline]
+pub fn is_clipped_by_planes(p: [f64; 3], clips: &[ClipPlane]) -> bool {
+    clips.iter().any(|cp| {
+        let d = cp.normal[0] * p[0] + cp.normal[1] * p[1] + cp.normal[2] * p[2];
+        !d.is_finite() || d < cp.offset_m - 1.0e-12
+    })
+}
+
+/// Compact flat-array median-split AABB BVH for O(log N) CAD ray-occlusion checks on meshes
+/// of any triangle count (pure safe Rust, zero per-ray heap allocations).
+#[derive(Debug, Clone)]
+pub(crate) struct RayBvhNode {
+    min: [f64; 3],
+    max: [f64; 3],
+    /// Internal: left child index; Leaf: start offset into `tri_order`.
+    first: u32,
+    /// Internal: right child index (`count == 0`); Leaf: triangle count (`count > 0`).
+    second: u32,
+    count: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RayBvh {
+    nodes: Vec<RayBvhNode>,
+    tri_order: Vec<u32>,
+}
+
+impl RayBvh {
+    fn build(tris: &[[[f64; 3]; 3]]) -> Self {
+        let mut tri_order: Vec<u32> = (0..tris.len()).filter_map(|i| u32::try_from(i).ok()).collect();
+        let mut nodes = Vec::with_capacity((tris.len() / 4).max(1) * 2);
+        let n_tris = tri_order.len();
+        if n_tris > 0 {
+            Self::build_node(tris, &mut tri_order, 0, n_tris, 0, &mut nodes);
+        }
+        Self { nodes, tri_order }
+    }
+
+    fn build_node(
+        tris: &[[[f64; 3]; 3]],
+        order: &mut [u32],
+        start: usize,
+        end: usize,
+        depth: u32,
+        nodes: &mut Vec<RayBvhNode>,
+    ) -> u32 {
+        let mut bmin = [f64::INFINITY; 3];
+        let mut bmax = [f64::NEG_INFINITY; 3];
+        let mut cmin = [f64::INFINITY; 3];
+        let mut cmax = [f64::NEG_INFINITY; 3];
+        for &ti in &order[start..end] {
+            let tri = tris[ti as usize];
+            for v in tri {
+                for k in 0..3 {
+                    bmin[k] = bmin[k].min(v[k]);
+                    bmax[k] = bmax[k].max(v[k]);
+                }
+            }
+            for k in 0..3 {
+                let c = (tri[0][k] + tri[1][k] + tri[2][k]) * (1.0 / 3.0);
+                cmin[k] = cmin[k].min(c);
+                cmax[k] = cmax[k].max(c);
+            }
+        }
+        let idx = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
+        let count = end - start;
+        if count <= 8 || depth >= 28 {
+            nodes.push(RayBvhNode {
+                min: bmin,
+                max: bmax,
+                first: u32::try_from(start).unwrap_or(u32::MAX),
+                second: 0,
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+            });
+            return idx;
+        }
+        let ex = cmax[0] - cmin[0];
+        let ey = cmax[1] - cmin[1];
+        let ez = cmax[2] - cmin[2];
+        let axis = if ex >= ey && ex >= ez {
+            0
+        } else if ey >= ez {
+            1
+        } else {
+            2
+        };
+        if (cmax[axis] - cmin[axis]) <= 1.0e-15 {
+            nodes.push(RayBvhNode {
+                min: bmin,
+                max: bmax,
+                first: u32::try_from(start).unwrap_or(u32::MAX),
+                second: 0,
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+            });
+            return idx;
+        }
+        let mid = start + count / 2;
+        order[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
+            let ta = tris[a as usize];
+            let tb = tris[b as usize];
+            let ca = ta[0][axis] + ta[1][axis] + ta[2][axis];
+            let cb = tb[0][axis] + tb[1][axis] + tb[2][axis];
+            ca.total_cmp(&cb)
+        });
+        nodes.push(RayBvhNode { min: bmin, max: bmax, first: 0, second: 0, count: 0 });
+        let left = Self::build_node(tris, order, start, mid, depth + 1, nodes);
+        let right = Self::build_node(tris, order, mid, end, depth + 1, nodes);
+        nodes[idx as usize].first = left;
+        nodes[idx as usize].second = right;
+        idx
+    }
+
+    fn ray_occluded(
+        &self,
+        tris: &[[[f64; 3]; 3]],
+        eye: [f64; 3],
+        dir: [f64; 3],
+        target_dist: f64,
+        clips: &[ClipPlane],
+    ) -> bool {
+        if self.nodes.is_empty() || !target_dist.is_finite() || target_dist <= 1.0e-9 {
+            return false;
+        }
+        let eps = 1.0e-9;
+        let max_t = (target_dist - (target_dist * 0.002).max(1.0e-4)).max(eps);
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp]];
+            if !ray_hits_aabb(eye, dir, eps, max_t, node.min, node.max) {
+                continue;
+            }
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for &ti in &self.tri_order[start..end] {
+                    let [v0, v1, v2] = tris[ti as usize];
+                    let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+                    let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+                    let h = [
+                        dir[1] * e2[2] - dir[2] * e2[1],
+                        dir[2] * e2[0] - dir[0] * e2[2],
+                        dir[0] * e2[1] - dir[1] * e2[0],
+                    ];
+                    let a = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+                    if a.abs() < eps {
+                        continue;
+                    }
+                    let f = 1.0 / a;
+                    let s = [eye[0] - v0[0], eye[1] - v0[1], eye[2] - v0[2]];
+                    let u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]);
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+                    let v = f * (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]);
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    let t = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
+                    if t > eps && t < max_t {
+                        let hit_p = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
+                        if !is_clipped_by_planes(hit_p, clips) {
+                            return true;
+                        }
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                stack[sp] = node.first as usize;
+                stack[sp + 1] = node.second as usize;
+                sp += 2;
+            }
+        }
+        false
+    }
+}
+
+#[inline]
+fn ray_hits_aabb(eye: [f64; 3], dir: [f64; 3], min_t: f64, max_t: f64, bmin: [f64; 3], bmax: [f64; 3]) -> bool {
+    let mut tmin = min_t;
+    let mut tmax = max_t;
+    for k in 0..3 {
+        if dir[k].abs() < 1.0e-18 {
+            if eye[k] < bmin[k] || eye[k] > bmax[k] {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / dir[k];
+            let mut t0 = (bmin[k] - eye[k]) * inv;
+            let mut t1 = (bmax[k] - eye[k]) * inv;
+            if t0 > t1 {
+                core::mem::swap(&mut t0, &mut t1);
+            }
+            tmin = tmin.max(t0);
+            tmax = tmax.min(t1);
+            if tmax < tmin {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Conversion factor from `LengthUnit` to SI metres (single authoritative table).
@@ -158,6 +372,7 @@ pub struct ScanComparison {
     pub cad_verts_m: Vec<[f64; 3]>,
     pub cad_tris: Vec<[u64; 3]>,
     pub cad_triangles_m: Vec<[[f64; 3]; 3]>,
+    pub(crate) ray_bvh: RayBvh,
     pub bbox_min: [f64; 3],
     pub bbox_max: [f64; 3],
     pub total_source_points: usize,
@@ -241,10 +456,44 @@ impl ScanComparison {
         }
     }
 
+    /// Returns `true` if a ray from `eye` along unit `dir` hits an unclipped CAD triangle
+    /// strictly closer than `target_dist` (O(log N) BVH accelerated for any triangle count).
+    pub fn ray_occluded(&self, eye: [f64; 3], dir: [f64; 3], target_dist: f64, clips: &[ClipPlane]) -> bool {
+        self.ray_bvh.ray_occluded(&self.cad_triangles_m, eye, dir, target_dist, clips)
+    }
+
+    /// Validated wrapper around [`ScanComparison::summarize`] that fails closed on non-finite
+    /// or out-of-range tolerances (`[MIN_TOL_UM, MAX_TOL_UM]`).
+    pub fn summarize_checked(&self, stage: CompareStage, tol_um: f64) -> Result<ComparisonSummary, DesktopError> {
+        let valid_tol = validate_tol_um(tol_um)?;
+        Ok(self.summarize(stage, valid_tol))
+    }
+
     /// Recomputes verdict, margin sentence, 4-state counts, and worst-first failing point list
     /// purely from immutable `before_dev_m` / `after_dev_m` fields (zero ICP re-execution).
+    /// Fails closed (never `VerdictKind::InTolerance`) if `tol_um` is non-finite or out of range.
     pub fn summarize(&self, stage: CompareStage, tol_um: f64) -> ComparisonSummary {
-        let tol_um = tol_um.clamp(MIN_TOL_UM, MAX_TOL_UM);
+        if !tol_um.is_finite() || !(MIN_TOL_UM..=MAX_TOL_UM).contains(&tol_um) {
+            return ComparisonSummary {
+                stage,
+                tol_um,
+                verdict: VerdictKind::PartialCoverage,
+                worst_idx: None,
+                worst_source_idx: None,
+                worst_dev_mm: None,
+                headline_text: "Invalid tol".to_string(),
+                margin_text: format!("Tolerance out of range ({MIN_TOL_UM}..={MAX_TOL_UM} um)"),
+                sub_text: "Set tolerance within 0.001..=5.000 mm".to_string(),
+                n_over: 0,
+                n_near: 0,
+                n_in: 0,
+                n_under: 0,
+                n_valid: 0,
+                n_no_match: self.points.len(),
+                failing_indices: Vec::new(),
+                is_sampled: self.is_sampled(),
+            };
+        }
         let tol_m = tol_um_to_m(tol_um);
         let tol_mm = tol_um * 1.0e-3;
         let is_sampled = self.is_sampled();
@@ -264,7 +513,7 @@ impl ScanComparison {
                 CompareStage::Before => pt.before_dev_m,
                 CompareStage::After => pt.after_dev_m,
             };
-            let Some(dev_m) = dev_opt else {
+            let Some(dev_m) = dev_opt.filter(|v| v.is_finite()) else {
                 n_no_match += 1;
                 continue;
             };
@@ -453,7 +702,7 @@ pub fn compare_scan_to_cad(
     scan_unit: LengthUnit,
     is_sample: bool,
 ) -> Result<ScanComparison, DesktopError> {
-    if cad.format == GeometryFormat::Step {
+    if cad.format == GeometryFormat::Step || scan.format == GeometryFormat::Step {
         return Err(DesktopError::Metrology(
             "STEP is view-only preview for now — export an STL or OBJ mesh to compare".to_string(),
         ));
@@ -793,6 +1042,7 @@ fn run_scan_compare_core(
         bbox_max = [0.0; 3];
     }
 
+    let ray_bvh = RayBvh::build(&cad_triangles_m);
     let diag = bf_out.diagnostics();
     Ok(ScanComparison {
         cad_label: cad_label.to_string(),
@@ -803,6 +1053,7 @@ fn run_scan_compare_core(
         cad_verts_m,
         cad_tris,
         cad_triangles_m,
+        ray_bvh,
         bbox_min,
         bbox_max,
         total_source_points,
@@ -1101,23 +1352,20 @@ pub fn suggest_matching_units(
     best
 }
 
-/// Steps tolerance up (`+1`) or down (`-1`) along `TOLERANCE_STEPS_UM`.
+/// Steps tolerance strictly monotonically up (`dir > 0`) or down (`dir < 0`) along
+/// `TOLERANCE_STEPS_UM` (`1..=5000 µm`): tightening (`dir < 0`) NEVER widens, and loosening
+/// (`dir > 0`) NEVER tightens even when starting from an off-ladder CLI value (e.g. `4 µm` or `300 µm`).
 pub fn step_tolerance_um(current_um: f64, dir: i32) -> f64 {
-    let mut nearest_idx = 0usize;
-    let mut best_diff = f64::INFINITY;
-    for (i, &t) in TOLERANCE_STEPS_UM.iter().enumerate() {
-        let d = (t - current_um).abs();
-        if d < best_diff {
-            best_diff = d;
-            nearest_idx = i;
-        }
+    if !current_um.is_finite() {
+        return DEFAULT_TOL_UM;
     }
-    if dir > 0 {
-        TOLERANCE_STEPS_UM[(nearest_idx + 1).min(TOLERANCE_STEPS_UM.len() - 1)]
-    } else if dir < 0 {
-        TOLERANCE_STEPS_UM[nearest_idx.saturating_sub(1)]
+    let eps = 1.0e-9;
+    if dir < 0 {
+        TOLERANCE_STEPS_UM.iter().copied().rev().find(|&t| t < current_um - eps).unwrap_or(MIN_TOL_UM)
+    } else if dir > 0 {
+        TOLERANCE_STEPS_UM.iter().copied().find(|&t| t > current_um + eps).unwrap_or(MAX_TOL_UM)
     } else {
-        TOLERANCE_STEPS_UM[nearest_idx]
+        current_um.clamp(MIN_TOL_UM, MAX_TOL_UM)
     }
 }
 

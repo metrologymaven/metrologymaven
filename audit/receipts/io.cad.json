@@ -9,10 +9,10 @@
         "-p",
         "fid-io-pmi"
       ],
-      "elapsed_ms": 28265,
+      "elapsed_ms": 6573,
       "exit_code": 0,
       "stderr_sha256": "sha256:a92404112f67dd832e183f6b758f377d3014397d8283805a4a83d9545eab0de6",
-      "stdout_sha256": "sha256:ef744fc7050b47fc2e6b44aee05bfa28a1eb752a412cdea0936490973da129d2",
+      "stdout_sha256": "sha256:9d512f8bf79ffd52f29f52970ebab4f74c721da6e3c81293a6092fdf3f8941c0",
       "timed_out": false
     },
     {
@@ -30,7 +30,7 @@
         "target/factory-smoke/io-cad-stp",
         "--json"
       ],
-      "elapsed_ms": 2895,
+      "elapsed_ms": 21690,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:829d2cb136bfc6f7360e19d53a48124d467f3bf29dd5e29f225cf2028af3e160",
@@ -38,13 +38,13 @@
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/ingest.rs": "sha256:9248ff811cd1e816146f9c3580f7a705e909173e72416781f903caaa1f67b61a",
+    "crates/fid-desktop-host/src/ingest.rs": "sha256:ac09087473b21a84091bfe374348e78de73dd45155212d26177c193c4f96e141",
     "crates/fid-io-pmi/src/lib.rs": "sha256:01ac07f5f3aec4df732d6550345141e9e8ccd6956ee0bd289fe7d395e1ca9b37",
     "crates/fid-io-step/src/lib.rs": "sha256:832cca34d01afd58f07a7ced7c31bbee93552f86abfe45340959622186be14e8",
     "fixtures/io/cad/pmi/read/flatness_semantic.stp": "sha256:788e2189420ba03d905c5908f694172c974ca0135a90095c47dffdcb70cd998e",
     "fixtures/io/cad/step/geom/rational_bspline.stp": "sha256:30c0a85a4723b344f53c1bd80df1d03de31b382d04b2b3e7ecb35a5fed277131"
   },
-  "receipt_digest": "sha256:ba0bcc831662b78e89ebd757766ba52f4fd7eb66a1ae9f3591ae61b904a47a1c",
+  "receipt_digest": "sha256:c96290c04d0d94cb933a389593e1219eddf4a5ad5e33cdc0d58ba89f88748c2a",
   "schema_version": 1,
   "source_tree_sha": "sha256:49b6d97b48b9cc26e1aa19754c1e4fa351db78d603edbfdf244550f83d158ef8",
   "subsystem": "IO.CAD"
