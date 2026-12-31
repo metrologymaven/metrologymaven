@@ -341,6 +341,24 @@ impl DesktopViewportHost {
         ssao: bool,
         force_software: bool,
     ) -> Result<LiveFrame, DesktopError> {
+        let mut rgba = Vec::new();
+        let meta = self.render_live_view_into(geom, view, ssao, force_software, true, &mut rgba)?;
+        Ok(LiveFrame { rgba, ..meta })
+    }
+
+    /// Zero-allocation interactive 3D render writing directly into caller-owned `dst_rgba`,
+    /// reusing `fid-render`'s persistent staging buffer and optionally skipping pixel SHA-256
+    /// & pixel-coverage scans during interactive 60-120 FPS orbit loops (`Wave 3 Slice 2`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_live_view_into(
+        &mut self,
+        geom: &ImportedGeometry,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+        compute_metrics: bool,
+        dst_rgba: &mut Vec<[u8; 4]>,
+    ) -> Result<LiveFrame, DesktopError> {
         let width = view.viewport.width_px;
         let height = view.viewport.height_px;
         validate_viewport_bounds(width, height)?;
@@ -367,35 +385,43 @@ impl DesktopViewportHost {
         let size = [width, height];
         let effects =
             RenderEffects { ssao: if ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
-        // Interactive live frames do not consume per-pixel pick IDs; skipping ID readback
-        // eliminates 8 B/px (66%) of GPU->CPU readback bandwidth per frame.
         let opts = Options { force_software, read_ids: false, ..Options::default() };
 
-        let (backend, rgba, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
-            Some(renderer) => match renderer.render_with_effects(scene, view, size, opts, effects) {
-                Ok(img) => {
-                    let frame_stats = renderer.last_frame_stats();
-                    let snap = Some((
-                        renderer.render_profile().clone(),
-                        renderer.budgets(),
-                        img.stats.tri_displayed,
-                        frame_stats.points.displayed,
-                    ));
-                    ("fid-render(wgpu)".to_string(), img.rgba, img.manifest.image_sha256, snap)
+        let (backend, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
+            Some(renderer) => {
+                match renderer.render_live_into(scene, view, size, opts, effects, compute_metrics, dst_rgba) {
+                    Ok(meta) => {
+                        let frame_stats = renderer.last_frame_stats();
+                        let snap = Some((
+                            renderer.render_profile().clone(),
+                            renderer.budgets(),
+                            meta.stats.tri_displayed,
+                            frame_stats.points.displayed,
+                        ));
+                        ("fid-render(wgpu)".to_string(), meta.image_sha256, snap)
+                    }
+                    Err(HeadlessError::MeshTooLarge) => {
+                        *dst_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                        let frame_digest = if compute_metrics {
+                            let flat: Vec<u8> = dst_rgba.iter().flat_map(|px| *px).collect();
+                            Digest::from_bytes(digest_bytes(&flat).0)
+                        } else {
+                            Digest::TOMBSTONE
+                        };
+                        ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), frame_digest, None)
+                    }
+                    Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
                 }
-                Err(HeadlessError::MeshTooLarge) => {
-                    let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                    let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
-                    let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
-                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba, frame_digest, None)
-                }
-                Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
-            },
+            }
             None => {
-                let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
-                let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
-                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba, frame_digest, None)
+                *dst_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                let frame_digest = if compute_metrics {
+                    let flat: Vec<u8> = dst_rgba.iter().flat_map(|px| *px).collect();
+                    Digest::from_bytes(digest_bytes(&flat).0)
+                } else {
+                    Digest::TOMBSTONE
+                };
+                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), frame_digest, None)
             }
         };
 
@@ -406,17 +432,21 @@ impl DesktopViewportHost {
         }
         self.record_render_info(gpu_snapshot, geom, fallback_tri_displayed, fallback_pts_displayed);
 
-        const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
-        let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
-        let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
-        let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
+        let (non_bg_pixels, coverage_pct) = if compute_metrics {
+            const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
+            let n = dst_rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
+            let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
+            (n, (n as f64) * 100.0 / (total_px as f64))
+        } else {
+            (0, 0.0)
+        };
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         Ok(LiveFrame {
             backend,
             width,
             height,
-            rgba,
+            rgba: Vec::new(),
             non_bg_pixels,
             coverage_pct,
             frame_digest,
@@ -438,6 +468,35 @@ impl DesktopViewportHost {
         view: &ViewState,
         ssao: bool,
         force_software: bool,
+    ) -> Result<LiveFrame, DesktopError> {
+        let mut rgba = Vec::new();
+        let meta = self.render_comparison_live_view_into(
+            cmp,
+            stage,
+            tol_um,
+            ui_scale,
+            view,
+            ssao,
+            force_software,
+            true,
+            &mut rgba,
+        )?;
+        Ok(LiveFrame { rgba, ..meta })
+    }
+
+    /// Zero-allocation interactive Scan-to-CAD 3D render writing directly into `dst_rgba`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_comparison_live_view_into(
+        &mut self,
+        cmp: &ScanComparison,
+        stage: CompareStage,
+        tol_um: f64,
+        ui_scale: u16,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+        compute_metrics: bool,
+        dst_rgba: &mut Vec<[u8; 4]>,
     ) -> Result<LiveFrame, DesktopError> {
         let width = view.viewport.width_px;
         let height = view.viewport.height_px;
@@ -484,31 +543,41 @@ impl DesktopViewportHost {
             RenderEffects { ssao: if ssao { SsaoOptions::METROLOGY } else { SsaoOptions::OFF }, studio_ggx: true };
         let opts = Options { force_software, read_ids: false, ..Options::default() };
 
-        let (backend, rgba, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
-            Some(renderer) => match renderer.render_with_effects(scene, view, size, opts, effects) {
-                Ok(img) => {
-                    let frame_stats = renderer.last_frame_stats();
-                    let snap = Some((
-                        renderer.render_profile().clone(),
-                        renderer.budgets(),
-                        img.stats.tri_displayed,
-                        frame_stats.points.displayed,
-                    ));
-                    ("fid-render(wgpu)".to_string(), img.rgba, img.manifest.image_sha256, snap)
+        let (backend, frame_digest, gpu_snapshot) = match self.renderer.as_mut() {
+            Some(renderer) => {
+                match renderer.render_live_into(scene, view, size, opts, effects, compute_metrics, dst_rgba) {
+                    Ok(meta) => {
+                        let frame_stats = renderer.last_frame_stats();
+                        let snap = Some((
+                            renderer.render_profile().clone(),
+                            renderer.budgets(),
+                            meta.stats.tri_displayed,
+                            frame_stats.points.displayed,
+                        ));
+                        ("fid-render(wgpu)".to_string(), meta.image_sha256, snap)
+                    }
+                    Err(HeadlessError::MeshTooLarge) => {
+                        *dst_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                        let frame_digest = if compute_metrics {
+                            let flat: Vec<u8> = dst_rgba.iter().flat_map(|px| *px).collect();
+                            Digest::from_bytes(digest_bytes(&flat).0)
+                        } else {
+                            Digest::TOMBSTONE
+                        };
+                        ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), frame_digest, None)
+                    }
+                    Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
                 }
-                Err(HeadlessError::MeshTooLarge) => {
-                    let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                    let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
-                    let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
-                    ("fid-render-oracle+oklab-ssao(MeshTooLarge)".to_string(), final_rgba, frame_digest, None)
-                }
-                Err(e) => return Err(DesktopError::Render(format!("fid-render failed: {e:?}"))),
-            },
+            }
             None => {
-                let final_rgba = render_oracle_rgba(scene, view, size, ssao)?;
-                let flat: Vec<u8> = final_rgba.iter().flat_map(|px| *px).collect();
-                let frame_digest = Digest::from_bytes(digest_bytes(&flat).0);
-                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), final_rgba, frame_digest, None)
+                *dst_rgba = render_oracle_rgba(scene, view, size, ssao)?;
+                let frame_digest = if compute_metrics {
+                    let flat: Vec<u8> = dst_rgba.iter().flat_map(|px| *px).collect();
+                    Digest::from_bytes(digest_bytes(&flat).0)
+                } else {
+                    Digest::TOMBSTONE
+                };
+                ("fid-render-oracle+oklab-ssao(NoAdapter)".to_string(), frame_digest, None)
             }
         };
 
@@ -544,17 +613,21 @@ impl DesktopViewportHost {
         stats.add_points(pt_disp.min(pt_total), pt_total);
         let _ = self.viewport_registry.set_ready(DEFAULT_VIEWPORT, RenderInfo::new(&profile, budgets, stats));
 
-        const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
-        let non_bg_pixels = rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
-        let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
-        let coverage_pct = (non_bg_pixels as f64) * 100.0 / (total_px as f64);
+        let (non_bg_pixels, coverage_pct) = if compute_metrics {
+            const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
+            let n = dst_rgba.iter().filter(|&&px| px != CLEAR_RGBA).count() as u64;
+            let total_px = u64::from(width).saturating_mul(u64::from(height)).max(1);
+            (n, (n as f64) * 100.0 / (total_px as f64))
+        } else {
+            (0, 0.0)
+        };
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         Ok(LiveFrame {
             backend,
             width,
             height,
-            rgba,
+            rgba: Vec::new(),
             non_bg_pixels,
             coverage_pct,
             frame_digest,

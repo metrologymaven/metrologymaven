@@ -9,10 +9,10 @@
         "-p",
         "fid-pkg"
       ],
-      "elapsed_ms": 16355,
+      "elapsed_ms": 19705,
       "exit_code": 0,
       "stderr_sha256": "sha256:e2b3d4a1af998e06bf21129b0fc373b134f53138af1f0fa6b1b626519da347f7",
-      "stdout_sha256": "sha256:7201a55f2167c22e2501d2bae69262db646fdf2d26748168f0a4e318f0b7af95",
+      "stdout_sha256": "sha256:763aaa1dbf83a14c605742447e691521758a4fccaff2db2259943d1c2a0cacc1",
       "timed_out": false
     },
     {
@@ -29,7 +29,7 @@
         "target/factory-smoke/trust-pkg",
         "--json"
       ],
-      "elapsed_ms": 2196,
+      "elapsed_ms": 22242,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:161142b8ad941f3b61cb46f99ec376ef07192ee1d9c4f8bc62ab571b660483b8",
@@ -47,7 +47,7 @@
         "target/factory-smoke/trust-pkg/result-package.zip",
         "--json"
       ],
-      "elapsed_ms": 657,
+      "elapsed_ms": 1071,
       "exit_code": 0,
       "stderr_sha256": "sha256:f51099e5ac0e037be55c619aa3ea76cc0c0fd6cafbe5e0a9fb03bb506b5fbf4c",
       "stdout_sha256": "sha256:d0443fb77beae818ca26b57717fcd92ac14b1eef14774693fc2ba70f3fd8a858",
@@ -55,11 +55,11 @@
     }
   ],
   "evidence_digests": {
-    "crates/fid-desktop-host/src/session.rs": "sha256:6f93a5c614690d574ced4d37af8f21c6bf24a4ca7006119abc25911090f63398",
+    "crates/fid-desktop-host/src/session.rs": "sha256:3084ae519ab6a885a003cec8620e9c7be833deccb32bfb46fae85666d6ff955b",
     "crates/fid-pkg/src/lib.rs": "sha256:54f21985accd22c2d526461da9617dec942c27cbea03489ccf58adc3223ce1ef",
     "crates/fid-slice/src/main.rs": "sha256:ef3a4147112ca183cdc49b6bc26c988e4397256e621ec7132279a2ce2ced0a6a"
   },
-  "receipt_digest": "sha256:a3ae95fe85705d44bfe15d3e9b06f615952147f9f7001512be2f46fa239f7ec3",
+  "receipt_digest": "sha256:de42451a8f745f2708ed3f75464f273138e9fb850022c1de552d0b5e366a97b7",
   "schema_version": 1,
   "source_tree_sha": "sha256:60e656249a418710993a5c106b8c754309242891a2a302d02dcba469a35fd28b",
   "subsystem": "TRUST.PKG"

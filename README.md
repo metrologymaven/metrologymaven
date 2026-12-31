@@ -53,11 +53,20 @@ Open **[metrologymaven.io/guide/workbench/](https://metrologymaven.io/guide/work
 
 ### 2. Native Desktop
 
-Open local STEP (*untrimmed surface preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, and OFF files directly in a native cross-platform window (`fid-desktop`):
+Launch the native cross-platform 3D Studio window (`fid-desktop`, Windows / macOS / Linux) with real `D0` CPU Scan-to-CAD alignment, Go/No-Go deviation maps, 4 themes (including 48px glove-ready Shop Floor), 1-click PNG (`S`), and standalone offline interactive 3D HTML reports (`E`):
 
 ```bash
+# Launch immediately with the built-in Stepped Aerospace Housing comparison
+cargo run --release -p fid-desktop
+
+# Compare your own local CAD mesh (.stl/.obj/.ply/.off) against a scan (.xyz/.asc/.pts/.csv/.ply/.las/.e57)
+cargo run --release -p fid-desktop -- open path/to/cad.stl path/to/scan.xyz
+
+# View a single local STEP (untrimmed surface preview), STL, OBJ, PLY, E57, LAS, glTF/GLB, OFF, or XYZ/CSV file
 cargo run --release -p fid-desktop -- open path/to/part.step
 ```
+
+Drag-and-drop 1 file to inspect or 2 files (CAD + scan) directly into the window, press `W` to focus the worst defect, `N` to step through out-of-tolerance points, `A` to toggle Before/After alignment, `,`/`.` to tighten or widen tolerance, `S` for PNG, `E` for an offline interactive 3D HTML share, and `H` for all shortcuts.
 
 ### 3. CLI, Verifier & MCP Server
 
@@ -84,7 +93,7 @@ See **[metrologymaven.io/quickstart/](https://metrologymaven.io/quickstart/)** f
 | Surface | Capabilities | Privacy & Limits |
 |---|---|---|
 | **3D Studio (Browser)** | Hardware WebGPU + Canvas2D fallback, scan-to-CAD ICP alignment, Go/No-Go tolerance gauge, hover point probe, 4 themes (Dark, Light, High-Contrast, Shop-Floor Glove), PNG / 360° WebM / offline 3D HTML export, 44 live WASM metrology tools | Runs 100% locally in-browser (`0 B` of part data uploaded); STL/OBJ/PLY/XYZ/CSV up to 64 MiB (`<= 512 KiB` CAD mesh for browser WASM compare) |
-| **Native Desktop (`fid-desktop`)** | Cross-platform native OS window (`winit` + `softbuffer`), interactive orbit/pan/zoom, headless smoke rendering | Local STEP (*untrimmed surface preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, and OFF up to 64 MiB / 2,000,000 vertices |
+| **Native Desktop (`fid-desktop`)** | Cross-platform native OS window (`winit` + `softbuffer` + `fid-render` GPU Studio GGX / OKLab SSAO), `D0` Scan-to-CAD ICP alignment & signed deviation color maps, Go/No-Go gauge, worst-defect focus (`W`/`N`), 4 HiDPI themes (Dark, Light, High-Contrast, Shop-Floor), 1-click PNG (`S`) & offline interactive 3D HTML (`E`) export, drag-and-drop 1 or 2 files | Local STEP (*untrimmed surface preview*), STL, OBJ, PLY, E57, uncompressed LAS, glTF/GLB, OFF, and XYZ/ASC/PTS/CSV up to 64 MiB / 2,000,000 points (`5,000`-point deterministic subset over 5k) |
 | **CLI, Verifier & MCP** | `fid`, `fid-verify` (tamper-evident ZIP / DSSE / Ed25519 package checks), `fid-mcp`, `fid-guide-wasm`, `fid-northstar`, AS9102 Form 3 CSV & PDF generation | Deterministic replay & clean-room math oracle checks gated in CI (`tools/factory.py gate`) |
 
 ---

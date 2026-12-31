@@ -782,8 +782,15 @@ impl FrameGraph {
         })
     }
 
-    /// Read only presentation colour targets. Strip WebGPU alignment padding.
-    pub fn read_colour(&self, targets: &FrameTargets, rect: Rect) -> Result<Vec<[u8; 4]>, GraphError> {
+    /// Read only presentation colour targets into `dst`, reusing `colour_readback_cache` across
+    /// frames and stripping WebGPU row padding with contiguous `bytemuck` row copies.
+    pub fn read_colour_into(
+        &self,
+        targets: &FrameTargets,
+        rect: Rect,
+        colour_readback_cache: &mut Option<(u64, wgpu::Buffer)>,
+        dst: &mut Vec<[u8; 4]>,
+    ) -> Result<(), GraphError> {
         self.scoped(|| {
             if !matches!(targets.colour_format(), wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Rgba8Unorm)
                 || !targets.colour().usage().contains(wgpu::TextureUsages::COPY_SRC)
@@ -791,15 +798,55 @@ impl FrameGraph {
                 return Err(GraphError::BadTarget("expected readable RGBA8".into()));
             }
             let (layout, size) = readback_layout(targets, rect, 4)?;
-            let colour_readback = self.staging(size, "colour readback");
-            self.copy_out(targets.colour(), wgpu::TextureAspect::All, rect, &colour_readback, layout);
+            if colour_readback_cache.as_ref().is_none_or(|(cap, _)| *cap < size) {
+                *colour_readback_cache = Some((size, self.staging(size, "colour readback")));
+            }
+            let Some((_, colour_readback)) = colour_readback_cache.as_ref() else {
+                return Err(GraphError::Gpu("colour readback staging buffer missing".into()));
+            };
+            self.copy_out(targets.colour(), wgpu::TextureAspect::All, rect, colour_readback, layout);
             let (tx, rx) = mpsc::channel();
-            colour_readback.map_async(wgpu::MapMode::Read, .., move |r| {
+            colour_readback.map_async(wgpu::MapMode::Read, 0..size, move |r| {
                 let _ = tx.send(r);
             });
-            let bytes = self.finish_map(&colour_readback, rx)?;
-            Ok(rows(&bytes, rect, layout, 4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+            self.device
+                .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
+                .map_err(|e| GraphError::Gpu(e.to_string()))?;
+            match rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(GraphError::Gpu(e.to_string())),
+                Err(_) => return Err(GraphError::Gpu("readback mapping was never completed".into())),
+            }
+            let mapped = colour_readback.get_mapped_range(0..size);
+            let bpr = layout.bytes_per_row as usize;
+            let row_bytes = (rect.width as usize) * 4;
+            let h = rect.height as usize;
+            dst.reserve((rect.width as usize).saturating_mul(h));
+            if bpr == row_bytes {
+                let exact = row_bytes.saturating_mul(h);
+                if let Some(slice) = mapped.get(..exact) {
+                    dst.extend_from_slice(bytemuck::cast_slice(slice));
+                }
+            } else {
+                for row in 0..h {
+                    let start = row.saturating_mul(bpr);
+                    if let Some(slice) = mapped.get(start..start + row_bytes) {
+                        dst.extend_from_slice(bytemuck::cast_slice(slice));
+                    }
+                }
+            }
+            drop(mapped);
+            colour_readback.unmap();
+            Ok(())
         })
+    }
+
+    /// Read only presentation colour targets. Strip WebGPU alignment padding.
+    pub fn read_colour(&self, targets: &FrameTargets, rect: Rect) -> Result<Vec<[u8; 4]>, GraphError> {
+        let mut cache = None;
+        let mut out = Vec::new();
+        self.read_colour_into(targets, rect, &mut cache, &mut out)?;
+        Ok(out)
     }
 
     #[cfg(test)]

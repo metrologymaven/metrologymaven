@@ -148,11 +148,13 @@ pub enum HudClickAction {
     CycleTheme,
     ToggleHelp,
     CaptureScreenshot,
+    ExportShareHtml,
     RunInspection,
     SetPendingCadUnit(LengthUnit),
     SetPendingScanUnit(LengthUnit),
     SwapPendingRoles,
     ConfirmPendingCompare,
+    ConfirmPartialScan,
     CancelPending,
 }
 
@@ -208,6 +210,9 @@ pub struct PendingUnitsView {
     pub scan_declared: Option<LengthUnit>,
     pub cad_unit: LengthUnit,
     pub scan_unit: LengthUnit,
+    /// True only when selected units produce a scan span >10× smaller than the CAD span,
+    /// enabling an explicit secondary `Partial Scan` opt-in while normal `Compare` fails closed.
+    pub partial_scale_offered: bool,
 }
 
 /// Read-only HUD render inputs derived fresh from live `WindowSessionState`.
@@ -357,6 +362,87 @@ pub fn pick_compare_point(
     best.map(|b| b.0)
 }
 
+/// Fuses copying `raw_src` (`raw_dims`) into reused `dst` (`input.width × input.height`),
+/// upscaling cleanly when `raw_dims` is half-resolution during active HiDPI drag-orbit,
+/// replacing pure clear `[0,0,0,255]` pixels with the Championship viewport backdrop in ONE
+/// cache-friendly pass (zero per-frame `Vec::clone()` allocation), and painting the crisp
+/// native-resolution Championship Geist HUD on top.
+pub fn paint_championship_hud_from_raw(
+    raw_src: &[[u8; 4]],
+    raw_dims: (u32, u32),
+    dst: &mut Vec<[u8; 4]>,
+    input: &HudRenderInput<'_>,
+) -> HudPaintOutput {
+    let w = input.width as usize;
+    let h = input.height as usize;
+    let rw = raw_dims.0 as usize;
+    let rh = raw_dims.1 as usize;
+    let expected = w.saturating_mul(h);
+    if w < 160 || h < 160 || rw == 0 || rh == 0 || raw_src.len() != rw.saturating_mul(rh) {
+        return HudPaintOutput::default();
+    }
+    if dst.len() != expected {
+        dst.resize(expected, [0, 0, 0, 255]);
+    }
+    let tok = championship_tokens(input.theme);
+    let is_floor = input.theme == ThemeId::Floor;
+    let ui_scale: i32 = if input.scale_factor >= 1.5 { 2 } else { 1 };
+    let bot_h = (if is_floor { 56 } else { 40 }) * ui_scale;
+    const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
+    let vp_top = tok.viewport;
+    let vp_bot = tok.paper;
+    let span = h.saturating_sub(bot_h as usize).max(1);
+
+    if rw == w && rh == h {
+        for y in 0..h {
+            let t = (y.min(span) as f32) / (span as f32);
+            let grad = [
+                lerp_u8(vp_top[0], vp_bot[0], t),
+                lerp_u8(vp_top[1], vp_bot[1], t),
+                lerp_u8(vp_top[2], vp_bot[2], t),
+                255,
+            ];
+            let row = y * w;
+            let src_row = &raw_src[row..row + w];
+            let dst_row = &mut dst[row..row + w];
+            for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
+                *d = if s == CLEAR_RGBA { grad } else { s };
+            }
+        }
+    } else {
+        // Fast 2x / proportional nearest upscale of interactive low-res 3D drag frame while
+        // keeping the Championship Geist HUD at full crisp native physical resolution!
+        for y in 0..h {
+            let sy = (y.saturating_mul(rh) / h).min(rh - 1);
+            let t = (y.min(span) as f32) / (span as f32);
+            let grad = [
+                lerp_u8(vp_top[0], vp_bot[0], t),
+                lerp_u8(vp_top[1], vp_bot[1], t),
+                lerp_u8(vp_top[2], vp_bot[2], t),
+                255,
+            ];
+            let src_row = &raw_src[sy * rw..(sy + 1) * rw];
+            let dst_row = &mut dst[y * w..(y + 1) * w];
+            if rw * 2 == w {
+                for (sx, &s) in src_row.iter().enumerate() {
+                    let px = if s == CLEAR_RGBA { grad } else { s };
+                    let dx = sx * 2;
+                    dst_row[dx] = px;
+                    dst_row[dx + 1] = px;
+                }
+            } else {
+                for (x, d) in dst_row.iter_mut().enumerate() {
+                    let sx = (x.saturating_mul(rw) / w).min(rw - 1);
+                    let s = src_row[sx];
+                    *d = if s == CLEAR_RGBA { grad } else { s };
+                }
+            }
+        }
+    }
+
+    paint_championship_hud_overlay_only(dst, input)
+}
+
 /// Paints the Championship viewport background + floating HUD cards + 3D defect reticle + bottom bar
 /// into `rgba` and returns both clickable [`HudHitbox`] entries and occupied panel rects.
 pub fn paint_championship_hud(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) -> HudPaintOutput {
@@ -367,15 +453,8 @@ pub fn paint_championship_hud(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) 
     }
     let tok = championship_tokens(input.theme);
     let is_floor = input.theme == ThemeId::Floor;
-    let is_hc = input.theme == ThemeId::Hc;
     let ui_scale: i32 = if input.scale_factor >= 1.5 { 2 } else { 1 };
-    let sc = |v: i32| v * ui_scale;
-
-    let btn_h = sc(if is_floor { 48 } else { 32 });
-    let bot_h = sc(if is_floor { 56 } else { 40 });
-    let border_w = sc(if is_hc { 2 } else { 1 });
-    let mut hitboxes: Vec<HudHitbox> = Vec::new();
-    let mut occupied: Vec<Rect> = Vec::new();
+    let bot_h = (if is_floor { 56 } else { 40 }) * ui_scale;
 
     // 1. Replace pure clear RGBA [0,0,0,255] with calm Championship viewport backdrop.
     const CLEAR_RGBA: [u8; 4] = [0, 0, 0, 255];
@@ -393,6 +472,24 @@ pub fn paint_championship_hud(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) 
             }
         }
     }
+
+    paint_championship_hud_overlay_only(rgba, input)
+}
+
+fn paint_championship_hud_overlay_only(rgba: &mut [[u8; 4]], input: &HudRenderInput<'_>) -> HudPaintOutput {
+    let w = input.width as usize;
+    let h = input.height as usize;
+    let tok = championship_tokens(input.theme);
+    let is_floor = input.theme == ThemeId::Floor;
+    let is_hc = input.theme == ThemeId::Hc;
+    let ui_scale: i32 = if input.scale_factor >= 1.5 { 2 } else { 1 };
+    let sc = |v: i32| v * ui_scale;
+
+    let btn_h = sc(if is_floor { 48 } else { 32 });
+    let bot_h = sc(if is_floor { 56 } else { 40 });
+    let border_w = sc(if is_hc { 2 } else { 1 });
+    let mut hitboxes: Vec<HudHitbox> = Vec::new();
+    let mut occupied: Vec<Rect> = Vec::new();
 
     let wi = w as i32;
     let hi = h as i32;
@@ -525,8 +622,12 @@ fn paint_verdict_card(
     // Exact card height by mode (tight Confirm Units fit + clickable Working Cancel button).
     let card_h = if input.working_label.is_some() {
         sc(126) + btn_h
-    } else if input.pending_units.is_some() {
-        sc(146) + btn_h * 3
+    } else if let Some(pu) = input.pending_units {
+        if pu.partial_scale_offered {
+            sc(174) + btn_h * 4
+        } else {
+            sc(146) + btn_h * 3
+        }
     } else if let Some((_, sum)) = input.comparison {
         match sum.stage {
             CompareStage::Before => sc(138) + btn_h,
@@ -657,6 +758,40 @@ fn paint_verdict_card(
             action: HudClickAction::ConfirmPendingCompare,
             label: "Compare".to_string(),
         });
+
+        // Optional explicit Partial Scan opt-in ONLY when selected units yield a scan >10× smaller than CAD.
+        if pu.partial_scale_offered {
+            cy += btn_h + sc(8);
+            draw_text(
+                rgba,
+                dims,
+                f_mono,
+                cx,
+                cy,
+                &clip_to_width(f_mono, "Scan >10× smaller than CAD — verify units first", inner_w),
+                tok.warn,
+            );
+            cy += sc(20);
+            let part_r = Rect::new(cx, cy, inner_w, btn_h);
+            paint_action_btn(
+                rgba,
+                dims,
+                part_r,
+                "Compare Anyway (Partial Scan)",
+                tok.warn,
+                tok.warn_soft,
+                tok.warn,
+                input.cursor_px,
+                border_w,
+                f_btn,
+                ui_scale,
+            );
+            hitboxes.push(HudHitbox {
+                rect: part_r,
+                action: HudClickAction::ConfirmPartialScan,
+                label: "Compare Anyway (Partial Scan)".to_string(),
+            });
+        }
         return rect;
     }
 
@@ -889,6 +1024,7 @@ fn paint_control_strip(
         items.push(("+".to_string(), btn_h, false, HudClickAction::StepTolerance(1)));
     }
     items.push(("PNG (S)".to_string(), sc(64).max(btn_h), false, HudClickAction::CaptureScreenshot));
+    items.push(("HTML (E)".to_string(), sc(70).max(btn_h), false, HudClickAction::ExportShareHtml));
     let theme_lbl = match input.theme {
         ThemeId::Dark => "Dark",
         ThemeId::Light => "Light",
@@ -905,16 +1041,16 @@ fn paint_control_strip(
     let avail = max_x - x0;
 
     // Build 1 row when everything fits, or gracefully wrap into 2 clean rows (never dropping
-    // Before/After, tolerance +/-, or PNG controls even in Shop Floor 48lp mode at 1280x800@2x!).
+    // Before/After, tolerance +/-, PNG, or HTML controls even in Shop Floor 48lp mode at 1280x800@2x!).
     let mut rows: Vec<Vec<(String, i32, bool, HudClickAction)>> = Vec::new();
     if row_w(&items) <= avail {
         rows.push(items);
-    } else if input.comparison.is_some() && items.len() >= 6 {
-        // Row 1: [Before, After, PNG (S), Theme (if it fits)]; Row 2: [-, ±tol, +]
-        let mut r1 = vec![items[0].clone(), items[1].clone(), items[5].clone()];
-        if items.len() >= 7 {
+    } else if input.comparison.is_some() && items.len() >= 7 {
+        // Row 1: [Before, After, PNG (S), HTML (E), Theme (if it fits)]; Row 2: [-, ±tol, +]
+        let mut r1 = vec![items[0].clone(), items[1].clone(), items[5].clone(), items[6].clone()];
+        if items.len() >= 8 {
             let mut with_theme = r1.clone();
-            with_theme.push(items[6].clone());
+            with_theme.push(items[7].clone());
             if row_w(&with_theme) <= avail {
                 r1 = with_theme;
             }
@@ -1158,6 +1294,11 @@ fn paint_3d_defect_callout(
     if px < sc(8) || py < sc(8) || px >= wi - sc(8) || py >= hi - sc(8) {
         return;
     }
+    // Never paint a 3D defect marker or floating callout on top of an occupied HUD panel
+    // (for example on compact 1280x800 @ 2.0x Shop Floor displays before Focus Worst centers it).
+    if occupied.iter().any(|o| o.contains(px, py)) {
+        return;
+    }
 
     let is_focused = focused_idx.is_some();
     let dev_mm = dev_m * 1.0e3;
@@ -1206,31 +1347,34 @@ fn paint_3d_defect_callout(
         }
     }
 
-    // Score 4 quadrant offsets: prefer in-bounds + zero HUD overlap + zero other-defect overlap!
+    // Score candidate offsets: require in-bounds + zero HUD overlap, preferring zero other-defect overlap!
     let candidates = [
         (px + sc(26), py - sc(46)),
         (px - tag_w - sc(26), py - sc(46)),
         (px + sc(26), py + sc(24)),
         (px - tag_w - sc(26), py + sc(24)),
+        (px + sc(30), py - tag_h / 2),
+        (px + sc(18), py + sc(48)),
     ];
-    let mut best_rect = Rect::new(
-        (px + sc(26)).clamp(sc(10), (wi - tag_w - sc(10)).max(sc(10))),
-        (py - sc(46)).clamp(sc(10), (hi - tag_h - sc(50)).max(sc(10))),
-        tag_w,
-        tag_h,
-    );
+    let mut best_rect: Option<Rect> = None;
     let mut best_penalty = i32::MAX;
     for (cx, cy) in candidates {
         let r = Rect::new(cx, cy, tag_w, tag_h);
         let in_bounds = r.x >= sc(10) && r.y >= sc(10) && r.x + r.w <= wi - sc(10) && r.y + r.h <= hi - sc(56);
         let hud_hits = occupied.iter().filter(|o| o.intersects(&r)).count() as i32;
+        if !in_bounds || hud_hits > 0 {
+            continue;
+        }
         let fail_hits = other_fail_rects.iter().filter(|o| o.intersects(&r)).count() as i32;
-        let pen = if in_bounds { 0 } else { 100 } + hud_hits * 20 + fail_hits * 5;
+        let pen = fail_hits * 5;
         if pen < best_penalty {
             best_penalty = pen;
-            best_rect = r;
+            best_rect = Some(r);
         }
     }
+    let Some(best_rect) = best_rect else {
+        return;
+    };
 
     let anchor_x = if best_rect.x >= px { best_rect.x } else { best_rect.x + best_rect.w };
     let anchor_y = best_rect.y + best_rect.h / 2;
@@ -1367,7 +1511,7 @@ fn paint_help_modal(
         ("Compare: W Focus Worst  ·  N / Shift+N Next/Prev Out  ·  A / B Align toggle", false),
         ("Tolerance: , Tighter  ·  . Looser  ·  Enter Primary action  ·  X Swap files", false),
         ("Section: [ / ] Z-clip slice  ·  \\ Clear clip  ·  O Shading  ·  T Cycle theme", false),
-        ("Export & Files: S Save PNG  ·  I Inspect View-Only  ·  Drop 1 or 2 files", false),
+        ("Export & Files: S Save PNG  ·  E Share 3D HTML  ·  I Inspect  ·  Drop 1 or 2 files", false),
         ("Esc Close help / cancel confirm / clear focus  ·  Ctrl+Q Quit", false),
     ];
     let box_w = sc(608).min(w - sc(32)).max(sc(260));

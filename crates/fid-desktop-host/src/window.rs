@@ -15,18 +15,20 @@
 #![forbid(unsafe_code)]
 
 use crate::compare::{
-    assign_compare_roles, build_stepped_housing_sample, compare_scan_to_cad, file_needs_unit_confirm,
-    is_clipped_by_planes, step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareStage,
-    ComparisonSummary, ScanComparison, DEFAULT_TOL_UM,
+    assign_compare_roles, build_stepped_housing_sample, compare_scan_to_cad_with_options, file_needs_unit_confirm,
+    is_clipped_by_planes, step_tolerance_um, suggest_matching_units, unit_to_metres, validate_tol_um, CompareOptions,
+    CompareStage, ComparisonSummary, ScanComparison, DEFAULT_TOL_UM,
 };
 use crate::error::DesktopError;
 use crate::hud::{
-    paint_championship_hud, pick_compare_point, HudClickAction, HudHitbox, HudRenderInput, PendingUnitsView, Rect,
+    paint_championship_hud_from_raw, pick_compare_point, HudClickAction, HudHitbox, HudRenderInput, PendingUnitsView,
+    Rect,
 };
 use crate::ingest::{
     import_geometry_bytes_with_explicit_unit, read_regular_bounded, GeometryFormat, ImportedGeometry, MAX_IMPORT_BYTES,
 };
 use crate::session::DesktopSession;
+use crate::share_html::{build_comparison_share_html, build_single_share_html};
 use crate::viewport::{encode_rgba_png, write_regular_file, LiveFrame, ViewPreset};
 use fid_canon::digest_bytes;
 use fid_capture::rec::policy::MediaKind;
@@ -50,9 +52,14 @@ pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
 pub struct WindowConfig {
     pub input_path: Option<PathBuf>,
     pub scan_path: Option<PathBuf>,
-    /// When `true` (e.g. CLI `--input` / `--scan`), strictly preserve `input_path` as CAD and
-    /// `scan_path` as Scan instead of auto-swapping by triangle count heuristics.
+    /// When `true` (explicit CLI `--input` / `--scan`), strictly preserve `input_path` as CAD and
+    /// `scan_path` as Scan without auto-swapping.
     pub explicit_roles: bool,
+    /// When `true` (two positional CLI paths `<a1> <a2>`), preserve `<cad> <scan>` order for
+    /// mesh+mesh pairs while still auto-assigning a single mesh over a point cloud (e.g. OS icon drop).
+    pub positional_pair: bool,
+    /// Explicitly permits comparing a local scan patch >10× smaller than the CAD assembly.
+    pub allow_partial_scale: bool,
     pub unit: Option<LengthUnit>,
     pub cad_unit: Option<LengthUnit>,
     pub scan_unit: Option<LengthUnit>,
@@ -75,6 +82,8 @@ impl Default for WindowConfig {
             input_path: None,
             scan_path: None,
             explicit_roles: false,
+            positional_pair: false,
+            allow_partial_scale: false,
             unit: None,
             cad_unit: None,
             scan_unit: None,
@@ -317,6 +326,9 @@ pub enum WindowAction {
     CaptureScreenshot {
         out_path: Option<PathBuf>,
     },
+    ExportShareHtml {
+        out_path: Option<PathBuf>,
+    },
     LoadFile {
         path: PathBuf,
         unit: Option<LengthUnit>,
@@ -341,7 +353,9 @@ pub enum WindowAction {
     SetPendingScanUnit(LengthUnit),
     SwapPendingRoles,
     ConfirmPendingCompare,
+    ConfirmPartialScan,
     CancelPending,
+    SetInteracting(bool),
     PrimaryAction,
     HoverMove {
         x: f64,
@@ -386,15 +400,23 @@ impl PendingCompare {
     fn to_view(&self) -> PendingUnitsView {
         let cs_mm = unit_to_metres(self.cad_unit) * 1000.0;
         let ss_mm = unit_to_metres(self.scan_unit) * 1000.0;
+        let cad_dims_mm = [self.cad_raw_dims[0] * cs_mm, self.cad_raw_dims[1] * cs_mm, self.cad_raw_dims[2] * cs_mm];
+        let scan_dims_mm =
+            [self.scan_raw_dims[0] * ss_mm, self.scan_raw_dims[1] * ss_mm, self.scan_raw_dims[2] * ss_mm];
+        let cad_diag = cad_dims_mm[0].hypot(cad_dims_mm[1]).hypot(cad_dims_mm[2]);
+        let scan_diag = scan_dims_mm[0].hypot(scan_dims_mm[1]).hypot(scan_dims_mm[2]);
+        let partial_scale_offered =
+            cad_diag.is_finite() && scan_diag.is_finite() && scan_diag > 1e-9 && cad_diag > scan_diag * 10.0;
         PendingUnitsView {
             cad_label: self.cad_label.clone(),
             scan_label: self.scan_label.clone(),
-            cad_dims_mm: [self.cad_raw_dims[0] * cs_mm, self.cad_raw_dims[1] * cs_mm, self.cad_raw_dims[2] * cs_mm],
-            scan_dims_mm: [self.scan_raw_dims[0] * ss_mm, self.scan_raw_dims[1] * ss_mm, self.scan_raw_dims[2] * ss_mm],
+            cad_dims_mm,
+            scan_dims_mm,
             cad_declared: self.cad_declared,
             scan_declared: self.scan_declared,
             cad_unit: self.cad_unit,
             scan_unit: self.scan_unit,
+            partial_scale_offered,
         }
     }
 }
@@ -424,7 +446,7 @@ enum StudioMode {
 }
 
 /// Parameters handed off to a background comparison worker thread.
-pub type CompareWorkerJob = (u64, PathBuf, Vec<u8>, LengthUnit, PathBuf, Vec<u8>, LengthUnit);
+pub type CompareWorkerJob = (u64, PathBuf, Vec<u8>, LengthUnit, PathBuf, Vec<u8>, LengthUnit, CompareOptions);
 
 /// Result returned from a background comparison worker thread.
 #[derive(Debug)]
@@ -463,6 +485,8 @@ pub struct WindowSmokeReport {
     pub render_info_recorded: bool,
     pub screenshot_path: PathBuf,
     pub screenshot_digest: Digest,
+    pub html_path: Option<PathBuf>,
+    pub html_digest: Option<Digest>,
     pub width: u32,
     pub height: u32,
     pub comparison_active: bool,
@@ -495,15 +519,19 @@ pub struct WindowSessionState {
     error_banner: Option<String>,
     last_backend: String,
     cached_raw_rgba: Vec<[u8; 4]>,
+    cached_raw_dims: (u32, u32),
     last_rgba: Vec<[u8; 4]>,
     last_raw_frame: Option<LiveFrame>,
     last_hitboxes: Vec<HudHitbox>,
     last_occupied: Vec<Rect>,
+    compute_frame_metrics: bool,
+    interacting: bool,
     scene_dirty: bool,
     hud_dirty: bool,
     worker_gen: u64,
     frames_presented: u64,
     screenshots_saved: u64,
+    html_exports_saved: u64,
 }
 
 impl WindowSessionState {
@@ -526,6 +554,16 @@ impl WindowSessionState {
                 let g2 = import_geometry_bytes_with_explicit_unit(&l2, p2, &b2, None)?;
                 let (cad_p, cad_b, cad_g, scan_p, scan_b, scan_g) = if cfg.explicit_roles {
                     (p1, b1, g1, p2, b2, g2)
+                } else if cfg.positional_pair {
+                    let g1_mesh = !g1.triangles_m.is_empty();
+                    let g2_mesh = !g2.triangles_m.is_empty();
+                    if g2_mesh && !g1_mesh && !g1.points_m.is_empty() {
+                        // Unambiguous mesh + cloud OS icon drop `[scan.xyz, cad.stl]`: mesh is CAD.
+                        (p2, b2, g2, p1, b1, g1)
+                    } else {
+                        // Two meshes or mesh-first: preserve documented positional `<cad> <scan>` order!
+                        (p1, b1, g1, p2, b2, g2)
+                    }
                 } else {
                     let (cad_i, _scan_i) = assign_compare_roles(&g1, &g2)?;
                     if cad_i == 0 {
@@ -593,7 +631,14 @@ impl WindowSessionState {
                         &pending.scan_bytes,
                         Some(pending.scan_unit),
                     )?;
-                    let cmp = compare_scan_to_cad(&cad_final, pending.cad_unit, &scan_final, pending.scan_unit, false)?;
+                    let cmp = compare_scan_to_cad_with_options(
+                        &cad_final,
+                        pending.cad_unit,
+                        &scan_final,
+                        pending.scan_unit,
+                        false,
+                        CompareOptions { allow_partial_scale: cfg.allow_partial_scale },
+                    )?;
                     let cam = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, cfg.preset);
                     (
                         StudioMode::Compared {
@@ -677,15 +722,19 @@ impl WindowSessionState {
             error_banner: None,
             last_backend: String::from("pending"),
             cached_raw_rgba: Vec::new(),
+            cached_raw_dims: (0, 0),
             last_rgba: Vec::new(),
             last_raw_frame: None,
             last_hitboxes: Vec::new(),
             last_occupied: Vec::new(),
+            compute_frame_metrics: false,
+            interacting: false,
             scene_dirty: true,
             hud_dirty: true,
             worker_gen: 0,
             frames_presented: 0,
             screenshots_saved: 0,
+            html_exports_saved: 0,
         })
     }
 
@@ -760,6 +809,20 @@ impl WindowSessionState {
         self.scale_factor
     }
 
+    /// Controls whether each 3D frame computes pixel SHA-256 & coverage metrics (enabled for
+    /// headless smoke verification; disabled during interactive live loops for 60-120 FPS speed).
+    pub fn set_compute_frame_metrics(&mut self, enabled: bool) {
+        self.compute_frame_metrics = enabled;
+    }
+
+    pub const fn is_interacting(&self) -> bool {
+        self.interacting
+    }
+
+    pub const fn last_raw_dims(&self) -> (u32, u32) {
+        self.cached_raw_dims
+    }
+
     fn cancel_pending_worker(&mut self) {
         self.worker_gen = self.worker_gen.wrapping_add(1);
     }
@@ -810,8 +873,12 @@ impl WindowSessionState {
     }
 
     /// Prepares a background worker job (increments generation & switches to `Working` if confirming).
-    /// Returns `(generation, cad_path, cad_bytes, cad_unit, scan_path, scan_bytes, scan_unit)`.
     pub fn take_pending_compare_job(&mut self) -> Option<CompareWorkerJob> {
+        self.take_pending_compare_job_with_options(CompareOptions::default())
+    }
+
+    /// Prepares a background worker job with explicit [`CompareOptions`].
+    pub fn take_pending_compare_job_with_options(&mut self, opts: CompareOptions) -> Option<CompareWorkerJob> {
         let StudioMode::ConfirmUnits { pending, return_mode, return_geometry } = self.mode.clone() else {
             return None;
         };
@@ -825,6 +892,7 @@ impl WindowSessionState {
             pending.scan_path.clone(),
             pending.scan_bytes.clone(),
             pending.scan_unit,
+            opts,
         );
         let lbl = format!("{} vs {}", pending.cad_label, pending.scan_label);
         self.mode = StudioMode::Working { label: lbl, pending, return_mode, return_geometry };
@@ -1029,10 +1097,21 @@ impl WindowSessionState {
                     None
                 };
                 if let Some((idx, disp, normal)) = target {
+                    // If an active section plane hides the worst defect, clear it automatically
+                    // so `W` ALWAYS flies straight to a visible worst-point marker!
+                    let mut cleared_clip = false;
+                    if self.camera.z_clip_frac < 0.999 {
+                        let view = self.camera.to_view_state(self.width, self.height);
+                        if is_clipped_by_planes(disp, &view.clips) {
+                            self.camera.z_clip_frac = 1.0;
+                            cleared_clip = true;
+                        }
+                    }
                     self.defect_cursor = 0;
                     self.focused_point_idx = Some(idx);
                     self.hovered_point_idx = None;
-                    self.toast_text = None;
+                    self.toast_text =
+                        if cleared_clip { Some("Cleared section clip to show worst point".to_string()) } else { None };
                     self.camera.focus_point(disp, normal);
                     self.scene_dirty = true;
                 }
@@ -1155,45 +1234,17 @@ impl WindowSessionState {
                 }
             }
             WindowAction::ConfirmPendingCompare => {
-                if let StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry } = self.mode.clone() {
-                    self.cancel_pending_worker();
-                    let res = (|| -> Result<ScanComparison, DesktopError> {
-                        let cad_g = import_geometry_bytes_with_explicit_unit(
-                            &p.cad_label,
-                            &p.cad_path,
-                            &p.cad_bytes,
-                            Some(p.cad_unit),
-                        )?;
-                        let scan_g = import_geometry_bytes_with_explicit_unit(
-                            &p.scan_label,
-                            &p.scan_path,
-                            &p.scan_bytes,
-                            Some(p.scan_unit),
-                        )?;
-                        compare_scan_to_cad(&cad_g, p.cad_unit, &scan_g, p.scan_unit, false)
-                    })();
-                    match res {
-                        Ok(cmp) => {
-                            self.camera = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, ViewPreset::Iso);
-                            self.mode = StudioMode::Compared {
-                                comparison: Box::new(cmp),
-                                cad_path: Some(p.cad_path),
-                                stage: CompareStage::After,
-                            };
-                            self.focused_point_idx = None;
-                            self.hovered_point_idx = None;
-                            self.defect_cursor = 0;
-                            self.error_banner = None;
-                            self.toast_text = None;
-                            self.status_line.clear();
-                            self.scene_dirty = true;
-                        }
-                        Err(err) => {
-                            self.mode = StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry };
-                            self.error_banner = Some(err.to_string());
-                            self.hud_dirty = true;
-                            return Err(err);
-                        }
+                return self.confirm_pending_compare_with_options(CompareOptions::default());
+            }
+            WindowAction::ConfirmPartialScan => {
+                return self.confirm_pending_compare_with_options(CompareOptions { allow_partial_scale: true });
+            }
+            WindowAction::SetInteracting(active) => {
+                if self.interacting != active {
+                    self.interacting = active;
+                    // On drag release (`false`), re-render at full native resolution + full OKLab SSAO!
+                    if !active && self.cached_raw_dims != (self.width, self.height) {
+                        self.scene_dirty = true;
                     }
                 }
             }
@@ -1340,6 +1391,40 @@ impl WindowSessionState {
                     }
                 }
             }
+            WindowAction::ExportShareHtml { out_path } => {
+                // Fail-closed capture policy parity: machines forbidding screenshots also forbid 3D HTML export.
+                self.session.check_capture_allowed(MediaKind::Screenshot)?;
+                let share = match &self.mode {
+                    StudioMode::Compared { comparison, stage, .. } => {
+                        let sum = comparison.summarize(*stage, self.tol_um);
+                        build_comparison_share_html(comparison, &sum, &self.camera)
+                    }
+                    _ => {
+                        let insp_txt = self.session.last_inspection().map(|insp| {
+                            let total = insp.characteristics.len();
+                            let pass = insp
+                                .characteristics
+                                .iter()
+                                .filter(|c| matches!(c.outcome, fid_kdec::Outcome::Conforms))
+                                .count();
+                            format!("{pass}/{total} characteristics conform")
+                        });
+                        build_single_share_html(self.session.geometry(), &self.camera, insp_txt.as_deref())
+                    }
+                };
+                let path = match out_path {
+                    Some(p) => p,
+                    None => self.next_non_overwriting_path("html"),
+                };
+                write_regular_file(&path, share.html.as_bytes())?;
+                self.html_exports_saved = self.html_exports_saved.saturating_add(1);
+                let kb = (share.html.len() / 1024).max(1);
+                let msg = format!("Saved 3D HTML ({kb} KB): {}", path.display());
+                self.status_line = msg.clone();
+                self.toast_text = Some(msg);
+                self.hud_dirty = true;
+                return Ok(Some(path));
+            }
             WindowAction::LoadFile { path, unit } => {
                 // Transactional: read and parse BEFORE cancelling any active comparison worker,
                 // and preserve exact `applied_unit` (even for magic-byte files with non-standard extensions).
@@ -1406,11 +1491,13 @@ impl WindowSessionState {
             HudClickAction::CycleTheme => self.apply_action(WindowAction::CycleTheme),
             HudClickAction::ToggleHelp => self.apply_action(WindowAction::ToggleHelp),
             HudClickAction::CaptureScreenshot => self.apply_action(WindowAction::CaptureScreenshot { out_path: None }),
+            HudClickAction::ExportShareHtml => self.apply_action(WindowAction::ExportShareHtml { out_path: None }),
             HudClickAction::RunInspection => self.apply_action(WindowAction::RunInspection),
             HudClickAction::SetPendingCadUnit(u) => self.apply_action(WindowAction::SetPendingCadUnit(u)),
             HudClickAction::SetPendingScanUnit(u) => self.apply_action(WindowAction::SetPendingScanUnit(u)),
             HudClickAction::SwapPendingRoles => self.apply_action(WindowAction::SwapPendingRoles),
             HudClickAction::ConfirmPendingCompare => self.apply_action(WindowAction::ConfirmPendingCompare),
+            HudClickAction::ConfirmPartialScan => self.apply_action(WindowAction::ConfirmPartialScan),
             HudClickAction::CancelPending => self.apply_action(WindowAction::CancelPending),
         }
     }
@@ -1554,7 +1641,14 @@ impl WindowSessionState {
             &pending.scan_bytes,
             Some(pending.scan_unit),
         )?;
-        let cmp = compare_scan_to_cad(&cad_final, pending.cad_unit, &scan_final, pending.scan_unit, false)?;
+        let cmp = compare_scan_to_cad_with_options(
+            &cad_final,
+            pending.cad_unit,
+            &scan_final,
+            pending.scan_unit,
+            false,
+            CompareOptions::default(),
+        )?;
         self.cancel_pending_worker();
         self.camera = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, ViewPreset::Iso);
         self.mode = StudioMode::Compared {
@@ -1572,7 +1666,56 @@ impl WindowSessionState {
         Ok(())
     }
 
+    fn confirm_pending_compare_with_options(&mut self, opts: CompareOptions) -> Result<Option<PathBuf>, DesktopError> {
+        if let StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry } = self.mode.clone() {
+            self.cancel_pending_worker();
+            let res = (|| -> Result<ScanComparison, DesktopError> {
+                let cad_g = import_geometry_bytes_with_explicit_unit(
+                    &p.cad_label,
+                    &p.cad_path,
+                    &p.cad_bytes,
+                    Some(p.cad_unit),
+                )?;
+                let scan_g = import_geometry_bytes_with_explicit_unit(
+                    &p.scan_label,
+                    &p.scan_path,
+                    &p.scan_bytes,
+                    Some(p.scan_unit),
+                )?;
+                compare_scan_to_cad_with_options(&cad_g, p.cad_unit, &scan_g, p.scan_unit, false, opts)
+            })();
+            match res {
+                Ok(cmp) => {
+                    self.camera = OrbitCamera::from_bounds(cmp.bbox_min, cmp.bbox_max, ViewPreset::Iso);
+                    self.mode = StudioMode::Compared {
+                        comparison: Box::new(cmp),
+                        cad_path: Some(p.cad_path),
+                        stage: CompareStage::After,
+                    };
+                    self.focused_point_idx = None;
+                    self.hovered_point_idx = None;
+                    self.defect_cursor = 0;
+                    self.error_banner = None;
+                    self.toast_text = None;
+                    self.status_line.clear();
+                    self.scene_dirty = true;
+                }
+                Err(err) => {
+                    self.mode = StudioMode::ConfirmUnits { pending: p, return_mode, return_geometry };
+                    self.error_banner = Some(err.to_string());
+                    self.hud_dirty = true;
+                    return Err(err);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn next_non_overwriting_png_path(&self) -> PathBuf {
+        self.next_non_overwriting_path("png")
+    }
+
+    fn next_non_overwriting_path(&self, ext: &str) -> PathBuf {
         let (raw_label, verdict_slug) = match &self.mode {
             StudioMode::Compared { comparison, stage, .. } => {
                 let sum = comparison.summarize(*stage, self.tol_um);
@@ -1586,41 +1729,70 @@ impl WindowSessionState {
             .take(36)
             .collect();
         for idx in 1..=9999u32 {
-            let cand = self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{verdict_slug}-{idx:03}.png"));
+            let cand = self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{verdict_slug}-{idx:03}.{ext}"));
             if !cand.exists() {
                 return cand;
             }
         }
-        self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{verdict_slug}-9999.png"))
+        self.screenshot_dir.join(format!("metrologymaven-{safe_label}-{verdict_slug}-9999.{ext}"))
     }
 
-    /// Renders the 3D scene (ONLY when `scene_dirty`!) and composites the Championship Geist HUD
-    /// into `self.last_rgba` (`hud_dirty` alone incurs zero 3D GPU passes).
+    /// Renders the 3D scene (ONLY when `scene_dirty`!) directly into reused `cached_raw_rgba`
+    /// and fused-composites the Championship Geist HUD into reused `last_rgba` (zero per-frame
+    /// 16 MB clones; `hud_dirty` alone incurs zero 3D GPU passes; HiDPI active drag uses fast
+    /// half-resolution 3D with full native 2× HUD and snaps to full-res + SSAO on release).
     pub fn render_composited_frame(&mut self) -> Result<&[[u8; 4]], DesktopError> {
-        let view = self.camera.to_view_state(self.width, self.height);
-        let expected_len = (self.width as usize).saturating_mul(self.height as usize);
-        if self.scene_dirty || self.cached_raw_rgba.len() != expected_len {
-            let ui_scale = if self.scale_factor >= 1.5 { 2u16 } else { 1u16 };
+        let full_pixels = u64::from(self.width).saturating_mul(u64::from(self.height));
+        let fast_drag = self.interacting && !self.compute_frame_metrics && full_pixels > 1_200_000;
+        let render_w = if fast_drag { (self.width / 2).max(MIN_WINDOW_DIM) } else { self.width };
+        let render_h = if fast_drag { (self.height / 2).max(MIN_WINDOW_DIM) } else { self.height };
+        let render_ssao = self.ssao && !fast_drag;
+        let hud_view = self.camera.to_view_state(self.width, self.height);
+        let expected_raw_len = (render_w as usize).saturating_mul(render_h as usize);
+
+        if self.scene_dirty
+            || self.cached_raw_dims != (render_w, render_h)
+            || self.cached_raw_rgba.len() != expected_raw_len
+        {
+            let render_view = if render_w == self.width && render_h == self.height {
+                hud_view.clone()
+            } else {
+                self.camera.to_view_state(render_w, render_h)
+            };
+            let ui_scale = if fast_drag {
+                1u16
+            } else if self.scale_factor >= 1.5 {
+                2u16
+            } else {
+                1u16
+            };
             let live = match &self.mode {
-                StudioMode::Compared { comparison, stage, .. } => self.session.render_comparison_view(
+                StudioMode::Compared { comparison, stage, .. } => self.session.render_comparison_view_into(
                     comparison,
                     *stage,
                     self.tol_um,
                     ui_scale,
-                    &view,
-                    self.ssao,
+                    &render_view,
+                    render_ssao,
                     self.force_software,
+                    self.compute_frame_metrics,
+                    &mut self.cached_raw_rgba,
                 )?,
-                _ => self.session.render_3d_view(&view, self.ssao, self.force_software)?,
+                _ => self.session.render_3d_view_into(
+                    &render_view,
+                    render_ssao,
+                    self.force_software,
+                    self.compute_frame_metrics,
+                    &mut self.cached_raw_rgba,
+                )?,
             };
             self.last_backend = live.backend.clone();
-            self.cached_raw_rgba = live.rgba.clone();
+            self.cached_raw_dims = (render_w, render_h);
             self.last_raw_frame = Some(live);
             self.scene_dirty = false;
             self.hud_dirty = true;
         }
 
-        let mut rgba = self.cached_raw_rgba.clone();
         let elapsed_ms = self.last_raw_frame.as_ref().map_or(0.0, |f| f.elapsed_ms);
 
         let g = self.session.geometry();
@@ -1639,7 +1811,12 @@ impl WindowSessionState {
             (badge, format!("{pass}/{total} characteristics conform"), insp.overall_conforms)
         });
 
-        let summary_opt = self.active_comparison().map(|(cmp, st)| (cmp, cmp.summarize(st, self.tol_um)));
+        let summary_opt = match &self.mode {
+            StudioMode::Compared { comparison, stage, .. } => {
+                Some((comparison.as_ref(), comparison.summarize(*stage, self.tol_um)))
+            }
+            _ => None,
+        };
         let pending_view = match &self.mode {
             StudioMode::ConfirmUnits { pending, .. } => Some(pending.to_view()),
             _ => None,
@@ -1654,7 +1831,7 @@ impl WindowSessionState {
             scale_factor: self.scale_factor,
             width: self.width,
             height: self.height,
-            view: &view,
+            view: &hud_view,
             backend_label: &self.last_backend,
             elapsed_ms,
             part_title: &g.label,
@@ -1673,10 +1850,14 @@ impl WindowSessionState {
             cursor_px: self.cursor_px,
         };
 
-        let hud_out = paint_championship_hud(&mut rgba, &hud_input);
+        let hud_out = paint_championship_hud_from_raw(
+            &self.cached_raw_rgba,
+            self.cached_raw_dims,
+            &mut self.last_rgba,
+            &hud_input,
+        );
         self.last_hitboxes = hud_out.hitboxes;
         self.last_occupied = hud_out.occupied;
-        self.last_rgba = rgba;
         self.hud_dirty = false;
         self.frames_presented = self.frames_presented.saturating_add(1);
         Ok(&self.last_rgba)
@@ -1704,7 +1885,18 @@ impl WindowSessionState {
 /// renders initial frame -> orbits camera -> zooms -> switches preset -> runs inspection ->
 /// saves a `fid-capture`-policy-checked Championship HUD PNG to `out_png`.
 pub fn run_headless_window_smoke(cfg: WindowConfig, out_png: &Path) -> Result<WindowSmokeReport, DesktopError> {
+    run_headless_window_smoke_with_html(cfg, out_png, None)
+}
+
+/// Same as [`run_headless_window_smoke`], optionally also exporting a standalone offline
+/// interactive 3D HTML report to `out_html`.
+pub fn run_headless_window_smoke_with_html(
+    cfg: WindowConfig,
+    out_png: &Path,
+    out_html: Option<&Path>,
+) -> Result<WindowSmokeReport, DesktopError> {
     let mut state = WindowSessionState::new(cfg)?;
+    state.set_compute_frame_metrics(true);
     state.render_composited_frame()?;
     let initial = state
         .last_raw_frame()
@@ -1729,6 +1921,16 @@ pub fn run_headless_window_smoke(cfg: WindowConfig, out_png: &Path) -> Result<Wi
         .ok_or_else(|| DesktopError::Capture("screenshot path not returned".to_string()))?;
     let png_bytes = std::fs::read(&saved)?;
     let screenshot_digest = Digest::from_bytes(digest_bytes(&png_bytes).0);
+
+    let (html_path, html_digest) = if let Some(hp) = out_html {
+        let saved_html = state
+            .apply_action(WindowAction::ExportShareHtml { out_path: Some(hp.to_path_buf()) })?
+            .ok_or_else(|| DesktopError::Capture("HTML share path not returned".to_string()))?;
+        let hbytes = std::fs::read(&saved_html)?;
+        (Some(saved_html), Some(Digest::from_bytes(digest_bytes(&hbytes).0)))
+    } else {
+        (None, None)
+    };
 
     let (
         geometry_label,
@@ -1783,6 +1985,8 @@ pub fn run_headless_window_smoke(cfg: WindowConfig, out_png: &Path) -> Result<Wi
         render_info_recorded: state.session().render_info().is_some(),
         screenshot_path: saved,
         screenshot_digest,
+        html_path,
+        html_digest,
         width: state.width,
         height: state.height,
         comparison_active,
@@ -1919,8 +2123,9 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
             }
         }
 
-        fn spawn_pending_compare(&mut self) {
-            let Some((job_gen, cad_p, cad_b, cad_u, scan_p, scan_b, scan_u)) = self.state.take_pending_compare_job()
+        fn spawn_pending_compare(&mut self, opts: CompareOptions) {
+            let Some((job_gen, cad_p, cad_b, cad_u, scan_p, scan_b, scan_u, cmp_opts)) =
+                self.state.take_pending_compare_job_with_options(opts)
             else {
                 return;
             };
@@ -1931,7 +2136,7 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                     let scan_l = file_label(&scan_p);
                     let cad_g = import_geometry_bytes_with_explicit_unit(&cad_l, &cad_p, &cad_b, Some(cad_u))?;
                     let scan_g = import_geometry_bytes_with_explicit_unit(&scan_l, &scan_p, &scan_b, Some(scan_u))?;
-                    compare_scan_to_cad(&cad_g, cad_u, &scan_g, scan_u, false)
+                    compare_scan_to_cad_with_options(&cad_g, cad_u, &scan_g, scan_u, false, cmp_opts)
                 })();
                 let _ = proxy.send_event(WorkerCompletion {
                     generation: job_gen,
@@ -1946,10 +2151,14 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
         }
 
         fn dispatch(&mut self, action: WindowAction) {
+            if matches!(action, WindowAction::ConfirmPartialScan) {
+                self.spawn_pending_compare(CompareOptions { allow_partial_scale: true });
+                return;
+            }
             let run_async = matches!(action, WindowAction::ConfirmPendingCompare)
                 || (matches!(action, WindowAction::PrimaryAction) && self.state.is_confirming_units());
             if run_async {
-                self.spawn_pending_compare();
+                self.spawn_pending_compare(CompareOptions::default());
                 return;
             }
             if let Err(err) = self.state.apply_action(action) {
@@ -2070,26 +2279,41 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                                 if !self.drag_moved
                                     && let Some((cx, cy)) = self.last_cursor
                                 {
-                                    let on_confirm = self.state.is_confirming_units()
-                                        && self.state.last_hitboxes().iter().any(|h| {
-                                            h.rect.contains(cx.round() as i32, cy.round() as i32)
-                                                && h.action == HudClickAction::ConfirmPendingCompare
-                                        });
-                                    if on_confirm {
-                                        self.spawn_pending_compare();
-                                    } else {
-                                        self.dispatch(WindowAction::ClickAt { x: cx, y: cy });
+                                    let hit_opt = self
+                                        .state
+                                        .last_hitboxes()
+                                        .iter()
+                                        .find(|h| h.rect.contains(cx.round() as i32, cy.round() as i32));
+                                    match hit_opt.map(|h| &h.action) {
+                                        Some(HudClickAction::ConfirmPendingCompare)
+                                            if self.state.is_confirming_units() =>
+                                        {
+                                            self.spawn_pending_compare(CompareOptions::default());
+                                        }
+                                        Some(HudClickAction::ConfirmPartialScan)
+                                            if self.state.is_confirming_units() =>
+                                        {
+                                            self.spawn_pending_compare(CompareOptions { allow_partial_scale: true });
+                                        }
+                                        _ => self.dispatch(WindowAction::ClickAt { x: cx, y: cy }),
                                     }
                                 }
+                                let was_dragging = self.left_down;
                                 self.left_down = false;
                                 self.press_pos = None;
                                 self.drag_moved = false;
+                                if was_dragging && !self.right_or_mid_down {
+                                    self.dispatch(WindowAction::SetInteracting(false));
+                                }
                             }
                         }
                         MouseButton::Right | MouseButton::Middle => {
                             self.right_or_mid_down = pressed;
                             if !pressed {
                                 self.drag_moved = false;
+                                if !self.left_down {
+                                    self.dispatch(WindowAction::SetInteracting(false));
+                                }
                             }
                         }
                         _ => {}
@@ -2106,8 +2330,14 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                         let dx = cur.0 - lx;
                         let dy = cur.1 - ly;
                         if self.right_or_mid_down || (self.left_down && self.shift_held) {
+                            if !self.state.is_interacting() {
+                                self.dispatch(WindowAction::SetInteracting(true));
+                            }
                             self.dispatch(WindowAction::PanDrag { dx, dy });
                         } else if self.left_down {
+                            if !self.state.is_interacting() {
+                                self.dispatch(WindowAction::SetInteracting(true));
+                            }
                             self.dispatch(WindowAction::OrbitDrag { dx, dy });
                         } else {
                             self.dispatch(WindowAction::HoverMove { x: cur.0, y: cur.1 });
@@ -2160,6 +2390,7 @@ pub fn run_native_window(cfg: WindowConfig) -> Result<WindowRunSummary, DesktopE
                             "t" if !event.repeat => self.dispatch(WindowAction::CycleTheme),
                             "i" if !event.repeat => self.dispatch(WindowAction::RunInspection),
                             "s" if !event.repeat => self.dispatch(WindowAction::CaptureScreenshot { out_path: None }),
+                            "e" if !event.repeat => self.dispatch(WindowAction::ExportShareHtml { out_path: None }),
                             "[" => self.dispatch(WindowAction::AdjustZClip { delta: -0.05 }),
                             "]" => self.dispatch(WindowAction::AdjustZClip { delta: 0.05 }),
                             "\\" => self.dispatch(WindowAction::ClearZClip),

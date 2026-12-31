@@ -7,7 +7,7 @@ use crate::error::DesktopError;
 use crate::ingest::{read_regular_bounded, MAX_IMPORT_BYTES};
 use crate::session::{verify_package_bytes, DesktopSession};
 use crate::viewport::{write_regular_file, ViewPreset, ViewportRenderConfig};
-use crate::window::{run_headless_window_smoke, run_native_window, WindowConfig};
+use crate::window::{run_headless_window_smoke_with_html, run_native_window, WindowConfig};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_capture::rec::policy::MediaKind;
 use fid_geo_frame::LengthUnit;
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 const USAGE: &str = "\
 Metrology Maven Native Desktop Studio (fid-desktop, D-070 / D-073 Wave 3)
 usage:
-  fid-desktop [open] [<cad> [<scan>] | --input <path> | --demo | --sample housing|bracket] [--unit m|mm|in] [--cad-unit m|mm|in] [--scan-unit m|mm|in] [--tol-um <1..5000> | --tol <0.001..5>] [--theme light|dark|hc|floor] [--scale 100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--software] [--out-dir <dir>] [--headless-smoke --out <file.png>] [--json]
+  fid-desktop [open] [<cad> [<scan>] | --input <path> | --demo | --sample housing|bracket] [--unit m|mm|in] [--cad-unit m|mm|in] [--scan-unit m|mm|in] [--allow-partial-scale] [--tol-um <1..5000> | --tol <0.001..5>] [--theme light|dark|hc|floor] [--scale 100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--software] [--out-dir <dir>] [--headless-smoke --out <file.png> [--out-html <file.html>]] [--json]
   fid-desktop <path1> [<path2>]  (shorthand for open / 2-file compare)
   fid-desktop info [--json]
   fid-desktop inspect [--input <path> | --demo] --out <dir> [--unit m|mm|in] [--theme light|dark|hc|floor] [--scale 75|100|125|150|175|200] [--view iso|top|front|side] [--size WxH] [--ssao on|off] [--json]
@@ -100,8 +100,10 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
     let mut cfg = WindowConfig::default();
     let mut headless_smoke = false;
     let mut out_png: Option<PathBuf> = None;
+    let mut out_html: Option<PathBuf> = None;
     let mut json = false;
     let mut explicit_demo_or_sample = false;
+    let mut positional_count = 0usize;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -200,6 +202,10 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
                 cfg.screenshot_dir = PathBuf::from(next_arg(args, i, "--out-dir")?);
                 i += 2;
             }
+            "--allow-partial-scale" => {
+                cfg.allow_partial_scale = true;
+                i += 1;
+            }
             "--headless-smoke" => {
                 headless_smoke = true;
                 i += 1;
@@ -208,16 +214,22 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
                 out_png = Some(PathBuf::from(next_arg(args, i, "--out")?));
                 i += 2;
             }
+            "--out-html" => {
+                out_html = Some(PathBuf::from(next_arg(args, i, "--out-html")?));
+                i += 2;
+            }
             "--json" => {
                 json = true;
                 i += 1;
             }
             other if !other.starts_with('-') && cfg.input_path.is_none() => {
                 cfg.input_path = Some(PathBuf::from(other));
+                positional_count += 1;
                 i += 1;
             }
             other if !other.starts_with('-') && cfg.scan_path.is_none() => {
                 cfg.scan_path = Some(PathBuf::from(other));
+                positional_count += 1;
                 i += 1;
             }
             other => return Err(DesktopError::Usage(format!("unknown flag '{other}' for open"))),
@@ -236,15 +248,15 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
         ));
     }
 
-    if cfg.input_path.is_some() && cfg.scan_path.is_some() {
-        cfg.explicit_roles = true;
+    if !cfg.explicit_roles && positional_count >= 2 {
+        cfg.positional_pair = true;
     }
 
     if headless_smoke {
         cfg.require_resolved_units = true;
         let png_path = out_png
             .ok_or_else(|| DesktopError::Usage("open --headless-smoke requires --out <file.png>".to_string()))?;
-        let report = run_headless_window_smoke(cfg, &png_path)?;
+        let report = run_headless_window_smoke_with_html(cfg, &png_path, out_html.as_deref())?;
         if json {
             let mut obj = BTreeMap::new();
             obj.insert("ok".to_string(), CValue::Bool(true));
@@ -283,6 +295,12 @@ fn cmd_open(args: &[String], out: &mut dyn Write) -> Result<(), DesktopError> {
             );
             obj.insert("screenshot_path".to_string(), CValue::Str(report.screenshot_path.display().to_string()));
             obj.insert("screenshot_digest".to_string(), CValue::Str(report.screenshot_digest.as_str().to_string()));
+            if let Some(hp) = report.html_path {
+                obj.insert("html_path".to_string(), CValue::Str(hp.display().to_string()));
+            }
+            if let Some(hd) = report.html_digest {
+                obj.insert("html_digest".to_string(), CValue::Str(hd.as_str().to_string()));
+            }
             obj.insert("width".to_string(), CValue::I64(i64::from(report.width)));
             obj.insert("height".to_string(), CValue::I64(i64::from(report.height)));
             write_cvalue_line(out, &CValue::Obj(obj))?;
@@ -1118,6 +1136,14 @@ mod tests {
             .expect_err("CaptureScreenshot must fail closed when forbidden");
         assert!(matches!(err, DesktopError::Capture(_)));
         assert!(!win_png.exists(), "window screenshot must not write any file when forbidden");
+
+        // 1b. WindowAction::ExportShareHtml also fails closed with zero file created.
+        let win_html = dir.0.join("window-blocked.html");
+        let html_err = win
+            .apply_action(WindowAction::ExportShareHtml { out_path: Some(win_html.clone()) })
+            .expect_err("ExportShareHtml must fail closed when capture.screenshots=forbidden");
+        assert!(matches!(html_err, DesktopError::Capture(_)));
+        assert!(!win_html.exists(), "3D HTML share must not write any file when forbidden");
 
         // 2. CLI `render` fails closed before writing any PNG.
         let mut render_session = DesktopSession::new().expect("session");

@@ -909,6 +909,18 @@ impl DesktopSession {
         self.viewport.render_live_view(&self.geometry, view, ssao, force_software)
     }
 
+    /// Zero-allocation interactive 3D render writing directly into `dst_rgba`.
+    pub fn render_3d_view_into(
+        &mut self,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+        compute_metrics: bool,
+        dst_rgba: &mut Vec<[u8; 4]>,
+    ) -> Result<LiveFrame, DesktopError> {
+        self.viewport.render_live_view_into(&self.geometry, view, ssao, force_software, compute_metrics, dst_rgba)
+    }
+
     /// Renders a Scan-to-CAD comparison scene with an arbitrary interactive [`ViewState`].
     #[allow(clippy::too_many_arguments)]
     pub fn render_comparison_view(
@@ -922,6 +934,33 @@ impl DesktopSession {
         force_software: bool,
     ) -> Result<LiveFrame, DesktopError> {
         self.viewport.render_comparison_live_view(cmp, stage, tol_um, ui_scale, view, ssao, force_software)
+    }
+
+    /// Zero-allocation interactive Scan-to-CAD render writing directly into `dst_rgba`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_comparison_view_into(
+        &mut self,
+        cmp: &ScanComparison,
+        stage: CompareStage,
+        tol_um: f64,
+        ui_scale: u16,
+        view: &ViewState,
+        ssao: bool,
+        force_software: bool,
+        compute_metrics: bool,
+        dst_rgba: &mut Vec<[u8; 4]>,
+    ) -> Result<LiveFrame, DesktopError> {
+        self.viewport.render_comparison_live_view_into(
+            cmp,
+            stage,
+            tol_um,
+            ui_scale,
+            view,
+            ssao,
+            force_software,
+            compute_metrics,
+            dst_rgba,
+        )
     }
 
     /// Latest `RenderInfo` snapshot recorded in `fid-view-cmd::ViewportRegistry`.

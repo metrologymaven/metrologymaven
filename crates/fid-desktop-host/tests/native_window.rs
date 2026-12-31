@@ -9,12 +9,13 @@
 
 use fid_capture::rec::policy::{MediaKind, RecordingPolicy};
 use fid_desktop_host::{
-    build_comparison_scene_scaled, build_stepped_housing_sample, championship_tokens, classify_deviation,
-    compare_scan_to_cad, demo_aerospace_bracket, deterministic_sample_indices, dispatch_cli,
-    import_geometry_bytes_with_explicit_unit, import_geometry_file, pack_rgba_to_xrgb, pick_compare_point,
-    project_point_3d, run_headless_window_smoke, signed_dev_srgb, step_tolerance_um, CompareStage, DesktopError,
-    DevZone, HudClickAction, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig, WindowSessionState,
-    WorkerCompletion,
+    build_comparison_scene_scaled, build_comparison_share_html, build_stepped_housing_sample, championship_tokens,
+    classify_deviation, compare_scan_to_cad, compare_scan_to_cad_with_options, demo_aerospace_bracket,
+    deterministic_sample_indices, dispatch_cli, import_geometry_bytes_with_explicit_unit, import_geometry_file,
+    pack_rgba_to_xrgb, pick_compare_point, project_point_3d, run_headless_window_smoke,
+    run_headless_window_smoke_with_html, signed_dev_srgb, step_tolerance_um, CompareOptions, CompareStage,
+    DesktopError, DevZone, HudClickAction, OrbitCamera, VerdictKind, ViewPreset, WindowAction, WindowConfig,
+    WindowSessionState, WorkerCompletion,
 };
 use fid_geo_frame::LengthUnit;
 use fid_shell::ThemeId;
@@ -2193,6 +2194,7 @@ endsolid tetra
         HudClickAction::StepTolerance(-1),
         HudClickAction::StepTolerance(1),
         HudClickAction::CaptureScreenshot,
+        HudClickAction::ExportShareHtml,
         HudClickAction::FocusWorst,
         HudClickAction::ToggleHelp,
     ] {
@@ -2243,4 +2245,338 @@ endsolid tetra
         st_cli_cancel.is_confirming_units(),
         "dropping a scan after cancelling a 2-file launch MUST pair with the displayed CAD!"
     );
+}
+
+#[test]
+fn wave3_slice2_html_share_fast_drag_partial_scale_and_ux_polishes() {
+    let _gpu = lock_gpu_test();
+    let dir = TempDirGuard::new("wave3-slice2");
+
+    // 1. Offline 1-click 3D HTML Share (hotkey E + button + CLI --out-html + non-overwriting auto path)
+    let mut st = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        theme: ThemeId::Dark,
+        screenshot_dir: dir.path().to_path_buf(),
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("slice2 studio");
+    st.render_composited_frame().expect("render initial");
+    assert!(
+        st.last_hitboxes().iter().any(|h| h.action == HudClickAction::ExportShareHtml),
+        "Control strip MUST expose clickable HTML (E) share button"
+    );
+    let html_p1 = st
+        .apply_action(WindowAction::ExportShareHtml { out_path: None })
+        .expect("export html #1")
+        .expect("html path #1");
+    let html_p2 = st
+        .apply_action(WindowAction::ExportShareHtml { out_path: None })
+        .expect("export html #2")
+        .expect("html path #2");
+    assert!(html_p1.exists() && html_p2.exists(), "both HTML exports must exist");
+    assert_ne!(html_p1, html_p2, "repeated HTML exports must never silently overwrite");
+    let html_text = fs::read_to_string(&html_p1).expect("read html");
+    assert!(html_text.starts_with("<!doctype html>"), "must emit valid HTML5 document");
+    assert!(html_text.contains("OUT OF TOLERANCE"), "must embed live verdict");
+    assert!(html_text.contains("SAMPLE DATA"), "sample export must carry SAMPLE DATA watermark");
+    assert!(html_text.contains("+0.0300 mm"), "must include deterministic worst point deviation");
+    assert!(html_text.contains("mm-share-3d/v2"), "must embed versioned scene payload schema");
+    for id in ["b-before", "b-after", "b-worst", "clip", "b-png", "b-copy", "cv", "mm-scene-data"] {
+        assert!(html_text.contains(id), "interactive HTML share missing control id '{id}'");
+    }
+    assert!(
+        !html_text.contains("http://") && !html_text.contains("https://"),
+        "offline 3D HTML share must contain ZERO external URLs"
+    );
+    assert!(
+        !html_text.contains("innerHTML"),
+        "offline 3D HTML share must NEVER use innerHTML (strict DOM/textContent safety)"
+    );
+
+    // 1b. CLI `--headless-smoke --out-html` + `run_headless_window_smoke_with_html`
+    let smoke_png = dir.path().join("smoke.png");
+    let smoke_html = dir.path().join("smoke-report.html");
+    let smoke_rep = run_headless_window_smoke_with_html(
+        WindowConfig { width: 960, height: 600, force_software: true, ..WindowConfig::default() },
+        &smoke_png,
+        Some(&smoke_html),
+    )
+    .expect("headless smoke with html");
+    assert!(smoke_png.exists() && smoke_html.exists());
+    assert_eq!(smoke_rep.html_path.as_deref(), Some(smoke_html.as_path()));
+    assert!(
+        smoke_rep.html_digest.as_ref().is_some_and(|d| d.to_string().starts_with("sha256:")),
+        "HTML smoke report must return deterministic sha256 digest"
+    );
+    let cli_png = dir.path().join("cli-smoke.png");
+    let cli_html = dir.path().join("cli-smoke.html");
+    let cli_args = vec![
+        "open".to_string(),
+        "--headless-smoke".to_string(),
+        "--software".to_string(),
+        "--size".to_string(),
+        "640x400".to_string(),
+        "--out".to_string(),
+        cli_png.display().to_string(),
+        "--out-html".to_string(),
+        cli_html.display().to_string(),
+        "--json".to_string(),
+    ];
+    let mut cli_buf = Vec::new();
+    dispatch_cli(&cli_args, &mut cli_buf).expect("cli headless smoke with --out-html");
+    let cli_out = String::from_utf8(cli_buf).expect("utf8 cli json");
+    assert!(cli_html.exists(), "CLI --out-html must write standalone 3D HTML");
+    assert!(cli_out.contains("\"html_digest\":\"sha256:"), "CLI JSON must include html_digest: {cli_out}");
+
+    // 1c. Hostile XSS filename MUST be safely escaped in both HTML and embedded JSON script tag
+    let mut hostile_cmp = build_stepped_housing_sample().expect("sample");
+    let hostile_name = "</script><img src=x onerror=alert(1)>&\"'".to_string();
+    hostile_cmp.cad_label = hostile_name.clone();
+    hostile_cmp.scan_label = hostile_name;
+    let hostile_sum = hostile_cmp.summarize(CompareStage::After, 25.0);
+    let hostile_cam = OrbitCamera::from_geometry(st.session().geometry(), ViewPreset::Iso);
+    let hostile_out = build_comparison_share_html(&hostile_cmp, &hostile_sum, &hostile_cam);
+    let body = &hostile_out.html;
+    assert!(!body.contains("<img src=x onerror"), "hostile HTML tags must NEVER appear unescaped in exported 3D HTML");
+    assert!(!body.contains("</script><img"), "script closing tag must NEVER break out of embedded JSON <script> block");
+    assert!(
+        body.contains("\\u003c/script\\u003e"),
+        "embedded JSON script must escape '<' and '>' as \\u003c / \\u003e"
+    );
+
+    // 2. HiDPI 2560x1600 @ 2.0x fast-drag half-res 3D -> native full-res HUD -> automatic full-res settle
+    let mut st_hi = WindowSessionState::new(WindowConfig {
+        width: 2560,
+        height: 1600,
+        scale_factor: 2.0,
+        theme: ThemeId::Dark,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("hidpi studio");
+    st_hi.render_composited_frame().expect("settled initial");
+    assert_eq!(st_hi.last_raw_dims(), (2560, 1600), "settled HiDPI frame must render full 2560x1600");
+    st_hi.apply_action(WindowAction::SetInteracting(true)).expect("start drag");
+    st_hi.apply_action(WindowAction::OrbitDrag { dx: 18.0, dy: -8.0 }).expect("drag orbit");
+    let drag_len = st_hi.render_composited_frame().expect("render drag").len();
+    assert_eq!(drag_len, 2560 * 1600, "composited HiDPI drag frame MUST stay full 2560x1600 native resolution");
+    assert_eq!(
+        st_hi.last_raw_dims(),
+        (1280, 800),
+        "HiDPI (>1.2M px) active drag MUST render 3D at half-res (1280x800) with native 2x HUD"
+    );
+    st_hi.apply_action(WindowAction::SetInteracting(false)).expect("end drag");
+    assert!(st_hi.is_dirty(), "ending drag MUST mark scene dirty so full-res + SSAO settles automatically");
+    st_hi.render_composited_frame().expect("render settled");
+    assert_eq!(st_hi.last_raw_dims(), (2560, 1600), "post-drag settle MUST restore full 2560x1600 + SSAO");
+
+    // 3. FocusWorst (W) MUST auto-clear active Z-clip when worst point is clipped away
+    let mut st_w = WindowSessionState::new(WindowConfig {
+        width: 1280,
+        height: 800,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("zclip focus studio");
+    st_w.apply_action(WindowAction::AdjustZClip { delta: -0.35 }).expect("clip top plateau");
+    assert!(st_w.camera().z_clip_frac < 0.8);
+    st_w.apply_action(WindowAction::FocusWorst).expect("W must clear clip and focus Pt #21");
+    assert!(
+        (st_w.camera().z_clip_frac - 1.0).abs() < 1e-9,
+        "FocusWorst MUST reset active Z-clip when it hides the worst defect"
+    );
+    assert!(st_w.focused_point_idx().is_some(), "FocusWorst must focus the unclipped worst defect");
+    assert!(
+        st_w.toast_text().is_some_and(|t| t.contains("Cleared section clip")),
+        "FocusWorst must notify user when auto-clearing Z-clip; toast: {:?}",
+        st_w.toast_text()
+    );
+
+    // 4. Partial-scan scale override: 600 mm CAD + 40 mm local patch fails closed by default,
+    //    exposes explicit ConfirmPartialScan button, and succeeds when confirmed — while >10x LARGER
+    //    scans remain 100% blocked even with allow_partial_scale=true!
+    let cad_600 = build_subdivided_box_obj(600.0, 600.0, 600.0, 2);
+    let cad_600_path = dir.path().join("big_cad_600mm.obj");
+    fs::write(&cad_600_path, &cad_600).expect("write 600mm obj");
+    // Real 6-DOF local corner scan patch (3 orthogonal faces meeting at (600, 600, 600),
+    // ~52 mm diagonal < 103.9 mm = cad_diag/10, with +20 um crown on top face).
+    let mut patch_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 0..4 {
+        for j in 0..4 {
+            let a = 566.0 + i as f64 * 10.0;
+            let b = 566.0 + j as f64 * 10.0;
+            patch_lines.push(format!("{a:.3},{b:.3},600.020")); // +Z top face (+20 um)
+            patch_lines.push(format!("600.000,{a:.3},{b:.3}")); // +X face (0 um)
+            patch_lines.push(format!("{a:.3},600.000,{b:.3}")); // +Y face (0 um)
+        }
+    }
+    let patch_path = dir.path().join("local_patch_40mm.csv");
+    fs::write(&patch_path, patch_lines.join("\n")).expect("write local patch csv");
+
+    let cad_geom = import_geometry_file(&cad_600_path, LengthUnit::Mm).expect("import 600mm cad");
+    let patch_geom = import_geometry_file(&patch_path, LengthUnit::Mm).expect("import 40mm patch");
+    assert!(
+        compare_scan_to_cad(&cad_geom, LengthUnit::Mm, &patch_geom, LengthUnit::Mm, false).is_err(),
+        "default compare_scan_to_cad MUST remain fail-closed when scan_diag * 10 < cad_diag"
+    );
+    let partial_cmp = compare_scan_to_cad_with_options(
+        &cad_geom,
+        LengthUnit::Mm,
+        &patch_geom,
+        LengthUnit::Mm,
+        false,
+        CompareOptions { allow_partial_scale: true },
+    )
+    .expect("explicit allow_partial_scale=true MUST allow valid smaller local scan patch");
+    assert_eq!(partial_cmp.points.len(), 48);
+    let partial_sum = partial_cmp.summarize(CompareStage::After, 25.0);
+    let partial_worst_um = partial_sum.worst_dev_mm.expect("partial worst").abs() * 1000.0;
+    assert!(
+        partial_worst_um <= 25.0,
+        "partial 3-face corner patch (+20 um top face, 0 um side faces) should align cleanly within 25 um, got {partial_worst_um:.2}"
+    );
+
+    // Conversely, a scan >10x LARGER than CAD MUST NEVER pass even with allow_partial_scale=true!
+    let mut giant_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 0..5 {
+        for j in 0..5 {
+            giant_lines.push(format!("{:.1},{:.1},0.0", i as f64 * 3000.0, j as f64 * 3000.0));
+        }
+    }
+    let giant_geom = import_geometry_bytes_with_explicit_unit(
+        "giant_12000mm.csv",
+        Path::new("giant_12000mm.csv"),
+        giant_lines.join("\n").as_bytes(),
+        None,
+    )
+    .expect("import giant scan");
+    assert!(
+        compare_scan_to_cad_with_options(
+            &cad_geom,
+            LengthUnit::Mm,
+            &giant_geom,
+            LengthUnit::Mm,
+            false,
+            CompareOptions { allow_partial_scale: true },
+        )
+        .is_err(),
+        "scan >10x LARGER than CAD MUST fail closed even when allow_partial_scale=true!"
+    );
+
+    // Interactive ConfirmUnits modal exposes ConfirmPartialScan ONLY for smaller partial patches!
+    let mut st_partial = WindowSessionState::new(WindowConfig {
+        input_path: Some(cad_600_path.clone()),
+        scan_path: Some(patch_path.clone()),
+        width: 1280,
+        height: 800,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("partial confirm modal");
+    assert!(st_partial.is_confirming_units());
+    assert!(
+        st_partial.pending_units_view().is_some_and(|v| v.partial_scale_offered),
+        "smaller partial patch should offer explicit partial-scan override in ConfirmUnits"
+    );
+    st_partial.render_composited_frame().expect("render confirm modal");
+    assert!(
+        st_partial.last_hitboxes().iter().any(|h| h.action == HudClickAction::ConfirmPartialScan),
+        "ConfirmUnits modal must expose clickable ConfirmPartialScan button when partial_scale_offered"
+    );
+    st_partial.apply_action(WindowAction::ConfirmPartialScan).expect("confirm partial scan");
+    assert!(st_partial.active_comparison().is_some(), "confirmed partial scan action must produce active comparison");
+
+    // 5. Smart positional CLI roles: `[scan.csv, cad.obj]` auto-assigns mesh as CAD, while
+    //    ordered `[mesh_a.obj, mesh_b.obj]` preserves user-specified `<cad> <scan>` order!
+    let mesh_a = dir.path().join("cad_a.obj");
+    let mesh_b = dir.path().join("scan_b.obj");
+    fs::write(&mesh_a, build_subdivided_box_obj(60.0, 44.0, 22.0, 1)).expect("write mesh a");
+    fs::write(&mesh_b, build_subdivided_box_obj(60.0, 44.0, 22.0, 1)).expect("write mesh b");
+    let mut cloud_lines = vec!["X(mm),Y(mm),Z(mm)".to_string()];
+    for i in 0..5 {
+        for j in 0..5 {
+            cloud_lines.push(format!("{:.2},{:.2},22.000", 10.0 + i as f64 * 10.0, 10.0 + j as f64 * 6.0));
+        }
+    }
+    let cloud_path = dir.path().join("scan_pts.csv");
+    fs::write(&cloud_path, cloud_lines.join("\n")).expect("write cloud csv");
+
+    // Positional OS icon-drop: [cloud.csv, mesh.obj] -> mesh MUST become CAD!
+    let st_icon_drop = WindowSessionState::new(WindowConfig {
+        input_path: Some(cloud_path),
+        scan_path: Some(mesh_a.clone()),
+        positional_pair: true,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("icon drop cloud + mesh");
+    let pv_icon = st_icon_drop.pending_units_view().expect("pending icon drop");
+    assert_eq!(pv_icon.cad_label, "cad_a.obj", "positional [cloud, mesh] MUST assign mesh as CAD");
+    assert_eq!(pv_icon.scan_label, "scan_pts.csv", "positional [cloud, mesh] MUST assign cloud as Scan");
+
+    // Positional mesh+mesh: [mesh_a.obj, mesh_b.obj] -> MUST preserve ordered <cad> <scan>!
+    let st_mesh_pair = WindowSessionState::new(WindowConfig {
+        input_path: Some(mesh_a),
+        scan_path: Some(mesh_b),
+        positional_pair: true,
+        force_software: true,
+        ..WindowConfig::default()
+    })
+    .expect("positional mesh + mesh");
+    let pv_pair = st_mesh_pair.pending_units_view().expect("pending mesh pair");
+    assert_eq!(pv_pair.cad_label, "cad_a.obj", "positional [mesh_a, mesh_b] MUST preserve first as CAD");
+    assert_eq!(pv_pair.scan_label, "scan_b.obj", "positional [mesh_a, mesh_b] MUST preserve second as Scan");
+}
+
+#[test]
+fn wave3_slice2_interactive_gpu_frame_timing_probe() {
+    let _gpu = lock_gpu_test();
+    let bench = std::env::var_os("FID_WAVE3_BENCH").is_some();
+    let iters = if bench { 24usize } else { 2usize };
+
+    for &(w, h, scale, interacting, tag) in &[
+        (1280u32, 800u32, 1.0f64, false, "1280x800_settled"),
+        (2560u32, 1600u32, 2.0f64, false, "2560x1600_settled"),
+        (2560u32, 1600u32, 2.0f64, true, "2560x1600_drag_fast"),
+    ] {
+        let mut st = WindowSessionState::new(WindowConfig {
+            width: w,
+            height: h,
+            scale_factor: scale,
+            theme: ThemeId::Dark,
+            force_software: !bench,
+            ..WindowConfig::default()
+        })
+        .expect("timing studio");
+        // Interactive live mode (skips per-frame 16MB SHA-256!)
+        st.set_compute_frame_metrics(false);
+        if interacting {
+            st.apply_action(WindowAction::SetInteracting(true)).expect("set interacting");
+        }
+        // Warmup frame (builds pipelines & allocates reusable staging buffer)
+        st.render_composited_frame().expect("warmup");
+        let mut times_ms = Vec::with_capacity(iters);
+        for i in 0..iters {
+            st.apply_action(WindowAction::OrbitDrag { dx: 3.5, dy: if i % 2 == 0 { 1.0 } else { -1.0 } })
+                .expect("orbit");
+            let t0 = std::time::Instant::now();
+            let frame = st.render_composited_frame().expect("frame");
+            assert_eq!(frame.len(), (w as usize) * (h as usize));
+            times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        times_ms.sort_by(|a, b| a.total_cmp(b));
+        let med = times_ms[times_ms.len() / 2];
+        let min = times_ms[0];
+        let max = times_ms[times_ms.len() - 1];
+        if bench {
+            eprintln!(
+                "[WAVE3_BENCH] {tag} backend={} raw={:?} median={med:.2}ms min={min:.2}ms max={max:.2}ms ({:.1} FPS)",
+                st.summary().final_backend,
+                st.last_raw_dims(),
+                1000.0 / med.max(0.01)
+            );
+        }
+    }
 }
